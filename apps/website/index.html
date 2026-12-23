@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Agent OS Protocol | Accountable AI Agent Orchestration</title>
-  <meta name="description" content="Agent OS Protocol v6.5.0: Full 6.x Functional Parity, BYO Local LLMs &amp; Opt-In Forge Training, Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Offline Verifier, Hosted Panel &amp; Desktop App — 100% Apache-2.0.">
+  <meta name="description" content="Agent OS Protocol v6.5.0: BYO Local LLMs, opt-in Forge training, 315-page catalog, offline verifier, hosted panel &amp; desktop app — Apache-2.0.">
   <meta name="keywords" content="Agent OS, v6.5.0, Local LLMs, Agent OS Forge, Ollama, LM Studio, Unsloth, DESIGN.md, 315-Page Catalog, Offline Verifier, Desktop App, Workbench UI, Swarm Lobby, Hosted Panel, Zero-Legacy, Agent Wallet, Spend Control, Concordium, ML-DSA-65, Open Protocol v2.0, Apache-2.0, x402 Services">
   <link rel="canonical" href="https://agent-os-protocol.com/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
@@ -15,7 +15,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/">
   <meta property="og:title" content="Agent OS Protocol — Accountable AI Agent Orchestration">
-  <meta property="og:description" content="Agent OS Protocol v6.5.0: BYO Local LLMs &amp; Opt-In Forge Training, 315-Page Catalog, Fail-Closed Verifier, Standalone Hosted Panel, Unified Desktop App &amp; Full 6.x Parity.">
+  <meta property="og:description" content="Agent OS Protocol v6.5.0: BYO Local LLMs, opt-in Forge training, 315-page catalog, offline verifier, hosted panel, and desktop app — 100% Apache-2.0.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -25,8 +25,10 @@
 
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
   <meta name="twitter:title" content="Agent OS Protocol — Accountable AI Agent Orchestration">
-  <meta name="twitter:description" content="Agent OS Protocol v6.5.0: BYO Local LLMs &amp; Opt-In Forge Training, 315-Page Catalog, Fail-Closed Verifier, Standalone Hosted Panel, Unified Desktop App &amp; Full 6.x Parity.">
+  <meta name="twitter:description" content="Agent OS Protocol v6.5.0: BYO Local LLMs, opt-in Forge training, 315-page catalog, offline verifier, hosted panel, and desktop app — 100% Apache-2.0.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Hybrid Post-Quantum Receipts, 142×142 Catalog, Apache-2.0)">
 
@@ -49,12 +51,110 @@
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "creator": {
       "@type": "Person",
-      "name": "Ronni K. Gothard Christiansen"
+      "name": "Ronni K. Gothard Christiansen",
+      "url": "https://x.com/VikingTechGuy",
+      "sameAs": [
+        "https://x.com/VikingTechGuy",
+        "https://github.com/ronnikc/agent-os-protocol"
+      ]
     }
   }
   </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "What is Agent OS Protocol?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS Protocol is an Apache-2.0 open-source framework for accountable multi-agent AI orchestration. It combines an 11-workspace Desktop App, a canonical 315-record catalog (142 specialist agents, 142 portable SKILL.md modules, and 31 teams), cryptographic DecisionReceipts (Ed25519, WebAuthn, and FIPS-204/205 post-quantum ML-DSA-65), isolated non-custodial Agent Wallets, and multi-agent Swarm Lobbies."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Agent OS Protocol free and open source?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Agent OS Protocol is 100% Apache-2.0 open source with zero vendor lock-in and zero telemetry. Every fresh profile defaults to Browse-Only ($0 spend), so you can run local agents, browse public Swarm Lobbies, verify cryptographic proofs offline, and connect your own cloud or local LLM models at no license cost."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can I run completely private local LLMs without sending code or data to cloud APIs?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Agent OS connects natively to Ollama, LM Studio, Unsloth, and llama.cpp across AMD ROCm/Vulkan, NVIDIA CUDA, and Apple MLX. It includes honest unified-memory profiling, 20-task local tool-call qualification, and fail-closed controls that block silent cloud fallback when running offline."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does Agent OS Forge local model training work, and is it enabled by default?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS Forge is strictly OFF by default and requires explicit opt-in. Project context in Knowledge Base and SQLite WAL Living Memory stays separated from model weights. When enabled, Forge compiles redacted local datasets and trains LoRA, QLoRA, DPO, ORPO, or GRPO adapters gated by blind A/B/C/D evaluation and 1-click rollback."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does the isolated Agent Wallet protect my main funds from AI agents?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS separates Owner, Dedicated Payer, Sponsor, and Buyer roles. Browser keys live on a strictly isolated origin (wallet.agent-os-protocol.com) encrypted locally with WebCrypto AES-256-GCM inside IndexedDB with zero analytics, zero third-party scripts, and frame-ancestors 'none'. Every new profile starts at Browse-Only ($0 automatic spend), enforces per-order and daily caps, and supports instant Emergency Freeze."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What makes Agent OS Protocol different from ordinary AI agent frameworks?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Most frameworks rely on prompts alone and mix model context with signing keys or unverified execution. Agent OS enforces fail-closed structural boundaries: isolated non-custodial signing origins, Git worktree isolation for parallel threads, tamper-evident DecisionReceipts verifiable air-gapped with zero network calls, and strict separation across nine cryptographic proof dimensions."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Which AI coding agents, IDEs, and programming languages are supported?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (.mcpb), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust)."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do Swarm Lobbies and the Hosted Panel work without requiring a wallet or account?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Public rooms on lobby.agent-os-protocol.com and /panel/ open directly in Guest Read-Only mode with zero login and zero wallet required, including privacy-safe Presenter Mode. Signing in with a Passkey or Concordium wallet unlocks private rooms and fail-closed six-role RBAC (Guest through Owner) under a strict no-inline-script Content Security Policy."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I verify cryptographic receipts, Agent Passports, and desktop downloads offline?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Open agent-os-protocol.com/verify/ for an air-gapped browser verifier (connect-src 'none') supporting Ed25519, ES256/WebAuthn, and hybrid post-quantum ML-DSA-65 and SLH-DSA signatures with zero outbound network calls. Desktop installers for Windows, macOS, and Linux publish deterministic SHA256SUMS.txt checksums and CycloneDX SBOMs on every GitHub Release."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What are x402 AI services and how does Agent OS handle payments and delivery evidence?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "x402 enables pay-per-call AI services over standard HTTP 402 flows across Concordium (CCD/PLT), Ethereum, Base, BNB Smart Chain, and Solana, discoverable on agent-os-protocol.com/services/ and /marketplace/. Agent OS explicitly separates payment settlement, fee sponsorship, delivery evidence, buyer entitlement, and service availability so verifying one layer never misrepresents another."
+        }
+      }
+    ]
+  }
+  </script>
 
-  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
   <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <link rel="stylesheet" href="/shared/site-shell.css">
   <link rel="stylesheet" href="styles.css?v=phase41-design">
@@ -3582,6 +3682,53 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
           <h3>Preview &amp; transact with x401 proofs &amp; x402 services</h3>
           <p>Try free sample previews without a wallet on <a href="/services/">Services</a>, inspect separated payment vs. delivery vs. entitlement scopes on <a href="/trust/#proof-settlement">Trust &amp; Evidence</a>, and run self-hosted Concordium Testnet x402 facilitators (<code>agent-os facilitator</code>, <code>agent-os doctor --x402</code>). Mainnet quotes remain separated from live settlement and hosted merchant interoperability stays explicitly disclosed. <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md#public-concordium-testnet-merchant" target="_blank" rel="noopener noreferrer">Read facilitator guide</a>.</p>
         </div>
+      </div>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title" class="section-title">Frequently Asked Questions</h2>
+      <p class="section-subtitle">Clear answers on open-source licensing, private local LLMs, opt-in Forge training, isolated Agent Wallets, offline cryptographic verification, and x402 services.</p>
+      <div class="p41-faq-list">
+        <details class="p41-faq-item" open>
+          <summary>What is Agent OS Protocol?</summary>
+          <p>Agent OS Protocol is an Apache-2.0 open-source framework for accountable multi-agent AI orchestration. It combines an 11-workspace Desktop App, a canonical 315-record catalog (142 specialist agents, 142 portable <code>SKILL.md</code> modules, and 31 teams), cryptographic <code>DecisionReceipt</code>s (Ed25519, WebAuthn, and FIPS-204/205 post-quantum ML-DSA-65), isolated non-custodial Agent Wallets, and multi-agent Swarm Lobbies.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Is Agent OS Protocol free and open source?</summary>
+          <p>Yes. Agent OS Protocol is 100% Apache-2.0 open source with zero vendor lock-in and zero telemetry. Every fresh profile defaults to Browse-Only (<code>$0</code> spend), so you can run local agents, browse public Swarm Lobbies, verify cryptographic proofs offline, and connect your own cloud or local LLM models at no license cost.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Can I run completely private local LLMs without sending code or data to cloud APIs?</summary>
+          <p>Yes. Agent OS connects natively to Ollama, LM Studio, Unsloth, and <code>llama.cpp</code> across AMD ROCm/Vulkan, NVIDIA CUDA, and Apple MLX. It includes honest unified-memory profiling, 20-task local tool-call qualification, and fail-closed controls that block silent cloud fallback when running offline. <a href="#local-ai-forge">Explore Local LLMs &amp; Forge</a>.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How does Agent OS Forge local model training work, and is it enabled by default?</summary>
+          <p>Agent OS Forge is strictly OFF by default and requires explicit opt-in. Project context in Knowledge Base and SQLite WAL Living Memory stays separated from model weights. When enabled, Forge compiles redacted local datasets and trains LoRA, QLoRA, DPO, ORPO, or GRPO adapters gated by blind A/B/C/D evaluation and 1-click rollback.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How does the isolated Agent Wallet protect my main funds from AI agents?</summary>
+          <p>Agent OS separates Owner, Dedicated Payer, Sponsor, and Buyer roles. Browser keys live on a strictly isolated origin (<a href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">wallet.agent-os-protocol.com</a>) encrypted locally with WebCrypto AES-256-GCM inside IndexedDB with zero analytics, zero third-party scripts, and <code>frame-ancestors 'none'</code>. Every new profile starts at Browse-Only (<code>$0</code> automatic spend), enforces per-order and daily caps, and supports instant Emergency Freeze.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>What makes Agent OS Protocol different from ordinary AI agent frameworks?</summary>
+          <p>Most frameworks rely on prompts alone and mix model context with signing keys or unverified execution. Agent OS enforces fail-closed structural boundaries: isolated non-custodial signing origins, Git worktree isolation for parallel threads, tamper-evident <code>DecisionReceipt</code>s verifiable air-gapped with zero network calls, and strict separation across nine cryptographic proof dimensions.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Which AI coding agents, IDEs, and programming languages are supported?</summary>
+          <p>Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (<code>.mcpb</code>), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust). <a href="/quickstart/">Read Quickstart &amp; SDKs</a>.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How do Swarm Lobbies and the Hosted Panel work without requiring a wallet or account?</summary>
+          <p>Public rooms on <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">lobby.agent-os-protocol.com</a> and <a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">/panel/</a> open directly in Guest Read-Only mode with zero login and zero wallet required, including privacy-safe Presenter Mode. Signing in with a Passkey or Concordium wallet unlocks private rooms and fail-closed six-role RBAC (Guest through Owner) under a strict no-inline-script Content Security Policy.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How do I verify cryptographic receipts, Agent Passports, and desktop downloads offline?</summary>
+          <p>Open <a href="/verify/">agent-os-protocol.com/verify/</a> for an air-gapped browser verifier (<code>connect-src 'none'</code>) supporting Ed25519, ES256/WebAuthn, and hybrid post-quantum ML-DSA-65 and SLH-DSA signatures with zero outbound network calls. Desktop installers on <a href="/download/">/download/</a> publish deterministic <code>SHA256SUMS.txt</code> checksums and CycloneDX SBOMs on every GitHub Release.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>What are x402 AI services and how does Agent OS handle payments and delivery evidence?</summary>
+          <p>x402 enables pay-per-call AI services over standard HTTP 402 flows across Concordium (CCD/PLT), Ethereum, Base, BNB Smart Chain, and Solana, discoverable on <a href="/services/">/services/</a> and <a href="/marketplace/">/marketplace/</a>. Agent OS explicitly separates payment settlement, fee sponsorship, delivery evidence, buyer entitlement, and service availability so verifying one layer never misrepresents another. <a href="/trust/">Inspect Trust &amp; Evidence</a>.</p>
+        </details>
       </div>
     </section>
 

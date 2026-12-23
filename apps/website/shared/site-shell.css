@@ -732,3 +732,80 @@
 .p41-totals-strip a:hover {
   text-decoration: underline;
 }
+
+/* GEO / Accessible FAQ Accordion */
+.p41-faq-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.p41-faq-item {
+  border-radius: var(--radius-inside, 13px);
+  border: 1px solid var(--edge, #263952);
+  background: var(--inside, #0a1424);
+  overflow: hidden;
+  transition: border-color 0.16s ease;
+}
+
+.p41-faq-item[open] {
+  border-color: rgba(76, 228, 205, 0.45);
+}
+
+.p41-faq-item summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 52px;
+  padding: 14px 18px;
+  cursor: pointer;
+  color: var(--head, #f3f7ff);
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.p41-faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.p41-faq-item summary::after {
+  content: "+";
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--edge, #263952);
+  color: var(--mint, #4ce4cd);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.p41-faq-item[open] summary::after {
+  content: "\2212";
+  border-color: rgba(76, 228, 205, 0.5);
+  background: rgba(76, 228, 205, 0.12);
+}
+
+.p41-faq-item summary:focus-visible {
+  outline: 2px solid var(--mint, #4ce4cd);
+  outline-offset: -2px;
+}
+
+.p41-faq-item p {
+  margin: 0;
+  padding: 0 18px 18px;
+  color: var(--ice, #c8d9ed);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.p41-faq-item a {
+  color: var(--mint, #4ce4cd);
+}

@@ -42,9 +42,12 @@ async function main(): Promise<void> {
   assert.match(launchHtml, /id="btn-run-live-task"/, 'launch/index.html must include live interactive task execution button');
   assert.doesNotMatch(
     launchHtml,
-    /<script(?![^>]*\bsrc=)[^>]*>/i,
-    'launch/index.html must contain zero inline <script> blocks',
+    /<script(?![^>]*\bsrc=)(?![^>]*\btype=["']application\/ld\+json["'])[^>]*>/i,
+    'launch/index.html must contain zero executable inline <script> blocks',
   );
+  for (const m of launchHtml.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    assert.doesNotThrow(() => JSON.parse(m[1]!), 'launch/index.html JSON-LD must parse cleanly');
+  }
   assert.doesNotMatch(
     launchHtml,
     /https?:\/\/(cdn\.|unpkg\.com|esm\.sh|cdnjs\.|fonts\.googleapis\.com)/i,

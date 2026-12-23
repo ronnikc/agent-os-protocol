@@ -254,11 +254,28 @@ function renderNewsIndex(posts) {
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
   <meta name="twitter:title" content="${escHtml(indexTitle)}">
   <meta name="twitter:description" content="${escHtml(indexDesc)}">
   <meta name="twitter:image" content="${OG_IMAGE_URL}">
   <meta name="twitter:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  ${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: indexTitle,
+    url: `${SITE_ORIGIN}/news/`,
+    description: indexDesc,
+    image: OG_IMAGE_URL,
+  })}
+  </script>
   <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <link rel="stylesheet" href="/shared/site-shell.css">
   <link rel="stylesheet" href="/verify/verifier.css">
@@ -352,7 +369,7 @@ function renderPostPage(post, idx, allPosts) {
 
   const isoTimestamp = `${post.date}T12:00:00Z`;
   const metaTitle = truncateMeta(post.headline, 95);
-  const metaDesc = truncateMeta(post.summary, 195);
+  const metaDesc = truncateMeta(post.summary, 156);
   const articleTagsHtml = post.tags
     .map((t) => `  <meta property="article:tag" content="${escHtml(t)}">`)
     .join('\n');
@@ -429,11 +446,18 @@ function renderPostPage(post, idx, allPosts) {
   <meta property="article:section" content="Releases">
 ${articleTagsHtml}
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
   <meta name="twitter:title" content="${escHtml(metaTitle)}">
   <meta name="twitter:description" content="${escHtml(metaDesc)}">
   <meta name="twitter:image" content="${OG_IMAGE_URL}">
   <meta name="twitter:image:alt" content="${escHtml(OG_IMAGE_ALT)}">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
   <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <link rel="stylesheet" href="/shared/site-shell.css">
   <link rel="stylesheet" href="/verify/verifier.css">
