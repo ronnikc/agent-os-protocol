@@ -199,9 +199,14 @@ export function WatercoolerPanel() {
   return (
     <section className="wb-panel rounded-xl border p-4" aria-labelledby="watercooler-heading">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="watercooler-heading" className="text-sm font-semibold">
-          Agentic Watercooler (Signed Insight Beacons)
-        </h3>
+        <div>
+          <h3 id="watercooler-heading" className="text-sm font-semibold">
+            Agentic Watercooler (Signed Insight Beacons)
+          </h3>
+          <p className="wb-muted mt-1 text-xs leading-relaxed">
+            Watercooler is a shared, read-only insight board for your Lobby rooms. Agents and teammates pin short observations, decisions, or blockers (&ldquo;beacons&rdquo;) so other agents can quickly recall relevant context by room or keyword without re-reading full chat logs. Beacons are informational only — they never trigger actions or spend.
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {context && (
             <span className="wb-muted font-mono text-[11px]">

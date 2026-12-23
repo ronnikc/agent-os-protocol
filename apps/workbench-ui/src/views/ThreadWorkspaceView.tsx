@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * T3-style 2-pane Thread List + Thread Detail Workspace.
+ *
+ * Left pane:
+ *  - "+ New Thread" button & inline worktree composer
+ *  - Filterable vertical Thread List (Shared workspace + all dedicated/shared threads with branch & model badges)
+ *
+ * Right pane (Thread Detail View):
+ *  - Active thread header (title, branch, worktree path, provider/model, permission mode)
+ *  - 3 integrated working tabs inside the thread:
+ *      1. Conversation & Prompt (persisted per-thread turn log + prompt composer)
+ *      2. Terminal (PTY)        (live interactive PTY shell scoped to this thread's exact worktree)
+ *      3. Diff & Review         (exact-tree hunk staging, commit & receipt-gated PR publish)
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  FileDiff,
+  GitBranch,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Terminal,
+} from 'lucide-react';
+import {
+  extractErrorMessage,
+  fetchJson,
+  type PermissionModeId,
+  type WorkbenchThreadSummary,
+  type WorkspaceInfo,
+  type WorkspaceModeId,
+} from '../api';
+import { ACTIVE_WORKSPACE_ID, PERMISSION_MODES, threadOptionLabel } from '../workbench-state';
+import { PtyAndCompanionPane } from '../components/PtyAndCompanionPane';
+import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
+
+interface ThreadTurn {
+  id: string;
+  threadId: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  provider?: string;
+  model?: string;
+  createdAt: string;
+}
+
+export interface ThreadWorkspaceViewProps {
+  workspace: WorkspaceInfo | null;
+  threads: WorkbenchThreadSummary[];
+  activeThreadId: string;
+  activeThread: WorkbenchThreadSummary | null;
+  creatingThread: boolean;
+  newThreadTitle: string;
+  newThreadProvider: string;
+  newThreadModel: string;
+  newThreadMode: PermissionModeId;
+  effectiveNewWorkspace: WorkspaceModeId;
+  canUseDedicated: boolean;
+  onSelectThread: (threadId: string) => void;
+  onNewThreadTitleChange: (val: string) => void;
+  onNewThreadProviderChange: (val: string) => void;
+  onNewThreadModelChange: (val: string) => void;
+  onNewThreadModeChange: (val: PermissionModeId) => void;
+  onNewThreadWorkspaceChange: (val: WorkspaceModeId) => void;
+  onCreateThread: (e: React.FormEvent) => Promise<void>;
+  onStatus: (msg: string) => void;
+  onError: (msg: string | null) => void;
+  onThreadUpdated: (thread: WorkbenchThreadSummary) => void;
+  onRecoverableCount: (n: number) => void;
+}
+
+const STARTER_PROMPTS = [
+  'Inspect modified files in this worktree and summarize changes.',
+  'Review current branch diff for regressions and edge cases.',
+  'Outline the smallest verification test suite for this thread.',
+];
+
+export function ThreadWorkspaceView({
+  workspace,
+  threads,
+  activeThreadId,
+  activeThread,
+  creatingThread,
+  newThreadTitle,
+  newThreadProvider,
+  newThreadModel,
+  newThreadMode,
+  effectiveNewWorkspace,
+  canUseDedicated,
+  onSelectThread,
+  onNewThreadTitleChange,
+  onNewThreadProviderChange,
+  onNewThreadModelChange,
+  onNewThreadModeChange,
+  onNewThreadWorkspaceChange,
+  onCreateThread,
+  onStatus,
+  onError,
+  onThreadUpdated,
+  onRecoverableCount,
+}: ThreadWorkspaceViewProps) {
+  const [composerOpen, setComposerOpen] = useState(threads.length === 0);
+  const [search, setSearch] = useState('');
+  const [detailTab, setDetailTab] = useState<'conversation' | 'terminal' | 'diff'>('conversation');
+  const [turns, setTurns] = useState<ThreadTurn[]>([]);
+  const [loadingTurns, setLoadingTurns] = useState(false);
+  const [sendingTurn, setSendingTurn] = useState(false);
+  const [promptInput, setPromptInput] = useState('');
+  const [turnError, setTurnError] = useState<string | null>(null);
+
+  const loadTurns = useCallback(async (tid: string) => {
+    setLoadingTurns(true);
+    setTurnError(null);
+    try {
+      const res = await fetchJson<{ turns?: ThreadTurn[] }>(`/api/workbench/threads/${encodeURIComponent(tid)}/turns`);
+      setTurns(Array.isArray(res.turns) ? res.turns : []);
+    } catch (err) {
+      setTurns([]);
+      setTurnError(extractErrorMessage(err));
+    } finally {
+      setLoadingTurns(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTurns(activeThreadId);
+  }, [activeThreadId, loadTurns]);
+
+  const filteredThreads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter((t) =>
+      `${t.title} ${t.branch ?? ''} ${t.provider} ${t.model} ${t.permissionMode}`.toLowerCase().includes(q),
+    );
+  }, [search, threads]);
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    await onCreateThread(e);
+    setComposerOpen(false);
+    setDetailTab('conversation');
+  };
+
+  const handleSendTurn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = promptInput.trim();
+    if (!text) return;
+    setSendingTurn(true);
+    setTurnError(null);
+    try {
+      const res = await fetchJson<{ turns?: ThreadTurn[] }>(
+        `/api/workbench/threads/${encodeURIComponent(activeThreadId)}/turns`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: text }),
+        },
+      );
+      if (Array.isArray(res.turns)) setTurns(res.turns);
+      setPromptInput('');
+      onStatus(`Sent prompt to thread "${activeThread?.title ?? 'Shared workspace'}".`);
+    } catch (err) {
+      setTurnError(extractErrorMessage(err));
+    } finally {
+      setSendingTurn(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid="work-threads-experience">
+      {/* Inline New Thread Composer (collapsible) */}
+      {composerOpen && (
+        <section className="wb-panel rounded-xl border p-4" data-testid="new-thread-composer">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Start a New Coding Thread</h2>
+              <p className="wb-muted text-xs">
+                Creates an isolated git worktree branch (or uses the shared checkout) and opens it directly in the thread detail view.
+              </p>
+            </div>
+            {threads.length > 0 && (
+              <button type="button" className="wb-btn min-h-[34px]" onClick={() => setComposerOpen(false)}>
+                Close
+              </button>
+            )}
+          </div>
+          <form onSubmit={(e) => void handleCreateSubmit(e)} className="flex flex-wrap items-end gap-2">
+            <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs">
+              <span className="wb-muted text-[11px]">Thread title</span>
+              <input
+                type="text"
+                value={newThreadTitle}
+                onChange={(e) => onNewThreadTitleChange(e.target.value)}
+                placeholder="Fix auth flow, refactor sidebar, add tests…"
+                className="wb-input min-h-[38px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="wb-muted text-[11px]">Provider</span>
+              <select
+                value={newThreadProvider}
+                onChange={(e) => onNewThreadProviderChange(e.target.value)}
+                className="wb-input min-h-[38px]"
+              >
+                <option value="claude-cli">claude-cli</option>
+                <option value="codex-cli">codex-cli</option>
+                <option value="gemini-cli">gemini-cli</option>
+                <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
+                <option value="api">api (local / BYOK)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="wb-muted text-[11px]">Model</span>
+              <select
+                value={newThreadModel}
+                onChange={(e) => onNewThreadModelChange(e.target.value)}
+                className="wb-input min-h-[38px]"
+              >
+                <option value="claude-sonnet-4">claude-sonnet-4</option>
+                <option value="gpt-5">gpt-5</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                <option value="grok-4">grok-4</option>
+                <option value="local-model">local-model</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="wb-muted text-[11px]">Mode</span>
+              <select
+                value={newThreadMode}
+                onChange={(e) => onNewThreadModeChange(e.target.value as PermissionModeId)}
+                className="wb-input min-h-[38px]"
+              >
+                {PERMISSION_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="wb-muted text-[11px]">Workspace</span>
+              <select
+                value={effectiveNewWorkspace}
+                onChange={(e) => onNewThreadWorkspaceChange(e.target.value as WorkspaceModeId)}
+                className="wb-input min-h-[38px]"
+              >
+                <option value="dedicated" disabled={!canUseDedicated}>Dedicated worktree (own branch)</option>
+                <option value="shared">Shared project directory</option>
+              </select>
+            </label>
+            <button
+              type="submit"
+              className="wb-btn wb-btn-accent min-h-[38px]"
+              disabled={creatingThread || !newThreadTitle.trim()}
+            >
+              <Plus size={13} aria-hidden="true" />
+              {creatingThread ? 'Creating…' : 'New Thread'}
+            </button>
+          </form>
+        </section>
+      )}
+
+      {/* 2-Pane T3 Layout: Thread List (Left) + Thread Detail Workspace (Right) */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[256px_minmax(0,1fr)]">
+        {/* Left Pane: Thread List View */}
+        <aside className="wb-panel flex flex-col rounded-xl border p-3" aria-label="Coding threads list" data-testid="thread-list-pane">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold">Threads ({threads.length + 1})</span>
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent min-h-[34px] px-2.5"
+              onClick={() => setComposerOpen((v) => !v)}
+              data-testid="toggle-new-thread-btn"
+            >
+              <Plus size={13} aria-hidden="true" />
+              New
+            </button>
+          </div>
+
+          <div className="relative mt-2.5">
+            <Search size={13} className="wb-muted pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2" aria-hidden="true" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter threads…"
+              className="wb-input min-h-[34px] w-full"
+              style={{ paddingLeft: '1.85rem' }}
+              aria-label="Filter threads"
+            />
+          </div>
+
+          <div className="mt-2.5 max-h-[540px] space-y-1.5 overflow-y-auto" role="listbox" aria-label="Available coding threads">
+            <button
+              type="button"
+              role="option"
+              aria-selected={activeThreadId === ACTIVE_WORKSPACE_ID}
+              className="wb-btn wb-nav-item w-full flex-col items-start gap-1 py-2.5"
+              style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => onSelectThread(ACTIVE_WORKSPACE_ID)}
+              data-testid="thread-item-shared"
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="truncate font-semibold">Shared workspace</span>
+                <span className="wb-badge">Checkout</span>
+              </div>
+              <span className="wb-muted flex items-center gap-1 truncate font-mono text-[10px]">
+                <GitBranch size={10} aria-hidden="true" />
+                {workspace?.branch ?? 'main'}
+              </span>
+            </button>
+
+            {filteredThreads.map((t) => {
+              const selected = activeThreadId === t.threadId;
+              return (
+                <button
+                  key={t.threadId}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className="wb-btn wb-nav-item w-full flex-col items-start gap-1 py-2.5"
+                  style={selected ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                  onClick={() => onSelectThread(t.threadId)}
+                  data-testid={`thread-item-${t.threadId}`}
+                >
+                  <div className="flex w-full items-center justify-between gap-1.5">
+                    <span className="truncate font-semibold">{t.title}</span>
+                    <span className="wb-badge shrink-0">{t.workspaceMode === 'dedicated' ? 'Worktree' : 'Shared'}</span>
+                  </div>
+                  <div className="wb-muted flex w-full items-center justify-between gap-1 font-mono text-[10px]">
+                    <span className="flex min-w-0 items-center gap-1 truncate">
+                      <GitBranch size={10} aria-hidden="true" />
+                      <span className="truncate">{t.branch ?? 'shared'}</span>
+                    </span>
+                    <span className="shrink-0">{t.provider}</span>
+                  </div>
+                  <div className="wb-muted flex w-full items-center justify-between text-[10px]">
+                    <span className="truncate">{t.model} · {t.permissionMode}</span>
+                  </div>
+                </button>
+              );
+            })}
+
+            {threads.length === 0 && (
+              <p className="wb-muted px-2 py-3 text-center text-[11px]">
+                No dedicated worktree threads yet. Click <strong>+ New</strong> above to create one.
+              </p>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Pane: Active Thread Detail View */}
+        <section className="space-y-3 min-w-0" aria-label="Active thread detail workspace" data-testid="thread-detail-pane">
+          {/* Active Thread Header + Sub-View Tabs */}
+          <div className="wb-panel rounded-xl border p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-base font-semibold">
+                    {activeThread ? activeThread.title : `Shared workspace · ${workspace?.name ?? 'Repository'}`}
+                  </h3>
+                  <span className="wb-badge">
+                    {activeThread ? `${activeThread.provider} · ${activeThread.model}` : 'Project checkout'}
+                  </span>
+                  {activeThread && <span className="wb-badge">{activeThread.permissionMode}</span>}
+                </div>
+                <p className="wb-muted mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <span className="inline-flex items-center gap-1">
+                    <GitBranch size={11} aria-hidden="true" />
+                    {activeThread?.branch ?? workspace?.branch ?? 'HEAD'}
+                  </span>
+                  <span>·</span>
+                  <span className="truncate">{activeThread?.worktreePath ?? workspace?.workspaceDir ?? 'local workspace'}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                className="wb-btn min-h-[34px]"
+                onClick={() => void loadTurns(activeThreadId)}
+                disabled={loadingTurns}
+                title="Refresh thread history"
+              >
+                <RefreshCw size={13} className={loadingTurns ? 'animate-spin' : ''} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--wb-border)' }} role="tablist" aria-label="Thread detail mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'conversation'}
+                className="wb-btn min-h-[38px]"
+                style={detailTab === 'conversation' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                onClick={() => setDetailTab('conversation')}
+                data-testid="thread-detail-tab-conversation"
+              >
+                <MessageSquare size={13} aria-hidden="true" />
+                Conversation &amp; Prompt ({turns.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'terminal'}
+                className="wb-btn min-h-[38px]"
+                style={detailTab === 'terminal' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                onClick={() => setDetailTab('terminal')}
+                data-testid="thread-detail-tab-terminal"
+              >
+                <Terminal size={13} aria-hidden="true" />
+                Terminal (PTY)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'diff'}
+                className="wb-btn min-h-[38px]"
+                style={detailTab === 'diff' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                onClick={() => setDetailTab('diff')}
+                data-testid="thread-detail-tab-diff"
+              >
+                <FileDiff size={13} aria-hidden="true" />
+                Diff &amp; Review
+              </button>
+            </div>
+          </div>
+
+          {/* Detail Tab 1: Conversation & Prompt */}
+          {detailTab === 'conversation' && (
+            <div className="wb-panel rounded-xl border p-4 space-y-3" data-testid="thread-conversation-panel">
+              {turnError && <div role="alert" className="wb-alert wb-alert-danger">{turnError}</div>}
+
+              <div className="wb-panel-alt max-h-[360px] min-h-[200px] space-y-2.5 overflow-y-auto rounded-lg border p-3">
+                {turns.length === 0 ? (
+                  <div className="py-6 text-center space-y-3">
+                    <p className="text-xs font-medium">
+                      Ready to work in <strong>{activeThread ? threadOptionLabel(activeThread) : 'Shared workspace'}</strong>
+                    </p>
+                    <p className="wb-muted text-xs">
+                      Send a prompt below to log and run work in this thread, open <strong>Terminal (PTY)</strong> for an interactive CLI shell inside this worktree, or inspect changes in <strong>Diff &amp; Review</strong>.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                      {STARTER_PROMPTS.map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          className="wb-btn min-h-[32px] text-[11px]"
+                          onClick={() => setPromptInput(sp)}
+                        >
+                          {sp}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  turns.map((turn) => (
+                    <div
+                      key={turn.id}
+                      className="wb-panel rounded-lg border p-3 text-xs"
+                      style={turn.role === 'user' ? { borderColor: 'var(--wb-accent)' } : undefined}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          {turn.role === 'user' ? 'You' : `${turn.provider ?? 'Thread Assistant'}${turn.model ? ` · ${turn.model}` : ''}`}
+                        </span>
+                        <span className="wb-muted font-mono text-[10px]">
+                          {new Date(turn.createdAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{turn.content}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
+                <textarea
+                  value={promptInput}
+                  onChange={(e) => setPromptInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && promptInput.trim() && !sendingTurn) {
+                      e.preventDefault();
+                      void handleSendTurn(e);
+                    }
+                  }}
+                  rows={3}
+                  placeholder={`Ask or instruct "${activeThread?.title ?? 'Shared workspace'}"… (Ctrl+Enter to send)`}
+                  className="wb-input w-full text-xs leading-relaxed"
+                  data-testid="thread-prompt-input"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[36px]"
+                      onClick={() => setDetailTab('terminal')}
+                    >
+                      <Terminal size={13} aria-hidden="true" />
+                      Launch Worktree Terminal
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[36px]"
+                      onClick={() => setDetailTab('diff')}
+                    >
+                      <FileDiff size={13} aria-hidden="true" />
+                      Inspect Diff
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    className="wb-btn wb-btn-accent min-h-[38px] px-4"
+                    disabled={sendingTurn || !promptInput.trim()}
+                    data-testid="thread-prompt-send-btn"
+                  >
+                    <Send size={13} aria-hidden="true" />
+                    {sendingTurn ? 'Sending…' : 'Send to Thread'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Detail Tab 2: Live Interactive PTY Terminal scoped to this Thread */}
+          {detailTab === 'terminal' && (
+            <PtyAndCompanionPane
+              threadId={activeThreadId}
+              onStatus={onStatus}
+              onError={onError}
+            />
+          )}
+
+          {/* Detail Tab 3: Exact-Tree Diff & Receipt-Gated Publish */}
+          {detailTab === 'diff' && (
+            <WorktreeReviewPane
+              threadId={activeThreadId}
+              thread={activeThread}
+              onStatus={onStatus}
+              onError={onError}
+              onThreadUpdated={onThreadUpdated}
+              onRecoverableCount={onRecoverableCount}
+            />
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
