@@ -489,7 +489,13 @@ function WorkbenchApp() {
           className="wb-status-indicator hidden min-w-0 items-center gap-1.5 text-[11px] xl:flex"
           role="status"
           aria-live="polite"
+          aria-label={
+            permissionDisplay.state === 'known'
+              ? `Permission mode for the selected thread: ${permissionDisplay.label} (read-only)`
+              : `Permission mode: ${permissionDisplay.label} (read-only). ${permissionDisplay.hint}`
+          }
           data-permission-state={permissionDisplay.state}
+          data-permission-mode={permissionDisplay.state === 'known' ? permissionDisplay.modeId : ''}
           title={permissionDisplay.hint}
         >
           <Lock size={11} aria-hidden="true" />
@@ -888,7 +894,7 @@ function WorkbenchApp() {
                             onChange={(e) => setNewThreadWorkspace(e.target.value as WorkspaceModeId)}
                             className="wb-input"
                           >
-                            <option value="dedicated" disabled={!canUseDedicated}>Dedicated worktree</option>
+                            <option value="dedicated" disabled={!canUseDedicated}>Dedicated worktree (own branch)</option>
                             <option value="shared">Shared project directory</option>
                           </select>
                         </label>
