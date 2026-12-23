@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Wed, 23 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v6.4.0: Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Verifier &amp; Final 6.x Legacy Retirement</title>
+      <link>https://agent-os-protocol.com/news/v6.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.4.0.html</guid>
+      <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.4.0 delivers Phase 41 (Sprints 41.0.0–41.0.9, PRs #778–#780, #782–#783, and independent review &amp; fix sprint #784): replaces root DESIGN.md and unifies the entire public website on a zero-CDN shared shell with canonical 11-item navigation, always-visible 320px GitHub access, labeled skip links, focus-trapped site menu dialog, and practical 404 recovery; generates 315 canonical detail pages (142 agents, 142 skills, 31 team presets) plus 4 searchable directory hubs and /features/ with keyboard tablists; adds Public Lobby Home continuity, safe returnTo validation, honest provenance badges, tab-hide Presenter auto-pause, a zero-network client-side What-If calculator, and standalone /wallet/ guide plus custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com; ships the 9-dimension /trust/ ledger, strict-CSP fail-closed WebCrypto /verify/ portal (clearing stale verdicts immediately on edits), canonical /mainnet-proof/, fail-closed /download/ pinned to verified SHA256SUMS.txt, /quickstart/ (Node.js 22.19.0+, npm ci, 4 tracks), misspelling-tolerant /resources/ (45 destinations), and refreshed 6.x Visual Tour captures; and completes the final 6.x cross-surface legacy retirement (DEL-07, DEL-08) by deleting classic agent-os-panel/ (-20,935 lines) and shipping the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects. Moderated human comprehension (W64-01), physical assistive technology (W64-12), physical OS installer execution (W64-10, D01–D14, W01–W15), field RUM (W64-13), local Docker volume-restart rehearsal (W64-17; Linux CI container passed), ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only restriction, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates. Unifying every public page, catalog record, offline proof verifier, download manifest, and hosted workspace on one zero-CDN DESIGN.md foundation — while completely retiring the last classic legacy panel — ensures every visitor, evaluator, and operator encounters one honest, accountable product across web, lobby, wallet, and desktop.</description>
+      <category>v6.4.0</category>
+      <category>Minor Release</category>
+      <category>Website</category>
+      <category>DESIGN.md</category>
+      <category>315-Page Catalog</category>
+      <category>Offline Verifier</category>
+      <category>Zero-Legacy</category>
+      <category>Phase 41</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v6.3.0: Unified 11-Workspace Desktop App, Zero-Orphan 35-View Parity &amp; Desktop Legacy Retirement</title>
       <link>https://agent-os-protocol.com/news/v6.3.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.3.0.html</guid>

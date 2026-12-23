@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.4.0',
+    slug: 'v6.4.0',
+    date: '2026-12-23',
+    phase: 'Phase 41 (Sprints 41.0.0–41.0.9) — Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Offline Verifier, Standalone Hosted Panel & Final 6.x Legacy Retirement',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.4.0: Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Verifier & Final 6.x Legacy Retirement',
+    summary:
+      'v6.4.0 delivers Phase 41 (Sprints 41.0.0–41.0.9, PRs #778–#780, #782–#783, and independent review & fix sprint #784): replaces root DESIGN.md and unifies the entire public website on a zero-CDN shared shell with canonical 11-item navigation, always-visible 320px GitHub access, labeled skip links, focus-trapped site menu dialog, and practical 404 recovery; generates 315 canonical detail pages (142 agents, 142 skills, 31 team presets) plus 4 searchable directory hubs and /features/ with keyboard tablists; adds Public Lobby Home continuity, safe returnTo validation, honest provenance badges, tab-hide Presenter auto-pause, a zero-network client-side What-If calculator, and standalone /wallet/ guide plus custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com; ships the 9-dimension /trust/ ledger, strict-CSP fail-closed WebCrypto /verify/ portal (clearing stale verdicts immediately on edits), canonical /mainnet-proof/, fail-closed /download/ pinned to verified SHA256SUMS.txt, /quickstart/ (Node.js 22.19.0+, npm ci, 4 tracks), misspelling-tolerant /resources/ (45 destinations), and refreshed 6.x Visual Tour captures; and completes the final 6.x cross-surface legacy retirement (DEL-07, DEL-08) by deleting classic agent-os-panel/ (-20,935 lines) and shipping the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects. Moderated human comprehension (W64-01), physical assistive technology (W64-12), physical OS installer execution (W64-10, D01–D14, W01–W15), field RUM (W64-13), local Docker volume-restart rehearsal (W64-17; Linux CI container passed), ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only restriction, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Unifying every public page, catalog record, offline proof verifier, download manifest, and hosted workspace on one zero-CDN DESIGN.md foundation — while completely retiring the last classic legacy panel — ensures every visitor, evaluator, and operator encounters one honest, accountable product across web, lobby, wallet, and desktop.',
+    highlights: [
+      {
+        title: 'Unified DESIGN.md Shell & 315-Page Canonical Catalog (#778, #784)',
+        body: 'Ships shared zero-CDN navigation with 320px GitHub visibility, focus-trapped site menu dialog, 315 generated detail pages (142 agents, 142 skills, 31 teams) across 4 hubs, /features/ keyboard tablists, and race-safe search/retry/pagination recovery verified with zero horizontal overflow across 24 Chromium routes (320px–1440px).',
+      },
+      {
+        title: 'Fail-Closed WebCrypto Verifier, 9-Dimension Trust Ledger & Verified Downloads (#780, #784)',
+        body: 'Replaces static verification claims with an air-gapped connect-src none WebCrypto Ed25519/ES256/FIPS-204/205 verifier that clears stale verdicts on any edit, a 9-dimension /trust/ proof boundary matrix, fail-closed /download/ checksum verification against published SHA256SUMS.txt, Node.js 22.19.0+ /quickstart/, and misspelling-tolerant /resources/ search.',
+      },
+      {
+        title: 'Lobby Continuity, Zero-Network What-If Calculator & Wallet OG Isolation (#779, #783)',
+        body: 'Connects Public Lobby back to the homepage with safe returnTo checks, tab-hide Presenter auto-pause, an isolated client-side What-If calculator (0 network calls), standalone /wallet/ role guide (0 secret inputs), and custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com.',
+      },
+      {
+        title: 'Final 6.x Cross-Surface Legacy Retirement & Standalone Modern Hosted Panel (#782, #784)',
+        body: 'Permanently deletes classic agent-os-panel/ (-20,935 lines), relocates canonical catalog data and embeddable UI Assist widget, ships the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects, refreshes 18 dark-mode 6.x Visual Tour captures, and wires 8 permanent verify-phase41 gates into verify-all.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39 && npm run verify-phase38',
+    tags: ['v6.4.0', 'Minor Release', 'Website', 'DESIGN.md', '315-Page Catalog', 'Offline Verifier', 'Zero-Legacy', 'Phase 41'],
+  },
+  {
     version: '6.3.0',
     slug: 'v6.3.0',
     date: '2026-12-23',
