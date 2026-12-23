@@ -32,7 +32,7 @@
     "developer-tools"
   ],
   "scripts": {
-    "agent-os-panel": "tsx agent-os/scripts/agent-os-panel-server.ts",
+    "agent-os-panel": "node scripts/ensure-workbench-ui.mjs && tsx agent-os/scripts/agent-os-panel-server.ts",
     "website": "tsx apps/website/server.ts",
     "wallet-signer": "tsx apps/wallet-signer/server.ts",
     "build-wallet-signer": "node scripts/build-wallet-signer-bundle.mjs",
