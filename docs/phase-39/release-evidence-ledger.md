@@ -5,7 +5,7 @@
 
 [Phase overview](README.md) · [Execution Order](execution.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Permanent UX Standard](../ux-standard.md)
 
-- **Target Release:** `v6.2.0` (Implementation complete on `6.1.0` frozen version — STOP before `v6.2.0` version bump, tag, publication, or announcement)
+- **Target Release:** `v6.2.0` (Release PR cutting `v6.2.0` after independent review `#769` merged at `61abf9a0`, live deployment `51194579725`, and 14/14 live post-deploy probe)
 - **Implementation Baseline:** `v6.1.0` (`8dfc9e56`, includes Phase 38 `#752`–`#765` and Priority 1 PR `#754`)
 - **Interactive Design Reference:** `Agent_OS_6.2.0_Hosted_Experience_Lab.html` (22 archived exploration screenshots covering Desktop/Mobile Lobby, Guest/Member/Owner Panel roles, all 7 connection/recovery scenarios, and 5-chapter Presenter Mode)
 - **Draft PR #647 Status:** Frozen / untouched
@@ -27,16 +27,16 @@
 | `39.0.2` | Redesign the public Lobby for observation | PR `#766` (`836115a7`) | Merged | `ci_verified` | Zero-CDN 2×2 observation grid, separated telemetry, AccessibleModal Lobby directory & Featured Task, human-readable timeline |
 | `39.0.3` | Redesign the Panel by role | PR `#767` (`e694d48c`) | Merged | `ci_verified` | `verify-phase39-role-rbac` (6-role `/session/capabilities`, server-side `401`/`403` enforcement, 4/5/8 hosted tabs, zero guest wallet warning) |
 | `39.0.4` | Simplify navigation & day-to-day work | PR `#767` (`e694d48c`) | Merged | `ci_verified` | Safe same-origin deep links, hosted vs local capability labels, `<details>` raw JSON, `/panel/?legacy=1` preserved, `verify-phase37-panel-csp-xss` (7/7) |
-| `39.0.5` | Build a meeting-ready demonstration | `feat/phase-39-presenter-probe-handover-5-6` | Implemented | `ci_verified` | `verify-phase39-presenter-and-nav` (5-chapter Presenter Mode, 0/7 private canary leaks, zero silent substitution, explicit `• SAMPLE REPLAY`, keyboard & reduced motion) |
-| `39.0.6` | Verify and monitor | `feat/phase-39-presenter-probe-handover-5-6` | Implemented | `ci_verified` | `verify-phase39-post-deploy-probe` (14/14 checks independent of `/health`), real Chromium desktop/mobile check, [codex-handover.md](codex-handover.md) |
+| `39.0.5` | Build a meeting-ready demonstration | PR `#768` (`542fcbf8`) + `#769` (`61abf9a0`) | Merged | `deployed_verified` | `verify-phase39-presenter-and-nav` (5-chapter Presenter Mode, 0/7 private canary leaks, zero silent substitution, explicit `• SAMPLE REPLAY`, keyboard & reduced motion) |
+| `39.0.6` | Verify and monitor | PR `#768` (`542fcbf8`) + `#769` (`61abf9a0`) | Merged | `deployed_verified` | `verify-phase39-post-deploy-probe` (14/14 live checks on `https://lobby.agent-os-protocol.com` at `61abf9a0`), real Chromium desktop/mobile review, [codex-handover.md](codex-handover.md) |
 
 ## 3. Release Gates (`v6.2.0`)
 
 | Gate | Status | Condition |
 |---|---|---|
 | **Gate 1: Planning PR Review** | `completed` | PR `#756` merged on `main` |
-| **Gate 2: Independent UX Review vs. Experience Lab** | `independently_reviewed` | Astra / Codex independent comparison of implemented Lobby, Panel roles, recovery states, and Presenter Mode against `Agent_OS_6.2.0_Hosted_Experience_Lab.html` |
-| **Gate 3: Post-Deploy Browser Check & Release Authorization** | `held` | Strictly halted — requires Gate 2 completion, fix sprint, live probe, and explicit owner sign-off before `v6.2.0` bump/publish |
+| **Gate 2: Independent UX Review vs. Experience Lab** | `independently_reviewed` | Astra / Codex independent comparison & fix PR `#769` (`61abf9a0`) merged green (99 Chromium checks across 54 layout states) |
+| **Gate 3: Post-Deploy Browser Check & Release Authorization** | `completed` | Live deploy `51194579725` verified (`61abf9a0`), 14/14 live probe passed, and owner explicitly authorized `v6.2.0` cut & publication |
 
 ## Independent browser review against the hosted Experience Lab
 

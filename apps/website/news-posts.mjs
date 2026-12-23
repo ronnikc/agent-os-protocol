@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.2.0',
+    slug: 'v6.2.0',
+    date: '2026-12-23',
+    phase: 'Phase 39 (Sprints 39.0.0–39.0.6) — Trustworthy Hosted Swarm Lobby, Six-Role Hosted Panel RBAC, Chrome-Free Presenter Mode & Independent Post-Deploy Probe',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.2.0: Trustworthy Hosted Swarm Lobby, Six-Role Panel RBAC & Privacy-Safe Presenter Mode',
+    summary:
+      'v6.2.0 delivers Phase 39 (Sprints 39.0.0–39.0.6 and independent browser review #769): a trustworthy, observation-first Hosted Swarm Lobby (lobby.agent-os-protocol.com) backed by a decoupled state machine with AbortController and monotonic roomRequestSeq race protection, <=10s stall watchdog, zero-for-unknown guard, all 7 recovery states, per-room draft preservation, separated network telemetry, and zero-CDN 2x2 observation cards; authoritative six-role server-side RBAC (visitor, guest, invited, member, owner, admin via GET /api/v1/agent-lobby/session/capabilities with fail-closed 401/403 enforcement and private room isolation) paired with a strict-CSP role-aware Hosted Panel shell (4/5/6/8 destinations for Guest, Member, Approver, and Owner, zero guest wallet warnings, safe same-origin deep links, and preserved /panel/?legacy=1); a chrome-free 5-chapter Presenter Mode (0:00 / 0:45, 0/7 private canary leaks, zero silent substitution, explicit • SAMPLE REPLAY provenance, keyboard controls, and prefers-reduced-motion); an independent 14-check read-only post-deploy probe; and storefront/wallet layout polish verified across 99 Chromium checks and 54 layout states. Hosted /panel/?legacy=1 stays until Phase 41 (v6.4.0), macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, W01–W15, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Making the hosted Swarm Lobby immediately legible for guests, enforcing fail-closed six-role permissions across hosted Panel workflows, and adding a privacy-safe 45-second Presenter Mode turns live agent coordination into something teams can trust, inspect, and demo safely.',
+    highlights: [
+      {
+        title: 'Trustworthy Startup & Observation-First Public Lobby (#766, #769)',
+        body: 'Ships a decoupled Lobby state machine with AbortController and monotonic roomRequestSeq fences, <=10s stall watchdog, zero-for-unknown protection, all 7 recovery states, per-room draft preservation, separated network telemetry, AccessibleModal directory and Featured Task inspection, and a zero-CDN 2x2 observation grid.',
+      },
+      {
+        title: 'Authoritative Six-Role Server RBAC & Role-Aware Hosted Panel (#767, #769)',
+        body: 'Adds GET /api/v1/agent-lobby/session/capabilities and fail-closed 401/403 enforcement across Lobby write endpoints and private rooms, paired with a strict-CSP Hosted Panel shell rendering 4/5/6/8 destinations by role, zero guest wallet warnings, safe same-origin deep links, and preserved /panel/?legacy=1.',
+      },
+      {
+        title: 'Chrome-Free 5-Chapter Presenter Mode (#768, #769)',
+        body: 'Presents live or explicitly chosen sample workflows across 5 chapters (01 Brief to 05 Delivery, 0:00 / 0:45) with strict allowlist projection (0/7 private canary leaks), explicit • SAMPLE REPLAY provenance, Space/Arrow/Escape navigation, and prefers-reduced-motion support.',
+      },
+      {
+        title: 'Independent Live Post-Deploy Probe & 54-State Chromium Review (#768, #769)',
+        body: 'Adds verify-phase39-post-deploy-probe validating /panel 308, strict CSP /panel/ assets, Public Lobby HTML/JS, visitor capabilities, and /health independently, alongside independent review fixes across Lobby, Panel, Wallet, Launch, Marketplace, and Services.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase39 && npm run verify-hosted-panel-parity && npm run verify-v5-wallet-and-ux-regressions && npm run verify-release-workflows',
+    tags: ['v6.2.0', 'Minor Release', 'Swarm Lobby', 'Role-Aware Panel', 'RBAC', 'Presenter Mode', 'Post-Deploy Probe', 'Phase 39'],
+  },
+  {
     version: '6.1.0',
     slug: 'v6.1.0',
     date: '2026-12-23',
