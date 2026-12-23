@@ -670,6 +670,43 @@ function renderMintPanel() {
   }
 }
 
+let spendRevision = 0;
+
+// Keep the previous signed policy and its history on the signer. A different
+// agent starts with an empty local draft and must explicitly select a policy.
+function detachSpendDraft() {
+  spendRevision++;
+  launcherState.spendDetached = true;
+  launcherState.activeBudgetId = '';
+  launcherState.activePolicyVersion = 0;
+  launcherState.activeSignedPolicy = null;
+  launcherState.mintProof = null;
+  for (const id of ['cap-per-tx', 'cap-per-day', 'cap-auto-max', 'cap-max-fee']) {
+    if ($(id)) $(id).value = '0';
+  }
+  for (const id of ['allowed-sellers', 'allowed-services', 'cap-total', 'cap-max-orders', 'spend-expiry-days', 'spend-expiry-custom']) {
+    if ($(id)) $(id).value = '';
+  }
+  for (const id of ['cap-total-unlimited', 'cap-orders-unlimited']) {
+    if ($(id)) $(id).checked = false;
+  }
+  for (const id of ['spend-seller-scope', 'spend-service-scope']) {
+    if ($(id)) $(id).value = 'allowlist';
+  }
+  if ($('spend-approval-mode')) $('spend-approval-mode').value = 'browse_only';
+  if ($('spend-expiry-keep-opt')) $('spend-expiry-keep-opt').hidden = true;
+  if ($('spend-expiry-custom')) $('spend-expiry-custom').hidden = true;
+  if ($('spend-expiry-preview')) $('spend-expiry-preview').textContent = 'Select an expiry before signing.';
+  const pill = $('spend-policy-status-pill');
+  if (pill) {
+    pill.textContent = 'Unsigned Draft (Browse Only)';
+    pill.classList.remove('ok');
+  }
+  if ($('spend-policy-feedback')) {
+    $('spend-policy-feedback').textContent = 'Agent changed. Browse Only is active. Refresh a matching signed budget or sign new limits. Previous policies remain on the signer.';
+  }
+}
+
 function updateAgentDid() {
   const slug = sanitizeAgentSlug($('agent-slug')?.value || $('agent-name')?.value);
   if ($('agent-slug')) $('agent-slug').value = slug;
@@ -1123,6 +1160,7 @@ function saveProfileToLocalStorage() {
       spendAssetRail: $('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6',
       activeBudgetId: launcherState.activeBudgetId || '',
       activePolicyVersion: Number(launcherState.activePolicyVersion || 0),
+      spendDetached: Boolean(launcherState.spendDetached),
       modelProvider: $('model-provider')?.value || 'openai',
       modelId: $('model-id')?.value || 'gpt-4o-mini',
       reasoningEffort: $('model-effort')?.value || 'auto',
@@ -1153,7 +1191,8 @@ function restoreProfileFromLocalStorage() {
     if (p.template && $('agent-template')) $('agent-template').value = p.template;
     if (p.instructions && $('agent-instructions')) $('agent-instructions').value = p.instructions;
     if (typeof p.spendAssetRail === 'string' && $('spend-asset-rail')) $('spend-asset-rail').value = p.spendAssetRail;
-    if (typeof p.activeBudgetId === 'string' && p.activeBudgetId) launcherState.activeBudgetId = p.activeBudgetId;
+    launcherState.spendDetached = p.spendDetached === true;
+    if (!launcherState.spendDetached && typeof p.activeBudgetId === 'string' && p.activeBudgetId) launcherState.activeBudgetId = p.activeBudgetId;
     if (Number.isFinite(Number(p.activePolicyVersion)) && Number(p.activePolicyVersion) > 0) {
       launcherState.activePolicyVersion = Number(p.activePolicyVersion);
     }
@@ -2145,6 +2184,7 @@ function readConfigFromForm() {
   return {
     agentName: $('agent-name')?.value?.trim() || 'Personal Agent',
     agentSlug: $('agent-slug')?.value?.trim() || 'my-personal-agent',
+    spendingScopeResetOnRename: Boolean(launcherState.spendDetached),
     agentDid: launcherState.agentDid,
     template: $('agent-template')?.value || 'research-shopping',
     instructions: $('agent-instructions')?.value?.trim() || '',
@@ -2849,6 +2889,7 @@ function initLauncher() {
 
   ['agent-name', 'agent-slug', 'cap-per-tx', 'cap-per-day', 'cap-auto-max', 'allowed-sellers', 'agent-instructions'].forEach((id) => {
     $(id)?.addEventListener('input', () => {
+      if (id === 'agent-name' || id === 'agent-slug') detachSpendDraft();
       updateAgentDid();
       renderX402Directory();
       saveProfileToLocalStorage();
@@ -4098,6 +4139,8 @@ function initLauncher() {
   function applySpendBudgetSummaryUi(data) {
     if (!data?.budget) return;
     const pol = data.budget.policy || {};
+    if (!pol.agentDid || pol.agentDid !== launcherState.agentDid) return;
+    launcherState.spendDetached = false;
     launcherState.activeBudgetId = data.budget.budgetId || launcherState.activeBudgetId;
     launcherState.activePolicyVersion = Number(pol.version || launcherState.activePolicyVersion || 1);
     const serverFrozen = Boolean(data.budget.frozen);
@@ -6052,6 +6095,8 @@ function initLauncher() {
   $('btn-refresh-paired-devices')?.addEventListener('click', () => { void refreshPairedDevicesUi(true); });
 
   async function refreshLiveSpendBudget(interactive = true) {
+    if (launcherState.spendDetached && !interactive) return;
+    const revision = spendRevision;
     const fb = $('spend-policy-feedback');
     const budgetId = launcherState.activeBudgetId || '';
     try {
@@ -6067,6 +6112,7 @@ function initLauncher() {
           interactive,
         );
         const listData = await listRes.json().catch(() => ({}));
+        if (revision !== spendRevision) return;
         if (!listRes.ok || !listData?.ok) {
           if (interactive && fb) {
             fb.style.color = '#fca5a5';
@@ -6083,9 +6129,7 @@ function initLauncher() {
             (b) =>
               b?.budget?.policy?.agentDid === cfgNow.agentDid &&
               (!desiredPayer || b?.budget?.policy?.payerAddress === desiredPayer),
-          ) ||
-          budgetsList.find((b) => desiredPayer && b?.budget?.policy?.payerAddress === desiredPayer) ||
-          (budgetsList.length === 1 ? budgetsList[0] : null);
+          );
         if (!matched) {
           if (interactive && fb) {
             fb.style.color = 'var(--color-text-muted)';
@@ -6106,6 +6150,7 @@ function initLauncher() {
         interactive,
       );
       const data = await res.json().catch(() => ({}));
+      if (revision !== spendRevision) return;
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       applySpendBudgetSummaryUi(data);
     } catch (err) {
@@ -6347,6 +6392,11 @@ function initLauncher() {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (cfg.agentDid !== launcherState.agentDid || cfg.agentName !== readConfigFromForm().agentName) {
+        if (fb) fb.textContent = 'Policy saved for the previous agent. Refresh that agent to inspect its budget.';
+        return;
+      }
+      launcherState.spendDetached = false;
       launcherState.activeBudgetId = budgetId;
       launcherState.activePolicyVersion = nextVersion;
       saveProfileToLocalStorage();

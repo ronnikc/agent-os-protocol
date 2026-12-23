@@ -18,12 +18,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
-const TSX_CLI = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 async function startPanel(userDataDir: string): Promise<{ proc: ChildProcess; baseUrl: string }> {
   const proc = spawn(
     process.execPath,
-    [TSX_CLI, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', '0'],
+    ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', '0'],
     { cwd: REPO_ROOT, env: { ...process.env, AGENT_OS_USER_DATA_DIR: userDataDir, AGENT_OS_APP_RESOURCES_DIR: REPO_ROOT }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   const baseUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
@@ -128,10 +127,38 @@ async function main() {
     assert.equal((await action('recover')).status, 409);
     console.log('  [PASS] 40.0.4-2: No implicit agent, artifact or recovery without an eligible run');
 
+    // Phase 42 C14/X09. Use the real local store across the same restart as the task.
+    const mode = await (await fetch(base1 + '/api/mode')).json() as { lobby_id: string };
+    const file = { name: 'sample.bin', sizeBytes: 4, base64: Buffer.from([0, 255, 1, 2]).toString('base64') };
+    const message = {
+      client_message_id: 'file-' + crypto.randomUUID(), lobby_id: mode.lobby_id, room_id: 'general',
+      content: 'Review sample', to: 'reviewer', local_file: file,
+    };
+    const postFile = (base: string, override = {}) => fetch(base + '/api/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...message, ...override }),
+    });
+    assert.equal((await postFile(base1, { lobby_id: 'another-lobby' })).status, 409);
+    assert.equal((await postFile(base1, { local_file: { ...file, sizeBytes: 42 } })).status, 400);
+    assert.equal((await postFile(base1)).status, 200);
     await stopPanel(proc1);
     proc1 = null;
     const second = await startPanel(userDataDir);
     proc2 = second.proc;
+    const again = await postFile(second.baseUrl);
+    assert.equal((await again.json() as { recovered: boolean }).recovered, true);
+    assert.equal((await postFile(second.baseUrl, { to: 'all' })).status, 409);
+    const list = await (await fetch(second.baseUrl + '/api/messages?room_id=general')).json() as {
+      messages: Array<{ message_id: string; to_agent_id: string; local_file?: { name: string; sizeBytes: number } }>;
+    };
+    const sent = list.messages.filter((m) => m.message_id === message.client_message_id);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to_agent_id, 'reviewer');
+    assert.deepEqual(sent[0].local_file, { name: file.name, sizeBytes: file.sizeBytes });
+    const lookup = new URLSearchParams({ lobby_id: message.lobby_id, attachment_id: message.client_message_id });
+    const getFile = (room: string) => fetch(second.baseUrl + '/api/messages?' + lookup + '&room_id=' + room);
+    assert.equal((await getFile('other')).status, 404);
+    assert.deepEqual(await (await getFile('general')).json(), file);
+    console.log('  [PASS] C14/X09 local file and target survived restart, exact replay yielded one message');
     const reopenedList = (await (await fetch(`${second.baseUrl}/api/desktop/tasks`)).json()) as { items: Array<{ id: string; title: string; status: string }> };
     assert.ok(reopenedList.items.some((t) => t.id === job.id && t.title === 'Custom Vendor Audit' && t.status === 'Cancelled'), 'Task must reopen identically after restart');
     console.log('  [PASS] 40.0.4-3: Exact task persistence & reopen after full runtime restart verified');

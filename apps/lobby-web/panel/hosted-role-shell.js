@@ -351,6 +351,16 @@ function renderSection(m) {
   }
 }
 
+export function hostedDecisionPayload(decision, termsDigest) {
+  if (!['approved', 'rejected'].includes(decision) || !/^[0-9a-f]{64}$/i.test(termsDigest)) return null;
+  return { decision, expected_terms_digest: termsDigest };
+}
+
+export function decisionMatchesReview(record, requestId, payload) {
+  return Boolean(payload && record?.request_id === requestId &&
+    record.terms_digest === payload.expected_terms_digest && record.status === payload.decision);
+}
+
 function rowHtml(row, m) {
   switch (m.tab) {
     case 'agents':
@@ -361,17 +371,24 @@ function rowHtml(row, m) {
     case 'activity':
       return formatPanelActivityHtml(row);
     case 'messages':
-      return `<article><h3>${esc(row.from_name || row.sender_name || row.from || 'Team')}</h3><p class="p39-output">${esc(row.content)}</p></article>`;
+      return `<article><h3>${esc(row.from_name || row.sender_name || row.from_agent_id || row.from || 'Team')}</h3>
+        <p class="p39-output">${esc(row.content)}</p>
+        ${row.attachment?.file_name ? `<p>Shared file · ${esc(row.attachment.file_name)}</p>` : ''}</article>`;
     case 'approvals': {
       const reqId = esc(row.request_id || row.id || '');
       const termsDigest = esc(row.terms_digest || row.termsDigest || '');
       const digestAttr = termsDigest ? ` data-terms-digest="${termsDigest}"` : '';
-      const digestLine = termsDigest ? `<p class="p39-tech-details">Terms digest: <code>${termsDigest}</code></p>` : '';
+      const reviewable = hostedDecisionPayload('approved', termsDigest);
+      const digestLine = reviewable
+        ? `<p class="p39-tech-details">Terms digest: <code>${termsDigest}</code></p>`
+        : '<p>Request terms unavailable. Refresh before deciding.</p>';
       const actions =
-        m.permissions?.canApprove && reqId
+        m.permissions?.canApprove && reqId && reviewable
           ? `<div class="p39-hosted-actions">${button('approve-req', 'Approve', true, `data-req-id="${reqId}"${digestAttr}`)}${button('reject-req', 'Reject', false, `data-req-id="${reqId}"${digestAttr}`)}</div>`
           : '';
-      return `<article><h3>${esc(row.title || 'Request')}</h3><p>${esc(row.description)}</p>${digestLine}
+      return `<article><h3>${esc(row.title || 'Request')}</h3><p>${esc(row.description)}</p>
+        <p>Requested by ${esc(row.agent_id || row.from_agent_id || 'Unknown agent')}</p>
+        ${row.terms ? `<pre class="p39-output">${esc(JSON.stringify(row.terms, null, 2))}</pre>` : ''}${digestLine}
         ${badge(label(row.status))}${actions}</article>`;
     }
     case 'team':
@@ -455,12 +472,13 @@ function openSignInDialog(root, roomId, reload) {
   dialog.showModal();
 }
 
-function openComposer(root, model, kind, drafts, reload, readSession) {
+function openComposer(root, model, kind, drafts, reload, readSession, accessChanged) {
   const { room, session, permissions, agents, rows } = model;
   const task = kind === 'new-task';
   const access = kind === 'access';
   const invite = kind === 'invite';
   const integ = kind === 'integrations-save';
+  const canUpload = kind === 'message' && permissions.canManageTeam && ['owner', 'admin'].includes(model.role);
   if (
     !(task
       ? permissions.canCreateTask
@@ -519,6 +537,8 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
     <h2 id="composer-title">${esc(titleText)}</h2>
     <p>${esc(room.name)} · ${room.visibility === 'public' ? 'Public' : 'Private'} workspace</p>
     ${bodyFields}
+    ${canUpload ? `<label>Optional shared file (up to 512 KB)<input type="file" data-shared-file></label>
+      <p role="status" data-file-preview></p>${button('remove-file', 'Remove file')}` : ''}
     <p role="alert"></p><div class="p39-hosted-actions">
     <button class="p39-btn-primary" type="submit" ${task && !roster.length ? 'disabled' : ''}>${esc(submitLabel)}</button>
     ${button('cancel', 'Cancel')}</div></form>`;
@@ -528,6 +548,31 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
   const cancel = form.querySelector('[data-action=cancel]');
   const notice = form.querySelector('[role=alert]');
   const saved = drafts.get(key) || {};
+  const upload = form.querySelector('[data-shared-file]');
+  const remove = form.querySelector('[data-action=remove-file]');
+  if (upload) {
+    const preview = form.querySelector('[data-file-preview]');
+    remove.hidden = true;
+    upload.onchange = () => {
+      const file = upload.files[0];
+      notice.textContent = '';
+      if (file && (!file.size || file.size > 512 * 1024)) {
+        upload.value = '';
+        notice.textContent = 'Choose a non-empty file up to 512 KB.';
+      }
+      const selected = upload.files[0];
+      remove.hidden = !selected;
+      preview.textContent = selected
+        ? `${selected.name} · ${selected.size} bytes. Everyone in this workspace can read the message. The file will also be added to the shared Knowledge Base.`
+        : '';
+      submit.textContent = selected ? 'Share file and send message' : submitLabel;
+    };
+    remove.onclick = () => {
+      upload.value = '';
+      upload.onchange();
+      upload.focus();
+    };
+  }
   for (const control of form.elements) {
     if (control.name && saved[control.name]) control.value = saved[control.name];
   }
@@ -572,24 +617,41 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
             ? { label: String(input.label || '').trim() }
             : { ...input, message_type: 'chat' };
     const caption = submit.textContent;
+    const file = upload?.files[0];
+    if (upload) upload.disabled = remove.disabled = true;
     submit.disabled = cancel.disabled = true;
     submit.textContent = 'Saving…';
     notice.textContent = '';
     try {
-      await request(model.base + path, session, AbortSignal.timeout(12000), body, integ ? 'PUT' : 'POST');
+      if (file) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!dialog.isConnected || readSession()?.token !== session.token) return reload();
+        if (bytes.length !== file.size || bytes.length > 512 * 1024 || !bytes.length) {
+          throw Object.assign(new Error('File changed'), { status: 400 });
+        }
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        const result = await request(model.base + 'messages/upload', session, AbortSignal.timeout(12000), {
+          content: input.content, file_name: file.name, mime_type: file.type || 'application/octet-stream',
+          file_content: btoa(binary),
+        });
+        if (!result?.message?.message_id || !result.message.attachment?.kb_job_id) throw new Error('Unconfirmed upload');
+      } else {
+        await request(model.base + path, session, AbortSignal.timeout(12000), body, integ ? 'PUT' : 'POST');
+      }
       drafts.delete(key);
       if (!dialog.isConnected) return;
       dialog.close();
-      void reload(task ? 'Task assigned.' : access ? 'Access updated.' : invite ? 'Invitation created.' : integ ? 'Integration settings saved.' : 'Message sent.');
+      void reload(task ? 'Task assigned.' : access ? 'Access updated.' : invite ? 'Invitation created.' : integ ? 'Integration settings saved.' :
+        file ? 'Message sent. Shared file queued for Knowledge Base processing.' : 'Message sent.');
     } catch (error) {
       cancel.disabled = false;
       submit.textContent = caption;
       if ([401, 403].includes(error.status)) {
-        // Phase 42 B05: Revoked membership clears private drafts & stale session immediately before re-entry.
-        drafts.clear();
-        try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
-        notice.textContent = 'Access changed. Private drafts were cleared — close this dialog and sign in again.';
+        dialog.close();
+        accessChanged(session);
       } else if (error.status === 400 || error.status === 409) {
+        if (upload) upload.disabled = remove.disabled = false;
         notice.textContent = 'Check your input and the current workspace before submitting.';
         submit.disabled = false;
       } else {
@@ -610,10 +672,19 @@ export async function initHostedRolePanelShell(readSession) {
   document.title = 'Hosted Panel | Agent OS Protocol';
 
   const drafts = new Map();
+  let draftOwner;
   let pending;
   let model;
   let revision = 0;
   let legacyNoticeDismissed = false;
+
+  function accessChanged(session) {
+    drafts.clear();
+    if (session?.token && readSession()?.token === session.token) {
+      try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
+    }
+    void refresh('Access changed. Private drafts were cleared. Check your current workspace before continuing.');
+  }
 
   function navigate(href) {
     history.pushState(null, '', href);
@@ -642,6 +713,7 @@ export async function initHostedRolePanelShell(readSession) {
     const btn = event.target.closest('button');
     const action = btn?.dataset.action;
     if (!action) return;
+    if (model && readSession()?.token !== model.session?.token) return void refresh();
     if (action === 'refresh') void refresh();
     if (action === 'signin') signInOrOut();
     if (action === 'dismiss-legacy-notice') {
@@ -658,24 +730,47 @@ export async function initHostedRolePanelShell(readSession) {
       navigate('/panel/');
     }
     if (model && ['new-task', 'access', 'message', 'invite', 'integrations-save'].includes(action)) {
-      openComposer(root, model, action, drafts, refresh, readSession);
+      openComposer(root, model, action, drafts, refresh, readSession, accessChanged);
     }
     if (model && action === 'stop-all' && model.permissions?.canStopAll) {
       btn.disabled = true;
-      void request(model.base + 'stop-all', model.session, AbortSignal.timeout(12000), {})
+      const { session } = model;
+      void request(model.base + 'stop-all', session, AbortSignal.timeout(12000), {})
         .then(() => refresh('Workspace agents paused.'))
-        .catch(() => refresh('Unable to pause workspace agents. Check access and retry.'));
+        .catch((err) => [401, 403].includes(err.status) ? accessChanged(session) : refresh('Unable to confirm the pause. Check workspace activity.'));
     }
     if (model && (action === 'approve-req' || action === 'reject-req') && model.permissions?.canApprove) {
       const reqId = btn.getAttribute('data-req-id');
-      if (!reqId) return;
+      if (!reqId || btn.disabled) return;
       const termsDigest = btn.getAttribute('data-terms-digest') || '';
-      btn.disabled = true;
       const decision = action === 'approve-req' ? 'approved' : 'rejected';
-      const payload = termsDigest ? { decision, terms_digest: termsDigest } : { decision };
-      void request(model.base + 'approvals/' + encodeURIComponent(reqId) + '/decide', model.session, AbortSignal.timeout(12000), payload)
-        .then(() => refresh(`Request ${decision}.`))
-        .catch(() => refresh('Unable to record decision. Refresh and verify request state.'));
+      const payload = hostedDecisionPayload(decision, termsDigest);
+      if (!payload) return void refresh('Refresh the request terms before deciding.');
+      const { base, session } = model;
+      btn.closest('article').querySelectorAll('button').forEach((control) => { control.disabled = true; });
+      void request(base + 'approvals/' + encodeURIComponent(reqId) + '/decide', session, AbortSignal.timeout(12000), payload)
+        .then((result) => {
+          if (!btn.isConnected) return;
+          const recorded = result?.request;
+          const confirmed = result?.ok && decisionMatchesReview(recorded, reqId, payload);
+          return refresh(confirmed ? `Request ${decision}. Reference ${reqId}.`
+            : 'Decision unconfirmed. Check the request receipt before retrying.');
+        })
+        .catch(async (err) => {
+          if (!btn.isConnected) return;
+          if ([401, 403].includes(err.status)) return accessChanged(session);
+          // If the reply was lost, read the original record once. Never replay the decision.
+          if (!err.status || err.status >= 500) {
+            const record = await request(base + 'requests/' + encodeURIComponent(reqId) + '/receipt',
+              session, AbortSignal.timeout(8000)).catch(() => null);
+            if (!btn.isConnected) return;
+            if (record?.ok && decisionMatchesReview(record, reqId, payload)) {
+              return refresh(`Recovered request status · ${decision}. Reference ${reqId}.`);
+            }
+          }
+          return refresh(err.status === 409 ? 'The request changed. Review its current terms before deciding.'
+            : 'Decision unconfirmed. Check the request receipt before retrying.');
+        });
     }
   });
 
@@ -689,6 +784,8 @@ export async function initHostedRolePanelShell(readSession) {
     if (route.section === 'apps') route.section = 'integrations';
     if (route.section === 'requests') route.section = 'approvals';
     const session = readSession();
+    if (session?.token !== draftOwner) drafts.clear();
+    draftOwner = session?.token;
     const selected = new URLSearchParams(location.search).get('lobby');
     const back = `<a class="p39-btn-secondary" href="${esc(route.returnTo)}">Back to Lobby</a>`;
     model = null;
@@ -713,6 +810,7 @@ export async function initHostedRolePanelShell(readSession) {
       const tabs = hostedTabs(caps);
       const role = caps.authenticated ? caps.role : 'guest';
       const reader = ['guest', 'visitor', 'invited'].includes(role);
+      if (reader) drafts.clear();
       const permissions = reader ? {} : caps.permissions;
       const tab = tabs.find((t) => t.id === route.section)?.id;
       const link = (section, text, item) =>
@@ -721,7 +819,10 @@ export async function initHostedRolePanelShell(readSession) {
       const [data, pendingRows] = await Promise.all([
         dataFor(tab, load),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
-          ? load('requests/pending', 'requests').catch(() => null)
+          ? load('requests/pending', 'requests').catch((error) => {
+              if ([401, 403].includes(error.status)) throw error;
+              return null;
+            })
           : null,
       ]);
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
@@ -803,7 +904,9 @@ export async function initHostedRolePanelShell(readSession) {
       if ([401, 403].includes(error.status)) {
         // Phase 42 B05: Revoked/expired access clears private drafts and evicts stale session immediately.
         drafts.clear();
-        try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
+        if (session?.token && readSession()?.token === session.token) {
+          try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
+        }
       }
       const issue = describeRoleAccessError(error.status);
       root.innerHTML = `<h1>${esc(issue.headline)}</h1><p role="alert">${
@@ -819,6 +922,9 @@ export async function initHostedRolePanelShell(readSession) {
   }
 
   window.addEventListener('popstate', () => void refresh());
+  window.addEventListener('storage', (event) => {
+    if (event.key === null || event.key === 'agentos.hosted.session') void refresh();
+  });
   window.addEventListener('hashchange', () => void refresh());
   await refresh();
 }

@@ -8,6 +8,13 @@ const SHELL_CACHE = 'agent-os-companion-v2';
 const SHELL_ASSETS = Object.freeze(['/companion.html', '/manifest.webmanifest', '/styles.css', '/favicon.svg']);
 const SHELL_ALLOWLIST = new Set(SHELL_ASSETS);
 
+async function clearPreviousCompanionCaches() {
+  const keys = await caches.keys();
+  await Promise.all(keys
+    .filter((key) => key.startsWith('agent-os-companion-') && key !== SHELL_CACHE)
+    .map((key) => caches.delete(key)));
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE).then((cache) => cache.addAll([...SHELL_ASSETS])).then(() => self.skipWaiting()),
@@ -15,20 +22,12 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))),
-    ).then(() => self.clients.claim()),
-  );
+  event.waitUntil(clearPreviousCompanionCaches().then(() => self.clients.claim()));
 });
 
 self.addEventListener('message', (event) => {
   if (event?.data?.type === 'CLEAR_PRIVATE_STATE') {
-    event.waitUntil(
-      caches.keys().then((keys) =>
-        Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))),
-      ),
-    );
+    event.waitUntil(clearPreviousCompanionCaches());
   }
 });
 

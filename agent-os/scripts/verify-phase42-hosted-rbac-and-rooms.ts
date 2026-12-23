@@ -123,7 +123,21 @@ async function main(): Promise<void> {
   assert.ok(panelShellJs.includes("case 'tasks':") && panelShellJs.includes('agentos.hosted.filter/'), 'B16: task operations & filter persistence required');
 
   // B17: Decision receipts & terms digest verification before approve/reject
-  assert.ok(panelShellJs.includes('data-terms-digest') && panelShellJs.includes('terms_digest: termsDigest'), 'B17: approval decision must bind visible terms_digest so modified requests need fresh review');
+  const digest = 'ab'.repeat(32);
+  for (const decision of ['approved', 'rejected']) {
+    assert.deepEqual(roleShell.hostedDecisionPayload(decision, digest), { decision, expected_terms_digest: digest });
+    const payload = roleShell.hostedDecisionPayload(decision, digest);
+    const record = { request_id: 'review', status: decision, terms_digest: digest };
+    assert.equal(roleShell.decisionMatchesReview(record, 'review', payload), true);
+    assert.equal(roleShell.decisionMatchesReview(record, 'another', payload), false);
+    assert.equal(roleShell.decisionMatchesReview({ ...record, status: 'quorum_pending' }, 'review', payload), false);
+    assert.equal(roleShell.decisionMatchesReview({ ...record, terms_digest: 'cd'.repeat(32) }, 'review', payload), false);
+    for (const missing of ['', null, undefined, 'unavailable']) {
+      assert.equal(roleShell.hostedDecisionPayload(decision, missing), null);
+    }
+  }
+  assert.ok(serverTs.includes('expectedTermsDigest: typeof body.expected_terms_digest'), 'Check the decision endpoint contract');
+  assert.ok(panelShellJs.includes('data-terms-digest') && panelShellJs.includes('hostedDecisionPayload(decision, termsDigest)'));
 
   // B25: Resuming activity after disconnect (event stream reconnect, gap/stale status, no room mixing)
   const offlineBanner = lobbyState.deriveConnectionBanner({

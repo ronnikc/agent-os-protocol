@@ -10,8 +10,11 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { migrateProfileCopyBeforeMutate, restoreProfileSnapshot } from '../../packages/relay/src/migration-reader.js';
 
 const ROOT = process.cwd();
 const WEB = join(ROOT, 'apps', 'website');
@@ -43,12 +46,68 @@ function parseCsvRows(raw: string): string[][] {
   });
 }
 
+async function rehearseInterruptedUpgrade(): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'phase42-restore-'));
+  try {
+    const sourceDir = join(dir, 'previous');
+    mkdirSync(sourceDir);
+    const records = {
+      'profile-meta.json': { appVersion: '6.4.0', profileSchemaVersion: 3 },
+      'decision-receipts.jsonl': { receiptId: 'decision-1', decision: 'approved' },
+      'approvals.json': [{ request_id: 'review-1', status: 'pending' }],
+      'grants.json': [{ id: 'device-1', status: 'revoked' }],
+      'orders.json': [{ orderId: 'order-1', status: 'submitted_uncertain' }, { orderId: 'order-2', status: 'paid_delivery_pending' }],
+    };
+    for (const [name, data] of Object.entries(records)) writeFileSync(join(sourceDir, name), JSON.stringify(data));
+    const interrupted = migrateProfileCopyBeforeMutate({
+      sourceDir, targetDir: join(dir, 'next'), backupRoot: join(dir, 'snapshots'), simulateInterruptAfterFiles: 2,
+    });
+    assert.equal(interrupted.status, 'interrupted');
+    assert.equal(interrupted.workAdmission, 'closed');
+    assert.ok(interrupted.snapshotDir);
+    const restoreDir = join(dir, 'restored');
+    const result = restoreProfileSnapshot({ snapshotDir: interrupted.snapshotDir, restoreDir });
+    assert.equal(result.status, 'restored');
+    assert.equal(result.workAdmission, 'closed');
+    assert.equal(result.walletState, 'locked');
+    for (const name of Object.keys(records)) {
+      assert.deepEqual(readFileSync(join(restoreDir, name)), readFileSync(join(sourceDir, name)));
+    }
+    const orders = await import(pathToFileURL(join(WEB, 'shared/orders-client.js')).href);
+    const restored = JSON.parse(readFileSync(join(restoreDir, 'orders.json'), 'utf8'));
+    for (const order of restored) assert.equal(orders.deriveOrthogonalOrderState(order).canOfferPayAgain, false);
+    assert.equal(restoreProfileSnapshot({ snapshotDir: interrupted.snapshotDir, restoreDir }).ok, false);
+    console.log('  [PASS] Synthetic 6.4.0 restore preserves receipts, approvals, revocations and pending orders with admission closed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   console.log('\n=== Phase 42 (Sprint 42.0.8) — Connected Journeys (X01–X12), Retirement & Website Refresh Gate ===');
 
   // 1. Cross-Surface Journeys (X01–X12) & 100% 104-Capability Coverage Closure
   const capRows = parseCsvRows(readFileSync(join(ROOT, 'docs/phase-42/capability-review.csv'), 'utf8'));
   const journeyRows = parseCsvRows(readFileSync(join(ROOT, 'docs/phase-42/cross-surface-journeys.csv'), 'utf8'));
+  // The template alone cannot establish that the handoff retains every row.
+  const template = parseCsvRows(readFileSync(join(ROOT, 'docs/phase-42/evidence-template.csv'), 'utf8'));
+  const candidate = parseCsvRows(readFileSync(join(ROOT, 'docs/phase-42/candidate-evidence-116.csv'), 'utf8'));
+  const expected = new Map(template.map((row) => [row[0], row]));
+  assert.equal(candidate.length, 116);
+  for (const row of candidate) {
+    const id = row[0]!;
+    const original = expected.get(id);
+    assert.ok(original, `Unknown or duplicate candidate evidence ID ${id}`);
+    expected.delete(id);
+    assert.equal(row.length, original.length, `Incomplete evidence for ${id}`);
+    for (const column of [1, 2, 3, 10, 11, 12]) assert.equal(row[column], original[column], `Changed scope for ${id}`);
+    assert.equal(row[7], 'd7e5535f9cbe8c20e0309ad478e5657702546456', `Unexpected pre-review build for ${id}`);
+    for (const column of [13, 14, 15, 16, 17, 18, 19]) assert.ok(row[column]?.trim(), `Missing result for ${id}`);
+    if (id === 'A34' || id === 'C24') assert.equal(row[15], 'Conditional');
+  }
+  assert.equal(expected.size, 0);
+  console.log('  [PASS] All 116 pre-review evidence rows match the frozen scope and code revision');
+  await rehearseInterruptedUpgrade();
   assert.equal(capRows.length, 104, `Expected 104 capability rows, got ${capRows.length}`);
   assert.equal(journeyRows.length, 12, `Expected 12 connected journey rows (X01-X12), got ${journeyRows.length}`);
 
@@ -108,7 +167,8 @@ async function main(): Promise<void> {
 
   // X09: Desktop Workbench scoped attachment + valid /api/messages, /api/memory/v3/* & /api/kb/v2/ingest contracts
   assert.ok(teamsView.includes("message_type: 'chat'"), 'X09/C14 regression guard: TeamsLobbyView must post valid message_type: chat');
-  assert.ok(teamsView.includes('stageScopedAttachment') && teamsView.includes('reconcileScopedAttachment'), 'X09/C14 requires room-scoped attachments');
+  assert.ok(teamsView.includes('readRoomFile') && teamsView.includes('reconcileScopedAttachment') &&
+    teamsView.includes('base64: scopedAttachment.base64'), 'X09/C14 requires room-scoped file contents');
   assert.ok(knowledgeView.includes('title, content, scope:') || knowledgeView.includes('title, content'), 'X09/C17 regression guard: Living Memory POST must include title + content');
   assert.ok(knowledgeView.includes('searchRes.memories') && knowledgeView.includes('stats?.memories'), 'X09/C17 regression guard: Living Memory UI must unwrap searchRes.memories & stats?.memories');
   assert.ok(knowledgeView.includes('item.entry') && knowledgeView.includes('res.hits') && knowledgeView.includes('h.citation'), 'X09/C17 regression guard: Living Memory must unwrap {entry} items and KB query must render res.hits/citation');
