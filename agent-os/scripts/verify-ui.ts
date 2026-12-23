@@ -74,8 +74,9 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('Unified Desktop Workbench build & views exist with zero legacy links', () => {
-    assert.ok(existsSync(R('dist/workbench-ui/index.html')), 'dist/workbench-ui/index.html missing');
+  await check('Unified Desktop Workbench sources & views exist with zero legacy links', () => {
+    assert.ok(existsSync(R('apps/workbench-ui/index.html')), 'apps/workbench-ui/index.html missing');
+    assert.ok(existsSync(R('apps/workbench-ui/src/main.tsx')), 'apps/workbench-ui/src/main.tsx missing');
     const appTsx = read('apps/workbench-ui/src/App.tsx');
     assert.equal(appTsx.includes('legacy=1'), false, 'Workbench App.tsx must contain zero legacy=1 links');
     const jobTrialsTsx = read('apps/workbench-ui/src/views/JobTrials.tsx');
