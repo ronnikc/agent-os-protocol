@@ -9,6 +9,29 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [6.3.0] — 2026-12-23
+
+Minor Release (Phase 40 / Sprints `40.0.0`–`40.0.9` + independent review `#776`): **Unified 11-Workspace Desktop App, Real Execution & Recovery Hardening, Zero-Orphan 35-View Native Parity, Separate Desktop Cutover & Legacy Retirement** (`#771`–`#776`).
+
+### Added
+- **Unified Desktop Shell, Startup Recovery & Migration Safety (`40.0.0`–`40.0.2`, `#771`, `#772`, `#776`):**
+  - Records the measured desktop baseline (`docs/phase-40/baseline-report.md`) and ships the compiled zero-CDN React 19 unified 11-workspace shell across 4 navigation groups (`WORKSPACE`, `CREATE`, `CONTROL`, `SYSTEM`) with canonical `AgentOsBrandMark` hexagonal prism branding, `Ctrl/Cmd+K` command palette, Dark & Light WCAG AA themes, and persisted `GET/PUT /api/workbench/preferences`.
+  - Adds strict-CSP `<= 10s` startup repair UI, Rust single-instance & `DESK-03` repair IPCs (`apps/desktop/src-tauri/src/{sidecar.rs,lib.rs,desktop_profile.rs}` with SHA-256 verified snapshot/restore), and disposable `5.6.0` / `6.0.0` / `6.2.x` profile migration checks (`verify-phase40-startup-recovery`).
+- **Device Eligibility, Agents, Teams & Lobbies, T3-Style Threads & Learning Studio (`40.0.3`–`40.0.5`, `#772`, `#773`, `#776`):**
+  - Ships `DeviceAndModelView` (verified capability vs hardware probe, unified memory counted once, BYO model & egress gate), `MyAgentsView`, `WorkView`, native `TeamsLobbyView` (`POST /api/lobby/{connect,disconnect,create}`), T3-style 2-pane `ThreadWorkspaceView` (`GET/POST /api/workbench/threads/:id/turns`), and `LearningStudioView` (learning off by default, memory vs weights isolation, actual Forge operations, plus Living Memory v3/KB, Skills Studio & Forge Studio).
+- **Blank Private Services, Single-Authority Wallet Bridge, Presenter Mode & 35-View Zero-Orphan Parity (`40.0.6`–`40.0.8`, `#773`, `#776`):**
+  - Ships `MyServicesView` (blank draft, fresh revision-bound trial, private default, plus Job Service Console, Job Trials, Labor Market & Local Apps Hub), `WalletAndApprovalsView` (reusing `6.1.0` wallet-only authority + Agent Identity & DIDs + Live Requests & Receipts), privacy-safe 45s `PresenterOverlay` (`0/7` private canary leaks), and complete 35/35 zero-orphan expert parity (`Sprint & Gantt`, `Scheduled & Loop`, `Files`, `Worktree`, `MCP`, `PTY`, `UI Assist`, `Ops Cockpit`, `Blueprints & Opt-In Voice`, `Diagnostics`) guarded permanently by `verify-phase40-presenter-privacy`.
+- **Separate Desktop Cutover (PR A) & Desktop Legacy Deletion (PR B) (`40.0.9`, `#774`, `#775`):**
+  - PR A (`#774`, `DEL-01`) switched default local desktop `/` entry to the unified shell and wired direct Tauri `#operatorPair=<code>` fragment pairing (`pairOperatorFromDesktopFragment()`).
+  - PR B (`#775`, `DEL-02`–`DEL-06`, `D14`) removed `"../../../agent-os-panel/"` bundling from `apps/desktop/src-tauri/tauri.conf.json`, retired local desktop `/?legacy=1` classic HTML serving (while keeping hosted `/panel/?legacy=1` intact until Phase 41 / `v6.4.0`), and wired `verify-phase40` into `verify-all`.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#776`):** Enforced profile-version startup gating and SHA-256 verified native snapshot/restore (`desktop_profile.rs`), required a pinned local model or bound Forge generation for desktop agent jobs (blocking prompt-echo deliverables), persisted local job pause across reloads with explicit retry for interrupted work and late-result guards (`desktop-execution.ts`, `verify-phase40-execution.ts`), ensured Learning Studio uses real Forge operations without caller-supplied synthetic scores, bound service trials to fresh output and explicit review of the current trial (invalidating approval on service/runner changes), bound desktop Wallet history / private review / diagnostics strictly to native desktop commands (displaying unavailable when native data is absent), and hardened Presenter Mode modal focus trapping and `Ctrl/Cmd+K` isolation across `960×640` through `1920×1080` in Light/Dark/High-Contrast/Large-Type/Reduced-Motion passes.
+
+### Known Limitations & Disclosures
+- **Legacy transition path preserved on hosted Lobby:** Local desktop legacy `agent-os-panel/` bundling is retired in `v6.3.0`; hosted `/panel/?legacy=1` remains functional pending the scheduled Phase 41 (`v6.4.0`) final cross-surface legacy retirement gate.
+- **Owner-dependent signing, installed acceptance, human & partner gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization; Gatekeeper may block first launch), Windows EXE/MSI installers remain optionally unsigned without Ed25519 updater keys (auto-updates closed), and installed desktop acceptance (`D01`–`D14` including installed upgrade/rollback, real local model & training runs `W01`–`W13` owner-deferred per `#727`, physical two-device `W14`, installed `W15`, installed native Wallet bridge & OS tray/menu-bar controls, installed DPI & physical assistive-technology checks, packaged installer cutover comparison), moderated human first-visit & `J01`–`J08` pilot, physical Windows Hello / Touch ID, live Fizzl Pay confirmation with Frits (`@Fizzl13`), unsuffixed Go nested modules (root `v6.3.0` tag does not publish Go v6 submodules), optional Concordium verifier `RUSTSEC-2026-0620` (7 allowed Rust warnings), and frozen Draft PR `#647` remain separate gates.
+
 ## [6.2.0] — 2026-12-23
 
 Minor Release (Phase 39 / Sprints `39.0.0`–`39.0.6` + independent review `#769`): **Trustworthy Hosted Swarm Lobby, Observation-First Public Lobby, Authoritative Six-Role Hosted Panel RBAC, Chrome-Free 5-Chapter Presenter Mode, and Independent Live Post-Deploy Verification** (`#754`, `#756`, `#766`–`#769`).

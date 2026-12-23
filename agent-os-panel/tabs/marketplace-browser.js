@@ -14,7 +14,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Research & Writing Starter Pack',
       kind: 'skill-pack',
-      version: '6.2.0',
+      version: '6.3.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Structured web research, plain-language briefs, documentation sync, and citation-verified summaries for Boss & Research agents.',
@@ -24,7 +24,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Concordium x402 Commerce & Buyer Proof Pack',
       kind: 'skill-pack',
-      version: '6.2.0',
+      version: '6.3.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Receipt-gated x402 CCD/PLT payments, EU Reg 2024/886 Payee VoP, Solana fizzl-limits v2 Merkle caps, and WalletConnect CAIP-397.',
@@ -34,7 +34,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'PQC CBOM & Autonomous SOC Blue-Team Pack',
       kind: 'skill-pack',
-      version: '6.2.0',
+      version: '6.3.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Offline CycloneDX 1.6 CBOM quantum-risk scanning, MSV-gated SOC triage, IOC defanging, and Sigma/Elastic Detection-as-Code.',
@@ -44,7 +44,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Full-Stack TDD & Security Verification Pack',
       kind: 'skill-pack',
-      version: '6.2.0',
+      version: '6.3.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Systematic debugging, TDD verification, WCAG 2.1 AA accessibility checks, and verifiable DecisionReceipt approval gates.',
@@ -110,7 +110,7 @@ async function openMarketplaceModal() {
           </div>
         </div>
         <div style="font-size:11px;color:var(--text-muted);margin:4px 0;">
-          Publisher: <code>${escapeHtml(m.publisherDid || item.publisherDid || 'did:ccd:mainnet:agent-os-official')}</code> · v${escapeHtml(m.version || '6.2.0')}
+          Publisher: <code>${escapeHtml(m.publisherDid || item.publisherDid || 'did:ccd:mainnet:agent-os-official')}</code> · v${escapeHtml(m.version || '6.3.0')}
         </div>
         <p style="font-size:12px;margin:4px 0;">${escapeHtml(m.description || '')}</p>
       </div>

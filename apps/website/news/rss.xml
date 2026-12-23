@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Wed, 23 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v6.3.0: Unified 11-Workspace Desktop App, Zero-Orphan 35-View Parity &amp; Desktop Legacy Retirement</title>
+      <link>https://agent-os-protocol.com/news/v6.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.3.0.html</guid>
+      <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.3.0 delivers Phase 40 (Sprints 40.0.0–40.0.9, PRs #771–#775, and independent review &amp; fix sprint #776): replaces the local desktop split interface with a compiled zero-CDN React 19 unified 11-workspace shell across 4 navigation groups (Workspace, Create, Control, System) with Dark and Light WCAG AA themes, Ctrl/Cmd+K command palette, canonical brand mark, T3-style 2-pane Thread List and Detail workspace, native Teams and Lobbies, honest Device and Model eligibility (unified memory counted once), opt-in Learning Studio wired to real Forge operations, blank private Services with fresh revision-bound Trials, single-authority Wallet and Approvals bridge, focus-trapped 45s Presenter Mode (0/7 private canary leaks), and complete 35/35 zero-orphan expert parity. Independent review #776 hardened profile-version startup gating and SHA-256 verified native snapshot/restore, required real local model or bound Forge generation inference (no prompt-echo deliverables), persisted local job pause across reloads with explicit interrupted-job retry, kept native desktop Wallet history and diagnostics bound strictly to native commands, and verified modal focus and layout across 960x640 to 1920x1080 in both themes plus high contrast, large type, and reduced motion. Separate Cutover PR A (#774) and Desktop Legacy Deletion PR B (#775) retired bundled desktop agent-os-panel/ HTML while preserving hosted /panel/?legacy=1 until Phase 41 (v6.4.0). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and installed desktop acceptance (D01–D14, W01–W15), moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates. Unifying the local Desktop App into one clear 11-workspace shell with full 35-view expert parity, real execution guards, and SHA-256 verified recovery removes desktop interface fragmentation without dropping a single power-user workflow.</description>
+      <category>v6.3.0</category>
+      <category>Minor Release</category>
+      <category>Desktop App</category>
+      <category>Workbench UI</category>
+      <category>Zero-Orphan Parity</category>
+      <category>Thread Workspace</category>
+      <category>Presenter Mode</category>
+      <category>Phase 40</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v6.2.0: Trustworthy Hosted Swarm Lobby, Six-Role Panel RBAC &amp; Privacy-Safe Presenter Mode</title>
       <link>https://agent-os-protocol.com/news/v6.2.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.2.0.html</guid>

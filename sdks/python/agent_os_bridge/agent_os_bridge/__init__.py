@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 R Digital
 
-__version__ = "6.2.0"
+__version__ = "6.3.0"
 
 from .client import (
     AgentOsGovernanceClient,
