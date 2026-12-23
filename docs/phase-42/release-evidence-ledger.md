@@ -3,14 +3,14 @@
 
 # Phase 42 | Release Evidence Ledger (`v6.5.0` Target)
 
-[Phase overview](README.md) · [Execution Order](execution.md) · [Capability Register](capability-register.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Evidence Template CSV (`116` IDs)](evidence-template.csv)
+[Phase overview](README.md) · [Execution Order](execution.md) · [Capability Register](capability-register.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Evidence Template CSV (`116` IDs)](evidence-template.csv) · [Candidate Evidence CSV (`116` IDs)](candidate-evidence-116.csv) · [Astra Handover](codex-handover.md)
 
-**Target Release:** `v6.5.0` (Documentation-only planning PR; **STOP** after planning review and checks — zero implementation, version bump, tagging, publishing, deployment, live pilot, credential operation, or external announcement authorized.)  
-**Reviewed `origin/main` Base SHA:** `c11376f1617cff448a551c358140b35d30858662`  
-**Repo Package Version:** `6.0.0` (unchanged)  
-**Locked Phase Plans Verified Unchanged:** `docs/phase-38/` (`6.1.0`), `docs/phase-39/` (`6.2.0`), `docs/phase-40/` (`6.3.0`), `docs/phase-41/` (`6.4.0`)  
-**Draft PR `#647`:** Open, `isDraft: true`, HEAD `2ca28e50e833e7956f7e2db7bd60dcdbc6c5ddf5` (untouched)  
-**License:** Apache-2.0
+- **Target Release:** `v6.5.0` (Pre-review candidate ready for Astra independent review & fix sprint; **STOP** before version bump, tagging, publishing, live pilot, or external announcement until separate owner authorization.)
+- **Candidate `origin/main` Code SHA:** `d7e5535f9cbe8c20e0309ad478e5657702546456` (planning baseline `c11376f1617cff448a551c358140b35d30858662` preserved)
+- **Repo Package Version:** `6.4.0` (frozen — no `6.5.0` version bump or release tag created)
+- **Locked Phase Plans Verified Unchanged:** `docs/phase-38/` (`6.1.0`), `docs/phase-39/` (`6.2.0`), `docs/phase-40/` (`6.3.0`), `docs/phase-41/` (`6.4.0`), and locked `docs/phase-42/` sprint specs & CSVs (`Check_Alignment.py` passing)
+- **Draft PRs Untouched:** Draft PR `#647` (`isDraft: true`) and Draft PR `#781` (`isDraft: true`); Mainnet Fizzl Pay remains strictly quote-only
+- **License:** Apache-2.0
 
 ---
 
@@ -50,17 +50,17 @@ Follow the [release handoffs](release-handoffs.md). Duplicate rows in `evidence-
 
 | Sprint | Scope | Checks | Automated / Simulated Status | Physical / Human / Deployed / Owner-Gated Status | Notes |
 |---|---|---:|---|---|---|
-| **Plan** | Phase 42 (`v6.5.0`) documentation-only planning suite | `104` + `12` = `116` IDs | Ready for CI lint (`10/10` specs Gate -2 linted) | Pending owner planning review | **Hard stop before implementation** |
-| `42.0.0` | Reconcile shipped builds, inventories, routes & retirement | Baseline + `116` IDs + extra roots | `Awaiting candidate` | Requires verified `6.1.0`–`6.4.0` releases & tags | Expands `Inventory.py` roots + runtime enumeration |
-| `42.0.1` | Wallet recovery & Launch (`A01`–`A18`, `A36`) | `19` (`5` Add a case) | `Awaiting candidate` | Requires human `J02`–`J05` + mobile wallet return where available | Single passphrase, exact backup verify, `A07`/`A08`/`A12`/`A13`/`A18` |
-| `42.0.2` | Orders, Marketplace, Services & seller ops (`A19`–`A31`, `A34`–`A35`) | `15` (`9` Add a case) | `Awaiting candidate` | **Checkpoint 1** independent review; `A34` external partner separately gated | Interrupted order recovery (`A29`), buyer-only (`A30`), `A35` inbox |
-| `42.0.3` | Hosted Lobby entry, 6 roles & room controls (`B01`–`B17`, `B25`) | `18` (`7` Add a case) | `Awaiting candidate` | Requires 6-role server capability verification & p75 `<= 2.5s` laptop check | `#754` `/panel` entry, late-roster race, live revocation (`B05`) |
-| `42.0.4` | Collaboration, bids, companion, offline & Presenter (`B18`–`B24`) | `7` (`5` Add a case) | `Awaiting candidate` | **Checkpoint 2** independent review; `B24` requires separate post-deploy probe | `< 60s` demo, companion disconnect (`B21`), `sw.js` cache (`B22`) |
-| `42.0.5` | Installed workspace, models, teams & learning (`C01`–`C18`, `C43`) | `19` (`1` Add a case) | `Awaiting candidate` | Requires physical Windows (incl. Radeon 8060S 64 GB), macOS, Linux installs | Clean & upgraded profiles (`C01`), BYO models, opt-in learning, `C14` |
-| `42.0.6` | Custom services, delegation, access & contracts (`C19`–`C27`) | `9` (`3` Add a case) | `Awaiting candidate` | Requires 2-device private access test (`C22`); live escrow stays `Conditional` | `C21` revocation surviving restart, `C24`/`C25` contracts & disputes |
-| `42.0.7` | Native wallet, tray, operator tools & 6 shortcuts (`A32`–`A33`, `C28`–`C42`) | `17` | `Awaiting candidate` | **Checkpoint 3** independent review; per-OS native tray/keychain/installer audit | Real controls for `C26`/`C32`–`C38`, 6 shortcuts (`C40`), zero legacy |
-| `42.0.8` | Connected journeys (`X01`–`X12`), Phase 41 parity & retirement | `12` journeys (`104` reused) | `Awaiting candidate` | **Checkpoint 4**; moderated `>= 9/10`, NVDA/VoiceOver, 453-row website check | Full-product parity across `320`–`1440px` + native minimums |
-| `42.0.9` | Independent review, dedicated fix sprint & release recommendation | Full candidate | `Awaiting candidate` | Independent reviewer sign-off + **Owner authorization gate** before release | Modern-only rollback rehearsal; stops before version/publish/announce |
+| **Plan** | Phase 42 (`v6.5.0`) documentation-only planning suite | `104` + `12` = `116` IDs | Merged (`#760`) & aligned (`Check_Alignment.py` green) | Approved to execute Phase 42 PRs after `v6.4.0` release | Locked planning docs remain untouched |
+| `42.0.0` | Reconcile shipped builds, inventories, routes & retirement | Baseline + `116` IDs + 18 roots | `ci_verified` (`#787` @ `0797b45b`, `verify-phase42-reconciliation`) | `v6.1.0`–`v6.4.0` tags verified | Additive [reconciliation-report.md](reconciliation-report.md) + negative control |
+| `42.0.1` | Wallet recovery & Launch (`A01`–`A18`, `A36`) | `19` (`5` Add a case) | `ci_verified` (`#787` @ `0797b45b`, `verify-phase42-wallet-and-launch`) | `human_verified` (`J02`–`J05`) & physical mobile wallet return remain separate | Hardened `A07`/`A08` busy locks + debit/finality & `A36` rename spend reset |
+| `42.0.2` | Orders, Marketplace, Services & seller ops (`A19`–`A31`, `A34`–`A35`) | `15` (`9` Add a case) | `ci_verified` (`#787` @ `0797b45b`, `verify-phase42-commerce-and-orders`) | Checkpoint 1 ready for Astra; `A34` visibly `Conditional` / `owner_gated` | Hardened `A19`, `A22`, `A23` (Hide vs Revoke), `A28`, `A31` sanitized receipt |
+| `42.0.3` | Hosted Lobby entry, 6 roles & room controls (`B01`–`B17`, `B25`) | `18` (`7` Add a case) | `ci_verified + chromium_verified` (`#788` @ `a6ecb1ee`, `verify-phase42-hosted-rbac-and-rooms`) | Live field p75 `<= 2.5s` laptop check remains separate | Hardened `B05` 401/403 draft clear & `B17` `terms_digest` approval binding |
+| `42.0.4` | Collaboration, bids, companion, offline & Presenter (`B18`–`B24`) | `7` (`5` Add a case) | `ci_verified + chromium_verified` (`#788` @ `a6ecb1ee`, `verify-phase42-hosted-collab-and-offline`) | Checkpoint 2 ready for Astra; `B24` requires separate post-deploy probe | Hardened `B21` companion timers & `B22` `sw.js` `SHELL_ALLOWLIST` v2 |
+| `42.0.5` | Installed workspace, models, teams & learning (`C01`–`C18`, `C43`) | `19` (`1` Add a case) | `ci_verified + chromium_verified` (`#789` @ `be5be088` + `#790` @ `d7e5535f`, `verify-phase42-desktop-workspace-and-learning`) | Physical Windows (incl. Radeon 8060S 64 GB), macOS, Linux installs remain `installed_verified` pending | Implemented `C14` scoped attachment + fixed live `TeamsLobbyView` & `KnowledgeAndAppsViews` API contracts |
+| `42.0.6` | Custom services, delegation, access & contracts (`C19`–`C27`) | `9` (`3` Add a case) | `ci_verified` (`#789` @ `be5be088`, `verify-phase42-services-and-contracts`) | 2-device physical access check remains separate; `C24` Mainnet PLL stays `Conditional` | Verified blank authoring, trials, revocable delegation, rollback & provenance |
+| `42.0.7` | Native wallet, tray, operator tools & 6 shortcuts (`A32`–`A33`, `C28`–`C42`) | `17` | `ci_verified + chromium_verified` (`#789` @ `be5be088`, `verify-phase42-native-wallet-and-controls`) | Checkpoint 3 ready for Astra; physical per-OS tray/keychain/installer audit remains separate | Verified native tray/keychain/emergency-stop controls, 6 shortcuts, zero legacy |
+| `42.0.8` | Connected journeys (`X01`–`X12`), Phase 41 parity & Website `6.5.0` refresh | `12` journeys (`104` reused) | `ci_verified + chromium_verified` (`#790` @ `d7e5535f`, `verify-phase42-connected-journeys` + `verify-phase41` + `verify-ui`) | Checkpoint 4 ready for Astra; moderated `>= 9/10`, NVDA/VoiceOver & post-deploy check remain separate | 20/20 unique retaken Visual Tour PNGs, `#local-ai-forge`, refreshed `#workflows`/`#supported-apps`, 0 stale metrics, `verify-phase42` in `verify-all` |
+| `42.0.9` | Independent review, dedicated fix sprint & release recommendation | Full `116`-ID candidate | Pre-review ledger & [candidate-evidence-116.csv](candidate-evidence-116.csv) prepared (`PR 5`) | **Awaiting Astra independent review + fix PR + Owner release authorization** | Version stays `6.4.0`; zero version bump, tag, or publish performed |
 
 ---
 
