@@ -334,7 +334,7 @@ async function main(): Promise<void> {
       assert.ok(audit.skillCount >= 138, `Expected >=138 skills, got ${audit.skillCount}`);
       assert.equal(audit.agentCount, audit.skillCount, 'Agent/skill counts must remain symmetrical');
 
-      const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'presets.json'), 'utf8')) as Record<string, unknown>;
+      const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os', 'sub-agents', 'presets.json'), 'utf8')) as Record<string, unknown>;
       assert.ok(Object.keys(presets).length >= 29, `Expected >=29 presets, got ${Object.keys(presets).length}`);
       assert.ok(presets['local-llm-self-forge-lab'], 'Missing local-llm-self-forge-lab preset');
 

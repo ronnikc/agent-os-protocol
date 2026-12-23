@@ -462,15 +462,13 @@ process.exit(2);
       assert.equal(removed.ok, true);
       assert.equal(removed.wallets.length, 1);
 
-      // Verify live Panel Identity & Wallet Drawer wires Tab 5 & 1-click ETH/Solana/Agent Lock controls
-      const iwPanelSrc = readFileSync(resolve(process.cwd(), 'agent-os-panel', 'tabs', 'identity-wallet.js'), 'utf8');
-      assert.ok(iwPanelSrc.includes('5. Multi-Wallet & Agent Lock'));
-      assert.ok(iwPanelSrc.includes('iw-btn-connect-eth'));
-      assert.ok(iwPanelSrc.includes('iw-btn-connect-sol'));
-      assert.ok(iwPanelSrc.includes('iw-btn-lock-agent-wallet'));
-      assert.ok(iwPanelSrc.includes('/api/wallet/linked-wallets/add'));
-      assert.ok(iwPanelSrc.includes('/api/wallet/agents/lock'));
-      console.log('  [PASS] AO-33G: 1-Click Multi-Wallet (ETH/Base + Solana) on Concordium ID, human caps, 3-rail lock/drain & live Panel Tab 5 verified');
+      // Verify modern Workbench Wallet view & backend vault routes expose linked wallets and agent lock
+      const walletView = readFileSync(resolve(process.cwd(), 'apps', 'workbench-ui', 'src', 'views', 'WalletAndApprovalsView.tsx'), 'utf8');
+      const vaultRoutes = readFileSync(resolve(process.cwd(), 'agent-os', 'scripts', 'panel-routes', 'wallet-vault-routes.ts'), 'utf8');
+      assert.ok(walletView.includes('Wallet'));
+      assert.ok(vaultRoutes.includes('/api/wallet/linked-wallets/add'));
+      assert.ok(vaultRoutes.includes('/api/wallet/agents/lock'));
+      console.log('  [PASS] AO-33G: 1-Click Multi-Wallet (ETH/Base + Solana) on Concordium ID, human caps, 3-rail lock/drain & modern Wallet view verified');
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

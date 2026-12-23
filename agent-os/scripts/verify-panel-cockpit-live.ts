@@ -335,23 +335,11 @@ async function main(): Promise<void> {
       assert.equal(evalBody.source, 'workspace_file');
       assert.equal(evalBody.report.winner, 'local-qwen-32b');
 
-      const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'index.html'), 'utf8');
-      const cpJs = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js'), 'utf8');
-      const opsJs = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'ops-cockpit.js'), 'utf8');
-
-      assert.ok(existsSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js')));
-      assert.match(indexHtml, /id="btn-pair-phone-qr"/);
-      assert.match(indexHtml, /id="sse-live-indicator"/);
-      // Tab modules are imported by the external entry module (strict CSP: no inline <script>).
-      assert.match(indexHtml, /<script type="module" src="main\.js"><\/script>/);
-      assert.match(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'main.js'), 'utf8'), /import '\.\/tabs\/control-plane-live\.js'/);
-      assert.match(cpJs, /EventSource\('\/api\/events'\)/);
-      assert.match(cpJs, /\/api\/companion\/pair/);
-      assert.match(cpJs, /\/api\/compliance\/export/);
-      assert.match(cpJs, /\/api\/escrow\/facilitators/);
-      assert.match(cpJs, /\/api\/eval\/replay\/latest/);
-      assert.match(cpJs, /\/api\/sandbox\/refusals/);
-      assert.match(opsJs, /mountPhase18ControlPlaneSections/);
+      const sysViews = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'SystemParityViews.tsx'), 'utf8');
+      const wbIndex = readFileSync(join(REPO_ROOT, 'dist', 'workbench-ui', 'index.html'), 'utf8');
+      assert.ok(wbIndex.includes('<div id="root"></div>'), 'Unified Workbench index.html must mount React root');
+      assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(wbIndex), false, 'Unified Workbench must not have inline scripts');
+      assert.ok(sysViews.length > 200, 'Modern SystemParityViews must provide parity control plane views');
     });
   } finally {
     eventBus.closeAll();

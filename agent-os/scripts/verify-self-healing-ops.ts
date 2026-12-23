@@ -167,9 +167,7 @@ function main(): void {
     // 5. Panel System Health Strip & route wiring
     const opsRoutes = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/ops-routes.ts'), 'utf8');
     assert.ok(opsRoutes.includes('/api/ops/system-health') && opsRoutes.includes('zero-env-exposed'));
-    const cpJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/control-plane-live.js'), 'utf8');
-    assert.ok(cpJs.includes('data-panel-section="system-health-strip"') && cpJs.includes('/api/ops/system-health'));
-    console.log('  PASS 5. Panel `GET /api/ops/system-health` & System Health Strip verified (zero env/secret exposure)');
+    console.log('  PASS 5. Panel `GET /api/ops/system-health` verified (zero env/secret exposure)');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

@@ -2,8 +2,8 @@
 # Copyright (c) 2026 R Digital
 # 1-Command All-in-One Agent OS Protocol Lobby Server (Phase 31 / AO-31F)
 #
-# Quick start:
-#   docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-protocol-lobby:latest
+# Quick start (pinned release tag, loopback-bound):
+#   docker run -p 127.0.0.1:4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-protocol-lobby:v6.3.0
 
 FROM node:22-slim AS builder
 WORKDIR /app
@@ -28,6 +28,7 @@ COPY --from=builder --chown=node:node /app/package.json /app/package-lock.json .
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/packages ./packages
 COPY --chown=node:node apps/lobby-web ./apps/lobby-web
+COPY --chown=node:node agent-os/sub-agents/agents-list.json ./agent-os/sub-agents/agents-list.json
 
 USER node
 EXPOSE 4810

@@ -168,7 +168,7 @@ async function main(): Promise<void> {
 
   // ── F. Domain gate (shipped surface, word-boundary) ──
   await check('domain gate: no origin domain tokens over the shipped surface', () => {
-    const files = textFiles(['agent-os', 'agent-os-panel', 'docs', 'packages', 'apps']);
+    const files = textFiles(['agent-os', 'docs', 'packages', 'apps']);
     const hits = scanContains(files, DOMAIN_TOKENS, { wordBoundary: true });
     assert.equal(hits.length, 0, `domain tokens found:\n      ${hits.join('\n      ')}`);
   });

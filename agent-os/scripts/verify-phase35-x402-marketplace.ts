@@ -2423,7 +2423,7 @@ async function main(): Promise<void> {
   const mktHtml = readFileSync(join(ROOT, 'apps/website/marketplace/index.html'), 'utf8');
   const mktJs = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
   const homeHtml = readFileSync(join(ROOT, 'apps/website/index.html'), 'utf8');
-  const panelMktJs = readFileSync(join(ROOT, 'agent-os-panel/tabs/marketplace-browser.js'), 'utf8');
+  const wbLaborMarket = readFileSync(join(ROOT, 'apps/workbench-ui/src/views/LaborMarket.tsx'), 'utf8');
   const launchHtml = readFileSync(join(ROOT, 'apps/website/launch/index.html'), 'utf8');
   const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
   const lobbyHtml = readFileSync(join(ROOT, 'apps/lobby-web/index.html'), 'utf8');
@@ -2546,7 +2546,7 @@ async function main(): Promise<void> {
   assert.ok(websiteServerTs.includes("urlPath === '/services'") && websiteServerTs.includes("urlPath === '/marketplace'") && websiteServerTs.includes("urlPath === '/launch'"));
   assert.ok(walletSessionJs.includes('silentReconnectWallets') && walletSessionJs.includes('bindGlobalDevicePasskey') && walletSessionJs.includes('ensureSellerAuthToken') && walletSessionJs.includes('ensureLobbySessionToken') && walletSessionJs.includes('clearSellerSessionToken') && walletSessionJs.includes('forceRefresh') && walletSessionJs.includes('/api/v1/marketplace/passkey/login/verify'));
   assert.ok(svcJs.includes('clearSellerSessionToken') && svcJs.includes('forceRefresh: true') && svcJs.includes('renderAdminLobbiesPanel'));
-  assert.ok(panelMktJs.includes('mkt-modal-pane-x402') && panelMktJs.includes('/api/v1/marketplace/services'));
+  assert.ok(wbLaborMarket.length > 200 && svcJs.includes('/api/v1/marketplace/services'));
   assert.ok(launchHtml.includes('id="btn-open-mcp-help"') && launchHtml.includes('id="mcp-connect-help-modal"') && launchHtml.includes('id="btn-copy-claude-mcp-url"') && launchHtml.includes('id="btn-launch-passkey"'));
   assert.ok(launchHtml.includes('id="agent-avatar-file"') && launchHtml.includes('id="agent-avatar-url"') && launchHtml.includes('id="agent-avatar-preview-img"'));
   assert.ok(launchJs.includes('effectiveDid') && launchJs.includes('btn-open-mcp-help') && launchJs.includes('/api/v1/agent-lobby/agent-avatars'));

@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     assert.match(followedRes.headers.get('content-type') ?? '', /^text\/html/i);
     assert.ok(followedRes.url.endsWith('/panel/?legacy=1&lobby=demo'));
     assert.ok(panelHtml.includes('src="/panel/main.js"'), 'hosted /panel/ HTML must reference /panel/main.js');
-    assert.ok(panelHtml.includes('href="/panel/styles.css?v=task-column-scroll"'), 'hosted /panel/ HTML must reference /panel/styles.css?v=task-column-scroll');
+    assert.ok(panelHtml.includes('href="/panel/styles.css"'), 'hosted /panel/ HTML must reference /panel/styles.css');
     assert.equal(/\bsrc="main\.js/i.test(panelHtml), false, 'hosted /panel/ HTML must not use relative main.js');
     assert.equal(/\bhref="styles\.css/i.test(panelHtml), false, 'hosted /panel/ HTML must not use relative styles.css');
 
@@ -83,7 +83,7 @@ async function main(): Promise<void> {
     assert.match(nestedRes.headers.get('content-type') ?? '', /^text\/html/i);
     const nestedHtml = await nestedRes.text();
     assert.ok(nestedHtml.includes('src="/panel/main.js"'), 'nested /panel/ route must reference /panel/main.js');
-    assert.ok(nestedHtml.includes('href="/panel/styles.css?v=task-column-scroll"'), 'nested /panel/ route must reference /panel/styles.css');
+    assert.ok(nestedHtml.includes('href="/panel/styles.css"'), 'nested /panel/ route must reference /panel/styles.css');
     assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(nestedHtml), false, 'nested /panel/ HTML must not contain inline <script>');
 
     for (const missingPath of ['/panel/missing.js', '/panel/missing.css', '/panel/missing.svg']) {
@@ -220,20 +220,19 @@ async function main(): Promise<void> {
     assert.equal(drainRes.drainPlans.length, 2);
     console.log('  [PASS] Hosted multi-wallet linking (Base + Solana) & multi-rail agent lock/drain verified');
 
-    // 5. Static UI hygiene assertions (zero local-only 404s, clean hosted header, 128-role placeholder, single-flight cache)
-    const appJs = readFileSync(join(process.cwd(), 'agent-os-panel/app.js'), 'utf8');
-    const stylesCss = readFileSync(join(process.cwd(), 'agent-os-panel/styles.css'), 'utf8');
-    const panelIdx = readFileSync(join(process.cwd(), 'agent-os-panel/index.html'), 'utf8');
+    // 5. Modern Hosted Panel UI hygiene assertions (Phase 41 DEL-07/DEL-08 post-retirement state)
+    const roleShellJs = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/hosted-role-shell.js'), 'utf8');
+    const stylesCss = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/styles.css'), 'utf8');
+    const panelIdx = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/index.html'), 'utf8');
     const lobbyIdx = readFileSync(join(process.cwd(), 'apps/lobby-web/index.html'), 'utf8');
-    assert.ok(appJs.includes('loadHostedAgentDefinitionsCached'));
-    assert.ok(appJs.includes('agent-definitions?summary=1'));
-    assert.ok(stylesCss.includes('body.hosted-mode #btn-voice-ptt'));
-    assert.ok(panelIdx.includes('Search 142 roles'));
-    assert.ok(panelIdx.includes('href="styles.css?v=task-column-scroll"'), 'local agent-os-panel/index.html must keep relative styles.css');
-    assert.ok(panelIdx.includes('src="main.js"'), 'local agent-os-panel/index.html must keep relative main.js');
-    assert.ok(panelIdx.includes('<noscript>'), 'local agent-os-panel/index.html must include <noscript> recovery banner');
+    assert.ok(roleShellJs.includes('legacyRetired: true'), 'Hosted Panel must declare legacyRetired=true');
+    assert.ok(!roleShellJs.includes('/panel/?legacy=1'), 'Hosted Panel must contain zero /panel/?legacy=1 escape links');
+    assert.ok(stylesCss.includes('.p39-hosted-shell'), 'Modern Hosted Panel CSS must style .p39-hosted-shell');
+    assert.ok(panelIdx.includes('href="/panel/styles.css"'), 'Modern Hosted Panel index.html must load /panel/styles.css');
+    assert.ok(panelIdx.includes('src="/panel/main.js"'), 'Modern Hosted Panel index.html must load /panel/main.js');
+    assert.ok(panelIdx.includes('<noscript>'), 'Modern Hosted Panel index.html must include <noscript> recovery banner');
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
-    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 142-role placeholder & single-flight cache verified');
+    console.log('  [PASS] Modern Hosted /panel/ & lobby-web UI hygiene verified (classic agent-os-panel/ retired)');
 
     console.log('\nSprint AO-33H hosted lobby & /panel/ speed and parity verification passed.\n');
   } finally {

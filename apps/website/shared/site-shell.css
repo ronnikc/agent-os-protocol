@@ -7,6 +7,18 @@
  * byte-synced `design-system.css` stays untouched and strictly isolated.
  */
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .p41-site-header {
   position: sticky;
   top: 0;
