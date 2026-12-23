@@ -32,7 +32,6 @@ import {
   PauseCircle,
   Play,
   RefreshCw,
-  Search,
   Settings,
   Share2,
   ShieldCheck,
@@ -66,7 +65,6 @@ import {
   PERMISSION_MODES,
   describePermissionMode,
   describeWorkspace,
-  nextAction,
   threadOptionLabel,
 } from './workbench-state';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
@@ -74,7 +72,6 @@ import { Toaster } from './components/Toast';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
-import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
 import { JobTrials } from './views/JobTrials';
@@ -83,6 +80,10 @@ import { LaborMarket } from './views/LaborMarket';
 import { HomeView, type SampleRunResult } from './views/HomeView';
 import { FirstLaunchWizard } from './views/FirstLaunchWizard';
 import { SettingsView } from './views/SettingsView';
+import { DeviceAndModelView } from './views/DeviceAndModelView';
+import { MyAgentsView } from './views/MyAgentsView';
+import { WorkView } from './views/WorkView';
+import { LearningStudioView } from './views/LearningStudioView';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -187,7 +188,6 @@ function WorkbenchApp() {
   const [sampleResult, setSampleResult] = useState<SampleRunResult | null>(null);
   const [workPaused, setWorkPaused] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [agentQuery, setAgentQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('Initializing unified desktop workspace…');
@@ -197,7 +197,7 @@ function WorkbenchApp() {
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [recoverableCount, setRecoverableCount] = useState(0);
+  const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [newThreadProvider, setNewThreadProvider] = useState('claude-cli');
@@ -306,20 +306,6 @@ function WorkbenchApp() {
     setStatusNote('Offline sample completed (0 network calls, $0 spend).');
   }, []);
 
-  const filteredAgents = useMemo(() => {
-    const q = agentQuery.trim().toLowerCase();
-    if (!q) return agents.slice(0, 36);
-    return agents
-      .filter(
-        (a) =>
-          a.slug.toLowerCase().includes(q)
-          || a.name.toLowerCase().includes(q)
-          || (a.role ?? '').toLowerCase().includes(q)
-          || (a.description ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 36);
-  }, [agents, agentQuery]);
-
   const handleCreateThread = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newThreadTitle.trim()) return;
@@ -377,12 +363,6 @@ function WorkbenchApp() {
   const permissionDisplay = describePermissionMode(activeThreadId, activeThread);
   const workspaceDisplay = describeWorkspace(activeThreadId, activeThread, workspace);
   const projectName = workspace?.name ?? 'Workspace';
-  const nextStep = nextAction({
-    threadId: activeThreadId,
-    thread: activeThread,
-    threadCount: threads.length,
-    recoverable: recoverableCount,
-  });
   const defaultWorkspaceMode = workspace?.defaultWorkspaceMode ?? 'shared';
   const effectiveNewWorkspace = newThreadWorkspace ?? defaultWorkspaceMode;
   const canUseDedicated = Boolean(workspace?.isGitRepo && workspace?.hasCommits);
@@ -646,45 +626,7 @@ function WorkbenchApp() {
             )}
 
             {activeWorkspace === 'agents' && (
-              <section className="wb-panel rounded-xl border p-5" data-testid="desktop-agents-view">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold">My Agents &amp; Specialist Catalog</h2>
-                    <p className="wb-muted text-xs">
-                      New local agents start with minimal permissions (Files: None, Network: Off, Spending: $0) and a Local draft ID distinct from a verified Agent ID.
-                    </p>
-                  </div>
-                  <div className="wb-panel-alt flex items-center gap-2 rounded-lg border px-2.5 py-1.5">
-                    <Search size={13} className="wb-muted" aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={agentQuery}
-                      onChange={(e) => setAgentQuery(e.target.value)}
-                      placeholder="Filter specialists…"
-                      aria-label="Filter specialist catalog"
-                      className="bg-transparent text-xs outline-none"
-                      style={{ color: 'var(--wb-text)' }}
-                    />
-                  </div>
-                </div>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredAgents.length === 0 ? (
-                    <p className="wb-muted col-span-full py-6 text-center text-xs">
-                      {loading ? 'Loading specialist catalog…' : 'No matching specialists found.'}
-                    </p>
-                  ) : (
-                    filteredAgents.map((agent) => (
-                      <div key={agent.slug} className="wb-panel-alt rounded-lg border p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold">{agent.name}</span>
-                          <span className="wb-badge">Local</span>
-                        </div>
-                        <div className="wb-muted mt-0.5 truncate font-mono text-[11px]">{agent.slug}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+              <MyAgentsView catalogAgents={agents} loadingCatalog={loading} />
             )}
 
             {activeWorkspace === 'teams' && (
@@ -704,44 +646,15 @@ function WorkbenchApp() {
             )}
 
             {activeWorkspace === 'work' && (
-              <section className="wb-panel rounded-xl border p-5" data-testid="desktop-work-view">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold">Work &amp; Local Task History</h2>
-                    <p className="wb-muted text-xs">
-                      Next: {nextStep}
-                    </p>
-                  </div>
-                  <button type="button" className="wb-btn" onClick={() => { setActiveWorkspace('advanced'); setAdvancedTab('worktree'); }}>
-                    <GitBranch size={13} aria-hidden="true" />
-                    Open Worktree Review
-                  </button>
-                </div>
-                <div className="mt-4 space-y-2">
-                  {tasks.length === 0 ? (
-                    <p className="wb-muted py-6 text-center text-xs">
-                      {loading ? 'Loading tasks…' : 'No tasks recorded yet in this workspace. Try the offline sample on Home or start a worktree thread.'}
-                    </p>
-                  ) : (
-                    tasks.map((task) => (
-                      <div
-                        key={task.id}
-                        className="wb-panel-alt flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium">{task.title}</div>
-                          <div className="wb-muted font-mono text-[10px]">{task.id}</div>
-                        </div>
-                        <span className="wb-badge shrink-0">{task.status}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+              <WorkView
+                legacyTasks={tasks}
+                onOpenWorktree={() => { setActiveWorkspace('advanced'); setAdvancedTab('worktree'); }}
+                onTakeOverGlobal={() => void takeOverAll('keyboard')}
+              />
             )}
 
             {activeWorkspace === 'learning' && (
-              <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
+              <LearningStudioView onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
             {activeWorkspace === 'services' && (
@@ -985,13 +898,18 @@ function WorkbenchApp() {
             )}
 
             {activeWorkspace === 'settings' && (
-              <SettingsView
-                preferences={preferences}
-                saving={savingPrefs}
-                onSavePreferences={updatePreferences}
-                onPauseAllWork={togglePauseAll}
-                onEmergencyStop={() => void killAll()}
-              />
+              <div className="space-y-5">
+                <DeviceAndModelView
+                  onModelModeChanged={(m) => void updatePreferences({ activeModelMode: m })}
+                />
+                <SettingsView
+                  preferences={preferences}
+                  saving={savingPrefs}
+                  onSavePreferences={updatePreferences}
+                  onPauseAllWork={togglePauseAll}
+                  onEmergencyStop={() => void killAll()}
+                />
+              </div>
             )}
           </div>
         </main>

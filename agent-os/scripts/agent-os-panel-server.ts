@@ -43,6 +43,7 @@ import {
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
@@ -3556,6 +3557,17 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       setVault: (next) => { localConcordiumVault = next; },
       getVaultPath: () => localWalletVaultPath,
       operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // Phase 40 Sprints 40.0.3-40.0.5 — Unified Desktop Device/Models, Scoped Agents/Work & Learning Studio
+  if (
+    await handleDesktopWorkspacesRoutes(wave2RouteCtx, {
+      userDataDir: USER_DATA_DIR,
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      onEvent: (type, payload) => panelEventBus.publish(type, payload),
     })
   ) {
     return;
