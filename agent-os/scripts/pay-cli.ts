@@ -231,6 +231,12 @@ Options:
 }
 
 async function main(): Promise<void> {
+  // Separate single-use QA wallet and ledger. Never route Fizzl Pay URLs into the Testnet demo.
+  if (process.argv[2] === 'fizzl-testnet') {
+    const { fizzlTestnet } = await import('./fizzl-testnet-cli.js');
+    console.log(JSON.stringify(await fizzlTestnet(process.argv.slice(3))));
+    return;
+  }
   const { positionals, flags } = parseFlags(process.argv.slice(2));
   const sub = positionals[0];
   const asJson = Boolean(flags.json);
