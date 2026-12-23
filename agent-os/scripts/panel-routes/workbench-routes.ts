@@ -1182,5 +1182,83 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
     return true;
   }
 
+  // Thread Detail Conversation Turns (GET/POST /api/workbench/threads/:id/turns)
+  const threadTurnsMatch = matchRoute('/api/workbench/threads/:id/turns', path);
+  if (threadTurnsMatch && (method === 'GET' || method === 'POST')) {
+    const threadId = threadTurnsMatch.id;
+    const isShared = threadId === 'active' || threadId === 'active-workspace';
+    const thread = isShared ? null : deps.manager.getThread(threadId);
+    if (!isShared && !thread) {
+      sendJson(res, { ok: false, error: `Unknown thread ${threadId}.`, code: 'WORKBENCH_THREAD_NOT_FOUND' }, 404, req);
+      return true;
+    }
+    const turnsFile = deps.mcpGatewayStateDir ? join(deps.mcpGatewayStateDir, 'thread-turns.json') : null;
+    type ThreadTurn = {
+      id: string;
+      threadId: string;
+      role: 'user' | 'assistant' | 'system';
+      content: string;
+      provider?: string;
+      model?: string;
+      createdAt: string;
+    };
+    const readTurnsMap = (): Record<string, ThreadTurn[]> => {
+      if (!turnsFile || !existsSync(turnsFile)) return {};
+      try {
+        const parsed = JSON.parse(readFileSync(turnsFile, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed as Record<string, ThreadTurn[]> : {};
+      } catch {
+        return {};
+      }
+    };
+    if (method === 'GET') {
+      const map = readTurnsMap();
+      sendJson(res, { ok: true, threadId, turns: map[threadId] ?? [] }, 200, req);
+      return true;
+    }
+    try {
+      const body = await readStrictBody(ctx, ['prompt', 'content']);
+      const text = String(body.prompt ?? body.content ?? '').trim();
+      if (!text) invalid('prompt is required.');
+      if (text.length > 16_000) invalid('prompt exceeds 16,000 characters.');
+      const map = readTurnsMap();
+      const existing = Array.isArray(map[threadId]) ? map[threadId] : [];
+      const now = new Date().toISOString();
+      const userTurn: ThreadTurn = {
+        id: `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        threadId,
+        role: 'user',
+        content: text,
+        createdAt: now,
+      };
+      const targetPath = thread?.worktreePath ?? deps.getActiveWorkspaceDir();
+      const branchLabel = thread?.branch ?? 'current checkout';
+      const providerLabel = thread?.provider ?? 'local-workbench';
+      const modelLabel = thread?.model ?? 'workspace-session';
+      const assistantTurn: ThreadTurn = {
+        id: `turn-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        threadId,
+        role: 'assistant',
+        provider: providerLabel,
+        model: modelLabel,
+        content:
+          `Recorded instruction in thread "${thread?.title ?? 'Shared workspace'}" (${providerLabel} · ${modelLabel}).\n` +
+          `Worktree: ${targetPath} (${branchLabel}) · Mode: ${thread?.permissionMode ?? 'supervised'}.\n` +
+          `Switch to the "Terminal (PTY)" tab inside this thread to run live ${providerLabel} commands directly in this worktree, or open "Diff & Review" to inspect exact hunks and stage/publish with a receipt.`,
+        createdAt: new Date().toISOString(),
+      };
+      const nextList = [...existing, userTurn, assistantTurn].slice(-100);
+      map[threadId] = nextList;
+      if (turnsFile && deps.mcpGatewayStateDir) {
+        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+        writeFileSync(turnsFile, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+      }
+      sendJson(res, { ok: true, threadId, turns: nextList, latest: assistantTurn }, 201, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
   return false;
 }

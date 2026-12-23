@@ -136,6 +136,12 @@ pre,
   cursor: not-allowed;
 }
 
+.wb-nav-item {
+  justify-content: flex-start;
+  text-align: left;
+  padding-inline: 0.75rem;
+}
+
 /* Read-only status text (e.g. the selected thread's permission mode): no border, fill or pointer,
    so it never reads as a button or segmented control. */
 .wb-status-indicator {

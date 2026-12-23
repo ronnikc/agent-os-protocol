@@ -44,6 +44,7 @@ import {
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
+import { handleDesktopServicesWalletRoutes } from './panel-routes/desktop-services-wallet-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
@@ -3573,6 +3574,17 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
+  // Phase 40 Sprints 40.0.6-40.0.8 — Private Services, Single-Authority Wallet/Approvals & Presenter Projection
+  if (
+    await handleDesktopServicesWalletRoutes(wave2RouteCtx, {
+      userDataDir: USER_DATA_DIR,
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      onEvent: (type, payload) => panelEventBus.publish(type, payload),
+    })
+  ) {
+    return;
+  }
+
   // Sprint 37.1.0 PRs 2 & 3 — Worktree Threads, Exact-Tree PRs, Execution Grants, MCP Gateway, Scoped PTY & Companion Grants
   if (
     await handleWorkbenchRoutes(wave2RouteCtx, {
@@ -4515,6 +4527,10 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // ── Staging API Proxy (Sessions, Lobby remote data) ──
   if (path === '/api/sessions' && method === 'GET') {
+    if (!DEFAULT_LOBBY_URL) {
+      sendJson(res, { ok: true, mode: 'local', sessions: [], note: 'UI Assist idle (permission-gated).' });
+      return;
+    }
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, '/api/v1/ui-assist/sessions');
     sendJson(res, data);
     return;
