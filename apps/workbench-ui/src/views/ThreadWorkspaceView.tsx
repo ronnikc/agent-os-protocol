@@ -30,7 +30,9 @@ import {
 import {
   extractErrorMessage,
   fetchJson,
+  type DesktopRuntimeProfile,
   type PermissionModeId,
+  type ThreadBossMode,
   type WorkbenchThreadSummary,
   type WorkspaceInfo,
   type WorkspaceModeId,
@@ -72,6 +74,7 @@ export interface ThreadWorkspaceViewProps {
   onError: (msg: string | null) => void;
   onThreadUpdated: (thread: WorkbenchThreadSummary) => void;
   onRecoverableCount: (n: number) => void;
+  onNavigateWorkTab?: (tab: 'sprint' | 'files') => void;
 }
 
 const STARTER_PROMPTS = [
@@ -103,6 +106,7 @@ export function ThreadWorkspaceView({
   onError,
   onThreadUpdated,
   onRecoverableCount,
+  onNavigateWorkTab,
 }: ThreadWorkspaceViewProps) {
   const [composerOpen, setComposerOpen] = useState(threads.length === 0);
   const [search, setSearch] = useState('');
@@ -112,6 +116,73 @@ export function ThreadWorkspaceView({
   const [sendingTurn, setSendingTurn] = useState(false);
   const [promptInput, setPromptInput] = useState('');
   const [turnError, setTurnError] = useState<string | null>(null);
+  const [runtimeProfiles, setRuntimeProfiles] = useState<DesktopRuntimeProfile[]>([]);
+  const [coordOpen, setCoordOpen] = useState(false);
+  const [editBossMode, setEditBossMode] = useState<ThreadBossMode>('inherit');
+  const [editBossAgent, setEditBossAgent] = useState('');
+  const [editAgentsCsv, setEditAgentsCsv] = useState('');
+  const [editPresetId, setEditPresetId] = useState('');
+  const [savingCoord, setSavingCoord] = useState(false);
+
+  useEffect(() => {
+    void fetchJson<{ profiles?: DesktopRuntimeProfile[] }>('/api/workbench/runtime-profiles')
+      .then((r) => setRuntimeProfiles(Array.isArray(r.profiles) ? r.profiles : []))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    setCoordOpen(false);
+    setEditBossMode(activeThread?.bossMode ?? 'inherit');
+    setEditBossAgent(activeThread?.bossAgentId ?? '');
+    setEditAgentsCsv((activeThread?.assignedAgents ?? []).join(', '));
+    setEditPresetId(activeThread?.teamPreset?.preset_id ?? '');
+  }, [activeThread?.threadId, activeThread?.bossMode, activeThread?.bossAgentId, activeThread?.assignedAgents, activeThread?.teamPreset?.preset_id]);
+
+  const handleSaveCoordination = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeThread || activeThread.archived) return;
+    setSavingCoord(true);
+    try {
+      const assignedAgents = editAgentsCsv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await fetchJson<{ thread?: WorkbenchThreadSummary }>(
+        `/api/workbench/threads/${encodeURIComponent(activeThread.threadId)}/coordination`,
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            bossMode: editBossMode,
+            bossAgentId: editBossMode === 'assigned' ? editBossAgent.trim() : null,
+            assignedAgents,
+            ...(editPresetId && editPresetId !== activeThread.teamPreset?.preset_id ? { teamPresetId: editPresetId } : {}),
+          }),
+        },
+      );
+      if (res.thread) onThreadUpdated(res.thread);
+      setCoordOpen(false);
+      onStatus(`Updated team & Boss policy (${editBossMode}) for "${activeThread.title}".`);
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    } finally {
+      setSavingCoord(false);
+    }
+  };
+
+  const handleArchiveThread = async () => {
+    if (!activeThread || activeThread.archived) return;
+    try {
+      const res = await fetchJson<{ thread?: WorkbenchThreadSummary }>(
+        `/api/workbench/threads/${encodeURIComponent(activeThread.threadId)}/archive`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+      );
+      if (res.thread) onThreadUpdated(res.thread);
+      onStatus(`Archived thread "${activeThread.title}" (audit history preserved).`);
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    }
+  };
 
   const loadTurns = useCallback(async (tid: string) => {
     setLoadingTurns(true);
@@ -200,17 +271,20 @@ export function ThreadWorkspaceView({
               />
             </label>
             <label className="flex flex-col gap-1 text-xs">
-              <span className="wb-muted text-[11px]">Provider</span>
+              <span className="wb-muted text-[11px]">Runtime / Provider Profile</span>
               <select
                 value={newThreadProvider}
                 onChange={(e) => onNewThreadProviderChange(e.target.value)}
                 className="wb-input min-h-[38px]"
+                data-testid="thread-runtime-profile-select"
               >
-                <option value="claude-cli">claude-cli</option>
-                <option value="codex-cli">codex-cli</option>
-                <option value="gemini-cli">gemini-cli</option>
+                <option value="acp">acp (Agent Client Protocol)</option>
+                <option value="claude-cli">claude-cli (Local CLI)</option>
+                <option value="codex-cli">codex-cli (Local CLI)</option>
+                <option value="gemini-cli">gemini-cli (Legacy CLI)</option>
                 <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
-                <option value="api">api (local / BYOK)</option>
+                <option value="api">api (BYOK Cloud API)</option>
+                <option value="local-offline">local-offline ($0 Local LLM)</option>
               </select>
             </label>
             <label className="flex flex-col gap-1 text-xs">
@@ -337,7 +411,8 @@ export function ThreadWorkspaceView({
                     <span className="shrink-0">{t.provider}</span>
                   </div>
                   <div className="wb-muted flex w-full items-center justify-between text-[10px]">
-                    <span className="truncate">{t.model} · {t.permissionMode}</span>
+                    <span className="truncate">{t.model} · {t.bossMode === 'assigned' && t.bossAgentId ? `Boss: ${t.bossAgentId}` : t.bossMode === 'none' ? 'Direct' : 'Inherit Boss'}</span>
+                    {t.archived && <span className="wb-badge shrink-0">Archived</span>}
                   </div>
                 </button>
               );
@@ -365,6 +440,24 @@ export function ThreadWorkspaceView({
                     {activeThread ? `${activeThread.provider} · ${activeThread.model}` : 'Project checkout'}
                   </span>
                   {activeThread && <span className="wb-badge">{activeThread.permissionMode}</span>}
+                  {activeThread && (
+                    <span className="wb-badge" data-testid="desktop-thread-boss-badge">
+                      {activeThread.bossMode === 'assigned' && activeThread.bossAgentId
+                        ? `Boss: ${activeThread.bossAgentId}`
+                        : activeThread.bossMode === 'none'
+                          ? 'Direct · No Boss'
+                          : 'Inherit Boss'}
+                    </span>
+                  )}
+                  {activeThread?.archived && <span className="wb-badge">Archived · Read-Only</span>}
+                  {activeThread && (() => {
+                    const prof = runtimeProfiles.find((p) => p.id === activeThread.provider);
+                    return prof ? (
+                      <span className="wb-badge" title={prof.detail}>
+                        {prof.billingMode} · {prof.status}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
                 <p className="wb-muted mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
                   <span className="inline-flex items-center gap-1">
@@ -374,17 +467,93 @@ export function ThreadWorkspaceView({
                   <span>·</span>
                   <span className="truncate">{activeThread?.worktreePath ?? workspace?.workspaceDir ?? 'local workspace'}</span>
                 </p>
+                {activeThread && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="wb-muted">Team:</span>
+                    {(activeThread.assignedAgents?.length ?? 0) > 0
+                      ? activeThread.assignedAgents!.map((a) => <span key={a} className="wb-badge">{a}</span>)
+                      : <span className="wb-muted">Unassigned</span>}
+                    {activeThread.teamPreset && (
+                      <span className="wb-badge">Preset: {activeThread.teamPreset.preset_name}</span>
+                    )}
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                className="wb-btn min-h-[34px]"
-                onClick={() => void loadTurns(activeThreadId)}
-                disabled={loadingTurns}
-                title="Refresh thread history"
-              >
-                <RefreshCw size={13} className={loadingTurns ? 'animate-spin' : ''} aria-hidden="true" />
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onNavigateWorkTab && (
+                  <>
+                    <button type="button" className="wb-btn min-h-[34px] text-xs" onClick={() => onNavigateWorkTab('sprint')}>
+                      Sprint &amp; Gantt
+                    </button>
+                    <button type="button" className="wb-btn min-h-[34px] text-xs" onClick={() => onNavigateWorkTab('files')}>
+                      Files
+                    </button>
+                  </>
+                )}
+                {activeThread && !activeThread.archived && (
+                  <>
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[34px] text-xs"
+                      onClick={() => setCoordOpen((v) => !v)}
+                      data-testid="desktop-thread-manage-boss-btn"
+                    >
+                      Team &amp; Boss
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[34px] text-xs"
+                      onClick={() => void handleArchiveThread()}
+                      data-testid="desktop-thread-archive-btn"
+                    >
+                      Archive
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="wb-btn min-h-[34px]"
+                  onClick={() => void loadTurns(activeThreadId)}
+                  disabled={loadingTurns}
+                  title="Refresh thread history"
+                >
+                  <RefreshCw size={13} className={loadingTurns ? 'animate-spin' : ''} aria-hidden="true" />
+                </button>
+              </div>
             </div>
+
+            {coordOpen && activeThread && !activeThread.archived && (
+              <form onSubmit={(e) => void handleSaveCoordination(e)} className="mt-3 grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-thread-coordination-form">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="wb-muted text-[11px]">Boss Mode</span>
+                  <select value={editBossMode} onChange={(e) => setEditBossMode(e.target.value as ThreadBossMode)} className="wb-input min-h-[36px] whitespace-nowrap">
+                    <option value="inherit">Inherit Workspace Boss</option>
+                    <option value="assigned">Assign Thread Boss</option>
+                    <option value="none">No Boss (Direct)</option>
+                  </select>
+                </label>
+                {editBossMode === 'assigned' && (
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="wb-muted text-[11px]">Thread Boss Agent</span>
+                    <input value={editBossAgent} onChange={(e) => setEditBossAgent(e.target.value)} required placeholder="e.g. frontend" className="wb-input min-h-[36px]" />
+                  </label>
+                )}
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="wb-muted text-[11px]">Assigned Agents (CSV)</span>
+                  <input value={editAgentsCsv} onChange={(e) => setEditAgentsCsv(e.target.value)} placeholder="frontend, backend" className="wb-input min-h-[36px]" />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="wb-muted text-[11px]">Team Preset ID (optional)</span>
+                  <input value={editPresetId} onChange={(e) => setEditPresetId(e.target.value)} placeholder="starter-squad" className="wb-input min-h-[36px]" />
+                </label>
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button type="submit" className="wb-btn wb-btn-accent min-h-[36px] whitespace-nowrap" disabled={savingCoord}>
+                    {savingCoord ? 'Saving…' : 'Save Team & Boss'}
+                  </button>
+                  <button type="button" className="wb-btn min-h-[36px] whitespace-nowrap" onClick={() => setCoordOpen(false)}>Cancel</button>
+                </div>
+              </form>
+            )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--wb-border)' }} role="tablist" aria-label="Thread detail mode">
               <button
@@ -474,51 +643,57 @@ export function ThreadWorkspaceView({
                 )}
               </div>
 
-              <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
-                <textarea
-                  value={promptInput}
-                  onChange={(e) => setPromptInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && promptInput.trim() && !sendingTurn) {
-                      e.preventDefault();
-                      void handleSendTurn(e);
-                    }
-                  }}
-                  rows={3}
-                  placeholder={`Add a note to "${activeThread?.title ?? 'Shared workspace'}"… (Ctrl+Enter to save)`}
-                  className="wb-input w-full text-xs leading-relaxed"
-                  data-testid="thread-prompt-input"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-2">
+              {activeThread?.archived ? (
+                <div role="status" className="wb-panel rounded-lg border p-3 text-xs">
+                  <strong>Archived thread (read-only audit).</strong> Historical notes and diffs remain preserved; new writes are disabled.
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
+                  <textarea
+                    value={promptInput}
+                    onChange={(e) => setPromptInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && promptInput.trim() && !sendingTurn) {
+                        e.preventDefault();
+                        void handleSendTurn(e);
+                      }
+                    }}
+                    rows={3}
+                    placeholder={`Add a note to "${activeThread?.title ?? 'Shared workspace'}"… (Ctrl+Enter to save)`}
+                    className="wb-input w-full text-xs leading-relaxed"
+                    data-testid="thread-prompt-input"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="wb-btn min-h-[36px]"
+                        onClick={() => setDetailTab('terminal')}
+                      >
+                        <Terminal size={13} aria-hidden="true" />
+                        Launch Worktree Terminal
+                      </button>
+                      <button
+                        type="button"
+                        className="wb-btn min-h-[36px]"
+                        onClick={() => setDetailTab('diff')}
+                      >
+                        <FileDiff size={13} aria-hidden="true" />
+                        Inspect Diff
+                      </button>
+                    </div>
                     <button
-                      type="button"
-                      className="wb-btn min-h-[36px]"
-                      onClick={() => setDetailTab('terminal')}
+                      type="submit"
+                      className="wb-btn wb-btn-accent min-h-[38px] px-4"
+                      disabled={sendingTurn || !promptInput.trim()}
+                      data-testid="thread-prompt-send-btn"
                     >
-                      <Terminal size={13} aria-hidden="true" />
-                      Launch Worktree Terminal
-                    </button>
-                    <button
-                      type="button"
-                      className="wb-btn min-h-[36px]"
-                      onClick={() => setDetailTab('diff')}
-                    >
-                      <FileDiff size={13} aria-hidden="true" />
-                      Inspect Diff
+                      <Send size={13} aria-hidden="true" />
+                      {sendingTurn ? 'Saving…' : 'Save to thread'}
                     </button>
                   </div>
-                  <button
-                    type="submit"
-                    className="wb-btn wb-btn-accent min-h-[38px] px-4"
-                    disabled={sendingTurn || !promptInput.trim()}
-                    data-testid="thread-prompt-send-btn"
-                  >
-                    <Send size={13} aria-hidden="true" />
-                    {sendingTurn ? 'Saving…' : 'Save to thread'}
-                  </button>
-                </div>
-              </form>
+                </form>
+              )}
             </div>
           )}
 

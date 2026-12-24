@@ -141,14 +141,20 @@ function defaultPlanningState(): HostedPlanningState {
 
 function sanitizeSprints(raw: unknown): HostedPlanningSprint[] {
   if (!Array.isArray(raw)) return [];
-  const validStatuses = new Set(['planned', 'in_progress', 'needs_review', 'complete']);
+  const normalizeStatus = (v: unknown): HostedPlanningSprint['status'] => {
+    const s = String(v || '').toLowerCase().trim();
+    if (s === 'complete' || s === 'completed' || s === 'done') return 'complete';
+    if (s === 'in_progress' || s === 'active') return 'in_progress';
+    if (s === 'needs_review' || s === 'review' || s === 'blocked') return 'needs_review';
+    return 'planned';
+  };
   return raw
     .filter((s) => s && typeof s === 'object')
     .slice(0, 64)
     .map((s: any, idx) => ({
       id: typeof s.id === 'string' && s.id.trim() ? s.id.trim().slice(0, 64) : `sprint-${idx + 1}`,
       name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 140) : `Sprint ${idx + 1}`,
-      status: validStatuses.has(s.status) ? s.status : 'planned',
+      status: normalizeStatus(s.status),
       linked_thread_id: typeof s.linked_thread_id === 'string' && s.linked_thread_id.trim() ? s.linked_thread_id.trim() : null,
       target_date: typeof s.target_date === 'string' && s.target_date.trim() ? s.target_date.trim().slice(0, 32) : null,
       completion_evidence: typeof s.completion_evidence === 'string' && s.completion_evidence.trim() ? s.completion_evidence.trim().slice(0, 400) : null,
@@ -182,7 +188,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
 
       for (const p of planning.phases) {
         const total = p.sprints.length;
-        const done = p.sprints.filter((s) => s.status === 'complete').length;
+        const done = p.sprints.filter((s) => ['complete', 'completed', 'done'].includes(String(s.status || '').toLowerCase())).length;
         phases.push({
           id: p.id,
           name: p.name,

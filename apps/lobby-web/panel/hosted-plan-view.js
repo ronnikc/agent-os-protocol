@@ -152,8 +152,10 @@ export function renderPlanAndSprintsWorkspace(m) {
           phases.length
             ? phases
                 .map((p) => {
-                  const total = Math.max(1, Number(p.sprintCount || p.tasks?.length || 1));
-                  const done = Number(p.completedSprints || 0);
+                  const tasksList = Array.isArray(p.tasks) ? p.tasks : [];
+                  const total = Math.max(1, Number(p.sprintCount || tasksList.length || 1));
+                  const derivedDone = tasksList.filter((s) => ['complete', 'completed', 'done'].includes(String(s.status || '').toLowerCase())).length;
+                  const done = Math.max(Number(p.completedSprints || 0), derivedDone);
                   const pct = Math.min(100, Math.round((done / total) * 100));
                   return `<article class="p39-card">
                     <div class="p39-hosted-banner">
@@ -331,7 +333,7 @@ export function renderMemoryAndKbWorkspace(m) {
         <span><strong>Privacy &amp; Authority Boundary:</strong> Living Memory is stored in <code>HostedState.memories</code> (informational context only — never grants tool, repo, or spend permissions). Secrets are rejected fail-closed; syncing to <code>agent-os/shared-memory/LESSONS.md</code> is explicit, sanitized, previewed, and never pushes to <code>main</code>.</span>
       </aside>
       <div class="p39-hosted-banner">
-        <label class="p43-search-label" style="max-width:340px;">
+        <label class="p43-search-label">
           <span class="p39-sr-only">Search Living Memory</span>
           <input type="search" data-memory-search placeholder="Search memories, tags, scope…" value="${esc(m.memorySearch || '')}">
         </label>
@@ -635,7 +637,7 @@ export function openNewMemoryDialog(root, m, requestFn, reload, accessChanged) {
     <label>Scope<select name="scope"><option value="workspace">Workspace-wide</option></select></label>
     <label>Tags (comma-separated)<input name="tags" placeholder="architecture, security, ui"></label>
     <label>Lesson / decision<textarea name="content" rows="4" required maxlength="4000"></textarea></label>
-    <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" name="pinned"> Pin to top of Living Memory</label>
+    <label class="p43-checkbox-label"><input type="checkbox" name="pinned"><span>Pin to top of Living Memory</span></label>
     <p role="alert" data-err></p>
     <div class="p39-hosted-actions">
       <button type="submit" class="p39-btn-primary">Save Memory Note</button>
