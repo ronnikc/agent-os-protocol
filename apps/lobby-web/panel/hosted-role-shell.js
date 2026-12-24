@@ -20,6 +20,13 @@ import {
   saveHostedSession,
 } from './hosted-auth.js';
 import {
+  exportThreadBoundedJson,
+  openArchiveThreadConfirmDialog,
+  openEditThreadTeamBossDialog,
+  openNewThreadDialog,
+  renderThreadsWorkspace,
+} from './hosted-threads-view.js';
+import {
   installAgentsTable,
   openCreateLobbyDialog,
   openDraftDialog,
@@ -39,51 +46,66 @@ import {
 
 export const HOSTED_ROLE_TABS = Object.freeze({
   visitor: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   guest: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   invited: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   member: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   owner: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
-    { id: 'approvals', label: 'Approvals', panelTab: 'requests' },
-    { id: 'team', label: 'Team & access', panelTab: 'lobby' },
-    { id: 'integrations', label: 'Integrations', panelTab: 'apps' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
+    { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+    { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+    { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
   ],
   admin: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
-    { id: 'approvals', label: 'Approvals', panelTab: 'requests' },
-    { id: 'team', label: 'Team & access', panelTab: 'lobby' },
-    { id: 'integrations', label: 'Integrations', panelTab: 'apps' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
+    { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+    { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+    { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
   ],
 });
+
+/** Safe modern bookmark normalization (zero classic agent-os-panel fallback). */
+export function normalizePanelSection(section) {
+  const s = String(section || 'overview').toLowerCase();
+  if (s === 'messages') return 'threads';
+  if (s === 'tasks') return 'plan';
+  if (s === 'requests') return 'approvals';
+  if (s === 'apps') return 'integrations';
+  return s;
+}
 
 export const HOSTED_CAPABILITY_LABELS = Object.freeze({
   hostedModeBanner: 'Hosted workspace · Local files, terminal PTY, and desktop sidecar controls require the Desktop app.',
@@ -224,13 +246,47 @@ const button = (action, text, primary = false, extraAttr = '') =>
 
 export function hostedTabs(caps) {
   const role = caps?.authenticated === true ? caps.role : 'guest';
-  const tabs = [...getRoleTabs(role)];
-  if (role === 'member' && caps.permissions?.canApprove) {
-    tabs.push(HOSTED_ROLE_TABS.owner.find((t) => t.id === 'approvals'));
+  const visible = Array.isArray(caps?.visibleTabs) ? caps.visibleTabs : [];
+  // Backward compatibility when callers supply legacy Phase 39 visibleTabs IDs ('tasks'/'messages')
+  const legacyMode = (visible.includes('tasks') || visible.includes('messages')) && !visible.includes('plan') && !visible.includes('threads');
+  if (legacyMode) {
+    const legacyDefs = [
+      { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+      { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+      { id: 'tasks', label: 'Tasks', group: 'Delivery', panelTab: 'tasks' },
+      { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+      ...(role === 'member' || role === 'owner' || role === 'admin'
+        ? [{ id: 'messages', label: 'Messages', group: 'Workspace', panelTab: 'messages' }]
+        : []),
+      ...(role === 'owner' || role === 'admin' || (role === 'member' && caps?.permissions?.canApprove)
+        ? [{ id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' }]
+        : []),
+      ...(role === 'owner' || role === 'admin'
+        ? [
+            { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+            { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
+          ]
+        : []),
+    ];
+    const grants = { approvals: 'canApprove', team: 'canManageTeam', integrations: 'canManageIntegrations' };
+    return legacyDefs.filter(
+      (t) => visible.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
+    );
   }
-  const grants = { approvals: 'canApprove', team: 'canManageTeam', integrations: 'canManageIntegrations' };
+  const tabs = [...getRoleTabs(role)];
+  if (role === 'member' && caps.permissions?.canApprove && !tabs.some((t) => t.id === 'approvals')) {
+    const idx = tabs.findIndex((t) => t.id === 'activity');
+    const approvalsTab = HOSTED_ROLE_TABS.owner.find((t) => t.id === 'approvals');
+    if (approvalsTab) tabs.splice(idx >= 0 ? idx : tabs.length, 0, approvalsTab);
+  }
+  const grants = {
+    approvals: 'canApprove',
+    team: 'canManageTeam',
+    integrations: 'canManageIntegrations',
+    memory: 'canManageMemory',
+  };
   return tabs.filter(
-    (t) => caps.visibleTabs?.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
+    (t) => visible.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
   );
 }
 
@@ -281,26 +337,67 @@ async function softGet(get, path, fallback = null) {
   }
 }
 
-async function dataFor(section, load, get, base, permissions, role) {
+async function dataFor(section, load, get, base, permissions, role, threadCtx = {}) {
   const canManage = Boolean(permissions?.canStopAll || permissions?.canManageIntegrations);
   const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
   switch (section) {
     case 'overview': {
-      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes] = await Promise.all([
+      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
         canManage ? softGet(get, base + 'hosted-agents', { hosted_agents: [] }) : { hosted_agents: [] },
         canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
+        softGet(get, base + 'threads?limit=20', { threads: [] }),
       ]);
       return {
         agents,
         tasks,
+        threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
         catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
         hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
         github: ghRes || {},
+      };
+    }
+    case 'threads':
+    case 'messages': {
+      const params = new URLSearchParams({ limit: '50' });
+      if (threadCtx.statusFilter && threadCtx.statusFilter !== 'all') params.set('status', threadCtx.statusFilter);
+      if (threadCtx.search) params.set('q', threadCtx.search);
+      const [threadsRes, presetsRes, agents, catalogRes] = await Promise.all([
+        softGet(get, base + 'threads?' + params.toString(), { threads: [], next_cursor: null }),
+        softGet(get, base + 'presets', { presets: [] }),
+        load('roster', 'agents'),
+        softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
+      ]);
+      const threads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
+      const activeThreadId =
+        (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
+          ? threadCtx.activeThreadId
+          : (threads[0]?.thread_id || 'general');
+      const [msgRes, wcRes] = await Promise.all([
+        threads.length
+          ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
+          : { messages: [], next_before_seq: null },
+        threadCtx.subView === 'watercooler'
+          ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
+          : { data: [] },
+      ]);
+      return {
+        threads,
+        threadsNextCursor: threadsRes?.next_cursor ?? null,
+        activeThreadId,
+        threadMessages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
+        threadNextBeforeSeq: msgRes?.next_before_seq ?? null,
+        threadStatusFilter: threadCtx.statusFilter || 'all',
+        threadSearch: threadCtx.search || '',
+        threadSubView: threadCtx.subView || 'messages',
+        watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
+        presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
+        agents,
+        catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
       };
     }
     case 'agents': {
@@ -321,29 +418,41 @@ async function dataFor(section, load, get, base, permissions, role) {
         github: ghRes || {},
       };
     }
+    case 'plan':
     case 'tasks': {
-      const [agents, tasks, gantt, scheduled] = await Promise.all([
+      const [agents, tasks, gantt, scheduled, threadsRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         canReadAuth ? softGet(get, base + 'gantt/phases', null) : null,
         canManage ? softGet(get, base + 'scheduled', null) : null,
+        softGet(get, base + 'threads?limit=50', { threads: [] }),
       ]);
-      return { agents, tasks, gantt, scheduled };
+      return {
+        agents,
+        tasks,
+        gantt,
+        scheduled,
+        threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
+      };
+    }
+    case 'files': {
+      const ghRes = canReadAuth ? await softGet(get, base + 'integrations/github', {}) : {};
+      return { github: ghRes || {} };
+    }
+    case 'memory': {
+      const [kbRes, jobsRes, ghRes] = await Promise.all([
+        canManage ? softGet(get, base + 'kb', { kb: null }) : { kb: null },
+        canManage ? softGet(get, base + 'kb/jobs', { jobs: [] }) : { jobs: [] },
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
+      ]);
+      return {
+        kb: kbRes?.kb || null,
+        kbJobs: Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [],
+        github: ghRes || {},
+      };
     }
     case 'activity':
       return load('events?limit=100', 'events').then((rows) => ({ rows: rows.slice().reverse() }));
-    case 'messages': {
-      const [rows, kbRes, jobsRes] = await Promise.all([
-        load('messages?limit=100', 'messages'),
-        canManage ? softGet(get, base + 'kb', { kb: null }) : { kb: null },
-        canManage ? softGet(get, base + 'kb/jobs', { jobs: [] }) : { jobs: [] },
-      ]);
-      return {
-        rows: rows.slice().reverse(),
-        kb: kbRes?.kb || null,
-        kbJobs: Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [],
-      };
-    }
     case 'approvals': {
       const [rows, policyRes, budgetRes] = await Promise.all([
         load('requests/pending', 'requests'),
@@ -412,23 +521,24 @@ function canChange(member) {
 function renderSection(m) {
   const { tab, route, link, permissions: grants, agents = [], tasks = [], rows = [], room } = m;
   const empty = (text) => `<p class="p39-empty">${text}</p>`;
-  const back = link('tasks', 'Back to Tasks');
+  const back = link('plan', 'Back to Plan & Sprints');
   if (!tab) {
-    const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === route.section);
+    const normalized = normalizePanelSection(route.section);
+    const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === normalized);
     return `<h2>${restricted ? 'Team access is required for this view.' : 'Page not found'}</h2>
       <p>${restricted ? 'Check your workspace or sign in with an invited account.' : 'This bookmark is unavailable.'}</p>
       ${restricted && !m.session?.token ? button('signin', 'Sign in', true) + button('guest', 'Continue as guest') : ''}${back}`;
   }
   if (route.entityId) {
     const item =
-      tab === 'tasks'
+      (tab === 'plan' || tab === 'tasks')
         ? tasks.find((t) => idOf(t) === route.entityId)
         : tab === 'agents' && agents.find((a) => a.agent_id === route.entityId);
     if (!item) {
-      return `<h2>${tab === 'tasks' ? 'Task' : 'Item'} not found</h2>
+      return `<h2>${(tab === 'plan' || tab === 'tasks') ? 'Task' : 'Item'} not found</h2>
       <p>Check the selected workspace or return to the list.</p>${back}`;
     }
-    return tab === 'tasks'
+    return (tab === 'plan' || tab === 'tasks')
       ? taskRow(item, m, true) + back
       : `<article><h2>${esc(agentName(item))}</h2><p>${esc(item.agent_role || 'Specialist')} · ${esc(label(item.status || 'online'))}</p><p class="p39-mono">Runtime: ${esc(item.runtime || '—')} · Model: ${esc(item.model || '—')}</p>${item.identity_ref ? `<p class="p39-mono">Identity: ${esc(item.identity_ref)}</p>` : ''}</article>${link('agents', 'Back to Agents')}`;
   }
@@ -508,31 +618,42 @@ function renderSection(m) {
         <h2>Recent deliverables &amp; work</h2>
         ${tasks.slice(0, 5).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}
       `;
+    case 'threads':
+    case 'messages':
+      return renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } });
     case 'agents':
       return renderAgentsControlCenter(m);
+    case 'plan':
     case 'tasks':
       return `
         <div class="p39-hosted-banner">
-          <div><h2>Tasks, Sprints &amp; Automations</h2><p>Assign tasks to connected cloud specialists, inspect deliverables, and track sprint phases.</p></div>
+          <div><h2>Plan &amp; Sprints</h2><p>Assign tasks to connected cloud specialists, inspect deliverables, and track sprint phases.</p></div>
           ${newTask}
         </div>
         ${filter}${list}
         ${renderTasksExtensions(m)}
       `;
-    case 'activity':
-      return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
-    case 'messages':
+    case 'files':
       return `
         <div class="p39-hosted-banner">
-          <div><h2>Messages &amp; Knowledge Base</h2><p>Coordinate live with agents and share files straight into the workspace Knowledge Base.</p></div>
+          <div><h2>Files &amp; Code</h2><p>Inspect connected GitHub repository files and live CI checks (local disk editing &amp; PTY remain Desktop-only).</p></div>
           <div class="p39-hosted-actions">
-            ${grants.canSendMessage ? button('message', 'New message', true) : ''}
-            ${canManage ? button('clear-messages', 'Clear chat') : ''}
+            ${m.github?.connected ? button('repo-browse', 'Browse Repo Tree', true) + button('repo-checks', 'View CI Checks') : m.link('integrations', 'Connect GitHub →')}
           </div>
         </div>
-        ${filter}${list}
+        <div data-repo-explorer>
+          ${m.github?.connected ? `<p>Connected repository: <strong class="p39-mono">${esc(m.github.repo)}</strong> (${esc(m.github.branch || 'main')}). Click <strong>Browse Repo Tree</strong> or <strong>View CI Checks</strong>.</p>` : '<p class="p39-empty">No GitHub repository connected yet. Connect GitHub in Integrations to inspect files and CI.</p>'}
+        </div>
+      `;
+    case 'memory':
+      return `
+        <div class="p39-hosted-banner">
+          <div><h2>Memory &amp; Knowledge Base</h2><p>Manage workspace knowledge, upload documents, and sync shared context (informational only — never grants authorization).</p></div>
+        </div>
         ${renderKnowledgeBaseSection(m)}
       `;
+    case 'activity':
+      return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
     case 'approvals': {
       const qPolicy = m.orgPolicy;
       const qBudget = m.orgBudget;
@@ -579,6 +700,7 @@ function rowHtml(row, m) {
     case 'agents':
       return `<article><h3>${m.link('agents', agentName(row), row.agent_id)}</h3>
         <p>${esc(row.agent_role || 'Specialist')} · ${esc(label(row.status || 'connected'))}</p></article>`;
+    case 'plan':
     case 'tasks':
       return taskRow(row, m);
     case 'activity':
@@ -882,6 +1004,10 @@ export async function initHostedRolePanelShell(readSession) {
   let model;
   let revision = 0;
   let legacyNoticeDismissed = false;
+  let activeThreadIdState = 'general';
+  let threadStatusFilterState = 'all';
+  let threadSearchState = '';
+  let threadSubViewState = 'messages';
 
   function accessChanged(session) {
     drafts.clear();
@@ -909,6 +1035,78 @@ export async function initHostedRolePanelShell(readSession) {
   }
 
   root.addEventListener('submit', (event) => {
+    const threadForm = event.target.closest('form[data-thread-composer]');
+    if (threadForm && model) {
+      event.preventDefault();
+      const targetThreadId = threadForm.getAttribute('data-thread-id') || activeThreadIdState || 'general';
+      const submitBtn = threadForm.querySelector('[type="submit"]');
+      const errEl = threadForm.querySelector('[data-composer-err]');
+      const fileInput = threadForm.querySelector('[data-thread-file-input]');
+      if (!submitBtn || submitBtn.disabled) return;
+      const fd = new FormData(threadForm);
+      const content = String(fd.get('content') || '').trim();
+      const toAgentId = String(fd.get('to_agent_id') || 'all').trim() || 'all';
+      if (!content) {
+        if (errEl) errEl.textContent = 'Enter a message before sending.';
+        return;
+      }
+      const file = fileInput?.files?.[0];
+      if (file && (!file.size || file.size > 512 * 1024)) {
+        if (errEl) errEl.textContent = 'Choose a non-empty file up to 512 KB.';
+        return;
+      }
+      if (errEl) errEl.textContent = '';
+      submitBtn.disabled = true;
+      const prevLabel = submitBtn.textContent;
+      submitBtn.textContent = 'Sending…';
+      const idemKey = `ui-msg-${targetThreadId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const sendFlow = async () => {
+        if (file) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          await request(
+            model.base + 'messages/upload',
+            model.session,
+            AbortSignal.timeout(15000),
+            {
+              content,
+              thread_id: targetThreadId,
+              room_id: targetThreadId,
+              file_name: file.name,
+              mime_type: file.type || 'application/octet-stream',
+              file_content: btoa(binary),
+            },
+            'POST',
+          );
+          return 'Shared file uploaded and message posted to thread.';
+        }
+        const res = await request(
+          model.base + 'threads/' + encodeURIComponent(targetThreadId) + '/messages',
+          model.session,
+          AbortSignal.timeout(12000),
+          {
+            content,
+            to_agent_id: toAgentId,
+            message_type: 'chat',
+            idempotency_key: idemKey,
+          },
+          'POST',
+        );
+        return res?.dispatch_status === 'unassigned_held'
+          ? 'Note saved in thread (unassigned — assign a team or Boss to dispatch work).'
+          : 'Message posted to thread.';
+      };
+      void sendFlow()
+        .then((msg) => refresh(msg))
+        .catch((err) => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevLabel;
+          if ([401, 403].includes(err.status)) return accessChanged(model.session);
+          if (errEl) errEl.textContent = err.serverError || err.message || 'Could not send thread message.';
+        });
+      return;
+    }
     const ghForm = event.target.closest('form[data-github-repo-form]');
     if (!ghForm || !model) return;
     event.preventDefault();
@@ -951,6 +1149,126 @@ export async function initHostedRolePanelShell(readSession) {
     }
     if (model && action === 'open-agents-launch') {
       navigate(pathFor(model.room.lobby_id, 'agents', model.route.returnTo));
+      return;
+    }
+    if (model && action === 'select-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      if (tid) {
+        activeThreadIdState = tid;
+        threadSubViewState = 'messages';
+        void refresh();
+      }
+      return;
+    }
+    if (model && action === 'thread-filter-status') {
+      threadStatusFilterState = btn.getAttribute('data-status') || 'all';
+      void refresh();
+      return;
+    }
+    if (model && action === 'thread-subview') {
+      threadSubViewState = btn.getAttribute('data-subview') || 'messages';
+      void refresh();
+      return;
+    }
+    if (model && action === 'new-thread') {
+      openNewThreadDialog(
+        root,
+        model,
+        request,
+        (created) => {
+          if (created?.thread_id) activeThreadIdState = created.thread_id;
+          void refresh(created ? `Created thread "${created.title || created.thread_id}".` : 'Thread created.');
+        },
+        accessChanged,
+      );
+      return;
+    }
+    if (model && action === 'edit-thread-team') {
+      const tid = btn.getAttribute('data-thread-id');
+      const target = (model.threads || []).find((t) => t.thread_id === tid);
+      if (target) {
+        openEditThreadTeamBossDialog(
+          root,
+          model,
+          target,
+          request,
+          (updated) => void refresh(`Updated team & Boss for "${updated?.title || tid}".`),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'archive-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      const target = (model.threads || []).find((t) => t.thread_id === tid);
+      if (target) {
+        openArchiveThreadConfirmDialog(
+          root,
+          model,
+          target,
+          request,
+          () => void refresh(`Archived thread "${target.title || tid}" (audit history preserved).`),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'export-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      if (tid) {
+        btn.disabled = true;
+        void exportThreadBoundedJson(model, tid, request)
+          .then((res) => refresh(`Exported ${res?.returned ?? 0} bounded message(s) from "${tid}" (audit logged).`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || 'Could not export thread.'));
+      }
+      return;
+    }
+    if (model && action === 'load-older-thread-messages') {
+      const tid = btn.getAttribute('data-thread-id');
+      const beforeSeq = btn.getAttribute('data-before-seq');
+      if (tid && beforeSeq) {
+        btn.disabled = true;
+        void request(
+          model.base + 'threads/' + encodeURIComponent(tid) + '/messages?limit=100&before_seq=' + encodeURIComponent(beforeSeq),
+          model.session,
+          AbortSignal.timeout(12000),
+        )
+          .then((res) => {
+            if (!model) return;
+            const older = Array.isArray(res?.messages) ? res.messages : [];
+            model.threadMessages = [...older, ...(model.threadMessages || [])];
+            model.threadNextBeforeSeq = res?.next_before_seq ?? null;
+            const main = root.querySelector('main');
+            if (main) main.innerHTML = renderSection(model);
+          })
+          .catch(() => {
+            btn.disabled = false;
+          });
+      }
+      return;
+    }
+    if (model && action === 'load-more-threads') {
+      const cursor = btn.getAttribute('data-cursor');
+      if (cursor) {
+        btn.disabled = true;
+        void request(
+          model.base + 'threads?limit=50&cursor=' + encodeURIComponent(cursor),
+          model.session,
+          AbortSignal.timeout(12000),
+        )
+          .then((res) => {
+            if (!model) return;
+            const more = Array.isArray(res?.threads) ? res.threads : [];
+            const seen = new Set((model.threads || []).map((t) => t.thread_id));
+            model.threads = [...(model.threads || []), ...more.filter((t) => !seen.has(t.thread_id))];
+            model.threadsNextCursor = res?.next_cursor ?? null;
+            const main = root.querySelector('main');
+            if (main) main.innerHTML = renderSection(model);
+          })
+          .catch(() => {
+            btn.disabled = false;
+          });
+      }
       return;
     }
     if (model && ['new-task', 'access', 'message', 'invite', 'integrations-save'].includes(action)) {
@@ -1136,8 +1454,7 @@ export async function initHostedRolePanelShell(readSession) {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 12000);
     const route = parseSafePanelRoute(location);
-    if (route.section === 'apps') route.section = 'integrations';
-    if (route.section === 'requests') route.section = 'approvals';
+    route.section = normalizePanelSection(route.section);
     let session = readSession();
     if (session?.token !== draftOwner) drafts.clear();
     draftOwner = session?.token;
@@ -1200,7 +1517,12 @@ export async function initHostedRolePanelShell(readSession) {
       const authedGet = (path) => request(path, session, controller.signal);
       const load = async (path, key = path) => hostedCollection(await authedGet(base + path), key);
       const [data, pendingRows] = await Promise.all([
-        dataFor(tab, load, authedGet, base, permissions, role),
+        dataFor(tab, load, authedGet, base, permissions, role, {
+          activeThreadId: activeThreadIdState,
+          statusFilter: threadStatusFilterState,
+          search: threadSearchState,
+          subView: threadSubViewState,
+        }),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
           ? load('requests/pending', 'requests').catch((error) => {
               if ([401, 403].includes(error.status)) throw error;
@@ -1208,6 +1530,7 @@ export async function initHostedRolePanelShell(readSession) {
             })
           : null,
       ]);
+      if (data?.activeThreadId) activeThreadIdState = data.activeThreadId;
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
       model = { ...data, caps, room, route, role, session, permissions, link, tab, base, pendingCount };
@@ -1228,6 +1551,34 @@ export async function initHostedRolePanelShell(readSession) {
       const shortIdentity = caps.identityRef
         ? String(caps.identityRef).replace(/^did:ccd:(mainnet|testnet):/i, '').slice(0, 10) + '…'
         : '';
+
+      const navGroups = [];
+      for (const t of tabs) {
+        const gName = t.group || 'Workspace';
+        let g = navGroups.find((x) => x.name === gName);
+        if (!g) {
+          g = { name: gName, items: [] };
+          navGroups.push(g);
+        }
+        g.items.push(t);
+      }
+      const groupedNavHtml = navGroups
+        .map(
+          (g) => `<div class="p43-nav-group" role="group" aria-label="${esc(g.name)}">
+            <span class="p43-nav-group-label">${esc(g.name)}</span>
+            ${g.items
+              .map(
+                (t) => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
+                href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span class="p39-role-tab-left">${esc(t.label)}</span>${
+                  t.id === 'approvals' && pendingCount != null
+                    ? `<span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>`
+                    : ''
+                }</a>`,
+              )
+              .join('')}
+          </div>`,
+        )
+        .join('');
 
       root.innerHTML = `
         <a class="p39-skip" href="#workspace">Skip to content</a>
@@ -1267,16 +1618,7 @@ export async function initHostedRolePanelShell(readSession) {
         <div class="p39-workspace-frame">
           <aside class="p39-sidebar">
             <nav aria-label="Workspace sections" class="p39-role-tablist">
-              ${tabs
-                .map(
-                  (t) => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
-                href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span class="p39-role-tab-left">${esc(t.label)}</span>${
-                    t.id === 'approvals' && pendingCount != null
-                      ? `<span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>`
-                      : ''
-                  }</a>`,
-                )
-                .join('')}
+              ${groupedNavHtml}
             </nav>
             <div class="p39-sidebar-card">
               <h3>Workspace Summary</h3>
@@ -1323,6 +1665,16 @@ export async function initHostedRolePanelShell(readSession) {
       });
       if (tab === 'agents' && !route.entityId) {
         installAgentsTable(root, model);
+      } else if (tab === 'threads') {
+        const searchInput = root.querySelector('[data-thread-search]');
+        if (searchInput) {
+          let searchTimer = null;
+          searchInput.addEventListener('input', () => {
+            threadSearchState = searchInput.value;
+            if (searchTimer) clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => void refresh(), 220);
+          });
+        }
       } else {
         installList(root, model);
       }
