@@ -265,10 +265,13 @@ async function main(): Promise<void> {
     const defaultEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events`).then((r) => r.json()) as { events: unknown[]; total: number; truncated: boolean };
     assert.equal(defaultEv.events.length, 250, 'Default /events must return bounded 250-item tail');
     assert.ok(defaultEv.total >= 320 && defaultEv.truncated === true, 'Default /events must report total and truncated=true');
-    const limitedEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=40`).then((r) => r.json()) as { events: unknown[] };
-    assert.equal(limitedEv.events.length, 40, '/events?limit=40 must honor explicit limit');
-    const allEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=all`).then((r) => r.json()) as { events: unknown[]; truncated: boolean };
-    assert.ok(allEv.events.length >= 320 && allEv.truncated === false, '/events?limit=all must return full history');
+    const limitedEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=40`).then((r) => r.json()) as { events: unknown[]; next_cursor: string | null };
+    assert.equal(limitedEv.events.length, 40, '/events?limit=40 must honor explicit bounded limit');
+    assert.ok(limitedEv.next_cursor !== null, '/events?limit=40 must return next_cursor for bounded cursor pagination');
+    const unboundedEvRes = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=all`);
+    assert.equal(unboundedEvRes.status, 400, '/events?limit=all must be rejected fail-closed with 400 BOUNDED_PAGINATION_REQUIRED');
+    const unboundedEvBody = await unboundedEvRes.json() as { code: string };
+    assert.equal(unboundedEvBody.code, 'BOUNDED_PAGINATION_REQUIRED');
 
     // Cross-room session exchange: token for publicLobby -> can exchange for second public lobby, DENIED for unauthorized private lobby
     const pub2Id = `pub2-exchange-${Date.now()}`;

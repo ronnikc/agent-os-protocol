@@ -60,6 +60,7 @@ packages/lobby-server/agent-cards.json
 lobby-store-db.json
 packages/lobby-server/lobby-store-db.json
 **/lobby-store-db.json
+**/lobby-store-db.json*.bak.json
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

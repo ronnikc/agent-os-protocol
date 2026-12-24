@@ -38,6 +38,41 @@ export interface RoomExternalBinding {
   channel_id: string;
 }
 
+/** Explicit per-thread Boss routing policy (Phase 43 / Sprint 43.0.1). */
+export type ThreadBossMode = 'inherit' | 'assigned' | 'none';
+
+/** Thread lifecycle status. Archived threads remain readable for audit; writes fail 409. */
+export type ThreadLifecycleStatus = 'active' | 'paused' | 'completed' | 'archived';
+
+/** Data visibility within a lobby: public redacted summary (in public lobbies) vs workspace-members only. */
+export type ThreadVisibility = 'workspace' | 'public';
+
+/** Snapshot provenance captured when a canonical team preset is applied to a thread. */
+export interface ThreadTeamPresetProvenance {
+  preset_id: string;
+  preset_name: string;
+  preset_revision: string;
+  expanded_members: string[];
+  applied_at: string;
+  applied_by: string;
+}
+
+export const THREAD_BOSS_MODES: readonly ThreadBossMode[] = Object.freeze(['inherit', 'assigned', 'none'] as const);
+export const THREAD_LIFECYCLE_STATUSES: readonly ThreadLifecycleStatus[] = Object.freeze(['active', 'paused', 'completed', 'archived'] as const);
+export const THREAD_VISIBILITIES: readonly ThreadVisibility[] = Object.freeze(['workspace', 'public'] as const);
+
+export function isThreadBossMode(value: unknown): value is ThreadBossMode {
+  return typeof value === 'string' && (THREAD_BOSS_MODES as readonly string[]).includes(value);
+}
+
+export function isThreadLifecycleStatus(value: unknown): value is ThreadLifecycleStatus {
+  return typeof value === 'string' && (THREAD_LIFECYCLE_STATUSES as readonly string[]).includes(value);
+}
+
+export function isThreadVisibility(value: unknown): value is ThreadVisibility {
+  return typeof value === 'string' && (THREAD_VISIBILITIES as readonly string[]).includes(value);
+}
+
 /** A contextual room / channel inside a lobby with isolated history and optional ACLs. */
 export interface LobbyRoom {
   room_id: string;
@@ -51,6 +86,135 @@ export interface LobbyRoom {
   external_bindings?: RoomExternalBinding[];
   created_at: string;
   created_by?: string;
+  /** Canonical Phase 43 Thread metadata (backwards-compatible extensions on LobbyRoom). */
+  thread_id?: string;
+  title?: string;
+  goal?: string;
+  visibility?: ThreadVisibility;
+  assigned_agents?: string[];
+  team_preset?: ThreadTeamPresetProvenance | null;
+  boss_mode?: ThreadBossMode;
+  boss_agent_id?: string | null;
+  linked_phase_id?: string | null;
+  linked_sprint_id?: string | null;
+  status?: ThreadLifecycleStatus;
+  archived_at?: string | null;
+  archived_by?: string | null;
+  revision?: number;
+  updated_at?: string;
+  idempotency_key?: string;
+}
+
+/** Canonical workspace-scoped Thread (Phase 43 / Sprint 43.0.1). */
+export interface LobbyThread extends LobbyRoom {
+  thread_id: string;
+  title: string;
+  visibility: ThreadVisibility;
+  assigned_agents: string[];
+  boss_mode: ThreadBossMode;
+  status: ThreadLifecycleStatus;
+  revision: number;
+  updated_at: string;
+}
+
+/** Normalize any legacy LobbyRoom into a canonical LobbyThread with safe #general compatibility. */
+export function normalizeLobbyThread(room: LobbyRoom, lobbyVisibility?: LobbyVisibility): LobbyThread {
+  const threadId = room.thread_id || room.room_id || DEFAULT_ROOM_ID;
+  const isGeneral = threadId === DEFAULT_ROOM_ID;
+  const visibility: ThreadVisibility = isThreadVisibility(room.visibility)
+    ? room.visibility
+    : isGeneral && lobbyVisibility === 'public'
+      ? 'public'
+      : 'workspace';
+  const assignedAgents = Array.isArray(room.assigned_agents)
+    ? [...new Set(room.assigned_agents.map((x) => String(x).trim()).filter(Boolean))]
+    : Array.isArray(room.allowed_agents)
+      ? [...new Set(room.allowed_agents.map((x) => String(x).trim()).filter(Boolean))]
+      : [];
+  const bossMode: ThreadBossMode = isThreadBossMode(room.boss_mode) ? room.boss_mode : 'inherit';
+  const bossAgentId = bossMode === 'assigned' && typeof room.boss_agent_id === 'string' && room.boss_agent_id.trim()
+    ? room.boss_agent_id.trim()
+    : null;
+  const status: ThreadLifecycleStatus = isThreadLifecycleStatus(room.status)
+    ? (isGeneral && room.status === 'archived' ? 'active' : room.status)
+    : 'active';
+  const revision = typeof room.revision === 'number' && Number.isInteger(room.revision) && room.revision >= 1 ? room.revision : 1;
+  const createdAt = room.created_at || new Date().toISOString();
+  const updatedAt = room.updated_at || createdAt;
+  return {
+    ...room,
+    room_id: threadId,
+    thread_id: threadId,
+    name: room.name || room.title || (isGeneral ? 'General' : threadId),
+    title: room.title || room.name || (isGeneral ? 'General' : threadId),
+    visibility,
+    assigned_agents: assignedAgents,
+    team_preset: room.team_preset ?? null,
+    boss_mode: bossMode,
+    boss_agent_id: bossAgentId,
+    linked_phase_id: room.linked_phase_id ?? null,
+    linked_sprint_id: room.linked_sprint_id ?? null,
+    status,
+    archived_at: status === 'archived' ? (room.archived_at ?? updatedAt) : null,
+    archived_by: status === 'archived' ? (room.archived_by ?? null) : null,
+    revision,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  };
+}
+
+/** Resolve the effective Boss agent strictly for this thread (never mutates permissions). */
+export function resolveEffectiveThreadBoss(
+  thread: LobbyThread,
+  lobbyBossAgentId?: string | null,
+): { bossMode: ThreadBossMode; effectiveBossAgentId: string | null } {
+  if (thread.boss_mode === 'none') {
+    return { bossMode: 'none', effectiveBossAgentId: null };
+  }
+  if (thread.boss_mode === 'assigned') {
+    const assigned = typeof thread.boss_agent_id === 'string' && thread.boss_agent_id.trim() ? thread.boss_agent_id.trim() : null;
+    return { bossMode: 'assigned', effectiveBossAgentId: assigned };
+  }
+  const inherited = typeof lobbyBossAgentId === 'string' && lobbyBossAgentId.trim() ? lobbyBossAgentId.trim() : null;
+  return { bossMode: 'inherit', effectiveBossAgentId: inherited };
+}
+
+/** True if an agent (by agent_id or agent_role slug) is authorized to participate in this thread. */
+export function isAgentEligibleForThread(
+  thread: LobbyThread,
+  agentId: string,
+  agentRole?: string,
+  lobbyBossAgentId?: string | null,
+): boolean {
+  const { effectiveBossAgentId } = resolveEffectiveThreadBoss(thread, lobbyBossAgentId);
+  if (effectiveBossAgentId && (effectiveBossAgentId === agentId || (agentRole && effectiveBossAgentId === agentRole))) {
+    return true;
+  }
+  const assigned = thread.assigned_agents ?? [];
+  if (assigned.length > 0) {
+    return assigned.includes(agentId) || Boolean(agentRole && assigned.includes(agentRole));
+  }
+  // #general keeps legacy workspace-wide compatibility when no explicit team subset is configured.
+  return thread.thread_id === DEFAULT_ROOM_ID;
+}
+
+/**
+ * Unassigned Thread Dispatch Guard:
+ * A newly created non-#general thread with zero assigned agents and boss_mode !== 'assigned'
+ * MUST NEVER implicitly broadcast or dispatch work to all workspace agents.
+ */
+export function shouldThreadDispatchBroadcast(
+  thread: LobbyThread,
+  lobbyBossAgentId?: string | null,
+): { allow: boolean; reason?: 'unassigned_held' | 'archived' | 'paused' } {
+  if (thread.status === 'archived') return { allow: false, reason: 'archived' };
+  if (thread.status === 'paused') return { allow: false, reason: 'paused' };
+  if (thread.thread_id === DEFAULT_ROOM_ID) return { allow: true };
+  if (thread.assigned_agents.length > 0) return { allow: true };
+  if (thread.boss_mode === 'assigned' && thread.boss_agent_id) return { allow: true };
+  // Also allow inherit only when an explicit agent is assigned; an unassigned thread must NOT implicitly wake global agents.
+  void lobbyBossAgentId;
+  return { allow: false, reason: 'unassigned_held' };
 }
 
 /** Per-agent capability grants enforced by the coordinator and runtime adapters. */
@@ -232,6 +396,10 @@ export interface LobbyMessage {
   attachment?: LobbyMessageAttachment;
   /** Room scope within the lobby (defaults to 'general'). */
   room_id?: string;
+  /** Canonical thread scope (mirrors room_id; Phase 43 / Sprint 43.0.1). */
+  thread_id?: string;
+  /** Optional client-supplied idempotency key to prevent duplicate message posts on retry. */
+  idempotency_key?: string;
 }
 
 /** A file or image uploaded in the Messages tab, ingested into the Knowledge Base. */
@@ -362,6 +530,8 @@ export interface LobbySession {
   quarantined_by?: string;
   /** Optional reason recorded when quarantined by platform admin. */
   quarantine_reason?: string;
+  /** Optional workspace policy allowing active non-manager members to create new threads. */
+  allow_member_threads?: boolean;
 }
 
 // ── WebSocket Protocol Messages (relay ↔ lobby coordinator) ──
@@ -732,6 +902,10 @@ export type LobbyEventType =
   | 'self_learning_memory'
   | 'chat_relay_failed'
   | 'room_created'
+  | 'thread_created'
+  | 'thread_updated'
+  | 'thread_archived'
+  | 'thread_exported'
   | 'room_updated'
   | 'room_deleted'
   | 'room_joined'

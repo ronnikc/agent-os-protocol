@@ -13,6 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { isThreadBossMode, type ThreadBossMode, type ThreadTeamPresetProvenance } from './lobby-protocol.js';
 
 export type WorkbenchPermissionMode =
   | 'supervised'
@@ -123,6 +124,16 @@ export interface WorkbenchThread {
   compareGroupId?: string;
   /** Publication operations started from this thread (durable thread <-> operation binding). */
   publicationOperationIds?: string[];
+  /** Phase 43 unified Thread team, preset provenance, and per-thread Boss fields. */
+  assignedAgents?: string[];
+  teamPreset?: ThreadTeamPresetProvenance | null;
+  bossMode?: ThreadBossMode;
+  bossAgentId?: string | null;
+  lobbyRoomId?: string;
+  linkedPhaseId?: string | null;
+  linkedSprintId?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
   status: 'idle' | 'running' | 'awaiting_approval' | 'completed';
   messages: WorkbenchMessage[];
   diffFiles: WorkbenchDiffFile[];
@@ -213,6 +224,17 @@ function normalizeLoadedThread(raw: unknown): WorkbenchThread | null {
     ...(Array.isArray(r.publicationOperationIds)
       ? { publicationOperationIds: r.publicationOperationIds.filter((x): x is string => typeof x === 'string').slice(-50) }
       : {}),
+    ...(Array.isArray(r.assignedAgents)
+      ? { assignedAgents: [...new Set(r.assignedAgents.filter((x): x is string => typeof x === 'string' && x.trim().length > 0))] }
+      : {}),
+    ...(r.teamPreset && typeof r.teamPreset === 'object' ? { teamPreset: r.teamPreset as ThreadTeamPresetProvenance } : {}),
+    ...(isThreadBossMode(r.bossMode) ? { bossMode: r.bossMode } : {}),
+    ...(typeof r.bossAgentId === 'string' || r.bossAgentId === null ? { bossAgentId: r.bossAgentId as string | null } : {}),
+    ...(typeof r.lobbyRoomId === 'string' && r.lobbyRoomId.trim() ? { lobbyRoomId: r.lobbyRoomId.trim() } : {}),
+    ...(typeof r.linkedPhaseId === 'string' || r.linkedPhaseId === null ? { linkedPhaseId: r.linkedPhaseId as string | null } : {}),
+    ...(typeof r.linkedSprintId === 'string' || r.linkedSprintId === null ? { linkedSprintId: r.linkedSprintId as string | null } : {}),
+    ...(typeof r.archived === 'boolean' ? { archived: r.archived } : {}),
+    ...(typeof r.archivedAt === 'string' || r.archivedAt === null ? { archivedAt: r.archivedAt as string | null } : {}),
     // A thread that was running when the Panel stopped is not running any more.
     status: r.status === 'completed' ? 'completed' : 'idle',
     messages: Array.isArray(r.messages) ? (r.messages as WorkbenchMessage[]) : [],
@@ -292,6 +314,13 @@ export class ThreadWorkbenchManager {
     /** Default `dedicated` (proposed `.agent-os/worktrees/<threadId>` path unless `worktreePath` is given). */
     workspaceMode?: WorkbenchWorkspaceMode;
     worktreePath?: string;
+    assignedAgents?: string[];
+    teamPreset?: ThreadTeamPresetProvenance | null;
+    bossMode?: ThreadBossMode;
+    bossAgentId?: string | null;
+    lobbyRoomId?: string;
+    linkedPhaseId?: string | null;
+    linkedSprintId?: string | null;
   }): WorkbenchThread {
     if (input.threadId !== undefined && (!THREAD_ID_RE.test(input.threadId) || this.threads.has(input.threadId))) {
       throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Thread id "${input.threadId}" is invalid or already in use.`);
@@ -326,6 +355,15 @@ export class ThreadWorkbenchManager {
         ? input.projectDir
         : input.worktreePath ?? `${input.projectDir.replace(/[\\/]+$/, '')}/.agent-os/worktrees/${threadId}`,
       ...(input.compareGroupId ? { compareGroupId: input.compareGroupId } : {}),
+      assignedAgents: Array.isArray(input.assignedAgents) ? [...new Set(input.assignedAgents.map(String).filter(Boolean))] : [],
+      teamPreset: input.teamPreset ?? null,
+      bossMode: isThreadBossMode(input.bossMode) ? input.bossMode : 'inherit',
+      bossAgentId: input.bossMode === 'assigned' && input.bossAgentId ? input.bossAgentId : null,
+      ...(input.lobbyRoomId ? { lobbyRoomId: input.lobbyRoomId } : {}),
+      linkedPhaseId: input.linkedPhaseId ?? null,
+      linkedSprintId: input.linkedSprintId ?? null,
+      archived: false,
+      archivedAt: null,
       status: 'idle',
       messages: [],
       diffFiles: [],
@@ -352,6 +390,54 @@ export class ThreadWorkbenchManager {
     const removed = this.threads.delete(threadId);
     if (removed) this.persist();
     return removed;
+  }
+
+  /** Update Phase 43 team assignment, preset provenance, and per-thread Boss configuration. */
+  updateThreadCoordination(
+    threadId: string,
+    patch: {
+      title?: string;
+      assignedAgents?: string[];
+      teamPreset?: ThreadTeamPresetProvenance | null;
+      bossMode?: ThreadBossMode;
+      bossAgentId?: string | null;
+      lobbyRoomId?: string;
+      linkedPhaseId?: string | null;
+      linkedSprintId?: string | null;
+    },
+  ): WorkbenchThread {
+    const t = this.requireThread(threadId);
+    if (t.archived) throw new Error('THREAD_ARCHIVED: Cannot modify an archived thread.');
+    if (typeof patch.title === 'string' && patch.title.trim()) t.title = patch.title.trim();
+    if (Array.isArray(patch.assignedAgents)) {
+      t.assignedAgents = [...new Set(patch.assignedAgents.map((s) => String(s).trim()).filter(Boolean))];
+    }
+    if (patch.teamPreset !== undefined) t.teamPreset = patch.teamPreset;
+    if (isThreadBossMode(patch.bossMode)) {
+      t.bossMode = patch.bossMode;
+      if (patch.bossMode !== 'assigned') t.bossAgentId = null;
+    }
+    if (patch.bossAgentId !== undefined) {
+      t.bossAgentId = (t.bossMode ?? 'inherit') === 'assigned' && patch.bossAgentId ? patch.bossAgentId : null;
+    }
+    if (typeof patch.lobbyRoomId === 'string' && patch.lobbyRoomId.trim()) t.lobbyRoomId = patch.lobbyRoomId.trim();
+    if (patch.linkedPhaseId !== undefined) t.linkedPhaseId = patch.linkedPhaseId;
+    if (patch.linkedSprintId !== undefined) t.linkedSprintId = patch.linkedSprintId;
+    t.updatedAt = new Date().toISOString();
+    this.persist();
+    return t;
+  }
+
+  /** Non-destructively archive a Desktop thread while preserving all messages and diff audit history. */
+  archiveThread(threadId: string): WorkbenchThread {
+    const t = this.requireThread(threadId);
+    const now = new Date().toISOString();
+    t.archived = true;
+    t.archivedAt = t.archivedAt ?? now;
+    t.status = 'completed';
+    t.updatedAt = now;
+    this.persist();
+    return t;
   }
 
   /**
