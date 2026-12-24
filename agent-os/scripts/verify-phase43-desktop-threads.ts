@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -121,11 +121,12 @@ async function main() {
     const updated = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/coordination`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ bossMode: 'none', assignedAgents: ['backend', 'frontend'] }),
+      body: JSON.stringify({ bossMode: 'none', teamPresetId: null, assignedAgents: ['backend', 'frontend'] }),
     }).then((r) => r.json()) as { ok: boolean; thread: any };
     assert.equal(updated.ok, true);
     assert.equal(updated.thread.bossMode, 'none');
     assert.equal(updated.thread.bossAgentId, null);
+    assert.equal(updated.thread.teamPreset ?? null, null);
 
     // Save a turn, archive thread non-destructively, verify read-only history & 409 THREAD_ARCHIVED on subsequent turn
     const turn1 = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/turns`, {
@@ -134,6 +135,31 @@ async function main() {
       body: JSON.stringify({ prompt: 'Pre-archive desktop note' }),
     });
     assert.equal(turn1.status, 201);
+
+    // A page cap must not become an on-disk retention limit.
+    const historyPath = join(stateDir, 'thread-turns.json');
+    const tid = created.thread.threadId;
+    const historyUrl = `${baseUrl}/api/workbench/threads/${tid}/turns`;
+    const map = JSON.parse(readFileSync(historyPath, 'utf8'));
+    const firstId = map[tid][0].id;
+    for (let i = 2; i < 100; i++) map[tid].push({ ...map[tid][0], id: 'old-' + i, content: 'Saved ' + i });
+    writeFileSync(historyPath, JSON.stringify(map));
+    const append = () => fetch(historyUrl, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'Note 51' }),
+    });
+    const appended = await append();
+    assert.equal(appended.status, 201);
+    assert.equal(JSON.parse(readFileSync(historyPath, 'utf8'))[tid].length, 102);
+    const page = await appended.json() as { turns: any[]; nextBefore: string };
+    assert.equal(page.turns.length, 100);
+    assert.equal(page.nextBefore, 'old-2');
+    assert.equal((await fetch(historyUrl + '?limit=all')).status, 400);
+    assert.equal((await fetch(historyUrl + '?before=missing')).status, 400);
+    const saved = readFileSync(historyPath, 'utf8');
+    writeFileSync(historyPath, '{');
+    assert.equal((await append()).status, 503);
+    assert.equal(readFileSync(historyPath, 'utf8'), '{');
+    writeFileSync(historyPath, saved);
 
     const arch = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/archive`, {
       method: 'POST',
@@ -151,7 +177,14 @@ async function main() {
     });
     assert.equal(turnAfterArchive.status, 409);
     const turnsPreserved = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/turns`).then((r) => r.json()) as { turns: any[] };
-    assert.ok(turnsPreserved.turns.some((t) => t.content === 'Pre-archive desktop note'), 'Archived Desktop thread must preserve turns');
+    assert.equal(turnsPreserved.turns.length, 100);
+    assert.equal(turnsPreserved.turns[0].id, page.nextBefore);
+    const older = await fetch(historyUrl + '?limit=10&before=' + encodeURIComponent(page.nextBefore))
+      .then(r => r.json()) as { turns: any[]; nextBefore: string | null };
+    assert.equal(older.turns.length, 2);
+    assert.equal(older.turns[0].id, firstId);
+    assert.equal(older.turns[0].content, 'Pre-archive desktop note');
+    assert.equal(older.nextBefore, null);
 
     // Reload ThreadWorkbenchManager from disk and verify full state persistence
     const reloaded = new ThreadWorkbenchManager({ stateFile: join(stateDir, 'threads.json') });

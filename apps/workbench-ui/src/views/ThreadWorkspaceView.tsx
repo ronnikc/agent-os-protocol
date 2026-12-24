@@ -16,7 +16,7 @@
  *      3. Diff & Review         (exact-tree hunk staging, commit & receipt-gated PR publish)
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
   GitBranch,
@@ -114,7 +114,11 @@ export function ThreadWorkspaceView({
   const [turns, setTurns] = useState<ThreadTurn[]>([]);
   const [loadingTurns, setLoadingTurns] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
-  const [promptInput, setPromptInput] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const promptInput = drafts[activeThreadId] ?? '';
+  const setPromptInput = (text: string) => setDrafts(prev => ({ ...prev, [activeThreadId]: text }));
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const turnRequest = useRef(0);
   const [turnError, setTurnError] = useState<string | null>(null);
   const [runtimeProfiles, setRuntimeProfiles] = useState<DesktopRuntimeProfile[]>([]);
   const [coordOpen, setCoordOpen] = useState(false);
@@ -156,7 +160,8 @@ export function ThreadWorkspaceView({
             bossMode: editBossMode,
             bossAgentId: editBossMode === 'assigned' ? editBossAgent.trim() : null,
             assignedAgents,
-            ...(editPresetId && editPresetId !== activeThread.teamPreset?.preset_id ? { teamPresetId: editPresetId } : {}),
+            ...(editPresetId.trim() !== (activeThread.teamPreset?.preset_id ?? '')
+              ? { teamPresetId: editPresetId.trim() || null } : {}),
           }),
         },
       );
@@ -184,22 +189,32 @@ export function ThreadWorkspaceView({
     }
   };
 
-  const loadTurns = useCallback(async (tid: string) => {
+  const loadTurns = useCallback(async (tid: string, before?: string) => {
+    const requestId = ++turnRequest.current;
     setLoadingTurns(true);
     setTurnError(null);
     try {
-      const res = await fetchJson<{ turns?: ThreadTurn[] }>(`/api/workbench/threads/${encodeURIComponent(tid)}/turns`);
-      setTurns(Array.isArray(res.turns) ? res.turns : []);
+      const query = new URLSearchParams({ limit: '100' });
+      if (before) query.set('before', before);
+      const res = await fetchJson<{ turns: ThreadTurn[]; nextBefore?: string | null }>(
+        `/api/workbench/threads/${encodeURIComponent(tid)}/turns?${query}`,
+      );
+      if (requestId !== turnRequest.current) return;
+      setTurns(prev => before ? [...res.turns, ...prev] : res.turns);
+      setNextBefore(res.nextBefore ?? null);
     } catch (err) {
-      setTurns([]);
-      setTurnError(extractErrorMessage(err));
+      if (requestId === turnRequest.current) setTurnError(extractErrorMessage(err));
     } finally {
-      setLoadingTurns(false);
+      if (requestId === turnRequest.current) setLoadingTurns(false);
     }
   }, []);
 
   useEffect(() => {
+    setTurns([]);
+    setNextBefore(null);
+    setSendingTurn(false);
     void loadTurns(activeThreadId);
+    return () => { ++turnRequest.current; };
   }, [activeThreadId, loadTurns]);
 
   const filteredThreads = useMemo(() => {
@@ -219,11 +234,12 @@ export function ThreadWorkspaceView({
   const handleSendTurn = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = promptInput.trim();
-    if (!text) return;
+    if (!text || sendingTurn || loadingTurns) return;
+    const requestId = ++turnRequest.current;
     setSendingTurn(true);
     setTurnError(null);
     try {
-      const res = await fetchJson<{ turns?: ThreadTurn[] }>(
+      const res = await fetchJson<{ turns?: ThreadTurn[]; nextBefore?: string | null }>(
         `/api/workbench/threads/${encodeURIComponent(activeThreadId)}/turns`,
         {
           method: 'POST',
@@ -231,13 +247,15 @@ export function ThreadWorkspaceView({
           body: JSON.stringify({ prompt: text }),
         },
       );
+      if (requestId !== turnRequest.current) return;
       if (Array.isArray(res.turns)) setTurns(res.turns);
+      setNextBefore(res.nextBefore ?? null);
       setPromptInput('');
       onStatus(`Saved note in thread "${activeThread?.title ?? 'Shared workspace'}".`);
     } catch (err) {
-      setTurnError(extractErrorMessage(err));
+      if (requestId === turnRequest.current) setTurnError(extractErrorMessage(err));
     } finally {
-      setSendingTurn(false);
+      if (requestId === turnRequest.current) setSendingTurn(false);
     }
   };
 
@@ -520,7 +538,7 @@ export function ThreadWorkspaceView({
                   type="button"
                   className="wb-btn min-h-[34px]"
                   onClick={() => void loadTurns(activeThreadId)}
-                  disabled={loadingTurns}
+                  disabled={loadingTurns || sendingTurn}
                   title="Refresh thread history"
                 >
                   <RefreshCw size={13} className={loadingTurns ? 'animate-spin' : ''} aria-hidden="true" />
@@ -607,13 +625,19 @@ export function ThreadWorkspaceView({
               {turnError && <div role="alert" className="wb-alert wb-alert-danger">{turnError}</div>}
 
               <div className="wb-panel-alt max-h-[360px] min-h-[200px] space-y-2.5 overflow-y-auto rounded-lg border p-3">
+                {nextBefore && (
+                  <button type="button" className="wb-btn min-h-[36px]" disabled={loadingTurns || sendingTurn}
+                    data-testid="thread-load-older" onClick={() => void loadTurns(activeThreadId, nextBefore)}>
+                    Load older notes
+                  </button>
+                )}
                 {turns.length === 0 ? (
                   <div className="py-6 text-center space-y-3">
                     <p className="text-xs font-medium">
                       Ready to work in <strong>{activeThread ? threadOptionLabel(activeThread) : 'Shared workspace'}</strong>
                     </p>
                     <p className="wb-muted text-xs">
-                      Send a prompt below to log and run work in this thread, open <strong>Terminal (PTY)</strong> for an interactive CLI shell inside this worktree, or inspect changes in <strong>Diff &amp; Review</strong>.
+                      Save a note below without running a model, open <strong>Terminal (PTY)</strong> for an interactive CLI shell inside this worktree, or inspect changes in <strong>Diff &amp; Review</strong>.
                     </p>
                     <div className="flex flex-wrap justify-center gap-1.5 pt-1">
                       {STARTER_PROMPTS.map((sp) => (
@@ -656,6 +680,7 @@ export function ThreadWorkspaceView({
               ) : (
                 <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
                   <textarea
+                    disabled={sendingTurn}
                     value={promptInput}
                     onChange={(e) => setPromptInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -691,7 +716,7 @@ export function ThreadWorkspaceView({
                     <button
                       type="submit"
                       className="wb-btn wb-btn-accent min-h-[38px] px-4"
-                      disabled={sendingTurn || !promptInput.trim()}
+                      disabled={loadingTurns || sendingTurn || !promptInput.trim()}
                       data-testid="thread-prompt-send-btn"
                     >
                       <Send size={13} aria-hidden="true" />
