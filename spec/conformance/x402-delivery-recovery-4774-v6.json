@@ -736,8 +736,8 @@
               "txHash": "0x9999999999999999999999999999999999999999999999999999999999999991",
               "transferTo": "0x2222222222222222222222222222222222222222",
               "transferValue": "1000",
-              "blockNumber": 19400418,
-              "blockTimeSec": 1766500416,
+              "blockNumber": 19400210,
+              "blockTimeSec": 1766500210,
               "finalized": true
             }
           ],
@@ -1052,6 +1052,59 @@
               "transferValue": "1000",
               "blockNumber": 19400205,
               "blockTimeSec": 1766500205,
+              "finalized": true
+            }
+          ],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unresolved_contradictory_state",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      },
+      {
+        "id": "eip3009-used-outside-validity-window",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-missing-evidence",
+        "description": "Contradictory AuthorizationUsed event whose blockTimeSec (1766500416) exceeds authorization validBeforeSec (1766500300) violates ERC-3009 validity window (validAfter < eventTime < validBefore) and MUST remain unresolved.",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222203",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": true,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x2222222222222222222222222222222222222222222222222222222222222203",
+              "txHash": "0x6666666666666666666666666666666666666666666666666666666666666603",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400418,
+              "blockTimeSec": 1766500416,
               "finalized": true
             }
           ],
@@ -1511,7 +1564,9 @@
       "category": "artifact-reconciliation",
       "contributorMapping": [
         "a32116150-ctrl#7932315888",
-        "ronnikc#7921170173"
+        "ronnikc#7921170173",
+        "Selliksss#8013657974",
+        "Fizzl13#8013914388"
       ],
       "applicableProfiles": [
         "profile-strict-conflict-v6",
@@ -1520,7 +1575,9 @@
       "subcases": [
         "V6-12.missing",
         "V6-12.corrupted",
+        "V6-12.corrupted-bytes-digest-recheck",
         "V6-12.wrong-order",
+        "V6-12.wrong-order-consistent-digest-binding-recheck",
         "V6-12.expired"
       ],
       "expectedOutcomes": [
@@ -1586,7 +1643,10 @@
       "category": "retention-and-expiry",
       "contributorMapping": [
         "Fizzl13#8004265155",
-        "Selliksss#8004031076"
+        "Selliksss#8004031076",
+        "VoiceScapee#8012170757",
+        "Fizzl13#8013914388",
+        "VoiceScapee#8016367101"
       ],
       "applicableProfiles": [
         "profile-strict-conflict-v6",
@@ -1625,7 +1685,15 @@
         "Selliksss#7996111586",
         "Selliksss#8004031076",
         "Selliksss#8004611813",
-        "VoiceScapee#7992409701"
+        "VoiceScapee#7992409701",
+        "VoiceScapee#8006453573",
+        "Selliksss#8007386875",
+        "VoiceScapee#8007650222",
+        "Fizzl13#8011467832",
+        "VoiceScapee#8012170757",
+        "Selliksss#8013657974",
+        "Fizzl13#8013914388",
+        "VoiceScapee#8016367101"
       ],
       "applicableProfiles": [
         "profile-stored-answer-v6",
@@ -1642,8 +1710,11 @@
         "V6-15.eip3009-6",
         "V6-15.eip3009-false-match",
         "V6-15.eip3009-missing-evidence",
+        "V6-15.eip3009-event-window-and-position",
         "V6-15.eip3009-settlement-association",
-        "V6-15.eip3009-no-auto-repay-on-release"
+        "V6-15.eip3009-no-auto-repay-on-release",
+        "V6-15.restart-merchant-scope-and-history-preservation",
+        "V6-15.policy-finality-28-scenarios"
       ],
       "expectedOutcomes": [
         "pass",
@@ -1762,7 +1833,8 @@
       "subcases": [
         "V6-18.transfer-first-new-purchase-by-txhash",
         "V6-18.original-binding-preserved",
-        "V6-18.prevent-tx-reuse-third-request"
+        "V6-18.prevent-tx-reuse-third-request",
+        "V6-18.distinct-operation-ids-across-restarts"
       ],
       "expectedOutcomes": [
         "pass"
@@ -1798,9 +1870,13 @@
       ],
       "subcases": [
         "V6-19.pending-before-deadline",
+        "V6-19.confirmed-at-exact-deadline-passes",
         "V6-19.confirmed-with-tx-before-deadline",
         "V6-19.overdue-without-completion-fails",
-        "V6-19.duplicate-refund-prevented"
+        "V6-19.late-completion-preserves-deadline-failure-across-restart",
+        "V6-19.completion-requires-pending-refund-and-undelivered-order",
+        "V6-19.duplicate-refund-prevented",
+        "V6-19.payment-reobservation-preserves-refund-state"
       ],
       "expectedOutcomes": [
         "pass",
@@ -2051,5 +2127,550 @@
         "Request digest computed from settlement-bound bytes, never trusted from re-presented header"
       ]
     }
+  },
+  "policyAndFinalityScenarios": {
+    "status": "proposed-private-acceptance-examples-no-vendor-claim",
+    "basis": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8013914388",
+    "referenceComments": [
+      "VoiceScapee#8006453573",
+      "Selliksss#8007386875",
+      "VoiceScapee#8007650222",
+      "Fizzl13#8011467832",
+      "VoiceScapee#8012170757",
+      "Selliksss#8013657974",
+      "Fizzl13#8013914388",
+      "VoiceScapee#8016367101"
+    ],
+    "always": {
+      "automaticReplacementPayments": 0,
+      "automaticNewSignatures": 0,
+      "keepOriginalPurchaseBinding": true
+    },
+    "requirements": [
+      "Persist the profile id, version and digest, network, branch, decision and exact read position at decision time. Include the block hash or consensus timestamp and observation source where applicable.",
+      "Recompute the stated margin using block times. Use local time only to judge node freshness or an explicitly separate policy deadline. Missing or conflicting evidence stays unresolved.",
+      "Eligible means an explicit new purchase may be considered under this policy. It never proves protocol-level finality by itself.",
+      "Each record describes one synthetic scenario with prerequisites satisfied except where explicitly varied. Inputs use illustrative positions, deadlines, and times."
+    ],
+    "policyDigestPrefix": "agent-os-x402-policy-v6:",
+    "policies": {
+      "demo-evm-v1": {
+        "policyId": "demo-evm-v1",
+        "policyVersion": 1,
+        "status": "proposed-example-no-vendor-claim",
+        "label": "Review example based on a reported Fizzl margin. No vendor profile ID is implied.",
+        "network": "eip155:8453",
+        "release": {
+          "operator": ">",
+          "margin": 60,
+          "unit": "seconds",
+          "clock": "observed block time",
+          "eventAnchor": "event block time",
+          "expiryAnchor": "validBefore"
+        },
+        "serve": "allow provisional head delivery with a separate recheck deadline",
+        "policyDigest": "sha256:01d98d2ec7d7be33f792e082439d7abf0cd3544f2a4b4701ba4b1e469cdbcbb0"
+      },
+      "demo-evm-v2": {
+        "policyId": "demo-evm-v2",
+        "policyVersion": 2,
+        "status": "proposed-example-no-vendor-claim",
+        "label": "Hypothetical version change for historical grading only",
+        "network": "eip155:8453",
+        "release": {
+          "operator": ">",
+          "margin": 90,
+          "unit": "seconds",
+          "clock": "observed block time",
+          "eventAnchor": "event block time",
+          "expiryAnchor": "validBefore"
+        },
+        "policyDigest": "sha256:a1c7fd670e6c9fb24289c124c1c98462771cc69feba0c2d76d9a1273ee1eaabe"
+      },
+      "demo-hedera-v1": {
+        "policyId": "demo-hedera-v1",
+        "policyVersion": 1,
+        "status": "proposed-example-no-vendor-claim",
+        "network": "hedera:testnet",
+        "absence": "Complete mirror coverage beyond validity end, including from the start of the window",
+        "policyDigest": "sha256:ba6b8cff9564f9495782bcd312d27a8007250d3512556408a1323813b273bf23"
+      }
+    },
+    "scenarios": [
+      {
+        "id": "cancelled-15",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 15,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999985,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "cancelled-59",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 59,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999941,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "cancelled-60",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 60,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999940,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "cancelled-61",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999939,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true
+        },
+        "expect": {
+          "policyReleaseEligible": true,
+          "verdict": "eligible_under_policy",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "used_for_other_transfer-15",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "used_for_other_transfer",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 15,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999985,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "used_for_other_transfer-59",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "used_for_other_transfer",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 59,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999941,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "used_for_other_transfer-60",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "used_for_other_transfer",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 60,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999940,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "used_for_other_transfer-61",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "used_for_other_transfer",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999939,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "policyReleaseEligible": true,
+          "verdict": "eligible_under_policy",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "unused_expiry-15",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "unused_expiry",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 15,
+          "validBefore": 1799999985,
+          "fullCoverage": true,
+          "authorizationState": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "unused_expiry-59",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "unused_expiry",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 59,
+          "validBefore": 1799999941,
+          "fullCoverage": true,
+          "authorizationState": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "unused_expiry-60",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "unused_expiry",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 60,
+          "validBefore": 1799999940,
+          "fullCoverage": true,
+          "authorizationState": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "pending_finality",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "unused_expiry-61",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "unused_expiry",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "validBefore": 1799999939,
+          "fullCoverage": true,
+          "authorizationState": false
+        },
+        "expect": {
+          "policyReleaseEligible": true,
+          "verdict": "eligible_under_policy",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "profile-change",
+        "given": {
+          "storedProfile": "demo-evm-v1",
+          "currentProfile": "demo-evm-v2",
+          "eventAgeSeconds": 61
+        },
+        "expect": {
+          "originalPolicyReleaseEligible": true,
+          "currentPolicyReleaseEligible": false,
+          "regradeOldDecision": false
+        }
+      },
+      {
+        "id": "inconsistent-observed-seconds",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlockTime": 1800000000,
+          "eventBlockTime": 1799999985,
+          "headerObservedSeconds": 61
+        },
+        "expect": {
+          "recomputedSeconds": 15,
+          "policyReleaseEligible": false,
+          "reportDisagreement": true
+        }
+      },
+      {
+        "id": "wall-clock-drift",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "unused_expiry",
+          "observedBlockTime": 1800000000,
+          "validBefore": 1799999985,
+          "localTime": 1800000200,
+          "authorizationState": false,
+          "fullCoverage": true
+        },
+        "expect": {
+          "recomputedSeconds": 15,
+          "policyReleaseEligible": false
+        }
+      },
+      {
+        "id": "provisional-confirmed",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": 45000070,
+          "recheckResult": "confirmed"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "paid_confirmed",
+          "buyerFault": false,
+          "newExecution": false
+        }
+      },
+      {
+        "id": "provisional-vanished_with_evidence",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": 45000070,
+          "recheckResult": "vanished_with_evidence"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "settlement_vanished",
+          "buyerFault": false,
+          "newExecution": false
+        }
+      },
+      {
+        "id": "provisional-unreadable",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": null,
+          "recheckResult": "unreadable"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "unresolved",
+          "buyerFault": false,
+          "newExecution": false
+        }
+      },
+      {
+        "id": "unreadable-past-bound",
+        "given": {
+          "reason": "not_readable",
+          "held_until": 1800604800,
+          "observedAt": 1800604801,
+          "policyAllowsReuse": true,
+          "restarted": true
+        },
+        "expect": {
+          "record": "expired_unknown",
+          "provenFree": false,
+          "retainPriorBoundOnReuse": true
+        }
+      },
+      {
+        "id": "resolution-referral_only-0",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 0,
+          "resolution": "referral_only"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "undecided",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "resolution-referral_only-301",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 301,
+          "resolution": "referral_only"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "fail",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "resolution-verified_redelivery-90",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 90,
+          "resolution": "verified_redelivery"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "pass",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "resolution-verified_refund-90",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 90,
+          "resolution": "verified_refund"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "pass",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "resolution-verified_refund-301",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 301,
+          "resolution": "verified_refund"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "fail",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "mirror-short",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "validStart": 0,
+          "validDuration": 300,
+          "coverageStart": 0,
+          "coverageThrough": 299,
+          "matchingSuccess": false
+        },
+        "expect": {
+          "absenceEstablished": false,
+          "reason": "incomplete_coverage"
+        }
+      },
+      {
+        "id": "mirror-gap-at-start",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "validStart": 0,
+          "validDuration": 300,
+          "coverageStart": 1,
+          "coverageThrough": 301,
+          "matchingSuccess": false
+        },
+        "expect": {
+          "absenceEstablished": false,
+          "reason": "incomplete_coverage"
+        }
+      },
+      {
+        "id": "mirror-past",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "validStart": 0,
+          "validDuration": 300,
+          "coverageStart": 0,
+          "coverageThrough": 301,
+          "matchingSuccess": false
+        },
+        "expect": {
+          "absenceEstablished": true,
+          "reason": "complete_coverage"
+        }
+      },
+      {
+        "id": "mirror-duplicate-and-success",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "sameFullTransactionId": true,
+          "records": [
+            "DUPLICATE_TRANSACTION",
+            "SUCCESS"
+          ]
+        },
+        "expect": {
+          "successObserved": true,
+          "absenceEstablished": false
+        }
+      }
+    ]
   }
 }

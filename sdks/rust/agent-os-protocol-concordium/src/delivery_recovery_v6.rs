@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 const V6_REQUEST_BINDING_PREFIX: &str = "agent-os-x402-request-binding-v6:";
 const V6_PROFILE_DIGEST_PREFIX: &str = "agent-os-x402-profile-v6:";
+const V6_POLICY_DIGEST_PREFIX: &str = "agent-os-x402-policy-v6:";
 
 fn spec_conformance_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -271,7 +272,8 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     ) else {
         return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
     };
-    let (Some(block_time), Some(valid_after), Some(valid_before), Some(covered), Some(events)) = (
+    let (Some(obs_height), Some(block_time), Some(valid_after), Some(valid_before), Some(covered), Some(events)) = (
+        cc.get("observedBlockHeight").and_then(|v| v.as_i64()),
         cc.get("blockTimeSec").and_then(|v| v.as_i64()),
         auth.get("validAfterSec").and_then(|v| v.as_i64()),
         auth.get("validBeforeSec").and_then(|v| v.as_i64()),
@@ -290,7 +292,7 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     ) else {
         return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
     };
-    if block_time <= 0 || covered <= 0 || valid_after <= 0 || valid_before <= valid_after {
+    if obs_height <= 0 || block_time <= 0 || covered <= 0 || valid_after <= 0 || valid_before <= valid_after {
         return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
     }
 
@@ -307,19 +309,25 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     let want_to = to.to_ascii_lowercase();
     let want_nonce = nonce.to_ascii_lowercase();
 
-    let matching_target: Vec<&Value> = events
-        .iter()
-        .filter(|ev| {
-            ev.get("finalized").and_then(|v| v.as_bool()) == Some(true)
-                && ev.get("network").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_net
-                && ev.get("token").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_tok
-                && ev.get("authorizer").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_from
-                && ev.get("nonce").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_nonce
-        })
-        .collect();
+    let mut finalized_target: Vec<&Value> = Vec::new();
+    for ev in events {
+        if ev.get("network").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_net
+            && ev.get("token").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_tok
+            && ev.get("authorizer").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_from
+            && ev.get("nonce").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_nonce
+        {
+            // Strict boolean finality on every target event (rejects string "false"/"true" or null)
+            let Some(fin) = ev.get("finalized").and_then(|v| v.as_bool()) else {
+                return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+            };
+            if fin {
+                finalized_target.push(ev);
+            }
+        }
+    }
 
     if !auth_state {
-        if !matching_target.is_empty() {
+        if !finalized_target.is_empty() {
             return retain_eip3009_v6("unresolved_contradictory_state");
         }
         if block_time > valid_before && covered >= valid_before {
@@ -337,17 +345,40 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
 
     let mut used = 0usize;
     let mut canceled = 0usize;
-    for ev in matching_target {
-        match ev["event"].as_str().unwrap_or("") {
-            "AuthorizationUsed" => {
-                let ev_to = ev["transferTo"].as_str().unwrap_or("").to_ascii_lowercase();
-                let ev_val = ev["transferValue"].as_str().unwrap_or("");
-                if ev_to == want_to && ev_val == val {
-                    used += 1;
-                }
+    for ev in finalized_target {
+        let ev_name = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
+        if ev_name != "AuthorizationUsed" && ev_name != "AuthorizationCanceled" {
+            continue;
+        }
+        let tx_ok = ev
+            .get("txHash")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let (Some(ev_height), Some(ev_time)) = (
+            ev.get("blockNumber").and_then(|v| v.as_i64()),
+            ev.get("blockTimeSec").and_then(|v| v.as_i64()),
+        ) else {
+            return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+        };
+        if !tx_ok || ev_height <= 0 || ev_time <= 0 {
+            return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+        }
+        if ev_height > obs_height || ev_time > block_time || ev_time > covered {
+            return retain_eip3009_v6("unresolved_contradictory_state");
+        }
+        if ev_name == "AuthorizationUsed" {
+            // Strict ERC-3009 validity window: validAfter < event.blockTimeSec < validBefore
+            if ev_time <= valid_after || ev_time >= valid_before {
+                return retain_eip3009_v6("unresolved_contradictory_state");
             }
-            "AuthorizationCanceled" => canceled += 1,
-            _ => {}
+            let ev_to = ev["transferTo"].as_str().unwrap_or("").to_ascii_lowercase();
+            let ev_val = ev["transferValue"].as_str().unwrap_or("");
+            if ev_to == want_to && ev_val == val {
+                used += 1;
+            }
+        } else if ev_name == "AuthorizationCanceled" {
+            canceled += 1;
         }
     }
     if used == 1 && canceled == 0 {
@@ -371,6 +402,34 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
         };
     }
     retain_eip3009_v6("unresolved_ambiguous_state")
+}
+
+fn validate_rail_policy_v6(policy: &Value) -> Result<(), String> {
+    let obj = policy
+        .as_object()
+        .ok_or_else(|| "INVALID_RAIL_POLICY: not object".to_string())?;
+    for req_field in ["policyId", "network", "policyDigest"] {
+        let s = obj
+            .get(req_field)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if s.is_empty() {
+            return Err(format!("INVALID_RAIL_POLICY: missing {}", req_field));
+        }
+    }
+    let ver = obj.get("policyVersion").and_then(|v| v.as_i64()).unwrap_or(0);
+    if ver <= 0 {
+        return Err("INVALID_RAIL_POLICY: invalid policyVersion".to_string());
+    }
+    let mut stripped = obj.clone();
+    stripped.remove("policyDigest");
+    let preimage = format!("{}{}", V6_POLICY_DIGEST_PREFIX, canonical_json_v6(&Value::Object(stripped)));
+    let expected = format!("sha256:{}", sha256_hex(preimage.as_bytes()));
+    if obj["policyDigest"].as_str() != Some(expected.as_str()) {
+        return Err("INVALID_RAIL_POLICY: policyDigest mismatch".to_string());
+    }
+    Ok(())
 }
 
 fn base64url_nopad_decode(input: &str) -> Result<Vec<u8>, String> {
@@ -505,14 +564,18 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     }
     assert_eq!(attempts, vec![1000, 1003, 1006, 1009]);
 
-    // 6. All 9 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence & association fixtures
+    // 6. All 10 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence, event-window/position & association fixtures
     let fixtures = pack["eip3009SettlementUncertainty"]["fixtures"].as_array().unwrap();
-    assert_eq!(fixtures.len(), 9);
+    assert_eq!(fixtures.len(), 10);
     let mut used_fx: Option<&Value> = None;
+    let mut canceled_fx: Option<&Value> = None;
     let mut expired_fx: Option<&Value> = None;
     for fx in fixtures {
         if fx["id"].as_str() == Some("eip3009-authorization-used") {
             used_fx = Some(fx);
+        }
+        if fx["id"].as_str() == Some("eip3009-authorization-canceled") {
+            canceled_fx = Some(fx);
         }
         if fx["id"].as_str() == Some("eip3009-unused-after-verified-expiry") {
             expired_fx = Some(fx);
@@ -533,9 +596,16 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             assert_eq!(dec_true.http_status, 503);
         }
     }
-    // Missing/malformed & contradictory evidence negative controls in Rust
+    // Missing/malformed, contradictory & Astra Group-1 event-window/position/finality/txHash/height negative controls in Rust
     let exp_fx = expired_fx.expect("eip3009-unused-after-verified-expiry");
     let use_fx = used_fx.expect("eip3009-authorization-used");
+    let can_fx = canceled_fx.expect("eip3009-authorization-canceled");
+
+    // Positive check: shipped eip3009-authorization-used event sits strictly inside (validAfterSec, validBeforeSec)
+    let used_ev_time = use_fx["chainRead"]["events"][0]["blockTimeSec"].as_i64().unwrap();
+    assert!(used_ev_time > use_fx["authorization"]["validAfterSec"].as_i64().unwrap());
+    assert!(used_ev_time < use_fx["authorization"]["validBeforeSec"].as_i64().unwrap());
+
     let mut omitted = exp_fx.clone();
     omitted["chainRead"].as_object_mut().unwrap().remove("authorizationState");
     let dec_omitted = evaluate_eip3009_v6(&omitted);
@@ -552,6 +622,45 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     let dec_cov = evaluate_eip3009_v6(&future_cov);
     assert!(!dec_cov.eligible_for_release && dec_cov.http_status == 503 && dec_cov.settlement_state == "unresolved_contradictory_state");
 
+    // Group-1.1: AuthorizationUsed outside validity window
+    let mut use_outside = use_fx.clone();
+    use_outside["chainRead"]["events"][0]["blockTimeSec"] =
+        Value::Number((use_fx["authorization"]["validBeforeSec"].as_i64().unwrap() + 10).into());
+    assert_eq!(evaluate_eip3009_v6(&use_outside).settlement_state, "unresolved_contradictory_state");
+
+    // Group-1.2: AuthorizationUsed after observed height
+    let mut use_after_h = use_fx.clone();
+    use_after_h["chainRead"]["events"][0]["blockNumber"] =
+        Value::Number((use_fx["chainClock"]["observedBlockHeight"].as_i64().unwrap() + 5).into());
+    assert_eq!(evaluate_eip3009_v6(&use_after_h).settlement_state, "unresolved_contradictory_state");
+
+    // Group-1.3: AuthorizationCanceled after observed height
+    let mut can_after_h = can_fx.clone();
+    can_after_h["chainRead"]["events"][0]["blockNumber"] =
+        Value::Number((can_fx["chainClock"]["observedBlockHeight"].as_i64().unwrap() + 5).into());
+    assert_eq!(evaluate_eip3009_v6(&can_after_h).settlement_state, "unresolved_contradictory_state");
+
+    // Group-1.4: AuthorizationCanceled after observed time
+    let mut can_after_t = can_fx.clone();
+    can_after_t["chainRead"]["events"][0]["blockTimeSec"] =
+        Value::Number((can_fx["chainClock"]["blockTimeSec"].as_i64().unwrap() + 10).into());
+    assert_eq!(evaluate_eip3009_v6(&can_after_t).settlement_state, "unresolved_contradictory_state");
+
+    // Group-1.5: Unlocated expiry read (missing observedBlockHeight)
+    let mut unlocated = exp_fx.clone();
+    unlocated["chainClock"].as_object_mut().unwrap().remove("observedBlockHeight");
+    assert_eq!(evaluate_eip3009_v6(&unlocated).settlement_state, "unresolved_missing_or_malformed_evidence");
+
+    // Group-1.6: Event finality as string "false"
+    let mut str_fin = can_fx.clone();
+    str_fin["chainRead"]["events"][0]["finalized"] = Value::String("false".to_string());
+    assert_eq!(evaluate_eip3009_v6(&str_fin).settlement_state, "unresolved_missing_or_malformed_evidence");
+
+    // Group-1.7: AuthorizationUsed missing txHash
+    let mut missing_tx = use_fx.clone();
+    missing_tx["chainRead"]["events"][0]["txHash"] = Value::String(String::new());
+    assert_eq!(evaluate_eip3009_v6(&missing_tx).settlement_state, "unresolved_missing_or_malformed_evidence");
+
     // Reservation-to-fixture authorization association checks in Rust
     assert!(verify_reservation_authorization_association_v6(&use_fx["authorization"], &use_fx["authorization"]));
     assert!(!verify_reservation_authorization_association_v6(&use_fx["authorization"], &exp_fx["authorization"]));
@@ -563,6 +672,156 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         let mut altered = use_fx["authorization"].clone();
         altered[field] = Value::String(val.to_string());
         assert!(!verify_reservation_authorization_association_v6(&use_fx["authorization"], &altered));
+    }
+
+    // 6b. Portable Rust validation of 3 sealed rail policies & all 28 proposed #4774 policy/finality/recheck/mirror scenarios
+    let pfs = &pack["policyAndFinalityScenarios"];
+    let rail_policies = pfs["policies"].as_object().unwrap();
+    assert_eq!(rail_policies.len(), 3);
+    for (name, pol) in rail_policies {
+        validate_rail_policy_v6(pol).unwrap_or_else(|e| panic!("rail policy {} failed: {}", name, e));
+    }
+    let mut bad_pol = rail_policies["demo-evm-v1"].clone();
+    bad_pol["policyDigest"] = Value::String(format!("sha256:{}", "00".repeat(32)));
+    assert!(validate_rail_policy_v6(&bad_pol).is_err());
+
+    let pfs_scenarios = pfs["scenarios"].as_array().unwrap();
+    assert_eq!(pfs_scenarios.len(), 28);
+    let eval_margin = |observed: i64, op: &str, margin: i64| -> bool {
+        if op == ">=" {
+            observed >= margin
+        } else {
+            observed > margin
+        }
+    };
+    for sc in pfs_scenarios {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        if id == "profile-change" {
+            let old_p = &rail_policies[g["storedProfile"].as_str().unwrap()]["release"];
+            let cur_p = &rail_policies[g["currentProfile"].as_str().unwrap()]["release"];
+            let age = g["eventAgeSeconds"].as_i64().unwrap();
+            assert_eq!(
+                eval_margin(age, old_p["operator"].as_str().unwrap(), old_p["margin"].as_i64().unwrap()),
+                e["originalPolicyReleaseEligible"].as_bool().unwrap()
+            );
+            assert_eq!(
+                eval_margin(age, cur_p["operator"].as_str().unwrap(), cur_p["margin"].as_i64().unwrap()),
+                e["currentPolicyReleaseEligible"].as_bool().unwrap()
+            );
+            assert_eq!(e["regradeOldDecision"].as_bool(), Some(false));
+        } else if id.starts_with("provisional-") {
+            let appended = match g["recheckResult"].as_str().unwrap() {
+                "confirmed" => "paid_confirmed",
+                "vanished_with_evidence" => "settlement_vanished",
+                _ => "unresolved",
+            };
+            assert_eq!(appended, e["append"].as_str().unwrap());
+            assert!(g["recheckAt"].as_i64().unwrap() <= g["recheckDue"].as_i64().unwrap());
+            assert_eq!(e["retainOriginalMark"].as_bool(), Some(true));
+            assert_eq!(e["servedFactPreserved"].as_bool(), Some(true));
+            assert_eq!(e["buyerFault"].as_bool(), Some(false));
+            assert_eq!(e["newExecution"].as_bool(), Some(false));
+        } else if id == "unreadable-past-bound" {
+            let past = g["observedAt"].as_i64().unwrap() > g["held_until"].as_i64().unwrap();
+            let allow = g["policyAllowsReuse"].as_bool().unwrap();
+            let rec = if past && allow { "expired_unknown" } else { "held_unknown" };
+            assert_eq!(rec, e["record"].as_str().unwrap());
+            assert_eq!(e["provenFree"].as_bool(), Some(false));
+            assert_eq!(past && allow, e["retainPriorBoundOnReuse"].as_bool().unwrap());
+        } else if id.starts_with("resolution-") {
+            assert_eq!(g["initialStatus"].as_i64(), Some(409));
+            assert_eq!(g["transactionPointer"].as_bool(), Some(true));
+            let deadline = g["deadlineSec"].as_i64().unwrap();
+            let elapsed = g["elapsedSec"].as_i64().unwrap();
+            let grade = match g["resolution"].as_str().unwrap() {
+                "referral_only" => if elapsed > deadline { "fail" } else { "undecided" },
+                _ => if elapsed <= deadline { "pass" } else { "fail" },
+            };
+            assert_eq!(grade, e["gradeAgainstDeadline"].as_str().unwrap());
+            assert_eq!(e["retainResolutionHistory"].as_bool(), Some(true));
+        } else if id.starts_with("mirror-") {
+            if g.get("sameFullTransactionId").and_then(|v| v.as_bool()) == Some(true) {
+                let success = g["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_str() == Some("SUCCESS"));
+                assert_eq!(success, e["successObserved"].as_bool().unwrap());
+                assert_eq!(e["absenceEstablished"].as_bool(), Some(false));
+            } else {
+                let v_start = g["validStart"].as_i64().unwrap();
+                let v_dur = g["validDuration"].as_i64().unwrap();
+                let c_start = g["coverageStart"].as_i64().unwrap();
+                let c_end = g["coverageThrough"].as_i64().unwrap();
+                let m_success = g["matchingSuccess"].as_bool().unwrap();
+                let full_cov = c_start <= v_start && c_end > (v_start + v_dur);
+                let absence = !m_success && full_cov;
+                let reason = if m_success {
+                    "success_observed"
+                } else if full_cov {
+                    "complete_coverage"
+                } else {
+                    "incomplete_coverage"
+                };
+                assert_eq!(absence, e["absenceEstablished"].as_bool().unwrap(), "scenario {}", id);
+                assert_eq!(reason, e["reason"].as_str().unwrap(), "scenario {}", id);
+            }
+        } else {
+            let pol_rel = &rail_policies[g["profile"].as_str().unwrap()]["release"];
+            let branch = g["branch"].as_str().unwrap();
+            let obs_time = g["observedBlockTime"].as_i64().unwrap();
+            let anchor = if branch == "unused_expiry" {
+                g["validBefore"].as_i64().unwrap()
+            } else {
+                g["eventBlockTime"].as_i64().unwrap()
+            };
+            let recomputed = obs_time - anchor;
+            let disagreement = g
+                .get("headerObservedSeconds")
+                .and_then(|v| v.as_i64())
+                .map(|h| h != recomputed)
+                .unwrap_or(false);
+            let prereq_valid = match branch {
+                "unused_expiry" => {
+                    g.get("authorizationState").and_then(|v| v.as_bool()) == Some(false)
+                        && g.get("fullCoverage").and_then(|v| v.as_bool()) == Some(true)
+                }
+                "used_for_other_transfer" => {
+                    g.get("authorizationState").and_then(|v| v.as_bool()) == Some(true)
+                        && g.get("matchesNetworkTokenAuthorizerNonce").and_then(|v| v.as_bool()) == Some(true)
+                        && g.get("transferMatchesOrder").and_then(|v| v.as_bool()) == Some(false)
+                }
+                _ => true,
+            };
+            let eligible = prereq_valid
+                && recomputed >= 0
+                && eval_margin(
+                    recomputed,
+                    pol_rel["operator"].as_str().unwrap(),
+                    pol_rel["margin"].as_i64().unwrap(),
+                );
+            let verdict = if !prereq_valid || recomputed < 0 {
+                "unresolved"
+            } else if eligible {
+                "eligible_under_policy"
+            } else {
+                "pending_finality"
+            };
+            if let Some(w) = e.get("policyReleaseEligible").and_then(|v| v.as_bool()) {
+                assert_eq!(eligible, w, "scenario {} eligible", id);
+            }
+            if let Some(w) = e.get("verdict").and_then(|v| v.as_str()) {
+                assert_eq!(verdict, w, "scenario {} verdict", id);
+            }
+            if let Some(w) = e.get("recomputedSeconds").and_then(|v| v.as_i64()) {
+                assert_eq!(recomputed, w, "scenario {} recomputedSeconds", id);
+            }
+            if let Some(w) = e.get("reportDisagreement").and_then(|v| v.as_bool()) {
+                assert_eq!(disagreement, w, "scenario {} reportDisagreement", id);
+            }
+        }
     }
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification

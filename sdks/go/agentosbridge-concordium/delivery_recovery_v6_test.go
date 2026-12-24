@@ -22,6 +22,7 @@ import (
 const (
 	v6RequestBindingPrefix = "agent-os-x402-request-binding-v6:"
 	v6ProfileDigestPrefix  = "agent-os-x402-profile-v6:"
+	v6PolicyDigestPrefix   = "agent-os-x402-policy-v6:"
 )
 
 func readUtf8LfGo(t *testing.T, relParts ...string) string {
@@ -281,15 +282,17 @@ func validateProfileDeclarationV6Go(rawProfile map[string]any) error {
 }
 
 type v6Eip3009Event struct {
-	Event         string `json:"event"`
-	Network       string `json:"network"`
-	Token         string `json:"token"`
-	Authorizer    string `json:"authorizer"`
-	Nonce         string `json:"nonce"`
-	TxHash        string `json:"txHash"`
-	TransferTo    string `json:"transferTo"`
-	TransferValue string `json:"transferValue"`
-	Finalized     bool   `json:"finalized"`
+	Event         string          `json:"event"`
+	Network       string          `json:"network"`
+	Token         string          `json:"token"`
+	Authorizer    string          `json:"authorizer"`
+	Nonce         string          `json:"nonce"`
+	TxHash        string          `json:"txHash"`
+	TransferTo    string          `json:"transferTo"`
+	TransferValue string          `json:"transferValue"`
+	BlockNumber   *int64          `json:"blockNumber"`
+	BlockTimeSec  *int64          `json:"blockTimeSec"`
+	Finalized     json.RawMessage `json:"finalized"`
 }
 
 type v6Eip3009Authorization struct {
@@ -308,9 +311,10 @@ type v6Eip3009Fixture struct {
 	CaseID     string `json:"caseId"`
 	Subcase    string `json:"subcase"`
 	ChainClock struct {
-		BlockTimeSec       *int64 `json:"blockTimeSec"`
-		Finalized          *bool  `json:"finalized"`
-		StaleChainSnapshot *bool  `json:"staleChainSnapshot"`
+		ObservedBlockHeight *int64 `json:"observedBlockHeight"`
+		BlockTimeSec        *int64 `json:"blockTimeSec"`
+		Finalized           *bool  `json:"finalized"`
+		StaleChainSnapshot  *bool  `json:"staleChainSnapshot"`
 	} `json:"chainClock"`
 	Authorization v6Eip3009Authorization `json:"authorization"`
 	ChainRead     struct {
@@ -330,6 +334,88 @@ type v6Eip3009Fixture struct {
 		ForbidAutoReplacementPayment bool    `json:"forbidAutoReplacementPayment"`
 		Outcome                      string  `json:"outcome"`
 	} `json:"expectedDecision"`
+}
+
+func parseStrictJsonBoolGo(raw json.RawMessage) (bool, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "true" {
+		return true, true
+	}
+	if s == "false" {
+		return false, true
+	}
+	return false, false
+}
+
+func cloneEip3009FixtureGo(t *testing.T, fx v6Eip3009Fixture) v6Eip3009Fixture {
+	t.Helper()
+	b, err := json.Marshal(fx)
+	if err != nil {
+		t.Fatalf("marshal fixture clone: %v", err)
+	}
+	var out v6Eip3009Fixture
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("unmarshal fixture clone: %v", err)
+	}
+	return out
+}
+
+func validateRailPolicyV6Go(rawPolicy map[string]any) error {
+	for _, field := range []string{"policyId", "network", "policyDigest"} {
+		v, ok := rawPolicy[field].(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			return fmt.Errorf("INVALID_RAIL_POLICY: missing %s", field)
+		}
+	}
+	ver, ok := rawPolicy["policyVersion"].(float64)
+	if !ok || ver <= 0 || ver != float64(int64(ver)) {
+		return fmt.Errorf("INVALID_RAIL_POLICY: invalid policyVersion")
+	}
+	withoutDigest := make(map[string]any, len(rawPolicy)-1)
+	for k, v := range rawPolicy {
+		if k != "policyDigest" {
+			withoutDigest[k] = v
+		}
+	}
+	cj, err := canonicalJsonV6Go(withoutDigest)
+	if err != nil {
+		return err
+	}
+	want := "sha256:" + sha256HexBytesGo([]byte(v6PolicyDigestPrefix+cj))
+	if rawPolicy["policyDigest"] != want {
+		return fmt.Errorf("INVALID_RAIL_POLICY: policyDigest mismatch: got %v want %s", rawPolicy["policyDigest"], want)
+	}
+	return nil
+}
+
+func asInt64MapGo(m map[string]any, key string) (int64, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	f, ok := v.(float64)
+	if !ok || f != float64(int64(f)) {
+		return 0, false
+	}
+	return int64(f), true
+}
+
+func asBoolMapGo(m map[string]any, key string) (bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false, false
+	}
+	b, ok := v.(bool)
+	return b, ok
+}
+
+func asStrMapGo(m map[string]any, key string) (string, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", false
+	}
+	s, ok := v.(string)
+	return s, ok
 }
 
 type v6Eip3009Decision struct {
@@ -372,7 +458,8 @@ func verifyReservationAuthorizationAssociationV6Go(bound v6Eip3009Authorization,
 
 func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 	// Require explicit authoritative evidence — missing/null/malformed fields NEVER coerce to false or release!
-	if fx.ChainClock.Finalized == nil || fx.ChainClock.StaleChainSnapshot == nil ||
+	if fx.ChainClock.ObservedBlockHeight == nil ||
+		fx.ChainClock.Finalized == nil || fx.ChainClock.StaleChainSnapshot == nil ||
 		fx.ChainRead.Finalized == nil || fx.ChainRead.Stale == nil ||
 		fx.ChainRead.AuthorizationState == nil || fx.ChainRead.Events == nil ||
 		fx.ChainClock.BlockTimeSec == nil || fx.ChainRead.LookupCoveredThroughSec == nil ||
@@ -385,6 +472,7 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 		strings.TrimSpace(fx.Authorization.To) == "" ||
 		strings.TrimSpace(fx.Authorization.Value) == "" ||
 		strings.TrimSpace(fx.Authorization.Nonce) == "" ||
+		*fx.ChainClock.ObservedBlockHeight <= 0 ||
 		*fx.ChainClock.BlockTimeSec <= 0 ||
 		*fx.ChainRead.LookupCoveredThroughSec <= 0 ||
 		*fx.Authorization.ValidAfterSec <= 0 ||
@@ -399,21 +487,24 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 		return retainEip3009Go("unresolved_contradictory_state")
 	}
 
-	var matchingTarget []v6Eip3009Event
+	var finalizedTarget []v6Eip3009Event
 	for _, ev := range *fx.ChainRead.Events {
-		if !ev.Finalized {
-			continue
-		}
 		if strings.EqualFold(ev.Network, fx.Authorization.Network) &&
 			strings.EqualFold(ev.Token, fx.Authorization.Token) &&
 			strings.EqualFold(ev.Authorizer, fx.Authorization.From) &&
 			strings.EqualFold(ev.Nonce, fx.Authorization.Nonce) {
-			matchingTarget = append(matchingTarget, ev)
+			fin, ok := parseStrictJsonBoolGo(ev.Finalized)
+			if !ok {
+				return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+			}
+			if fin {
+				finalizedTarget = append(finalizedTarget, ev)
+			}
 		}
 	}
 
 	if !*fx.ChainRead.AuthorizationState {
-		if len(matchingTarget) > 0 {
+		if len(finalizedTarget) > 0 {
 			return retainEip3009Go("unresolved_contradictory_state")
 		}
 		if *fx.ChainClock.BlockTimeSec > *fx.Authorization.ValidBeforeSec &&
@@ -428,11 +519,29 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 
 	usedCount := 0
 	canceledCount := 0
-	for _, ev := range matchingTarget {
-		if ev.Event == "AuthorizationUsed" &&
-			strings.EqualFold(ev.TransferTo, fx.Authorization.To) &&
-			ev.TransferValue == fx.Authorization.Value {
-			usedCount++
+	for _, ev := range finalizedTarget {
+		if ev.Event != "AuthorizationUsed" && ev.Event != "AuthorizationCanceled" {
+			continue
+		}
+		if strings.TrimSpace(ev.TxHash) == "" ||
+			ev.BlockNumber == nil || *ev.BlockNumber <= 0 ||
+			ev.BlockTimeSec == nil || *ev.BlockTimeSec <= 0 {
+			return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+		}
+		if *ev.BlockNumber > *fx.ChainClock.ObservedBlockHeight ||
+			*ev.BlockTimeSec > *fx.ChainClock.BlockTimeSec ||
+			*ev.BlockTimeSec > *fx.ChainRead.LookupCoveredThroughSec {
+			return retainEip3009Go("unresolved_contradictory_state")
+		}
+		if ev.Event == "AuthorizationUsed" {
+			// Strict ERC-3009 validity window: validAfter < event.blockTimeSec < validBefore
+			if *ev.BlockTimeSec <= *fx.Authorization.ValidAfterSec ||
+				*ev.BlockTimeSec >= *fx.Authorization.ValidBeforeSec {
+				return retainEip3009Go("unresolved_contradictory_state")
+			}
+			if strings.EqualFold(ev.TransferTo, fx.Authorization.To) && ev.TransferValue == fx.Authorization.Value {
+				usedCount++
+			}
 		} else if ev.Event == "AuthorizationCanceled" {
 			canceledCount++
 		}
@@ -526,6 +635,15 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				CountedAsAgentOsResult bool `json:"countedAsAgentOsResult"`
 			} `json:"selliksssClearanceComparison"`
 		} `json:"evidenceCatalog"`
+		PolicyAndFinalityScenarios struct {
+			Status   string                    `json:"status"`
+			Policies map[string]map[string]any `json:"policies"`
+			Scenarios []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"scenarios"`
+		} `json:"policyAndFinalityScenarios"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
 		t.Fatalf("parse v6 JSON: %v", err)
@@ -644,14 +762,17 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("unexpected retry schedule: %v", times)
 	}
 
-	// 6. All 9 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence & association fixtures
-	if len(pack.Eip3009SettlementUncertainty.Fixtures) != 9 {
-		t.Fatalf("expected 9 EIP-3009 fixtures, got %d", len(pack.Eip3009SettlementUncertainty.Fixtures))
+	// 6. All 10 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence, event-window/position & association fixtures
+	if len(pack.Eip3009SettlementUncertainty.Fixtures) != 10 {
+		t.Fatalf("expected 10 EIP-3009 fixtures, got %d", len(pack.Eip3009SettlementUncertainty.Fixtures))
 	}
-	var usedFixture, expiredFixture v6Eip3009Fixture
+	var usedFixture, canceledFixture, expiredFixture v6Eip3009Fixture
 	for _, fx := range pack.Eip3009SettlementUncertainty.Fixtures {
 		if fx.ID == "eip3009-authorization-used" {
 			usedFixture = fx
+		}
+		if fx.ID == "eip3009-authorization-canceled" {
+			canceledFixture = fx
 		}
 		if fx.ID == "eip3009-unused-after-verified-expiry" {
 			expiredFixture = fx
@@ -673,7 +794,7 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 		if fx.Subcase == "V6-15.eip3009-false-match" {
 			// Also verify authorizationState=true with only sibling/wrong-network/wrong-token events remains unresolved!
-			fxTrue := fx
+			fxTrue := cloneEip3009FixtureGo(t, fx)
 			tBool := true
 			fxTrue.ChainRead.AuthorizationState = &tBool
 			decTrue := evaluateEip3009V6Go(fxTrue)
@@ -682,17 +803,68 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			}
 		}
 	}
-	// Missing/malformed negative controls in Go (omitted authorizationState & lookupCoveredThrough > blockTimeSec)
-	omittedAuthFx := expiredFixture
+	// Positive check: shipped eip3009-authorization-used event MUST be strictly inside (validAfterSec, validBeforeSec)
+	usedEv := (*usedFixture.ChainRead.Events)[0]
+	if usedEv.BlockTimeSec == nil || *usedEv.BlockTimeSec <= *usedFixture.Authorization.ValidAfterSec || *usedEv.BlockTimeSec >= *usedFixture.Authorization.ValidBeforeSec {
+		t.Fatalf("eip3009-authorization-used event timestamp not inside ERC-3009 validity window")
+	}
+	// Missing/malformed & Astra Group-1 event-window/position/finality/txHash/height negative controls in Go
+	omittedAuthFx := cloneEip3009FixtureGo(t, expiredFixture)
 	omittedAuthFx.ChainRead.AuthorizationState = nil
 	if dec := evaluateEip3009V6Go(omittedAuthFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
 		t.Fatalf("omitted authorizationState must retain reservation, got %+v", dec)
 	}
-	contradictoryClockFx := expiredFixture
+	contradictoryClockFx := cloneEip3009FixtureGo(t, expiredFixture)
 	futureCovered := *expiredFixture.ChainClock.BlockTimeSec + 60
 	contradictoryClockFx.ChainRead.LookupCoveredThroughSec = &futureCovered
 	if dec := evaluateEip3009V6Go(contradictoryClockFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
 		t.Fatalf("lookupCoveredThrough > blockTimeSec must retain reservation, got %+v", dec)
+	}
+	// Group-1.1: AuthorizationUsed outside validity window
+	useOutsideFx := cloneEip3009FixtureGo(t, usedFixture)
+	outsideTime := *usedFixture.Authorization.ValidBeforeSec + 10
+	(*useOutsideFx.ChainRead.Events)[0].BlockTimeSec = &outsideTime
+	if dec := evaluateEip3009V6Go(useOutsideFx); dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("use outside validity window must stay unresolved, got %+v", dec)
+	}
+	// Group-1.2: AuthorizationUsed after observed block height
+	useAfterHeightFx := cloneEip3009FixtureGo(t, usedFixture)
+	afterUsedHeight := *usedFixture.ChainClock.ObservedBlockHeight + 5
+	(*useAfterHeightFx.ChainRead.Events)[0].BlockNumber = &afterUsedHeight
+	if dec := evaluateEip3009V6Go(useAfterHeightFx); dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("use after observed height must stay unresolved, got %+v", dec)
+	}
+	// Group-1.3: AuthorizationCanceled after observed block height
+	cancelAfterHeightFx := cloneEip3009FixtureGo(t, canceledFixture)
+	afterCancelHeight := *canceledFixture.ChainClock.ObservedBlockHeight + 5
+	(*cancelAfterHeightFx.ChainRead.Events)[0].BlockNumber = &afterCancelHeight
+	if dec := evaluateEip3009V6Go(cancelAfterHeightFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("cancel after observed height must stay unresolved, got %+v", dec)
+	}
+	// Group-1.4: AuthorizationCanceled after observed block time
+	cancelAfterTimeFx := cloneEip3009FixtureGo(t, canceledFixture)
+	afterCancelTime := *canceledFixture.ChainClock.BlockTimeSec + 10
+	(*cancelAfterTimeFx.ChainRead.Events)[0].BlockTimeSec = &afterCancelTime
+	if dec := evaluateEip3009V6Go(cancelAfterTimeFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("cancel after observed time must stay unresolved, got %+v", dec)
+	}
+	// Group-1.5: Unlocated expiry read (missing observedBlockHeight)
+	unlocatedExpiryFx := cloneEip3009FixtureGo(t, expiredFixture)
+	unlocatedExpiryFx.ChainClock.ObservedBlockHeight = nil
+	if dec := evaluateEip3009V6Go(unlocatedExpiryFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
+		t.Fatalf("unlocated expiry read must stay unresolved, got %+v", dec)
+	}
+	// Group-1.6: Event finality as JSON string "false"
+	stringFinalityFx := cloneEip3009FixtureGo(t, canceledFixture)
+	(*stringFinalityFx.ChainRead.Events)[0].Finalized = json.RawMessage(`"false"`)
+	if dec := evaluateEip3009V6Go(stringFinalityFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
+		t.Fatalf("string event finality must stay unresolved, got %+v", dec)
+	}
+	// Group-1.7: AuthorizationUsed missing txHash
+	missingTxFx := cloneEip3009FixtureGo(t, usedFixture)
+	(*missingTxFx.ChainRead.Events)[0].TxHash = ""
+	if dec := evaluateEip3009V6Go(missingTxFx); dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
+		t.Fatalf("use missing txHash must stay unresolved, got %+v", dec)
 	}
 	// Reservation-to-fixture authorization association check in Go: unrelated internally consistent fixture MUST NOT match!
 	if !verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, usedFixture.Authorization) {
@@ -715,6 +887,184 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	diffNet.Network = "eip155:8453"
 	if verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, diffNet) {
 		t.Fatalf("different network fixture must NOT associate with original reservation")
+	}
+
+	// 6b. Portable Go validation of 3 sealed rail policies & all 28 proposed #4774 policy/finality/recheck/mirror scenarios
+	if len(pack.PolicyAndFinalityScenarios.Policies) != 3 {
+		t.Fatalf("expected 3 sealed illustrative rail policies, got %d", len(pack.PolicyAndFinalityScenarios.Policies))
+	}
+	for name, pol := range pack.PolicyAndFinalityScenarios.Policies {
+		if err := validateRailPolicyV6Go(pol); err != nil {
+			t.Fatalf("rail policy %s failed validation: %v", name, err)
+		}
+	}
+	tamperedPol := make(map[string]any, len(pack.PolicyAndFinalityScenarios.Policies["demo-evm-v1"]))
+	for k, v := range pack.PolicyAndFinalityScenarios.Policies["demo-evm-v1"] {
+		tamperedPol[k] = v
+	}
+	tamperedPol["policyDigest"] = "sha256:" + strings.Repeat("00", 32)
+	if err := validateRailPolicyV6Go(tamperedPol); err == nil {
+		t.Fatalf("tampered policyDigest must fail validation")
+	}
+	if len(pack.PolicyAndFinalityScenarios.Scenarios) != 28 {
+		t.Fatalf("expected 28 proposed #4774 scenarios, got %d", len(pack.PolicyAndFinalityScenarios.Scenarios))
+	}
+	evalMarginOp := func(observed int64, op string, margin int64) bool {
+		if op == ">=" {
+			return observed >= margin
+		}
+		return observed > margin
+	}
+	for _, sc := range pack.PolicyAndFinalityScenarios.Scenarios {
+		g := sc.Given
+		e := sc.Expect
+		switch {
+		case sc.ID == "profile-change":
+			oldName, _ := asStrMapGo(g, "storedProfile")
+			curName, _ := asStrMapGo(g, "currentProfile")
+			age, _ := asInt64MapGo(g, "eventAgeSeconds")
+			oldRel := pack.PolicyAndFinalityScenarios.Policies[oldName]["release"].(map[string]any)
+			curRel := pack.PolicyAndFinalityScenarios.Policies[curName]["release"].(map[string]any)
+			oldOp, _ := asStrMapGo(oldRel, "operator")
+			oldMargin, _ := asInt64MapGo(oldRel, "margin")
+			curOp, _ := asStrMapGo(curRel, "operator")
+			curMargin, _ := asInt64MapGo(curRel, "margin")
+			wantOld, _ := asBoolMapGo(e, "originalPolicyReleaseEligible")
+			wantCur, _ := asBoolMapGo(e, "currentPolicyReleaseEligible")
+			wantRegrade, _ := asBoolMapGo(e, "regradeOldDecision")
+			if evalMarginOp(age, oldOp, oldMargin) != wantOld || evalMarginOp(age, curOp, curMargin) != wantCur || wantRegrade {
+				t.Fatalf("scenario %s mismatch", sc.ID)
+			}
+		case strings.HasPrefix(sc.ID, "provisional-"):
+			resStr, _ := asStrMapGo(g, "recheckResult")
+			recheckDue, _ := asInt64MapGo(g, "recheckDue")
+			recheckAt, _ := asInt64MapGo(g, "recheckAt")
+			appended := "unresolved"
+			if resStr == "confirmed" {
+				appended = "paid_confirmed"
+			} else if resStr == "vanished_with_evidence" {
+				appended = "settlement_vanished"
+			}
+			wantAppend, _ := asStrMapGo(e, "append")
+			if appended != wantAppend || recheckAt > recheckDue {
+				t.Fatalf("scenario %s mismatch: got %s want %s", sc.ID, appended, wantAppend)
+			}
+		case sc.ID == "unreadable-past-bound":
+			heldUntil, _ := asInt64MapGo(g, "held_until")
+			observedAt, _ := asInt64MapGo(g, "observedAt")
+			allowsReuse, _ := asBoolMapGo(g, "policyAllowsReuse")
+			rec := "held_unknown"
+			if observedAt > heldUntil && allowsReuse {
+				rec = "expired_unknown"
+			}
+			wantRec, _ := asStrMapGo(e, "record")
+			wantProvenFree, _ := asBoolMapGo(e, "provenFree")
+			wantRetain, _ := asBoolMapGo(e, "retainPriorBoundOnReuse")
+			if rec != wantRec || wantProvenFree || (observedAt > heldUntil && allowsReuse) != wantRetain {
+				t.Fatalf("scenario %s mismatch: got %s", sc.ID, rec)
+			}
+		case strings.HasPrefix(sc.ID, "resolution-"):
+			status, _ := asInt64MapGo(g, "initialStatus")
+			hasPtr, _ := asBoolMapGo(g, "transactionPointer")
+			deadline, _ := asInt64MapGo(g, "deadlineSec")
+			elapsed, _ := asInt64MapGo(g, "elapsedSec")
+			resStr, _ := asStrMapGo(g, "resolution")
+			if status != 409 || !hasPtr {
+				t.Fatalf("scenario %s invalid pointer fixture", sc.ID)
+			}
+			grade := "fail"
+			if resStr == "referral_only" {
+				if elapsed <= deadline {
+					grade = "undecided"
+				}
+			} else if elapsed <= deadline {
+				grade = "pass"
+			}
+			wantGrade, _ := asStrMapGo(e, "gradeAgainstDeadline")
+			if grade != wantGrade {
+				t.Fatalf("scenario %s grade mismatch: got %s want %s", sc.ID, grade, wantGrade)
+			}
+		case strings.HasPrefix(sc.ID, "mirror-"):
+			if sameTx, ok := asBoolMapGo(g, "sameFullTransactionId"); ok && sameTx {
+				recs, _ := g["records"].([]any)
+				foundSuccess := false
+				for _, r := range recs {
+					if s, ok := r.(string); ok && s == "SUCCESS" {
+						foundSuccess = true
+					}
+				}
+				wantSuccess, _ := asBoolMapGo(e, "successObserved")
+				wantAbsence, _ := asBoolMapGo(e, "absenceEstablished")
+				if foundSuccess != wantSuccess || wantAbsence {
+					t.Fatalf("scenario %s mirror multi-record mismatch", sc.ID)
+				}
+			} else {
+				vStart, _ := asInt64MapGo(g, "validStart")
+				vDur, _ := asInt64MapGo(g, "validDuration")
+				cStart, _ := asInt64MapGo(g, "coverageStart")
+				cEnd, _ := asInt64MapGo(g, "coverageThrough")
+				mSuccess, _ := asBoolMapGo(g, "matchingSuccess")
+				fullCov := cStart <= vStart && cEnd > (vStart+vDur)
+				absence := !mSuccess && fullCov
+				reason := "incomplete_coverage"
+				if mSuccess {
+					reason = "success_observed"
+				} else if fullCov {
+					reason = "complete_coverage"
+				}
+				wantAbsence, _ := asBoolMapGo(e, "absenceEstablished")
+				wantReason, _ := asStrMapGo(e, "reason")
+				if absence != wantAbsence || reason != wantReason {
+					t.Fatalf("scenario %s mirror coverage mismatch: got %v/%s want %v/%s", sc.ID, absence, reason, wantAbsence, wantReason)
+				}
+			}
+		default:
+			profName, _ := asStrMapGo(g, "profile")
+			branch, _ := asStrMapGo(g, "branch")
+			obsTime, _ := asInt64MapGo(g, "observedBlockTime")
+			rel := pack.PolicyAndFinalityScenarios.Policies[profName]["release"].(map[string]any)
+			op, _ := asStrMapGo(rel, "operator")
+			margin, _ := asInt64MapGo(rel, "margin")
+			var anchor int64
+			if branch == "unused_expiry" {
+				anchor, _ = asInt64MapGo(g, "validBefore")
+			} else {
+				anchor, _ = asInt64MapGo(g, "eventBlockTime")
+			}
+			recomputed := obsTime - anchor
+			hdrSec, hasHdr := asInt64MapGo(g, "headerObservedSeconds")
+			disagreement := hasHdr && hdrSec != recomputed
+			prereqValid := true
+			if branch == "unused_expiry" {
+				asVal, asOk := asBoolMapGo(g, "authorizationState")
+				fcVal, fcOk := asBoolMapGo(g, "fullCoverage")
+				prereqValid = asOk && !asVal && fcOk && fcVal
+			} else if branch == "used_for_other_transfer" {
+				asVal, asOk := asBoolMapGo(g, "authorizationState")
+				mVal, mOk := asBoolMapGo(g, "matchesNetworkTokenAuthorizerNonce")
+				tmoVal, tmoOk := asBoolMapGo(g, "transferMatchesOrder")
+				prereqValid = asOk && asVal && mOk && mVal && tmoOk && !tmoVal
+			}
+			eligible := prereqValid && recomputed >= 0 && evalMarginOp(recomputed, op, margin)
+			verdict := "pending_finality"
+			if !prereqValid || recomputed < 0 {
+				verdict = "unresolved"
+			} else if eligible {
+				verdict = "eligible_under_policy"
+			}
+			if wantElig, ok := asBoolMapGo(e, "policyReleaseEligible"); ok && eligible != wantElig {
+				t.Fatalf("scenario %s policyReleaseEligible: got %v want %v", sc.ID, eligible, wantElig)
+			}
+			if wantVerdict, ok := asStrMapGo(e, "verdict"); ok && verdict != wantVerdict {
+				t.Fatalf("scenario %s verdict: got %s want %s", sc.ID, verdict, wantVerdict)
+			}
+			if wantRecomp, ok := asInt64MapGo(e, "recomputedSeconds"); ok && recomputed != wantRecomp {
+				t.Fatalf("scenario %s recomputedSeconds: got %d want %d", sc.ID, recomputed, wantRecomp)
+			}
+			if wantDisagree, ok := asBoolMapGo(e, "reportDisagreement"); ok && disagreement != wantDisagree {
+				t.Fatalf("scenario %s reportDisagreement: got %v want %v", sc.ID, disagreement, wantDisagree)
+			}
+		}
 	}
 
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
@@ -912,5 +1262,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 9 EIP-3009 uncertainty & regression fixtures, and separate FZDL v2 offline structural/commitment checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios, and separate FZDL v2 offline structural/commitment checks.")
 }

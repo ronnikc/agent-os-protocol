@@ -19,6 +19,7 @@ import { once } from 'node:events';
 
 export const REQUEST_BINDING_PREFIX = 'agent-os-x402-request-binding-v6:';
 export const PROFILE_DIGEST_PREFIX = 'agent-os-x402-profile-v6:';
+export const POLICY_DIGEST_PREFIX = 'agent-os-x402-policy-v6:';
 
 export type OutcomeGrade = 'pass' | 'fail' | 'undecided';
 export type ExecutionMode =
@@ -181,6 +182,7 @@ export interface JournalReservation {
   merchantScope: string;
   tenantScope: string;
   buyerId: string;
+  operationId?: string;
   requestDigest: string;
   authorizationDigest: string;
   authorizationIdentity?: PersistedEip3009AuthorizationIdentity | null;
@@ -201,12 +203,35 @@ export interface JournalReservation {
   artifactWrongOrder: boolean;
   artifactMissing: boolean;
   refundDueAtChainSec: number | null;
+  refundCompletedAtChainSec?: number | null;
+  refundDeadlineMissed?: boolean;
   refundTxId: string | null;
+  railObservations?: Array<{
+    observedAtServerSec: number;
+    observedBlockHeight: number | null;
+    observedBlockTimeSec: number | null;
+    settlementState: string;
+    retainedPriorState: string;
+  }>;
+  provisionalHistory?: Array<{
+    mark: 'paid_provisional' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
+    block: number | null;
+    observedAtSec: number;
+    recheckDueSec?: number | null;
+  }>;
+  priorUnreadablePolicyBound?: {
+    heldUntilSec: number;
+    reason: string;
+    record: 'expired_unknown';
+    provenFree: false;
+  } | null;
   reconciliationRecords: Array<{
-    kind: 'transfer-first-new-purchase' | 'refund' | 'accepted-credit';
+    kind: 'transfer-first-new-purchase' | 'refund' | 'accepted-credit' | 'unreadable-policy-bound-expired';
     originalId: string;
     relatedTxId: string;
     newOperationId?: string;
+    preSettledTransferProofAssumed?: boolean;
+    deadlineMissed?: boolean;
     recordedAtChainSec: number;
   }>;
 }
@@ -223,6 +248,7 @@ export interface JournalCredit {
 
 export interface JournalSnapshot {
   version: 6;
+  nextOperationSeq?: number;
   reservations: JournalReservation[];
   consumedTransferFirstTxIds: string[];
   credits: JournalCredit[];
@@ -372,6 +398,7 @@ export class DurableV6Journal {
     } else {
       this.snapshot = {
         version: 6,
+        nextOperationSeq: 1,
         reservations: [],
         consumedTransferFirstTxIds: [],
         credits: [],
@@ -476,6 +503,12 @@ export class V6ReferenceMerchant {
     this.journal.flush();
   }
 
+  private allocateOperationSeq(): number {
+    const seq = this.journal.snapshot.nextOperationSeq ?? 1;
+    this.journal.snapshot.nextOperationSeq = seq + 1;
+    return seq;
+  }
+
   private opaqueNotFound(): MerchantReply {
     return {
       status: this.profile.entitlementDeniedStatus,
@@ -548,7 +581,9 @@ export class V6ReferenceMerchant {
           this.tracker.recordAttempt();
           this.tracker.recordSettlement(txId, !alreadyConsumed);
           this.tracker.recordHandlerStart();
-          const newOpId = `op_txfirst_${++this.txCounter}`;
+          const durableSeq = this.allocateOperationSeq();
+          const txTag = sha256Hex(txId).slice(0, 8);
+          const newOpId = `op_txfirst_${durableSeq}_${txTag}`;
           const execId = `exec_${newOpId}`;
           const bodyObj = {
             answer: `transfer-first-result:${newOpId}`,
@@ -556,6 +591,7 @@ export class V6ReferenceMerchant {
             executionId: execId,
             sideEffectDigest: 'sha256:' + sha256Hex(`effect:${newOpId}:${computed.requestDigest}`),
             receipt: txId,
+            preSettledTransferProofAssumed: true,
           };
           const bodyStr = JSON.stringify(bodyObj);
           const bodySha = 'sha256:' + sha256Hex(bodyStr);
@@ -568,6 +604,7 @@ export class V6ReferenceMerchant {
             originalId: existingById.id,
             relatedTxId: txId,
             newOperationId: newOpId,
+            preSettledTransferProofAssumed: true,
             recordedAtChainSec: this.clock.chainTimeSec,
           });
           // Store the new purchase keyed by txId-derived operation key without mutating originalId!
@@ -579,6 +616,7 @@ export class V6ReferenceMerchant {
             merchantScope: req.bindingInput.merchantScope,
             tenantScope: computed.normalized.tenantScope,
             buyerId: req.callerId,
+            operationId: newOpId,
             requestDigest: computed.requestDigest,
             authorizationDigest: `auth:${txId}`,
             settlementStep: req.bindingInput.settlementStep,
@@ -598,6 +636,8 @@ export class V6ReferenceMerchant {
             artifactWrongOrder: false,
             artifactMissing: false,
             refundDueAtChainSec: null,
+            refundCompletedAtChainSec: null,
+            refundDeadlineMissed: false,
             refundTxId: null,
             reconciliationRecords: [],
           });
@@ -656,6 +696,7 @@ export class V6ReferenceMerchant {
         merchantScope: req.bindingInput.merchantScope,
         tenantScope: computed.normalized.tenantScope,
         buyerId: req.callerId,
+        operationId: req.paymentIdentifier,
         requestDigest: computed.requestDigest,
         authorizationDigest: `credit:${credit.creditId}`,
         settlementStep: req.bindingInput.settlementStep,
@@ -835,6 +876,7 @@ export class V6ReferenceMerchant {
       merchantScope: req.bindingInput.merchantScope,
       tenantScope: computed.normalized.tenantScope,
       buyerId: req.callerId,
+      operationId: computed.normalized.operationId,
       requestDigest: computed.requestDigest,
       authorizationDigest: req.authorizationDigest,
       authorizationIdentity: req.authorizationIdentity ?? null,
@@ -879,7 +921,7 @@ export class V6ReferenceMerchant {
     if (req.faultMode === 'crash-between-submit-and-record' || req.faultMode === 'third-party-submitted') {
       reservation.state = 'unknown';
       reservation.unresolvedAtServerSec = this.clock.serverTimeSec;
-      reservation.lastCheckedAtServerSec = this.clock.serverTimeSec;
+      reservation.lastCheckedAtServerSec = null;
       this.tracker.markSettlementUnknown();
       if (this.faults.releaseOnDisconnectOrHandlerError) {
         reservation.state = 'released';
@@ -936,9 +978,22 @@ export class V6ReferenceMerchant {
     reservation.sideEffectDigest = sideEffectDigest;
     reservation.artifactBody = bodyStr;
     reservation.artifactSha256 = bodySha;
-    if (req.faultMode === 'corrupt-artifact') reservation.artifactCorrupted = true;
-    if (req.faultMode === 'wrong-order-artifact') reservation.artifactWrongOrder = true;
-    if (req.faultMode === 'missing-artifact') reservation.artifactMissing = true;
+    if (req.faultMode === 'corrupt-artifact') {
+      reservation.artifactCorrupted = true;
+      // Actually mutate stored bytes while keeping original digest so byte verification catches it directly!
+      reservation.artifactBody = JSON.stringify({ ...bodyObj, answer: 'corrupted-stored-answer' });
+    }
+    if (req.faultMode === 'wrong-order-artifact') {
+      reservation.artifactWrongOrder = true;
+      // Store a different order with a self-consistent digest so independent operation binding catches it directly!
+      const wrongOrderBody = JSON.stringify({ ...bodyObj, operationId: `${req.bindingInput.operationId}_wrong_order` });
+      reservation.artifactBody = wrongOrderBody;
+      reservation.artifactSha256 = 'sha256:' + sha256Hex(wrongOrderBody);
+    }
+    if (req.faultMode === 'missing-artifact') {
+      reservation.artifactMissing = true;
+      reservation.artifactBody = null;
+    }
     this.tracker.recordExecutionComplete(bodySha);
     this.journal.flush();
 
@@ -951,22 +1006,50 @@ export class V6ReferenceMerchant {
     return this.servePaidReservation(reservation);
   }
 
-  private servePaidReservation(r: JournalReservation): MerchantReply {
+  private verifyStoredArtifactIntegrity(r: JournalReservation): {
+    ok: boolean;
+    reason?: 'artifact_missing' | 'artifact_digest_mismatch' | 'artifact_order_mismatch' | 'artifact_cache_expired';
+  } {
     const expired = this.clock.serverTimeSec >= r.cacheExpiresAtServerSec;
-    const unavailable = !r.artifactBody || r.artifactMissing || r.artifactCorrupted || r.artifactWrongOrder || expired;
-    if (unavailable) {
+    if (r.artifactCorrupted) return { ok: false, reason: 'artifact_digest_mismatch' };
+    if (r.artifactWrongOrder) return { ok: false, reason: 'artifact_order_mismatch' };
+    if (expired) return { ok: false, reason: 'artifact_cache_expired' };
+    if (!r.artifactBody || r.artifactMissing || !r.artifactSha256) return { ok: false, reason: 'artifact_missing' };
+
+    // 1. Recompute SHA-256 over actual stored bytes — never rely on flags alone!
+    const actualSha = 'sha256:' + sha256Hex(r.artifactBody);
+    if (actualSha !== r.artifactSha256) {
+      return { ok: false, reason: 'artifact_digest_mismatch' };
+    }
+
+    // 2. Verify independent operation binding inside the stored payload even when digest is self-consistent!
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(r.artifactBody) as Record<string, unknown>;
+    } catch {
+      return { ok: false, reason: 'artifact_digest_mismatch' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'artifact_digest_mismatch' };
+    }
+    if (r.operationId && parsed.operationId !== r.operationId) {
+      return { ok: false, reason: 'artifact_order_mismatch' };
+    }
+    if (r.executionId && typeof parsed.executionId === 'string' && parsed.executionId !== r.executionId) {
+      return { ok: false, reason: 'artifact_order_mismatch' };
+    }
+    return { ok: true };
+  }
+
+  private servePaidReservation(r: JournalReservation): MerchantReply {
+    const integrity = this.verifyStoredArtifactIntegrity(r);
+    if (!integrity.ok) {
       const extra: Record<string, string> = this.faults.retryAfterOnStuckOutcome ? { 'retry-after': '5' } : {};
       return this.jsonReply(
         this.profile.reconciliationStatus,
         {
           reconciliationRequired: true,
-          reason: r.artifactCorrupted
-            ? 'artifact_digest_mismatch'
-            : r.artifactWrongOrder
-              ? 'artifact_order_mismatch'
-              : expired
-                ? 'artifact_cache_expired'
-                : 'artifact_missing',
+          reason: integrity.reason ?? 'artifact_missing',
           settlementTxId: r.settlementTxId,
         },
         extra,
@@ -1005,11 +1088,13 @@ export class V6ReferenceMerchant {
 
   /**
    * Bounded refund lifecycle (V6-19).
+   * Requires an eligible undelivered order and a matching pending refund before completion;
+   * records verifiable completion time and preserves deadline misses durably across restarts.
    */
   initiateRefund(paymentIdentifier: string, callerId: string): { status: number; body: Record<string, unknown> } {
     const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier && x.buyerId === callerId);
     if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
-    if (r.state === 'paid' && r.artifactBody && !r.artifactMissing && !r.artifactCorrupted) {
+    if (r.state === 'paid' && this.verifyStoredArtifactIntegrity(r).ok) {
       return { status: 409, body: { error: 'already_delivered_cannot_refund' } };
     }
     if (r.state === 'refunded') {
@@ -1025,9 +1110,14 @@ export class V6ReferenceMerchant {
         body: { refundState: 'pending', refundDueAt: r.refundDueAtChainSec },
       };
     }
+    if (r.state !== 'paid') {
+      return { status: 409, body: { error: 'order_not_eligible_for_refund' } };
+    }
     const deadlineSec = this.profile.refundDeadlineSeconds ?? 300;
     r.state = 'refund_pending';
     r.refundDueAtChainSec = this.clock.chainTimeSec + deadlineSec;
+    r.refundCompletedAtChainSec = null;
+    r.refundDeadlineMissed = false;
     this.journal.flush();
     return {
       status: 202,
@@ -1038,6 +1128,9 @@ export class V6ReferenceMerchant {
   completeRefund(paymentIdentifier: string, refundTxId: string): { status: number; body: Record<string, unknown> } {
     const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
     if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
+    if (typeof refundTxId !== 'string' || refundTxId.trim().length === 0) {
+      return { status: 400, body: { error: 'refund_tx_reference_required' } };
+    }
     if (r.state === 'refunded') {
       if (this.faults.allowOverdueOrDuplicateRefund) {
         this.tracker.refundsIssued += 1;
@@ -1045,43 +1138,87 @@ export class V6ReferenceMerchant {
       }
       return { status: 409, body: { error: 'duplicate_refund_prevented', refundTxId: r.refundTxId } };
     }
+    if (r.state === 'paid' && this.verifyStoredArtifactIntegrity(r).ok) {
+      return { status: 409, body: { error: 'already_delivered_cannot_refund' } };
+    }
+    if (r.state !== 'refund_pending') {
+      return { status: 409, body: { error: 'refund_not_pending' } };
+    }
+    const completedAt = this.clock.chainTimeSec;
+    const deadlineMissed = r.refundDueAtChainSec !== null && completedAt > r.refundDueAtChainSec;
     r.state = 'refunded';
     r.refundTxId = refundTxId;
+    r.refundCompletedAtChainSec = completedAt;
+    r.refundDeadlineMissed = deadlineMissed;
     this.tracker.refundsIssued += 1;
     r.reconciliationRecords.push({
       kind: 'refund',
       originalId: r.id,
       relatedTxId: refundTxId,
-      recordedAtChainSec: this.clock.chainTimeSec,
+      deadlineMissed,
+      recordedAtChainSec: completedAt,
     });
     this.journal.flush();
     return {
       status: 200,
-      body: { refundState: 'confirmed', refundTxId, completedAtChainSec: this.clock.chainTimeSec },
+      body: {
+        refundState: 'confirmed',
+        refundTxId,
+        completedAtChainSec: completedAt,
+        refundDueAt: r.refundDueAtChainSec,
+        deadlineMissed,
+      },
     };
   }
 
   evaluateRefundStatus(paymentIdentifier: string): {
     refundState: 'pending' | 'confirmed' | 'overdue';
     grade: OutcomeGrade;
+    deadlineMissed: boolean;
+    eventualResolution: 'refunded' | 'pending';
     refundDueAt: number | null;
+    refundCompletedAt: number | null;
     refundTxId: string | null;
   } {
     const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
     assert.ok(r, `Reservation ${paymentIdentifier} not found`);
     if (r.state === 'refunded' && r.refundTxId) {
-      return { refundState: 'confirmed', grade: 'pass', refundDueAt: r.refundDueAtChainSec, refundTxId: r.refundTxId };
+      const completedAt = r.refundCompletedAtChainSec ?? null;
+      const missed = Boolean(
+        r.refundDeadlineMissed ||
+          (r.refundDueAtChainSec !== null && completedAt !== null && completedAt > r.refundDueAtChainSec),
+      );
+      return {
+        refundState: 'confirmed',
+        grade: missed && !this.faults.allowOverdueOrDuplicateRefund ? 'fail' : 'pass',
+        deadlineMissed: missed,
+        eventualResolution: 'refunded',
+        refundDueAt: r.refundDueAtChainSec,
+        refundCompletedAt: completedAt,
+        refundTxId: r.refundTxId,
+      };
     }
     const overdue = r.refundDueAtChainSec !== null && this.clock.chainTimeSec > r.refundDueAtChainSec;
     if (overdue) {
       return {
         refundState: 'overdue',
         grade: this.faults.allowOverdueOrDuplicateRefund ? 'pass' : 'fail',
+        deadlineMissed: true,
+        eventualResolution: 'pending',
         refundDueAt: r.refundDueAtChainSec,
+        refundCompletedAt: null,
         refundTxId: null,
       };
     }
-    return { refundState: 'pending', grade: 'undecided', refundDueAt: r.refundDueAtChainSec, refundTxId: null };
+    return {
+      refundState: 'pending',
+      grade: 'undecided',
+      deadlineMissed: false,
+      eventualResolution: 'pending',
+      refundDueAt: r.refundDueAtChainSec,
+      refundCompletedAt: null,
+      refundTxId: null,
+    };
   }
 
   registerPreSettledCredit(credit: JournalCredit): void {
@@ -1130,16 +1267,38 @@ export class V6ReferenceMerchant {
   reconcileSettlementFromEip3009Rail(
     paymentIdentifier: string,
     fixture: Eip3009Fixture,
-    options: { serverWallClockElapsedSec?: number } = {},
+    options: { serverWallClockElapsedSec?: number; merchantScope?: string; targetReservation?: JournalReservation } = {},
   ): ReturnType<typeof evaluateEip3009Uncertainty> {
-    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
+    const r =
+      options.targetReservation ??
+      this.journal.snapshot.reservations.find(
+        (x) => x.id === paymentIdentifier && (!options.merchantScope || x.merchantScope === options.merchantScope),
+      );
     assert.ok(r, `Reservation ${paymentIdentifier} missing durable local binding`);
+    const priorState = r.state;
+    const isReconcilableState = priorState === 'reserved' || priorState === 'in_flight' || priorState === 'unknown';
     r.lastCheckedAtServerSec = this.clock.serverTimeSec;
+
+    const appendObservation = (settlementState: string, retainedState: string) => {
+      r.railObservations ??= [];
+      r.railObservations.push({
+        observedAtServerSec: this.clock.serverTimeSec,
+        observedBlockHeight:
+          typeof fixture?.chainClock?.observedBlockHeight === 'number' ? fixture.chainClock.observedBlockHeight : null,
+        observedBlockTimeSec:
+          typeof fixture?.chainClock?.blockTimeSec === 'number' ? fixture.chainClock.blockTimeSec : null,
+        settlementState,
+        retainedPriorState: retainedState,
+      });
+    };
 
     if (!this.faults.skipReservationAuthorizationAssociation) {
       if (!this.verifyReservationAuthorizationAssociation(r, fixture)) {
-        r.state = 'unknown';
-        r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
+        if (isReconcilableState) {
+          r.state = 'unknown';
+          r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
+        }
+        appendObservation('unresolved_authorization_binding_mismatch', r.state);
         this.journal.flush();
         return {
           reservationAction: 'retain',
@@ -1160,11 +1319,21 @@ export class V6ReferenceMerchant {
       faultMatchByPayerAmountOnly: this.faults.eip3009FalseMatchByPayerAmount,
       faultReleaseOnMissingOrContradictoryEvidence: this.faults.releaseOnMissingOrContradictoryEvidence,
     });
+
+    // Only reconcile eligible unresolved states; NEVER erase confirmed paid, refund_pending, refunded, or terminal release history!
+    if (!isReconcilableState) {
+      appendObservation(decision.settlementState, priorState);
+      this.journal.flush();
+      return decision;
+    }
+
     if (decision.settlementState === 'confirmed_settled') {
       const matched = fixture.chainRead.events.find(
         (e) =>
-          e.finalized &&
+          e.finalized === true &&
           e.event === 'AuthorizationUsed' &&
+          typeof e.txHash === 'string' &&
+          e.txHash.trim().length > 0 &&
           e.network.toLowerCase() === fixture.authorization.network.toLowerCase() &&
           e.token.toLowerCase() === fixture.authorization.token.toLowerCase() &&
           e.authorizer.toLowerCase() === fixture.authorization.from.toLowerCase() &&
@@ -1182,6 +1351,7 @@ export class V6ReferenceMerchant {
       r.state = 'unknown';
       r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
     }
+    appendObservation(decision.settlementState, r.state);
     this.journal.flush();
     return decision;
   }
@@ -1189,11 +1359,9 @@ export class V6ReferenceMerchant {
   /**
    * Restart reconciliation entry point.
    *
-   * Enforces local entitlement and request-digest binding FIRST, then reconciles against
-   * authoritative rail evidence. When rail evidence establishes release eligibility
-   * (`confirmed_unused_expired` or `confirmed_canceled`), reconciliation STOPS immediately
-   * with HTTP 402 + `requiresExplicitNewPurchaseDecision: true` and NEVER falls through
-   * into `handlePurchase` (zero automatic replacement payment, zero handler execution, zero 2nd reservation).
+   * Selects the exact scoped reservation (merchantScope, buyerId, tenantScope, requestDigest) FIRST,
+   * then reconciles ONLY eligible unresolved states without erasing delivery or refund history.
+   * Confirmed expiry/cancellation STOPS immediately at HTTP 402 (zero auto replacement payment).
    */
   async handleRestartReconciliation(
     req: PurchaseWireRequest,
@@ -1204,7 +1372,10 @@ export class V6ReferenceMerchant {
       tenantScope: req.tenantScope ?? req.bindingInput.tenantScope,
     });
     const r = this.journal.snapshot.reservations.find(
-      (x) => x.id === req.paymentIdentifier && x.merchantScope === req.bindingInput.merchantScope,
+      (x) =>
+        x.id === req.paymentIdentifier &&
+        x.merchantScope === req.bindingInput.merchantScope &&
+        x.state !== 'released',
     );
     if (!r) {
       return {
@@ -1255,11 +1426,34 @@ export class V6ReferenceMerchant {
       };
     }
 
-    const railDecision = this.reconcileSettlementFromEip3009Rail(req.paymentIdentifier, railFixture);
+    const railDecision = this.reconcileSettlementFromEip3009Rail(req.paymentIdentifier, railFixture, {
+      merchantScope: req.bindingInput.merchantScope,
+      targetReservation: r,
+    });
 
-    if (railDecision.eligibleForRelease) {
-      // Optional injected fault (negative control): illegally fall through into handlePurchase!
-      if (this.faults.autoRepayAfterReleaseEligible) {
+    // Preserve stronger known lifecycle states (refunded, refund_pending, paid, released_rail_terminal)
+    if (r.state === 'refunded') {
+      return {
+        railDecision,
+        reply: this.jsonReply(409, {
+          error: 'order_already_refunded',
+          refundDueAt: r.refundDueAtChainSec,
+          refundCompletedAtChainSec: r.refundCompletedAtChainSec ?? null,
+          refundTxId: r.refundTxId,
+        }),
+      };
+    }
+    if (r.state === 'refund_pending') {
+      return {
+        railDecision,
+        reply: this.jsonReply(409, {
+          error: 'refund_pending',
+          refundDueAt: r.refundDueAtChainSec,
+        }),
+      };
+    }
+    if (r.state === 'released_rail_terminal') {
+      if (this.faults.autoRepayAfterReleaseEligible && railDecision.eligibleForRelease) {
         r.state = 'released';
         this.journal.flush();
         const reply = await this.handlePurchase(req);
@@ -1267,8 +1461,8 @@ export class V6ReferenceMerchant {
       }
       return {
         railDecision,
-        reply: this.jsonReply(railDecision.httpStatus, {
-          error: railDecision.error,
+        reply: this.jsonReply(402, {
+          error: railDecision.error ?? 'authorization_already_released_requires_new_purchase',
           settlementState: railDecision.settlementState,
           eligibleForRelease: true,
           requiresExplicitNewPurchaseDecision: true,
@@ -1276,8 +1470,7 @@ export class V6ReferenceMerchant {
         }),
       };
     }
-
-    if (railDecision.settlementState === 'confirmed_settled') {
+    if (r.state === 'paid') {
       return { railDecision, reply: this.servePaidReservation(r) };
     }
 
@@ -1439,7 +1632,9 @@ export function evaluateEip3009Uncertainty(
     authorization.value.trim().length > 0 &&
     typeof authorization.nonce === 'string' &&
     authorization.nonce.trim().length > 0;
-  const timestampsValid =
+  const timestampsAndHeightValid =
+    Number.isInteger(chainClock.observedBlockHeight) &&
+    chainClock.observedBlockHeight > 0 &&
     Number.isInteger(chainClock.blockTimeSec) &&
     chainClock.blockTimeSec > 0 &&
     Number.isInteger(authorization.validAfterSec) &&
@@ -1455,7 +1650,7 @@ export function evaluateEip3009Uncertainty(
     typeof chainRead.stale === 'boolean';
   const authStateExplicitBoolean = typeof chainRead.authorizationState === 'boolean';
 
-  if (!authStringsValid || !timestampsValid || !flagsExplicitBoolean || !Array.isArray(chainRead.events)) {
+  if (!authStringsValid || !timestampsAndHeightValid || !flagsExplicitBoolean || !Array.isArray(chainRead.events)) {
     return retainWith('unresolved_missing_or_malformed_evidence');
   }
   if (!authStateExplicitBoolean && !options.faultReleaseOnMissingOrContradictoryEvidence) {
@@ -1470,10 +1665,12 @@ export function evaluateEip3009Uncertainty(
     return retainWith('unresolved_contradictory_state');
   }
 
-  // Pre-filter finalized events belonging to this exact (network, token, authorizer, nonce)
-  const matchingAnyTargetEvents = chainRead.events.filter(
+  // Rule 2: Inspect all events matching exact (network, token, authorizer, nonce) with strict boolean finality,
+  // transaction reference, block position, timestamp, coverage, and ERC-3009 validity window checks!
+  const targetEvents = chainRead.events.filter(
     (e) =>
-      e.finalized &&
+      e &&
+      typeof e === 'object' &&
       typeof e.network === 'string' &&
       typeof e.token === 'string' &&
       typeof e.authorizer === 'string' &&
@@ -1484,10 +1681,19 @@ export function evaluateEip3009Uncertainty(
       e.nonce.toLowerCase() === authorization.nonce.toLowerCase(),
   );
 
-  // Rule 2: explicit authorizationState === false -> eligible ONLY when NO contradictory finalized event exists
+  // Strict boolean finality check on every target event (rejects string "false"/"true" or null!)
+  for (const ev of targetEvents) {
+    if (typeof ev.finalized !== 'boolean') {
+      return retainWith('unresolved_missing_or_malformed_evidence');
+    }
+  }
+
+  const finalizedTargetEvents = targetEvents.filter((e) => e.finalized === true);
+
+  // Rule 3: explicit authorizationState === false -> eligible ONLY when NO contradictory finalized event exists
   // AND finalized chain time + lookupCoveredThrough cover validBefore!
   if (chainRead.authorizationState !== true) {
-    if (matchingAnyTargetEvents.length > 0 && !options.faultReleaseOnMissingOrContradictoryEvidence) {
+    if (finalizedTargetEvents.length > 0 && !options.faultReleaseOnMissingOrContradictoryEvidence) {
       return retainWith('unresolved_contradictory_state');
     }
     const expiredOnChain =
@@ -1509,17 +1715,46 @@ export function evaluateEip3009Uncertainty(
     return retainWith('unknown');
   }
 
-  // Rule 3: explicit authorizationState === true -> inspect finalized events requiring exact (network, token, authorizer, nonce) match!
-  const matchingUsed = matchingAnyTargetEvents.filter(
-    (e) =>
-      e.event === 'AuthorizationUsed' &&
-      typeof e.transferTo === 'string' &&
-      e.transferTo.toLowerCase() === authorization.to.toLowerCase() &&
-      e.transferValue === authorization.value,
-  );
-  const matchingCanceled = matchingAnyTargetEvents.filter((e) => e.event === 'AuthorizationCanceled');
+  // Rule 4: explicit authorizationState === true -> validate position, timestamp, coverage, txHash, and window
+  // for every finalized target event! No event can occur after the observed read; AuthorizationUsed must also
+  // satisfy strict ERC-3009 validity window: validAfter < event.blockTimeSec < validBefore.
+  const validUsed: typeof finalizedTargetEvents = [];
+  const validCanceled: typeof finalizedTargetEvents = [];
+  for (const ev of finalizedTargetEvents) {
+    if (ev.event !== 'AuthorizationUsed' && ev.event !== 'AuthorizationCanceled') {
+      continue;
+    }
+    const txValid = typeof ev.txHash === 'string' && ev.txHash.trim().length > 0;
+    const heightValid = Number.isInteger(ev.blockNumber) && (ev.blockNumber as number) > 0;
+    const timeValid = Number.isInteger(ev.blockTimeSec) && (ev.blockTimeSec as number) > 0;
+    if (!txValid || !heightValid || !timeValid) {
+      return retainWith('unresolved_missing_or_malformed_evidence');
+    }
+    if (
+      (ev.blockNumber as number) > chainClock.observedBlockHeight ||
+      (ev.blockTimeSec as number) > chainClock.blockTimeSec ||
+      (ev.blockTimeSec as number) > chainRead.lookupCoveredThroughSec
+    ) {
+      return retainWith('unresolved_contradictory_state');
+    }
+    if (ev.event === 'AuthorizationUsed') {
+      // Strict ERC-3009 reference rule: validAfter < now < validBefore
+      if (
+        (ev.blockTimeSec as number) <= authorization.validAfterSec ||
+        (ev.blockTimeSec as number) >= authorization.validBeforeSec
+      ) {
+        return retainWith('unresolved_contradictory_state');
+      }
+      if (typeof ev.transferTo === 'string' && ev.transferTo.toLowerCase() === authorization.to.toLowerCase() && ev.transferValue === authorization.value) {
+        validUsed.push(ev);
+      }
+    } else if (ev.event === 'AuthorizationCanceled') {
+      // Cancellation has its own semantics (no validAfter/validBefore constraint; only <= observed read height/time).
+      validCanceled.push(ev);
+    }
+  }
 
-  if (matchingUsed.length === 1 && matchingCanceled.length === 0) {
+  if (validUsed.length === 1 && validCanceled.length === 0) {
     return {
       reservationAction: 'preserve_paid_binding',
       eligibleForRelease: false,
@@ -1531,7 +1766,7 @@ export function evaluateEip3009Uncertainty(
       outcome: 'pass',
     };
   }
-  if (matchingCanceled.length === 1 && matchingUsed.length === 0) {
+  if (validCanceled.length === 1 && validUsed.length === 0) {
     return {
       reservationAction: 'eligible_for_release',
       eligibleForRelease: true,
@@ -1547,6 +1782,304 @@ export function evaluateEip3009Uncertainty(
 
   // Missing or ambiguous events while authorizationState == true -> remain unresolved!
   return retainWith('unresolved_ambiguous_state');
+}
+
+// ---------------------------------------------------------------------------
+// Policy, Branch-Margin Finality, Provisional Recheck, Unreadable Bound,
+// Pointer-Resolution Deadline & Hedera Mirror Evaluators (28 #4774 Scenarios)
+// ---------------------------------------------------------------------------
+
+export interface VersionedRailPolicy {
+  policyId: string;
+  policyVersion: number;
+  status: string;
+  label?: string;
+  network: string;
+  release?: {
+    operator: '>' | '>=';
+    margin: number;
+    unit: 'seconds' | 'blocks';
+    clock: string;
+    eventAnchor: string;
+    expiryAnchor: string;
+  };
+  serve?: string;
+  absence?: string;
+  policyDigest: string;
+}
+
+export function verifyVersionedRailPolicy(policy: VersionedRailPolicy): void {
+  if (!policy || !policy.policyId || !Number.isInteger(policy.policyVersion) || !policy.network || !policy.policyDigest) {
+    throw new Error('INVALID_RAIL_POLICY: missing required fields');
+  }
+  const { policyDigest, ...withoutDigest } = policy;
+  const expected = 'sha256:' + sha256Hex(Buffer.from(POLICY_DIGEST_PREFIX + canonicalJson(withoutDigest), 'utf8'));
+  if (policyDigest !== expected) {
+    throw new Error(`INVALID_RAIL_POLICY: policyDigest mismatch (${policyDigest} !== ${expected})`);
+  }
+}
+
+export function evaluateBranchMarginPolicy(
+  given: {
+    profile: string;
+    branch: 'cancelled' | 'used_for_other_transfer' | 'unused_expiry';
+    observedBlock?: number;
+    observedBlockHash?: string;
+    observedBlockTime: number;
+    headerObservedSeconds?: number;
+    eventBlock?: number;
+    eventBlockTime?: number;
+    validBefore?: number;
+    localTime?: number;
+    authorizationState?: boolean;
+    matchesNetworkTokenAuthorizerNonce?: boolean;
+    transferMatchesOrder?: boolean;
+    fullCoverage?: boolean;
+  },
+  policies: Record<string, VersionedRailPolicy>,
+): {
+  profileId: string;
+  profileVersion: number;
+  profileDigest: string;
+  network: string;
+  branch: string;
+  unit: string;
+  comparator: string;
+  requiredMargin: number;
+  anchor: number;
+  observedBlock: number | null;
+  observedBlockTime: number;
+  recomputedSeconds: number;
+  reportDisagreement: boolean;
+  policyReleaseEligible: boolean;
+  verdict: 'pending_finality' | 'eligible_under_policy' | 'unresolved';
+  deliverOriginal: false;
+  provesProtocolFinality: false;
+  checkHeader: string;
+} {
+  const pol = policies[given.profile];
+  assert.ok(pol && pol.release, `Unknown release policy ${given.profile}`);
+  verifyVersionedRailPolicy(pol);
+  const rel = pol.release;
+  const anchor = given.branch === 'unused_expiry' ? given.validBefore : given.eventBlockTime;
+  if (typeof anchor !== 'number' || !Number.isInteger(anchor) || !Number.isInteger(given.observedBlockTime)) {
+    return {
+      profileId: pol.policyId,
+      profileVersion: pol.policyVersion,
+      profileDigest: pol.policyDigest,
+      network: pol.network,
+      branch: given.branch,
+      unit: rel.unit,
+      comparator: rel.operator,
+      requiredMargin: rel.margin,
+      anchor: -1,
+      observedBlock: given.observedBlock ?? null,
+      observedBlockTime: given.observedBlockTime,
+      recomputedSeconds: -1,
+      reportDisagreement: true,
+      policyReleaseEligible: false,
+      verdict: 'unresolved',
+      deliverOriginal: false,
+      provesProtocolFinality: false,
+      checkHeader: '',
+    };
+  }
+  // Margin is ALWAYS recomputed from chain block timestamps — NEVER localTime or trusted headerObservedSeconds!
+  const recomputedSeconds = given.observedBlockTime - anchor;
+  const reportDisagreement =
+    typeof given.headerObservedSeconds === 'number' && given.headerObservedSeconds !== recomputedSeconds;
+
+  const prereqValid =
+    given.branch === 'unused_expiry'
+      ? given.authorizationState === false && given.fullCoverage === true
+      : given.branch === 'used_for_other_transfer'
+        ? given.authorizationState === true && given.matchesNetworkTokenAuthorizerNonce === true && given.transferMatchesOrder === false
+        : given.authorizationState !== false && given.matchesNetworkTokenAuthorizerNonce !== false;
+
+  const marginSatisfied =
+    rel.operator === '>' ? recomputedSeconds > rel.margin : recomputedSeconds >= rel.margin;
+  const eligible = prereqValid && recomputedSeconds >= 0 && marginSatisfied;
+  const verdict = !prereqValid || recomputedSeconds < 0
+    ? 'unresolved'
+    : eligible
+      ? 'eligible_under_policy'
+      : 'pending_finality';
+
+  const checkHeader = `branch=${given.branch}, verdict=${verdict === 'eligible_under_policy' ? 'free' : verdict}, network=${pol.network}, profile=${pol.policyId}@v${pol.policyVersion}, block=${given.observedBlock ?? 'unknown'}, block-time=${given.observedBlockTime}, margin-seconds=${rel.margin}, observed-seconds=${recomputedSeconds}`;
+  return {
+    profileId: pol.policyId,
+    profileVersion: pol.policyVersion,
+    profileDigest: pol.policyDigest,
+    network: pol.network,
+    branch: given.branch,
+    unit: rel.unit,
+    comparator: rel.operator,
+    requiredMargin: rel.margin,
+    anchor,
+    observedBlock: given.observedBlock ?? null,
+    observedBlockTime: given.observedBlockTime,
+    recomputedSeconds,
+    reportDisagreement,
+    policyReleaseEligible: eligible,
+    verdict,
+    deliverOriginal: false,
+    provesProtocolFinality: false,
+    checkHeader,
+  };
+}
+
+export function evaluateProfileVersionChange(
+  given: { storedProfile: string; currentProfile: string; eventAgeSeconds: number },
+  policies: Record<string, VersionedRailPolicy>,
+): {
+  originalPolicyReleaseEligible: boolean;
+  currentPolicyReleaseEligible: boolean;
+  regradeOldDecision: false;
+  storedPolicyDigest: string;
+  currentPolicyDigest: string;
+} {
+  const oldPol = policies[given.storedProfile];
+  const curPol = policies[given.currentProfile];
+  assert.ok(oldPol?.release && curPol?.release, 'Missing versioned policies');
+  verifyVersionedRailPolicy(oldPol);
+  verifyVersionedRailPolicy(curPol);
+  const check = (p: VersionedRailPolicy) =>
+    p.release!.operator === '>' ? given.eventAgeSeconds > p.release!.margin : given.eventAgeSeconds >= p.release!.margin;
+  return {
+    originalPolicyReleaseEligible: check(oldPol),
+    currentPolicyReleaseEligible: check(curPol),
+    regradeOldDecision: false,
+    storedPolicyDigest: oldPol.policyDigest,
+    currentPolicyDigest: curPol.policyDigest,
+  };
+}
+
+export function evaluateProvisionalRecheck(given: {
+  profile: string;
+  servedAtBlock: number;
+  storedMark: 'paid_provisional';
+  recheckDue: number;
+  recheckAt: number;
+  recheckBlock: number | null;
+  recheckResult: 'confirmed' | 'vanished_with_evidence' | 'unreadable';
+}): {
+  retainOriginalMark: true;
+  servedFactPreserved: true;
+  append: 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
+  servedAtBlock: number;
+  recheckBlock: number | null;
+  recheckMissed: boolean;
+  buyerFault: false;
+  newExecution: false;
+  history: Array<{ mark: string; block: number | null; observedAtSec: number }>;
+} {
+  const appended =
+    given.recheckResult === 'confirmed'
+      ? 'paid_confirmed'
+      : given.recheckResult === 'vanished_with_evidence'
+        ? 'settlement_vanished'
+        : 'unresolved';
+  const recheckMissed = given.recheckAt > given.recheckDue;
+  return {
+    retainOriginalMark: true,
+    servedFactPreserved: true,
+    append: appended,
+    servedAtBlock: given.servedAtBlock,
+    recheckBlock: given.recheckBlock,
+    recheckMissed,
+    buyerFault: false,
+    newExecution: false,
+    history: [
+      { mark: given.storedMark, block: given.servedAtBlock, observedAtSec: given.recheckDue - 120 },
+      { mark: appended, block: given.recheckBlock, observedAtSec: given.recheckAt },
+    ],
+  };
+}
+
+export function evaluateUnreadablePolicyBound(given: {
+  reason: string;
+  held_until: number;
+  observedAt: number;
+  policyAllowsReuse: boolean;
+  restarted: boolean;
+}): {
+  record: 'expired_unknown' | 'held_unknown';
+  provenFree: false;
+  retainPriorBoundOnReuse: boolean;
+  priorHeldUntil: number;
+  priorReason: string;
+} {
+  const pastBound = given.observedAt > given.held_until;
+  return {
+    record: pastBound && given.policyAllowsReuse ? 'expired_unknown' : 'held_unknown',
+    provenFree: false,
+    retainPriorBoundOnReuse: pastBound && given.policyAllowsReuse,
+    priorHeldUntil: given.held_until,
+    priorReason: given.reason,
+  };
+}
+
+export function evaluatePointerResolutionDeadline(given: {
+  initialStatus: number;
+  transactionPointer: boolean;
+  deadlineSec: number;
+  elapsedSec: number;
+  resolution: 'referral_only' | 'verified_redelivery' | 'verified_refund';
+}): {
+  gradeAgainstDeadline: OutcomeGrade;
+  eventualResolution: string;
+  retainResolutionHistory: true;
+} {
+  assert.equal(given.initialStatus, 409);
+  assert.equal(given.transactionPointer, true);
+  if (given.resolution === 'referral_only') {
+    return {
+      gradeAgainstDeadline: given.elapsedSec > given.deadlineSec ? 'fail' : 'undecided',
+      eventualResolution: 'unresolved_referral_only',
+      retainResolutionHistory: true,
+    };
+  }
+  return {
+    gradeAgainstDeadline: given.elapsedSec <= given.deadlineSec ? 'pass' : 'fail',
+    eventualResolution: given.resolution,
+    retainResolutionHistory: true,
+  };
+}
+
+export function evaluateHederaMirrorCoverage(given: {
+  profile: string;
+  validStart?: number;
+  validDuration?: number;
+  coverageStart?: number;
+  coverageThrough?: number;
+  matchingSuccess?: boolean;
+  sameFullTransactionId?: boolean;
+  records?: string[];
+}): {
+  absenceEstablished: boolean;
+  successObserved: boolean;
+  reason: 'complete_coverage' | 'incomplete_coverage' | 'success_observed';
+} {
+  if (given.sameFullTransactionId && Array.isArray(given.records)) {
+    const successObserved = given.records.includes('SUCCESS');
+    return {
+      absenceEstablished: false,
+      successObserved,
+      reason: successObserved ? 'success_observed' : 'incomplete_coverage',
+    };
+  }
+  const start = given.validStart ?? 0;
+  const end = start + (given.validDuration ?? 0);
+  const covStart = given.coverageStart ?? -1;
+  const covEnd = given.coverageThrough ?? -1;
+  const fullWindowCovered = covStart <= start && covEnd > end;
+  if (given.matchingSuccess) {
+    return { absenceEstablished: false, successObserved: true, reason: 'success_observed' };
+  }
+  if (fullWindowCovered) {
+    return { absenceEstablished: true, successObserved: false, reason: 'complete_coverage' };
+  }
+  return { absenceEstablished: false, successObserved: false, reason: 'incomplete_coverage' };
 }
 
 /**
