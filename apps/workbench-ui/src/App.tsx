@@ -1145,7 +1145,10 @@ function WorkbenchApp() {
                       aria-selected={advancedTab === tab.id}
                       className="wb-btn min-h-[40px]"
                       style={advancedTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-                      onClick={() => setAdvancedTab(tab.id)}
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setAdvancedTab(tab.id);
+                      }}
                     >
                       {tab.icon}
                       {tab.label}

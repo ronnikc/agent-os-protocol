@@ -465,7 +465,13 @@ export function ThreadWorkspaceView({
                     {activeThread?.branch ?? workspace?.branch ?? 'HEAD'}
                   </span>
                   <span>·</span>
-                  <span className="truncate">{activeThread?.worktreePath ?? workspace?.workspaceDir ?? 'local workspace'}</span>
+                  <span className="truncate">
+                    {(activeThread?.worktreePath ?? workspace?.workspaceDir ?? 'local workspace')
+                      .replace(/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\Temp\\[^\\]+\\/i, '~/workspaces/')
+                      .replace(/^[A-Za-z]:\\Users\\[^\\]+\\/i, '~/')
+                      .replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
+                      .replace(/\\/g, '/')}
+                  </span>
                 </p>
                 {activeThread && (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
