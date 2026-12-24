@@ -838,11 +838,24 @@ function WorkbenchApp() {
                   />
                 )}
                 {teamsTab === 'messages' && (
-                  <TeamsLobbyView
-                    initialSection="messages"
-                    onLobbyChanged={() => void refreshSnapshot()}
-                    onStatus={setStatusNote}
-                  />
+                  <div className="space-y-3">
+                    <div className="wb-panel flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs">
+                      <span>Every workspace message is thread-scoped (<code>#general</code> and custom lobby threads). Manage team presets, Per-Thread Boss, PTY, and diffs in <strong>Work &amp; Threads</strong>.</span>
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-accent min-h-[34px]"
+                        onClick={() => { setActiveWorkspace('work'); setWorkTab('threads'); }}
+                        data-testid="open-work-threads-from-lobby-btn"
+                      >
+                        Open Thread in Work &amp; Threads
+                      </button>
+                    </div>
+                    <TeamsLobbyView
+                      initialSection="messages"
+                      onLobbyChanged={() => void refreshSnapshot()}
+                      onStatus={setStatusNote}
+                    />
+                  </div>
                 )}
                 {teamsTab === 'watercooler' && <WatercoolerPanel />}
                 {teamsTab === 'feast' && <SwarmFeast />}
@@ -948,6 +961,7 @@ function WorkbenchApp() {
                     onError={setErrorMsg}
                     onThreadUpdated={upsertThread}
                     onRecoverableCount={setRecoverableCount}
+                    onNavigateWorkTab={(t) => setWorkTab(t)}
                   />
                 ) : workTab === 'jobs' ? (
                   <WorkView

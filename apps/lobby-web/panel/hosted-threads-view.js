@@ -121,8 +121,10 @@ export function renderThreadsWorkspace(m) {
         ? pill('All workspace agents (#general default)')
         : pill('No agents assigned yet', 'p39-pill-warn');
 
+    const presetName = preset ? (preset.preset_name || preset.name || preset.preset_id || preset.id || 'Custom preset') : '';
+    const presetRev = preset ? String(preset.preset_revision || preset.revision_hash || '').slice(0, 8) : '';
     const presetBadge = preset
-      ? pill(`Preset: ${preset.preset_name} (${String(preset.preset_revision || '').slice(0, 8)})`, 'p39-hosted-status')
+      ? pill(presetRev ? `Preset: ${presetName} (${presetRev})` : `Preset: ${presetName}`, 'p39-hosted-status')
       : '';
 
     const phaseLinkBadge = activeThread.linked_phase_id || activeThread.linked_sprint_id

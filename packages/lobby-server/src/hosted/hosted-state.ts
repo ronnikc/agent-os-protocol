@@ -95,6 +95,61 @@ export interface HostedAgentWalletLock {
   revokedAt?: string;
 }
 
+export interface HostedPlanningSprint {
+  id: string;
+  name: string;
+  status: 'planned' | 'in_progress' | 'needs_review' | 'complete';
+  linked_thread_id?: string | null;
+  target_date?: string | null;
+  completion_evidence?: string | null;
+}
+
+export interface HostedPlanningPhase {
+  id: string;
+  name: string;
+  description?: string;
+  status: 'planned' | 'active' | 'complete';
+  start_date?: string | null;
+  target_date?: string | null;
+  linked_thread_id?: string | null;
+  sprints: HostedPlanningSprint[];
+  created_at: string;
+  updated_at: string;
+  updated_by?: string;
+}
+
+export interface HostedPlanningState {
+  phases: HostedPlanningPhase[];
+  git_source_sha?: string | null;
+  revision: number;
+  updated_at: string;
+}
+
+export interface HostedMemoryEntry {
+  id: string;
+  title: string;
+  content: string;
+  scope: string; // 'workspace' | 'thread:<id>'
+  tags: string[];
+  pinned: boolean;
+  provenance: 'manual' | 'retrospective' | 'repo-sync';
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+}
+
+export interface HostedWorkUnitClaim {
+  task_id: string;
+  agent_id: string;
+  claimed_by: string;
+  claimed_at: string;
+  status: 'active' | 'released' | 'completed';
+  reviewer_id?: string | null;
+  reviewed_at?: string | null;
+  completion_evidence?: string | null;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -102,6 +157,9 @@ export interface HostedState {
   linkedExternalWallets?: HostedLinkedWallet[];
   agentWalletLocks?: HostedAgentWalletLock[];
   policy?: HostedPolicy;
+  planning?: HostedPlanningState;
+  memories?: HostedMemoryEntry[];
+  workUnitClaims?: Record<string, HostedWorkUnitClaim>;
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

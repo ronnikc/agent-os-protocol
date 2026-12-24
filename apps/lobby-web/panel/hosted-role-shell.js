@@ -27,6 +27,16 @@ import {
   renderThreadsWorkspace,
 } from './hosted-threads-view.js';
 import {
+  openNewMemoryDialog,
+  openNewPhaseDialog,
+  openNewSkillDialog,
+  renderFilesAndCodeWorkspace,
+  renderIdentityDidSection,
+  renderMemoryAndKbWorkspace,
+  renderPlanAndSprintsWorkspace,
+  renderSkillsStudioSection,
+} from './hosted-plan-view.js';
+import {
   installAgentsTable,
   openCreateLobbyDialog,
   openDraftDialog,
@@ -401,13 +411,14 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       };
     }
     case 'agents': {
-      const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes] = await Promise.all([
+      const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes] = await Promise.all([
         load('roster', 'agents'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
         canManage ? softGet(get, base + 'hosted-agents', { hosted_agents: [] }) : { hosted_agents: [] },
         canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
         canManage ? softGet(get, base + 'roster-drafts', { drafts: [] }) : { drafts: [] },
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
+        canManage ? softGet(get, base + 'skills', { skills: [], bundled: [] }) : { skills: [], bundled: [] },
       ]);
       return {
         agents,
@@ -416,16 +427,21 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
         drafts: Array.isArray(draftsRes?.drafts) ? draftsRes.drafts : [],
         github: ghRes || {},
+        skills: skillsRes || { skills: [], bundled: [] },
+        agentsSubTab: threadCtx.agentsSubTab || 'roster',
       };
     }
     case 'plan':
     case 'tasks': {
-      const [agents, tasks, gantt, scheduled, threadsRes] = await Promise.all([
+      const [agents, tasks, gantt, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
-        canReadAuth ? softGet(get, base + 'gantt/phases', null) : null,
+        softGet(get, base + 'gantt/phases', { phases: [], revision: 0 }),
         canManage ? softGet(get, base + 'scheduled', null) : null,
         softGet(get, base + 'threads?limit=50', { threads: [] }),
+        canManage ? softGet(get, base + 'hosted-runs?limit=25', { runs: [] }) : { runs: [] },
+        canManage ? softGet(get, base + 'hosted-controls', null) : null,
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
       ]);
       return {
         agents,
@@ -433,6 +449,11 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         gantt,
         scheduled,
         threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
+        hostedRuns: runsRes || { runs: [] },
+        hostedControls: controlsRes || null,
+        github: ghRes || {},
+        planSubTab: threadCtx.planSubTab || 'kanban',
+        planFilter: threadCtx.planFilter || '',
       };
     }
     case 'files': {
@@ -440,15 +461,24 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       return { github: ghRes || {} };
     }
     case 'memory': {
-      const [kbRes, jobsRes, ghRes] = await Promise.all([
+      const memParams = new URLSearchParams({ limit: '50' });
+      if (threadCtx.memorySearch) memParams.set('q', threadCtx.memorySearch);
+      const [memRes, kbRes, jobsRes, ghRes] = await Promise.all([
+        canManage ? softGet(get, base + 'memory?' + memParams.toString(), { memories: [] }) : { memories: [] },
         canManage ? softGet(get, base + 'kb', { kb: null }) : { kb: null },
         canManage ? softGet(get, base + 'kb/jobs', { jobs: [] }) : { jobs: [] },
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
       ]);
       return {
+        memories: Array.isArray(memRes?.memories) ? memRes.memories : [],
+        repoLessonsPreview: memRes?.repo_lessons_preview || null,
         kb: kbRes?.kb || null,
         kbJobs: Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [],
         github: ghRes || {},
+        memorySubTab: threadCtx.memorySubTab || 'living',
+        memorySearch: threadCtx.memorySearch || '',
+        kbQuery: threadCtx.kbQuery || '',
+        kbQueryResults: threadCtx.kbQueryResults ?? null,
       };
     }
     case 'activity':
@@ -621,37 +651,32 @@ function renderSection(m) {
     case 'threads':
     case 'messages':
       return renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } });
-    case 'agents':
-      return renderAgentsControlCenter(m);
+    case 'agents': {
+      const sub = m.agentsSubTab || 'roster';
+      const tabsHtml = [
+        ['roster', 'Roster & Cloud Controls'],
+        ['skills', 'Skills Studio'],
+        ['identity', 'Identity & DIDs'],
+      ]
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="p43-subtab${sub === id ? ' is-active' : ''}" data-action="agents-subtab" data-subtab="${id}" aria-pressed="${sub === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+        )
+        .join('');
+      const body = sub === 'skills'
+        ? renderSkillsStudioSection(m)
+        : sub === 'identity'
+          ? renderIdentityDidSection(m)
+          : renderAgentsControlCenter(m);
+      return `<div class="p43-subtabs" role="tablist" aria-label="Agents sections">${tabsHtml}</div>${body}`;
+    }
     case 'plan':
     case 'tasks':
-      return `
-        <div class="p39-hosted-banner">
-          <div><h2>Plan &amp; Sprints</h2><p>Assign tasks to connected cloud specialists, inspect deliverables, and track sprint phases.</p></div>
-          ${newTask}
-        </div>
-        ${filter}${list}
-        ${renderTasksExtensions(m)}
-      `;
+      return renderPlanAndSprintsWorkspace(m);
     case 'files':
-      return `
-        <div class="p39-hosted-banner">
-          <div><h2>Files &amp; Code</h2><p>Inspect connected GitHub repository files and live CI checks (local disk editing &amp; PTY remain Desktop-only).</p></div>
-          <div class="p39-hosted-actions">
-            ${m.github?.connected ? button('repo-browse', 'Browse Repo Tree', true) + button('repo-checks', 'View CI Checks') : m.link('integrations', 'Connect GitHub →')}
-          </div>
-        </div>
-        <div data-repo-explorer>
-          ${m.github?.connected ? `<p>Connected repository: <strong class="p39-mono">${esc(m.github.repo)}</strong> (${esc(m.github.branch || 'main')}). Click <strong>Browse Repo Tree</strong> or <strong>View CI Checks</strong>.</p>` : '<p class="p39-empty">No GitHub repository connected yet. Connect GitHub in Integrations to inspect files and CI.</p>'}
-        </div>
-      `;
+      return renderFilesAndCodeWorkspace(m);
     case 'memory':
-      return `
-        <div class="p39-hosted-banner">
-          <div><h2>Memory &amp; Knowledge Base</h2><p>Manage workspace knowledge, upload documents, and sync shared context (informational only — never grants authorization).</p></div>
-        </div>
-        ${renderKnowledgeBaseSection(m)}
-      `;
+      return renderMemoryAndKbWorkspace(m);
     case 'activity':
       return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
     case 'approvals': {
@@ -1008,6 +1033,13 @@ export async function initHostedRolePanelShell(readSession) {
   let threadStatusFilterState = 'all';
   let threadSearchState = '';
   let threadSubViewState = 'messages';
+  let planSubTabState = 'kanban';
+  let planFilterState = '';
+  let memorySubTabState = 'living';
+  let memorySearchState = '';
+  let kbQueryState = '';
+  let kbQueryResultsState = null;
+  let agentsSubTabState = 'roster';
 
   function accessChanged(session) {
     drafts.clear();
@@ -1107,6 +1139,19 @@ export async function initHostedRolePanelShell(readSession) {
         });
       return;
     }
+    const kbForm = event.target.closest('form[data-kb-query-form]');
+    if (kbForm && model) {
+      event.preventDefault();
+      const q = String(new FormData(kbForm).get('q') || '').trim();
+      kbQueryState = q;
+      void request(model.base + 'kb/query?q=' + encodeURIComponent(q), model.session, AbortSignal.timeout(12000))
+        .then((res) => {
+          kbQueryResultsState = Array.isArray(res?.results) ? res.results : [];
+          void refresh(`KB query returned ${kbQueryResultsState.length} match(es).`);
+        })
+        .catch((err) => refresh(err.serverError || 'Could not query Knowledge Base.'));
+      return;
+    }
     const ghForm = event.target.closest('form[data-github-repo-form]');
     if (!ghForm || !model) return;
     event.preventDefault();
@@ -1146,6 +1191,111 @@ export async function initHostedRolePanelShell(readSession) {
         localStorage.removeItem('agentos.hosted.session');
       } catch { /* ignore */ }
       navigate('/panel/');
+    }
+    if (model && action === 'plan-subtab') {
+      planSubTabState = btn.getAttribute('data-subtab') || 'kanban';
+      void refresh();
+      return;
+    }
+    if (model && action === 'memory-subtab') {
+      memorySubTabState = btn.getAttribute('data-subtab') || 'living';
+      void refresh();
+      return;
+    }
+    if (model && action === 'agents-subtab') {
+      agentsSubTabState = btn.getAttribute('data-subtab') || 'roster';
+      void refresh();
+      return;
+    }
+    if (model && action === 'new-phase') {
+      openNewPhaseDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'sync-planning-repo') {
+      btn.disabled = true;
+      void request(
+        model.base + 'gantt/phases/sync-repo',
+        model.session,
+        AbortSignal.timeout(15000),
+        { dry_run: true, branch: `agent-os/planning-sync-${Date.now()}` },
+        'POST',
+      )
+        .then((res) => refresh(`Prepared non-main planning preview for branch ${res?.target_branch} (SHA-256 ${String(res?.content_sha256 || '').slice(0, 10)}).`))
+        .catch((err) => refresh(err.serverError || 'Could not prepare planning sync preview.'));
+      return;
+    }
+    if (model && action === 'setup-scheduled') {
+      btn.disabled = true;
+      void request(model.base + 'scheduled/setup', model.session, AbortSignal.timeout(20000), {}, 'POST')
+        .then(() => refresh('Configured repository scheduled workflows.'))
+        .catch((err) => refresh(err.serverError || 'Could not configure scheduled workflows.'));
+      return;
+    }
+    if (model && action === 'cancel-hosted-run') {
+      const runId = btn.getAttribute('data-run-id');
+      if (runId) {
+        btn.disabled = true;
+        void request(model.base + 'hosted-runs/' + encodeURIComponent(runId), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+          .then(() => refresh(`Cancelled hosted run ${runId}.`))
+          .catch((err) => refresh(err.serverError || 'Could not cancel hosted run.'));
+      }
+      return;
+    }
+    if (model && action === 'repo-ui-assist') {
+      btn.disabled = true;
+      void request(model.base + 'repo/ui-assist', model.session, AbortSignal.timeout(20000), {}, 'POST')
+        .then(() => refresh('Installed UI Assist embed into connected repository.'))
+        .catch((err) => refresh(err.serverError || 'Could not install UI Assist embed.'));
+      return;
+    }
+    if (model && action === 'new-memory') {
+      openNewMemoryDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'toggle-pin-memory') {
+      const mid = btn.getAttribute('data-memory-id');
+      const pinned = btn.getAttribute('data-pinned') === '1';
+      const rev = Number(btn.getAttribute('data-rev') || '1');
+      if (mid) {
+        btn.disabled = true;
+        void request(
+          model.base + 'memory/' + encodeURIComponent(mid),
+          model.session,
+          AbortSignal.timeout(12000),
+          { pinned: !pinned, expected_revision: rev },
+          'PATCH',
+        )
+          .then(() => refresh(!pinned ? 'Memory note pinned.' : 'Memory note unpinned.'))
+          .catch((err) => refresh(err.serverError || 'Could not update memory note.'));
+      }
+      return;
+    }
+    if (model && action === 'forget-memory') {
+      const mid = btn.getAttribute('data-memory-id');
+      if (mid) {
+        btn.disabled = true;
+        void request(model.base + 'memory/' + encodeURIComponent(mid), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+          .then((res) => refresh(res?.retention_notice || 'Memory entry removed from active HostedState.'))
+          .catch((err) => refresh(err.serverError || 'Could not forget memory entry.'));
+      }
+      return;
+    }
+    if (model && action === 'sync-memory-repo') {
+      btn.disabled = true;
+      void request(
+        model.base + 'memory/sync-repo',
+        model.session,
+        AbortSignal.timeout(15000),
+        { dry_run: true, branch: `agent-os/memory-sync-${Date.now()}` },
+        'POST',
+      )
+        .then((res) => refresh(`Prepared sanitized preview of ${res?.count ?? 0} memory entry(ies) for branch ${res?.target_branch}.`))
+        .catch((err) => refresh(err.serverError || 'Pin or select memory notes before syncing.'));
+      return;
+    }
+    if (model && action === 'new-skill') {
+      openNewSkillDialog(root, model, request, refresh, accessChanged);
+      return;
     }
     if (model && action === 'open-agents-launch') {
       navigate(pathFor(model.room.lobby_id, 'agents', model.route.returnTo));
@@ -1522,6 +1672,13 @@ export async function initHostedRolePanelShell(readSession) {
           statusFilter: threadStatusFilterState,
           search: threadSearchState,
           subView: threadSubViewState,
+          planSubTab: planSubTabState,
+          planFilter: planFilterState,
+          memorySubTab: memorySubTabState,
+          memorySearch: memorySearchState,
+          kbQuery: kbQueryState,
+          kbQueryResults: kbQueryResultsState,
+          agentsSubTab: agentsSubTabState,
         }),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
           ? load('requests/pending', 'requests').catch((error) => {
@@ -1663,7 +1820,7 @@ export async function initHostedRolePanelShell(readSession) {
           links[next].focus();
         }
       });
-      if (tab === 'agents' && !route.entityId) {
+      if (tab === 'agents' && !route.entityId && agentsSubTabState === 'roster') {
         installAgentsTable(root, model);
       } else if (tab === 'threads') {
         const searchInput = root.querySelector('[data-thread-search]');
@@ -1673,6 +1830,30 @@ export async function initHostedRolePanelShell(readSession) {
             threadSearchState = searchInput.value;
             if (searchTimer) clearTimeout(searchTimer);
             searchTimer = setTimeout(() => void refresh(), 220);
+          });
+        }
+      } else if (tab === 'plan') {
+        const planFilterEl = root.querySelector('[data-plan-filter]');
+        if (planFilterEl) {
+          const fKey = 'agentos.hosted.filter/' + keyForDraft(model);
+          planFilterEl.addEventListener('input', () => {
+            planFilterState = planFilterEl.value;
+            try { sessionStorage.setItem(fKey, planFilterState); } catch { /* ignore */ }
+            const main = root.querySelector('main');
+            if (main) {
+              model.planFilter = planFilterState;
+              main.innerHTML = renderSection(model);
+            }
+          });
+        }
+      } else if (tab === 'memory') {
+        const memSearchEl = root.querySelector('[data-memory-search]');
+        if (memSearchEl) {
+          let memTimer = null;
+          memSearchEl.addEventListener('input', () => {
+            memorySearchState = memSearchEl.value;
+            if (memTimer) clearTimeout(memTimer);
+            memTimer = setTimeout(() => void refresh(), 220);
           });
         }
       } else {

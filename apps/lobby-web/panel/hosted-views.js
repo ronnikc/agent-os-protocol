@@ -383,7 +383,7 @@ export function installAgentsTable(root, m) {
               parts.push(smBtn('set-boss-agent', 'Set Boss', 'secondary', `data-agent-id="${esc(r.agentId)}"`));
             }
             parts.push(smBtn('set-agent-id', 'Set ID', 'secondary', `data-agent-slug="${esc(r.slug)}" data-agent-name="${esc(r.name)}" data-current-id="${esc(r.identity || '')}"`));
-            actionHtml = `<div class="p39-hosted-actions">${parts.join('')}</div>`;
+            actionHtml = `<div class="p43-action-row">${parts.join('')}</div>`;
           } else {
             actionHtml = r.agentId ? m.link('agents', 'Inspect', r.agentId) : pill('Catalog', '');
           }
