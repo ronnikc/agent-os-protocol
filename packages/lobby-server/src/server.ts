@@ -88,6 +88,10 @@ import {
   validateLobbyMessageContent,
   isLobbyMessageType,
   LOBBY_MESSAGE_TYPES,
+  normalizeLobbyThread,
+  resolveEffectiveThreadBoss,
+  isAgentEligibleForThread,
+  shouldThreadDispatchBroadcast,
   computeRequestTermsDigest,
   extractRequestMandateRef,
   evaluateQuorumRequirement,
@@ -103,10 +107,16 @@ import {
   type LobbyEventType,
   type LobbyTask,
   type LobbyRoom,
+  type LobbyThread,
   type QuorumApprovalPolicy,
   type VerificationVerdict,
   type CapabilityRefusalRecord,
 } from '@agent-os-protocol/protocol-core';
+import {
+  handleThreadRoutes,
+  parseBoundedLimit,
+  MESSAGE_LIST_MAX_LIMIT,
+} from './routes/thread-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -2199,6 +2209,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const connObjects = new Map<string, Connection>(); // connId → Connection (tracks joined rooms)
   const lobbyConns = new Map<string, Set<string>>(); // lobbyId → connIds
   const agentConn = new Map<string, string>(); // agentId → connId
+  const threadExportRateLimiter = new Map<string, number[]>(); // lobbyId:actor -> timestamps (ms)
   const verifyMarketplaceOwner = async (did: string, owner: string) => {
     const result = await (verifyHostedRosterIdentity ?? coordinator.verifyIdentity)(did);
     const ref = result.ref;
@@ -2676,7 +2687,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const entry = hostedAgents.get(myId);
     if (!entry) return;
     const lobby = await store.getLobby(conn.lobbyId);
-    const isBoss = lobby?.boss_agent_id === myId;
+    const msgThreadId = m.thread_id || m.room_id || DEFAULT_ROOM_ID;
+    const rawThread = await store.getRoom(conn.lobbyId, msgThreadId);
+    const thread = rawThread ? normalizeLobbyThread(rawThread, lobby?.visibility) : null;
+    if (thread?.status === 'archived') return;
+    const myAgentRec = await store.getAgent(conn.lobbyId, myId);
+    if (thread && !isAgentEligibleForThread(thread, myId, myAgentRec?.agent_role, lobby?.boss_agent_id)) {
+      return;
+    }
+    const effectiveBossId = thread
+      ? resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
+      : (lobby?.boss_agent_id ?? null);
+    const isBoss = Boolean(
+      effectiveBossId &&
+      (effectiveBossId === myId || (myAgentRec?.agent_role && effectiveBossId === myAgentRec.agent_role)),
+    );
     const isBroadcast = ['all', '*', 'broadcast'].includes(String(m.to_agent_id ?? '').toLowerCase());
     const addressedToMe = m.to_agent_id === myId;
     if (isBoss && (addressedToMe || isBroadcast) && !queuedBossTurn) {
@@ -2813,6 +2838,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             to_agent_id: target.agent_id,
             message_type: 'coordination',
             content: d.instruction,
+            room_id: msgThreadId,
           } as AgentToLobbyMessage);
           dispatch(conn, msgRes.out);
         }
@@ -2825,12 +2851,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // Boss broadcasts its prose reply; non-boss agents MUST reply directly to the sender (floor
     // control rejects non-boss broadcasts, causing "message_rejected: non-boss broadcast").
     // A reply to a 'system' notice (e.g. "your hand-raise was approved — go ahead") is routed to
-    // the Boss: 'system' is not a connected agent, so replying to it would silently go nowhere,
-    // and the Boss is who coordinates the follow-up.
+    // the effective thread Boss (when active): 'system' is not a connected agent, so replying to
+    // it would silently go nowhere.
     let replyTo = isBoss ? 'all' : (m.from_agent_id ?? 'all');
     if (!isBoss && m.from_agent_id === 'system') {
-      if (!lobby?.boss_agent_id) return; // no boss to receive it — drop rather than dead-letter
-      replyTo = lobby.boss_agent_id;
+      if (!effectiveBossId) return; // no boss to receive it — drop rather than dead-letter
+      replyTo = effectiveBossId;
     }
     const res = await coordinator.handle(conn, {
       type: 'lobby-message',
@@ -2838,6 +2864,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       message_type: isBoss && (dispatchedTask || m.message_type === 'handoff' || m.message_type === 'system')
         ? 'status_update' : 'chat',
       content: reply.length > 4000 ? reply.slice(0, 4000) + '\n\n_(truncated)_' : reply,
+      room_id: msgThreadId,
     } as AgentToLobbyMessage);
     dispatch(conn, res.out);
   }
@@ -5702,12 +5729,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           identityRef: adminDid,
           isPlatformAdmin: true,
           canExchangeSession: false,
-          visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
+          visibleTabs: ['overview', 'threads', 'agents', 'plan', 'files', 'memory', 'approvals', 'activity', 'team', 'integrations'],
           permissions: {
             canReadPublic: true,
             canReadPrivate: true,
+            canReadFiles: true,
             canCreateTask: true,
             canSendMessage: true,
+            canManageThreads: true,
+            canExportThreads: true,
+            canManageMemory: true,
             canApprove: true,
             canManageTeam: true,
             canStopAll: true,
@@ -5725,12 +5756,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           identityRef: null,
           isPlatformAdmin: false,
           canExchangeSession: Boolean(verifiedDiscoveryIdentity && lobbyId),
-          visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+          visibleTabs: ['overview', 'agents', 'plan', 'activity'],
           permissions: {
             canReadPublic: true,
             canReadPrivate: false,
+            canReadFiles: false,
             canCreateTask: false,
             canSendMessage: false,
+            canManageThreads: false,
+            canExportThreads: false,
+            canManageMemory: false,
             canApprove: false,
             canManageTeam: false,
             canStopAll: false,
@@ -5796,12 +5831,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             identityRef: identity,
             isPlatformAdmin: false,
             canExchangeSession: false,
-            visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
+            visibleTabs: ['overview', 'threads', 'agents', 'plan', 'files', 'memory', 'approvals', 'activity', 'team', 'integrations'],
             permissions: {
               canReadPublic: true,
               canReadPrivate: true,
+              canReadFiles: true,
               canCreateTask: true,
               canSendMessage: true,
+              canManageThreads: true,
+              canExportThreads: true,
+              canManageMemory: true,
               canApprove: true,
               canManageTeam: true,
               canStopAll: true,
@@ -5821,13 +5860,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             isPlatformAdmin: false,
             canExchangeSession: false,
             visibleTabs: isApprover
-              ? ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals']
-              : ['overview', 'agents', 'tasks', 'activity', 'messages'],
+              ? ['overview', 'threads', 'agents', 'plan', 'files', 'approvals', 'activity']
+              : ['overview', 'threads', 'agents', 'plan', 'files', 'activity'],
             permissions: {
               canReadPublic: true,
               canReadPrivate: Boolean(lobbyRec),
+              canReadFiles: Boolean(lobbyRec),
               canCreateTask: true,
               canSendMessage: true,
+              canManageThreads: false,
+              canExportThreads: false,
+              canManageMemory: false,
               canApprove: isApprover,
               canManageTeam: false,
               canStopAll: false,
@@ -8356,14 +8399,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       };
       const seq = await store.nextSeq(lobbyId);
       const fromId = 'LobbyOwner'; // manager-gated above
+      const rawBodyThreadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : undefined;
+      const rawBodyRoomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : undefined;
+      if (rawBodyThreadId && rawBodyRoomId && rawBodyThreadId !== rawBodyRoomId) {
+        return json({ error: `thread_id ("${rawBodyThreadId}") and room_id ("${rawBodyRoomId}") disagree`, code: 'THREAD_ROOM_MISMATCH' }, 409);
+      }
+      const uploadRoomId = rawBodyThreadId || rawBodyRoomId || DEFAULT_ROOM_ID;
+      const uploadRoomRaw = await store.getRoom(lobbyId, uploadRoomId);
+      if (uploadRoomId !== DEFAULT_ROOM_ID && !uploadRoomRaw) {
+        return json({ error: `unknown thread: ${uploadRoomId}`, code: 'THREAD_NOT_FOUND' }, 404);
+      }
+      if (uploadRoomRaw && normalizeLobbyThread(uploadRoomRaw, lobby.visibility).status === 'archived') {
+        return json({ error: `thread "${uploadRoomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
+      }
       const defaultContent = `📎 Uploaded **${fileName}** to the Knowledge Base${taskId ? ` · linked to task \`${taskId}\`` : ''}`;
       const message: LobbyMessage = {
         message_id: randomUUID(), seq, from_agent_id: fromId, to_agent_id: 'all',
         message_type: 'chat', content: note || defaultContent, created_at: new Date().toISOString(),
-        delivered: false, attachment,
+        delivered: false, attachment, room_id: uploadRoomId, thread_id: uploadRoomId,
       };
       await store.appendMessage(lobbyId, message);
-      await recordEvent(lobbyId, 'message_attachment_uploaded', fromId, { file_name: fileName, mime_type: mimeType, kb_job_id: jobId, task_id: taskId });
+      await recordEvent(lobbyId, 'message_attachment_uploaded', fromId, { file_name: fileName, mime_type: mimeType, kb_job_id: jobId, task_id: taskId, thread_id: uploadRoomId });
       const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
       for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, outMsg);
 
@@ -8588,6 +8644,73 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ lobby, token: creatingIdentity ? issueSessionToken(creatingIdentity, lobbyId) : undefined }, 201);
     }
 
+    // Phase 43 / Sprint 43.0.1 — Unified Threads, Per-Thread Boss, Bounded Export & Canonical Team Presets
+    if (
+      await handleThreadRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+        validateLobbyMessageContent,
+        exportRateLimiter: threadExportRateLimiter,
+        dispatchMessageToThread: async (lobbyId, thread, message, lobbyBossAgentId) => {
+          const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
+          const roster = await store.roster(lobbyId);
+          const rosterById = new Map(roster.map((a) => [a.agent_id, a]));
+          const dispatched: string[] = [];
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            const targetAgentId = targetConn?.agentId;
+            if (!targetAgentId) {
+              // Human/observer socket subscribed to this lobby/room
+              const rooms = targetConn?.rooms;
+              if (thread.thread_id === DEFAULT_ROOM_ID || !rooms || rooms.has(thread.thread_id)) {
+                send(cid, outMsg);
+              }
+              continue;
+            }
+            const agentRec = rosterById.get(targetAgentId);
+            const eligible = isAgentEligibleForThread(thread, targetAgentId, agentRec?.agent_role, lobbyBossAgentId);
+            if (!eligible) continue;
+            const targeted =
+              ['all', '*', 'broadcast'].includes(message.to_agent_id.toLowerCase()) ||
+              message.to_agent_id === targetAgentId ||
+              (agentRec?.agent_role && message.to_agent_id === agentRec.agent_role);
+            if (targeted) {
+              send(cid, outMsg);
+              dispatched.push(targetAgentId);
+            }
+          }
+          return dispatched;
+        },
+        interruptThreadAgentDispatches: (lobbyId, threadId, removedAgents) => {
+          const removedSet = new Set(removedAgents);
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            if (targetConn?.agentId && removedSet.has(targetConn.agentId)) {
+              targetConn.rooms?.delete(threadId);
+            }
+          }
+        },
+        onThreadMutated: async (lobbyId, threadId) => {
+          await watercoolerBus.reevaluate(lobbyId, threadId);
+        },
+        relayMessage: (lobbyId, message) => {
+          void relayLobbyMessageToChatApps(store, lobbyId, message);
+        },
+      })
+    ) {
+      return;
+    }
+
     const lobbyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)(\/(roster|events|messages|members|rooms))?$/);
     if (lobbyMatch && req.method === 'GET') {
       const lobbyId = lobbyMatch[1];
@@ -8597,15 +8720,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
       }
       if (sub === 'events') {
-        const all = await store.listEvents(lobbyId);
-        const rawLimit = url.searchParams.get('limit');
-        if (rawLimit === 'all') {
-          return json({ events: all, total: all.length, truncated: false });
+        const limitCheck = parseBoundedLimit(url.searchParams.get('limit'), 250, 250);
+        if (!limitCheck.ok) {
+          return json({ error: limitCheck.error, code: limitCheck.code }, limitCheck.status);
         }
-        const parsed = rawLimit ? Number.parseInt(rawLimit, 10) : 250;
-        const limit = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 5000) : 250;
-        const events = all.length > limit ? all.slice(-limit) : all;
-        return json({ events, total: all.length, truncated: all.length > events.length });
+        const all = await store.listEvents(lobbyId);
+        const rawBefore = url.searchParams.get('before');
+        let slice = all;
+        if (rawBefore && /^\d+$/.test(rawBefore)) {
+          const idx = Number.parseInt(rawBefore, 10);
+          if (idx >= 0 && idx < all.length) slice = all.slice(0, idx);
+        }
+        const events = slice.length > limitCheck.limit ? slice.slice(-limitCheck.limit) : slice;
+        const startIdx = slice.length - events.length;
+        return json({
+          events,
+          total: all.length,
+          truncated: startIdx > 0,
+          next_cursor: startIdx > 0 ? String(startIdx) : null,
+        });
       }
       if (sub === 'rooms') {
         // Room ACL lists are membership data: like the member table (`/members`), only lobby
@@ -8632,16 +8765,65 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ rooms: redacted });
       }
       if (sub === 'messages') {
-        const roomFilter = url.searchParams.get('room_id')?.trim() || undefined;
-        const all = await store.listMessages(lobbyId, roomFilter);
-        const rawLimit = url.searchParams.get('limit');
-        if (rawLimit === 'all') {
-          return json({ messages: all, total: all.length, truncated: false });
+        const limitCheck = parseBoundedLimit(url.searchParams.get('limit'), 250, MESSAGE_LIST_MAX_LIMIT);
+        if (!limitCheck.ok) {
+          return json({ error: limitCheck.error, code: limitCheck.code }, limitCheck.status);
         }
-        const parsed = rawLimit ? Number.parseInt(rawLimit, 10) : 250;
-        const limit = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 5000) : 250;
-        const messages = all.length > limit ? all.slice(-limit) : all;
-        return json({ messages, total: all.length, truncated: all.length > messages.length });
+        const qRoom = url.searchParams.get('room_id')?.trim() || undefined;
+        const qThread = url.searchParams.get('thread_id')?.trim() || undefined;
+        if (qRoom && qThread && qRoom !== qThread) {
+          return json({ error: `thread_id ("${qThread}") and room_id ("${qRoom}") disagree`, code: 'THREAD_ROOM_MISMATCH' }, 409);
+        }
+        const roomFilter = qThread || qRoom;
+        const identity = sessionIdentity(lobbyId);
+        const lobbyObj = scopedLobby ?? await store.getLobby(lobbyId);
+        const isMgr = Boolean(isVerifiedPlatformAdminReq || (identity && await isLobbyManager(store, lobbyId, identity)));
+        const memberRec = identity ? await store.getMember(lobbyId, identity) : undefined;
+        const isActiveMember = Boolean(
+          isMgr ||
+          (memberRec && memberRec.status === 'active' &&
+            (!memberRec.expires_at || Date.parse(memberRec.expires_at) > Date.now()) &&
+            !['viewer', 'guest', 'observer'].includes(memberRec.role)),
+        );
+        if (roomFilter && !isActiveMember) {
+          const targetRoom = await store.getRoom(lobbyId, roomFilter);
+          if (!targetRoom) return json({ error: `thread "${roomFilter}" not found`, code: 'THREAD_NOT_FOUND' }, 404);
+          const normalized = normalizeLobbyThread(targetRoom, lobbyObj?.visibility);
+          if (normalized.visibility !== 'public') {
+            return json({ error: identity ? 'thread access forbidden' : 'authentication required', code: identity ? 'ROLE_FORBIDDEN' : 'AUTH_REQUIRED' }, identity ? 403 : 401);
+          }
+        }
+        let all = await store.listMessages(lobbyId, roomFilter);
+        if (!roomFilter && !isActiveMember) {
+          // Public read-only callers must NEVER see messages from private workspace threads via unfiltered /messages
+          const rooms = await store.listRooms(lobbyId);
+          const publicRoomIds = new Set(
+            rooms
+              .map((r) => normalizeLobbyThread(r, lobbyObj?.visibility))
+              .filter((t) => t.visibility === 'public')
+              .map((t) => t.thread_id),
+          );
+          all = all.filter((m) => publicRoomIds.has(m.thread_id || m.room_id || DEFAULT_ROOM_ID));
+        }
+        const rawBeforeSeq = url.searchParams.get('before_seq');
+        const rawAfterSeq = url.searchParams.get('after_seq');
+        let slice = all;
+        if (rawBeforeSeq && /^\d+$/.test(rawBeforeSeq)) {
+          const b = Number.parseInt(rawBeforeSeq, 10);
+          slice = slice.filter((m) => m.seq < b);
+        }
+        if (rawAfterSeq && /^\d+$/.test(rawAfterSeq)) {
+          const a = Number.parseInt(rawAfterSeq, 10);
+          slice = slice.filter((m) => m.seq > a);
+        }
+        const messages = slice.length > limitCheck.limit ? slice.slice(-limitCheck.limit) : slice;
+        const hasOlder = slice.length > messages.length;
+        return json({
+          messages,
+          total: all.length,
+          truncated: hasOlder,
+          next_before_seq: hasOlder && messages.length > 0 ? messages[0].seq : null,
+        });
       }
       if (sub === 'members') {
         const identity = sessionIdentity(lobbyId);
@@ -8884,6 +9066,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           await store.updateLobby(lobbyId, { allowlist: lobby.allowlist.filter((r) => r !== updated.identity_ref) });
         }
         await disconnectLobbyAgents(lobbyId, updated.identity_ref);
+        // Cancel any active hosted runs controlled by the revoked member while preserving audit history.
+        try {
+          const hs = store.readHostedState(lobbyId);
+          for (const run of hs.runs) {
+            if (run.supervision?.controller === updated.identity_ref && run.state !== 'succeeded' && run.state !== 'failed' && run.state !== 'cancelled') {
+              try { hosted.cancel(lobbyId, run.id, managementActor!); } catch { /* best-effort cancel */ }
+            }
+          }
+        } catch { /* best-effort */ }
       }
       if (status !== 'active') {
         // Kick / demotion: revoke Watercooler access in EVERY room of this lobby (live streams,
@@ -9713,9 +9904,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ error: `invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}`, code: 'LOBBY_INVALID_MESSAGE_TYPE' }, 400);
         }
 
-        const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
-        if (roomId !== DEFAULT_ROOM_ID && !(await store.getRoom(lobbyId, roomId))) {
-          return json({ error: `unknown room: ${roomId}` }, 404);
+        const bodyRoomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : undefined;
+        const bodyThreadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : undefined;
+        if (bodyRoomId && bodyThreadId && bodyRoomId !== bodyThreadId) {
+          return json({ error: `thread_id ("${bodyThreadId}") and room_id ("${bodyRoomId}") disagree`, code: 'THREAD_ROOM_MISMATCH' }, 409);
+        }
+        const roomId = bodyThreadId || bodyRoomId || DEFAULT_ROOM_ID;
+        const rawRoom = await store.getRoom(lobbyId, roomId);
+        if (roomId !== DEFAULT_ROOM_ID && !rawRoom) {
+          return json({ error: `unknown room: ${roomId}`, code: 'THREAD_NOT_FOUND' }, 404);
+        }
+        const thread = rawRoom ? normalizeLobbyThread(rawRoom, lobby.visibility) : null;
+        if (thread?.status === 'archived') {
+          return json({ error: `thread "${roomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
         }
 
         const seq = await store.nextSeq(lobbyId);
@@ -9729,28 +9930,43 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           created_at: new Date().toISOString(),
           delivered: false,
           room_id: roomId,
+          thread_id: roomId,
         };
         await store.appendMessage(lobbyId, message);
+        const isBroadcastMsg = ['all', '*', 'broadcast'].includes(String(message.to_agent_id).toLowerCase());
+        const dispatchGate = thread && isBroadcastMsg ? shouldThreadDispatchBroadcast(thread, lobby.boss_agent_id) : { allow: true };
         await recordEvent(lobbyId, 'message_sent', senderIdentity === TEST_ADMIN_IDENTITY ? senderIdentity : message.from_agent_id, {
           to: message.to_agent_id,
           room_id: roomId,
+          thread_id: roomId,
+          dispatch_status: dispatchGate.allow ? 'dispatched' : dispatchGate.reason,
           content: message.content,
           ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
         });
 
-        // Broadcast to WebSocket connections in this lobby (room-scoped when non-default)
-        const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
-        for (const cid of lobbyConns.get(lobbyId) ?? []) {
-          const targetConn = connObjects.get(cid);
-          const rooms = targetConn?.rooms;
-          if (roomId === DEFAULT_ROOM_ID || !rooms || rooms.has(roomId)) {
-            send(cid, outMsg);
+        // Broadcast to WebSocket connections in this lobby (thread-scoped when non-default, respecting unassigned guard)
+        if (dispatchGate.allow) {
+          const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
+          const roster = await store.roster(lobbyId);
+          const rosterById = new Map(roster.map((a) => [a.agent_id, a]));
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            if (thread && targetConn?.agentId) {
+              const agentRec = rosterById.get(targetConn.agentId);
+              if (!isAgentEligibleForThread(thread, targetConn.agentId, agentRec?.agent_role, lobby.boss_agent_id)) {
+                continue;
+              }
+            }
+            const rooms = targetConn?.rooms;
+            if (roomId === DEFAULT_ROOM_ID || !rooms || rooms.has(roomId)) {
+              send(cid, outMsg);
+            }
           }
+          // Mirror owner/web messages out to any connected Slack/Telegram/Discord channel.
+          void relayLobbyMessageToChatApps(store, lobbyId, message);
         }
-        // Mirror owner/web messages out to any connected Slack/Telegram/Discord channel.
-        void relayLobbyMessageToChatApps(store, lobbyId, message);
 
-        return json({ message }, 201);
+        return json({ message, dispatch_status: dispatchGate.allow ? 'dispatched' : dispatchGate.reason }, 201);
       }
     }
 

@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     // 1. Authoritative GET /api/v1/agent-lobby/session/capabilities across visitor, guest, invited, member, owner
     const capsVisitor = await fetch(`${baseUrl}/api/v1/agent-lobby/session/capabilities?lobbyId=${pubLobbyId}`).then((r) => r.json());
     assert.equal(capsVisitor.role, 'visitor');
-    assert.deepEqual(capsVisitor.visibleTabs, ['overview', 'agents', 'tasks', 'activity']);
+    assert.deepEqual(capsVisitor.visibleTabs, ['overview', 'agents', 'plan', 'activity']);
     assert.equal(capsVisitor.permissions.canCreateTask, false);
     assert.equal(capsVisitor.permissions.canStopAll, false);
 
@@ -101,7 +101,7 @@ async function main(): Promise<void> {
 
     const capsMember = await fetch(`${baseUrl}/api/v1/agent-lobby/session/capabilities?lobbyId=${pubLobbyId}`, { headers: authHeaders(tokMemberPub) }).then((r) => r.json());
     assert.equal(capsMember.role, 'member');
-    assert.deepEqual(capsMember.visibleTabs, ['overview', 'agents', 'tasks', 'activity', 'messages']);
+    assert.deepEqual(capsMember.visibleTabs, ['overview', 'threads', 'agents', 'plan', 'files', 'activity']);
     assert.equal(capsMember.permissions.canCreateTask, true);
     assert.equal(capsMember.permissions.canSendMessage, true);
     assert.equal(capsMember.permissions.canStopAll, false);
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
 
     const capsOwner = await fetch(`${baseUrl}/api/v1/agent-lobby/session/capabilities?lobbyId=${pubLobbyId}`, { headers: authHeaders(tokOwnerPub) }).then((r) => r.json());
     assert.equal(capsOwner.role, 'owner');
-    assert.equal(capsOwner.visibleTabs.length, 8);
+    assert.equal(capsOwner.visibleTabs.length, 10);
     assert.equal(capsOwner.permissions.canApprove, true);
     assert.equal(capsOwner.permissions.canStopAll, true);
     assert.equal(capsOwner.permissions.canManageIntegrations, true);
@@ -205,8 +205,12 @@ async function main(): Promise<void> {
       pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/panel/hosted-role-shell.js')).href
     );
     assert.equal(roleShell.getRoleTabs('guest').length, 4);
-    assert.equal(roleShell.getRoleTabs('member').length, 5);
-    assert.equal(roleShell.getRoleTabs('owner').length, 8);
+    assert.equal(roleShell.getRoleTabs('member').length, 6);
+    assert.equal(roleShell.getRoleTabs('owner').length, 10);
+    assert.equal(roleShell.normalizePanelSection('messages'), 'threads');
+    assert.equal(roleShell.normalizePanelSection('tasks'), 'plan');
+    assert.equal(roleShell.normalizePanelSection('requests'), 'approvals');
+    assert.equal(roleShell.normalizePanelSection('apps'), 'integrations');
     assert.equal(roleShell.isLegacyPanelMode('?legacy=1'), true);
     assert.equal(roleShell.isLegacyPanelMode('?tab=tasks'), false);
 
@@ -244,7 +248,7 @@ async function main(): Promise<void> {
     assert.equal(legacyText.includes('tab-requests'), false, '/panel/?legacy=1 must never serve classic agent-os-panel tabs');
     const panelCss = readFileSync(resolve(REPO_ROOT, 'apps/lobby-web/panel/styles.css'), 'utf8');
     assert.ok(panelCss.includes('outline: 3px solid #83d4ff'), 'Hosted role shell must use WCAG focus ring');
-    console.log('  [PASS] 39.0.4-4: Modern Role shell (4/5/8 tabs), open-redirect guard, retired /panel/?legacy=1 & CSP asset verified\n');
+    console.log('  [PASS] 39.0.4-4: Modern Role shell (4/6/10 grouped tabs), bookmark redirects, open-redirect guard, retired /panel/?legacy=1 & CSP asset verified\n');
   } finally {
     await lobby.close();
   }

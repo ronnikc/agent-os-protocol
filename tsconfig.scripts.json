@@ -175,6 +175,8 @@
     "agent-os/scripts/verify-phase42-services-and-contracts.ts",
     "agent-os/scripts/verify-phase42-native-wallet-and-controls.ts",
     "agent-os/scripts/verify-phase42-connected-journeys.ts",
+    "agent-os/scripts/verify-phase43-threads-and-boss.ts",
+    "agent-os/scripts/verify-phase43-hosted-threads-ui.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
