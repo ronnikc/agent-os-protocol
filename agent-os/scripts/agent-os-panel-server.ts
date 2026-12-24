@@ -4541,12 +4541,52 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // ── Staging API Proxy (Sessions, Lobby remote data) ──
   if (path === '/api/sessions' && method === 'GET') {
+    const candidateSessionFiles = [
+      join(activeWorkspaceDir, 'agent-os/shared-memory/state/sessions.json'),
+      join(USER_DATA_DIR, 'shared-memory/state/sessions.json'),
+      join(SHARED_MEM_DIR, 'state/sessions.json'),
+    ];
+    let localSessions: unknown[] = [];
+    for (const file of candidateSessionFiles) {
+      try {
+        if (existsSync(file)) {
+          const parsed = JSON.parse(readFileSync(file, 'utf-8'));
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            localSessions = parsed;
+            break;
+          }
+        }
+      } catch {
+        // try next candidate
+      }
+    }
     if (!DEFAULT_LOBBY_URL) {
-      sendJson(res, { ok: true, mode: 'local', sessions: [], note: 'UI Assist idle (permission-gated).' });
+      sendJson(res, {
+        ok: true,
+        mode: 'local',
+        defaultMode: 'suggest-only',
+        firewall: { active: true, policy: 'INBOUND_PROMPT_FIREWALL_ENABLED', autoExecute: false },
+        embedTag: '<agent-os-assist mode="suggest-only" firewall="strict"></agent-os-assist>',
+        sessions: localSessions,
+        note: localSessions.length > 0
+          ? `${localSessions.length} active local UI Assist session(s) under Inbound Prompt Firewall.`
+          : 'UI Assist ready in suggest-only mode (Inbound Prompt Firewall active, permission-gated).',
+      });
       return;
     }
-    const data = await proxyToStaging(DEFAULT_LOBBY_URL, '/api/v1/ui-assist/sessions');
-    sendJson(res, data);
+    const data = await proxyToStaging(DEFAULT_LOBBY_URL, '/api/v1/ui-assist/sessions').catch(() => null);
+    const remoteSessions = Array.isArray((data as { sessions?: unknown[] } | null)?.sessions)
+      ? (data as { sessions: unknown[] }).sessions
+      : [];
+    sendJson(res, {
+      ok: true,
+      mode: remoteSessions.length > 0 ? 'hybrid' : 'local',
+      defaultMode: 'suggest-only',
+      firewall: { active: true, policy: 'INBOUND_PROMPT_FIREWALL_ENABLED', autoExecute: false },
+      embedTag: '<agent-os-assist mode="suggest-only" firewall="strict"></agent-os-assist>',
+      sessions: remoteSessions.length > 0 ? remoteSessions : localSessions,
+      note: 'UI Assist permission-gated under Inbound Prompt Firewall.',
+    });
     return;
   }
 
@@ -5325,7 +5365,18 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   }
 
   // ── Identity API ──
-  const IDENTITY_CARD_FILE = join(REPO_ROOT, 'agent-card.json');
+  const resolveIdentityCardFile = () => {
+    const candidates = [
+      join(activeWorkspaceDir, 'agent-card.json'),
+      join(USER_DATA_DIR, 'agent-card.json'),
+      join(REPO_ROOT, 'agent-card.json'),
+    ];
+    for (const f of candidates) {
+      if (existsSync(f)) return f;
+    }
+    return join(activeWorkspaceDir, 'agent-card.json');
+  };
+  const IDENTITY_CARD_FILE = resolveIdentityCardFile();
 
   if (path === '/api/identity/card' && method === 'GET') {
     try {
