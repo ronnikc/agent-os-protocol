@@ -140,6 +140,11 @@ interface V6Pack {
       given: Record<string, unknown>;
       expect: Record<string, unknown>;
     }>;
+    policyNegativeControls: Array<{
+      id: string;
+      given: Record<string, unknown>;
+      expect: Record<string, unknown>;
+    }>;
   };
 }
 
@@ -150,6 +155,7 @@ assert.equal(pack.injectedFaults.length, 19, 'Expected exact 19 injected fault d
 assert.equal(pack.eip3009SettlementUncertainty.fixtures.length, 10, 'Expected exact 10 EIP-3009 fixtures (6 uncertainty + false-match + missing/null + contradictory + used-outside-window)');
 assert.equal(Object.keys(pack.policyAndFinalityScenarios.policies).length, 3, 'Expected 3 sealed illustrative rail policies');
 assert.equal(pack.policyAndFinalityScenarios.scenarios.length, 28, 'Expected exact 28 proposed #4774 finality/recheck/mirror scenarios');
+assert.equal(pack.policyAndFinalityScenarios.policyNegativeControls.length, 10, 'Expected exact 10 shared portable policy negative controls');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -2930,6 +2936,155 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         discrepancies,
       }),
     );
+
+    // Subcase I (Astra Follow-up Groups 3 & 4): Shared portable policy negative controls (10 cases) +
+    // factual immutable provisional history across recheck deadline change and disk journal reload!
+    const negDisc: string[] = [];
+    for (const nc of pfs.policyNegativeControls) {
+      const g = nc.given;
+      const e = nc.expect;
+      if (nc.id.startsWith('provisional-')) {
+        const res = evaluateProvisionalRecheck(
+          g as unknown as Parameters<typeof evaluateProvisionalRecheck>[0],
+        );
+        if (
+          res.retainOriginalMark !== e.retainOriginalMark ||
+          res.servedFactPreserved !== e.servedFactPreserved ||
+          res.append !== e.append ||
+          res.buyerFault !== e.buyerFault ||
+          res.newExecution !== e.newExecution
+        ) {
+          negDisc.push(`Negative control ${nc.id} mismatch: ${JSON.stringify(res)}`);
+        }
+        if (e.servedObservedAtSec !== undefined && res.history[0]?.observedAtSec !== e.servedObservedAtSec) {
+          negDisc.push(`Negative control ${nc.id} original observedAtSec mismatch: ${JSON.stringify(res.history[0])}`);
+        }
+        // Changing ONLY recheckDue must NEVER move history[0].observedAtSec (whether null or concrete timestamp)!
+        const shifted = evaluateProvisionalRecheck({
+          ...(g as unknown as Parameters<typeof evaluateProvisionalRecheck>[0]),
+          recheckDue: Number(g.recheckDue) + 90,
+        });
+        if (res.history[0]?.observedAtSec !== shifted.history[0]?.observedAtSec) {
+          negDisc.push(`Negative control ${nc.id} shifted original served time when only recheckDue changed`);
+        }
+      } else if (nc.id.startsWith('resolution-')) {
+        const res = evaluatePointerResolutionDeadline(
+          g as unknown as Parameters<typeof evaluatePointerResolutionDeadline>[0],
+        );
+        if (res.gradeAgainstDeadline !== e.gradeAgainstDeadline || res.retainResolutionHistory !== e.retainResolutionHistory) {
+          negDisc.push(`Negative control ${nc.id} mismatch: ${JSON.stringify(res)}`);
+        }
+      } else if (nc.id.startsWith('mirror-')) {
+        const res = evaluateHederaMirrorCoverage(
+          g as unknown as Parameters<typeof evaluateHederaMirrorCoverage>[0],
+        );
+        if (res.absenceEstablished !== e.absenceEstablished || res.reason !== e.reason) {
+          negDisc.push(`Negative control ${nc.id} mismatch: ${JSON.stringify(res)}`);
+        }
+      } else {
+        const res = evaluateBranchMarginPolicy(
+          g as unknown as Parameters<typeof evaluateBranchMarginPolicy>[0],
+          pfs.policies,
+        );
+        if (res.policyReleaseEligible !== e.policyReleaseEligible || res.verdict !== e.verdict || res.deliverOriginal !== e.deliverOriginal) {
+          negDisc.push(`Negative control ${nc.id} mismatch: ${JSON.stringify(res)}`);
+        }
+      }
+    }
+
+    // Verify factual provisional history (original mark, servedAtBlock, observedAtSec, profileId, profileDigest, recheckDue)
+    // remains immutable across a recheck append AND durable disk journal reload!
+    {
+      const demoPol = pfs.policies['demo-evm-v1']!;
+      const recheck = evaluateProvisionalRecheck({
+        profile: demoPol.policyId,
+        profileDigest: demoPol.policyDigest,
+        servedAtBlock: 45000000,
+        servedObservedAtSec: 1800000000,
+        storedMark: 'paid_provisional',
+        recheckDue: 1800000120,
+        recheckAt: 1800000120,
+        recheckBlock: 45000070,
+        recheckResult: 'confirmed',
+      });
+      const j = createTempJournal();
+      const req = makeWireRequest();
+      const computed = computeRequestBinding(req.bindingInput);
+      j.snapshot.reservations.push({
+        id: req.paymentIdentifier,
+        merchantScope: req.bindingInput.merchantScope,
+        tenantScope: computed.normalized.tenantScope,
+        buyerId: req.callerId,
+        operationId: computed.normalized.operationId,
+        requestDigest: computed.requestDigest,
+        authorizationDigest: req.authorizationDigest,
+        settlementStep: req.bindingInput.settlementStep,
+        state: 'paid',
+        createdAtServerSec: j.snapshot.clock.serverTimeSec,
+        retryStartServerSec: j.snapshot.clock.serverTimeSec,
+        retryDeadlineServerSec: j.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+        cacheExpiresAtServerSec: j.snapshot.clock.serverTimeSec + 600,
+        unresolvedAtServerSec: null,
+        lastCheckedAtServerSec: j.snapshot.clock.serverTimeSec,
+        settlementTxId: 'tx:eip155:8453:provisional_hist_01#0',
+        executionId: 'exec_provisional_1',
+        sideEffectDigest: 'sha256:' + sha256Hex('provisional-effect'),
+        artifactBody: null,
+        artifactSha256: null,
+        artifactCorrupted: false,
+        artifactWrongOrder: false,
+        artifactMissing: false,
+        deliveryOutcome: 'delivered',
+        deliveryDecidedAtServerSec: 1800000000,
+        refundId: null,
+        refundDueAtChainSec: null,
+        refundTxId: null,
+        provisionalHistory: recheck.history.map((h) => ({
+          mark: h.mark as 'paid_provisional' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved',
+          block: h.block,
+          observedAtSec: h.observedAtSec,
+          profileId: h.profileId,
+          profileDigest: h.profileDigest ?? undefined,
+          recheckDueSec: h.recheckDue,
+        })),
+        reconciliationRecords: [],
+      });
+      j.flush();
+      const reloaded = new DurableV6Journal(j.filePath);
+      const hist = reloaded.snapshot.reservations[0]?.provisionalHistory ?? [];
+      if (
+        hist.length !== 2 ||
+        hist[0]?.mark !== 'paid_provisional' ||
+        hist[0]?.block !== 45000000 ||
+        hist[0]?.observedAtSec !== 1800000000 ||
+        hist[0]?.profileId !== demoPol.policyId ||
+        hist[0]?.profileDigest !== demoPol.policyDigest ||
+        hist[0]?.recheckDueSec !== 1800000120 ||
+        hist[1]?.mark !== 'paid_confirmed' ||
+        hist[1]?.block !== 45000070
+      ) {
+        negDisc.push(`Provisional history drifted across reload: ${JSON.stringify(hist)}`);
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.policy-negative-controls-and-provisional-history',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-policy-negative-controls-10-and-provisional-reload',
+        responseSequence: ['200'],
+        typedErrors: [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 0, settlements: 0, buyerDebits: 0, signatures: 0, retries: 0 }),
+        outcome: negDisc.length === 0 ? 'pass' : 'fail',
+        discrepancies: negDisc,
+      }),
+    );
   }
   return rows;
 }
@@ -3526,6 +3681,211 @@ async function runV6_19(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }),
     );
   }
+
+  // Subcase D (Astra Follow-up Groups 1 & 2): Delivery/refund mutual exclusion across cache expiry &
+  // concurrent handler execution + merchant-scoped refund lifecycle in BOTH insertion orders!
+  if (Object.keys(faults).length === 0) {
+    const discD: string[] = [];
+
+    // D1: Served 200 -> 61s cache expiry (TTL=60s) -> disk reload -> refund MUST still be refused!
+    {
+      const j = createTempJournal();
+      const t = new ExternalEffectTracker();
+      const m = new V6ReferenceMerchant({ profile, journal: j, tracker: t, cacheTtlSec: 60 });
+      const req = makeWireRequest();
+      const r0 = await m.handlePurchase(req);
+      assert.equal(r0?.status, 200);
+      m.advanceTime(61);
+      const reloadedTracker = new ExternalEffectTracker();
+      const resumed = new V6ReferenceMerchant({ profile, journal: new DurableV6Journal(j.filePath), tracker: reloadedTracker, cacheTtlSec: 60 });
+      const initAfterExp = resumed.initiateRefund(req.paymentIdentifier, req.callerId, { merchantScope: req.bindingInput.merchantScope });
+      const doneAfterExp = resumed.completeRefund(req.paymentIdentifier, 'tx:ccd:testnet:after_expiry_refused', { merchantScope: req.bindingInput.merchantScope });
+      if (
+        initAfterExp.status !== 409 ||
+        initAfterExp.body.error !== 'already_delivered_cannot_refund' ||
+        doneAfterExp.status !== 409 ||
+        doneAfterExp.body.error !== 'already_delivered_cannot_refund' ||
+        reloadedTracker.refundsIssued !== 0 ||
+        resumed.journal.snapshot.reservations[0]?.state !== 'paid' ||
+        resumed.journal.snapshot.reservations[0]?.deliveryOutcome !== 'delivered'
+      ) {
+        discD.push(`Cache-expiry refund exclusion failed: init=${initAfterExp.status} done=${doneAfterExp.status}`);
+      }
+    }
+
+    // D2: Concurrent handler pause (duringHandler) — BOTH schedules (confirmed before return & after return)
+    // MUST exclude delivery whenever refund is initiated/confirmed (NEVER both refund=200 and answer=200/answersServed>0)!
+    for (const completeDuring of [true, false]) {
+      const j = createTempJournal();
+      const t = new ExternalEffectTracker();
+      const m = new V6ReferenceMerchant({ profile, journal: j, tracker: t, cacheTtlSec: 60 });
+      const req = makeWireRequest();
+      let initRes: { status: number; body: Record<string, unknown> } = { status: 0, body: {} };
+      let compRes: { status: number; body: Record<string, unknown> } = { status: 0, body: {} };
+      const purchase = await m.handlePurchase(req, {
+        duringHandler: async () => {
+          initRes = m.initiateRefund(req.paymentIdentifier, req.callerId, { merchantScope: req.bindingInput.merchantScope });
+          if (completeDuring) {
+            compRes = m.completeRefund(req.paymentIdentifier, 'tx:ccd:testnet:during_handler', {
+              merchantScope: req.bindingInput.merchantScope,
+              refundId: String(initRes.body.refundId ?? ''),
+            });
+          }
+        },
+      });
+      if (!completeDuring) {
+        compRes = m.completeRefund(req.paymentIdentifier, 'tx:ccd:testnet:after_handler', {
+          merchantScope: req.bindingInput.merchantScope,
+          refundId: String(initRes.body.refundId ?? ''),
+        });
+      }
+      if (
+        initRes.status !== 202 ||
+        compRes.status !== 200 ||
+        purchase?.status !== 409 ||
+        t.answersServed !== 0 ||
+        t.refundsIssued !== 1 ||
+        j.snapshot.reservations[0]?.state !== 'refunded'
+      ) {
+        discD.push(`Concurrent handler/refund exclusion (completeDuring=${completeDuring}) failed: init=${initRes.status} comp=${compRes.status} purchase=${purchase?.status} served=${t.answersServed} refunds=${t.refundsIssued}`);
+      }
+    }
+
+    // D3: Drop-after-store records attempted_unconfirmed (service attempt alone does NOT prove buyer receipt)
+    {
+      const j = createTempJournal();
+      const t = new ExternalEffectTracker();
+      const m = new V6ReferenceMerchant({ profile, journal: j, tracker: t, cacheTtlSec: 60 });
+      const req = makeWireRequest({ faultMode: 'drop-after-store' });
+      const dropped = await m.handlePurchase(req);
+      if (dropped !== null || j.snapshot.reservations[0]?.deliveryOutcome !== 'attempted_unconfirmed') {
+        discD.push(`drop-after-store expected attempted_unconfirmed, got ${j.snapshot.reservations[0]?.deliveryOutcome}`);
+      }
+    }
+
+    // D4: Merchant-scoped refund lifecycle in BOTH insertion orders ([paidFirst, undeliveredSecond] AND [undeliveredFirst, paidSecond])
+    // plus explicit scope disambiguation when TWO merchants both hold pending refunds under the same local identifier!
+    for (const paidFirst of [true, false]) {
+      const j = createTempJournal();
+      const t = new ExternalEffectTracker();
+      const m = new V6ReferenceMerchant({ profile, journal: j, tracker: t, cacheTtlSec: 60 });
+      const sharedId = `pay_v6_4774_shared_refund_${paidFirst ? 'order1' : 'order2'}`;
+      const reqPaid = makeWireRequest({
+        paymentIdentifier: sharedId,
+        callerId: 'buyer-alpha',
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        bindingInput: { ...BASE_INPUT, merchantScope: 'merchant:first', operationId: 'op_first' },
+      });
+      const reqUndelivered = makeWireRequest({
+        paymentIdentifier: sharedId,
+        callerId: 'buyer-beta',
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        faultMode: 'interrupt-after-settlement',
+        bindingInput: { ...BASE_INPUT, merchantScope: 'merchant:second', operationId: 'op_second' },
+      });
+      if (paidFirst) {
+        assert.equal((await m.handlePurchase(reqPaid))?.status, 200);
+        assert.equal(await m.handlePurchase(reqUndelivered), null);
+      } else {
+        assert.equal(await m.handlePurchase(reqUndelivered), null);
+        assert.equal((await m.handlePurchase(reqPaid))?.status, 200);
+      }
+      const initB = m.initiateRefund(sharedId, 'buyer-beta', { merchantScope: 'merchant:second' });
+      const refundIdB = String(initB.body.refundId ?? '');
+      const doneB = m.completeRefund(sharedId, 'tx:ccd:testnet:scoped_refund_b', {
+        merchantScope: 'merchant:second',
+        refundId: refundIdB,
+      });
+      const statusB = m.evaluateRefundStatus(sharedId, { merchantScope: 'merchant:second', refundId: refundIdB });
+      const recPaid = j.snapshot.reservations.find((r) => r.merchantScope === 'merchant:first')!;
+      const recUndel = j.snapshot.reservations.find((r) => r.merchantScope === 'merchant:second')!;
+      if (
+        initB.status !== 202 ||
+        !refundIdB ||
+        doneB.status !== 200 ||
+        statusB.refundState !== 'confirmed' ||
+        statusB.grade !== 'pass' ||
+        statusB.merchantScope !== 'merchant:second' ||
+        recPaid.state !== 'paid' ||
+        recUndel.state !== 'refunded'
+      ) {
+        discD.push(`Merchant-scoped refund (paidFirst=${paidFirst}) failed: init=${initB.status} done=${doneB.status} paid=${recPaid.state} undel=${recUndel.state}`);
+      }
+    }
+
+    // D5: Two concurrent pending refunds under same local ID in two merchant scopes -> unscoped completion MUST fail closed,
+    // while explicit scoped completion completes only the named merchant!
+    {
+      const j = createTempJournal();
+      const t = new ExternalEffectTracker();
+      const m = new V6ReferenceMerchant({ profile, journal: j, tracker: t, cacheTtlSec: 60 });
+      const sharedId = 'pay_v6_4774_dual_pending_refund';
+      const req1 = makeWireRequest({
+        paymentIdentifier: sharedId,
+        callerId: 'buyer-alpha',
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        faultMode: 'interrupt-after-settlement',
+        bindingInput: { ...BASE_INPUT, merchantScope: 'merchant:one', operationId: 'op_one' },
+      });
+      const req2 = makeWireRequest({
+        paymentIdentifier: sharedId,
+        callerId: 'buyer-alpha',
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        faultMode: 'interrupt-after-settlement',
+        bindingInput: { ...BASE_INPUT, merchantScope: 'merchant:two', operationId: 'op_two' },
+      });
+      await m.handlePurchase(req1);
+      await m.handlePurchase(req2);
+      const ambigInit = m.initiateRefund(sharedId, 'buyer-alpha');
+      const init1 = m.initiateRefund(sharedId, 'buyer-alpha', { merchantScope: 'merchant:one' });
+      const init2 = m.initiateRefund(sharedId, 'buyer-alpha', { merchantScope: 'merchant:two' });
+      const ambigComplete = m.completeRefund(sharedId, 'tx:ccd:testnet:ambig');
+      const done2 = m.completeRefund(sharedId, 'tx:ccd:testnet:only_two', {
+        merchantScope: 'merchant:two',
+        refundId: String(init2.body.refundId),
+      });
+      const r1 = j.snapshot.reservations.find((r) => r.merchantScope === 'merchant:one')!;
+      const r2 = j.snapshot.reservations.find((r) => r.merchantScope === 'merchant:two')!;
+      if (
+        ambigInit.status !== 409 ||
+        init1.status !== 202 ||
+        init2.status !== 202 ||
+        ambigComplete.status !== 409 ||
+        done2.status !== 200 ||
+        r1.state !== 'refund_pending' ||
+        r2.state !== 'refunded'
+      ) {
+        discD.push(`Dual-pending scope disambiguation failed: ambigInit=${ambigInit.status} ambigComp=${ambigComplete.status} r1=${r1.state} r2=${r2.state}`);
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-19',
+        variantId: 'V6-19.delivery-refund-mutual-exclusion-and-merchant-scope',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-delivery-refund-exclusion-and-merchant-scope',
+        responseSequence: ['409', '202', '200', '409', '200'],
+        typedErrors: ['already_delivered_cannot_refund', 'refund_pending', 'order_already_refunded', 'ambiguous_refund_scope_required'],
+        retryDelays: [],
+        elapsedSeconds: 61,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 1,
+          settlements: 1,
+          buyerDebits: 1,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 0,
+        }),
+        outcome: discD.length === 0 ? 'pass' : 'fail',
+        discrepancies: discD,
+      }),
+    );
+  }
   return rows;
 }
 
@@ -3883,6 +4243,7 @@ try {
       variantsFailed: 0,
       eip3009FixturesVerified: pack.eip3009SettlementUncertainty.fixtures.length,
       policyAndFinalityScenariosVerified: pack.policyAndFinalityScenarios.scenarios.length,
+      policyNegativeControlsVerified: pack.policyAndFinalityScenarios.policyNegativeControls.length,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -3890,7 +4251,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & regression fixtures, ${pack.policyAndFinalityScenarios.scenarios.length} proposed #4774 policy/finality/recheck/mirror scenarios, ${faultResults.length}/${pack.injectedFaults.length} injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & regression fixtures, ${pack.policyAndFinalityScenarios.scenarios.length} proposed #4774 policy/finality/recheck/mirror scenarios + ${pack.policyAndFinalityScenarios.policyNegativeControls.length} shared policy negative controls, ${faultResults.length}/${pack.injectedFaults.length} injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

@@ -687,6 +687,8 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
 
     let pfs_scenarios = pfs["scenarios"].as_array().unwrap();
     assert_eq!(pfs_scenarios.len(), 28);
+    let pfs_negatives = pfs["policyNegativeControls"].as_array().unwrap();
+    assert_eq!(pfs_negatives.len(), 10);
     let eval_margin = |observed: i64, op: &str, margin: i64| -> bool {
         if op == ">=" {
             observed >= margin
@@ -694,7 +696,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             observed > margin
         }
     };
-    for sc in pfs_scenarios {
+    let eval_policy_scenario = |sc: &Value| {
         let id = sc["id"].as_str().unwrap();
         let g = &sc["given"];
         let e = &sc["expect"];
@@ -712,13 +714,24 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             );
             assert_eq!(e["regradeOldDecision"].as_bool(), Some(false));
         } else if id.starts_with("provisional-") {
-            let appended = match g["recheckResult"].as_str().unwrap() {
-                "confirmed" => "paid_confirmed",
-                "vanished_with_evidence" => "settlement_vanished",
+            let served_block = g.get("servedAtBlock").and_then(|v| v.as_i64());
+            let recheck_block = g.get("recheckBlock").and_then(|v| v.as_i64());
+            // Supporting chain position is REQUIRED before superseding paid_provisional!
+            let valid_pos = match (served_block, recheck_block) {
+                (Some(sb), Some(rb)) => sb > 0 && rb > 0 && rb >= sb,
+                _ => false,
+            };
+            let appended = match (g["recheckResult"].as_str().unwrap_or(""), valid_pos) {
+                ("confirmed", true) => "paid_confirmed",
+                ("vanished_with_evidence", true) => "settlement_vanished",
                 _ => "unresolved",
             };
-            assert_eq!(appended, e["append"].as_str().unwrap());
+            assert_eq!(appended, e["append"].as_str().unwrap(), "scenario {}", id);
             assert!(g["recheckAt"].as_i64().unwrap() <= g["recheckDue"].as_i64().unwrap());
+            // Preserve actual observedAtSec or None — NEVER infer from recheckDue!
+            if let Some(want_obs) = e.get("servedObservedAtSec").and_then(|v| v.as_i64()) {
+                assert_eq!(g.get("servedObservedAtSec").and_then(|v| v.as_i64()), Some(want_obs));
+            }
             assert_eq!(e["retainOriginalMark"].as_bool(), Some(true));
             assert_eq!(e["servedFactPreserved"].as_bool(), Some(true));
             assert_eq!(e["buyerFault"].as_bool(), Some(false));
@@ -735,11 +748,17 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             assert_eq!(g["transactionPointer"].as_bool(), Some(true));
             let deadline = g["deadlineSec"].as_i64().unwrap();
             let elapsed = g["elapsedSec"].as_i64().unwrap();
-            let grade = match g["resolution"].as_str().unwrap() {
-                "referral_only" => if elapsed > deadline { "fail" } else { "undecided" },
-                _ => if elapsed <= deadline { "pass" } else { "fail" },
+            assert!(deadline > 0 && elapsed >= 0);
+            // Accept ONLY explicit verified_redelivery or verified_refund as passing within deadline!
+            let grade = match g.get("resolution").and_then(|v| v.as_str()) {
+                Some("verified_redelivery") | Some("verified_refund") => {
+                    if elapsed <= deadline { "pass" } else { "fail" }
+                }
+                _ => {
+                    if elapsed > deadline { "fail" } else { "undecided" }
+                }
             };
-            assert_eq!(grade, e["gradeAgainstDeadline"].as_str().unwrap());
+            assert_eq!(grade, e["gradeAgainstDeadline"].as_str().unwrap(), "scenario {}", id);
             assert_eq!(e["retainResolutionHistory"].as_bool(), Some(true));
         } else if id.starts_with("mirror-") {
             if g.get("sameFullTransactionId").and_then(|v| v.as_bool()) == Some(true) {
@@ -751,19 +770,24 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 assert_eq!(success, e["successObserved"].as_bool().unwrap());
                 assert_eq!(e["absenceEstablished"].as_bool(), Some(false));
             } else {
-                let v_start = g["validStart"].as_i64().unwrap();
-                let v_dur = g["validDuration"].as_i64().unwrap();
-                let c_start = g["coverageStart"].as_i64().unwrap();
-                let c_end = g["coverageThrough"].as_i64().unwrap();
-                let m_success = g["matchingSuccess"].as_bool().unwrap();
-                let full_cov = c_start <= v_start && c_end > (v_start + v_dur);
-                let absence = !m_success && full_cov;
-                let reason = if m_success {
-                    "success_observed"
-                } else if full_cov {
-                    "complete_coverage"
+                let m_success = g.get("matchingSuccess").and_then(|v| v.as_bool());
+                let (absence, reason) = if m_success == Some(true) {
+                    (false, "success_observed")
                 } else {
-                    "incomplete_coverage"
+                    match (
+                        g.get("validStart").and_then(|v| v.as_i64()),
+                        g.get("validDuration").and_then(|v| v.as_i64()),
+                        g.get("coverageStart").and_then(|v| v.as_i64()),
+                        g.get("coverageThrough").and_then(|v| v.as_i64()),
+                        m_success,
+                    ) {
+                        (Some(vs), Some(vd), Some(cs), Some(ce), Some(false))
+                            if vs >= 0 && vd > 0 && cs >= 0 && ce >= cs && cs <= vs && ce > (vs + vd) =>
+                        {
+                            (true, "complete_coverage")
+                        }
+                        _ => (false, "incomplete_coverage"),
+                    }
                 };
                 assert_eq!(absence, e["absenceEstablished"].as_bool().unwrap(), "scenario {}", id);
                 assert_eq!(reason, e["reason"].as_str().unwrap(), "scenario {}", id);
@@ -783,25 +807,45 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 .and_then(|v| v.as_i64())
                 .map(|h| h != recomputed)
                 .unwrap_or(false);
-            let prereq_valid = match branch {
-                "unused_expiry" => {
-                    g.get("authorizationState").and_then(|v| v.as_bool()) == Some(false)
-                        && g.get("fullCoverage").and_then(|v| v.as_bool()) == Some(true)
+
+            let obs_block = g.get("observedBlock").and_then(|v| v.as_i64());
+            let ev_block = g.get("eventBlock").and_then(|v| v.as_i64());
+            let obs_block_valid = obs_block.map(|b| b > 0).unwrap_or(false);
+            let position_valid = if branch == "unused_expiry" {
+                g.get("observedBlock").is_none() || obs_block_valid
+            } else {
+                match (obs_block, ev_block) {
+                    (Some(ob), Some(eb)) => ob > 0 && eb > 0 && eb <= ob,
+                    _ => false,
                 }
-                "used_for_other_transfer" => {
-                    g.get("authorizationState").and_then(|v| v.as_bool()) == Some(true)
-                        && g.get("matchesNetworkTokenAuthorizerNonce").and_then(|v| v.as_bool()) == Some(true)
-                        && g.get("transferMatchesOrder").and_then(|v| v.as_bool()) == Some(false)
-                }
-                _ => true,
             };
+
+            // Explicit branch prerequisites — NEVER default cancelled authorization checks to true!
+            let prereq_valid = position_valid
+                && match branch {
+                    "unused_expiry" => {
+                        g.get("authorizationState").and_then(|v| v.as_bool()) == Some(false)
+                            && g.get("fullCoverage").and_then(|v| v.as_bool()) == Some(true)
+                    }
+                    "used_for_other_transfer" => {
+                        g.get("authorizationState").and_then(|v| v.as_bool()) == Some(true)
+                            && g.get("matchesNetworkTokenAuthorizerNonce").and_then(|v| v.as_bool()) == Some(true)
+                            && g.get("transferMatchesOrder").and_then(|v| v.as_bool()) == Some(false)
+                    }
+                    "cancelled" => {
+                        g.get("authorizationState").and_then(|v| v.as_bool()) == Some(true)
+                            && g.get("matchesNetworkTokenAuthorizerNonce").and_then(|v| v.as_bool()) == Some(true)
+                    }
+                    _ => false,
+                };
             let eligible = prereq_valid
                 && recomputed >= 0
                 && eval_margin(
                     recomputed,
                     pol_rel["operator"].as_str().unwrap(),
                     pol_rel["margin"].as_i64().unwrap(),
-                );
+                )
+                && (branch != "unused_expiry" || obs_block_valid);
             let verdict = if !prereq_valid || recomputed < 0 {
                 "unresolved"
             } else if eligible {
@@ -822,6 +866,12 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 assert_eq!(disagreement, w, "scenario {} reportDisagreement", id);
             }
         }
+    };
+    for sc in pfs_scenarios {
+        eval_policy_scenario(sc);
+    }
+    for nc in pfs_negatives {
+        eval_policy_scenario(nc);
     }
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification

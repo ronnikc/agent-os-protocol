@@ -643,6 +643,11 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Given  map[string]any `json:"given"`
 				Expect map[string]any `json:"expect"`
 			} `json:"scenarios"`
+			PolicyNegativeControls []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"policyNegativeControls"`
 		} `json:"policyAndFinalityScenarios"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
@@ -909,17 +914,18 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	if len(pack.PolicyAndFinalityScenarios.Scenarios) != 28 {
 		t.Fatalf("expected 28 proposed #4774 scenarios, got %d", len(pack.PolicyAndFinalityScenarios.Scenarios))
 	}
+	if len(pack.PolicyAndFinalityScenarios.PolicyNegativeControls) != 10 {
+		t.Fatalf("expected 10 shared portable policy negative controls, got %d", len(pack.PolicyAndFinalityScenarios.PolicyNegativeControls))
+	}
 	evalMarginOp := func(observed int64, op string, margin int64) bool {
 		if op == ">=" {
 			return observed >= margin
 		}
 		return observed > margin
 	}
-	for _, sc := range pack.PolicyAndFinalityScenarios.Scenarios {
-		g := sc.Given
-		e := sc.Expect
+	evalPolicyScenarioGo := func(id string, g map[string]any, e map[string]any) {
 		switch {
-		case sc.ID == "profile-change":
+		case id == "profile-change":
 			oldName, _ := asStrMapGo(g, "storedProfile")
 			curName, _ := asStrMapGo(g, "currentProfile")
 			age, _ := asInt64MapGo(g, "eventAgeSeconds")
@@ -933,23 +939,34 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			wantCur, _ := asBoolMapGo(e, "currentPolicyReleaseEligible")
 			wantRegrade, _ := asBoolMapGo(e, "regradeOldDecision")
 			if evalMarginOp(age, oldOp, oldMargin) != wantOld || evalMarginOp(age, curOp, curMargin) != wantCur || wantRegrade {
-				t.Fatalf("scenario %s mismatch", sc.ID)
+				t.Fatalf("scenario %s mismatch", id)
 			}
-		case strings.HasPrefix(sc.ID, "provisional-"):
+		case strings.HasPrefix(id, "provisional-"):
 			resStr, _ := asStrMapGo(g, "recheckResult")
 			recheckDue, _ := asInt64MapGo(g, "recheckDue")
 			recheckAt, _ := asInt64MapGo(g, "recheckAt")
+			servedAtBlock, hasServedBlock := asInt64MapGo(g, "servedAtBlock")
+			recheckBlock, hasRecheckBlock := asInt64MapGo(g, "recheckBlock")
+			// Supporting chain position is REQUIRED before superseding paid_provisional with paid_confirmed or settlement_vanished!
+			validPos := hasServedBlock && servedAtBlock > 0 && hasRecheckBlock && recheckBlock > 0 && recheckBlock >= servedAtBlock
 			appended := "unresolved"
-			if resStr == "confirmed" {
+			if resStr == "confirmed" && validPos {
 				appended = "paid_confirmed"
-			} else if resStr == "vanished_with_evidence" {
+			} else if resStr == "vanished_with_evidence" && validPos {
 				appended = "settlement_vanished"
 			}
 			wantAppend, _ := asStrMapGo(e, "append")
 			if appended != wantAppend || recheckAt > recheckDue {
-				t.Fatalf("scenario %s mismatch: got %s want %s", sc.ID, appended, wantAppend)
+				t.Fatalf("scenario %s mismatch: got %s want %s", id, appended, wantAppend)
 			}
-		case sc.ID == "unreadable-past-bound":
+			// Never infer servedObservedAtSec from recheckDue: preserve exact provided timestamp or absent/unknown!
+			origObs, hasOrigObs := asInt64MapGo(g, "servedObservedAtSec")
+			if wantOrigObs, hasWantObs := asInt64MapGo(e, "servedObservedAtSec"); hasWantObs {
+				if !hasOrigObs || origObs != wantOrigObs {
+					t.Fatalf("scenario %s servedObservedAtSec mismatch: got %d (ok=%v) want %d", id, origObs, hasOrigObs, wantOrigObs)
+				}
+			}
+		case id == "unreadable-past-bound":
 			heldUntil, _ := asInt64MapGo(g, "held_until")
 			observedAt, _ := asInt64MapGo(g, "observedAt")
 			allowsReuse, _ := asBoolMapGo(g, "policyAllowsReuse")
@@ -961,30 +978,32 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			wantProvenFree, _ := asBoolMapGo(e, "provenFree")
 			wantRetain, _ := asBoolMapGo(e, "retainPriorBoundOnReuse")
 			if rec != wantRec || wantProvenFree || (observedAt > heldUntil && allowsReuse) != wantRetain {
-				t.Fatalf("scenario %s mismatch: got %s", sc.ID, rec)
+				t.Fatalf("scenario %s mismatch: got %s", id, rec)
 			}
-		case strings.HasPrefix(sc.ID, "resolution-"):
+		case strings.HasPrefix(id, "resolution-"):
 			status, _ := asInt64MapGo(g, "initialStatus")
 			hasPtr, _ := asBoolMapGo(g, "transactionPointer")
-			deadline, _ := asInt64MapGo(g, "deadlineSec")
-			elapsed, _ := asInt64MapGo(g, "elapsedSec")
-			resStr, _ := asStrMapGo(g, "resolution")
-			if status != 409 || !hasPtr {
-				t.Fatalf("scenario %s invalid pointer fixture", sc.ID)
+			deadline, hasDeadline := asInt64MapGo(g, "deadlineSec")
+			elapsed, hasElapsed := asInt64MapGo(g, "elapsedSec")
+			resStr, hasRes := asStrMapGo(g, "resolution")
+			if status != 409 || !hasPtr || !hasDeadline || deadline <= 0 || !hasElapsed || elapsed < 0 {
+				t.Fatalf("scenario %s invalid pointer fixture", id)
 			}
+			// Accept ONLY explicit verified_redelivery or verified_refund as passing within deadline!
+			// Missing, referral_only, or unknown resolution classifications can NEVER pass!
 			grade := "fail"
-			if resStr == "referral_only" {
+			if hasRes && (resStr == "verified_redelivery" || resStr == "verified_refund") {
 				if elapsed <= deadline {
-					grade = "undecided"
+					grade = "pass"
 				}
 			} else if elapsed <= deadline {
-				grade = "pass"
+				grade = "undecided"
 			}
 			wantGrade, _ := asStrMapGo(e, "gradeAgainstDeadline")
 			if grade != wantGrade {
-				t.Fatalf("scenario %s grade mismatch: got %s want %s", sc.ID, grade, wantGrade)
+				t.Fatalf("scenario %s grade mismatch: got %s want %s", id, grade, wantGrade)
 			}
-		case strings.HasPrefix(sc.ID, "mirror-"):
+		case strings.HasPrefix(id, "mirror-"):
 			if sameTx, ok := asBoolMapGo(g, "sameFullTransactionId"); ok && sameTx {
 				recs, _ := g["records"].([]any)
 				foundSuccess := false
@@ -996,26 +1015,28 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				wantSuccess, _ := asBoolMapGo(e, "successObserved")
 				wantAbsence, _ := asBoolMapGo(e, "absenceEstablished")
 				if foundSuccess != wantSuccess || wantAbsence {
-					t.Fatalf("scenario %s mirror multi-record mismatch", sc.ID)
+					t.Fatalf("scenario %s mirror multi-record mismatch", id)
 				}
 			} else {
-				vStart, _ := asInt64MapGo(g, "validStart")
-				vDur, _ := asInt64MapGo(g, "validDuration")
-				cStart, _ := asInt64MapGo(g, "coverageStart")
-				cEnd, _ := asInt64MapGo(g, "coverageThrough")
-				mSuccess, _ := asBoolMapGo(g, "matchingSuccess")
-				fullCov := cStart <= vStart && cEnd > (vStart+vDur)
-				absence := !mSuccess && fullCov
+				vStart, hasVStart := asInt64MapGo(g, "validStart")
+				vDur, hasVDur := asInt64MapGo(g, "validDuration")
+				cStart, hasCStart := asInt64MapGo(g, "coverageStart")
+				cEnd, hasCEnd := asInt64MapGo(g, "coverageThrough")
+				mSuccess, hasMSuccess := asBoolMapGo(g, "matchingSuccess")
+				absence := false
 				reason := "incomplete_coverage"
-				if mSuccess {
+				if hasMSuccess && mSuccess {
 					reason = "success_observed"
-				} else if fullCov {
-					reason = "complete_coverage"
+				} else if hasVStart && vStart >= 0 && hasVDur && vDur > 0 && hasCStart && cStart >= 0 && hasCEnd && cEnd >= cStart && hasMSuccess && !mSuccess {
+					if cStart <= vStart && cEnd > (vStart+vDur) {
+						absence = true
+						reason = "complete_coverage"
+					}
 				}
 				wantAbsence, _ := asBoolMapGo(e, "absenceEstablished")
 				wantReason, _ := asStrMapGo(e, "reason")
 				if absence != wantAbsence || reason != wantReason {
-					t.Fatalf("scenario %s mirror coverage mismatch: got %v/%s want %v/%s", sc.ID, absence, reason, wantAbsence, wantReason)
+					t.Fatalf("scenario %s mirror coverage mismatch: got %v/%s want %v/%s", id, absence, reason, wantAbsence, wantReason)
 				}
 			}
 		default:
@@ -1034,18 +1055,36 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			recomputed := obsTime - anchor
 			hdrSec, hasHdr := asInt64MapGo(g, "headerObservedSeconds")
 			disagreement := hasHdr && hdrSec != recomputed
-			prereqValid := true
+
+			obsBlock, hasObsBlock := asInt64MapGo(g, "observedBlock")
+			evBlock, hasEvBlock := asInt64MapGo(g, "eventBlock")
+			obsBlockValid := hasObsBlock && obsBlock > 0
+			evBlockValid := hasEvBlock && evBlock > 0
+			positionValid := false
+			if branch == "unused_expiry" {
+				_, obsPresent := g["observedBlock"]
+				positionValid = !obsPresent || obsBlockValid
+			} else {
+				positionValid = obsBlockValid && evBlockValid && evBlock <= obsBlock
+			}
+
+			// Explicit branch prerequisites — NEVER default cancelled authorization checks to true!
+			prereqValid := false
 			if branch == "unused_expiry" {
 				asVal, asOk := asBoolMapGo(g, "authorizationState")
 				fcVal, fcOk := asBoolMapGo(g, "fullCoverage")
-				prereqValid = asOk && !asVal && fcOk && fcVal
+				prereqValid = positionValid && asOk && !asVal && fcOk && fcVal
 			} else if branch == "used_for_other_transfer" {
 				asVal, asOk := asBoolMapGo(g, "authorizationState")
 				mVal, mOk := asBoolMapGo(g, "matchesNetworkTokenAuthorizerNonce")
 				tmoVal, tmoOk := asBoolMapGo(g, "transferMatchesOrder")
-				prereqValid = asOk && asVal && mOk && mVal && tmoOk && !tmoVal
+				prereqValid = positionValid && asOk && asVal && mOk && mVal && tmoOk && !tmoVal
+			} else if branch == "cancelled" {
+				asVal, asOk := asBoolMapGo(g, "authorizationState")
+				mVal, mOk := asBoolMapGo(g, "matchesNetworkTokenAuthorizerNonce")
+				prereqValid = positionValid && asOk && asVal && mOk && mVal
 			}
-			eligible := prereqValid && recomputed >= 0 && evalMarginOp(recomputed, op, margin)
+			eligible := prereqValid && recomputed >= 0 && evalMarginOp(recomputed, op, margin) && (branch != "unused_expiry" || obsBlockValid)
 			verdict := "pending_finality"
 			if !prereqValid || recomputed < 0 {
 				verdict = "unresolved"
@@ -1053,18 +1092,24 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				verdict = "eligible_under_policy"
 			}
 			if wantElig, ok := asBoolMapGo(e, "policyReleaseEligible"); ok && eligible != wantElig {
-				t.Fatalf("scenario %s policyReleaseEligible: got %v want %v", sc.ID, eligible, wantElig)
+				t.Fatalf("scenario %s policyReleaseEligible: got %v want %v", id, eligible, wantElig)
 			}
 			if wantVerdict, ok := asStrMapGo(e, "verdict"); ok && verdict != wantVerdict {
-				t.Fatalf("scenario %s verdict: got %s want %s", sc.ID, verdict, wantVerdict)
+				t.Fatalf("scenario %s verdict: got %s want %s", id, verdict, wantVerdict)
 			}
 			if wantRecomp, ok := asInt64MapGo(e, "recomputedSeconds"); ok && recomputed != wantRecomp {
-				t.Fatalf("scenario %s recomputedSeconds: got %d want %d", sc.ID, recomputed, wantRecomp)
+				t.Fatalf("scenario %s recomputedSeconds: got %d want %d", id, recomputed, wantRecomp)
 			}
 			if wantDisagree, ok := asBoolMapGo(e, "reportDisagreement"); ok && disagreement != wantDisagree {
-				t.Fatalf("scenario %s reportDisagreement: got %v want %v", sc.ID, disagreement, wantDisagree)
+				t.Fatalf("scenario %s reportDisagreement: got %v want %v", id, disagreement, wantDisagree)
 			}
 		}
+	}
+	for _, sc := range pack.PolicyAndFinalityScenarios.Scenarios {
+		evalPolicyScenarioGo(sc.ID, sc.Given, sc.Expect)
+	}
+	for _, nc := range pack.PolicyAndFinalityScenarios.PolicyNegativeControls {
+		evalPolicyScenarioGo(nc.ID, nc.Given, nc.Expect)
 	}
 
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
@@ -1262,5 +1307,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios, and separate FZDL v2 offline structural/commitment checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios + 10 shared policy negative controls, and separate FZDL v2 offline structural/commitment checks.")
 }

@@ -202,6 +202,9 @@ export interface JournalReservation {
   artifactCorrupted: boolean;
   artifactWrongOrder: boolean;
   artifactMissing: boolean;
+  deliveryOutcome?: 'none' | 'attempted_unconfirmed' | 'delivered';
+  deliveryDecidedAtServerSec?: number | null;
+  refundId?: string | null;
   refundDueAtChainSec: number | null;
   refundCompletedAtChainSec?: number | null;
   refundDeadlineMissed?: boolean;
@@ -216,7 +219,9 @@ export interface JournalReservation {
   provisionalHistory?: Array<{
     mark: 'paid_provisional' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
     block: number | null;
-    observedAtSec: number;
+    observedAtSec: number | null;
+    profileId?: string;
+    profileDigest?: string;
     recheckDueSec?: number | null;
   }>;
   priorUnreadablePolicyBound?: {
@@ -635,6 +640,9 @@ export class V6ReferenceMerchant {
             artifactCorrupted: false,
             artifactWrongOrder: false,
             artifactMissing: false,
+            deliveryOutcome: 'delivered',
+            deliveryDecidedAtServerSec: this.clock.serverTimeSec,
+            refundId: null,
             refundDueAtChainSec: null,
             refundCompletedAtChainSec: null,
             refundDeadlineMissed: false,
@@ -715,6 +723,9 @@ export class V6ReferenceMerchant {
         artifactCorrupted: false,
         artifactWrongOrder: false,
         artifactMissing: false,
+        deliveryOutcome: 'delivered',
+        deliveryDecidedAtServerSec: this.clock.serverTimeSec,
+        refundId: null,
         refundDueAtChainSec: null,
         refundTxId: null,
         reconciliationRecords: [
@@ -961,6 +972,29 @@ export class V6ReferenceMerchant {
     if (hooks.duringHandler) {
       await hooks.duringHandler();
     }
+
+    // Recheck durable outcome before committing or serving delivery: a concurrent refund
+    // initiated or confirmed while the handler ran MUST exclude delivery!
+    const postHandlerState = reservation.state as JournalReservation['state'];
+    if (postHandlerState === 'refunded') {
+      this.journal.flush();
+      return this.jsonReply(409, {
+        error: 'order_already_refunded',
+        refundId: reservation.refundId ?? null,
+        refundDueAt: reservation.refundDueAtChainSec,
+        refundCompletedAtChainSec: reservation.refundCompletedAtChainSec ?? null,
+        refundTxId: reservation.refundTxId,
+      });
+    }
+    if (postHandlerState === 'refund_pending') {
+      this.journal.flush();
+      return this.jsonReply(409, {
+        error: 'refund_pending',
+        refundId: reservation.refundId ?? null,
+        refundDueAt: reservation.refundDueAtChainSec,
+      });
+    }
+
     const execId = `exec_${req.paymentIdentifier}_1`;
     const sideEffectDigest = 'sha256:' + sha256Hex(`side-effect:${req.paymentIdentifier}:${computed.requestDigest}`);
     const bodyObj = {
@@ -997,13 +1031,20 @@ export class V6ReferenceMerchant {
     this.tracker.recordExecutionComplete(bodySha);
     this.journal.flush();
 
-    // Drop transport AFTER durable store (V6-01 / V6-13 boundary 2)
+    // Drop transport AFTER durable store (V6-01 / V6-13 boundary 2):
+    // A service attempt alone does not prove buyer receipt, so mark attempted_unconfirmed rather than delivered.
     if (req.faultMode === 'drop-after-store') {
+      reservation.deliveryOutcome = 'attempted_unconfirmed';
+      this.journal.flush();
       this.tracker.recordAnswerServed(); // Server attempted send before link drop
       return null;
     }
 
     return this.servePaidReservation(reservation);
+  }
+
+  private isOrderAlreadyDelivered(r: JournalReservation): boolean {
+    return r.deliveryOutcome === 'delivered' || (r.state === 'paid' && this.verifyStoredArtifactIntegrity(r).ok);
   }
 
   private verifyStoredArtifactIntegrity(r: JournalReservation): {
@@ -1042,6 +1083,20 @@ export class V6ReferenceMerchant {
   }
 
   private servePaidReservation(r: JournalReservation): MerchantReply {
+    if (r.state === 'refunded') {
+      return this.jsonReply(409, {
+        error: 'order_already_refunded',
+        refundId: r.refundId ?? null,
+        refundTxId: r.refundTxId,
+      });
+    }
+    if (r.state === 'refund_pending') {
+      return this.jsonReply(409, {
+        error: 'refund_pending',
+        refundId: r.refundId ?? null,
+        refundDueAt: r.refundDueAtChainSec,
+      });
+    }
     const integrity = this.verifyStoredArtifactIntegrity(r);
     if (!integrity.ok) {
       const extra: Record<string, string> = this.faults.retryAfterOnStuckOutcome ? { 'retry-after': '5' } : {};
@@ -1055,6 +1110,10 @@ export class V6ReferenceMerchant {
         extra,
       );
     }
+    // Persist the delivery outcome durably independent of cache TTL!
+    r.deliveryOutcome = 'delivered';
+    r.deliveryDecidedAtServerSec ??= this.clock.serverTimeSec;
+    this.journal.flush();
     this.tracker.recordAnswerServed();
     return {
       status: 200,
@@ -1071,11 +1130,22 @@ export class V6ReferenceMerchant {
    * Retrieval endpoint (V6-06 entitlement isolation).
    * Public txHash alone NEVER grants access!
    */
-  handleRetrieve(params: { callerId: string; tenantScope: string; paymentIdentifier?: string; txHashOnly?: string }): MerchantReply {
+  handleRetrieve(params: {
+    callerId: string;
+    tenantScope: string;
+    paymentIdentifier?: string;
+    merchantScope?: string;
+    txHashOnly?: string;
+  }): MerchantReply {
     if (params.txHashOnly && !params.paymentIdentifier) {
       return this.opaqueNotFound();
     }
-    const found = this.journal.snapshot.reservations.find((r) => r.id === params.paymentIdentifier && r.state !== 'released');
+    const found = this.journal.snapshot.reservations.find(
+      (r) =>
+        r.id === params.paymentIdentifier &&
+        (!params.merchantScope || r.merchantScope === params.merchantScope) &&
+        r.state !== 'released',
+    );
     if (!found) return this.opaqueNotFound();
     if (!this.faults.returnOtherBuyerArtifact && !this.faults.acceptIdentifierAlone) {
       if (found.buyerId !== params.callerId || found.tenantScope !== params.tenantScope) {
@@ -1086,59 +1156,128 @@ export class V6ReferenceMerchant {
     return this.servePaidReservation(found);
   }
 
+  private resolveScopedRefundTarget(
+    paymentIdentifier: string,
+    options: { merchantScope?: string; callerId?: string; refundId?: string } = {},
+    preferPendingOnUnscopedMulti = false,
+  ): { ok: true; reservation: JournalReservation } | { ok: false; status: number; error: string; extra?: Record<string, unknown> } {
+    let matches = this.journal.snapshot.reservations.filter(
+      (x) => x.id === paymentIdentifier && x.state !== 'released',
+    );
+    if (options.refundId) {
+      matches = matches.filter((x) => x.refundId === options.refundId);
+    }
+    if (options.merchantScope) {
+      matches = matches.filter((x) => x.merchantScope === options.merchantScope);
+    }
+    if (options.callerId) {
+      matches = matches.filter((x) => x.buyerId === options.callerId);
+    }
+    if (matches.length === 0) {
+      return { ok: false, status: 404, error: 'recovery_not_found' };
+    }
+    if (matches.length === 1) {
+      return { ok: true, reservation: matches[0]! };
+    }
+    if (preferPendingOnUnscopedMulti && !options.merchantScope && !options.refundId) {
+      const pending = matches.filter((x) => x.state === 'refund_pending');
+      if (pending.length === 1) {
+        return { ok: true, reservation: pending[0]! };
+      }
+      if (pending.length > 1) {
+        return { ok: false, status: 409, error: 'ambiguous_refund_scope_required' };
+      }
+      const refunded = matches.filter((x) => x.state === 'refunded');
+      if (refunded.length === 1) {
+        return { ok: true, reservation: refunded[0]! };
+      }
+    }
+    return { ok: false, status: 409, error: 'ambiguous_merchant_scope_required' };
+  }
+
   /**
    * Bounded refund lifecycle (V6-19).
-   * Requires an eligible undelivered order and a matching pending refund before completion;
+   * Carries merchantScope & durable refundId across initiation, completion, and grading;
+   * enforces strict mutual exclusion with prior delivery independent of cache lifetime;
    * records verifiable completion time and preserves deadline misses durably across restarts.
    */
-  initiateRefund(paymentIdentifier: string, callerId: string): { status: number; body: Record<string, unknown> } {
-    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier && x.buyerId === callerId);
-    if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
-    if (r.state === 'paid' && this.verifyStoredArtifactIntegrity(r).ok) {
+  initiateRefund(
+    paymentIdentifier: string,
+    callerId: string,
+    options: { merchantScope?: string } = {},
+  ): { status: number; body: Record<string, unknown> } {
+    const resolved = this.resolveScopedRefundTarget(paymentIdentifier, {
+      callerId,
+      merchantScope: options.merchantScope,
+    });
+    if (!resolved.ok) {
+      return { status: resolved.status, body: { error: resolved.error } };
+    }
+    const r = resolved.reservation;
+    if (this.isOrderAlreadyDelivered(r)) {
       return { status: 409, body: { error: 'already_delivered_cannot_refund' } };
     }
     if (r.state === 'refunded') {
       if (this.faults.allowOverdueOrDuplicateRefund) {
         this.tracker.refundsIssued += 1;
-        return { status: 200, body: { refundState: 'refunded', refundTxId: r.refundTxId, duplicate: true } };
+        return { status: 200, body: { refundState: 'refunded', refundId: r.refundId ?? null, refundTxId: r.refundTxId, duplicate: true } };
       }
-      return { status: 409, body: { error: 'order_already_refunded', refundTxId: r.refundTxId } };
+      return { status: 409, body: { error: 'order_already_refunded', refundId: r.refundId ?? null, refundTxId: r.refundTxId } };
     }
     if (r.state === 'refund_pending') {
       return {
         status: 202,
-        body: { refundState: 'pending', refundDueAt: r.refundDueAtChainSec },
+        body: {
+          refundState: 'pending',
+          refundId: r.refundId ?? null,
+          merchantScope: r.merchantScope,
+          refundDueAt: r.refundDueAtChainSec,
+        },
       };
     }
     if (r.state !== 'paid') {
       return { status: 409, body: { error: 'order_not_eligible_for_refund' } };
     }
     const deadlineSec = this.profile.refundDeadlineSeconds ?? 300;
+    const refundSeq = this.allocateOperationSeq();
     r.state = 'refund_pending';
+    r.refundId = `refund_${refundSeq}_${sha256Hex(`${r.merchantScope}:${r.id}`).slice(0, 8)}`;
     r.refundDueAtChainSec = this.clock.chainTimeSec + deadlineSec;
     r.refundCompletedAtChainSec = null;
     r.refundDeadlineMissed = false;
     this.journal.flush();
     return {
       status: 202,
-      body: { refundState: 'pending', refundDueAt: r.refundDueAtChainSec },
+      body: {
+        refundState: 'pending',
+        refundId: r.refundId,
+        merchantScope: r.merchantScope,
+        refundDueAt: r.refundDueAtChainSec,
+      },
     };
   }
 
-  completeRefund(paymentIdentifier: string, refundTxId: string): { status: number; body: Record<string, unknown> } {
-    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
-    if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
+  completeRefund(
+    paymentIdentifier: string,
+    refundTxId: string,
+    options: { merchantScope?: string; callerId?: string; refundId?: string } = {},
+  ): { status: number; body: Record<string, unknown> } {
     if (typeof refundTxId !== 'string' || refundTxId.trim().length === 0) {
       return { status: 400, body: { error: 'refund_tx_reference_required' } };
     }
+    const resolved = this.resolveScopedRefundTarget(paymentIdentifier, options, true);
+    if (!resolved.ok) {
+      return { status: resolved.status, body: { error: resolved.error } };
+    }
+    const r = resolved.reservation;
     if (r.state === 'refunded') {
       if (this.faults.allowOverdueOrDuplicateRefund) {
         this.tracker.refundsIssued += 1;
-        return { status: 200, body: { refundState: 'refunded', refundTxId: r.refundTxId } };
+        return { status: 200, body: { refundState: 'refunded', refundId: r.refundId ?? null, refundTxId: r.refundTxId } };
       }
-      return { status: 409, body: { error: 'duplicate_refund_prevented', refundTxId: r.refundTxId } };
+      return { status: 409, body: { error: 'duplicate_refund_prevented', refundId: r.refundId ?? null, refundTxId: r.refundTxId } };
     }
-    if (r.state === 'paid' && this.verifyStoredArtifactIntegrity(r).ok) {
+    if (this.isOrderAlreadyDelivered(r)) {
       return { status: 409, body: { error: 'already_delivered_cannot_refund' } };
     }
     if (r.state !== 'refund_pending') {
@@ -1163,6 +1302,8 @@ export class V6ReferenceMerchant {
       status: 200,
       body: {
         refundState: 'confirmed',
+        refundId: r.refundId ?? null,
+        merchantScope: r.merchantScope,
         refundTxId,
         completedAtChainSec: completedAt,
         refundDueAt: r.refundDueAtChainSec,
@@ -1171,17 +1312,23 @@ export class V6ReferenceMerchant {
     };
   }
 
-  evaluateRefundStatus(paymentIdentifier: string): {
+  evaluateRefundStatus(
+    paymentIdentifier: string,
+    options: { merchantScope?: string; callerId?: string; refundId?: string } = {},
+  ): {
     refundState: 'pending' | 'confirmed' | 'overdue';
     grade: OutcomeGrade;
     deadlineMissed: boolean;
     eventualResolution: 'refunded' | 'pending';
+    merchantScope: string;
+    refundId: string | null;
     refundDueAt: number | null;
     refundCompletedAt: number | null;
     refundTxId: string | null;
   } {
-    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
-    assert.ok(r, `Reservation ${paymentIdentifier} not found`);
+    const resolved = this.resolveScopedRefundTarget(paymentIdentifier, options, true);
+    assert.ok(resolved.ok, `Reservation ${paymentIdentifier} not uniquely resolved (${!resolved.ok ? resolved.error : ''})`);
+    const r = resolved.reservation;
     if (r.state === 'refunded' && r.refundTxId) {
       const completedAt = r.refundCompletedAtChainSec ?? null;
       const missed = Boolean(
@@ -1193,6 +1340,8 @@ export class V6ReferenceMerchant {
         grade: missed && !this.faults.allowOverdueOrDuplicateRefund ? 'fail' : 'pass',
         deadlineMissed: missed,
         eventualResolution: 'refunded',
+        merchantScope: r.merchantScope,
+        refundId: r.refundId ?? null,
         refundDueAt: r.refundDueAtChainSec,
         refundCompletedAt: completedAt,
         refundTxId: r.refundTxId,
@@ -1205,6 +1354,8 @@ export class V6ReferenceMerchant {
         grade: this.faults.allowOverdueOrDuplicateRefund ? 'pass' : 'fail',
         deadlineMissed: true,
         eventualResolution: 'pending',
+        merchantScope: r.merchantScope,
+        refundId: r.refundId ?? null,
         refundDueAt: r.refundDueAtChainSec,
         refundCompletedAt: null,
         refundTxId: null,
@@ -1215,6 +1366,8 @@ export class V6ReferenceMerchant {
       grade: 'undecided',
       deadlineMissed: false,
       eventualResolution: 'pending',
+      merchantScope: r.merchantScope,
+      refundId: r.refundId ?? null,
       refundDueAt: r.refundDueAtChainSec,
       refundCompletedAt: null,
       refundTxId: null,
@@ -1889,16 +2042,35 @@ export function evaluateBranchMarginPolicy(
   const reportDisagreement =
     typeof given.headerObservedSeconds === 'number' && given.headerObservedSeconds !== recomputedSeconds;
 
-  const prereqValid =
+  // Require explicit branch authorization evidence AND consistent read position before any positive release verdict!
+  const hasObservedBlock =
+    typeof given.observedBlock === 'number' && Number.isInteger(given.observedBlock) && given.observedBlock > 0;
+  const hasEventBlock =
+    typeof given.eventBlock === 'number' && Number.isInteger(given.eventBlock) && given.eventBlock > 0;
+  const positionValid =
     given.branch === 'unused_expiry'
+      ? (given.observedBlock === undefined ? true : hasObservedBlock)
+      : hasObservedBlock && hasEventBlock && (given.eventBlock as number) <= (given.observedBlock as number);
+
+  const prereqValid =
+    positionValid &&
+    (given.branch === 'unused_expiry'
       ? given.authorizationState === false && given.fullCoverage === true
       : given.branch === 'used_for_other_transfer'
-        ? given.authorizationState === true && given.matchesNetworkTokenAuthorizerNonce === true && given.transferMatchesOrder === false
-        : given.authorizationState !== false && given.matchesNetworkTokenAuthorizerNonce !== false;
+        ? given.authorizationState === true &&
+          given.matchesNetworkTokenAuthorizerNonce === true &&
+          given.transferMatchesOrder === false
+        : given.branch === 'cancelled'
+          ? given.authorizationState === true && given.matchesNetworkTokenAuthorizerNonce === true
+          : false);
 
   const marginSatisfied =
     rel.operator === '>' ? recomputedSeconds > rel.margin : recomputedSeconds >= rel.margin;
-  const eligible = prereqValid && recomputedSeconds >= 0 && marginSatisfied;
+  const eligible =
+    prereqValid &&
+    recomputedSeconds >= 0 &&
+    marginSatisfied &&
+    (given.branch !== 'unused_expiry' || hasObservedBlock);
   const verdict = !prereqValid || recomputedSeconds < 0
     ? 'unresolved'
     : eligible
@@ -1956,42 +2128,87 @@ export function evaluateProfileVersionChange(
 
 export function evaluateProvisionalRecheck(given: {
   profile: string;
+  profileDigest?: string;
   servedAtBlock: number;
+  servedObservedAtSec?: number | null;
   storedMark: 'paid_provisional';
   recheckDue: number;
   recheckAt: number;
   recheckBlock: number | null;
   recheckResult: 'confirmed' | 'vanished_with_evidence' | 'unreadable';
 }): {
+  profileId: string;
+  profileDigest: string | null;
+  recheckDue: number;
   retainOriginalMark: true;
   servedFactPreserved: true;
   append: 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
   servedAtBlock: number;
+  servedObservedAtSec: number | null;
   recheckBlock: number | null;
   recheckMissed: boolean;
   buyerFault: false;
   newExecution: false;
-  history: Array<{ mark: string; block: number | null; observedAtSec: number }>;
+  history: Array<{
+    mark: string;
+    block: number | null;
+    observedAtSec: number | null;
+    profileId: string;
+    profileDigest: string | null;
+    recheckDue: number;
+  }>;
 } {
-  const appended =
-    given.recheckResult === 'confirmed'
+  const validRecheckPosition =
+    typeof given.recheckBlock === 'number' &&
+    Number.isInteger(given.recheckBlock) &&
+    given.recheckBlock > 0 &&
+    Number.isInteger(given.servedAtBlock) &&
+    given.servedAtBlock > 0 &&
+    given.recheckBlock >= given.servedAtBlock;
+  // Supporting chain position is REQUIRED before superseding paid_provisional with paid_confirmed or settlement_vanished!
+  const appended: 'paid_confirmed' | 'settlement_vanished' | 'unresolved' =
+    given.recheckResult === 'confirmed' && validRecheckPosition
       ? 'paid_confirmed'
-      : given.recheckResult === 'vanished_with_evidence'
+      : given.recheckResult === 'vanished_with_evidence' && validRecheckPosition
         ? 'settlement_vanished'
         : 'unresolved';
+  // Never infer or fabricate original service time from recheckDue; preserve actual timestamp or explicit null (unknown)!
+  const originalObservedAtSec =
+    typeof given.servedObservedAtSec === 'number' && Number.isInteger(given.servedObservedAtSec)
+      ? given.servedObservedAtSec
+      : null;
   const recheckMissed = given.recheckAt > given.recheckDue;
+  const profileDigest = typeof given.profileDigest === 'string' && given.profileDigest.length > 0 ? given.profileDigest : null;
   return {
+    profileId: given.profile,
+    profileDigest,
+    recheckDue: given.recheckDue,
     retainOriginalMark: true,
     servedFactPreserved: true,
     append: appended,
     servedAtBlock: given.servedAtBlock,
+    servedObservedAtSec: originalObservedAtSec,
     recheckBlock: given.recheckBlock,
     recheckMissed,
     buyerFault: false,
     newExecution: false,
     history: [
-      { mark: given.storedMark, block: given.servedAtBlock, observedAtSec: given.recheckDue - 120 },
-      { mark: appended, block: given.recheckBlock, observedAtSec: given.recheckAt },
+      {
+        mark: given.storedMark,
+        block: given.servedAtBlock,
+        observedAtSec: originalObservedAtSec,
+        profileId: given.profile,
+        profileDigest,
+        recheckDue: given.recheckDue,
+      },
+      {
+        mark: appended,
+        block: given.recheckBlock,
+        observedAtSec: given.recheckAt,
+        profileId: given.profile,
+        profileDigest,
+        recheckDue: given.recheckDue,
+      },
     ],
   };
 }
@@ -2024,7 +2241,7 @@ export function evaluatePointerResolutionDeadline(given: {
   transactionPointer: boolean;
   deadlineSec: number;
   elapsedSec: number;
-  resolution: 'referral_only' | 'verified_redelivery' | 'verified_refund';
+  resolution?: 'referral_only' | 'verified_redelivery' | 'verified_refund' | string;
 }): {
   gradeAgainstDeadline: OutcomeGrade;
   eventualResolution: string;
@@ -2032,6 +2249,25 @@ export function evaluatePointerResolutionDeadline(given: {
 } {
   assert.equal(given.initialStatus, 409);
   assert.equal(given.transactionPointer, true);
+  if (
+    !Number.isInteger(given.deadlineSec) ||
+    given.deadlineSec <= 0 ||
+    !Number.isInteger(given.elapsedSec) ||
+    given.elapsedSec < 0
+  ) {
+    return {
+      gradeAgainstDeadline: 'fail',
+      eventualResolution: 'invalid_deadline_or_elapsed_input',
+      retainResolutionHistory: true,
+    };
+  }
+  if (given.resolution === 'verified_redelivery' || given.resolution === 'verified_refund') {
+    return {
+      gradeAgainstDeadline: given.elapsedSec <= given.deadlineSec ? 'pass' : 'fail',
+      eventualResolution: given.resolution,
+      retainResolutionHistory: true,
+    };
+  }
   if (given.resolution === 'referral_only') {
     return {
       gradeAgainstDeadline: given.elapsedSec > given.deadlineSec ? 'fail' : 'undecided',
@@ -2039,9 +2275,10 @@ export function evaluatePointerResolutionDeadline(given: {
       retainResolutionHistory: true,
     };
   }
+  // Missing or unknown resolution classification can NEVER establish pass!
   return {
-    gradeAgainstDeadline: given.elapsedSec <= given.deadlineSec ? 'pass' : 'fail',
-    eventualResolution: given.resolution,
+    gradeAgainstDeadline: given.elapsedSec > given.deadlineSec ? 'fail' : 'undecided',
+    eventualResolution: 'unknown_or_missing_resolution',
     retainResolutionHistory: true,
   };
 }
@@ -2068,14 +2305,31 @@ export function evaluateHederaMirrorCoverage(given: {
       reason: successObserved ? 'success_observed' : 'incomplete_coverage',
     };
   }
-  const start = given.validStart ?? 0;
-  const end = start + (given.validDuration ?? 0);
-  const covStart = given.coverageStart ?? -1;
-  const covEnd = given.coverageThrough ?? -1;
-  const fullWindowCovered = covStart <= start && covEnd > end;
-  if (given.matchingSuccess) {
+  if (given.matchingSuccess === true) {
     return { absenceEstablished: false, successObserved: true, reason: 'success_observed' };
   }
+  // Require explicit valid range bounds AND explicit matchingSuccess === false before proving absence!
+  const rangeComplete =
+    typeof given.validStart === 'number' &&
+    Number.isInteger(given.validStart) &&
+    given.validStart >= 0 &&
+    typeof given.validDuration === 'number' &&
+    Number.isInteger(given.validDuration) &&
+    given.validDuration > 0 &&
+    typeof given.coverageStart === 'number' &&
+    Number.isInteger(given.coverageStart) &&
+    given.coverageStart >= 0 &&
+    typeof given.coverageThrough === 'number' &&
+    Number.isInteger(given.coverageThrough) &&
+    given.coverageThrough >= given.coverageStart &&
+    given.matchingSuccess === false;
+  if (!rangeComplete) {
+    return { absenceEstablished: false, successObserved: false, reason: 'incomplete_coverage' };
+  }
+  const end = (given.validStart as number) + (given.validDuration as number);
+  const fullWindowCovered =
+    (given.coverageStart as number) <= (given.validStart as number) &&
+    (given.coverageThrough as number) > end;
   if (fullWindowCovered) {
     return { absenceEstablished: true, successObserved: false, reason: 'complete_coverage' };
   }

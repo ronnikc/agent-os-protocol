@@ -1714,7 +1714,8 @@
         "V6-15.eip3009-settlement-association",
         "V6-15.eip3009-no-auto-repay-on-release",
         "V6-15.restart-merchant-scope-and-history-preservation",
-        "V6-15.policy-finality-28-scenarios"
+        "V6-15.policy-finality-28-scenarios",
+        "V6-15.policy-negative-controls-and-provisional-history"
       ],
       "expectedOutcomes": [
         "pass",
@@ -1876,7 +1877,8 @@
         "V6-19.late-completion-preserves-deadline-failure-across-restart",
         "V6-19.completion-requires-pending-refund-and-undelivered-order",
         "V6-19.duplicate-refund-prevented",
-        "V6-19.payment-reobservation-preserves-refund-state"
+        "V6-19.payment-reobservation-preserves-refund-state",
+        "V6-19.delivery-refund-mutual-exclusion-and-merchant-scope"
       ],
       "expectedOutcomes": [
         "pass",
@@ -2669,6 +2671,177 @@
         "expect": {
           "successObserved": true,
           "absenceEstablished": false
+        }
+      }
+    ],
+    "policyNegativeControls": [
+      {
+        "id": "cancelled-missing-authorization-evidence",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999939
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "unresolved",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "cancelled-event-beyond-read-position",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "eventBlock": 45000001,
+          "eventBlockTime": 1799999939,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "unresolved",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "cancelled-explicit-wrong-nonce",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "cancelled",
+          "observedBlock": 45000000,
+          "observedBlockTime": 1800000000,
+          "headerObservedSeconds": 61,
+          "eventBlock": 44999999,
+          "eventBlockTime": 1799999939,
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": false
+        },
+        "expect": {
+          "policyReleaseEligible": false,
+          "verdict": "unresolved",
+          "deliverOriginal": false
+        }
+      },
+      {
+        "id": "mirror-missing-coverage-start",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "validStart": 0,
+          "validDuration": 300,
+          "coverageThrough": 301,
+          "matchingSuccess": false
+        },
+        "expect": {
+          "absenceEstablished": false,
+          "reason": "incomplete_coverage"
+        }
+      },
+      {
+        "id": "mirror-missing-matching-success",
+        "given": {
+          "profile": "demo-hedera-v1",
+          "validStart": 0,
+          "validDuration": 300,
+          "coverageStart": 0,
+          "coverageThrough": 301
+        },
+        "expect": {
+          "absenceEstablished": false,
+          "reason": "incomplete_coverage"
+        }
+      },
+      {
+        "id": "resolution-missing-classification-90",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 90
+        },
+        "expect": {
+          "gradeAgainstDeadline": "undecided",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "resolution-unknown-classification-301",
+        "given": {
+          "initialStatus": 409,
+          "transactionPointer": true,
+          "deadlineSec": 300,
+          "elapsedSec": 301,
+          "resolution": "unverified_claim"
+        },
+        "expect": {
+          "gradeAgainstDeadline": "fail",
+          "retainResolutionHistory": true
+        }
+      },
+      {
+        "id": "provisional-missing-recheck-position-confirmed",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": null,
+          "recheckResult": "confirmed"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "unresolved",
+          "buyerFault": false,
+          "newExecution": false
+        }
+      },
+      {
+        "id": "provisional-missing-recheck-position-vanished",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": null,
+          "recheckResult": "vanished_with_evidence"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "unresolved",
+          "buyerFault": false,
+          "newExecution": false
+        }
+      },
+      {
+        "id": "provisional-deadline-change-preserves-served-time",
+        "given": {
+          "profile": "demo-evm-v1",
+          "servedAtBlock": 45000000,
+          "servedObservedAtSec": 1800000000,
+          "storedMark": "paid_provisional",
+          "recheckDue": 1800000120,
+          "recheckAt": 1800000120,
+          "recheckBlock": 45000070,
+          "recheckResult": "confirmed"
+        },
+        "expect": {
+          "retainOriginalMark": true,
+          "servedFactPreserved": true,
+          "append": "paid_confirmed",
+          "servedObservedAtSec": 1800000000,
+          "buyerFault": false,
+          "newExecution": false
         }
       }
     ]
