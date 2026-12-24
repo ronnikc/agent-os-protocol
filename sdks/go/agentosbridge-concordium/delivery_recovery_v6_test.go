@@ -631,13 +631,23 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				ExecutionMode string         `json:"executionMode"`
 				Observed      map[string]any `json:"observed"`
 			} `json:"agentOsFizzlTestnet"`
+			FizzlBaseMarginObservations struct {
+				ExecutionMode                       string         `json:"executionMode"`
+				EvidenceSource                      string         `json:"evidenceSource"`
+				ObservationsSHA256Lf                string         `json:"observationsSha256Lf"`
+				CountedAsAgentOsResult              bool           `json:"countedAsAgentOsResult"`
+				CountsTowardIndependentRecoveryRuns bool           `json:"countsTowardIndependentRecoveryRuns"`
+				AdditionalLiveRecoveryCases         int            `json:"additionalLiveRecoveryCases"`
+				Observed                            map[string]any `json:"observed"`
+				Qualifications                      []string       `json:"qualifications"`
+			} `json:"fizzlBaseMarginObservations"`
 			SelliksssClearanceComparison struct {
 				CountedAsAgentOsResult bool `json:"countedAsAgentOsResult"`
 			} `json:"selliksssClearanceComparison"`
 		} `json:"evidenceCatalog"`
 		PolicyAndFinalityScenarios struct {
-			Status   string                    `json:"status"`
-			Policies map[string]map[string]any `json:"policies"`
+			Status    string                    `json:"status"`
+			Policies  map[string]map[string]any `json:"policies"`
 			Scenarios []struct {
 				ID     string         `json:"id"`
 				Given  map[string]any `json:"given"`
@@ -648,6 +658,16 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Given  map[string]any `json:"given"`
 				Expect map[string]any `json:"expect"`
 			} `json:"policyNegativeControls"`
+			ThisPaymentComparisons []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"thisPaymentComparisons"`
+			ThisPaymentNegativeControls []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"thisPaymentNegativeControls"`
 		} `json:"policyAndFinalityScenarios"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
@@ -740,6 +760,26 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	}
 	if pack.EvidenceCatalog.SelliksssClearanceComparison.CountedAsAgentOsResult {
 		t.Fatalf("Selliksss external comparison must never count as Agent OS result")
+	}
+	baseCat := pack.EvidenceCatalog.FizzlBaseMarginObservations
+	if baseCat.ExecutionMode != "captured-public-evidence" ||
+		baseCat.CountedAsAgentOsResult ||
+		baseCat.CountsTowardIndependentRecoveryRuns ||
+		baseCat.AdditionalLiveRecoveryCases != 0 ||
+		len(baseCat.Qualifications) != 5 {
+		t.Fatalf("fizzlBaseMarginObservations catalog metadata violated: %+v", baseCat)
+	}
+	for _, nullKey := range []string{"exactTransferSelected", "intendedTerms", "buyerReceipt"} {
+		val, present := baseCat.Observed[nullKey]
+		if !present || val != nil {
+			t.Fatalf("fizzlBaseMarginObservations.observed.%s must be JSON null, got %#v", nullKey, val)
+		}
+	}
+	if durableRecheck, ok := asBoolMapGo(baseCat.Observed, "durableRecheckEstablished"); !ok || durableRecheck {
+		t.Fatalf("fizzlBaseMarginObservations.observed.durableRecheckEstablished must be false")
+	}
+	if addedLive, ok := asInt64MapGo(baseCat.Observed, "liveRecoveryCasesAdded"); !ok || addedLive != 0 {
+		t.Fatalf("fizzlBaseMarginObservations.observed.liveRecoveryCasesAdded must be 0")
 	}
 
 	// 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9; stop >10)
@@ -1112,6 +1152,519 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		evalPolicyScenarioGo(nc.ID, nc.Given, nc.Expect)
 	}
 
+	// 6c. Dedicated this_payment comparisons (10) & fail-closed negative controls (8) in Go
+	type thisPaymentEvalResult struct {
+		recomputedSeconds              int64
+		reportDisagreement             bool
+		marginSatisfied                bool
+		verdict                        string
+		exactTransferSelectionVerified bool
+		policyReleaseEligible          bool
+		provesProtocolFinality         bool
+		establishesDurableRecheck      bool
+		establishesBuyerReceipt        bool
+	}
+	evalThisPaymentGo := func(g map[string]any) thisPaymentEvalResult {
+		profName, _ := asStrMapGo(g, "profile")
+		pol := pack.PolicyAndFinalityScenarios.Policies[profName]
+		if pol == nil {
+			t.Fatalf("missing rail policy %s", profName)
+		}
+		if err := validateRailPolicyV6Go(pol); err != nil {
+			t.Fatalf("invalid rail policy %s: %v", profName, err)
+		}
+		rel := pol["release"].(map[string]any)
+		op, _ := asStrMapGo(rel, "operator")
+		margin, _ := asInt64MapGo(rel, "margin")
+
+		branch, _ := asStrMapGo(g, "branch")
+		obsTime, hasObsTime := asInt64MapGo(g, "observedBlockTime")
+		evTime, hasEvTime := asInt64MapGo(g, "eventBlockTime")
+		mode := "full_payment_match"
+		if rawMode, exists := g["comparisonMode"]; exists {
+			if s, ok := rawMode.(string); ok {
+				mode = s
+			} else {
+				mode = "invalid"
+			}
+		}
+		if branch != "this_payment" || !hasObsTime || !hasEvTime {
+			return thisPaymentEvalResult{
+				recomputedSeconds:  -1,
+				reportDisagreement: true,
+				verdict:            "unresolved",
+			}
+		}
+		recomputed := obsTime - evTime
+		hdrSec, hasHdr := asInt64MapGo(g, "headerObservedSeconds")
+		disagreement := hasHdr && hdrSec != recomputed
+
+		obsBlock, hasObsBlock := asInt64MapGo(g, "observedBlock")
+		evBlock, hasEvBlock := asInt64MapGo(g, "eventBlock")
+		positionValid := hasObsBlock && obsBlock > 0 && hasEvBlock && evBlock > 0 && evBlock <= obsBlock
+
+		prereqValid := false
+		if positionValid {
+			if mode == "full_payment_match" {
+				asVal, asOk := asBoolMapGo(g, "authorizationState")
+				mVal, mOk := asBoolMapGo(g, "matchesNetworkTokenAuthorizerNonce")
+				tmoVal, tmoOk := asBoolMapGo(g, "transferMatchesOrder")
+				prereqValid = asOk && asVal && mOk && mVal && tmoOk && tmoVal
+			} else if mode == "arithmetic_time_only" {
+				checkOptTrue := func(key string) bool {
+					raw, exists := g[key]
+					if !exists {
+						return true
+					}
+					b, ok := raw.(bool)
+					return ok && b
+				}
+				prereqValid = checkOptTrue("authorizationState") &&
+					checkOptTrue("matchesNetworkTokenAuthorizerNonce") &&
+					checkOptTrue("transferMatchesOrder")
+			}
+		}
+
+		unresolved := !prereqValid || recomputed < 0
+		rawMargin := evalMarginOp(recomputed, op, margin)
+		verdict := "unresolved"
+		if !unresolved {
+			if rawMargin {
+				verdict = "paid"
+			} else {
+				verdict = "paid_provisional"
+			}
+		}
+		return thisPaymentEvalResult{
+			recomputedSeconds:              recomputed,
+			reportDisagreement:             disagreement,
+			marginSatisfied:                !unresolved && rawMargin,
+			verdict:                        verdict,
+			exactTransferSelectionVerified: !unresolved && mode == "full_payment_match",
+			policyReleaseEligible:          false,
+			provesProtocolFinality:         false,
+			establishesDurableRecheck:      false,
+			establishesBuyerReceipt:        false,
+		}
+	}
+	if len(pack.PolicyAndFinalityScenarios.ThisPaymentComparisons) != 10 {
+		t.Fatalf("expected 10 thisPaymentComparisons, got %d", len(pack.PolicyAndFinalityScenarios.ThisPaymentComparisons))
+	}
+	if len(pack.PolicyAndFinalityScenarios.ThisPaymentNegativeControls) != 8 {
+		t.Fatalf("expected 8 thisPaymentNegativeControls, got %d", len(pack.PolicyAndFinalityScenarios.ThisPaymentNegativeControls))
+	}
+	checkThisPaymentCase := func(id string, g map[string]any, e map[string]any) {
+		res := evalThisPaymentGo(g)
+		if res.policyReleaseEligible || res.provesProtocolFinality || res.establishesDurableRecheck || res.establishesBuyerReceipt {
+			t.Fatalf("this_payment %s violated non-release/non-finality/non-recheck/non-receipt invariant", id)
+		}
+		if w, ok := asInt64MapGo(e, "recomputedSeconds"); ok && res.recomputedSeconds != w {
+			t.Fatalf("this_payment %s recomputedSeconds: got %d want %d", id, res.recomputedSeconds, w)
+		}
+		if w, ok := asBoolMapGo(e, "reportDisagreement"); ok && res.reportDisagreement != w {
+			t.Fatalf("this_payment %s reportDisagreement: got %v want %v", id, res.reportDisagreement, w)
+		}
+		if w, ok := asBoolMapGo(e, "marginSatisfied"); ok && res.marginSatisfied != w {
+			t.Fatalf("this_payment %s marginSatisfied: got %v want %v", id, res.marginSatisfied, w)
+		}
+		if w, ok := asStrMapGo(e, "verdict"); ok && res.verdict != w {
+			t.Fatalf("this_payment %s verdict: got %s want %s", id, res.verdict, w)
+		}
+		if w, ok := asBoolMapGo(e, "exactTransferSelectionVerified"); ok && res.exactTransferSelectionVerified != w {
+			t.Fatalf("this_payment %s exactTransferSelectionVerified: got %v want %v", id, res.exactTransferSelectionVerified, w)
+		}
+	}
+	for _, sc := range pack.PolicyAndFinalityScenarios.ThisPaymentComparisons {
+		checkThisPaymentCase(sc.ID, sc.Given, sc.Expect)
+	}
+	for _, nc := range pack.PolicyAndFinalityScenarios.ThisPaymentNegativeControls {
+		checkThisPaymentCase(nc.ID, nc.Given, nc.Expect)
+	}
+
+	// 6d. Separate offline Base Mainnet margin observations evidence verification (8 blocks, 3 authState=false, 7 margins, 5 qualifications)
+	baseEvDir := filepath.Join(specDir, "evidence", "base-margin-2026-12-24")
+	var baseManifest struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                       string `json:"executionMode"`
+			CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+			CountedAsAgentOsResult              bool   `json:"countedAsAgentOsResult"`
+			AdditionalLiveRecoveryCases         int    `json:"additionalLiveRecoveryCases"`
+		} `json:"evidenceClassification"`
+		PreparedAtUtc string `json:"preparedAtUtc"`
+		Source        struct {
+			ReferenceComment string `json:"referenceComment"`
+			V6EnginePin      string `json:"v6EnginePin"`
+		} `json:"source"`
+		PinnedRailPolicy struct {
+			PolicyID         string `json:"policyId"`
+			PolicyDigest     string `json:"policyDigest"`
+			Network          string `json:"network"`
+			Contract         string `json:"contract"`
+			ThresholdSeconds int64  `json:"thresholdSeconds"`
+			Operator         string `json:"operator"`
+		} `json:"pinnedRailPolicy"`
+		ExpectedCounts struct {
+			BlockObservations                       int   `json:"blockObservations"`
+			TimestampAgreements                     int   `json:"timestampAgreements"`
+			AuthorizationStateReads                 int   `json:"authorizationStateReads"`
+			AuthorizationStateFalseCount            int   `json:"authorizationStateFalseCount"`
+			ReportedHeaderRows                      int   `json:"reportedHeaderRows"`
+			MarginComparisons                       int   `json:"marginComparisons"`
+			ReleaseComparisons                      int   `json:"releaseComparisons"`
+			ThisPaymentComparisons                  int   `json:"thisPaymentComparisons"`
+			ReferenceEventBlock                     int64 `json:"referenceEventBlock"`
+			ReferenceEventBlockTimestamp            int64 `json:"referenceEventBlockTimestamp"`
+			ReferenceEventBlockAuthorizationUsedCnt int   `json:"referenceEventBlockAuthorizationUsedCount"`
+			ReferenceEventBlockMatchingTransfers    int   `json:"referenceEventBlockMatchingTransfers"`
+			ExpiryValidBefore                       int64 `json:"expiryValidBefore"`
+			QualificationsCount                     int   `json:"qualificationsCount"`
+		} `json:"expectedCounts"`
+		ClaimSeparation         map[string]bool `json:"claimSeparation"`
+		PreservedQualifications []string        `json:"preservedQualifications"`
+		Files                   map[string]struct {
+			SHA256 string `json:"sha256"`
+			Bytes  int    `json:"bytes"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, baseEvDir, "manifest.json")), &baseManifest); err != nil {
+		t.Fatalf("parse base-margin manifest: %v", err)
+	}
+	if baseManifest.Schema != "agent-os-x402-base-margin-observations/v1" ||
+		baseManifest.EvidenceClassification.ExecutionMode != "captured-public-evidence" ||
+		baseManifest.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		baseManifest.EvidenceClassification.CountedAsAgentOsResult ||
+		baseManifest.EvidenceClassification.AdditionalLiveRecoveryCases != 0 {
+		t.Fatalf("base-margin manifest classification violated: %+v", baseManifest.EvidenceClassification)
+	}
+	for fname, meta := range baseManifest.Files {
+		raw := []byte(readUtf8LfGo(t, baseEvDir, fname))
+		if len(raw) != meta.Bytes || sha256HexBytesGo(raw) != meta.SHA256 {
+			t.Fatalf("base-margin file %s integrity mismatch", fname)
+		}
+		if fname == "observations.json" && meta.SHA256 != baseCat.ObservationsSHA256Lf {
+			t.Fatalf("base-margin observations.json SHA-256 differs from v6 catalog")
+		}
+	}
+	var baseObs struct {
+		PreparedAtUtc string `json:"preparedAtUtc"`
+		Source        string `json:"source"`
+		Network       string `json:"network"`
+		Contract      string `json:"contract"`
+		V6Engine      string `json:"v6Engine"`
+		Profile       string `json:"profile"`
+		Comparison    struct {
+			ThresholdSeconds int64  `json:"thresholdSeconds"`
+			Operator         string `json:"operator"`
+		} `json:"comparison"`
+		ExpiryInput struct {
+			Address     string `json:"address"`
+			Nonce       string `json:"nonce"`
+			ValidBefore int64  `json:"validBefore"`
+		} `json:"expiryInput"`
+		ReferenceEventBlock int64 `json:"referenceEventBlock"`
+		BlockObservations   []struct {
+			Height                            int64  `json:"height"`
+			Timestamp                         int64  `json:"timestamp"`
+			Reported                          int64  `json:"reported"`
+			Agrees                            bool   `json:"agrees"`
+			BlockHash                         string `json:"blockHash"`
+			AuthorizationState                *bool  `json:"authorizationState"`
+			AuthorizationUsedCount            *int   `json:"authorizationUsedCount"`
+			WithMatchingTransferInTransaction *int   `json:"withMatchingTransferInTransaction"`
+		} `json:"blockObservations"`
+		ReportedHeaderFields []struct {
+			Branch          string `json:"branch"`
+			Verdict         string `json:"verdict"`
+			Network         string `json:"network"`
+			Block           int64  `json:"block"`
+			BlockTime       int64  `json:"block-time"`
+			MarginSeconds   int64  `json:"margin-seconds"`
+			ObservedSeconds int64  `json:"observed-seconds"`
+		} `json:"reportedHeaderFields"`
+		Comparisons []struct {
+			Branch   string `json:"branch"`
+			Height   int64  `json:"height"`
+			Anchor   int64  `json:"anchor"`
+			Age      int64  `json:"age"`
+			Reported string `json:"reported"`
+			Computed string `json:"computed"`
+		} `json:"comparisons"`
+		Qualifications []string `json:"qualifications"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, baseEvDir, "observations.json")), &baseObs); err != nil {
+		t.Fatalf("parse base-margin observations.json: %v", err)
+	}
+	demoV1Digest, _ := asStrMapGo(pack.PolicyAndFinalityScenarios.Policies[baseObs.Profile], "policyDigest")
+	if demoV1Digest != baseManifest.PinnedRailPolicy.PolicyDigest ||
+		baseObs.PreparedAtUtc != baseManifest.PreparedAtUtc ||
+		baseObs.Source != baseManifest.Source.ReferenceComment ||
+		baseObs.V6Engine != baseManifest.Source.V6EnginePin ||
+		baseObs.Network != baseManifest.PinnedRailPolicy.Network ||
+		baseObs.Contract != baseManifest.PinnedRailPolicy.Contract ||
+		baseObs.ExpiryInput.Address != "0x2e4f4a4fcef47bdf5fe6587c171b251a126abe64" ||
+		baseObs.ExpiryInput.Nonce != "0xebd4465b96495175d62c713e5c68764402dd4b864c9c6bc985d41f81ce53b7c2" ||
+		baseObs.ExpiryInput.ValidBefore != baseManifest.ExpectedCounts.ExpiryValidBefore ||
+		baseObs.ReferenceEventBlock != baseManifest.ExpectedCounts.ReferenceEventBlock {
+		t.Fatalf("base-margin metadata or policy digest pin mismatch")
+	}
+	blockHashRe := regexp.MustCompile(`^0x[0-9a-f]{64}$`)
+	if len(baseObs.BlockObservations) != baseManifest.ExpectedCounts.BlockObservations {
+		t.Fatalf("expected 8 blockObservations, got %d", len(baseObs.BlockObservations))
+	}
+	type obsBlk struct {
+		height    int64
+		timestamp int64
+		authState *bool
+		authUsed  *int
+		matchTx   *int
+	}
+	blkMap := make(map[int64]obsBlk, 8)
+	authFalseHeights := make([]int64, 0, 3)
+	for _, b := range baseObs.BlockObservations {
+		if b.Height <= 0 || !blockHashRe.MatchString(b.BlockHash) || b.Timestamp != b.Reported || !b.Agrees {
+			t.Fatalf("invalid block observation at height %d", b.Height)
+		}
+		if _, dup := blkMap[b.Height]; dup {
+			t.Fatalf("duplicate block height %d", b.Height)
+		}
+		if b.AuthorizationState != nil {
+			if *b.AuthorizationState {
+				t.Fatalf("expected authorizationState=false at height %d", b.Height)
+			}
+			authFalseHeights = append(authFalseHeights, b.Height)
+		}
+		blkMap[b.Height] = obsBlk{
+			height:    b.Height,
+			timestamp: b.Timestamp,
+			authState: b.AuthorizationState,
+			authUsed:  b.AuthorizationUsedCount,
+			matchTx:   b.WithMatchingTransferInTransaction,
+		}
+	}
+	if len(authFalseHeights) != baseManifest.ExpectedCounts.AuthorizationStateFalseCount ||
+		authFalseHeights[0] != 74504400 || authFalseHeights[1] != 74504405 || authFalseHeights[2] != 74504410 {
+		t.Fatalf("unexpected authorizationState=false heights: %v", authFalseHeights)
+	}
+	refBlk, ok := blkMap[baseObs.ReferenceEventBlock]
+	if !ok || refBlk.timestamp != baseManifest.ExpectedCounts.ReferenceEventBlockTimestamp ||
+		refBlk.authUsed == nil || *refBlk.authUsed != 2 ||
+		refBlk.matchTx == nil || *refBlk.matchTx != 2 {
+		t.Fatalf("reference event block %d verification failed: %+v", baseObs.ReferenceEventBlock, refBlk)
+	}
+	if len(baseObs.ReportedHeaderFields) != 7 || len(baseObs.Comparisons) != 7 {
+		t.Fatalf("expected 7 reported header rows and 7 comparisons")
+	}
+	relCount, tpCount := 0, 0
+	for i, cmp := range baseObs.Comparisons {
+		hdr := baseObs.ReportedHeaderFields[i]
+		blk, exists := blkMap[cmp.Height]
+		if !exists {
+			t.Fatalf("missing block %d for comparison[%d]", cmp.Height, i)
+		}
+		wantAnchor := refBlk.timestamp
+		if cmp.Branch == "expired" {
+			wantAnchor = baseObs.ExpiryInput.ValidBefore
+		}
+		recomp := blk.timestamp - wantAnchor
+		if hdr.Branch != cmp.Branch || hdr.Block != cmp.Height || hdr.BlockTime != blk.timestamp ||
+			hdr.Network != baseObs.Network || hdr.MarginSeconds != 60 || hdr.ObservedSeconds != cmp.Age ||
+			hdr.Verdict != cmp.Reported || cmp.Reported != cmp.Computed ||
+			cmp.Anchor != wantAnchor || recomp != cmp.Age {
+			t.Fatalf("margin row %d (%s) cross-check failed", i, cmp.Branch)
+		}
+		switch cmp.Branch {
+		case "expired":
+			relCount++
+			if blk.authState == nil || *blk.authState {
+				t.Fatalf("expired row %d requires authorizationState=false", i)
+			}
+			wantVerdict := "pending_finality"
+			if cmp.Age > 60 {
+				wantVerdict = "eligible_under_policy"
+			}
+			evalPolicyScenarioGo(fmt.Sprintf("captured-expired-%d", cmp.Height), map[string]any{
+				"profile":               baseObs.Profile,
+				"branch":                "unused_expiry",
+				"observedBlock":         float64(blk.height),
+				"observedBlockTime":     float64(blk.timestamp),
+				"headerObservedSeconds": float64(hdr.ObservedSeconds),
+				"validBefore":           float64(baseObs.ExpiryInput.ValidBefore),
+				"authorizationState":    false,
+				"fullCoverage":          true,
+			}, map[string]any{
+				"recomputedSeconds":     float64(cmp.Age),
+				"reportDisagreement":    false,
+				"policyReleaseEligible": cmp.Age > 60,
+				"verdict":               wantVerdict,
+			})
+		case "other_transfer":
+			relCount++
+			wantVerdict := "pending_finality"
+			if cmp.Age > 60 {
+				wantVerdict = "eligible_under_policy"
+			}
+			evalPolicyScenarioGo(fmt.Sprintf("captured-other-transfer-%d", cmp.Height), map[string]any{
+				"profile":                            baseObs.Profile,
+				"branch":                             "used_for_other_transfer",
+				"observedBlock":                      float64(blk.height),
+				"observedBlockTime":                  float64(blk.timestamp),
+				"headerObservedSeconds":              float64(hdr.ObservedSeconds),
+				"eventBlock":                         float64(baseObs.ReferenceEventBlock),
+				"eventBlockTime":                     float64(refBlk.timestamp),
+				"authorizationState":                 true,
+				"matchesNetworkTokenAuthorizerNonce": true,
+				"transferMatchesOrder":               false,
+			}, map[string]any{
+				"recomputedSeconds":     float64(cmp.Age),
+				"reportDisagreement":    false,
+				"policyReleaseEligible": cmp.Age > 60,
+				"verdict":               wantVerdict,
+			})
+		case "this_payment":
+			tpCount++
+			checkThisPaymentCase(fmt.Sprintf("captured-this-payment-%d", cmp.Height), map[string]any{
+				"profile":               baseObs.Profile,
+				"branch":                "this_payment",
+				"observedBlock":         float64(blk.height),
+				"observedBlockTime":     float64(blk.timestamp),
+				"eventBlock":            float64(baseObs.ReferenceEventBlock),
+				"eventBlockTime":        float64(refBlk.timestamp),
+				"headerObservedSeconds": float64(hdr.ObservedSeconds),
+				"comparisonMode":        "arithmetic_time_only",
+			}, map[string]any{
+				"recomputedSeconds":              float64(cmp.Age),
+				"reportDisagreement":             false,
+				"marginSatisfied":                cmp.Age > 60,
+				"verdict":                        cmp.Computed,
+				"exactTransferSelectionVerified": false,
+			})
+		default:
+			t.Fatalf("unexpected branch %s", cmp.Branch)
+		}
+	}
+	if relCount != 5 || tpCount != 2 {
+		t.Fatalf("expected 5 release + 2 this_payment comparisons, got %d + %d", relCount, tpCount)
+	}
+	if len(baseObs.Qualifications) != 5 || len(baseManifest.PreservedQualifications) != 5 {
+		t.Fatalf("expected 5 preserved qualifications")
+	}
+	for i := range baseObs.Qualifications {
+		if baseObs.Qualifications[i] != baseManifest.PreservedQualifications[i] {
+			t.Fatalf("qualification[%d] drifted between observations.json and manifest.json", i)
+		}
+	}
+	for _, trueFlag := range []string{
+		"eightBaseBlockTimestampsVerified",
+		"threeAuthorizationStateFalseReadsVerified",
+		"sevenMarginCalculationsVerified",
+		"fiveReleaseComparisonsEvaluatedUnderStatedAssumptions",
+		"twoThisPaymentComparisonsVerifiedArithmetically",
+	} {
+		if !baseManifest.ClaimSeparation[trueFlag] {
+			t.Fatalf("base-margin claimSeparation.%s must be true", trueFlag)
+		}
+	}
+	for _, falseFlag := range []string{
+		"exactTransferSelectionVerified",
+		"intendedTermsAndOneUnitChangeVerified",
+		"protocolFinalityEstablished",
+		"durableProvisionalRecheckEstablished",
+		"buyerRequestOrSignatureOrExecutionEstablished",
+		"buyerReceiptOrBodyFidelityEstablished",
+		"liveRecoveryOrCancellationEstablished",
+		"vendorProfileIdImplied",
+	} {
+		if baseManifest.ClaimSeparation[falseFlag] {
+			t.Fatalf("base-margin claimSeparation.%s must remain false", falseFlag)
+		}
+	}
+	// Captured-evidence negative controls in Go (mirroring TS NC-1..NC-6)
+	evalPolicyScenarioGo("captured-nc-expired-auth-true", map[string]any{
+		"profile":            baseObs.Profile,
+		"branch":             "unused_expiry",
+		"observedBlock":      float64(74504410),
+		"observedBlockTime":  float64(blkMap[74504410].timestamp),
+		"validBefore":        float64(baseObs.ExpiryInput.ValidBefore),
+		"authorizationState": true,
+		"fullCoverage":       true,
+	}, map[string]any{
+		"policyReleaseEligible": false,
+		"verdict":               "unresolved",
+	})
+	for _, h := range []int64{74504670, 74504677} {
+		checkThisPaymentCase(fmt.Sprintf("captured-nc-unverified-full-match-%d", h), map[string]any{
+			"profile":           baseObs.Profile,
+			"branch":            "this_payment",
+			"observedBlock":     float64(h),
+			"observedBlockTime": float64(blkMap[h].timestamp),
+			"eventBlock":        float64(baseObs.ReferenceEventBlock),
+			"eventBlockTime":    float64(refBlk.timestamp),
+			"comparisonMode":    "full_payment_match",
+		}, map[string]any{
+			"verdict":                        "unresolved",
+			"marginSatisfied":                false,
+			"exactTransferSelectionVerified": false,
+		})
+	}
+	checkThisPaymentCase("captured-nc-amount-mismatch-62", map[string]any{
+		"profile":                            baseObs.Profile,
+		"branch":                             "this_payment",
+		"observedBlock":                      float64(74504677),
+		"observedBlockTime":                  float64(blkMap[74504677].timestamp),
+		"eventBlock":                         float64(baseObs.ReferenceEventBlock),
+		"eventBlockTime":                     float64(refBlk.timestamp),
+		"comparisonMode":                     "full_payment_match",
+		"authorizationState":                 true,
+		"matchesNetworkTokenAuthorizerNonce": true,
+		"transferMatchesOrder":               false,
+	}, map[string]any{
+		"verdict":                        "unresolved",
+		"marginSatisfied":                false,
+		"exactTransferSelectionVerified": false,
+	})
+	checkThisPaymentCase("captured-nc-header-disagreement-60", map[string]any{
+		"profile":               baseObs.Profile,
+		"branch":                "this_payment",
+		"observedBlock":         float64(74504670),
+		"observedBlockTime":     float64(blkMap[74504670].timestamp),
+		"eventBlock":            float64(baseObs.ReferenceEventBlock),
+		"eventBlockTime":        float64(refBlk.timestamp),
+		"headerObservedSeconds": float64(62),
+		"comparisonMode":        "arithmetic_time_only",
+	}, map[string]any{
+		"recomputedSeconds":  float64(60),
+		"reportDisagreement": true,
+		"verdict":            "paid_provisional",
+		"marginSatisfied":    false,
+	})
+	checkThisPaymentCase("captured-nc-wall-clock-drift-60", map[string]any{
+		"profile":           baseObs.Profile,
+		"branch":            "this_payment",
+		"observedBlock":     float64(74504670),
+		"observedBlockTime": float64(blkMap[74504670].timestamp),
+		"eventBlock":        float64(baseObs.ReferenceEventBlock),
+		"eventBlockTime":    float64(refBlk.timestamp),
+		"localTime":         float64(blkMap[74504670].timestamp + 250),
+		"comparisonMode":    "arithmetic_time_only",
+	}, map[string]any{
+		"recomputedSeconds": float64(60),
+		"verdict":           "paid_provisional",
+		"marginSatisfied":   false,
+	})
+	checkThisPaymentCase("captured-nc-future-event-block-62", map[string]any{
+		"profile":           baseObs.Profile,
+		"branch":            "this_payment",
+		"observedBlock":     float64(74504677),
+		"observedBlockTime": float64(blkMap[74504677].timestamp),
+		"eventBlock":        float64(74504678),
+		"eventBlockTime":    float64(refBlk.timestamp),
+		"comparisonMode":    "arithmetic_time_only",
+	}, map[string]any{
+		"verdict":         "unresolved",
+		"marginSatisfied": false,
+	})
+
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
 	fzdlDir := filepath.Join(specDir, "evidence", "fzdl-v2-2026-12-22")
 	var manifest struct {
@@ -1307,5 +1860,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios + 10 shared policy negative controls, and separate FZDL v2 offline structural/commitment checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios + 10 shared policy negative controls + 10 this_payment comparisons + 8 this_payment negative controls, separate Base Mainnet margin evidence (8/8 blocks, 3/3 authState=false, 7/7 margins, 5/5 qualifications), and separate FZDL v2 offline structural/commitment checks.")
 }

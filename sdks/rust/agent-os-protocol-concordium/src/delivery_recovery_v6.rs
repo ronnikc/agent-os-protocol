@@ -549,6 +549,21 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         pack["evidenceCatalog"]["selliksssClearanceComparison"]["countedAsAgentOsResult"].as_bool(),
         Some(false)
     );
+    let base_cat = &pack["evidenceCatalog"]["fizzlBaseMarginObservations"];
+    assert_eq!(base_cat["executionMode"].as_str(), Some("captured-public-evidence"));
+    assert_eq!(base_cat["countedAsAgentOsResult"].as_bool(), Some(false));
+    assert_eq!(base_cat["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(base_cat["additionalLiveRecoveryCases"].as_u64(), Some(0));
+    assert_eq!(base_cat["qualifications"].as_array().unwrap().len(), 5);
+    for null_key in ["exactTransferSelected", "intendedTerms", "buyerReceipt"] {
+        assert!(
+            base_cat["observed"].get(null_key).map(|v| v.is_null()).unwrap_or(false),
+            "fizzlBaseMarginObservations.observed.{} must be JSON null",
+            null_key
+        );
+    }
+    assert_eq!(base_cat["observed"]["durableRecheckEstablished"].as_bool(), Some(false));
+    assert_eq!(base_cat["observed"]["liveRecoveryCasesAdded"].as_u64(), Some(0));
 
     // 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9)
     let too_long = "a".repeat(129);
@@ -873,6 +888,452 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     for nc in pfs_negatives {
         eval_policy_scenario(nc);
     }
+
+    // 6c. Dedicated this_payment comparisons (10) & fail-closed negative controls (8) in Rust
+    struct ThisPaymentEval {
+        recomputed_seconds: i64,
+        report_disagreement: bool,
+        margin_satisfied: bool,
+        verdict: &'static str,
+        exact_transfer_selection_verified: bool,
+        policy_release_eligible: bool,
+        proves_protocol_finality: bool,
+        establishes_durable_recheck: bool,
+        establishes_buyer_receipt: bool,
+    }
+    let eval_this_payment = |g: &Value| -> ThisPaymentEval {
+        let prof_name = g["profile"].as_str().unwrap();
+        let pol = &rail_policies[prof_name];
+        validate_rail_policy_v6(pol).unwrap_or_else(|e| panic!("rail policy {} failed: {}", prof_name, e));
+        let pol_rel = &pol["release"];
+        let op = pol_rel["operator"].as_str().unwrap();
+        let margin = pol_rel["margin"].as_i64().unwrap();
+
+        let branch = g.get("branch").and_then(|v| v.as_str()).unwrap_or("");
+        let obs_time = g.get("observedBlockTime").and_then(|v| v.as_i64());
+        let ev_time = g.get("eventBlockTime").and_then(|v| v.as_i64());
+        let mode = match g.get("comparisonMode") {
+            None => "full_payment_match",
+            Some(v) => v.as_str().unwrap_or("invalid"),
+        };
+        let (obs_t, ev_t) = match (branch == "this_payment", obs_time, ev_time) {
+            (true, Some(ot), Some(et)) => (ot, et),
+            _ => {
+                return ThisPaymentEval {
+                    recomputed_seconds: -1,
+                    report_disagreement: true,
+                    margin_satisfied: false,
+                    verdict: "unresolved",
+                    exact_transfer_selection_verified: false,
+                    policy_release_eligible: false,
+                    proves_protocol_finality: false,
+                    establishes_durable_recheck: false,
+                    establishes_buyer_receipt: false,
+                };
+            }
+        };
+        let recomputed = obs_t - ev_t;
+        let disagreement = g
+            .get("headerObservedSeconds")
+            .and_then(|v| v.as_i64())
+            .map(|h| h != recomputed)
+            .unwrap_or(false);
+        let position_valid = match (
+            g.get("observedBlock").and_then(|v| v.as_i64()),
+            g.get("eventBlock").and_then(|v| v.as_i64()),
+        ) {
+            (Some(ob), Some(eb)) => ob > 0 && eb > 0 && eb <= ob,
+            _ => false,
+        };
+        let prereq_valid = position_valid
+            && match mode {
+                "full_payment_match" => {
+                    g.get("authorizationState").and_then(|v| v.as_bool()) == Some(true)
+                        && g.get("matchesNetworkTokenAuthorizerNonce").and_then(|v| v.as_bool()) == Some(true)
+                        && g.get("transferMatchesOrder").and_then(|v| v.as_bool()) == Some(true)
+                }
+                "arithmetic_time_only" => {
+                    let opt_true = |k: &str| match g.get(k) {
+                        None => true,
+                        Some(v) => v.as_bool() == Some(true),
+                    };
+                    opt_true("authorizationState")
+                        && opt_true("matchesNetworkTokenAuthorizerNonce")
+                        && opt_true("transferMatchesOrder")
+                }
+                _ => false,
+            };
+        let unresolved = !prereq_valid || recomputed < 0;
+        let raw_margin = eval_margin(recomputed, op, margin);
+        let verdict = if unresolved {
+            "unresolved"
+        } else if raw_margin {
+            "paid"
+        } else {
+            "paid_provisional"
+        };
+        ThisPaymentEval {
+            recomputed_seconds: recomputed,
+            report_disagreement: disagreement,
+            margin_satisfied: !unresolved && raw_margin,
+            verdict,
+            exact_transfer_selection_verified: !unresolved && mode == "full_payment_match",
+            policy_release_eligible: false,
+            proves_protocol_finality: false,
+            establishes_durable_recheck: false,
+            establishes_buyer_receipt: false,
+        }
+    };
+    let check_this_payment = |id: &str, g: &Value, e: &Value| {
+        let res = eval_this_payment(g);
+        assert!(!res.policy_release_eligible, "this_payment {} policyReleaseEligible", id);
+        assert!(!res.proves_protocol_finality, "this_payment {} provesProtocolFinality", id);
+        assert!(!res.establishes_durable_recheck, "this_payment {} establishesDurableRecheck", id);
+        assert!(!res.establishes_buyer_receipt, "this_payment {} establishesBuyerReceipt", id);
+        if let Some(w) = e.get("recomputedSeconds").and_then(|v| v.as_i64()) {
+            assert_eq!(res.recomputed_seconds, w, "this_payment {} recomputedSeconds", id);
+        }
+        if let Some(w) = e.get("reportDisagreement").and_then(|v| v.as_bool()) {
+            assert_eq!(res.report_disagreement, w, "this_payment {} reportDisagreement", id);
+        }
+        if let Some(w) = e.get("marginSatisfied").and_then(|v| v.as_bool()) {
+            assert_eq!(res.margin_satisfied, w, "this_payment {} marginSatisfied", id);
+        }
+        if let Some(w) = e.get("verdict").and_then(|v| v.as_str()) {
+            assert_eq!(res.verdict, w, "this_payment {} verdict", id);
+        }
+        if let Some(w) = e.get("exactTransferSelectionVerified").and_then(|v| v.as_bool()) {
+            assert_eq!(
+                res.exact_transfer_selection_verified, w,
+                "this_payment {} exactTransferSelectionVerified",
+                id
+            );
+        }
+    };
+    let tp_comparisons = pfs["thisPaymentComparisons"].as_array().unwrap();
+    let tp_negatives = pfs["thisPaymentNegativeControls"].as_array().unwrap();
+    assert_eq!(tp_comparisons.len(), 10);
+    assert_eq!(tp_negatives.len(), 8);
+    for sc in tp_comparisons.iter().chain(tp_negatives.iter()) {
+        check_this_payment(sc["id"].as_str().unwrap(), &sc["given"], &sc["expect"]);
+    }
+
+    // 6d. Separate offline Base Mainnet margin observations verification (8 blocks, 3 authState=false, 7 margins, 5 qualifications)
+    let base_ev_dir = spec_dir.join("evidence").join("base-margin-2026-12-24");
+    let base_manifest: Value = serde_json::from_str(&read_utf8_lf(&base_ev_dir.join("manifest.json"))).unwrap();
+    assert_eq!(base_manifest["schema"].as_str(), Some("agent-os-x402-base-margin-observations/v1"));
+    assert_eq!(
+        base_manifest["evidenceClassification"]["executionMode"].as_str(),
+        Some("captured-public-evidence")
+    );
+    assert_eq!(
+        base_manifest["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        base_manifest["evidenceClassification"]["countedAsAgentOsResult"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        base_manifest["evidenceClassification"]["additionalLiveRecoveryCases"].as_u64(),
+        Some(0)
+    );
+    for (fname, meta) in base_manifest["files"].as_object().unwrap() {
+        let raw = read_utf8_lf(&base_ev_dir.join(fname));
+        assert_eq!(raw.len() as u64, meta["bytes"].as_u64().unwrap());
+        let got_sha = sha256_hex(raw.as_bytes());
+        assert_eq!(got_sha, meta["sha256"].as_str().unwrap());
+        if fname == "observations.json" {
+            assert_eq!(got_sha, base_cat["observationsSha256Lf"].as_str().unwrap());
+        }
+    }
+    let base_obs: Value = serde_json::from_str(&read_utf8_lf(&base_ev_dir.join("observations.json"))).unwrap();
+    let prof_id = base_obs["profile"].as_str().unwrap();
+    assert_eq!(
+        rail_policies[prof_id]["policyDigest"].as_str(),
+        base_manifest["pinnedRailPolicy"]["policyDigest"].as_str()
+    );
+    assert_eq!(base_obs["preparedAtUtc"], base_manifest["preparedAtUtc"]);
+    assert_eq!(base_obs["source"], base_manifest["source"]["referenceComment"]);
+    assert_eq!(base_obs["v6Engine"], base_manifest["source"]["v6EnginePin"]);
+    assert_eq!(base_obs["network"], base_manifest["pinnedRailPolicy"]["network"]);
+    assert_eq!(base_obs["contract"], base_manifest["pinnedRailPolicy"]["contract"]);
+    assert_eq!(
+        base_obs["expiryInput"]["address"].as_str(),
+        Some("0x2e4f4a4fcef47bdf5fe6587c171b251a126abe64")
+    );
+    assert_eq!(
+        base_obs["expiryInput"]["nonce"].as_str(),
+        Some("0xebd4465b96495175d62c713e5c68764402dd4b864c9c6bc985d41f81ce53b7c2")
+    );
+    let valid_before = base_obs["expiryInput"]["validBefore"].as_i64().unwrap();
+    assert_eq!(valid_before, base_manifest["expectedCounts"]["expiryValidBefore"].as_i64().unwrap());
+    let ref_event_block = base_obs["referenceEventBlock"].as_i64().unwrap();
+    assert_eq!(ref_event_block, base_manifest["expectedCounts"]["referenceEventBlock"].as_i64().unwrap());
+
+    let block_obs_list = base_obs["blockObservations"].as_array().unwrap();
+    assert_eq!(block_obs_list.len(), 8);
+    let mut blk_map = std::collections::BTreeMap::<i64, &Value>::new();
+    let mut auth_false_heights = Vec::<i64>::new();
+    for b in block_obs_list {
+        let h = b["height"].as_i64().unwrap();
+        let ts = b["timestamp"].as_i64().unwrap();
+        let rep = b["reported"].as_i64().unwrap();
+        let bh = b["blockHash"].as_str().unwrap();
+        assert!(h > 0 && ts > 0 && ts == rep);
+        assert_eq!(b["agrees"].as_bool(), Some(true));
+        assert!(
+            bh.starts_with("0x")
+                && bh.len() == 66
+                && bh[2..].bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "invalid blockHash {}",
+            bh
+        );
+        assert!(blk_map.insert(h, b).is_none(), "duplicate height {}", h);
+        if let Some(as_val) = b.get("authorizationState") {
+            assert_eq!(as_val.as_bool(), Some(false), "expected authorizationState=false at {}", h);
+            auth_false_heights.push(h);
+        }
+    }
+    assert_eq!(auth_false_heights, vec![74504400, 74504405, 74504410]);
+    let ref_blk = blk_map[&ref_event_block];
+    let ref_event_ts = ref_blk["timestamp"].as_i64().unwrap();
+    assert_eq!(ref_event_ts, 1798091249);
+    assert_eq!(ref_blk["authorizationUsedCount"].as_u64(), Some(2));
+    assert_eq!(ref_blk["withMatchingTransferInTransaction"].as_u64(), Some(2));
+
+    let hdr_rows = base_obs["reportedHeaderFields"].as_array().unwrap();
+    let cmp_rows = base_obs["comparisons"].as_array().unwrap();
+    assert_eq!(hdr_rows.len(), 7);
+    assert_eq!(cmp_rows.len(), 7);
+    let mut rel_count = 0usize;
+    let mut tp_count = 0usize;
+    for (i, cmp) in cmp_rows.iter().enumerate() {
+        let hdr = &hdr_rows[i];
+        let branch = cmp["branch"].as_str().unwrap();
+        let h = cmp["height"].as_i64().unwrap();
+        let blk = blk_map[&h];
+        let ts = blk["timestamp"].as_i64().unwrap();
+        let anchor = if branch == "expired" { valid_before } else { ref_event_ts };
+        let age = ts - anchor;
+        assert_eq!(hdr["branch"].as_str(), Some(branch));
+        assert_eq!(hdr["block"].as_i64(), Some(h));
+        assert_eq!(hdr["block-time"].as_i64(), Some(ts));
+        assert_eq!(hdr["network"], base_obs["network"]);
+        assert_eq!(hdr["margin-seconds"].as_i64(), Some(60));
+        assert_eq!(hdr["observed-seconds"].as_i64(), Some(age));
+        assert_eq!(cmp["anchor"].as_i64(), Some(anchor));
+        assert_eq!(cmp["age"].as_i64(), Some(age));
+        assert_eq!(hdr["verdict"], cmp["reported"]);
+        assert_eq!(cmp["reported"], cmp["computed"]);
+
+        if branch == "expired" {
+            rel_count += 1;
+            let want_verdict = if age > 60 { "eligible_under_policy" } else { "pending_finality" };
+            let synthetic = serde_json::json!({
+                "id": format!("captured-expired-{}", h),
+                "given": {
+                    "profile": prof_id,
+                    "branch": "unused_expiry",
+                    "observedBlock": h,
+                    "observedBlockTime": ts,
+                    "headerObservedSeconds": age,
+                    "validBefore": valid_before,
+                    "authorizationState": false,
+                    "fullCoverage": true
+                },
+                "expect": {
+                    "recomputedSeconds": age,
+                    "reportDisagreement": false,
+                    "policyReleaseEligible": age > 60,
+                    "verdict": want_verdict
+                }
+            });
+            eval_policy_scenario(&synthetic);
+        } else if branch == "other_transfer" {
+            rel_count += 1;
+            let want_verdict = if age > 60 { "eligible_under_policy" } else { "pending_finality" };
+            let synthetic = serde_json::json!({
+                "id": format!("captured-other-transfer-{}", h),
+                "given": {
+                    "profile": prof_id,
+                    "branch": "used_for_other_transfer",
+                    "observedBlock": h,
+                    "observedBlockTime": ts,
+                    "headerObservedSeconds": age,
+                    "eventBlock": ref_event_block,
+                    "eventBlockTime": ref_event_ts,
+                    "authorizationState": true,
+                    "matchesNetworkTokenAuthorizerNonce": true,
+                    "transferMatchesOrder": false
+                },
+                "expect": {
+                    "recomputedSeconds": age,
+                    "reportDisagreement": false,
+                    "policyReleaseEligible": age > 60,
+                    "verdict": want_verdict
+                }
+            });
+            eval_policy_scenario(&synthetic);
+        } else if branch == "this_payment" {
+            tp_count += 1;
+            let g = serde_json::json!({
+                "profile": prof_id,
+                "branch": "this_payment",
+                "observedBlock": h,
+                "observedBlockTime": ts,
+                "eventBlock": ref_event_block,
+                "eventBlockTime": ref_event_ts,
+                "headerObservedSeconds": age,
+                "comparisonMode": "arithmetic_time_only"
+            });
+            let e = serde_json::json!({
+                "recomputedSeconds": age,
+                "reportDisagreement": false,
+                "marginSatisfied": age > 60,
+                "verdict": cmp["computed"],
+                "exactTransferSelectionVerified": false
+            });
+            check_this_payment(&format!("captured-this-payment-{}", h), &g, &e);
+        } else {
+            panic!("unexpected branch {}", branch);
+        }
+    }
+    assert_eq!(rel_count, 5);
+    assert_eq!(tp_count, 2);
+    assert_eq!(base_obs["qualifications"], base_manifest["preservedQualifications"]);
+    assert_eq!(base_obs["qualifications"].as_array().unwrap().len(), 5);
+    let bcs = &base_manifest["claimSeparation"];
+    for true_flag in [
+        "eightBaseBlockTimestampsVerified",
+        "threeAuthorizationStateFalseReadsVerified",
+        "sevenMarginCalculationsVerified",
+        "fiveReleaseComparisonsEvaluatedUnderStatedAssumptions",
+        "twoThisPaymentComparisonsVerifiedArithmetically",
+    ] {
+        assert_eq!(bcs[true_flag].as_bool(), Some(true), "base claimSeparation.{}", true_flag);
+    }
+    for false_flag in [
+        "exactTransferSelectionVerified",
+        "intendedTermsAndOneUnitChangeVerified",
+        "protocolFinalityEstablished",
+        "durableProvisionalRecheckEstablished",
+        "buyerRequestOrSignatureOrExecutionEstablished",
+        "buyerReceiptOrBodyFidelityEstablished",
+        "liveRecoveryOrCancellationEstablished",
+        "vendorProfileIdImplied",
+    ] {
+        assert_eq!(bcs[false_flag].as_bool(), Some(false), "base claimSeparation.{}", false_flag);
+    }
+    // Captured-evidence negative controls in Rust (mirroring TS NC-1..NC-6)
+    eval_policy_scenario(&serde_json::json!({
+        "id": "captured-nc-expired-auth-true",
+        "given": {
+            "profile": prof_id,
+            "branch": "unused_expiry",
+            "observedBlock": 74504410,
+            "observedBlockTime": blk_map[&74504410]["timestamp"],
+            "validBefore": valid_before,
+            "authorizationState": true,
+            "fullCoverage": true
+        },
+        "expect": {
+            "policyReleaseEligible": false,
+            "verdict": "unresolved"
+        }
+    }));
+    for h in [74504670i64, 74504677i64] {
+        check_this_payment(
+            &format!("captured-nc-unverified-full-match-{}", h),
+            &serde_json::json!({
+                "profile": prof_id,
+                "branch": "this_payment",
+                "observedBlock": h,
+                "observedBlockTime": blk_map[&h]["timestamp"],
+                "eventBlock": ref_event_block,
+                "eventBlockTime": ref_event_ts,
+                "comparisonMode": "full_payment_match"
+            }),
+            &serde_json::json!({
+                "verdict": "unresolved",
+                "marginSatisfied": false,
+                "exactTransferSelectionVerified": false
+            }),
+        );
+    }
+    check_this_payment(
+        "captured-nc-amount-mismatch-62",
+        &serde_json::json!({
+            "profile": prof_id,
+            "branch": "this_payment",
+            "observedBlock": 74504677,
+            "observedBlockTime": blk_map[&74504677]["timestamp"],
+            "eventBlock": ref_event_block,
+            "eventBlockTime": ref_event_ts,
+            "comparisonMode": "full_payment_match",
+            "authorizationState": true,
+            "matchesNetworkTokenAuthorizerNonce": true,
+            "transferMatchesOrder": false
+        }),
+        &serde_json::json!({
+            "verdict": "unresolved",
+            "marginSatisfied": false,
+            "exactTransferSelectionVerified": false
+        }),
+    );
+    check_this_payment(
+        "captured-nc-header-disagreement-60",
+        &serde_json::json!({
+            "profile": prof_id,
+            "branch": "this_payment",
+            "observedBlock": 74504670,
+            "observedBlockTime": blk_map[&74504670]["timestamp"],
+            "eventBlock": ref_event_block,
+            "eventBlockTime": ref_event_ts,
+            "headerObservedSeconds": 62,
+            "comparisonMode": "arithmetic_time_only"
+        }),
+        &serde_json::json!({
+            "recomputedSeconds": 60,
+            "reportDisagreement": true,
+            "verdict": "paid_provisional",
+            "marginSatisfied": false
+        }),
+    );
+    check_this_payment(
+        "captured-nc-wall-clock-drift-60",
+        &serde_json::json!({
+            "profile": prof_id,
+            "branch": "this_payment",
+            "observedBlock": 74504670,
+            "observedBlockTime": blk_map[&74504670]["timestamp"],
+            "eventBlock": ref_event_block,
+            "eventBlockTime": ref_event_ts,
+            "localTime": blk_map[&74504670]["timestamp"].as_i64().unwrap() + 250,
+            "comparisonMode": "arithmetic_time_only"
+        }),
+        &serde_json::json!({
+            "recomputedSeconds": 60,
+            "verdict": "paid_provisional",
+            "marginSatisfied": false
+        }),
+    );
+    check_this_payment(
+        "captured-nc-future-event-block-62",
+        &serde_json::json!({
+            "profile": prof_id,
+            "branch": "this_payment",
+            "observedBlock": 74504677,
+            "observedBlockTime": blk_map[&74504677]["timestamp"],
+            "eventBlock": 74504678,
+            "eventBlockTime": ref_event_ts,
+            "comparisonMode": "arithmetic_time_only"
+        }),
+        &serde_json::json!({
+            "verdict": "unresolved",
+            "marginSatisfied": false
+        }),
+    );
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification
     let fzdl_dir = spec_dir.join("evidence").join("fzdl-v2-2026-12-22");

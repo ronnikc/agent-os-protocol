@@ -17,6 +17,12 @@
     "fzdlV2Historical": {
       "manifestFile": "evidence/fzdl-v2-2026-12-22/manifest.json",
       "note": "Separate offline historical delivery-anchor fixture; zero recovery, settlement, receipt, or execution credit."
+    },
+    "baseMarginObservations": {
+      "manifestFile": "evidence/base-margin-2026-12-24/manifest.json",
+      "observationsFile": "evidence/base-margin-2026-12-24/observations.json",
+      "observationsSha256Lf": "6e6e747b4f65441413a2ed3820a16ef1d61e33358ed1f330700c5f9cf5447ca5",
+      "note": "Read-only public Base Mainnet verification and conditional policy comparison for Fizzl #8022568263; exact transfer selection unverified; zero additional live recovery, durable recheck, or buyer receipt."
     }
   },
   "layerBoundaries": {
@@ -1693,7 +1699,8 @@
         "VoiceScapee#8012170757",
         "Selliksss#8013657974",
         "Fizzl13#8013914388",
-        "VoiceScapee#8016367101"
+        "VoiceScapee#8016367101",
+        "Fizzl13#8022568263"
       ],
       "applicableProfiles": [
         "profile-stored-answer-v6",
@@ -1715,7 +1722,8 @@
         "V6-15.eip3009-no-auto-repay-on-release",
         "V6-15.restart-merchant-scope-and-history-preservation",
         "V6-15.policy-finality-28-scenarios",
-        "V6-15.policy-negative-controls-and-provisional-history"
+        "V6-15.policy-negative-controls-and-provisional-history",
+        "V6-15.this-payment-comparisons-and-negative-controls"
       ],
       "expectedOutcomes": [
         "pass",
@@ -2117,6 +2125,44 @@
       "artifactPath": "spec/conformance/evidence/fzdl-v2-2026-12-22/manifest.json",
       "limits": "First-party delivery record independently verified offline. Separate from payment settlement, buyer receipt, execution count, and recovery claims."
     },
+    "fizzlBaseMarginObservations": {
+      "executionMode": "captured-public-evidence",
+      "evidenceSource": "independent-reproduction",
+      "artifactPath": "spec/conformance/evidence/base-margin-2026-12-24/manifest.json",
+      "observationsPath": "spec/conformance/evidence/base-margin-2026-12-24/observations.json",
+      "observationsSha256Lf": "6e6e747b4f65441413a2ed3820a16ef1d61e33358ed1f330700c5f9cf5447ca5",
+      "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8022568263",
+      "preparedAtUtc": "2026-12-24T06:08:50.007185+00:00",
+      "countedAsAgentOsResult": false,
+      "countsTowardIndependentRecoveryRuns": false,
+      "additionalLiveRecoveryCases": 0,
+      "network": "eip155:8453",
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "referenceEventBlock": 74504370,
+      "observed": {
+        "blocksVerified": 8,
+        "timestampAgreements": 8,
+        "authorizationStateFalseReads": 3,
+        "marginComparisons": 7,
+        "releaseComparisons": 5,
+        "thisPaymentComparisons": 2,
+        "referenceEventBlockAuthorizationUsedCount": 2,
+        "referenceEventBlockMatchingTransfers": 2,
+        "exactTransferSelected": null,
+        "intendedTerms": null,
+        "buyerReceipt": null,
+        "durableRecheckEstablished": false,
+        "liveRecoveryCasesAdded": 0
+      },
+      "qualifications": [
+        "Seven reported header rows and one additional event block. All eight timestamps agree. All three historical authorizationState reads returned false.",
+        "Five release comparisons used the draft v6 threshold evaluator. For expiry, coverage was assumed for the model comparison. For the other-transfer rows the reported match of network, token, authorizer and nonce and the reported amount mismatch were assumed.",
+        "Two distinct event positions and authorizer/nonce pairs were found in the event block. No unrelated buyer details are included. Which payment Fizzl used, the intended terms and the one-unit change remain unverified.",
+        "The two this_payment verdicts were compared arithmetically. They are separate observations and do not establish a durable recheck of a provisionally served response.",
+        "No buyer request, test transaction, signature, service execution, recovery, proof of receipt or cancellation was performed or inferred. Zero additional live recovery cases."
+      ],
+      "limits": "Read-only public Base Mainnet verification and conditional policy comparison. Exact transfer selection among two block-74504370 events, intended terms, and one-unit change remain unverified. Establishes no protocol finality, durable provisional recheck, buyer receipt, signature, execution, cancellation, or additional live recovery case."
+    },
     "selliksssClearanceComparison": {
       "executionMode": "synthetic-model",
       "evidenceSource": "external-contributor-comparison-not-counted-as-agent-os",
@@ -2141,7 +2187,8 @@
       "VoiceScapee#8012170757",
       "Selliksss#8013657974",
       "Fizzl13#8013914388",
-      "VoiceScapee#8016367101"
+      "VoiceScapee#8016367101",
+      "Fizzl13#8022568263"
     ],
     "always": {
       "automaticReplacementPayments": 0,
@@ -2842,6 +2889,476 @@
           "servedObservedAtSec": 1800000000,
           "buyerFault": false,
           "newExecution": false
+        }
+      }
+    ],
+    "thisPaymentComparisons": [
+      {
+        "id": "this_payment-base-60-provisional",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504670,
+          "observedBlockHash": "0xe831522f6772cc5dbd608b9d2da214df40ee9e875ab129fc286470ddc033b243",
+          "observedBlockTime": 1798091309,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 60,
+          "comparisonMode": "arithmetic_time_only"
+        },
+        "expect": {
+          "recomputedSeconds": 60,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-base-62-paid",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockHash": "0x56ecab95042f5b74309376fdd550826571ded6394eb8128d7ea85f4b0329a90c",
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "arithmetic_time_only"
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "reportDisagreement": false,
+          "marginSatisfied": true,
+          "verdict": "paid",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-0-same-block",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504370,
+          "observedBlockTime": 1798091249,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 0,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 0,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-59-below-boundary",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504665,
+          "observedBlockTime": 1798091308,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 59,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 59,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-60-exact-boundary-full-match",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504670,
+          "observedBlockTime": 1798091309,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 60,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 60,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-61-above-boundary",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504673,
+          "observedBlockTime": 1798091310,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 61,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 61,
+          "reportDisagreement": false,
+          "marginSatisfied": true,
+          "verdict": "paid",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-62-full-match",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "reportDisagreement": false,
+          "marginSatisfied": true,
+          "verdict": "paid",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-62-demo-evm-v2-provisional",
+        "given": {
+          "profile": "demo-evm-v2",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-60-wall-clock-drift",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504670,
+          "observedBlockTime": 1798091309,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "localTime": 1798091500,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 60,
+          "reportDisagreement": false,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-60-header-disagreement",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504670,
+          "observedBlockTime": 1798091309,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 60,
+          "reportDisagreement": true,
+          "marginSatisfied": false,
+          "verdict": "paid_provisional",
+          "exactTransferSelectionVerified": true,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      }
+    ],
+    "thisPaymentNegativeControls": [
+      {
+        "id": "this_payment-missing-match-evidence",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match"
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-transfer-mismatch-false",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-wrong-nonce",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": false,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-authorization-unused",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": false,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-event-beyond-observed-block",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504678,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-negative-elapsed-time",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091248,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": -1,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-missing-block-positions",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlockTime": 1798091311,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "full_payment_match",
+          "authorizationState": true,
+          "matchesNetworkTokenAuthorizerNonce": true,
+          "transferMatchesOrder": true
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
+        }
+      },
+      {
+        "id": "this_payment-arithmetic-only-explicit-contradiction",
+        "given": {
+          "profile": "demo-evm-v1",
+          "branch": "this_payment",
+          "observedBlock": 74504677,
+          "observedBlockTime": 1798091311,
+          "eventBlock": 74504370,
+          "eventBlockTime": 1798091249,
+          "headerObservedSeconds": 62,
+          "comparisonMode": "arithmetic_time_only",
+          "transferMatchesOrder": false
+        },
+        "expect": {
+          "recomputedSeconds": 62,
+          "marginSatisfied": false,
+          "verdict": "unresolved",
+          "exactTransferSelectionVerified": false,
+          "policyReleaseEligible": false,
+          "provesProtocolFinality": false,
+          "establishesDurableRecheck": false,
+          "establishesBuyerReceipt": false
         }
       }
     ]

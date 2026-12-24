@@ -2100,6 +2100,156 @@ export function evaluateBranchMarginPolicy(
   };
 }
 
+export function evaluateThisPaymentMarginPolicy(
+  given: {
+    profile: string;
+    branch: 'this_payment';
+    observedBlock?: number;
+    observedBlockHash?: string;
+    observedBlockTime: number;
+    eventBlock?: number;
+    eventBlockTime: number;
+    headerObservedSeconds?: number;
+    localTime?: number;
+    authorizationState?: boolean;
+    matchesNetworkTokenAuthorizerNonce?: boolean;
+    transferMatchesOrder?: boolean;
+    comparisonMode?: 'full_payment_match' | 'arithmetic_time_only' | string;
+  },
+  policies: Record<string, VersionedRailPolicy>,
+): {
+  profileId: string;
+  profileVersion: number;
+  profileDigest: string;
+  network: string;
+  branch: 'this_payment';
+  unit: string;
+  comparator: string;
+  requiredMargin: number;
+  anchor: number;
+  observedBlock: number | null;
+  observedBlockTime: number;
+  eventBlock: number | null;
+  recomputedSeconds: number;
+  reportDisagreement: boolean;
+  comparisonMode: 'full_payment_match' | 'arithmetic_time_only' | 'invalid';
+  exactTransferSelectionVerified: boolean;
+  marginSatisfied: boolean;
+  policyReleaseEligible: false;
+  verdict: 'paid_provisional' | 'paid' | 'unresolved';
+  provesProtocolFinality: false;
+  establishesDurableRecheck: false;
+  establishesBuyerReceipt: false;
+  checkHeader: string;
+} {
+  const pol = policies[given.profile];
+  assert.ok(pol && pol.release, `Unknown release policy ${given.profile}`);
+  verifyVersionedRailPolicy(pol);
+  const rel = pol.release;
+  const mode =
+    given.comparisonMode === undefined
+      ? 'full_payment_match'
+      : given.comparisonMode === 'full_payment_match' || given.comparisonMode === 'arithmetic_time_only'
+        ? given.comparisonMode
+        : 'invalid';
+
+  if (
+    given.branch !== 'this_payment' ||
+    !Number.isInteger(given.observedBlockTime) ||
+    !Number.isInteger(given.eventBlockTime)
+  ) {
+    return {
+      profileId: pol.policyId,
+      profileVersion: pol.policyVersion,
+      profileDigest: pol.policyDigest,
+      network: pol.network,
+      branch: 'this_payment',
+      unit: rel.unit,
+      comparator: rel.operator,
+      requiredMargin: rel.margin,
+      anchor: -1,
+      observedBlock: given.observedBlock ?? null,
+      observedBlockTime: given.observedBlockTime,
+      eventBlock: given.eventBlock ?? null,
+      recomputedSeconds: -1,
+      reportDisagreement: true,
+      comparisonMode: mode,
+      exactTransferSelectionVerified: false,
+      marginSatisfied: false,
+      policyReleaseEligible: false,
+      verdict: 'unresolved',
+      provesProtocolFinality: false,
+      establishesDurableRecheck: false,
+      establishesBuyerReceipt: false,
+      checkHeader: '',
+    };
+  }
+
+  // Margin is ALWAYS recomputed from chain block timestamps — NEVER localTime or trusted headerObservedSeconds!
+  const recomputedSeconds = given.observedBlockTime - given.eventBlockTime;
+  const reportDisagreement =
+    typeof given.headerObservedSeconds === 'number' && given.headerObservedSeconds !== recomputedSeconds;
+
+  const hasObservedBlock =
+    typeof given.observedBlock === 'number' && Number.isInteger(given.observedBlock) && given.observedBlock > 0;
+  const hasEventBlock =
+    typeof given.eventBlock === 'number' && Number.isInteger(given.eventBlock) && given.eventBlock > 0;
+  const positionValid =
+    hasObservedBlock && hasEventBlock && (given.eventBlock as number) <= (given.observedBlock as number);
+
+  const prereqValid =
+    positionValid &&
+    (mode === 'full_payment_match'
+      ? given.authorizationState === true &&
+        given.matchesNetworkTokenAuthorizerNonce === true &&
+        given.transferMatchesOrder === true
+      : mode === 'arithmetic_time_only'
+        ? (given.authorizationState === undefined || given.authorizationState === true) &&
+          (given.matchesNetworkTokenAuthorizerNonce === undefined ||
+            given.matchesNetworkTokenAuthorizerNonce === true) &&
+          (given.transferMatchesOrder === undefined || given.transferMatchesOrder === true)
+        : false);
+
+  const rawMarginSatisfied =
+    rel.operator === '>' ? recomputedSeconds > rel.margin : recomputedSeconds >= rel.margin;
+
+  const unresolved = !prereqValid || recomputedSeconds < 0;
+  const verdict: 'paid_provisional' | 'paid' | 'unresolved' = unresolved
+    ? 'unresolved'
+    : rawMarginSatisfied
+      ? 'paid'
+      : 'paid_provisional';
+  const marginSatisfied = !unresolved && rawMarginSatisfied;
+  const exactTransferSelectionVerified = !unresolved && mode === 'full_payment_match';
+
+  const checkHeader = `branch=this_payment, verdict=${verdict}, network=${pol.network}, profile=${pol.policyId}@v${pol.policyVersion}, block=${given.observedBlock ?? 'unknown'}, block-time=${given.observedBlockTime}, margin-seconds=${rel.margin}, observed-seconds=${recomputedSeconds}`;
+  return {
+    profileId: pol.policyId,
+    profileVersion: pol.policyVersion,
+    profileDigest: pol.policyDigest,
+    network: pol.network,
+    branch: 'this_payment',
+    unit: rel.unit,
+    comparator: rel.operator,
+    requiredMargin: rel.margin,
+    anchor: given.eventBlockTime,
+    observedBlock: given.observedBlock ?? null,
+    observedBlockTime: given.observedBlockTime,
+    eventBlock: given.eventBlock ?? null,
+    recomputedSeconds,
+    reportDisagreement,
+    comparisonMode: mode,
+    exactTransferSelectionVerified,
+    marginSatisfied,
+    policyReleaseEligible: false,
+    verdict,
+    provesProtocolFinality: false,
+    establishesDurableRecheck: false,
+    establishesBuyerReceipt: false,
+    checkHeader,
+  };
+}
+
 export function evaluateProfileVersionChange(
   given: { storedProfile: string; currentProfile: string; eventAgeSeconds: number },
   policies: Record<string, VersionedRailPolicy>,

@@ -35,6 +35,7 @@ import {
   evaluatePointerResolutionDeadline,
   evaluateProfileVersionChange,
   evaluateProvisionalRecheck,
+  evaluateThisPaymentMarginPolicy,
   evaluateUnreadablePolicyBound,
   ExternalEffectTracker,
   gradeRequiredSet,
@@ -53,6 +54,7 @@ import {
   type VersionedRailPolicy,
 } from './x402-recovery-v6-engine.js';
 import { verifyFzdlV2HistoricalFixture } from './verify-x402-fzdl-v2-evidence.js';
+import { verifyBaseMarginEvidenceFixture } from './verify-x402-base-margin-evidence.js';
 
 const SPEC_DIR = new URL('../../spec/conformance/', import.meta.url);
 const ENGINE_SCRIPT_PATH = fileURLToPath(new URL('./x402-recovery-v6-engine.ts', import.meta.url));
@@ -121,6 +123,16 @@ interface V6Pack {
       executionMode: string;
       observed: Record<string, unknown>;
     };
+    fizzlBaseMarginObservations: {
+      executionMode: string;
+      evidenceSource: string;
+      observationsSha256Lf: string;
+      countedAsAgentOsResult: boolean;
+      countsTowardIndependentRecoveryRuns: boolean;
+      additionalLiveRecoveryCases: number;
+      observed: Record<string, unknown>;
+      qualifications: string[];
+    };
     selliksssClearanceComparison: {
       countedAsAgentOsResult: boolean;
     };
@@ -145,6 +157,16 @@ interface V6Pack {
       given: Record<string, unknown>;
       expect: Record<string, unknown>;
     }>;
+    thisPaymentComparisons: Array<{
+      id: string;
+      given: Record<string, unknown>;
+      expect: Record<string, unknown>;
+    }>;
+    thisPaymentNegativeControls: Array<{
+      id: string;
+      given: Record<string, unknown>;
+      expect: Record<string, unknown>;
+    }>;
   };
 }
 
@@ -156,6 +178,8 @@ assert.equal(pack.eip3009SettlementUncertainty.fixtures.length, 10, 'Expected ex
 assert.equal(Object.keys(pack.policyAndFinalityScenarios.policies).length, 3, 'Expected 3 sealed illustrative rail policies');
 assert.equal(pack.policyAndFinalityScenarios.scenarios.length, 28, 'Expected exact 28 proposed #4774 finality/recheck/mirror scenarios');
 assert.equal(pack.policyAndFinalityScenarios.policyNegativeControls.length, 10, 'Expected exact 10 shared portable policy negative controls');
+assert.equal(pack.policyAndFinalityScenarios.thisPaymentComparisons.length, 10, 'Expected exact 10 dedicated this_payment comparisons');
+assert.equal(pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length, 8, 'Expected exact 8 dedicated this_payment negative controls');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -3085,6 +3109,64 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         discrepancies: negDisc,
       }),
     );
+
+    // Subcase J (Dedicated this_payment comparisons for paid_provisional at 60s and paid at 62s + boundary & negative controls)
+    const tpDisc: string[] = [];
+    for (const sc of [...pfs.thisPaymentComparisons, ...pfs.thisPaymentNegativeControls]) {
+      const g = sc.given;
+      const e = sc.expect;
+      const res = evaluateThisPaymentMarginPolicy(
+        g as unknown as Parameters<typeof evaluateThisPaymentMarginPolicy>[0],
+        pfs.policies,
+      );
+      if (
+        res.policyReleaseEligible !== false ||
+        res.provesProtocolFinality !== false ||
+        res.establishesDurableRecheck !== false ||
+        res.establishesBuyerReceipt !== false
+      ) {
+        tpDisc.push(`this_payment ${sc.id} violated strict non-finality/non-recheck/non-release invariants`);
+      }
+      if (e.recomputedSeconds !== undefined && res.recomputedSeconds !== e.recomputedSeconds) {
+        tpDisc.push(`this_payment ${sc.id} recomputedSeconds: got ${res.recomputedSeconds}, want ${e.recomputedSeconds}`);
+      }
+      if (e.reportDisagreement !== undefined && res.reportDisagreement !== e.reportDisagreement) {
+        tpDisc.push(`this_payment ${sc.id} reportDisagreement: got ${res.reportDisagreement}, want ${e.reportDisagreement}`);
+      }
+      if (e.marginSatisfied !== undefined && res.marginSatisfied !== e.marginSatisfied) {
+        tpDisc.push(`this_payment ${sc.id} marginSatisfied: got ${res.marginSatisfied}, want ${e.marginSatisfied}`);
+      }
+      if (e.verdict !== undefined && res.verdict !== e.verdict) {
+        tpDisc.push(`this_payment ${sc.id} verdict: got ${res.verdict}, want ${e.verdict}`);
+      }
+      if (
+        e.exactTransferSelectionVerified !== undefined &&
+        res.exactTransferSelectionVerified !== e.exactTransferSelectionVerified
+      ) {
+        tpDisc.push(
+          `this_payment ${sc.id} exactTransferSelectionVerified: got ${res.exactTransferSelectionVerified}, want ${e.exactTransferSelectionVerified}`,
+        );
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.this-payment-comparisons-and-negative-controls',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-this-payment-10-comparisons-8-negative-controls',
+        responseSequence: ['200'],
+        typedErrors: [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 0, settlements: 0, buyerDebits: 0, signatures: 0, retries: 0 }),
+        outcome: tpDisc.length === 0 ? 'pass' : 'fail',
+        discrepancies: tpDisc,
+      }),
+    );
   }
   return rows;
 }
@@ -4115,6 +4197,22 @@ try {
   assert.equal(fizzlObs.droppedOriginalBodySha256, null);
   assert.equal(pack.evidenceCatalog.selliksssClearanceComparison.countedAsAgentOsResult, false);
 
+  const baseObsCat = pack.evidenceCatalog.fizzlBaseMarginObservations;
+  assert.equal(baseObsCat.executionMode, 'captured-public-evidence');
+  assert.equal(baseObsCat.countedAsAgentOsResult, false);
+  assert.equal(baseObsCat.countsTowardIndependentRecoveryRuns, false);
+  assert.equal(baseObsCat.additionalLiveRecoveryCases, 0);
+  assert.equal(baseObsCat.observed.blocksVerified, 8);
+  assert.equal(baseObsCat.observed.timestampAgreements, 8);
+  assert.equal(baseObsCat.observed.authorizationStateFalseReads, 3);
+  assert.equal(baseObsCat.observed.marginComparisons, 7);
+  assert.equal(baseObsCat.observed.exactTransferSelected, null);
+  assert.equal(baseObsCat.observed.intendedTerms, null);
+  assert.equal(baseObsCat.observed.buyerReceipt, null);
+  assert.equal(baseObsCat.observed.durableRecheckEstablished, false);
+  assert.equal(baseObsCat.observed.liveRecoveryCasesAdded, 0);
+  assert.equal(baseObsCat.qualifications.length, 5);
+
   // ---------------------------------------------------------------------------
   // 5. Execute ALL 15 Injected-Fault Negative Controls
   // ---------------------------------------------------------------------------
@@ -4212,9 +4310,10 @@ try {
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Separate Offline FZDL v2 Historical Fixture Verification (zero recovery credit)
+  // 6. Separate Offline Public Evidence Verification (zero recovery credit)
   // ---------------------------------------------------------------------------
   const fzdlRes = await verifyFzdlV2HistoricalFixture();
+  const baseMarginRes = verifyBaseMarginEvidenceFixture();
 
   // Print structured per-case summary lines & final audit summary
   for (const c of pack.cases) {
@@ -4244,14 +4343,21 @@ try {
       eip3009FixturesVerified: pack.eip3009SettlementUncertainty.fixtures.length,
       policyAndFinalityScenariosVerified: pack.policyAndFinalityScenarios.scenarios.length,
       policyNegativeControlsVerified: pack.policyAndFinalityScenarios.policyNegativeControls.length,
+      thisPaymentComparisonsVerified: pack.policyAndFinalityScenarios.thisPaymentComparisons.length,
+      thisPaymentNegativeControlsVerified: pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
       fzdlV2CountsTowardRecovery: false,
+      baseMarginBlocksVerified: baseMarginRes.counts.blockObservations,
+      baseMarginAuthStateFalseReads: baseMarginRes.counts.authorizationStateFalseReads,
+      baseMarginComparisonsVerified: baseMarginRes.counts.marginComparisons,
+      baseMarginNegativeControls: baseMarginRes.negativeControlsPassed.length,
+      baseMarginCountsTowardRecovery: false,
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & regression fixtures, ${pack.policyAndFinalityScenarios.scenarios.length} proposed #4774 policy/finality/recheck/mirror scenarios + ${pack.policyAndFinalityScenarios.policyNegativeControls.length} shared policy negative controls, ${faultResults.length}/${pack.injectedFaults.length} injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & regression fixtures, ${pack.policyAndFinalityScenarios.scenarios.length} proposed #4774 policy/finality/recheck/mirror scenarios + ${pack.policyAndFinalityScenarios.policyNegativeControls.length} shared policy negative controls + ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length} this_payment comparisons + ${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment negative controls, ${faultResults.length}/${pack.injectedFaults.length} injected faults deterministically rejected, separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls), and separate Base Mainnet margin evidence replay (${baseMarginRes.counts.blockObservations}/8 blocks, ${baseMarginRes.counts.authorizationStateFalseReads}/3 authState=false, ${baseMarginRes.counts.marginComparisons}/7 margins, ${baseMarginRes.negativeControlsPassed.length} negative controls).`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

@@ -1,0 +1,236 @@
+{
+  "title": "Recalculation of seven Fizzl Base observations for x402 #4774",
+  "preparedAtUtc": "2026-12-24T06:08:50.007185+00:00",
+  "classification": "Read-only public chain verification and conditional policy comparison",
+  "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8022568263",
+  "network": "eip155:8453",
+  "rpc": "https://mainnet.base.org",
+  "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+  "v6Engine": "https://github.com/ronnikc/agent-os-protocol/blob/2bf9ac1847d22064a20a176257f703770fd454c1/agent-os/scripts/x402-recovery-v6-engine.ts#L1975-L2103",
+  "profile": "demo-evm-v1",
+  "comparison": {
+    "thresholdSeconds": 60,
+    "operator": ">",
+    "clock": "observed block timestamp minus validBefore for expired, or minus event block timestamp for the transfer rows",
+    "mapping": {
+      "expired": "unused_expiry",
+      "other_transfer": "used_for_other_transfer",
+      "this_payment": "time comparison only"
+    },
+    "policyInterpretation": "free means eligible under the reported policy. The margin alone establishes no protocol finality."
+  },
+  "expiryInput": {
+    "address": "0x2e4f4a4fcef47bdf5fe6587c171b251a126abe64",
+    "nonce": "0xebd4465b96495175d62c713e5c68764402dd4b864c9c6bc985d41f81ce53b7c2",
+    "validBefore": 1798091196,
+    "source": "Published unsigned example. validBefore is a supplied input."
+  },
+  "referenceEventBlock": 74504370,
+  "methods": [
+    "eth_chainId",
+    "eth_getBlockByNumber at each height",
+    "eth_call of USDC authorizationState(address,bytes32) at each of three expiry blocks",
+    "eth_getBlockReceipts on the reference event block, counting distinct USDC AuthorizationUsed logs with corresponding Transfer events in the same transaction from the authorizer"
+  ],
+  "blockObservations": [
+    {
+      "height": 74504400,
+      "timestamp": 1798091255,
+      "reported": 1798091255,
+      "agrees": true,
+      "blockHash": "0x2b0eb790786984e07ee38f4a5e61671155e2fc59a4de998dd5ca1248e6da51c9",
+      "authorizationState": false
+    },
+    {
+      "height": 74504405,
+      "timestamp": 1798091256,
+      "reported": 1798091256,
+      "agrees": true,
+      "blockHash": "0x714df602b9f261537e1f25a54c1aafee9d337b16b2c50472f0ca481005366e05",
+      "authorizationState": false
+    },
+    {
+      "height": 74504410,
+      "timestamp": 1798091257,
+      "reported": 1798091257,
+      "agrees": true,
+      "blockHash": "0x35040ef76e4eac7f6c252fdc7fc0269dea7246075ac37d015bf4cbf44cfebda3",
+      "authorizationState": false
+    },
+    {
+      "height": 74504667,
+      "timestamp": 1798091309,
+      "reported": 1798091309,
+      "agrees": true,
+      "blockHash": "0x0cb7dcb8c8dec7915d50cde606e004ccadf52511276c8df6f2787d5adb61507d"
+    },
+    {
+      "height": 74504673,
+      "timestamp": 1798091310,
+      "reported": 1798091310,
+      "agrees": true,
+      "blockHash": "0x64c6c30a17f8ce3448b0d3c01c93a45386ae49ade666cd8efd2550c229e7643f"
+    },
+    {
+      "height": 74504670,
+      "timestamp": 1798091309,
+      "reported": 1798091309,
+      "agrees": true,
+      "blockHash": "0xe831522f6772cc5dbd608b9d2da214df40ee9e875ab129fc286470ddc033b243"
+    },
+    {
+      "height": 74504677,
+      "timestamp": 1798091311,
+      "reported": 1798091311,
+      "agrees": true,
+      "blockHash": "0x56ecab95042f5b74309376fdd550826571ded6394eb8128d7ea85f4b0329a90c"
+    },
+    {
+      "height": 74504370,
+      "timestamp": 1798091249,
+      "reported": 1798091249,
+      "agrees": true,
+      "blockHash": "0xcf66112808f61c821106c947555e33ce143b7b9fb5659f4dce391d3876a8a2ac",
+      "authorizationUsedCount": 2,
+      "withMatchingTransferInTransaction": 2
+    }
+  ],
+  "reportedHeaderFields": [
+    {
+      "branch": "expired",
+      "verdict": "pending_finality",
+      "network": "eip155:8453",
+      "block": 74504400,
+      "block-time": 1798091255,
+      "margin-seconds": 60,
+      "observed-seconds": 59
+    },
+    {
+      "branch": "expired",
+      "verdict": "pending_finality",
+      "network": "eip155:8453",
+      "block": 74504405,
+      "block-time": 1798091256,
+      "margin-seconds": 60,
+      "observed-seconds": 60
+    },
+    {
+      "branch": "expired",
+      "verdict": "free",
+      "network": "eip155:8453",
+      "block": 74504410,
+      "block-time": 1798091257,
+      "margin-seconds": 60,
+      "observed-seconds": 61
+    },
+    {
+      "branch": "other_transfer",
+      "verdict": "pending_finality",
+      "network": "eip155:8453",
+      "block": 74504667,
+      "block-time": 1798091309,
+      "margin-seconds": 60,
+      "observed-seconds": 60
+    },
+    {
+      "branch": "other_transfer",
+      "verdict": "free",
+      "network": "eip155:8453",
+      "block": 74504673,
+      "block-time": 1798091310,
+      "margin-seconds": 60,
+      "observed-seconds": 61
+    },
+    {
+      "branch": "this_payment",
+      "verdict": "paid_provisional",
+      "network": "eip155:8453",
+      "block": 74504670,
+      "block-time": 1798091309,
+      "margin-seconds": 60,
+      "observed-seconds": 60
+    },
+    {
+      "branch": "this_payment",
+      "verdict": "paid",
+      "network": "eip155:8453",
+      "block": 74504677,
+      "block-time": 1798091311,
+      "margin-seconds": 60,
+      "observed-seconds": 62
+    }
+  ],
+  "comparisons": [
+    {
+      "branch": "expired",
+      "height": 74504400,
+      "anchor": 1798091196,
+      "age": 59,
+      "reported": "pending_finality",
+      "computed": "pending_finality",
+      "method": "draft v6 policy with stated branch assumptions"
+    },
+    {
+      "branch": "expired",
+      "height": 74504405,
+      "anchor": 1798091196,
+      "age": 60,
+      "reported": "pending_finality",
+      "computed": "pending_finality",
+      "method": "draft v6 policy with stated branch assumptions"
+    },
+    {
+      "branch": "expired",
+      "height": 74504410,
+      "anchor": 1798091196,
+      "age": 61,
+      "reported": "free",
+      "computed": "free",
+      "method": "draft v6 policy with stated branch assumptions"
+    },
+    {
+      "branch": "other_transfer",
+      "height": 74504667,
+      "anchor": 1798091249,
+      "age": 60,
+      "reported": "pending_finality",
+      "computed": "pending_finality",
+      "method": "draft v6 policy with stated branch assumptions"
+    },
+    {
+      "branch": "other_transfer",
+      "height": 74504673,
+      "anchor": 1798091249,
+      "age": 61,
+      "reported": "free",
+      "computed": "free",
+      "method": "draft v6 policy with stated branch assumptions"
+    },
+    {
+      "branch": "this_payment",
+      "height": 74504670,
+      "anchor": 1798091249,
+      "age": 60,
+      "reported": "paid_provisional",
+      "computed": "paid_provisional",
+      "method": "time comparison only"
+    },
+    {
+      "branch": "this_payment",
+      "height": 74504677,
+      "anchor": 1798091249,
+      "age": 62,
+      "reported": "paid",
+      "computed": "paid",
+      "method": "time comparison only"
+    }
+  ],
+  "qualifications": [
+    "Seven reported header rows and one additional event block. All eight timestamps agree. All three historical authorizationState reads returned false.",
+    "Five release comparisons used the draft v6 threshold evaluator. For expiry, coverage was assumed for the model comparison. For the other-transfer rows the reported match of network, token, authorizer and nonce and the reported amount mismatch were assumed.",
+    "Two distinct event positions and authorizer/nonce pairs were found in the event block. No unrelated buyer details are included. Which payment Fizzl used, the intended terms and the one-unit change remain unverified.",
+    "The two this_payment verdicts were compared arithmetically. They are separate observations and do not establish a durable recheck of a provisionally served response.",
+    "No buyer request, test transaction, signature, service execution, recovery, proof of receipt or cancellation was performed or inferred. Zero additional live recovery cases."
+  ]
+}
