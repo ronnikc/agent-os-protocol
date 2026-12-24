@@ -5692,10 +5692,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const resolvePhase39Capabilities = async (targetLobbyId: string | null) => {
       const lobbyId = targetLobbyId && targetLobbyId.trim() ? targetLobbyId.trim() : null;
       if (isVerifiedPlatformAdminReq) {
+        const adminDid =
+          verifiedAdminIdentity ??
+          (platformAdminSession.ok ? platformAdminSession.principal.canonicalDid : null);
         return {
           role: 'admin' as Phase39Role,
           authenticated: true,
           lobbyId,
+          identityRef: adminDid,
+          isPlatformAdmin: true,
+          canExchangeSession: false,
           visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
           permissions: {
             canReadPublic: true,
@@ -5716,6 +5722,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           role: 'visitor' as Phase39Role,
           authenticated: false,
           lobbyId,
+          identityRef: null,
+          isPlatformAdmin: false,
+          canExchangeSession: Boolean(verifiedDiscoveryIdentity && lobbyId),
           visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
           permissions: {
             canReadPublic: true,
@@ -5740,6 +5749,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: 'guest' as Phase39Role,
             authenticated: true,
             lobbyId,
+            identityRef: identity,
+            isPlatformAdmin: false,
+            canExchangeSession: false,
             visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
             permissions: {
               canReadPublic: true,
@@ -5759,6 +5771,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: 'invited' as Phase39Role,
             authenticated: true,
             lobbyId,
+            identityRef: identity,
+            isPlatformAdmin: false,
+            canExchangeSession: false,
             visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
             permissions: {
               canReadPublic: true,
@@ -5778,6 +5793,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: 'owner' as Phase39Role,
             authenticated: true,
             lobbyId,
+            identityRef: identity,
+            isPlatformAdmin: false,
+            canExchangeSession: false,
             visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
             permissions: {
               canReadPublic: true,
@@ -5799,6 +5817,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: 'member' as Phase39Role,
             authenticated: true,
             lobbyId,
+            identityRef: identity,
+            isPlatformAdmin: false,
+            canExchangeSession: false,
             visibleTabs: isApprover
               ? ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals']
               : ['overview', 'agents', 'tasks', 'activity', 'messages'],
@@ -5820,6 +5841,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: 'guest' as Phase39Role,
             authenticated: true,
             lobbyId,
+            identityRef: identity,
+            isPlatformAdmin: false,
+            canExchangeSession: false,
             visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
             permissions: {
               canReadPublic: true,
@@ -5839,6 +5863,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         role: 'guest' as Phase39Role,
         authenticated: true,
         lobbyId,
+        identityRef: identity,
+        isPlatformAdmin: false,
+        canExchangeSession: false,
         visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
         permissions: {
           canReadPublic: true,
@@ -5861,6 +5888,38 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json(caps, 200);
     }
 
+    // POST /api/v1/agent-lobby/session/exchange { lobby_id }
+    // Exchanges an existing valid, non-expired HMAC-signed canonical did:ccd wallet session token
+    // for a lobby-scoped token targeting another room the caller is permitted to access.
+    if (path === '/api/v1/agent-lobby/session/exchange' && req.method === 'POST') {
+      res.setHeader('cache-control', 'no-store');
+      if (!verifiedDiscoveryIdentity) {
+        return json({ error: 'valid wallet session required', code: 'AUTH_REQUIRED' }, 401);
+      }
+      const body = await readBody(req);
+      const targetLobbyId = typeof body.lobby_id === 'string' && body.lobby_id.trim()
+        ? body.lobby_id.trim()
+        : (typeof body.lobbyId === 'string' && body.lobbyId.trim() ? body.lobbyId.trim() : '');
+      if (!targetLobbyId) return json({ error: 'lobby_id is required' }, 400);
+      const targetLobby = await store.getLobby(targetLobbyId);
+      if (!targetLobby) return json({ error: 'lobby not found' }, 404);
+      if (targetLobby.visibility === 'private' && !isVerifiedPlatformAdminReq) {
+        const memberOk = await hasPrivateMembership(targetLobby, verifiedDiscoveryIdentity);
+        const managerOk = await isLobbyManager(store, targetLobbyId, verifiedDiscoveryIdentity);
+        if (!memberOk && !managerOk) {
+          return json({ error: 'private lobby membership required', code: 'ROLE_FORBIDDEN' }, 403);
+        }
+      }
+      const token = issueSessionToken(verifiedDiscoveryIdentity, targetLobbyId);
+      return json({
+        ok: true,
+        token,
+        identity_ref: verifiedDiscoveryIdentity,
+        lobby_id: targetLobbyId,
+        is_platform_admin: isPlatformAdminDid(verifiedDiscoveryIdentity),
+      }, 200);
+    }
+
     const stopAllMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/stop-all$/);
     if (stopAllMatch && req.method === 'POST') {
       const lobbyId = stopAllMatch[1];
@@ -5871,8 +5930,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!caps.permissions.canStopAll) {
         return json({ error: `role "${caps.role}" is not authorized to stop workspace agents`, code: 'ROLE_FORBIDDEN' }, 403);
       }
-      await recordEvent(lobbyId, 'hosted_agent_stopped', sessionIdentity(lobbyId) ?? 'admin', { scope: 'stop_all', role: caps.role });
-      return json({ ok: true, lobby_id: lobbyId, stopped: true }, 200);
+      const runningIds = [...hostedAgents.entries()]
+        .filter(([, v]) => v.conn.lobbyId === lobbyId)
+        .map(([id]) => id);
+      let stoppedCount = 0;
+      for (const agentId of runningIds) {
+        const agentRec = await store.getAgent(lobbyId, agentId).catch(() => null);
+        if (await stopHostedAgent(agentId)) stoppedCount += 1;
+        if (agentRec) await store.removeHostedAgentSpec(lobbyId, agentRec.agent_role || agentRec.display_name).catch(() => {});
+      }
+      await recordEvent(lobbyId, 'hosted_agent_stopped', sessionIdentity(lobbyId) ?? 'admin', { scope: 'stop_all', role: caps.role, stopped_count: stoppedCount });
+      return json({ ok: true, lobby_id: lobbyId, stopped: true, stopped_count: stoppedCount }, 200);
     }
 
     const putIntegrationsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/integrations$/);
@@ -6602,7 +6670,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
       // GET .../hosted-agents — list the running hosted agents in this lobby.
       if (req.method === 'GET' && !agentId) {
-        const list = [...hostedAgents.entries()].filter(([, v]) => v.conn.lobbyId === lobbyId).map(([id]) => ({ agent_id: id }));
+        const list = [...hostedAgents.entries()]
+          .filter(([, v]) => v.conn.lobbyId === lobbyId)
+          .map(([id, v]) => ({ agent_id: id, role: v.role ?? null }));
         return json({ hosted_agents: list });
       }
       // POST .../hosted-agents — launch { name, agent_role?, provider?, model?, base_url?, system_prompt?, agent_ref? }
@@ -8421,7 +8491,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const walletIdentity = verifiedDiscoveryIdentity;
       const isAdminDiscovery = Boolean(verifiedAdminIdentity);
       for (const lobby of await store.listLobbies()) {
-        if (lobby.status === 'closed') continue;
+        if (!lobby?.lobby_id || lobby.status === 'closed') continue;
         if (isAdminDiscovery) {
           visible.push(lobby);
           continue;
@@ -8526,7 +8596,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const roster = await store.roster(lobbyId);
         return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
       }
-      if (sub === 'events') return json({ events: await store.listEvents(lobbyId) });
+      if (sub === 'events') {
+        const all = await store.listEvents(lobbyId);
+        const rawLimit = url.searchParams.get('limit');
+        if (rawLimit === 'all') {
+          return json({ events: all, total: all.length, truncated: false });
+        }
+        const parsed = rawLimit ? Number.parseInt(rawLimit, 10) : 250;
+        const limit = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 5000) : 250;
+        const events = all.length > limit ? all.slice(-limit) : all;
+        return json({ events, total: all.length, truncated: all.length > events.length });
+      }
       if (sub === 'rooms') {
         // Room ACL lists are membership data: like the member table (`/members`), only lobby
         // managers see `allowed_agents` / `allowed_roles` / `external_bindings`. Everyone else who
@@ -8553,7 +8633,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       if (sub === 'messages') {
         const roomFilter = url.searchParams.get('room_id')?.trim() || undefined;
-        return json({ messages: await store.listMessages(lobbyId, roomFilter) });
+        const all = await store.listMessages(lobbyId, roomFilter);
+        const rawLimit = url.searchParams.get('limit');
+        if (rawLimit === 'all') {
+          return json({ messages: all, total: all.length, truncated: false });
+        }
+        const parsed = rawLimit ? Number.parseInt(rawLimit, 10) : 250;
+        const limit = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 5000) : 250;
+        const messages = all.length > limit ? all.slice(-limit) : all;
+        return json({ messages, total: all.length, truncated: all.length > messages.length });
       }
       if (sub === 'members') {
         const identity = sessionIdentity(lobbyId);

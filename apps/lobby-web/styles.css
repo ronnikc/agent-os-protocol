@@ -63,15 +63,20 @@ body {
   background: var(--color-bg) radial-gradient(circle at 50% 0%, rgba(155, 92, 255, 0.08) 0%, transparent 60%);
   color: var(--color-text);
   font-size: 14px;
-  overflow: hidden;
-  height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 100vh;
+  height: auto;
   display: flex;
   flex-direction: column;
 }
 
 /* Header */
 .header {
-  background: rgba(11, 19, 38, 0.85);
+  position: sticky;
+  top: 0;
+  z-index: 200;
+  background: rgba(11, 19, 38, 0.92);
   backdrop-filter: blur(12px);
   padding: 12px 24px;
   display: flex;
@@ -930,12 +935,13 @@ details.card-collapsible[open] > summary.card-header {
 .p39-lobby-main {
   width: min(1280px, 100%);
   margin: 0 auto;
-  padding: 16px;
+  padding: 16px 16px 40px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  flex: 1 0 auto;
 }
 .p39-lobby-main :focus-visible,
 .p39-modal-backdrop :focus-visible {

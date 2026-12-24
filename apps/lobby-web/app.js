@@ -443,16 +443,31 @@ function renderRoster() {
   }).join('');
 }
 
-function renderMessages() {
+let lastRenderedMessagesKey = '';
+let lastRenderedEventsKey = '';
+
+function isSecondaryManageOpen() {
+  const details = document.getElementById('lobby-secondary-manage');
+  return !details || details.open;
+}
+
+function renderMessages(force = false) {
   const container = document.getElementById('message-list');
   if (!container) return;
+  if (!force && !isSecondaryManageOpen()) return;
 
-  if (state.messages.length === 0) {
+  const recent = state.messages.length > 100 ? state.messages.slice(-100) : state.messages;
+  const last = recent[recent.length - 1];
+  const key = `${state.activeLobbyId}:${recent.length}:${last?.message_id || last?.id || last?.created_at || ''}`;
+  if (!force && key === lastRenderedMessagesKey) return;
+  lastRenderedMessagesKey = key;
+
+  if (recent.length === 0) {
     container.innerHTML = '<div class="empty-state">No coordination messages exchanged in this lobby yet.</div>';
     return;
   }
 
-  container.innerHTML = state.messages.map(msg => {
+  container.innerHTML = recent.map(msg => {
     // Show human display names, not raw agent UUIDs. from_display_name (if the server sent it)
     // wins; otherwise resolve against the live roster.
     const from = msg.from_display_name || resolveAgentName(msg.from_agent_id);
@@ -475,16 +490,23 @@ function renderMessages() {
   container.scrollTop = container.scrollHeight;
 }
 
-function renderEvents() {
+function renderEvents(force = false) {
   const container = document.getElementById('event-log-list');
   if (!container) return;
+  if (!force && !isSecondaryManageOpen()) return;
 
-  if (state.events.length === 0) {
+  const recent = state.events.length > 100 ? state.events.slice(-100) : state.events;
+  const last = recent[recent.length - 1];
+  const key = `${state.activeLobbyId}:${recent.length}:${last?.id || last?.at || last?.timestamp || ''}`;
+  if (!force && key === lastRenderedEventsKey) return;
+  lastRenderedEventsKey = key;
+
+  if (recent.length === 0) {
     container.innerHTML = '<div class="empty-state">No events recorded.</div>';
     return;
   }
 
-  container.innerHTML = state.events.map(ev => {
+  container.innerHTML = recent.map(ev => {
     // Canonical LobbyEvent uses at/actor_id/detail (object); tolerate legacy timestamp/details.
     const timestamp = formatDate(ev.at || ev.timestamp);
     let classType = 'event-type-register';
@@ -553,6 +575,8 @@ function clearRoom() {
   state.marketTasks = [];
   state.messages = [];
   state.events = [];
+  lastRenderedMessagesKey = '';
+  lastRenderedEventsKey = '';
   for (const id of ['message-list', 'event-log-list', 'market-tasks-list']) {
     document.getElementById(id)?.replaceChildren();
   }
@@ -584,6 +608,36 @@ function roomFailure(denied = false) {
   displayRoom();
 }
 
+async function exchangeSessionForLobby(lobbyId) {
+  if (!lobbyId || !state.session.token) return false;
+  if (state.session.isPlatformAdmin || state.session.lobbyId === lobbyId) return true;
+  try {
+    const res = await fetch(lobbyApi + '/session/exchange', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${state.session.token}`,
+      },
+      body: JSON.stringify({ lobby_id: lobbyId }),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok || !data?.token) return false;
+    state.session = {
+      token: data.token,
+      identityRef: data.identity_ref || state.session.identityRef,
+      lobbyId,
+      isPlatformAdmin: Boolean(data.is_platform_admin),
+    };
+    persistSession();
+    roomToken = state.session.token;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 window.selectLobby = async function(lobbyId) {
   const input = document.getElementById('chat-input-text');
   if (state.activeLobbyId && input) roomDrafts.set(state.activeLobbyId, input.value);
@@ -591,12 +645,23 @@ window.selectLobby = async function(lobbyId) {
   clearRoom();
   roomToken = state.session.token;
   state.activeLobbyId = lobbyId;
+  if (lobbyId) {
+    try {
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.set('lobby', lobbyId);
+      history.replaceState(null, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+    } catch { /* ignore history updates in restricted contexts */ }
+  }
   Object.assign(state.reliability, {
     roomStatus: lobbyId ? 'loading' : 'ready', status: lobbyId ? 'loading' : 'connected',
     lastConfirmedAt: lobbyId ? null : new Date().toISOString(), errorMessage: null,
   });
   displayRoom();
   if (!lobbyId) return;
+  if (state.session.token && !isSignedIn()) {
+    await exchangeSessionForLobby(lobbyId);
+    if (state.activeLobbyId !== lobbyId) return;
+  }
   if (state.lobbies.find(lobby => lobby.lobby_id === lobbyId)?.visibility === 'private' && !isSignedIn()) {
     await signInToLobby();
     if (state.activeLobbyId !== lobbyId) return;
@@ -665,7 +730,7 @@ async function pollLobbyDetails() {
   try {
     const [{ unwrapCollection, roomTasks }, ...results] = await Promise.all([
       import('./lobby-state.js'),
-      ...['roster', 'messages', 'events', 'tasks'].map(path =>
+      ...['roster', 'messages?limit=100', 'events?limit=80', 'tasks'].map(path =>
         fetchJson(lobbyApi + '/lobbies/' + encodeURIComponent(id) + '/' + path, controller.signal)),
     ]);
     if (seq !== rel.roomRequestSeq || id !== state.activeLobbyId || token !== state.session.token) return;
@@ -882,6 +947,7 @@ async function signInLobbyWithPasskey() {
     setStatus('Passkeys (WebAuthn) are not supported in this browser.');
     return;
   }
+  if (!state.activeLobbyId) await pollLobbies();
   const targetLobbyId = state.activeLobbyId || 'seller-studio';
   try {
     setStatus('Requesting Passkey sign-in challenge…');
@@ -1801,14 +1867,22 @@ function init() {
     issueAgentRole.innerHTML = AGENT_ROLES.map(r => `<option value="${r.value}">${r.label}</option>`).join('');
   }
 
+  document.getElementById('lobby-secondary-manage')?.addEventListener('toggle', (ev) => {
+    if (ev.currentTarget?.open) {
+      renderMessages(true);
+      renderEvents(true);
+      void refreshOrgGovernancePanel();
+    }
+  });
+
   pollLobbies();
   pollStats();
   
-  setInterval(pollLobbies, 5000);
-  setInterval(pollStats, 2000);
+  setInterval(() => { if (!document.hidden) void pollLobbies(); }, 15000);
+  setInterval(() => { if (!document.hidden) void pollStats(); }, 10000);
   setInterval(() => {
-    if (state.activeLobbyId) pollLobbyDetails();
-  }, 2000);
+    if (!document.hidden && state.activeLobbyId) void pollLobbyDetails();
+  }, 6000);
   
   // Wire up Create Lobby form and Visibility Logic
   const visibilityEl = document.getElementById('create-lobby-visibility');
@@ -2363,7 +2437,8 @@ function init() {
 
 async function renderTasks() {
   const container = document.getElementById('market-tasks-list');
-  if (!container) return;
+  const marketView = document.getElementById('view-marketplace');
+  if (!container || (marketView && marketView.style.display === 'none')) return;
 
   if (state.marketTasks.length === 0) {
     container.innerHTML = '<div class="empty-state">No tasks posted in this lobby.</div>';
@@ -2372,9 +2447,13 @@ async function renderTasks() {
 
   let html = '';
   const snapshot = state.marketTasks;
-  for (const task of snapshot) {
-    const bidsData = await fetchJson(`/api/v1/agent-lobby/lobbies/${task.lobby_id}/tasks/${task.id}/bids`);
-    if (state.marketTasks !== snapshot) return;
+  const bidsList = await Promise.all(
+    snapshot.map((task) => fetchJson(`/api/v1/agent-lobby/lobbies/${task.lobby_id}/tasks/${task.id}/bids`)),
+  );
+  if (state.marketTasks !== snapshot) return;
+  for (let i = 0; i < snapshot.length; i += 1) {
+    const task = snapshot[i];
+    const bidsData = bidsList[i];
     const bidsCount = bidsData && bidsData.bids ? bidsData.bids.length : 0;
     
     let actionButtons = '';
@@ -3079,11 +3158,10 @@ window.addEventListener('hashchange', openLinkedView);
 
 // ── Phase 14 (AO-14A): Multi-User Org Governance, Invites, Budget & M-of-N Co-Signing UI ──
 async function refreshOrgGovernancePanel() {
-  const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
-  if (!lobbyId) return;
-  const headers = {};
-  const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (!isSecondaryManageOpen()) return;
+  const lobbyId = state.activeLobbyId || '';
+  if (!lobbyId || !isSignedIn()) return;
+  const headers = lobbySessionHeaders();
 
   try {
     const [membersRes, policyRes, budgetRes, pendingRes] = await Promise.all([
@@ -3179,11 +3257,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Phase 33 (AO-33H): 1-Click Multi-Wallet Linking (ETH/Base + Solana) on Hosted Lobby
   async function refreshLobbyMultiWallets() {
-    const lobbyId = typeof selectedLobbyId === 'string' ? selectedLobbyId : '';
+    if (!isSecondaryManageOpen()) return;
+    const lobbyId = state.activeLobbyId || '';
     const listEl = document.getElementById('lobby-linked-wallets-list');
-    if (!lobbyId || !listEl) return;
-    const token = typeof lobbySessionTokens === 'object' && lobbySessionTokens ? lobbySessionTokens[lobbyId] : '';
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    if (!lobbyId || !listEl || !isSignedIn()) return;
+    const headers = lobbySessionHeaders();
     try {
       const [lwRes, lockRes] = await Promise.all([
         fetch(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/linked-wallets`, { headers }).then(r => r.ok ? r.json() : null).catch(() => null),
@@ -3246,7 +3324,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   setInterval(() => {
+    if (document.hidden || !isSecondaryManageOpen()) return;
     void refreshOrgGovernancePanel();
     void refreshLobbyMultiWallets();
-  }, 8000);
+  }, 20000);
 });

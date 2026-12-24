@@ -192,7 +192,7 @@ function readSessionToken(token: string, env: NodeJS.ProcessEnv): SessionTokenPa
 
 export function validateSessionToken(token: string, lobbyId: string, env: NodeJS.ProcessEnv = process.env): SessionTokenPayload | null {
   const payload = readSessionToken(token, env);
-  if (payload?.lobbyId !== lobbyId) return null;
+  if (!payload || !lobbyId || payload.lobbyId !== lobbyId) return null;
   if (payload.identityRef === TEST_ADMIN_IDENTITY && !liveTestAdminAllowsLobby(lobbyId, env) &&
       !(lobbyId === TEST_ADMIN_LOBBY_ID && testAdminKeyDigest(env))) return null;
   return payload;
