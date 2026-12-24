@@ -9,22 +9,22 @@
 
 ---
 
-## 1. Complete Server-Side 6-Role Destination & Action Matrix
+## 1. Complete Server-Side 6-Role Destination & Visibility Matrix
 
-Navigation visibility MUST reflect **authoritative server-side enforcement** on every read and write endpoint (`resolvePhase39Capabilities` + route guards) — never client-only hiding:
+Navigation visibility MUST reflect **authoritative server-side enforcement** across all six roles (`visitor`, `guest`, `invited`, `member`, `owner`, `admin`) and workspace/thread visibility (`public` vs `private`) — never client-only hiding. See [`sprint-43.0.1.md`](sprint-43.0.1.md) Section 4 for the exact per-endpoint HTTP status table.
 
-| Group | Destination ID | Label | Visitor / Guest / Invited (`4`) | Member (`6`, +`approvals` if Approver) | Owner / Platform Admin (`10`) |
-|---|---|---|---|---|---|
-| **Workspace** | `overview` | Overview | Read public summary | Read + Quick Actions | Full Command Center |
-| **Workspace** | `threads` | Threads | Denied (`401`/`403` private) | Read + Post in authorized threads | Full: Create, Assign Team/Preset, Set Boss, Archive |
-| **Workspace** | `agents` | Agents | Read public roster & 142 catalog | Read roster & 142 catalog | Start/Stop/Bulk, Skills, Identity/DID, Drafts, Provider Keys |
-| **Delivery** | `plan` | Plan & Sprints | Read public tasks & phases | Read + Create tasks | Full: Kanban, Phases/Gantt CRUD, Scheduled & Loop |
-| **Delivery** | `files` | Files & Code | Denied (`401`/`403`) | Read (when repo & workspace grant allow) | Full: Tree, Code Viewer, CI Checks, PR, UI Assist |
-| **Delivery** | `memory` | Memory & KB | Denied (`401`/`403`) | Denied (`403`) | Full: Living Memory CRUD, Opt-In Sync, KB Upload/Query/Sync |
-| **Governance** | `approvals` | Approvals | Denied (`401`/`403`) | Only if `canApprove` (Approver role) | Full: `terms_digest` Decisions, Quorum/Budget, `Stop All` |
-| **Governance** | `activity` | Activity | Read redacted public feed | Read workspace activity | Read full workspace activity |
-| **Admin** | `team` | Team & access | Denied (`401`/`403`) | Denied (`403`) | Full: Members, Invites, Workspaces, Multi-Wallet & Locks |
-| **Admin** | `integrations` | Integrations | Denied (`401`/`403`) | Denied (`403`) | Full: GitHub App, Provider Keys, Cloud Controls, Connected Apps |
+| Group | Destination ID | Label | Public Lobby · Visitor / Guest / Invited (`4`) | Private Lobby · Visitor / Guest / Invited | Member (`6`, +`approvals` if Approver) | Owner / Platform Admin (`10`) |
+|---|---|---|---|---|---|---|
+| **Workspace** | `overview` | Overview | `200` redacted public summary (`Browse only · $0`) | `401` / `403` denied | Read + Quick Actions | Full Command Center |
+| **Workspace** | `threads` | Threads | Hidden from Guest sidebar; API returns redacted `visibility: 'public'` threads only (`401`/`403` on private threads & all writes) | `401` / `403` denied | Read + Post in authorized active threads (`403` cross-thread/revoked) | Full: Create, Assign Team/Preset, Set Boss, Archive (non-destructive), Bounded Export |
+| **Workspace** | `agents` | Agents | `200` public roster & 142 catalog (read-only) | `401` / `403` denied | Read roster & 142 catalog | Start/Stop/Bulk, Skills, Identity/DID, Drafts, Provider Keys |
+| **Delivery** | `plan` | Plan & Sprints | `200` redacted public tasks & phases (read-only) | `401` / `403` denied | Read + Create tasks | Full: Kanban, Phases/Gantt CRUD, Scheduled & Loop |
+| **Delivery** | `files` | Files & Code | `401` / `403` denied | `401` / `403` denied | Read (when repo & workspace grant allow) | Full: Tree, Code Viewer, CI Checks, PR, UI Assist |
+| **Delivery** | `memory` | Memory & KB | `401` / `403` denied | `401` / `403` denied | `403` denied | Full: Living Memory CRUD, Opt-In Sync, KB Upload/Query/Sync |
+| **Governance** | `approvals` | Approvals | `401` / `403` denied | `401` / `403` denied | Only if `canApprove` (Approver role) | Full: `terms_digest` Decisions, Quorum/Budget, `Stop All` |
+| **Governance** | `activity` | Activity | `200` bounded redacted public feed | `401` / `403` denied | Read bounded workspace activity | Read bounded full workspace activity |
+| **Admin** | `team` | Team & access | `401` / `403` denied | `401` / `403` denied | `403` denied | Full: Members, Invites, Workspaces, Multi-Wallet & Locks |
+| **Admin** | `integrations` | Integrations | `401` / `403` denied | `401` / `403` denied | `403` denied | Full: GitHub App, Provider Keys, Cloud Controls, Connected Apps |
 
 ### Safe Modern Bookmark Redirects (Zero Legacy Fallback)
 - `/panel/#messages` or `?tab=messages` → `threads`
@@ -38,13 +38,14 @@ Navigation visibility MUST reflect **authoritative server-side enforcement** on 
 
 ## 2. First-Class 2-Pane `Threads` UI (`DESIGN.md` Compliant)
 
-- **Left Pane (Thread List):**
+- **Left Pane (Thread List — Bounded Cursor Pagination):**
   - `+ New Thread` primary action (Owner/Admin; authorized Member where enabled).
-  - Filter input + status filter (`Active` / `Paused` / `Completed` / `Archived`).
-  - Each thread item displays: title, `#general` default badge (when applicable), assigned agent/team count, **Boss badge** (`Inherit` / `Boss: <name>` / `Direct`), latest preview, and timestamp.
+  - Filter input + status filter (`Active` / `Paused` / `Completed` / `Archived`), paginated (`limit=50`, `Load more` cursor — never unbounded).
+  - Each thread item displays: title, `#general` default badge (when applicable), visibility badge (`Workspace` / `Public`), assigned agent/team count, **Boss badge** (`Inherit` / `Boss: <name>` / `Direct`), archived badge (read-only audit indicator), latest preview, and timestamp.
 - **Right Pane (Thread Detail):**
-  - Header bar: Thread title & goal, **Assigned Team chips** (`+ Assign Agent / Apply Team Preset` modal with preset revision transparency), **Boss Mode selector** (`Inherit Workspace Boss` | `Assign Thread Boss` | `No Boss (Direct)`), linked Phase/Sprint pill, and `Create Task from Thread` shortcut.
-  - Message feed (`GET /threads/:id/messages?limit=100` with `Load older`): crisp chronological bubbles, sender display name & role badge, markdown-safe escaped output, shared file attachment cards (512 KB upload with KB ingestion, preserving `B15` double-submit lock).
+  - Header bar: Thread title & goal, **Assigned Team chips** (`+ Assign Agent / Apply Team Preset` modal with preset revision transparency), **Boss Mode selector** (`Inherit Workspace Boss` | `Assign Thread Boss` | `No Boss (Direct)`), linked Phase/Sprint pill, `Archive Thread` (Owner/Admin, non-destructive with audit-retention disclosure, disabled on `#general`), `Export Thread (JSON)` (Owner/Admin bounded cursor export), and `Create Task from Thread` shortcut.
+  - Message feed (`GET /threads/:id/messages?limit=100&before_seq=...` with `Load older`): crisp chronological bubbles, sender display name & role badge, markdown-safe escaped output, shared file attachment cards (512 KB upload with KB ingestion, preserving `B15` double-submit lock).
+  - Archived threads show a clear read-only audit banner and disable the message composer cleanly (server also rejects writes `409 THREAD_ARCHIVED`).
   - Target selector in composer: defaults to **Thread Boss** (when Boss active), or **Specific Assigned Specialist** / **@Assigned Team**; if thread has zero assigned agents and `boss_mode: 'none'`, displays explicit inline guidance (*"Assign an agent or Boss to dispatch work"*) rather than silently failing or broadcasting globally.
   - Watercooler sub-tab toggle inside Threads for read-only / live Watercooler room inspection.
 
@@ -54,5 +55,5 @@ Navigation visibility MUST reflect **authoritative server-side enforcement** on 
 
 - Strict CSP preserved (`script-src 'self'`, `script-src-attr 'none'`, zero inline handlers/scripts/eval — verified by `verify-phase37-panel-csp-xss.ts`).
 - Full keyboard navigation (`ArrowUp`/`ArrowDown`/`Home`/`End`, `Escape` dialog close with focus return, `3px solid #83d4ff` focus ring, `>= 44×44 px` touch targets) across `390×844`, `960×640`, and `1440×900`.
-- Session expiry/revocation evicts stale token & clears private drafts immediately (never `Sign out` + `Guest · Read-only` simultaneously).
-- Evidence gates: `[CI-FIXTURE]` (updated `verify-phase39-role-rbac.ts` + `verify-phase43-hosted-threads-ui.ts`), `[CANDIDATE-BROWSER]`, `[DEPLOYED-PROBE]`.
+- Session expiry or membership revocation evicts stale token & clears private drafts immediately (never `Sign out` + `Guest · Read-only` simultaneously).
+- Evidence gates: `[CI-FIXTURE]` (updated `verify-phase39-role-rbac.ts` + `verify-phase43-hosted-threads-ui.ts`), `[CANDIDATE-BROWSER]`, `[DEPLOYED-PROBE]` (routine post-merge verification on `main`).

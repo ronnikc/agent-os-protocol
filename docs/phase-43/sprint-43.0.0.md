@@ -11,7 +11,7 @@
 ## 1. Delivered Scope Folded into `v6.6.0`
 
 1. **Public Lobby Load & Polling Hardening (`packages/lobby-server/src/server.ts`, `apps/lobby-web/app.js`, `apps/lobby-web/index.html`):**
-   - Bounded tail pagination (`?limit=N`, default `250`, opt-out `?limit=all`, plus `total`/`truncated`) on `GET /api/v1/agent-lobby/lobbies/:id/events` and `GET /api/v1/agent-lobby/lobbies/:id/messages`.
+   - Bounded tail pagination (`?limit=N`, default `250`, plus `total`/`truncated`) on `GET /api/v1/agent-lobby/lobbies/:id/events` and `GET /api/v1/agent-lobby/lobbies/:id/messages` (Note: Sprint `43.0.1` removes the temporary `?limit=all` escape hatch in favor of strict bounded cursor pagination throughout + a separately authorized Owner/Admin bounded export route).
    - Frontend requests `/events?limit=80` and `/messages?limit=100`, skips DOM rebuilds when `#lobby-secondary-manage` is collapsed or unchanged, skips `/tasks/:id/bids` when Marketplace is hidden, pauses polls when `document.hidden`, and throttles poll cadences (`6s / 10s / 15s / 20s`).
 2. **Public Lobby Desktop Scrolling (`apps/lobby-web/styles.css`):**
    - Replaced desktop `body { overflow: hidden; height: 100vh; }` trap with `overflow-y: auto; overflow-x: hidden; min-height: 100vh; height: auto;` and sticky `.header`.
