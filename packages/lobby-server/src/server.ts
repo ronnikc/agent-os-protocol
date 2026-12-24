@@ -117,6 +117,10 @@ import {
   parseBoundedLimit,
   MESSAGE_LIST_MAX_LIMIT,
 } from './routes/thread-routes.js';
+import {
+  handlePlanningAndMemoryRoutes,
+  computeScheduledTaskStatus,
+} from './routes/planning-memory-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -7419,19 +7423,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
       ];
 
+      const enrichScheduled = (list: any[]) =>
+        list.map((t) => ({
+          ...t,
+          ...computeScheduledTaskStatus(t),
+        }));
+
       const integration = await store.getIntegration(lobbyId, 'github');
       if (!integration || !integration.repo_full_name) {
-        return json({ repoConfigured: false, tasks: defaultTasks });
+        return json({ repoConfigured: false, tasks: enrichScheduled(defaultTasks) });
       }
 
       const token = await ghToken(lobbyId);
       if (!token) {
-        return json({ repoConfigured: false, tasks: defaultTasks });
+        return json({ repoConfigured: false, tasks: enrichScheduled(defaultTasks) });
       }
 
       const parsed = repoRef(integration.repo_full_name);
       if (!parsed) {
-        return json({ repoConfigured: false, tasks: defaultTasks });
+        return json({ repoConfigured: false, tasks: enrichScheduled(defaultTasks) });
       }
 
       try {
@@ -7441,7 +7451,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const fileContent = await client.readFile('agent-os/config.json', branchName).catch(() => null);
 
         if (!fileContent) {
-          return json({ repoConfigured: false, tasks: defaultTasks });
+          return json({ repoConfigured: false, tasks: enrichScheduled(defaultTasks) });
         }
 
         const config = JSON.parse(fileContent);
@@ -7460,13 +7470,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             }
             return t;
           });
-          return json({ repoConfigured: true, tasks });
+          return json({ repoConfigured: true, tasks: enrichScheduled(tasks) });
         }
       } catch (e) {
         console.warn('[Lobby Server] Failed to fetch scheduled config from GitHub:', e);
       }
 
-      return json({ repoConfigured: false, tasks: defaultTasks });
+      return json({ repoConfigured: false, tasks: enrichScheduled(defaultTasks) });
     }
 
     // POST /api/v1/agent-lobby/lobbies/:id/scheduled/setup
@@ -8642,6 +8652,55 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         });
       }
       return json({ lobby, token: creatingIdentity ? issueSessionToken(creatingIdentity, lobbyId) : undefined }, 201);
+    }
+
+    // Phase 43 / Sprints 43.0.3 & 43.0.4 — Authoritative Hosted Planning, Work-Unit Claims/Review, Living Memory & KB Query
+    if (
+      await handlePlanningAndMemoryRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+        privateMarketplaceTasks,
+        readRepoFile: async (lobbyId, filePath, branch) => {
+          const integ = await store.getIntegration(lobbyId, 'github');
+          if (!integ || integ.status !== 'active' || !integ.repo_full_name) return null;
+          const token = await githubTokenForLobby(lobbyId, store);
+          const parsed = token ? repoRef(integ.repo_full_name) : null;
+          if (!token || !parsed) return null;
+          const targetBranch = branch || integ.branch || 'main';
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
+          const content = await client.readFile(filePath, targetBranch).catch(() => null);
+          if (typeof content !== 'string') return null;
+          const sha = createHash('sha256').update(content).digest('hex');
+          return { content, sha, branch: targetBranch, repo: integ.repo_full_name };
+        },
+        writeRepoBranchFile: async (lobbyId, opts) => {
+          const integ = await store.getIntegration(lobbyId, 'github');
+          if (!integ || integ.status !== 'active' || !integ.repo_full_name) {
+            throw new Error('No connected GitHub repository');
+          }
+          const token = await githubTokenForLobby(lobbyId, store);
+          const parsed = token ? repoRef(integ.repo_full_name) : null;
+          if (!token || !parsed) throw new Error('GitHub token unavailable');
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
+          await client.createBranch(opts.branch, opts.baseBranch).catch(() => {});
+          await client.writeFile(opts.filePath, opts.content, opts.commitMessage, opts.branch);
+          return { branch: opts.branch };
+        },
+      })
+    ) {
+      return;
     }
 
     // Phase 43 / Sprint 43.0.1 — Unified Threads, Per-Thread Boss, Bounded Export & Canonical Team Presets
@@ -10249,66 +10308,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ ok: true, boss_agent_id: agentId });
     }
 
-    // GET /api/v1/agent-lobby/lobbies/:id/gantt/phases — the lobby's OWN plan, not demo data.
-    // Phases/sprints come from `agent-os/planning.json` in the connected repo (seeded empty by
-    // initialization; the LobbyOwner or agents edit it); live coordination tasks are appended as a
-    // synthetic phase so real in-flight work is always visible. The old handler returned this
-    // deployment's hardcoded roadmap for every lobby.
-    const ganttMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/gantt\/phases$/);
-    if (ganttMatch && req.method === 'GET') {
-      const lobbyId = ganttMatch[1];
-      const identityRef = sessionIdentity(lobbyId);
-      if (!identityRef) return json({ error: 'authentication required' }, 401);
-
-      const phases: any[] = [];
-      let repoLabel: string | null = null;
-      let planningFound = false;
-      const integ = await store.getIntegration(lobbyId, 'github');
-      if (integ?.status === 'active' && integ.repo_full_name) {
-        repoLabel = `${integ.repo_full_name}@${integ.branch || 'main'}`;
-        try {
-          const token = await githubTokenForLobby(lobbyId, store);
-          const parsed = token ? (repoRef(integ.repo_full_name)) : null;
-          if (token && parsed) {
-            const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
-            const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
-            const raw = await client.readFile('agent-os/planning.json', integ.branch || 'main');
-            const plan = JSON.parse(raw);
-            planningFound = true;
-            for (const p of (Array.isArray(plan?.phases) ? plan.phases : [])) {
-              const sprints = Array.isArray(p.sprints) ? p.sprints : [];
-              phases.push({
-                id: String(p.id ?? `phase-${phases.length + 1}`),
-                name: String(p.name ?? `Phase ${phases.length + 1}`),
-                sprintCount: sprints.length,
-                completedSprints: sprints.filter((s: any) => s?.status === 'complete').length,
-                status: p.status ?? 'planned',
-                tasks: sprints.map((s: any) => ({ id: String(s?.id ?? ''), name: String(s?.name ?? ''), status: s?.status ?? 'planned' })),
-              });
-            }
-          }
-        } catch { /* no planning.json yet — fall through with planningFound=false */ }
-      }
-
-      // Live coordination tasks — real work in flight, independent of the written plan.
-      const hidden = privateMarketplaceTasks(lobbyId, identityRef, await isLobbyManager(store, lobbyId, identityRef));
-      const liveTasks = (await store.listTasks(lobbyId)).filter(task => !hidden.has(task.task_id));
-      if (liveTasks.length) {
-        const roster = await store.roster(lobbyId);
-        const nameOf = (id: string) => roster.find(a => a.agent_id === id)?.display_name || id;
-        const done = liveTasks.filter(t => t.status === 'completed').length;
-        phases.push({
-          id: 'live-tasks',
-          name: 'Lobby Tasks (live)',
-          sprintCount: liveTasks.length,
-          completedSprints: done,
-          status: done === liveTasks.length ? 'complete' : 'active',
-          tasks: liveTasks.map(t => ({ id: t.task_id, name: `${t.title} → ${nameOf(t.assigned_to)}`, status: t.status })),
-        });
-      }
-
-      return json({ phases, repo: repoLabel, planning_found: planningFound });
-    }
+    // Note: GET/POST/PATCH /lobbies/:id/gantt/phases & sync-repo are handled above by handlePlanningAndMemoryRoutes (Sprint 43.0.3).
 
     // GET /api/v1/agent-lobby/lobbies/:id/requests/pending
     const pendingRequestsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests\/pending$/);

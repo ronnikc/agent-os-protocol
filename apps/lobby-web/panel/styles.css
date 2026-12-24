@@ -1048,8 +1048,153 @@ body.p39-role-panel {
   justify-content: center;
 }
 
+/* ── Phase 43 Sub-Tabs, Kanban Board, Files Split, Memory & Compact Table Actions ── */
+.p43-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid rgba(49, 69, 96, 0.55);
+  padding-bottom: 10px;
+}
+
+.p43-subtab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--p41-edge);
+  background: var(--p41-inside);
+  color: var(--p41-ice);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.p43-subtab.is-active {
+  background: rgba(76, 228, 205, 0.16);
+  border-color: rgba(76, 228, 205, 0.65);
+  color: var(--p41-mint);
+}
+
+.p43-kanban-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.p43-kanban-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.p43-kanban-col {
+  background: var(--p41-bg-elevated);
+  border: 1px solid var(--p41-edge);
+  border-radius: 14px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p43-kanban-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.p43-kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p43-kanban-card {
+  background: var(--p41-paper);
+  border: 1px solid var(--p41-edge);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p43-kanban-meta,
+.p43-kanban-time {
+  font-size: 12px;
+  color: var(--p41-grey);
+}
+
+.p43-phase-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p43-sprint-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p43-sprint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--p41-inside);
+  font-size: 13px;
+}
+
+.p43-files-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.p43-kb-query-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.p43-action-row {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.p43-action-row button {
+  white-space: nowrap;
+}
+
 /* ── Responsive Breakpoints ── */
+@media (max-width: 1180px) {
+  .p43-kanban-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
+  .p43-kanban-grid,
+  .p43-files-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .p43-action-row {
+    flex-wrap: wrap;
+  }
   .p43-threads-split {
     grid-template-columns: minmax(0, 1fr);
   }

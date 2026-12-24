@@ -906,6 +906,8 @@ export type LobbyEventType =
   | 'thread_updated'
   | 'thread_archived'
   | 'thread_exported'
+  | 'planning_updated'
+  | 'planning_synced'
   | 'room_updated'
   | 'room_deleted'
   | 'room_joined'

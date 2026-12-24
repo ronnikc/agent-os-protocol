@@ -177,6 +177,8 @@
     "agent-os/scripts/verify-phase42-connected-journeys.ts",
     "agent-os/scripts/verify-phase43-threads-and-boss.ts",
     "agent-os/scripts/verify-phase43-hosted-threads-ui.ts",
+    "agent-os/scripts/verify-phase43-plan-gantt-loop.ts",
+    "agent-os/scripts/verify-phase43-files-memory-skills.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
