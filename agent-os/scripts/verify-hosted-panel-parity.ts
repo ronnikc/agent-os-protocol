@@ -233,16 +233,97 @@ async function main(): Promise<void> {
 
     // 5. Modern Hosted Panel UI hygiene assertions (Phase 41 DEL-07/DEL-08 post-retirement state)
     const roleShellJs = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/hosted-role-shell.js'), 'utf8');
+    const authJs = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/hosted-auth.js'), 'utf8');
+    const viewsJs = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/hosted-views.js'), 'utf8');
     const stylesCss = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/styles.css'), 'utf8');
+    const lobbyCss = readFileSync(join(process.cwd(), 'apps/lobby-web/styles.css'), 'utf8');
     const panelIdx = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/index.html'), 'utf8');
     const lobbyIdx = readFileSync(join(process.cwd(), 'apps/lobby-web/index.html'), 'utf8');
     assert.ok(roleShellJs.includes('legacyRetired: true'), 'Hosted Panel must declare legacyRetired=true');
     assert.ok(!roleShellJs.includes('/panel/?legacy=1'), 'Hosted Panel must contain zero /panel/?legacy=1 escape links');
-    assert.ok(stylesCss.includes('.p39-hosted-shell'), 'Modern Hosted Panel CSS must style .p39-hosted-shell');
+    assert.ok(stylesCss.includes('.p39-hosted-shell') && stylesCss.includes('.p39-workspace-frame'), 'Modern Hosted Panel CSS must style desktop workspace shell');
+    assert.ok(lobbyCss.includes('overflow-y: auto;'), 'Public Lobby body must allow vertical scrolling on desktop');
+    assert.equal(/body\s*\{[^}]*overflow:\s*hidden;\s*height:\s*100vh;/s.test(lobbyCss), false, 'Public Lobby body must not trap desktop viewport with overflow: hidden + height: 100vh');
+    assert.ok(authJs.includes('signInWithConcordiumWallet') && authJs.includes('signInWithPasskey') && authJs.includes('/session/exchange'), 'Hosted Panel must support direct Concordium Wallet, Passkey, and silent cross-room session exchange');
+    assert.ok(viewsJs.includes('renderAgentsControlCenter') && viewsJs.includes('renderIntegrationsWorkspace'), 'Hosted Panel must expose full interactive cloud agent control center & integrations workspace');
     assert.ok(panelIdx.includes('href="/panel/styles.css"'), 'Modern Hosted Panel index.html must load /panel/styles.css');
     assert.ok(panelIdx.includes('src="/panel/main.js"'), 'Modern Hosted Panel index.html must load /panel/main.js');
     assert.ok(panelIdx.includes('<noscript>'), 'Modern Hosted Panel index.html must include <noscript> recovery banner');
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
+
+    // 6. Bounded tail pagination on /events & /messages + cross-room POST /session/exchange RBAC
+    for (let i = 0; i < 320; i += 1) {
+      await store.appendEvent({
+        event_id: `ev_pag_${i}`,
+        lobby_id: publicLobby.lobby_id,
+        type: 'heartbeat',
+        actor_id: 'system',
+        at: new Date(Date.now() + i).toISOString(),
+        detail: { idx: i },
+      });
+    }
+    const defaultEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events`).then((r) => r.json()) as { events: unknown[]; total: number; truncated: boolean };
+    assert.equal(defaultEv.events.length, 250, 'Default /events must return bounded 250-item tail');
+    assert.ok(defaultEv.total >= 320 && defaultEv.truncated === true, 'Default /events must report total and truncated=true');
+    const limitedEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=40`).then((r) => r.json()) as { events: unknown[] };
+    assert.equal(limitedEv.events.length, 40, '/events?limit=40 must honor explicit limit');
+    const allEv = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${encodeURIComponent(publicLobby.lobby_id)}/events?limit=all`).then((r) => r.json()) as { events: unknown[]; truncated: boolean };
+    assert.ok(allEv.events.length >= 320 && allEv.truncated === false, '/events?limit=all must return full history');
+
+    // Cross-room session exchange: token for publicLobby -> can exchange for second public lobby, DENIED for unauthorized private lobby
+    const pub2Id = `pub2-exchange-${Date.now()}`;
+    await store.createLobby({
+      lobby_id: pub2Id,
+      name: 'Second Public Room',
+      visibility: 'public',
+      join_policy: 'none',
+      status: 'active',
+      created_by: ownerDid,
+      created_at: new Date().toISOString(),
+      max_agents: 20,
+      default_room: 'general',
+    } as Parameters<typeof store.createLobby>[0]);
+    const crossCaps = await fetch(`${baseUrl}/api/v1/agent-lobby/session/capabilities?lobbyId=${encodeURIComponent(pub2Id)}`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    }).then((r) => r.json()) as { authenticated: boolean; canExchangeSession: boolean };
+    assert.equal(crossCaps.authenticated, false);
+    assert.equal(crossCaps.canExchangeSession, true, 'Cross-room valid wallet token must advertise canExchangeSession=true');
+
+    const exPubRes = await fetch(`${baseUrl}/api/v1/agent-lobby/session/exchange`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ lobby_id: pub2Id }),
+    });
+    assert.equal(exPubRes.status, 200, 'Cross-room exchange to public lobby must succeed');
+    const exPub = await exPubRes.json() as { ok: boolean; token: string; lobby_id: string };
+    assert.equal(exPub.ok, true);
+    assert.equal(exPub.lobby_id, pub2Id);
+    const exchangedCaps = await fetch(`${baseUrl}/api/v1/agent-lobby/session/capabilities?lobbyId=${encodeURIComponent(pub2Id)}`, {
+      headers: { Authorization: `Bearer ${exPub.token}` },
+    }).then((r) => r.json()) as { authenticated: boolean; role: string };
+    assert.equal(exchangedCaps.authenticated, true);
+    assert.equal(exchangedCaps.role, 'owner');
+
+    const exPrivDenied = await fetch(`${baseUrl}/api/v1/agent-lobby/session/exchange`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ lobby_id: privId }),
+    });
+    assert.equal(exPrivDenied.status, 403, 'Cross-room exchange to unauthorized private lobby MUST fail closed with 403');
+
+    const exInvalidDenied = await fetch(`${baseUrl}/api/v1/agent-lobby/session/exchange`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer invalid.forged.token' },
+      body: JSON.stringify({ lobby_id: pub2Id }),
+    });
+    assert.equal(exInvalidDenied.status, 401, 'Forged/expired token exchange MUST fail closed with 401');
+
+    // Regression: malformed/expired Bearer token on GET /lobbies must NEVER crash with HTTP 500
+    const badBearerLobbies = await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies`, {
+      headers: { Authorization: 'Bearer invalid.expired.token' },
+    });
+    assert.equal(badBearerLobbies.status, 200, 'GET /lobbies with invalid Bearer token must return 200 public list, never 500');
+    console.log('  [PASS] Bounded /events pagination & fail-closed cross-room /session/exchange verified');
     console.log('  [PASS] Modern Hosted /panel/ & lobby-web UI hygiene verified (classic agent-os-panel/ retired)');
 
     console.log('\nSprint AO-33H hosted lobby & /panel/ speed and parity verification passed.\n');
