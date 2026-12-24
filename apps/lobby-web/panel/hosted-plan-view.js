@@ -144,7 +144,7 @@ export function renderPlanAndSprintsWorkspace(m) {
         </div>
         <div class="p39-hosted-actions">
           ${canManage ? smBtn('new-phase', '+ New Phase / Sprint', 'primary') : ''}
-          ${canManage && m.github?.connected ? smBtn('sync-planning-repo', 'Preview & Sync to Branch', 'secondary') : ''}
+          ${canManage && m.github?.connected && m.github.repo ? smBtn('sync-planning-repo', 'Preview & Sync to Branch', 'secondary') : ''}
         </div>
       </div>
       <div class="p43-phase-list">
@@ -153,10 +153,10 @@ export function renderPlanAndSprintsWorkspace(m) {
             ? phases
                 .map((p) => {
                   const tasksList = Array.isArray(p.tasks) ? p.tasks : [];
-                  const total = Math.max(1, Number(p.sprintCount || tasksList.length || 1));
+                  const total = Number(p.sprintCount ?? tasksList.length);
                   const derivedDone = tasksList.filter((s) => ['complete', 'completed', 'done'].includes(String(s.status || '').toLowerCase())).length;
                   const done = Math.max(Number(p.completedSprints || 0), derivedDone);
-                  const pct = Math.min(100, Math.round((done / total) * 100));
+                  const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
                   return `<article class="p39-card">
                     <div class="p39-hosted-banner">
                       <div>
@@ -164,7 +164,9 @@ export function renderPlanAndSprintsWorkspace(m) {
                         ${p.description ? `<p>${esc(p.description)}</p>` : ''}
                       </div>
                       <div class="p39-hosted-actions">
-                        ${pill(`${done}/${total} complete (${pct}%)`, pct === 100 ? 'p39-pill-ok' : 'p39-pill-info')}
+                        ${canManage && p.source === 'hosted_state' ? smBtn('edit-phase', 'Edit phase', 'secondary', `data-phase-id="${esc(p.id)}"`) : ''}
+                        ${p.status ? pill(label(p.status)) : ''}
+                        ${pill(total ? `${done}/${total} complete (${pct}%)` : 'No sprints', pct === 100 ? 'p39-pill-ok' : 'p39-pill-info')}
                         ${p.source ? pill(label(p.source)) : ''}
                         ${p.target_date ? pill(`Due ${p.target_date}`) : ''}
                       </div>
@@ -172,7 +174,6 @@ export function renderPlanAndSprintsWorkspace(m) {
                     <div class="p39-progress-track" style="margin:8px 0;"><div class="p39-progress-fill" style="width:${pct}%"></div></div>
                     <div class="p43-sprint-rows">
                       ${(p.tasks || [])
-                        .slice(0, 12)
                         .map(
                           (s) => `<div class="p43-sprint-row">
                             <span class="p39-mono">${esc(s.id || '•')}</span>
@@ -203,7 +204,7 @@ export function renderPlanAndSprintsWorkspace(m) {
           schedTasks.length
             ? schedTasks
                 .map((t) => {
-                  const st = t.status || (t.config?.enabled ? 'paused' : 'disabled');
+                  const st = t.status || (t.config?.enabled ? 'scheduled' : 'disabled');
                   const tone = st === 'running' ? 'p39-pill-ok' : st === 'failed' ? 'p39-pill-danger' : st === 'missed' ? 'p39-pill-warn' : 'p39-pill-info';
                   return `<article class="p39-card">
                     <div class="p39-hosted-banner">
@@ -211,7 +212,7 @@ export function renderPlanAndSprintsWorkspace(m) {
                       ${pill(label(st), tone)}
                     </div>
                     <p>${esc(t.config?.description || 'Scheduled automation')}</p>
-                    <p class="p39-mono">Schedule: ${esc(t.config?.time_utc || '03:00')} UTC · Next run: ${t.next_run_utc ? hostedTime(t.next_run_utc) : 'Disabled'}</p>
+                    <p class="p39-mono">Schedule: ${esc(t.config?.time_utc || 'Unspecified')} UTC · Next run: ${t.next_run_utc ? hostedTime(t.next_run_utc) : 'No scheduled time'}</p>
                     <p class="p39-mono">Last run: ${t.last_run_at ? hostedTime(t.last_run_at) : 'Never run'} ${t.last_receipt_id ? `· Receipt ${esc(t.last_receipt_id)}` : ''}</p>
                   </article>`;
                 })
@@ -339,7 +340,7 @@ export function renderMemoryAndKbWorkspace(m) {
         </label>
         <div class="p39-hosted-actions">
           ${canManage ? smBtn('new-memory', '+ Add Memory Note', 'primary') : ''}
-          ${canManage && m.github?.connected ? smBtn('sync-memory-repo', 'Preview & Sync to Branch', 'secondary') : ''}
+          ${canManage && m.github?.connected && m.github.repo ? smBtn('sync-memory-repo', 'Preview & Sync to Branch', 'secondary') : ''}
         </div>
       </div>
       <div class="p43-phase-list">
@@ -564,19 +565,29 @@ export function renderIdentityDidSection(m) {
   `;
 }
 
-export function openNewPhaseDialog(root, m, requestFn, reload, accessChanged) {
+export function openNewPhaseDialog(root, m, requestFn, reload, accessChanged, phase = null) {
+  const statusOptions = (values, selected) => values.map(v =>
+    `<option value="${v}" ${v === selected ? 'selected' : ''}>${esc(label(v))}</option>`).join('');
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-labelledby', 'new-phase-title');
   dialog.innerHTML = `<form class="p43-dialog-form">
-    <h2 id="new-phase-title">Create Phase &amp; Sprints</h2>
+    <h2 id="new-phase-title">${phase ? 'Edit' : 'Create'} Phase &amp; Sprints</h2>
     <p>Stored authoritatively in <code>HostedState.planning</code>. Sync to a non-protected repo branch separately when ready.</p>
-    <label>Phase title<input name="name" required maxlength="140" placeholder="e.g. Phase 43 — Unified Threads"></label>
-    <label>Description<textarea name="description" rows="2" maxlength="400"></textarea></label>
-    <label>Target date (optional)<input name="target_date" type="date"></label>
-    <label>Initial sprint names (one per line, optional)<textarea name="sprints_lines" rows="3" placeholder="Sprint 1: Core protocol&#10;Sprint 2: Hosted UI"></textarea></label>
+    <label>Phase title<input name="name" required maxlength="140" value="${esc(phase?.name || '')}" placeholder="e.g. Phase 43 — Unified Threads" ></label>
+    <label>Description<textarea name="description" rows="2" maxlength="400">${esc(phase?.description || '')}</textarea></label>
+    <label>Target date (optional)<input name="target_date" type="date" value="${esc(phase?.target_date || '')}"></label>
+    <label>Phase status<select name="status">${statusOptions(['planned','active','complete'], phase?.status || 'active')}</select></label>
+    <label>Completion evidence<input name="completion_evidence" maxlength="400" value="${esc(phase?.completion_evidence || '')}"></label>
+    ${(phase?.tasks || []).map((task, i) => `
+      <fieldset><legend>Sprint ${i+1}</legend>
+        <label>Name<input required name="name-${i}" maxlength="140" value="${esc(task.name)}"></label>
+        <label>Status<select name="status-${i}">${statusOptions(['planned','in_progress','needs_review','complete'], task.status)}</select></label>
+        <label>Completion evidence<input name="proof-${i}" maxlength="400" value="${esc(task.completion_evidence || '')}"></label>
+      </fieldset>`).join('')}
+    <label>New sprint names (one per line, optional)<textarea name="sprints_lines" rows="3" placeholder="Sprint 1: Core protocol&#10;Sprint 2: Hosted UI"></textarea></label>
     <p role="alert" data-err></p>
     <div class="p39-hosted-actions">
-      <button type="submit" class="p39-btn-primary">Create Phase</button>
+      <button type="submit" class="p39-btn-primary">${phase ? 'Save changes' : 'Create Phase'}</button>
       <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
     </div>
   </form>`;
@@ -591,29 +602,40 @@ export function openNewPhaseDialog(root, m, requestFn, reload, accessChanged) {
     ev.preventDefault();
     errEl.textContent = '';
     const fd = new FormData(form);
-    const sprints = String(fd.get('sprints_lines') || '')
+    const current = (phase?.tasks || []).map((task, i) => ({
+      ...task, name: String(fd.get('name-' + i)).trim(), status: fd.get('status-' + i),
+      completion_evidence: String(fd.get('proof-' + i)).trim() || null,
+    }));
+    const additions = String(fd.get('sprints_lines') || '')
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
-      .map((name, i) => ({ id: `sprint-${i + 1}`, name, status: 'planned' }));
+      .map(name => ({ id: 'sprint-' + crypto.randomUUID(), name, status: 'planned' }));
+    const sprints = [...current, ...additions];
+    if (sprints.length > 64) {
+      errEl.textContent = 'A phase supports up to 64 sprints.';
+      return;
+    }
     submitBtn.disabled = cancelBtn.disabled = true;
     try {
       await requestFn(
-        m.base + 'gantt/phases',
+        m.base + 'gantt/phases' + (phase ? '/' + encodeURIComponent(phase.id) : ''),
         m.session,
         AbortSignal.timeout(12000),
         {
           name: String(fd.get('name') || '').trim(),
           description: String(fd.get('description') || '').trim(),
           target_date: String(fd.get('target_date') || '').trim() || null,
-          status: 'active',
+          status: fd.get('status'),
+          completion_evidence: String(fd.get('completion_evidence') || '').trim() || null,
+          expected_revision: m.gantt.revision,
           sprints,
         },
-        'POST',
+        phase ? 'PATCH' : 'POST',
       );
       if (!dialog.isConnected) return;
       dialog.close();
-      void reload('Created phase in HostedState.planning.');
+      void reload(phase ? 'Phase updated.' : 'Phase created.');
     } catch (err) {
       cancelBtn.disabled = submitBtn.disabled = false;
       if ([401, 403].includes(err.status)) {
@@ -739,5 +761,49 @@ export function openNewSkillDialog(root, m, requestFn, reload, accessChanged) {
       errEl.textContent = err.serverError || err.message || 'Could not create skill.';
     }
   });
+  dialog.showModal();
+}
+
+export async function previewBranchSync(root, model, kind, requestFn, refresh, isCurrent) {
+  const path = model.base + (kind === 'planning' ? 'gantt/phases' : 'memory') + '/sync-repo';
+  const branch = 'agent-os/' + kind + '-sync-' + Date.now();
+  const preview = await requestFn(path, model.session, AbortSignal.timeout(15000), { dry_run: true, branch }, 'POST');
+  if (!isCurrent()) return;
+  if (!preview.dry_run || !preview.content_sha256 || preview.target_branch !== branch) throw new Error('Incomplete preview');
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-label', 'Review branch sync');
+  dialog.innerHTML = `<div class="p43-dialog-form">
+    <h2>Review branch sync</h2>
+    <p>${esc(model.github.repo)} · ${esc(branch)}</p>
+    <p>Write the following snapshot to <code>${esc(preview.file_path)}</code> on a new branch. Review any replacements before merging.</p>
+    <pre class="p39-code-view">${esc(preview.preview)}</pre>
+    <p role="alert"></p>
+    <div class="p39-hosted-actions">
+      <button type="button" class="p39-btn-primary" data-confirm>Commit to new branch</button>
+      <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
+    </div>
+  </div>`;
+  const submit = dialog.querySelector('[data-confirm]');
+  const cancel = dialog.querySelector('[data-cancel]');
+  cancel.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('cancel', e => { if (cancel.disabled) e.preventDefault(); });
+  submit.addEventListener('click', async () => {
+    submit.disabled = cancel.disabled = true;
+    try {
+      await requestFn(path, model.session, AbortSignal.timeout(30000), {
+        branch, dry_run: false, confirm_commit: true, expected_git_sha: preview.current_git_sha,
+        expected_content_sha256: preview.content_sha256, expected_repo: model.github.repo,
+        expected_base_branch: model.github.branch || 'main',
+      }, 'POST');
+      if (!dialog.isConnected) return;
+      dialog.close();
+      void refresh('Committed snapshot on ' + branch + '.');
+    } catch (err) {
+      cancel.disabled = false;
+      dialog.querySelector('[role=alert]').textContent = err.serverError || 'Could not confirm sync. Check the branch before retrying.';
+    }
+  });
+  root.append(dialog);
   dialog.showModal();
 }

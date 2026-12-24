@@ -642,12 +642,37 @@ export function openArchiveThreadConfirmDialog(root, m, thread, requestFn, onArc
   dialog.showModal();
 }
 
+// Bound both each response and the complete client-side Blob. Never label
+// a truncated first page as a complete thread download.
+export async function collectThreadExport(m, threadId, requestFn) {
+  const url = m.base + 'threads/' + encodeURIComponent(threadId) + '/export?format=json&limit=500';
+  const messages = [];
+  let cursor = 0;
+  let first;
+  let bytes = 0;
+  for (let page = 0; page < 20; page++) {
+    const data = await requestFn(url + (cursor ? '&cursor=' + cursor : ''), m.session, AbortSignal.timeout(15000));
+    first ??= data;
+    if (!Array.isArray(data.messages) || data.total !== first.total) {
+      throw new Error('Thread changed during export. Retry the download.');
+    }
+    bytes += new Blob([JSON.stringify(data.messages)]).size;
+    if (bytes > 32 * 1024 * 1024) break;
+    messages.push(...data.messages);
+    if (!data.truncated && messages.length === first.total) {
+      return { ...first, messages, returned: messages.length, truncated: false, next_cursor: null };
+    }
+    const next = Number(data.next_cursor);
+    if (!Number.isSafeInteger(next) || next <= cursor || next !== data.messages.at(-1)?.seq) {
+      throw new Error('Invalid thread export cursor. Refresh and try again.');
+    }
+    cursor = next;
+  }
+  throw new Error('Export exceeds 10,000 messages or 32 MiB. Use the paginated thread export API.');
+}
+
 export async function exportThreadBoundedJson(m, threadId, requestFn) {
-  const data = await requestFn(
-    m.base + 'threads/' + encodeURIComponent(threadId) + '/export?format=json&limit=250',
-    m.session,
-    AbortSignal.timeout(15000),
-  );
+  const data = await collectThreadExport(m, threadId, requestFn);
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const blobUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');

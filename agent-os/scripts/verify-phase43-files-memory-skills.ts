@@ -134,6 +134,23 @@ async function main() {
     assert.equal(syncPreview.status, 200);
     assert.equal(syncPreview.data.dry_run, true);
     assert.equal(syncPreview.data.count, 1);
+    const secondPreview = await api(
+      `/api/v1/agent-lobby/lobbies/${lobbyId}/memory/sync-repo`,
+      { method: 'POST', body: JSON.stringify({ branch: 'agent-os/memory-sync-test', dry_run: true, confirm_commit: true }) },
+      ownerTok,
+    );
+    assert.equal(secondPreview.data.dry_run, true);
+    assert.equal(secondPreview.data.content_sha256, syncPreview.data.content_sha256);
+    const changed = await api(
+      `/api/v1/agent-lobby/lobbies/${lobbyId}/memory/sync-repo`,
+      { method: 'POST', body: JSON.stringify({
+        branch: 'agent-os/memory-sync-test', dry_run: false, confirm_commit: true,
+        expected_repo: 'demo/workspace', expected_content_sha256: syncPreview.data.content_sha256,
+        expected_git_sha: 'prior',
+      }) }, ownerTok,
+    );
+    assert.equal(changed.status, 409);
+    assert.equal(changed.data.code, 'MEMORY_CONFLICT');
     assert.ok(syncPreview.data.preview.includes('Bounded pagination invariant'));
     console.log('  [PASS] 43.0.4-2: Opt-in sanitized memory sync (409 on main + preview) verified');
 
@@ -166,7 +183,7 @@ async function main() {
       permissions: { canManageMemory: true },
       memories: [{ id: 'm1', title: 'Lesson 1', content: 'Body', scope: 'workspace', pinned: true, tags: ['arch'], revision: 1 }],
       kbJobs: [],
-      github: { connected: true },
+      github: { connected: true, repo: 'test/workspace', branch: 'main' },
     });
     assert.ok(memHtml.includes('Privacy &amp; Authority Boundary') && memHtml.includes('Preview &amp; Sync to Branch'));
     const skillsHtml = planView.renderSkillsStudioSection({
