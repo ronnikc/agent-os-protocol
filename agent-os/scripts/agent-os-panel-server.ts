@@ -37,7 +37,7 @@ import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
-import { handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
+import { DesktopAgentSreController, handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
   handlePanelEventsAndCompanionRoutes,
@@ -45,7 +45,10 @@ import {
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
-import { createDesktopWorkflowDispatcher } from './panel-routes/desktop-workflow-dispatcher.js';
+import {
+  createDesktopWorkflowDispatcher,
+  normalizeDesktopWorkspacePath,
+} from './panel-routes/desktop-workflow-dispatcher.js';
 import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
 import { handleDesktopServicesWalletRoutes } from './panel-routes/desktop-services-wallet-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
@@ -378,6 +381,7 @@ const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 // Threads persist (atomic JSON, 0600) so a Panel restart keeps them and their publication bindings.
 const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
+const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
 /**
  * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
  * key file can be rotated without restarting. Empty => publication fails closed.
@@ -1488,6 +1492,8 @@ const desktopWorkflowDispatcher = createDesktopWorkflowDispatcher({
   },
   localLobbyId: LOCAL_LOBBY_ID,
   resolveRuntimeAdapter: (runtimeId) => runtimeRegistry.get(runtimeId as RuntimeId),
+  authorizeExecution: (gateIn) => desktopAgentSreController.authorizeExecution(gateIn),
+  recordTrustedOutcome: (outcome) => desktopAgentSreController.recordTrustedOutcome(outcome),
   onEvent: (type, payload) => {
     panelEventBus.publish(type, payload);
   },
@@ -3261,6 +3267,185 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         swarmBlackboardStore,
         getActiveWorkspaceId: () => activeWorkspaceDir,
         operator: operatorAuthority,
+        canAccessThread: (wsId, tid) => {
+          if (tid === 'general') return true;
+          const t = workbenchManager.getThread(tid);
+          // Fail closed on unknown threads or threads outside the active workspace!
+          if (!t) return false;
+          return normalizeDesktopWorkspacePath(t.projectDir) === normalizeDesktopWorkspacePath(wsId);
+        },
+        resolveBlackboardIdentity: (innerReq, requestedAgentId) => {
+          if (!operatorAuthority.isOperatorBrowserRequest(innerReq)) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'OPERATOR_SESSION_REQUIRED',
+              error: 'Paired Desktop operator session required for blackboard mutations.',
+            };
+          }
+          const wanted = requestedAgentId?.trim();
+          // Bind actorIdentity strictly to the authenticated operator session (NEVER deriving a
+          // distinct actorIdentity from client-supplied requestedAgentId, which would enable
+          // same-session maker-checker self-verification!).
+          const sessionActorIdentity = 'desktop-operator-session';
+          if (!wanted || wanted === 'desktop-operator') {
+            return {
+              ok: true,
+              actorIdentity: sessionActorIdentity,
+              agentId: 'desktop-operator',
+              role: 'operator',
+              isManager: true,
+            };
+          }
+          const knownRoster = new Set<string>([
+            ...discoverAgents().map((a) => a.slug),
+            ...localLobbyAgents.keys(),
+          ]);
+          if (!knownRoster.has(wanted)) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'ROSTER_IDENTITY_UNBOUND',
+              error: `Desktop agent "${wanted}" is not registered in the active workspace roster.`,
+            };
+          }
+          return {
+            ok: true,
+            actorIdentity: sessionActorIdentity,
+            agentId: wanted,
+            role: 'operator',
+            isManager: true,
+          };
+        },
+        linkBlackboardTask: async (info) => {
+          if (info.requestedRunId) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'UNVERIFIED_LINKED_RUN_ID',
+              error: `Caller-supplied linkedRunId "${info.requestedRunId}" is not a verified Desktop execution run.`,
+            };
+          }
+          const nowIso = new Date().toISOString();
+          if (info.linkedTaskId) {
+            const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.linkedTaskId);
+            if (!existing) {
+              return {
+                ok: false,
+                status: 404,
+                code: 'TASK_NOT_FOUND',
+                error: `Linked Desktop task "${info.linkedTaskId}" does not exist.`,
+              };
+            }
+            if (existing.room_id && existing.room_id !== info.threadId) {
+              return {
+                ok: false,
+                status: 403,
+                code: 'TASK_THREAD_MISMATCH',
+                error: `Linked task "${info.linkedTaskId}" belongs to a different thread.`,
+              };
+            }
+            if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
+              return {
+                ok: false,
+                status: 409,
+                code: 'TASK_NOT_ACTIVE',
+                error: `Linked Desktop task "${info.linkedTaskId}" is "${existing.status}" and cannot be claimed.`,
+              };
+            }
+            if (!existing.assigned_to || existing.assigned_to !== info.ownerAgentId) {
+              return {
+                ok: false,
+                status: 403,
+                code: 'TASK_ASSIGNEE_MISMATCH',
+                error: `Linked Desktop task "${info.linkedTaskId}" is not assigned to "${info.ownerAgentId}".`,
+              };
+            }
+            await localLobbyStore.upsertTask({
+              ...existing,
+              status: 'in_progress',
+              updated_at: nowIso,
+            });
+            return { ok: true, taskId: existing.task_id, runId: null };
+          }
+          const taskId = nextTaskId();
+          await localLobbyStore.upsertTask({
+            task_id: taskId,
+            lobby_id: LOCAL_LOBBY_ID,
+            room_id: info.threadId,
+            title: info.title,
+            description: `Swarm blackboard claim for unit ${info.unitId}`,
+            assigned_to: info.ownerAgentId,
+            assigned_by: info.ownerActorId,
+            status: 'in_progress',
+            priority: 'normal',
+            category: 'general',
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+          return { ok: true, taskId, runId: null };
+        },
+        verifyBlackboardTaskCompleted: async (info) => {
+          const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.taskId);
+          if (!existing) {
+            return {
+              ok: false,
+              status: 404,
+              code: 'TASK_NOT_FOUND',
+              error: `Linked Desktop task "${info.taskId}" not found.`,
+            };
+          }
+          const trimmedResult = typeof existing.result === 'string' ? existing.result.trim() : '';
+          const hasConcreteOutput = trimmedResult.length > 0 && !/^(⚠|BLOCKED:)/i.test(trimmedResult);
+          if (existing.status !== 'completed' || !hasConcreteOutput) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'CLAIM_EXECUTION_INCOMPLETE',
+              error: `Linked Desktop task "${info.taskId}" is "${existing.status}" without verified completed execution output; blackboard claims cannot mark an incomplete task completed.`,
+            };
+          }
+          return { ok: true };
+        },
+        transitionBlackboardTask: async (info) => {
+          const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.taskId);
+          if (!existing) {
+            return {
+              ok: false,
+              status: 404,
+              code: 'TASK_NOT_FOUND',
+              error: `Linked Desktop task "${info.taskId}" not found.`,
+            };
+          }
+          if (info.action === 'complete') {
+            const trimmedResult = typeof existing.result === 'string' ? existing.result.trim() : '';
+            if (existing.status !== 'completed' || !trimmedResult || /^(⚠|BLOCKED:)/i.test(trimmedResult)) {
+              return {
+                ok: false,
+                status: 409,
+                code: 'CLAIM_EXECUTION_INCOMPLETE',
+                error: `Linked Desktop task "${info.taskId}" is "${existing.status}" and cannot be promoted to completed by a blackboard claim.`,
+              };
+            }
+            return { ok: true };
+          }
+          if (existing.status === 'in_progress') {
+            await localLobbyStore.upsertTask({
+              ...existing,
+              status: 'assigned',
+              updated_at: new Date().toISOString(),
+            });
+          }
+          return { ok: true };
+        },
+        enforceSreGate: (gateIn) =>
+          desktopAgentSreController.authorizeExecution({
+            action: gateIn.action,
+            actionKind: gateIn.actionKind,
+            threadId: gateIn.threadId,
+            threadPolicy: undefined,
+            executionRef: `desktop-blackboard:${gateIn.threadId ?? 'general'}`,
+          }),
         onEvent: (type, payload) => {
           panelEventBus.publish(type, payload);
         },
@@ -3591,12 +3776,21 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
-  // Phase 45 Sprint 45.0.4 — Agent SRE Safety Budgets, Monotonic Policy, Chaos Presets & OWASP Coverage
+  // Phase 45 Sprint 45.0.4 + 45.0.5 — Agent SRE Safety Budgets, Monotonic Policy, Chaos Presets & OWASP Coverage
   if (
     await handleDesktopAgentSreRoutes(wave2RouteCtx, {
       stateDir: join(USER_DATA_DIR, 'agent-sre'),
       securityLabDir: join(USER_DATA_DIR, 'security-lab'),
+      controller: desktopAgentSreController,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      isApproverRevoked: async (approverId) => {
+        const mem = await localLobbyStore.getMember(LOCAL_LOBBY_ID, approverId);
+        if (!mem) return false;
+        const st = String(mem.status ?? '');
+        if (st === 'revoked') return true;
+        if (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()) return true;
+        return false;
+      },
       operator: operatorAuthority,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
@@ -3635,6 +3829,10 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     boundGeneration: (id: string) => forgeService.selfForgeSummary().agentBindings[id]?.generationId,
     resolveRunner: (id: string) => forgeService.resolveAgentRunner(activeWorkspaceDir, id),
     refuseUnpaired: () => refuseWithoutOperator(wave2RouteCtx, operatorAuthority, 'Running local desktop work'),
+    authorizeExecution: (gateIn: { action: string; actionKind: 'dispatch' | 'mutate' | 'read'; phase?: 'new' | 'queued' | 'in_flight'; executionRef?: string }) =>
+      desktopAgentSreController.authorizeExecution(gateIn),
+    recordTrustedOutcome: (outcome: { sli: 'tool_stability' | 'verifier_pass_rate'; good: boolean; source: 'trusted_executor'; executionRef: string; note?: string }) =>
+      desktopAgentSreController.recordTrustedOutcome(outcome),
   };
 
   // Phase 40 Sprints 40.0.3-40.0.5 — Unified Desktop Device/Models, Scoped Agents/Work & Learning Studio
@@ -3675,6 +3873,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
       operator: operatorAuthority,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      authorizeSreExecution: (gateIn) => desktopAgentSreController.authorizeExecution(gateIn),
       dispatchWorkflowUnit: desktopWorkflowDispatcher.dispatchWorkflowUnit,
       getWorkflowRunStatus: desktopWorkflowDispatcher.getWorkflowRunStatus,
       persistRetrospectiveMemory: (wf, proposal) => {
@@ -4224,7 +4423,21 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (path === '/api/registry/call' && method === 'POST') {
     const body = await parseBody(req);
     const lobbyUrl = (body.lobbyUrl as string) || DEFAULT_LOBBY_URL;
-    sendJson(res, await proxyToStaging(lobbyUrl, '/api/v1/agent-lobby/registry/call', 'POST', JSON.stringify({ tool: body.tool, arguments: body.arguments })));
+    const toolName = typeof body.tool === 'string' && body.tool.trim() ? body.tool.trim() : 'registry.call';
+    const isReadTool = /(?:^|_)(?:get|list|read|by_|status|lookup|inspect|verify)/i.test(toolName);
+    const governed = await desktopAgentSreController.executeGovernedTool({
+      toolName,
+      actionKind: isReadTool ? 'read' : 'tool_exec',
+      threadId: typeof body.threadId === 'string' ? body.threadId : typeof body.room_id === 'string' ? body.room_id : undefined,
+      executionRef: `desktop-registry:${toolName}`,
+      handler: () =>
+        proxyToStaging(lobbyUrl, '/api/v1/agent-lobby/registry/call', 'POST', JSON.stringify({ tool: body.tool, arguments: body.arguments })),
+    });
+    if (!governed.allowed) {
+      sendJson(res, { ok: false, code: governed.code ?? 'SRE_CAPABILITY_BLOCKED', error: governed.reason }, governed.status);
+      return;
+    }
+    sendJson(res, governed.value);
     return;
   }
   if (path === '/api/registry/sponsor' && method === 'POST') {
@@ -5690,9 +5903,21 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     if (activeLobbyUrl || NO_RELAY) return sendJson(res, { error: 'Start the Panel with its local relay to run local tasks.' }, 503);
     if (!/^[A-Za-z0-9_-]+$/.test(localTaskRunRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
     const task = readJsonlFiltered(TASKS_FILE, { task_id: localTaskRunRoute.id }, 1)[0] as
-      { title?: string; description?: string; assigned_to?: string } | undefined;
+      { title?: string; description?: string; assigned_to?: string; room_id?: string; thread_id?: string } | undefined;
     if (!task) return sendJson(res, { error: 'Local task not found.' }, 404);
     const body = method === 'POST' ? await parseBody(req) : undefined;
+    if (method === 'POST') {
+      const sreRunGate = desktopAgentSreController.authorizeExecution({
+        action: `desktop.task.run:${localTaskRunRoute.id}`,
+        actionKind: 'dispatch',
+        threadId: task.room_id ?? task.thread_id ?? (typeof body?.threadId === 'string' ? body.threadId : undefined),
+        phase: body?.action === 'resume' ? 'queued' : 'new',
+        executionRef: `desktop-task-run:${localTaskRunRoute.id}`,
+      });
+      if (!sreRunGate.allowed) {
+        return sendJson(res, { error: sreRunGate.reason, code: sreRunGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, sreRunGate.status);
+      }
+    }
     const prompt = `Task ${localTaskRunRoute.id}: ${String(task.title ?? '')}\n\n${String(task.description ?? '')}`;
     let workspaceCwd: string | undefined;
     if (body && body.useWorktree && body.action !== 'resume') {
@@ -5710,7 +5935,17 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         body: body ? JSON.stringify({ action: body.action, runtime: body.runtime, expectedRunId: body.expectedRunId, prompt, ...(workspaceCwd ? { workspaceCwd } : {}) }) : undefined,
         signal: AbortSignal.timeout(5000),
       });
-      return sendJson(res, await response.json(), response.status);
+      const relayPayload = await response.json();
+      if (method === 'POST') {
+        desktopAgentSreController.recordTrustedOutcome({
+          sli: 'tool_stability',
+          good: response.ok && !(relayPayload as { error?: unknown })?.error,
+          source: 'trusted_executor',
+          executionRef: `desktop-task-run:${localTaskRunRoute.id}`,
+          note: response.ok ? `Desktop task run ${localTaskRunRoute.id} accepted by local relay.` : `Desktop task run ${localTaskRunRoute.id} failed (${response.status}).`,
+        });
+      }
+      return sendJson(res, relayPayload, response.status);
     } catch {
       return sendJson(res, { error: 'The local relay is unavailable. Reopen this task when the relay is running.' }, 503);
     }
@@ -5747,6 +5982,24 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   if (path === '/api/tasks' && method === 'POST') {
     const body = await parseBody(req);
+    const reqThreadId = typeof body.room_id === 'string'
+      ? body.room_id
+      : typeof body.thread_id === 'string'
+        ? body.thread_id
+        : typeof body.threadId === 'string'
+          ? body.threadId
+          : undefined;
+    const sreTaskGate = desktopAgentSreController.authorizeExecution({
+      action: 'desktop.task.create',
+      actionKind: 'dispatch',
+      threadId: reqThreadId,
+      phase: 'new',
+      executionRef: 'desktop-task-create',
+    });
+    if (!sreTaskGate.allowed) {
+      sendJson(res, { ok: false, error: sreTaskGate.reason, code: sreTaskGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, sreTaskGate.status);
+      return;
+    }
     const task = {
       task_id: nextTaskId(),
       title: body.title ?? 'Untitled',
@@ -5755,6 +6008,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       priority: body.priority ?? 'normal',
       assigned_to: body.assigned_to ?? '',
       category: body.category ?? 'general',
+      ...(reqThreadId ? { room_id: reqThreadId } : {}),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       dependencies: body.dependencies ?? [],
@@ -5789,6 +6043,25 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     const params = matchRoute('/api/tasks/:id', path);
     if (params && method === 'PATCH') {
       const body = await parseBody(req);
+      if (body.status === 'assigned' || body.status === 'in_progress') {
+        const existingTaskRec = existsSync(TASKS_FILE)
+          ? (readJsonlFiltered(TASKS_FILE, { task_id: params.id }, 1)[0] as { room_id?: string; thread_id?: string } | undefined)
+          : undefined;
+        const srePatchGate = desktopAgentSreController.authorizeExecution({
+          action: `desktop.task.reopen:${params.id}`,
+          actionKind: 'dispatch',
+          threadId:
+            existingTaskRec?.room_id ??
+            existingTaskRec?.thread_id ??
+            (typeof body.room_id === 'string' ? body.room_id : typeof body.threadId === 'string' ? body.threadId : undefined),
+          phase: 'queued',
+          executionRef: `desktop-task:${params.id}`,
+        });
+        if (!srePatchGate.allowed) {
+          sendJson(res, { ok: false, error: srePatchGate.reason, code: srePatchGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, srePatchGate.status);
+          return;
+        }
+      }
       // Read all tasks, find by ID, update, rewrite
       if (!existsSync(TASKS_FILE)) { sendJson(res, { error: 'No tasks file' }, 404); return; }
       const lines = readFileSync(TASKS_FILE, 'utf-8').trim().split('\n').filter(l => l.trim());

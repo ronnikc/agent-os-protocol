@@ -654,12 +654,27 @@
   border: 1px solid var(--edge, #263952);
   border-radius: var(--radius-inside, 13px);
   padding: 16px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--head, #f3f7ff);
   margin: 0;
+}
+
+.p41-card {
+  min-width: 0;
+}
+
+main code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Shared Public Footer */

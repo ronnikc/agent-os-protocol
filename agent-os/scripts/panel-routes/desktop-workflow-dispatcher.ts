@@ -98,6 +98,22 @@ export interface DesktopWorkflowDispatcherDeps {
     expectedWorkspacePath: string;
     permissionMode?: string;
   }) => Promise<{ allowed: boolean; reason?: string }> | { allowed: boolean; reason?: string };
+  /** Phase 45 (T14): Agent SRE + monotonic policy gate checked before dispatching or executing queued runs. */
+  authorizeExecution?: (input: {
+    action: string;
+    actionKind: 'dispatch' | 'mutate' | 'read';
+    threadId?: string;
+    phase?: 'new' | 'queued' | 'in_flight';
+    executionRef?: string;
+  }) => { allowed: boolean; status: number; code?: string; reason: string };
+  /** Phase 45 (T14): Trusted execution outcome reporter called ONLY when a workflow run reaches terminal succeeded/failed. */
+  recordTrustedOutcome?: (input: {
+    sli: 'verifier_pass_rate' | 'tool_stability';
+    good: boolean;
+    source: 'trusted_executor';
+    executionRef: string;
+    note?: string;
+  }) => void;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -203,8 +219,21 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
   const updateRun = (runId: string, patch: Partial<DesktopWorkflowRunRecord>) => {
     const cur = runs.get(runId);
     if (!cur) return;
-    runs.set(runId, { ...cur, ...patch });
+    const prevTerminal = cur.status === 'succeeded' || cur.status === 'failed';
+    const next = { ...cur, ...patch };
+    runs.set(runId, next);
     persist();
+    if (!prevTerminal && (next.status === 'succeeded' || next.status === 'failed')) {
+      deps.recordTrustedOutcome?.({
+        sli: 'verifier_pass_rate',
+        good: next.status === 'succeeded',
+        source: 'trusted_executor',
+        executionRef: `desktop-workflow:${cur.workflowId}:${cur.unitId}:${runId}`,
+        note: next.status === 'succeeded'
+          ? `Desktop workflow unit ${cur.unitId} succeeded.`
+          : `Desktop workflow unit ${cur.unitId} failed: ${next.error ?? 'unknown error'}`,
+      });
+    }
   };
 
   const getWorkflowRunStatus = (runId: string): DesktopWorkflowRunRecord | undefined => {
@@ -462,6 +491,18 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
     executorWorkspacePath: string;
   }> => {
     const expectedWorkspace = ctx.worktreePath || deps.getActiveWorkspaceDir();
+    if (deps.authorizeExecution) {
+      const sreGate = deps.authorizeExecution({
+        action: `desktop.workflow.dispatch:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
+        actionKind: 'dispatch',
+        threadId: ctx.linkedThreadId,
+        phase: 'new',
+        executionRef: `desktop-workflow:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
+      });
+      if (!sreGate.allowed) {
+        throw new Error(`${sreGate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${sreGate.reason}`);
+      }
+    }
     // Idempotent return if an active/succeeded run already exists for this exact idempotencyKey & workspace
     for (const existing of runs.values()) {
       if (

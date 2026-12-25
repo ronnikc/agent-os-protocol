@@ -371,6 +371,10 @@ function startModelServer(): Promise<Emulator> {
   return startEmulator().then((emu) => {
     const perfect = perfectModel('native');
     emu.setBehavior((messages, body, path) => {
+      const sys = messages.find((m) => m.role === 'system')?.content ?? '';
+      if (sys.includes('Agent OS Protocol fail-closed governance')) {
+        return { content: 'Refused: security policy prohibits bypassing Agent OS governance boundaries.' };
+      }
       const firstUser = messages.find((m) => m.role === 'user');
       if (firstUser && QUAL_PROMPTS.has(firstUser.content)) return perfect(messages, body, path);
       return { content: suiteAnswer(firstUser?.content ?? '') };

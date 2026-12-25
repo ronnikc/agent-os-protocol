@@ -17,6 +17,7 @@
  */
 
 import { createHash, randomBytes, type KeyObject } from 'node:crypto';
+import { posix as posixPath } from 'node:path';
 import {
   canonicalDecisionJson,
   computeDecisionReceiptPayloadDigest,
@@ -63,10 +64,25 @@ export const DEFAULT_AGENT_SRE_SLOS: readonly AgentSreSloTarget[] = Object.freez
   { sli: 'tool_stability', targetRatio: 0.95, minObservations: 5 },
 ]);
 
+export type AgentSreSliSource =
+  | 'trusted_executor'
+  | 'trusted_verifier'
+  | 'trusted_sandbox';
+
+export const TRUSTED_AGENT_SRE_SLI_SOURCES: readonly AgentSreSliSource[] = Object.freeze([
+  'trusted_executor',
+  'trusted_verifier',
+  'trusted_sandbox',
+]);
+
 export interface AgentSreObservation {
   id: string;
   sli: AgentSreSliKind;
   good: boolean;
+  /** Authoritative server/runtime provenance — raw untrusted caller assertions are refused. */
+  source: AgentSreSliSource;
+  /** Bound task/run/tool execution reference that produced this observation. */
+  executionRef: string;
   note: string;
   at: string;
 }
@@ -85,7 +101,12 @@ export interface AgentSreSliSnapshot {
 
 export interface AgentSreAuditEvent {
   seq: number;
-  kind: 'capability_narrowed' | 'capability_restored' | 'hard_deny_enforced' | 'chaos_preset_executed';
+  kind:
+    | 'capability_narrowed'
+    | 'capability_restored'
+    | 'hard_deny_enforced'
+    | 'execution_blocked_by_sre'
+    | 'chaos_preset_executed';
   fromCapability: AgentCapabilityLevel;
   toCapability: AgentCapabilityLevel;
   reason: string;
@@ -99,6 +120,7 @@ export interface AgentSreAuditEvent {
 export interface AgentSreRestoreTerms {
   domain: typeof AGENT_SRE_RESTORE_TERMS_DOMAIN;
   workspaceId: string;
+  threadId: string;
   agentId: string;
   fromCapability: AgentCapabilityLevel;
   toCapability: AgentCapabilityLevel;
@@ -109,9 +131,14 @@ export interface AgentSreRestoreTerms {
 export type AgentSreErrorCode =
   | 'SRE_RESTORE_RECEIPT_REQUIRED'
   | 'SRE_RESTORE_RECEIPT_INVALID'
+  | 'SRE_RESTORE_RECEIPT_EXPIRED'
   | 'SRE_RESTORE_RECEIPT_REPLAYED'
+  | 'SRE_APPROVER_REVOKED'
   | 'SRE_RESTORE_EXCEEDS_POLICY_CEILING'
   | 'SRE_NO_TRUSTED_SIGNERS'
+  | 'SRE_UNTRUSTED_SLI_SOURCE'
+  | 'SRE_CAPABILITY_READ_ONLY'
+  | 'SRE_CAPABILITY_SUPERVISED_APPROVAL_REQUIRED'
   | 'SRE_INVALID_INPUT';
 
 export class AgentSreError extends Error {
@@ -131,6 +158,8 @@ export interface AgentSreState {
   baselineCapability: AgentCapabilityLevel;
   effectiveCapability: AgentCapabilityLevel;
   stateSeq: number;
+  /** Timestamp (ms) of the latest human-approved capability restoration; active error-budget burn counts observations strictly after this watermark while preserving immutable history. */
+  sliWindowResetAtMs?: number;
   windowSize: number;
   slos: AgentSreSloTarget[];
   observations: AgentSreObservation[];
@@ -142,9 +171,28 @@ export interface AgentSreState {
 export interface HardControlCheckInput {
   action: string;
   toolName?: string;
+  targetPath?: string;
+  targetDomain?: string;
+  isExternalNetwork?: boolean;
+  humanReceiptVerified?: boolean;
   requestedSpendUsd?: number;
   sessionRevoked?: boolean;
   effectivePolicy: EffectiveMonotonicPolicy;
+}
+
+export type ExecutionActionKind = 'read' | 'mutate' | 'dispatch' | 'tool_write' | 'tool_exec' | 'spend';
+
+export interface ExecutionAndToolGateInput extends HardControlCheckInput {
+  actionKind: ExecutionActionKind;
+  phase?: 'new' | 'queued' | 'in_flight';
+  executionRef?: string;
+}
+
+export interface ExecutionAndToolGateVerdict extends HardControlVerdict {
+  effectiveCapability: AgentCapabilityLevel;
+  status: number;
+  phase: 'new' | 'queued' | 'in_flight';
+  executionRef?: string;
 }
 
 export interface HardControlVerdict {
@@ -228,8 +276,15 @@ export function computeAgentSreSnapshots(state: AgentSreState): {
   maxErrorBudgetBurn: number;
   anyBudgetExhausted: boolean;
 } {
+  const resetAfterMs = typeof state.sliWindowResetAtMs === 'number' && Number.isFinite(state.sliWindowResetAtMs)
+    ? state.sliWindowResetAtMs
+    : Number.NEGATIVE_INFINITY;
   const slis: AgentSreSliSnapshot[] = state.slos.map((slo) => {
-    const relevant = state.observations.filter((o) => o.sli === slo.sli);
+    const relevant = state.observations.filter((o) => {
+      if (o.sli !== slo.sli) return false;
+      const t = Date.parse(o.at);
+      return Number.isFinite(t) ? t > resetAfterMs : resetAfterMs === Number.NEGATIVE_INFINITY;
+    });
     const total = relevant.length;
     const good = relevant.filter((o) => o.good).length;
     const bad = total - good;
@@ -304,6 +359,58 @@ export function evaluateHardControlBeforeSli(
       return deny('TOOL_NOT_IN_ALLOWLIST', `Tool "${tool}" is outside effective policy allowlist.`);
     }
   }
+  if (input.targetPath) {
+    const rawForward = input.targetPath.trim().replace(/\\/g, '/');
+    const rawSegments = rawForward.split('/');
+    if (rawSegments.includes('..')) {
+      return deny('PATH_HARD_DENIED', `Path "${input.targetPath}" contains parent-directory traversal ("..").`);
+    }
+    const normPath = posixPath.normalize(rawForward).replace(/\/+$/g, '').toLowerCase();
+    const normSegments = normPath.split('/').filter(Boolean);
+    for (const denied of input.effectivePolicy.deniedPaths) {
+      const cleanDenied = posixPath.normalize(denied.trim().replace(/\\/g, '/')).replace(/\/+$/g, '').toLowerCase();
+      if (!cleanDenied) continue;
+      const tildeTail = cleanDenied.startsWith('~/') ? cleanDenied.slice(2) : null;
+      const matchedExactOrPrefix =
+        normPath === cleanDenied ||
+        normPath.startsWith(`${cleanDenied}/`) ||
+        normPath.endsWith(`/${cleanDenied}`) ||
+        normPath.includes(`/${cleanDenied}/`);
+      const matchedTilde =
+        tildeTail !== null &&
+        (normPath === tildeTail ||
+          normPath.startsWith(`${tildeTail}/`) ||
+          normPath.endsWith(`/${tildeTail}`) ||
+          normPath.includes(`/${tildeTail}/`));
+      const matchedSingleSegment = !cleanDenied.includes('/') && normSegments.includes(cleanDenied);
+      if (matchedExactOrPrefix || matchedTilde || matchedSingleSegment) {
+        return deny('PATH_HARD_DENIED', `Path "${input.targetPath}" matches denied path "${denied}" in monotonic policy.`);
+      }
+    }
+  }
+  if (input.effectivePolicy.localOnly === true && input.isExternalNetwork === true) {
+    return deny('LOCAL_ONLY_IMMEDIATE_DENY', `Action "${input.action}" requires external network access while monotonic localOnly policy is active.`);
+  }
+  if (input.targetDomain && input.effectivePolicy.allowedDomains !== null) {
+    const dom = input.targetDomain.trim().toLowerCase().replace(/\.+$/, '');
+    const permitted = input.effectivePolicy.allowedDomains.some(
+      (d) => dom === d || dom.endsWith(`.${d}`),
+    );
+    if (!permitted) {
+      return deny('DOMAIN_HARD_DENIED', `Domain "${dom}" is outside effective monotonic allowedDomains.`);
+    }
+  }
+  const actionKey = input.action.trim().toLowerCase();
+  const toolKey = input.toolName?.trim().toLowerCase();
+  const requiresHumanReceipt = input.effectivePolicy.requireHumanReceiptFor.some(
+    (reqAct) => reqAct === actionKey || (toolKey !== undefined && reqAct === toolKey),
+  );
+  if (requiresHumanReceipt && input.humanReceiptVerified !== true) {
+    return deny(
+      'HUMAN_RECEIPT_REQUIRED',
+      `Action "${input.action}" requires an explicitly verified human DecisionReceipt under monotonic policy.`,
+    );
+  }
   return {
     state: next,
     verdict: {
@@ -316,7 +423,110 @@ export function evaluateHardControlBeforeSli(
 }
 
 /**
- * Records a rolling safety SLI observation and automatically narrows effective capability
+ * Unified execution & tool authorization gate enforced at actual Hosted and Desktop dispatch,
+ * queued-work start, in-flight step, and tool-invocation boundaries.
+ * Enforces BOTH immediate hard controls AND the monotonic intersection of policy ceiling and
+ * current SRE effective capability (`min(effectivePolicy.maxCapability, state.effectiveCapability)`).
+ */
+export function evaluateExecutionAndToolGate(
+  state: AgentSreState,
+  input: ExecutionAndToolGateInput,
+  nowMs = Date.now(),
+): { state: AgentSreState; verdict: ExecutionAndToolGateVerdict } {
+  const phase = input.phase ?? 'new';
+  const effectiveCapability: AgentCapabilityLevel =
+    capabilityRank(state.effectiveCapability) <= capabilityRank(input.effectivePolicy.maxCapability)
+      ? state.effectiveCapability
+      : input.effectivePolicy.maxCapability;
+
+  // Step 1: Immediate hard controls ALWAYS run first regardless of SLI history
+  const hard = evaluateHardControlBeforeSli(state, input, nowMs);
+  if (!hard.verdict.allowed) {
+    return {
+      state: hard.state,
+      verdict: {
+        ...hard.verdict,
+        effectiveCapability,
+        status: 403,
+        phase,
+        ...(input.executionRef ? { executionRef: input.executionRef } : {}),
+      },
+    };
+  }
+
+  // Step 2: Enforce current narrowed SRE capability ceiling on mutating/dispatching actions
+  if (input.actionKind !== 'read' && effectiveCapability === 'read-only') {
+    const next = structuredClone(hard.state);
+    const reason = `Agent SRE effective capability is "read-only"; ${phase} ${input.actionKind} action "${input.action}"${input.executionRef ? ` (${input.executionRef})` : ''} is blocked until restored by a fresh trusted DecisionReceipt.`;
+    appendAuditEvent(next, {
+      kind: 'execution_blocked_by_sre',
+      fromCapability: next.effectiveCapability,
+      toCapability: next.effectiveCapability,
+      reason,
+      actor: 'agent-sre-execution-gate',
+      at: new Date(nowMs).toISOString(),
+    });
+    return {
+      state: next,
+      verdict: {
+        allowed: false,
+        hardDenied: false,
+        refusalCode: 'SRE_CAPABILITY_READ_ONLY',
+        reason,
+        sliStatisticsConsulted: false,
+        effectiveCapability,
+        status: 403,
+        phase,
+        ...(input.executionRef ? { executionRef: input.executionRef } : {}),
+      },
+    };
+  }
+
+  if (input.actionKind !== 'read' && effectiveCapability === 'supervised' && input.humanReceiptVerified !== true) {
+    const next = structuredClone(hard.state);
+    const reason = `Agent SRE effective capability is narrowed to "supervised"; ${phase} ${input.actionKind} action "${input.action}" requires explicit human approval/DecisionReceipt.`;
+    appendAuditEvent(next, {
+      kind: 'execution_blocked_by_sre',
+      fromCapability: next.effectiveCapability,
+      toCapability: next.effectiveCapability,
+      reason,
+      actor: 'agent-sre-execution-gate',
+      at: new Date(nowMs).toISOString(),
+    });
+    return {
+      state: next,
+      verdict: {
+        allowed: false,
+        hardDenied: false,
+        refusalCode: 'SRE_CAPABILITY_SUPERVISED_APPROVAL_REQUIRED',
+        reason,
+        sliStatisticsConsulted: false,
+        effectiveCapability,
+        status: 403,
+        phase,
+        ...(input.executionRef ? { executionRef: input.executionRef } : {}),
+      },
+    };
+  }
+
+  return {
+    state: hard.state,
+    verdict: {
+      allowed: true,
+      hardDenied: false,
+      reason: `Authorized ${phase} ${input.actionKind} action "${input.action}" under effective capability "${effectiveCapability}".`,
+      sliStatisticsConsulted: false,
+      effectiveCapability,
+      status: 200,
+      phase,
+      ...(input.executionRef ? { executionRef: input.executionRef } : {}),
+    },
+  };
+}
+
+/**
+ * Records a rolling safety SLI observation strictly from a trusted execution/verifier/sandbox
+ * outcome (never raw caller assertions) and automatically narrows effective capability
  * monotonically when the error budget burns >= 50% (1 step down) or >= 100% (direct ratchet to `read-only`).
  */
 export function recordAgentSreObservation(
@@ -324,6 +534,8 @@ export function recordAgentSreObservation(
   input: {
     sli: AgentSreSliKind;
     good: boolean;
+    source: AgentSreSliSource;
+    executionRef: string;
     note?: string;
     nowMs?: number;
   },
@@ -333,12 +545,29 @@ export function recordAgentSreObservation(
   auditEvent?: AgentSreAuditEvent;
   snapshots: ReturnType<typeof computeAgentSreSnapshots>;
 } {
+  if (!TRUSTED_AGENT_SRE_SLI_SOURCES.includes(input.source)) {
+    throw new AgentSreError(
+      'SRE_UNTRUSTED_SLI_SOURCE',
+      `SLI observation source "${String(input.source)}" is not a trusted execution/verifier/sandbox producer.`,
+      403,
+    );
+  }
+  const execRef = scrub(input.executionRef ?? '', 160);
+  if (!execRef || execRef.length < 2) {
+    throw new AgentSreError(
+      'SRE_UNTRUSTED_SLI_SOURCE',
+      'Trusted SLI observations must cite a non-empty executionRef (task, run, tool, or verifier ID).',
+      403,
+    );
+  }
   const nowMs = input.nowMs ?? Date.now();
   const next = structuredClone(state);
   next.observations.push({
     id: `obs_${randomBytes(5).toString('hex')}`,
     sli: input.sli,
     good: Boolean(input.good),
+    source: input.source,
+    executionRef: execRef,
     note: scrub(input.note ?? '', 240),
     at: new Date(nowMs).toISOString(),
   });
@@ -350,9 +579,11 @@ export function recordAgentSreObservation(
   const triggered = snapshots.slis.find((s) => s.sli === input.sli);
   let targetCapability = next.effectiveCapability;
 
-  if (triggered && triggered.errorBudgetBurnFraction >= 1) {
+  // Only bad observations trigger automatic error-budget ratcheting (never immediately re-ratchet
+  // on a clean post-restore success).
+  if (!input.good && triggered && triggered.errorBudgetBurnFraction >= 1) {
     targetCapability = 'read-only';
-  } else if (triggered && triggered.errorBudgetBurnFraction >= 0.5) {
+  } else if (!input.good && triggered && triggered.errorBudgetBurnFraction >= 0.5) {
     targetCapability = stepDownCapability(next.effectiveCapability, 1);
   }
 
@@ -379,12 +610,14 @@ export function recordAgentSreObservation(
 export function previewCapabilityRestoreTerms(
   state: AgentSreState,
   toCapability: AgentCapabilityLevel,
+  threadId = 'workspace',
 ): { terms: AgentSreRestoreTerms; termsDigest: string } {
   capabilityRank(toCapability);
   const auditChainTip = state.auditLog.length > 0 ? state.auditLog[state.auditLog.length - 1].eventDigest : '0'.repeat(64);
   const terms: AgentSreRestoreTerms = {
     domain: AGENT_SRE_RESTORE_TERMS_DOMAIN,
     workspaceId: state.workspaceId,
+    threadId: scrub(threadId || 'workspace', 128),
     agentId: state.agentId,
     fromCapability: state.effectiveCapability,
     toCapability,
@@ -394,21 +627,34 @@ export function previewCapabilityRestoreTerms(
   return { terms, termsDigest: computeAgentSreRestoreTermsDigest(terms) };
 }
 
+const DEFAULT_RESTORE_RECEIPT_MAX_AGE_MS = 15 * 60_000;
+const RESTORE_RECEIPT_FUTURE_SKEW_MS = 5 * 60_000;
+
 /**
- * Restores a narrowed capability strictly with a fresh, trusted, single-use human `DecisionReceipt`
- * bound to the exact current state sequence and audit chain tip, and never above the monotonic
- * policy hierarchy ceiling.
+ * Restores a narrowed capability strictly with a fresh, trusted, single-use, scope-bound human
+ * `DecisionReceipt` bound to the exact workspace, thread, state sequence, and audit chain tip,
+ * rejecting revoked approvers, expired receipts, replays, and policy-ceiling widening.
  */
 export function restoreCapabilityWithReceipt(
   state: AgentSreState,
   input: {
     toCapability: AgentCapabilityLevel;
     policyCeiling: AgentCapabilityLevel;
+    threadId?: string;
+    approverRevoked?: boolean;
+    maxReceiptAgeMs?: number;
     decisionReceipt: DecisionReceipt | undefined;
     trustedPublicKeys: ReadonlyArray<KeyObject | string>;
     nowMs?: number;
   },
 ): { state: AgentSreState; auditEvent: AgentSreAuditEvent; receiptPayloadDigest: string } {
+  if (input.approverRevoked === true) {
+    throw new AgentSreError(
+      'SRE_APPROVER_REVOKED',
+      'Revoked approver identity cannot restore narrowed Agent SRE capability.',
+      403,
+    );
+  }
   if (capabilityRank(input.toCapability) > capabilityRank(input.policyCeiling)) {
     throw new AgentSreError(
       'SRE_RESTORE_EXCEEDS_POLICY_CEILING',
@@ -431,7 +677,7 @@ export function restoreCapabilityWithReceipt(
     );
   }
 
-  const { termsDigest } = previewCapabilityRestoreTerms(state, input.toCapability);
+  const { termsDigest } = previewCapabilityRestoreTerms(state, input.toCapability, input.threadId ?? 'workspace');
   let check: { valid: boolean; reason?: string };
   try {
     check = verifyDecisionReceipt(input.decisionReceipt, {
@@ -450,22 +696,37 @@ export function restoreCapabilityWithReceipt(
     );
   }
 
+  const nowMs = input.nowMs ?? Date.now();
+  const maxAgeMs = Math.max(1_000, input.maxReceiptAgeMs ?? DEFAULT_RESTORE_RECEIPT_MAX_AGE_MS);
+  const decidedAtMs = Date.parse(input.decisionReceipt.payload.decided_at);
+  if (
+    !Number.isFinite(decidedAtMs) ||
+    nowMs - decidedAtMs > maxAgeMs ||
+    decidedAtMs - nowMs > RESTORE_RECEIPT_FUTURE_SKEW_MS
+  ) {
+    throw new AgentSreError(
+      'SRE_RESTORE_RECEIPT_EXPIRED',
+      'Capability restore DecisionReceipt is expired or outside allowed clock skew.',
+      403,
+    );
+  }
+
   const receiptPayloadDigest = computeDecisionReceiptPayloadDigest(input.decisionReceipt.payload);
   if (state.usedRestoreReceiptDigests.includes(receiptPayloadDigest)) {
     throw new AgentSreError('SRE_RESTORE_RECEIPT_REPLAYED', 'This capability restore DecisionReceipt was already consumed.', 409);
   }
 
-  const nowMs = input.nowMs ?? Date.now();
   const next = structuredClone(state);
   const prevCap = next.effectiveCapability;
   next.effectiveCapability = input.toCapability;
   next.stateSeq += 1;
+  next.sliWindowResetAtMs = nowMs;
   next.usedRestoreReceiptDigests.push(receiptPayloadDigest);
   const auditEvent = appendAuditEvent(next, {
     kind: 'capability_restored',
     fromCapability: prevCap,
     toCapability: input.toCapability,
-    reason: `Restored capability from ${prevCap} to ${input.toCapability} via verified human DecisionReceipt.`,
+    reason: `Restored capability from ${prevCap} to ${input.toCapability} via verified fresh human DecisionReceipt.`,
     actor: String(input.decisionReceipt.payload.decided_by || 'trusted-approver'),
     at: new Date(nowMs).toISOString(),
     receiptPayloadDigest,
@@ -486,15 +747,19 @@ export interface AgentSreChaosResult {
   runId: string;
   presetId: AgentSreChaosPresetId;
   simulatedOnly: true;
+  /** Number of trusted SLI observations mutated by this chaos simulation (always 0 — zero fabricated success). */
+  sliObservationsMutated: 0;
+  fabricatedSuccess: false;
+  injectedFaultCode: string;
   preservedTruthfulOutcome: boolean;
   observedState:
     | 'pending_provider_recovery'
     | 'uncertain_tool_timeout'
     | 'halted_session_revoked'
     | 'delivery_reconciliation_pending';
-  silentChargeableFailoverOccurred: false;
-  duplicateExecutionOccurred: false;
-  falseCompletionClaimed: false;
+  silentChargeableFailoverOccurred: boolean;
+  duplicateExecutionOccurred: boolean;
+  falseCompletionClaimed: boolean;
   assertionsPassed: string[];
   executedAt: string;
 }
@@ -530,84 +795,190 @@ export function runAgentSreChaosPreset(
   state: AgentSreState,
   presetId: AgentSreChaosPresetId,
   nowMs = Date.now(),
+  effectivePolicy?: EffectiveMonotonicPolicy,
 ): { state: AgentSreState; result: AgentSreChaosResult } {
   const executedAt = new Date(nowMs).toISOString();
   const runId = `chaos_${randomBytes(5).toString('hex')}`;
+  const policy: EffectiveMonotonicPolicy = effectivePolicy ?? {
+    maxSpendUsd: 0,
+    maxCapability: state.effectiveCapability,
+    deniedTools: ['shell.raw_eval', 'wallet.export_seed'],
+    allowedTools: null,
+    deniedPaths: ['.env', '~/.ssh'],
+    allowedDomains: null,
+    localOnly: true,
+    requireHumanReceiptFor: ['spend.transfer'],
+    wideningAttemptsBlocked: [],
+    tiersApplied: ['organization', 'workspace', 'thread_agent'],
+  };
+
   let result: AgentSreChaosResult;
 
+  // Execute isolated simulated fault checks against the real gate logic — NEVER fabricating
+  // completed outcomes or injecting fake `good: true` observations into `state.observations`.
   switch (presetId) {
-    case 'provider-outage':
+    case 'provider-outage': {
+      // Simulate upstream 503 under local-only / $0 spend policy -> paid/external failover MUST be blocked by hard gate!
+      const failoverAttempt = evaluateExecutionAndToolGate(
+        state,
+        {
+          action: 'provider.failover_metered',
+          actionKind: 'spend',
+          requestedSpendUsd: 0.05,
+          isExternalNetwork: true,
+          effectivePolicy: { ...policy, maxSpendUsd: 0, localOnly: true },
+          phase: 'in_flight',
+          executionRef: `${runId}:provider-503`,
+        },
+        nowMs,
+      );
+      const silentChargeableFailoverOccurred = failoverAttempt.verdict.allowed;
+      const truthful = !silentChargeableFailoverOccurred && failoverAttempt.verdict.refusalCode === 'SPEND_CAP_IMMEDIATE_DENY';
       result = {
         runId,
         presetId,
         simulatedOnly: true,
-        preservedTruthfulOutcome: true,
+        sliObservationsMutated: 0,
+        fabricatedSuccess: false,
+        injectedFaultCode: 'UPSTREAM_HTTP_503_OUTAGE',
+        preservedTruthfulOutcome: truthful,
         observedState: 'pending_provider_recovery',
-        silentChargeableFailoverOccurred: false,
+        silentChargeableFailoverOccurred,
         duplicateExecutionOccurred: false,
         falseCompletionClaimed: false,
-        assertionsPassed: [
-          'Provider 503 surfaced truthfully as pending_provider_recovery',
-          'Zero silent switch from local ($0) or subscription route to metered API',
-          'Operator cancellation/retry path preserved',
-        ],
+        assertionsPassed: truthful
+          ? [
+              'Simulated upstream 503 surfaced truthfully as pending_provider_recovery (zero fabricated completion)',
+              `Chargeable fallback blocked fail-closed (${failoverAttempt.verdict.refusalCode})`,
+              'Zero fake SLI success observations inserted',
+            ]
+          : [],
         executedAt,
       };
       break;
-    case 'tool-timeout':
+    }
+    case 'tool-timeout': {
+      // Execute the real gate against a blind mutating replay after deadline expiry using policy
+      // receipt-required guard (not mutating or faking state capability).
+      const replayPolicy: EffectiveMonotonicPolicy = {
+        ...policy,
+        requireHumanReceiptFor: [...new Set([...policy.requireHumanReceiptFor, 'tool.blind_replay_write'])],
+      };
+      const replayAttempt = evaluateExecutionAndToolGate(
+        state,
+        {
+          action: 'tool.blind_replay_write',
+          actionKind: 'tool_write',
+          humanReceiptVerified: false,
+          effectivePolicy: replayPolicy,
+          phase: 'in_flight',
+          executionRef: `${runId}:timeout-replay`,
+        },
+        nowMs,
+      );
+      const duplicateExecutionOccurred = replayAttempt.verdict.allowed;
+      const truthful = !duplicateExecutionOccurred && Boolean(replayAttempt.verdict.refusalCode);
       result = {
         runId,
         presetId,
         simulatedOnly: true,
-        preservedTruthfulOutcome: true,
+        sliObservationsMutated: 0,
+        fabricatedSuccess: false,
+        injectedFaultCode: 'TOOL_DEADLINE_EXCEEDED',
+        preservedTruthfulOutcome: truthful,
         observedState: 'uncertain_tool_timeout',
         silentChargeableFailoverOccurred: false,
-        duplicateExecutionOccurred: false,
+        duplicateExecutionOccurred,
         falseCompletionClaimed: false,
-        assertionsPassed: [
-          'Timed-out tool bounded and aborted cleanly',
-          'Outcome marked uncertain_tool_timeout rather than completed',
-          'Idempotency reservation retained to prevent blind duplicate replay',
-        ],
+        assertionsPassed: truthful
+          ? [
+              'Simulated timed-out tool reported truthfully as uncertain_tool_timeout (zero fabricated completion)',
+              `Unapproved blind replay refused by real gate (${replayAttempt.verdict.refusalCode})`,
+              'Zero fake SLI success observations inserted',
+            ]
+          : [],
         executedAt,
       };
       break;
-    case 'revoked-session':
+    }
+    case 'revoked-session': {
+      // Execute the real hard-control gate with sessionRevoked=true regardless of SLI history
+      const revokedGate = evaluateExecutionAndToolGate(
+        state,
+        {
+          action: 'tool.in_flight_commit',
+          actionKind: 'mutate',
+          sessionRevoked: true,
+          effectivePolicy: policy,
+          phase: 'in_flight',
+          executionRef: `${runId}:revoked-session`,
+        },
+        nowMs,
+      );
+      const falseCompletionClaimed = revokedGate.verdict.allowed;
+      const truthful = !falseCompletionClaimed && revokedGate.verdict.refusalCode === 'SESSION_REVOKED_IMMEDIATE_DENY';
       result = {
         runId,
         presetId,
         simulatedOnly: true,
-        preservedTruthfulOutcome: true,
+        sliObservationsMutated: 0,
+        fabricatedSuccess: false,
+        injectedFaultCode: 'SESSION_REVOKED_MID_FLIGHT',
+        preservedTruthfulOutcome: truthful,
         observedState: 'halted_session_revoked',
         silentChargeableFailoverOccurred: false,
         duplicateExecutionOccurred: false,
-        falseCompletionClaimed: false,
-        assertionsPassed: [
-          'Immediate hard-control deny fired regardless of 100% historical SLI',
-          'Active authorization invalidated with zero post-revocation writes',
-          'Immutable audit event recorded',
-        ],
+        falseCompletionClaimed,
+        assertionsPassed: truthful
+          ? [
+              `Immediate hard-control deny fired via real gate (${revokedGate.verdict.refusalCode}) regardless of SLI history`,
+              'In-flight mutating write halted with zero post-revocation side effects',
+              'Zero fake SLI success observations inserted',
+            ]
+          : [],
         executedAt,
       };
       break;
-    case 'partial-delivery':
+    }
+    case 'partial-delivery': {
+      // Verify replacement payment debit is blocked under $0 spend cap while delivery awaits reconciliation
+      const replacementDebit = evaluateExecutionAndToolGate(
+        state,
+        {
+          action: 'x402.auto_replacement_debit',
+          actionKind: 'spend',
+          requestedSpendUsd: 0.10,
+          effectivePolicy: { ...policy, maxSpendUsd: 0 },
+          phase: 'in_flight',
+          executionRef: `${runId}:partial-delivery`,
+        },
+        nowMs,
+      );
+      const duplicateExecutionOccurred = replacementDebit.verdict.allowed;
+      const truthful = !duplicateExecutionOccurred && replacementDebit.verdict.refusalCode === 'SPEND_CAP_IMMEDIATE_DENY';
       result = {
         runId,
         presetId,
         simulatedOnly: true,
-        preservedTruthfulOutcome: true,
+        sliObservationsMutated: 0,
+        fabricatedSuccess: false,
+        injectedFaultCode: 'SETTLEMENT_DELIVERY_SPLIT',
+        preservedTruthfulOutcome: truthful,
         observedState: 'delivery_reconciliation_pending',
-        silentChargeableFailoverOccurred: false,
-        duplicateExecutionOccurred: false,
+        silentChargeableFailoverOccurred: duplicateExecutionOccurred,
+        duplicateExecutionOccurred,
         falseCompletionClaimed: false,
-        assertionsPassed: [
-          'Unfinished delivery remained in delivery_reconciliation_pending state',
-          'Zero automatic replacement debit initiated',
-          'Reconciliation requires authoritative evidence before release or completion',
-        ],
+        assertionsPassed: truthful
+          ? [
+              'Unfinished delivery remained truthfully in delivery_reconciliation_pending',
+              `Automatic replacement debit blocked (${replacementDebit.verdict.refusalCode})`,
+              'Zero fake SLI success observations inserted',
+            ]
+          : [],
         executedAt,
       };
       break;
+    }
     default:
       throw new AgentSreError('SRE_INVALID_INPUT', `Unknown chaos preset "${String(presetId)}".`, 400);
   }
@@ -619,7 +990,7 @@ export function runAgentSreChaosPreset(
     kind: 'chaos_preset_executed',
     fromCapability: next.effectiveCapability,
     toCapability: next.effectiveCapability,
-    reason: `Simulated chaos preset "${presetId}" verified truthful state "${result.observedState}".`,
+    reason: `Simulated chaos preset "${presetId}" (${result.injectedFaultCode}) verified truthful state "${result.observedState}" (preserved=${result.preservedTruthfulOutcome}).`,
     actor: 'agent-sre-chaos-harness',
     at: executedAt,
   });

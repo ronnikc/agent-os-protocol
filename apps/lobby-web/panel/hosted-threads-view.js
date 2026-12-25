@@ -242,7 +242,7 @@ export function renderThreadsWorkspace(m) {
           </div>
           <h4>Active Claims</h4>
           ${(blackboard?.claims || []).filter((c) => c.status === 'active').length
-            ? (blackboard.claims || []).filter((c) => c.status === 'active').map((c) => `<article class="p43-msg-card"><div class="p39-hosted-banner"><strong>${esc(c.title)}</strong>${pill(c.ownerAgentId, 'p39-pill-info')}</div><p class="p39-mono">Unit ${esc(c.unitId)} · Branch ${esc(c.branchName)} · TTL ${hostedTime(c.expiresAt)}</p></article>`).join('')
+            ? (blackboard.claims || []).filter((c) => c.status === 'active').map((c) => `<article class="p43-msg-card"><div class="p39-hosted-banner"><strong>${esc(c.title)}</strong>${pill(c.ownerAgentId, 'p39-pill-info')}</div><p class="p39-mono">Unit ${esc(c.unitId)} · Branch ${esc(c.branchName)}${c.linkedTaskId ? ` · Task ${esc(c.linkedTaskId)}` : ''}${typeof c.fencingToken === 'number' ? ` · Fence #${esc(String(c.fencingToken))}` : ''} · TTL ${hostedTime(c.expiresAt)}</p></article>`).join('')
             : '<p class="p39-empty">No active claims on this thread blackboard.</p>'}
           <h4>Revision-Scoped Dead-Ends (Active: ${esc(String(deadEndEval.active?.length ?? 0))} · Historical: ${esc(String(deadEndEval.historical?.length ?? 0))})</h4>
           ${(deadEndEval.active?.length || deadEndEval.historical?.length)

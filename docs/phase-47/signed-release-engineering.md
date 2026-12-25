@@ -29,7 +29,7 @@ Inspecting the actual workflows at `1ce52f484c40a9b6d0c39345351b5e29c84e23a9` co
 
 ## 2. Pluggable Release-Only Signing Architecture
 
-**Core Principle:** Build PRs and dry runs require **zero** signing credentials. Release signing activates **only** on protected release runs for an explicitly tagged commit SHA, using a pluggable provider abstraction (`WINDOWS_SIGNING_PROVIDER`: `none` | `signpath` | `custom-signtool`) so implementation is **not blocked** while SignPath Foundation / Apple Developer enrollments are pending.
+**Core Principle:** Build PRs and dry runs require **zero** signing credentials. Release signing activates **only** on protected release runs for an explicitly tagged commit SHA, using a pluggable provider abstraction (`WINDOWS_SIGNING_PROVIDER`: `none` | `publisher-cert-signtool` | `custom-signtool`) so implementation is **not blocked** while evaluating a single eligible Windows publisher certificate across both projects and while Apple Developer Program enrollment is in review.
 
 ### 2.1 Windows Authenticode Signing & Verification
 - **What Gets Signed (Build Once, Sign Exact Binaries):**
@@ -70,8 +70,8 @@ flowchart LR
 
 - **Zero Partial Registry Publication:** Preflight (`plan` job in `publish-sdk.yml`) MUST verify all required signing inputs before `publish-sdks`, `publish-python`, `publish-rust`, or container jobs run — preventing partial npm/PyPI/crates.io publication when desktop signing is misconfigured.
 - **Protected Release Environment & Least Privilege:**
-  - Signing jobs run inside a dedicated protected GitHub Environment (e.g., `release-signing`) restricted to `v*.*.*` tags on protected branches with required human approval where supported (e.g., SignPath approver gate).
-  - Minimal `permissions:` per job; pin third-party GitHub Actions to full 40-character commit SHAs; prefer OIDC / non-exportable cloud/Foundation signing over raw exportable certificates wherever supported.
+  - Signing jobs run inside a dedicated protected GitHub Environment (e.g., `release-signing`) restricted to `v*.*.*` tags on protected branches with required human approval.
+  - Minimal `permissions:` per job; pin third-party GitHub Actions to full 40-character commit SHAs; prefer OIDC / HSM / cloud KMS non-exportable signing over raw exportable certificates wherever supported.
   - Untrusted PR workflows, Dependabot, and Project agents NEVER receive access to release signing secrets. Zero private keys in artifacts, logs, diagnostics, or Forge datasets.
 - **Digest Matching & Strict Post-Signing Re-Derivation:**
   - Record pre-signing & post-signing SHA-256 digests in the signing audit log.
@@ -79,34 +79,37 @@ flowchart LR
   - `verify-publication` downloads final GitHub Release assets and verifies every SHA-256 checksum matches `SHA256SUMS.txt`.
 - **Zero Silent Downgrade / Honest Reporting:**
   - Signing status summaries and `apps/website/download/` badges report **verified post-signing check results**, NEVER merely the presence of secrets, and NEVER label an unsigned or ad-hoc build as signed.
-  - If an external certificate/Foundation review is not ready at release time, surface an explicit **Owner release decision** rather than silently downgrading `AGENT_OS_REQUIRE_RELEASE_SIGNING=true`.
+  - If an external certificate authority review is not ready at release time, surface an explicit **Owner release decision** rather than silently downgrading `AGENT_OS_REQUIRE_RELEASE_SIGNING=true`.
 
 ---
 
-## 3. Free Windows Signing Route Analysis (Non-US / Non-EU Maintainer Jurisdiction) (§8.1)
+## 3. Windows Signing Route Analysis (Non-US / Non-EU Maintainer Jurisdiction) (§8.1)
 
-### 3.1 Preferred Option 1: SignPath Foundation (Free Public-Trust OSS Signing)
-- **Why Preferred:** SignPath Foundation provides free, publicly trusted Windows Authenticode signing for qualifying open-source projects, directly signing our existing GitHub/website `AgentOS_<ver>_x64-setup.exe`, `AgentOS_<ver>_x64.msi`, and owned PE/sidecar binaries via trusted GitHub Actions builds. Agent OS Protocol is Apache-2.0 with public releases (comparable accepted projects include OpenAgents Launcher, OpenSquilla, and JAVIS OS).
-- **Honest Eligibility Disclosure (Non-Negotiable):**
-  - Eligibility is **not guaranteed**. Current SignPath Foundation terms (`https://signpath.org/terms`) exclude vulnerability-discovery tools while permitting software-artifact testing/scanning in development and testing.
-  - In the application (`https://signpath.org/apply`), Owner **must transparently disclose** Phase 45's defensive Security Lab scope (strictly bounded to explicitly authorized test fixtures and opted-in controlled instances; zero autonomous third-party scanning; zero offensive bypass workflows) and ask SignPath Foundation to confirm eligibility. **Never hide features, claim pre-confirmed eligibility, or obtain signing under misleading terms.**
-- **Repository Prerequisites to Prepare Before/During Application (Owner-Executed Submission):**
-  1. Public **Code Signing Policy** document in repository (e.g., `CODE_SIGNING_POLICY.md` linked from `README.md` & `SECURITY.md`) disclosing: build chain, privacy policy, team roles, SignPath Foundation attribution, and how users verify signatures.
-  2. Clear copyright/license (`Apache-2.0`) and third-party component/SBOM inventory (`agent-os-sbom.cdx.json`).
-  3. Documented public releases built exclusively from own-source GitHub Actions workflows (no local manual binary uploads).
-  4. Designated maintainer/approver roles with hardware/TOTP **MFA** enabled; **Neon/automation MUST NEVER auto-approve its own SignPath signing requests** (human release approver required).
-  5. **Publisher Identity Note:** SignPath Foundation signs under the Foundation's protected publisher identity (not a custom private certificate issued to R Digital); disclose this accurately in the Download page & release notes.
-- **Technical Integration Once Approved:** Use SignPath's trusted GitHub Actions build integration (`https://docs.signpath.io/trusted-build-systems/github`), artifact configuration mapping our exact PE/sidecar + NSIS + MSI outputs, build-origin verification, human approval gate, and post-download `SignTool` verification before Step 5 (`SHA256SUMS.txt` / `latest.json` / attestations).
+### 3.1 SignPath Foundation Status — Declined (Closed; No Reapplication Pending)
+- **Status Update:** SignPath Foundation **declined** the application; **no reapplication is pending**.
+- Do **not** depend on SignPath Foundation in Phase 47 release engineering, workflows, or public download disclosures.
 
-### 3.2 Secondary Optional Route: Microsoft Store Free Onboarding (Certified MSIX)
-- **Scope:** Microsoft Store (`https://storedeveloper.microsoft.com/`) offers free individual and company onboarding (subject to Microsoft identity/account verification) and signs certified **MSIX** packages distributed through the Microsoft Store.
-- **Explicit Distinction:** Microsoft Store signing does **NOT** sign direct-download GitHub Release or website `.exe`/`.msi` installers. It is an optional additional distribution channel, not a substitute for direct-download Authenticode signing.
+### 3.2 Primary Direct-Download Evaluation Track: Single Eligible Publisher Certificate (Both Projects)
+- **Evaluation Scope (No Purchase or Provider Selection Yet):** Evaluate a **single eligible public-trust Windows Authenticode publisher certificate** (HSM/token or cloud-KMS-backed per CA/B Forum requirements) that can legally and cleanly sign direct-download Windows installers for **both projects** under the same publisher identity — **without purchasing a certificate or locking in a specific CA/provider at this stage**.
+- **Selection Criteria to Verify Before Owner Decision:**
+  1. Jurisdiction eligibility for the maintainer's operating legal entity/jurisdiction (no US/EU entity assumption).
+  2. Multi-project publisher coverage (single verified publisher entity authorized to sign releases for both projects).
+  3. Non-exportable key storage & CI compatibility (cloud HSM / KMS / hardware-backed signing compatible with protected GitHub Actions release environments and RFC 3161 SHA-256 timestamping, with zero raw private keys in repo or PR runs).
+  4. Honest SmartScreen reputation expectation: standard OV/publisher Authenticode certificates establish verified publisher identity and tamper integrity but still accrue SmartScreen reputation over downloads.
+  5. Transparent annual cost and renewal terms presented to the Owner for a **separate human approval/purchase decision** — zero automatic enrollment, legal acceptance, or spend is performed by Neon.
+- **Technical Integration Ready Regardless of Provider:** The pluggable `signCommand` / post-build Authenticode pipeline (`WINDOWS_SIGNING_PROVIDER=publisher-cert-signtool`) supports any standards-compliant `signtool.exe` / cloud-KMS signer once the Owner selects and provisions a certificate in the protected `release-signing` environment, followed by mandatory `signtool verify /pa /all /v /tw` and post-signing re-derivation of `SHA256SUMS.txt`, `latest.json`, SBOM, and SLSA attestations.
+
+### 3.3 Separate Track 1: Apple Developer ID & Notarization (macOS)
+- **Preserved Separately:** macOS Developer ID Application signing, hardened runtime, Apple notarization (`xcrun notarytool`), and stapling (`xcrun stapler`) remain an independent track (see §2.2), completely decoupled from Windows signing provider decisions.
+
+### 3.4 Separate Track 2: Microsoft Store Certified MSIX (Windows Store Channel)
+- **Preserved Separately:** Microsoft Store (`https://storedeveloper.microsoft.com/`) free individual/company onboarding and Store-signed **MSIX** distribution remain a separate optional distribution track.
+- **Explicit Distinction:** Microsoft Store signing does **NOT** sign direct-download GitHub Release or website `.exe`/`.msi` installers; it complements rather than replaces direct-download Authenticode signing.
 - **Required Compatibility Validation Before Any Store Submission:** Test MSIX virtualized filesystem/registry packaging compatibility with Tauri v2, bundled `agent-os-node` sidecar subprocess spawning, git worktrees, Windows AppContainer sandbox launches, local loopback daemon binding, and Store-managed updates (disabling conflicting in-app self-updater inside Store builds).
 
-### 3.3 Ineligible / Insufficient Paths & Fallback
+### 3.5 Insufficient / Ineligible Paths
 - **Self-signed certificates & Sigstore/SLSA attestations alone** provide cryptographic provenance but do **NOT** deliver publicly trusted Windows Authenticode or clear SmartScreen.
 - **Microsoft Azure Artifact Signing** restricts organization identity validation to a limited set of supported countries and does **not** currently support the maintainer's operating jurisdiction (and no EU or US legal entity is assumed).
-- **Fallback If Free Signers Decline:** Present concrete, eligible low-cost commercial Authenticode options to the Owner for a separate decision; **zero automatic enrollment, legal acceptance, or payment** is performed by Neon.
 
 ---
 

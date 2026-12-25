@@ -94,7 +94,7 @@ export function AgentSreView() {
           <div>
             <h2 className="text-sm font-semibold">Agent SRE Safety Budgets, Policy Hierarchy &amp; OWASP Coverage</h2>
             <p className="wb-muted text-xs">
-              Error-budget burn narrows capability monotonically (requiring a fresh trusted DecisionReceipt to restore). Hard denies, revocations, and spend caps always fire immediately.
+              Error-budget burn narrows capability monotonically at execution/tool boundaries using trusted execution-outcome SLIs (requiring a fresh scope-bound DecisionReceipt to restore). Hard denies, revocations, and spend caps always fire immediately.
             </p>
           </div>
           <div className="flex items-center gap-2">

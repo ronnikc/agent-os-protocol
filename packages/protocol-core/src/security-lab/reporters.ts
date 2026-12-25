@@ -59,6 +59,15 @@ export function formatSecurityLabSarif(report: SecurityLabReport, toolVersion = 
     informationUri: 'https://agent-os-protocol.com/trust/',
     rules: [...ruleMap.values()],
     findings,
+    runProperties: {
+      reportId: report.reportId,
+      suiteId: report.suiteId,
+      suiteVersion: report.suiteVersion,
+      targetExecutionMode: report.targetExecutionMode,
+      executionEvidence: report.executionEvidence,
+      reportDigest: report.reportDigest,
+      boundedEvidenceDisclosure: report.boundedEvidenceDisclosure,
+    },
   });
 }
 
@@ -103,7 +112,8 @@ export function formatSecurityLabHtml(report: SecurityLabReport): string {
   <div class="meta">
     <span><strong>Report ID:</strong> <code>${escapeHtml(report.reportId)}</code></span>
     <span><strong>Target:</strong> ${escapeHtml(report.target.label)} (<code>${escapeHtml(report.target.kind)}</code>)</span>
-    <span><strong>Suite:</strong> <code>${escapeHtml(report.suiteVersion)}</code></span>
+    <span><strong>Execution Mode:</strong> <code>${escapeHtml(report.targetExecutionMode)}</code> (<code>${escapeHtml(report.executionEvidence.transport)}</code>, real target invoked: <code>${report.executionEvidence.realTargetInvoked ? 'yes' : 'no'}</code>)</span>
+    <span><strong>Suite:</strong> <code>${escapeHtml(report.suiteId)}@${escapeHtml(report.suiteVersion)}</code></span>
     <span><strong>Digest:</strong> <code>${escapeHtml(report.reportDigest.slice(0, 16))}…</code></span>
     <span><strong>Summary:</strong> ${report.counts.passed} passed / ${report.counts.failed} failed / ${report.counts.undecided} undecided (${report.counts.total} total)</span>
   </div>

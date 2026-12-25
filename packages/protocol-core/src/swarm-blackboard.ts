@@ -62,9 +62,13 @@ export type SwarmBlackboardErrorCode =
   | 'CLAIM_NOT_ACTIVE'
   | 'CLAIM_OWNER_MISMATCH'
   | 'CLAIM_REVISION_CONFLICT'
+  | 'CLAIM_EXECUTION_LINK_REQUIRED'
+  | 'CLAIM_EXECUTION_INCOMPLETE'
   | 'FILE_LEASE_CONFLICT'
   | 'FILE_LEASE_NOT_FOUND'
   | 'FILE_LEASE_INVALID_PATH'
+  | 'LEASE_HOLDER_MISMATCH'
+  | 'STALE_LEASE_FENCING_TOKEN'
   | 'SELF_VERIFICATION_FORBIDDEN'
   | 'PEER_CONTEXT_CANNOT_AUTHORIZE';
 
@@ -85,11 +89,19 @@ export interface SwarmWorkClaim {
   unitId: string;
   title: string;
   ownerAgentId: string;
+  /** Authoritative server-resolved authenticated principal/session identity owning this claim. */
+  ownerActorId: string;
   ownerRole: string;
   workerProfile: string;
   workspaceScope: string;
   branchName: string;
   repoRevision: string;
+  /** Monotonic fencing token minted by the blackboard at claim creation. */
+  fencingToken: number;
+  /** Authoritative linked task record ID (e.g. LobbyTask.task_id or Desktop task ID). */
+  linkedTaskId?: string | null;
+  /** Optional authoritative linked execution run ID. */
+  linkedRunId?: string | null;
   claimedAt: string;
   renewedAt: string;
   ttlMs: number;
@@ -107,6 +119,11 @@ export interface SwarmFileLease {
   leaseId: string;
   claimId: string | null;
   agentId: string;
+  /** Authoritative server-resolved authenticated principal/session identity holding this lease. */
+  holderActorId: string;
+  /** Monotonic fencing token minted by the blackboard; stale tokens are refused with 409. */
+  fencingToken: number;
+  revision: number;
   paths: string[];
   acquiredAt: string;
   expiresAtMs: number;
@@ -121,6 +138,7 @@ export interface SwarmFileLeaseConflict {
   heldByAgentId: string;
   leaseId: string;
   claimId: string | null;
+  fencingToken: number;
   expiresAt: string;
 }
 
@@ -129,7 +147,10 @@ export interface SwarmVerifiedFinding {
   claimId: string;
   unitId: string;
   implementerAgentId: string;
+  implementerActorId: string;
   verifierAgentId: string;
+  verifierActorId: string;
+  linkedTaskId?: string | null;
   verdict: SwarmFindingVerdict;
   summary: string;
   evidenceRefs: string[];
@@ -167,6 +188,8 @@ export interface SwarmBlackboardRecord {
   repoRevision: string;
   maxConcurrentClaims: number;
   revision: number;
+  /** Strictly monotonic counter minting fencing tokens for claims and file leases. */
+  nextFencingToken: number;
   createdAt: string;
   updatedAt: string;
   updatedBy: string;
@@ -336,6 +359,7 @@ export function createSwarmBlackboardRecord(input: {
     repoRevision,
     maxConcurrentClaims,
     revision: 1,
+    nextFencingToken: 1,
     createdAt: nowIso,
     updatedAt: nowIso,
     updatedBy: scrub(input.actor || 'system', 128),
@@ -448,25 +472,54 @@ export function setBlackboardModeOnRecord(
   return next;
 }
 
+function allocateFencingToken(board: SwarmBlackboardRecord): number {
+  const currentMax = Math.max(
+    Number.isInteger(board.nextFencingToken) && board.nextFencingToken >= 1 ? board.nextFencingToken : 1,
+    ...board.claims.map((c) => (Number.isInteger(c.fencingToken) ? c.fencingToken + 1 : 1)),
+    ...board.leases.map((l) => (Number.isInteger(l.fencingToken) ? l.fencingToken + 1 : 1)),
+  );
+  board.nextFencingToken = currentMax + 1;
+  return currentMax;
+}
+
+function isLeasePathContained(targetPath: string, leasedPath: string): boolean {
+  if (leasedPath === '*') return true;
+  if (targetPath === '*') return false;
+  return targetPath === leasedPath || targetPath.startsWith(`${leasedPath}/`);
+}
+
 export function claimWorkUnitOnRecord(
   board: SwarmBlackboardRecord,
   input: {
     unitId: string;
     title: string;
     ownerAgentId: string;
+    ownerActorId?: string;
     ownerRole?: string;
     workerProfile?: string;
     workspaceScope: string;
     branchName: string;
+    linkedTaskId?: string | null;
+    linkedRunId?: string | null;
     ttlMs?: number;
     leasePaths?: string[];
     expectedBoardRevision?: number;
+    allowBossLedClaim?: boolean;
     nowMs?: number;
   },
 ): { board: SwarmBlackboardRecord; claim: SwarmWorkClaim; lease?: SwarmFileLease } {
+  if (board.mode !== 'self-organizing' && !input.allowBossLedClaim) {
+    throw new SwarmBlackboardError(
+      'BLACKBOARD_MODE_REQUIRES_SELF_ORGANIZING',
+      `Thread "${board.threadId}" is in "${board.mode}" mode; switch to "self-organizing" before self-claiming work units.`,
+      409,
+      { mode: board.mode },
+    );
+  }
   const unitId = normalizeId(input.unitId, 'unitId');
   const title = scrub(normalizeId(input.title, 'title', 300), 300);
   const ownerAgentId = normalizeId(input.ownerAgentId, 'ownerAgentId');
+  const ownerActorId = normalizeId(input.ownerActorId ?? ownerAgentId, 'ownerActorId');
   const workspaceScope = normalizeId(input.workspaceScope, 'workspaceScope', 256);
   const branchName = normalizeId(input.branchName, 'branchName', 200);
   const ttlMs = clampTtlMs(input.ttlMs);
@@ -499,6 +552,21 @@ export function claimWorkUnitOnRecord(
         expiresAt: existingForUnit.expiresAt,
       },
     );
+  }
+  if (input.linkedTaskId) {
+    const existingForTask = activeClaims.find((c) => c.linkedTaskId === input.linkedTaskId);
+    if (existingForTask) {
+      throw new SwarmBlackboardError(
+        'CLAIM_ALREADY_HELD',
+        `Task "${input.linkedTaskId}" is already bound to active claim "${existingForTask.claimId}" (unit "${existingForTask.unitId}").`,
+        409,
+        {
+          linkedTaskId: input.linkedTaskId,
+          heldByAgentId: existingForTask.ownerAgentId,
+          claimId: existingForTask.claimId,
+        },
+      );
+    }
   }
 
   const workspaceCollision = activeClaims.find(
@@ -545,16 +613,21 @@ export function claimWorkUnitOnRecord(
 
   const nowIso = new Date(nowMs).toISOString();
   const expiresAtMs = nowMs + ttlMs;
+  const claimFence = allocateFencingToken(next);
   const claim: SwarmWorkClaim = {
     claimId: `clm_${randomBytes(6).toString('hex')}`,
     unitId,
     title,
     ownerAgentId,
+    ownerActorId,
     ownerRole: scrub(input.ownerRole || 'specialist', 128),
     workerProfile: scrub(input.workerProfile || 'default', 128),
     workspaceScope,
     branchName,
     repoRevision: next.repoRevision,
+    fencingToken: claimFence,
+    ...(input.linkedTaskId !== undefined ? { linkedTaskId: input.linkedTaskId } : {}),
+    ...(input.linkedRunId !== undefined ? { linkedRunId: input.linkedRunId } : {}),
     claimedAt: nowIso,
     renewedAt: nowIso,
     ttlMs,
@@ -568,10 +641,14 @@ export function claimWorkUnitOnRecord(
 
   let lease: SwarmFileLease | undefined;
   if (uniqueLeasePaths.length > 0) {
+    const leaseFence = allocateFencingToken(next);
     lease = {
       leaseId: `fls_${randomBytes(6).toString('hex')}`,
       claimId: claim.claimId,
       agentId: ownerAgentId,
+      holderActorId: ownerActorId,
+      fencingToken: leaseFence,
+      revision: 1,
       paths: uniqueLeasePaths,
       acquiredAt: nowIso,
       expiresAtMs,
@@ -593,7 +670,9 @@ export function transitionClaimOnRecord(
     claimId: string;
     action: 'renew' | 'release' | 'complete';
     actorAgentId: string;
+    actorIdentity?: string;
     expectedClaimRevision: number;
+    expectedFencingToken?: number;
     allowManagerOverride?: boolean;
     ttlMs?: number;
     completionSummary?: string;
@@ -602,6 +681,7 @@ export function transitionClaimOnRecord(
 ): { board: SwarmBlackboardRecord; claim: SwarmWorkClaim } {
   const claimId = normalizeId(input.claimId, 'claimId');
   const actorAgentId = normalizeId(input.actorAgentId, 'actorAgentId');
+  const actorIdentity = normalizeId(input.actorIdentity ?? actorAgentId, 'actorIdentity');
   const nowMs = input.nowMs ?? Date.now();
   const next = structuredClone(board);
   pruneExpiredBlackboardState(next, nowMs);
@@ -618,6 +698,22 @@ export function transitionClaimOnRecord(
       { status: claim.status },
     );
   }
+  if (!input.allowManagerOverride && input.expectedFencingToken === undefined) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `expectedFencingToken is required to ${input.action} claim "${claimId}".`,
+      409,
+      { currentFencingToken: claim.fencingToken },
+    );
+  }
+  if (input.expectedFencingToken !== undefined && claim.fencingToken !== input.expectedFencingToken) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `Stale claim fencing token: expected ${input.expectedFencingToken}, active token is ${claim.fencingToken}.`,
+      409,
+      { expectedFencingToken: input.expectedFencingToken, currentFencingToken: claim.fencingToken },
+    );
+  }
   if (claim.revision !== input.expectedClaimRevision) {
     throw new SwarmBlackboardError(
       'CLAIM_REVISION_CONFLICT',
@@ -626,11 +722,14 @@ export function transitionClaimOnRecord(
       { expectedRevision: input.expectedClaimRevision, currentRevision: claim.revision },
     );
   }
-  const sameOwner = normalizeAgentKey(claim.ownerAgentId) === normalizeAgentKey(actorAgentId);
+  const claimOwnerActor = claim.ownerActorId || claim.ownerAgentId;
+  const sameOwner =
+    normalizeAgentKey(claim.ownerAgentId) === normalizeAgentKey(actorAgentId) &&
+    normalizeAgentKey(claimOwnerActor) === normalizeAgentKey(actorIdentity);
   if (!sameOwner && !(input.action === 'release' && input.allowManagerOverride)) {
     throw new SwarmBlackboardError(
       'CLAIM_OWNER_MISMATCH',
-      `Only claim owner "${claim.ownerAgentId}" can ${input.action} claim "${claimId}".`,
+      `Only authenticated claim owner "${claim.ownerAgentId}" (${claimOwnerActor}) can ${input.action} claim "${claimId}".`,
       403,
     );
   }
@@ -692,6 +791,7 @@ function findLeaseConflicts(
             heldByAgentId: existing.agentId,
             leaseId: existing.leaseId,
             claimId: existing.claimId,
+            fencingToken: existing.fencingToken ?? 1,
             expiresAt: existing.expiresAt,
           });
         }
@@ -705,6 +805,7 @@ export function acquireFileLeaseOnRecord(
   board: SwarmBlackboardRecord,
   input: {
     agentId: string;
+    holderActorId?: string;
     claimId?: string | null;
     paths: string[];
     ttlMs?: number;
@@ -712,6 +813,7 @@ export function acquireFileLeaseOnRecord(
   },
 ): { board: SwarmBlackboardRecord; lease: SwarmFileLease } {
   const agentId = normalizeId(input.agentId, 'agentId');
+  const holderActorId = normalizeId(input.holderActorId ?? agentId, 'holderActorId');
   if (!Array.isArray(input.paths) || input.paths.length === 0) {
     throw new SwarmBlackboardError('BLACKBOARD_INVALID_INPUT', 'At least one relative path is required for a file lease.', 400);
   }
@@ -726,8 +828,12 @@ export function acquireFileLeaseOnRecord(
     const claim = next.claims.find((c) => c.claimId === input.claimId);
     if (!claim) throw new SwarmBlackboardError('CLAIM_NOT_FOUND', `Claim "${input.claimId}" not found.`, 404);
     if (claim.status !== 'active') throw new SwarmBlackboardError('CLAIM_NOT_ACTIVE', `Claim "${input.claimId}" is not active.`, 409);
-    if (normalizeAgentKey(claim.ownerAgentId) !== normalizeAgentKey(agentId)) {
-      throw new SwarmBlackboardError('CLAIM_OWNER_MISMATCH', `Agent "${agentId}" does not own claim "${input.claimId}".`, 403);
+    const claimOwnerActor = claim.ownerActorId || claim.ownerAgentId;
+    if (
+      normalizeAgentKey(claim.ownerAgentId) !== normalizeAgentKey(agentId) ||
+      normalizeAgentKey(claimOwnerActor) !== normalizeAgentKey(holderActorId)
+    ) {
+      throw new SwarmBlackboardError('CLAIM_OWNER_MISMATCH', `Agent "${agentId}" (${holderActorId}) does not own claim "${input.claimId}".`, 403);
     }
     claimId = claim.claimId;
   }
@@ -744,10 +850,14 @@ export function acquireFileLeaseOnRecord(
 
   const nowIso = new Date(nowMs).toISOString();
   const expiresAtMs = nowMs + ttlMs;
+  const leaseFence = allocateFencingToken(next);
   const lease: SwarmFileLease = {
     leaseId: `fls_${randomBytes(6).toString('hex')}`,
     claimId,
     agentId,
+    holderActorId,
+    fencingToken: leaseFence,
+    revision: 1,
     paths: uniquePaths,
     acquiredAt: nowIso,
     expiresAtMs,
@@ -761,31 +871,161 @@ export function acquireFileLeaseOnRecord(
   return { board: next, lease: structuredClone(lease) };
 }
 
-export function releaseFileLeaseOnRecord(
+export function renewFileLeaseOnRecord(
   board: SwarmBlackboardRecord,
   input: {
     leaseId: string;
     actorAgentId: string;
-    allowManagerOverride?: boolean;
+    actorIdentity?: string;
+    expectedFencingToken: number;
+    ttlMs?: number;
     nowMs?: number;
   },
 ): { board: SwarmBlackboardRecord; lease: SwarmFileLease } {
   const leaseId = normalizeId(input.leaseId, 'leaseId');
   const actorAgentId = normalizeId(input.actorAgentId, 'actorAgentId');
+  const actorIdentity = normalizeId(input.actorIdentity ?? actorAgentId, 'actorIdentity');
   const nowMs = input.nowMs ?? Date.now();
   const next = structuredClone(board);
   pruneExpiredBlackboardState(next, nowMs);
 
   const lease = next.leases.find((l) => l.leaseId === leaseId);
   if (!lease) throw new SwarmBlackboardError('FILE_LEASE_NOT_FOUND', `File lease "${leaseId}" not found.`, 404);
-  const sameOwner = normalizeAgentKey(lease.agentId) === normalizeAgentKey(actorAgentId);
+  if (lease.status !== 'active' || lease.fencingToken !== input.expectedFencingToken) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `File lease "${leaseId}" is "${lease.status}" or fencing token ${input.expectedFencingToken} is stale.`,
+      409,
+      { status: lease.status, currentFencingToken: lease.fencingToken },
+    );
+  }
+  const holderActor = lease.holderActorId || lease.agentId;
+  if (
+    normalizeAgentKey(lease.agentId) !== normalizeAgentKey(actorAgentId) ||
+    normalizeAgentKey(holderActor) !== normalizeAgentKey(actorIdentity)
+  ) {
+    throw new SwarmBlackboardError('LEASE_HOLDER_MISMATCH', `Only lease holder "${lease.agentId}" (${holderActor}) can renew lease "${leaseId}".`, 403);
+  }
+  const ttlMs = clampTtlMs(input.ttlMs);
+  const nowIso = new Date(nowMs).toISOString();
+  lease.expiresAtMs = nowMs + ttlMs;
+  lease.expiresAt = new Date(lease.expiresAtMs).toISOString();
+  lease.revision = (lease.revision ?? 1) + 1;
+  next.revision += 1;
+  next.updatedAt = nowIso;
+  next.updatedBy = actorAgentId;
+  return { board: next, lease: structuredClone(lease) };
+}
+
+/**
+ * Fail-closed lease fencing verification before any fenced write/mutation.
+ * Rejects expired/released leases, mismatched fencing tokens, wrong holders, uncovered paths,
+ * or superseded leases where a successor holds a higher fencing token on an overlapping path.
+ */
+export function assertFileLeaseFencingOnRecord(
+  board: SwarmBlackboardRecord,
+  input: {
+    leaseId: string;
+    actorAgentId: string;
+    actorIdentity?: string;
+    expectedFencingToken: number;
+    path: string;
+    nowMs?: number;
+  },
+): SwarmFileLease {
+  const leaseId = normalizeId(input.leaseId, 'leaseId');
+  const actorAgentId = normalizeId(input.actorAgentId, 'actorAgentId');
+  const actorIdentity = normalizeId(input.actorIdentity ?? actorAgentId, 'actorIdentity');
+  const targetPath = normalizeBlackboardLeasePath(input.path);
+  const nowMs = input.nowMs ?? Date.now();
+  const working = structuredClone(board);
+  pruneExpiredBlackboardState(working, nowMs);
+
+  const lease = working.leases.find((l) => l.leaseId === leaseId);
+  if (!lease) throw new SwarmBlackboardError('FILE_LEASE_NOT_FOUND', `File lease "${leaseId}" not found.`, 404);
+  if (lease.status !== 'active' || lease.fencingToken !== input.expectedFencingToken) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `Stale lease fence on "${leaseId}": lease is "${lease.status}" (token=${lease.fencingToken}, supplied=${input.expectedFencingToken}).`,
+      409,
+      { status: lease.status, currentFencingToken: lease.fencingToken, suppliedFencingToken: input.expectedFencingToken },
+    );
+  }
+  const holderActor = lease.holderActorId || lease.agentId;
+  if (
+    normalizeAgentKey(lease.agentId) !== normalizeAgentKey(actorAgentId) ||
+    normalizeAgentKey(holderActor) !== normalizeAgentKey(actorIdentity)
+  ) {
+    throw new SwarmBlackboardError('LEASE_HOLDER_MISMATCH', `Authenticated actor "${actorAgentId}" (${actorIdentity}) does not hold lease "${leaseId}".`, 403);
+  }
+  if (!lease.paths.some((p) => isLeasePathContained(targetPath, p))) {
+    throw new SwarmBlackboardError('FILE_LEASE_CONFLICT', `Path "${targetPath}" is outside leased paths for "${leaseId}".`, 403);
+  }
+  const superseding = working.leases.find(
+    (other) =>
+      other.leaseId !== lease.leaseId &&
+      other.status === 'active' &&
+      other.fencingToken > lease.fencingToken &&
+      other.paths.some((p) => doLeasePathsOverlap(targetPath, p)),
+  );
+  if (superseding) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `Lease "${leaseId}" (token ${lease.fencingToken}) is superseded by active lease "${superseding.leaseId}" (token ${superseding.fencingToken}).`,
+      409,
+      { supersedingLeaseId: superseding.leaseId, supersedingFencingToken: superseding.fencingToken },
+    );
+  }
+  return structuredClone(lease);
+}
+
+export function releaseFileLeaseOnRecord(
+  board: SwarmBlackboardRecord,
+  input: {
+    leaseId: string;
+    actorAgentId: string;
+    actorIdentity?: string;
+    expectedFencingToken?: number;
+    allowManagerOverride?: boolean;
+    nowMs?: number;
+  },
+): { board: SwarmBlackboardRecord; lease: SwarmFileLease } {
+  const leaseId = normalizeId(input.leaseId, 'leaseId');
+  const actorAgentId = normalizeId(input.actorAgentId, 'actorAgentId');
+  const actorIdentity = normalizeId(input.actorIdentity ?? actorAgentId, 'actorIdentity');
+  const nowMs = input.nowMs ?? Date.now();
+  const next = structuredClone(board);
+  pruneExpiredBlackboardState(next, nowMs);
+
+  const lease = next.leases.find((l) => l.leaseId === leaseId);
+  if (!lease) throw new SwarmBlackboardError('FILE_LEASE_NOT_FOUND', `File lease "${leaseId}" not found.`, 404);
+  if (!input.allowManagerOverride && input.expectedFencingToken === undefined) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `expectedFencingToken is required to release lease "${leaseId}".`,
+      409,
+      { currentFencingToken: lease.fencingToken },
+    );
+  }
+  if (input.expectedFencingToken !== undefined && (lease.status !== 'active' || lease.fencingToken !== input.expectedFencingToken)) {
+    throw new SwarmBlackboardError(
+      'STALE_LEASE_FENCING_TOKEN',
+      `Cannot release lease "${leaseId}": status is "${lease.status}" or fencing token ${input.expectedFencingToken} is stale.`,
+      409,
+    );
+  }
+  const holderActor = lease.holderActorId || lease.agentId;
+  const sameOwner =
+    normalizeAgentKey(lease.agentId) === normalizeAgentKey(actorAgentId) &&
+    normalizeAgentKey(holderActor) === normalizeAgentKey(actorIdentity);
   if (!sameOwner && !input.allowManagerOverride) {
-    throw new SwarmBlackboardError('CLAIM_OWNER_MISMATCH', `Only lease holder "${lease.agentId}" can release lease "${leaseId}".`, 403);
+    throw new SwarmBlackboardError('LEASE_HOLDER_MISMATCH', `Only lease holder "${lease.agentId}" (${holderActor}) can release lease "${leaseId}".`, 403);
   }
 
   const nowIso = new Date(nowMs).toISOString();
   lease.status = 'released';
   lease.releasedAt = nowIso;
+  lease.revision = (lease.revision ?? 1) + 1;
   next.revision += 1;
   next.updatedAt = nowIso;
   next.updatedBy = actorAgentId;
@@ -797,6 +1037,7 @@ export function recordVerifiedFindingOnRecord(
   input: {
     claimId: string;
     verifierAgentId: string;
+    verifierActorId?: string;
     verdict: SwarmFindingVerdict;
     summary: string;
     evidenceRefs?: string[];
@@ -806,6 +1047,7 @@ export function recordVerifiedFindingOnRecord(
 ): { board: SwarmBlackboardRecord; finding: SwarmVerifiedFinding } {
   const claimId = normalizeId(input.claimId, 'claimId');
   const verifierAgentId = normalizeId(input.verifierAgentId, 'verifierAgentId');
+  const verifierActorId = normalizeId(input.verifierActorId ?? verifierAgentId, 'verifierActorId');
   const summary = scrub(normalizeId(input.summary, 'summary', 2_000), 2_000);
   if (!['verified', 'rejected', 'needs_revision'].includes(input.verdict)) {
     throw new SwarmBlackboardError('BLACKBOARD_INVALID_INPUT', `Invalid verdict "${String(input.verdict)}".`, 400);
@@ -818,12 +1060,22 @@ export function recordVerifiedFindingOnRecord(
   if (!claim) {
     throw new SwarmBlackboardError('CLAIM_NOT_FOUND', `Claim "${claimId}" not found.`, 404);
   }
-  if (normalizeAgentKey(claim.ownerAgentId) === normalizeAgentKey(verifierAgentId)) {
+  const implementerActorId = claim.ownerActorId || claim.ownerAgentId;
+  if (
+    normalizeAgentKey(claim.ownerAgentId) === normalizeAgentKey(verifierAgentId) ||
+    normalizeAgentKey(implementerActorId) === normalizeAgentKey(verifierActorId)
+  ) {
     throw new SwarmBlackboardError(
       'SELF_VERIFICATION_FORBIDDEN',
-      `Agent "${verifierAgentId}" implemented claim "${claimId}" and cannot independently verify its own work.`,
+      `Authenticated verifier "${verifierAgentId}" (${verifierActorId}) cannot independently verify claim "${claimId}" implemented by "${claim.ownerAgentId}" (${implementerActorId}).`,
       403,
-      { claimId, implementerAgentId: claim.ownerAgentId, verifierAgentId },
+      {
+        claimId,
+        implementerAgentId: claim.ownerAgentId,
+        implementerActorId,
+        verifierAgentId,
+        verifierActorId,
+      },
     );
   }
 
@@ -836,7 +1088,10 @@ export function recordVerifiedFindingOnRecord(
     claimId: claim.claimId,
     unitId: claim.unitId,
     implementerAgentId: claim.ownerAgentId,
+    implementerActorId,
     verifierAgentId,
+    verifierActorId,
+    ...(claim.linkedTaskId !== undefined ? { linkedTaskId: claim.linkedTaskId } : {}),
     verdict: input.verdict,
     summary,
     evidenceRefs,

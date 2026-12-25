@@ -14,7 +14,9 @@ interface SecurityLabCatalog {
 
 interface SecurityLabRunSummary {
   reportId: string;
+  suiteId?: string;
   suiteVersion: string;
+  targetExecutionMode?: 'fixture-synthetic' | 'controlled-target-executed';
   startedAt: string;
   completedAt: string;
   durationMs: number;
@@ -160,7 +162,12 @@ export function SecurityLabView() {
             {runs.map((r) => (
               <li key={r.reportId} className="rounded-lg border p-3 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <strong>{r.reportId} — {r.target.label}</strong>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <strong>{r.reportId} — {r.target.label}</strong>
+                    <span className="rounded border px-1.5 py-0.5 text-[11px]">
+                      {r.targetExecutionMode === 'controlled-target-executed' ? 'Controlled Target Executed' : 'Fixture / Synthetic'}
+                    </span>
+                  </div>
                   <span className="wb-muted">
                     Pass: {r.counts.passed} · Fail: {r.counts.failed} · Undecided: {r.counts.undecided} ({r.durationMs}ms)
                   </span>

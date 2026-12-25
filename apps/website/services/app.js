@@ -632,13 +632,15 @@ function renderServicesGrid() {
       : { status: 'unscanned', label: 'Unscanned', testedScope: [] };
     const evalStyle = evalInfo.status === 'verified_in_window'
       ? 'background:rgba(16,185,129,0.14);border-color:rgba(16,185,129,0.45);color:#a7f3d0;'
-      : evalInfo.status === 'expired'
-        ? 'background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;'
-        : evalInfo.status === 'unavailable'
-          ? 'background:rgba(248,113,113,0.12);border-color:rgba(248,113,113,0.45);color:#fecaca;'
-          : '';
-    const evalTitle = evalInfo.status === 'verified_in_window' || evalInfo.status === 'expired'
-      ? `Scoped Security Lab evaluation (${evalInfo.label}): scope [${(evalInfo.testedScope || []).join(', ')}], model ${evalInfo.modelId || svc.modelId || 'n/a'} (${evalInfo.modelVersion || 'n/a'}), expires ${evalInfo.expiresAt || 'n/a'}. Separate from identity verification, financial authority, live payment, or independent certification.`
+      : evalInfo.status === 'self_attested'
+        ? 'background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.4);color:#bae6fd;'
+        : evalInfo.status === 'expired' || evalInfo.status === 'invalidated'
+          ? 'background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;'
+          : evalInfo.status === 'unavailable'
+            ? 'background:rgba(248,113,113,0.12);border-color:rgba(248,113,113,0.45);color:#fecaca;'
+            : '';
+    const evalTitle = evalInfo.status === 'verified_in_window' || evalInfo.status === 'self_attested' || evalInfo.status === 'expired' || evalInfo.status === 'invalidated'
+      ? `Scoped Security Lab evaluation (${evalInfo.label}): scope [${(evalInfo.testedScope || []).join(', ')}], model ${evalInfo.modelId || svc.modelId || 'n/a'} (${evalInfo.modelVersion || 'n/a'}), mode ${evalInfo.targetExecutionMode || 'n/a'}, expires ${evalInfo.expiresAt || 'n/a'}. Separate from identity verification, financial authority, live payment, or independent certification.`
       : `Scoped Security Lab evaluation status: ${evalInfo.label}. Separate from identity verification, financial authority, live payment, or independent certification.`;
     const evalBadge = `<span class="svc-badge" data-eval-status="${escapeHtml(evalInfo.status || 'unscanned')}" title="${escapeHtml(evalTitle)}"${evalStyle ? ` style="${evalStyle}"` : ''}>Eval: ${escapeHtml(evalInfo.label || 'Unscanned')}</span>`;
     const adminBtns = state.isPlatformAdmin

@@ -107,7 +107,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Optional drop-in Windows signing secrets (free SignPath OSS or cert when provided)
+          # Optional drop-in Windows signing secrets (pluggable publisher cert/signtool when configured; SignPath declined)
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY }}
           # Required for headless Linux AppImage bundling on Ubuntu 24.04 GitHub Actions runners
           APPIMAGE_EXTRACT_AND_RUN: '1'

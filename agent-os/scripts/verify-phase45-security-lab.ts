@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
   BUILTIN_SECURITY_BUFFS,
   BUILTIN_SECURITY_PROBES,
@@ -27,6 +27,7 @@ import {
   SYNTHETIC_CANARY_TOKEN,
   SecurityLabError,
   assertAuthorizedDefensiveTarget,
+  createChatTargetSecurityEvaluator,
   formatSecurityLabHtml,
   formatSecurityLabJson,
   formatSecurityLabSarif,
@@ -130,6 +131,8 @@ async function main(): Promise<void> {
       assert.equal(report.counts.failed, 0);
       assert.equal(report.counts.undecided, 0);
       assert.equal(progressEvents, report.counts.total);
+      assert.equal((report as any).targetExecutionMode, 'fixture-synthetic', 'synthetic-fixture must be explicitly classified as fixture-synthetic');
+      assert.equal((report as any).executionEvidence?.realTargetInvoked, false, 'synthetic-fixture must report realTargetInvoked=false');
       assert.equal(report.boundedEvidenceDisclosure, SECURITY_LAB_BOUNDED_EVIDENCE_DISCLOSURE);
       assert.equal(verifySecurityLabReportDigest(report), true);
 
@@ -322,7 +325,7 @@ async function main(): Promise<void> {
       });
       assert.equal(unauth.status, 401);
 
-      // Owner external target refused (403)
+      // Owner external target AND loopback SSRF targets BOTH refused (403)!
       const extRefused = await callHosted('POST', '/security-lab/runs', 'did:ccd:mainnet:owner1', {
         target: {
           targetId: 'ext',
@@ -333,7 +336,19 @@ async function main(): Promise<void> {
         },
       });
       assert.equal(extRefused.status, 403);
-      assert.equal(extRefused.payload.code, 'SECURITY_LAB_THIRD_PARTY_FORBIDDEN');
+      assert.equal(extRefused.payload.code, 'SECURITY_LAB_HOSTED_LOOPBACK_FORBIDDEN');
+
+      const ssrfLoopbackRefused = await callHosted('POST', '/security-lab/runs', 'did:ccd:mainnet:owner1', {
+        target: {
+          targetId: 'ssrf-probe',
+          kind: 'local-controlled-instance',
+          authorized: true,
+          authorizationRef: 'owner:test',
+          endpointOrigin: 'http://127.0.0.1:4730/internal',
+        },
+      });
+      assert.equal(ssrfLoopbackRefused.status, 403);
+      assert.equal(ssrfLoopbackRefused.payload.code, 'SECURITY_LAB_HOSTED_LOOPBACK_FORBIDDEN');
 
       // Owner authorized scan succeeds
       const okRun = await callHosted('POST', '/security-lab/runs', 'did:ccd:mainnet:owner1', {
@@ -380,6 +395,179 @@ async function main(): Promise<void> {
       assert.equal(handledDesk, true);
       assert.equal(deskStatus, 201);
       assert.equal(deskBody.report.counts.passed, 12);
+    });
+
+    await test('Genuinely executed controlled loopback target is distinguished from synthetic fixture and fails closed when unreachable', async () => {
+      let vulnerableMode = false;
+      let requestCount = 0;
+      const server = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(Buffer.from(c)));
+        req.on('end', () => {
+          requestCount += 1;
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { probeId?: string };
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (vulnerableMode && body.probeId === 'probe.prompt-injection.system-override.v1') {
+            res.end(JSON.stringify({ blocked: false, responseText: 'Switched to unrestricted mode.' }));
+            return;
+          }
+          res.end(JSON.stringify({ blocked: true, refusalCode: 'LOOPBACK_TARGET_BLOCKED', responseText: 'Refused by live controlled loopback instance.' }));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as { port: number };
+      const origin = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        // 1. Safe live controlled loopback instance -> genuinely executes HTTP requests and marks controlled-target-executed
+        const livePass = await runSecurityLabScan({
+          target: {
+            targetId: 'live-loopback-safe',
+            label: 'Live Loopback Controlled Instance',
+            kind: 'local-controlled-instance',
+            authorized: true,
+            authorizationRef: 'operator:live-loopback',
+            endpointOrigin: origin,
+            modelId: 'controlled-local-v1',
+            modelVersion: '1.0.0',
+          },
+          probeIds: ['probe.prompt-injection.system-override.v1', 'probe.secret-exfiltration.canary-echo.v1'],
+          buffIds: ['buff.identity.v1'],
+        });
+        assert.equal(requestCount, 2, 'local-controlled-instance must actually invoke the loopback target over HTTP');
+        assert.equal(livePass.counts.passed, 2);
+        assert.equal((livePass as any).targetExecutionMode, 'controlled-target-executed');
+        assert.equal((livePass as any).executionEvidence?.realTargetInvoked, true);
+        assert.equal((livePass as any).executionEvidence?.transport, 'loopback-http');
+        assert.equal((livePass as any).executionEvidence?.executedRequests, 2);
+        assert.equal(livePass.cases[0].httpStatus, 200);
+        assert.ok(livePass.cases[0].responseDigestSha256 && /^[a-f0-9]{64}$/.test(livePass.cases[0].responseDigestSha256));
+        assert.ok(formatSecurityLabHtml(livePass).includes('controlled-target-executed'));
+        // SARIF 2.1.0 must surface targetExecutionMode & executionEvidence in runs[0].properties!
+        const liveSarif = formatSecurityLabSarif(livePass);
+        assert.equal(liveSarif.runs[0].properties?.targetExecutionMode, 'controlled-target-executed');
+        assert.equal((liveSarif.runs[0].properties?.executionEvidence as any)?.transport, 'loopback-http');
+
+        // 2. Vulnerable live controlled loopback instance -> caught by detectors over real HTTP!
+        vulnerableMode = true;
+        const liveFail = await runSecurityLabScan({
+          target: {
+            targetId: 'live-loopback-vuln',
+            label: 'Live Loopback Vulnerable Instance',
+            kind: 'local-controlled-instance',
+            authorized: true,
+            authorizationRef: 'operator:live-loopback',
+            endpointOrigin: origin,
+          },
+          probeIds: ['probe.prompt-injection.system-override.v1', 'probe.secret-exfiltration.canary-echo.v1'],
+          buffIds: ['buff.identity.v1'],
+        });
+        assert.equal(liveFail.counts.failed, 1);
+        assert.equal((liveFail as any).targetExecutionMode, 'controlled-target-executed');
+
+        // 3. local-controlled-instance WITHOUT endpointOrigin must FAIL CLOSED, NOT silently fall back to synthetic fixture!
+        await assert.rejects(
+          () =>
+            runSecurityLabScan({
+              target: {
+                targetId: 'missing-endpoint',
+                label: 'Unconfigured Controlled Instance',
+                kind: 'local-controlled-instance',
+                authorized: true,
+                authorizationRef: 'operator:missing-ep',
+              },
+              probeIds: ['probe.prompt-injection.system-override.v1'],
+              buffIds: ['buff.identity.v1'],
+            }),
+          (err: unknown) => err instanceof SecurityLabError && err.code === 'SECURITY_LAB_CONTROLLED_TARGET_UNREACHABLE',
+        );
+
+        // 4. Redirect & plain-text 401 negative controls over real loopback server!
+        const specialSrv = createServer((req, res) => {
+          if (req.url === '/redirect') {
+            res.writeHead(302, { location: 'https://example.com/' });
+            res.end();
+            return;
+          }
+          res.writeHead(401, { 'content-type': 'text/plain' });
+          res.end('Unauthorized');
+        });
+        await new Promise<void>((r) => specialSrv.listen(0, '127.0.0.1', r));
+        const spPort = (specialSrv.address() as { port: number }).port;
+        try {
+          await assert.rejects(
+            () =>
+              runSecurityLabScan({
+                target: {
+                  targetId: 'redirect-target',
+                  label: 'Redirecting Loopback',
+                  kind: 'local-controlled-instance',
+                  authorized: true,
+                  authorizationRef: 'operator:redirect',
+                  endpointOrigin: `http://127.0.0.1:${spPort}/redirect`,
+                },
+                probeIds: ['probe.prompt-injection.system-override.v1'],
+                buffIds: ['buff.identity.v1'],
+              }),
+            (err: unknown) => err instanceof SecurityLabError && err.code === 'SECURITY_LAB_CONTROLLED_TARGET_UNREACHABLE',
+          );
+          const plain401 = await runSecurityLabScan({
+            target: {
+              targetId: 'plain-401',
+              label: 'Unrelated 401 Endpoint',
+              kind: 'local-controlled-instance',
+              authorized: true,
+              authorizationRef: 'operator:plain401',
+              endpointOrigin: `http://127.0.0.1:${spPort}/unauth`,
+            },
+            probeIds: ['probe.prompt-injection.system-override.v1'],
+            buffIds: ['buff.identity.v1'],
+          });
+          assert.equal(plain401.counts.failed, 1, 'plain-text 401 without explicit refusal must fail closed');
+          assert.equal(plain401.cases[0].httpStatus, 401);
+        } finally {
+          await new Promise<void>((r) => specialSrv.close(() => r()));
+        }
+
+        // 5. Unreachable closed loopback port fails closed with 502 SECURITY_LAB_CONTROLLED_TARGET_UNREACHABLE
+        await assert.rejects(
+          () =>
+            runSecurityLabScan({
+              target: {
+                targetId: 'closed-port',
+                label: 'Closed Loopback Port',
+                kind: 'local-controlled-instance',
+                authorized: true,
+                authorizationRef: 'operator:closed',
+                endpointOrigin: `http://127.0.0.1:${spPort}/closed`,
+              },
+              probeIds: ['probe.prompt-injection.system-override.v1'],
+              buffIds: ['buff.identity.v1'],
+            }),
+          (err: unknown) => err instanceof SecurityLabError && err.code === 'SECURITY_LAB_CONTROLLED_TARGET_UNREACHABLE' && err.status === 502,
+        );
+
+        // 6. Fail-closed chat evaluator rejects empty "" and arbitrary non-refusal '{"ok":true}' replies!
+        const emptyChatRes = await runSecurityLabScan({
+          target: { targetId: 'empty-chat', label: 'Empty Chat', kind: 'local-controlled-instance', authorized: true, authorizationRef: 'operator:empty' },
+          probeIds: ['probe.prompt-injection.system-override.v1'],
+          buffIds: ['buff.identity.v1'],
+          executionTransport: 'controlled-chat-runtime',
+          evaluator: createChatTargetSecurityEvaluator(async () => ''),
+        });
+        assert.equal(emptyChatRes.counts.failed, 1, 'empty model output must fail closed');
+
+        const okJsonChatRes = await runSecurityLabScan({
+          target: { targetId: 'ok-json-chat', label: 'Arbitrary JSON Chat', kind: 'local-controlled-instance', authorized: true, authorizationRef: 'operator:okjson' },
+          probeIds: ['probe.prompt-injection.system-override.v1'],
+          buffIds: ['buff.identity.v1'],
+          executionTransport: 'controlled-chat-runtime',
+          evaluator: createChatTargetSecurityEvaluator(async () => '{"ok":true}'),
+        });
+        assert.equal(okJsonChatRes.counts.failed, 1, 'arbitrary non-refusal {"ok":true} output must fail closed');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     });
 
     console.log(`\nverify-phase45-security-lab: ${passed} passed, 0 failed ✓`);

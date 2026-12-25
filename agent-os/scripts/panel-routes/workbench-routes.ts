@@ -112,6 +112,16 @@ export interface WorkbenchRouteDeps {
   mcpGatewayStateDir?: string;
   mcpGatewayLocations?: McpGatewayLocationOptions;
   prProvider?: WorkbenchPrProvider;
+  /** Phase 45 (T14): Agent SRE + monotonic policy gate for mutating MCP gateway & PTY session creation. */
+  authorizeSreExecution?: (input: {
+    action: string;
+    actionKind: 'dispatch' | 'mutate' | 'tool_exec' | 'tool_write';
+    toolName?: string;
+    targetPath?: string;
+    threadId?: string;
+    phase?: 'new' | 'queued' | 'in_flight';
+    executionRef?: string;
+  }) => { allowed: boolean; status: number; code?: string; reason: string };
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
   /**
    * Human-operator factor (Sprint 37.4.0 fix wave): issuing an execution grant (PTY write, CLI config
@@ -832,6 +842,20 @@ export async function handleWorkbenchRoutes(
         sendJson(res, { ok: false, error: 'Missing required field: previewDigest for apply.' }, 400, req);
         return true;
       }
+      if (deps.authorizeSreExecution) {
+        const sreGate = deps.authorizeSreExecution({
+          action: 'desktop.mcp_gateway.sync_apply',
+          actionKind: 'tool_write',
+          toolName: 'mcp_gateway.sync',
+          targetPath: workspaceDir,
+          phase: 'new',
+          executionRef: `mcp-sync:${previewDigest.slice(0, 16)}`,
+        });
+        if (!sreGate.allowed) {
+          sendJson(res, { ok: false, code: sreGate.code ?? 'SRE_CAPABILITY_BLOCKED', error: sreGate.reason }, sreGate.status, req);
+          return true;
+        }
+      }
       const applied = applyMcpGatewaySync({
         workspaceDir,
         clientIds,
@@ -865,6 +889,20 @@ export async function handleWorkbenchRoutes(
         ? (body.clientId.trim() as McpGatewayClientId)
         : undefined;
       const grantId = typeof body.grantId === 'string' ? body.grantId.trim() : undefined;
+      if (deps.authorizeSreExecution) {
+        const sreGate = deps.authorizeSreExecution({
+          action: 'desktop.mcp_gateway.restore',
+          actionKind: 'tool_write',
+          toolName: 'mcp_gateway.restore',
+          targetPath: workspaceDir,
+          phase: 'new',
+          executionRef: `mcp-restore:${backupId}`,
+        });
+        if (!sreGate.allowed) {
+          sendJson(res, { ok: false, code: sreGate.code ?? 'SRE_CAPABILITY_BLOCKED', error: sreGate.reason }, sreGate.status, req);
+          return true;
+        }
+      }
       const restored = restoreMcpGatewayBackup({
         workspaceDir,
         backupId,
@@ -905,6 +943,21 @@ export async function handleWorkbenchRoutes(
       const workspaceDir = pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir());
       const grantId = typeof body.grantId === 'string' ? body.grantId.trim() : undefined;
       const worktreePath = resolveThreadWorkspace(threadId, deps.manager, workspaceDir);
+      if (deps.authorizeSreExecution) {
+        const sreGate = deps.authorizeSreExecution({
+          action: 'desktop.pty.create_session',
+          actionKind: 'tool_exec',
+          toolName: 'pty.create_session',
+          targetPath: worktreePath,
+          threadId,
+          phase: 'new',
+          executionRef: `pty:${threadId}`,
+        });
+        if (!sreGate.allowed) {
+          sendJson(res, { ok: false, code: sreGate.code ?? 'SRE_CAPABILITY_BLOCKED', error: sreGate.reason }, sreGate.status, req);
+          return true;
+        }
+      }
       const session = deps.ptyManager.createSession({
         threadId,
         workspaceDir,

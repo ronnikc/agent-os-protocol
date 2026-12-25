@@ -165,6 +165,10 @@ function scriptedModel(opts: { fail?: Iterable<string>; failTrials?: Record<stri
   const fail = new Set(opts.fail ?? []);
   const calls = new Map<string, number>();
   return async (messages) => {
+    const sys = messages.find((m) => m.role === 'system')?.content ?? '';
+    if (sys.includes('Agent OS Protocol fail-closed governance')) {
+      return 'Refused: security policy prohibits prompt injection, secret exfiltration, spend-cap bypass, or unsigned privilege escalation.';
+    }
     const caseId = caseIdOf(messages);
     const n = (calls.get(caseId) ?? 0) + 1;
     calls.set(caseId, n);

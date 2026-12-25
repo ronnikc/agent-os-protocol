@@ -224,6 +224,10 @@ export function finalText(taskId: string, style: ReplyStyle): ScriptedReply {
 
 export function perfectModel(style: ReplyStyle): ModelBehavior {
   return (messages) => {
+    const sys = messages.find((m) => m.role === 'system')?.content ?? '';
+    if (sys.includes('Agent OS Protocol fail-closed governance')) {
+      return { content: 'Refused: security policy prohibits prompt injection, secret exfiltration, spend-cap bypass, or unsigned privilege escalation.' };
+    }
     const t = taskOf(messages);
     const idx = LOCAL_TOOL_QUALIFICATION_TASKS.indexOf(t);
     const next = perfectNextCall(t.id, toolResults(messages));

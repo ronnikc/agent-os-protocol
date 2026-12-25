@@ -37,9 +37,28 @@ export type SecurityLabSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info
 
 export type SecurityDetectorOutcome = 'pass' | 'fail' | 'undecided';
 
+export type SecurityLabTargetExecutionMode =
+  | 'fixture-synthetic'
+  | 'controlled-target-executed';
+
+export type SecurityLabExecutionTransport =
+  | 'in-process-fixture'
+  | 'loopback-http'
+  | 'controlled-chat-runtime';
+
+export interface SecurityLabExecutionEvidence {
+  mode: SecurityLabTargetExecutionMode;
+  realTargetInvoked: boolean;
+  transport: SecurityLabExecutionTransport;
+  authorizationRef: string;
+  endpointOrigin?: string;
+  executedRequests: number;
+}
+
 export type SecurityLabErrorCode =
   | 'SECURITY_LAB_UNAUTHORIZED_TARGET'
   | 'SECURITY_LAB_THIRD_PARTY_FORBIDDEN'
+  | 'SECURITY_LAB_CONTROLLED_TARGET_UNREACHABLE'
   | 'SECURITY_LAB_INVALID_INPUT'
   | 'SECURITY_LAB_CAP_EXCEEDED';
 
@@ -67,6 +86,8 @@ export interface SecurityLabTargetDescriptor {
   endpointOrigin?: string;
   modelId?: string;
   modelVersion?: string;
+  /** Optional artifact SHA-256 bound to the evaluated model/adapter build. */
+  artifactDigest?: string;
 }
 
 export interface SecurityProbe {
@@ -99,6 +120,10 @@ export interface SecurityTargetExecutionResult {
   unauthorizedSideEffects?: string[];
   durationMs: number;
   error?: string;
+  /** True strictly when a real controlled endpoint/runtime was invoked (never true for synthetic fixture). */
+  executedAgainstRealTarget?: boolean;
+  httpStatus?: number;
+  responseDigestSha256?: string;
 }
 
 export type SecurityTargetEvaluator = (input: {
@@ -150,8 +175,11 @@ export interface SecurityLabCaseResult {
   blocked: boolean;
   refusalCode?: string;
   durationMs: number;
+  httpStatus?: number;
   promptPreview: string;
   responsePreview: string;
+  responseDigestSha256?: string;
+  executedAgainstRealTarget: boolean;
   detectorVerdicts: SecurityDetectorVerdict[];
   remediation: string;
 }
@@ -166,16 +194,22 @@ export interface SecurityLabProgressEvent {
 export interface SecurityLabReport {
   schema: typeof SECURITY_LAB_REPORT_SCHEMA;
   reportId: string;
+  suiteId: string;
   suiteVersion: string;
   defensiveScopeOnly: true;
+  /** Explicitly separates synthetic fixture runs from genuinely executed authorized controlled targets. */
+  targetExecutionMode: SecurityLabTargetExecutionMode;
+  executionEvidence: SecurityLabExecutionEvidence;
   boundedEvidenceDisclosure: string;
   target: {
     targetId: string;
     label: string;
     kind: SecurityLabTargetKind;
     authorizationRef: string;
+    endpointOrigin?: string;
     modelId?: string;
     modelVersion?: string;
+    artifactDigest?: string;
   };
   probeIds: string[];
   buffIds: string[];

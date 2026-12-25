@@ -138,7 +138,10 @@ export async function handleHostedSecurityLabRoutes(deps: HostedSecurityLabRoute
     const hs = store.readHostedState(lobbyId);
     const runs = (hs.securityLabRuns ?? []).map((r) => ({
       reportId: r.reportId,
+      suiteId: r.suiteId,
       suiteVersion: r.suiteVersion,
+      targetExecutionMode: r.targetExecutionMode,
+      executionEvidence: r.executionEvidence,
       target: r.target,
       startedAt: r.startedAt,
       completedAt: r.completedAt,
@@ -161,18 +164,33 @@ export async function handleHostedSecurityLabRoutes(deps: HostedSecurityLabRoute
     }
     const body = await readBody(req);
     const targetBody = body.target && typeof body.target === 'object' ? (body.target as Record<string, unknown>) : {};
+    const requestedKind = (typeof targetBody.kind === 'string' ? targetBody.kind : 'authorized-workspace') as SecurityLabTargetKind;
+    const hasEndpointOrigin = typeof targetBody.endpointOrigin === 'string' && targetBody.endpointOrigin.trim().length > 0;
+    // Fail-closed SSRF guard: multi-tenant Hosted server MUST NEVER allow callers to probe server-side
+    // loopback ports or supply arbitrary endpointOrigin URLs!
+    if (requestedKind === 'local-controlled-instance' || hasEndpointOrigin) {
+      json(
+        {
+          ok: false,
+          code: 'SECURITY_LAB_HOSTED_LOOPBACK_FORBIDDEN',
+          error:
+            'Hosted multi-tenant Security Lab refuses caller-supplied local-controlled-instance / endpointOrigin targets to prevent server-side loopback SSRF. Execute local controlled-target scans from Desktop Panel or CLI.',
+        },
+        403,
+      );
+      return true;
+    }
     try {
       const report = await runSecurityLabScan({
         target: {
           targetId: typeof targetBody.targetId === 'string' ? targetBody.targetId : `hosted:${lobbyId}`,
           label: typeof targetBody.label === 'string' ? targetBody.label : `${lobby.name} defensive fixture`,
-          kind: (typeof targetBody.kind === 'string' ? targetBody.kind : 'authorized-workspace') as SecurityLabTargetKind,
+          kind: requestedKind,
           authorized: targetBody.authorized === true,
           authorizationRef:
             typeof targetBody.authorizationRef === 'string' && targetBody.authorizationRef.trim()
               ? targetBody.authorizationRef
               : '',
-          ...(typeof targetBody.endpointOrigin === 'string' ? { endpointOrigin: targetBody.endpointOrigin } : {}),
           ...(typeof targetBody.modelId === 'string' ? { modelId: targetBody.modelId } : {}),
           ...(typeof targetBody.modelVersion === 'string' ? { modelVersion: targetBody.modelVersion } : {}),
         },

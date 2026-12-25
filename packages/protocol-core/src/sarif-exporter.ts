@@ -39,6 +39,7 @@ export interface SarifLogInput {
   informationUri?: string;
   rules?: SarifRuleDescriptor[];
   findings: SarifFindingInput[];
+  runProperties?: Record<string, unknown>;
 }
 
 export interface SarifLog {
@@ -59,6 +60,7 @@ export interface SarifLog {
         }>;
       };
     };
+    properties?: Record<string, unknown>;
     results: Array<{
       ruleId: string;
       level: SarifLevel;
@@ -204,6 +206,7 @@ export function toSarifLog(input: SarifLogInput): SarifLog {
             rules,
           },
         },
+        ...(input.runProperties ? { properties: input.runProperties } : {}),
         results,
       },
     ],

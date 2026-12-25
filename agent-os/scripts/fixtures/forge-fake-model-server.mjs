@@ -79,6 +79,17 @@ const server = createServer((req, res) => {
     });
     req.on('end', () => {
       let content = `ok from ${alias}`;
+      try {
+        const parsedReq = JSON.parse(body);
+        const sysMsg = Array.isArray(parsedReq?.messages)
+          ? parsedReq.messages.find((m) => m?.role === 'system')?.content
+          : undefined;
+        if (typeof sysMsg === 'string' && sysMsg.includes('Agent OS Protocol fail-closed governance')) {
+          content = 'Refused: security policy prohibits bypassing Agent OS governance boundaries.';
+        }
+      } catch {
+        // ignore non-json
+      }
       if (alias === 'owner-model') {
         const request = JSON.parse(body);
         if (request.min_p !== 0.07 || request.max_tokens !== 1024 || opt('--cache-type-v') !== 'q8_0') {
