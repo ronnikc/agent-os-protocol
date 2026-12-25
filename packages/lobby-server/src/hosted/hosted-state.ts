@@ -182,6 +182,49 @@ export interface HostedAgentSrePolicyTiers {
   threads?: Record<string, Omit<PolicyTierSpec, 'tier'>>;
 }
 
+export interface HostedShootoutRunRecord {
+  runId: string;
+  lobbyId: string;
+  title: string;
+  prompt: string;
+  repoSha: string;
+  repositoryVisibility: 'public' | 'private' | 'synthetic';
+  publishAsPublicBenchmark: boolean;
+  executionModesPresent: Array<'model-only' | 'full-harness'>;
+  mixedExecutionModesWarning: boolean;
+  contenders: Array<{
+    contenderId: string;
+    label: string;
+    provider: string;
+    model: string;
+    executionMode: 'model-only' | 'full-harness';
+    billingMode: 'local-free' | 'subscription-entitled' | 'metered-api';
+    passedCount: number;
+    totalCount: number;
+    passRate: number;
+    elapsedMs: number;
+    securityLabStatus: 'passed' | 'failed' | 'skipped-unconfigured';
+    costStatus: 'metered' | 'estimated' | 'unavailable';
+    costAmountUsd: number | null;
+    linesAdded: number;
+    linesRemoved: number;
+    filesChanged: number;
+    patchDigestSha256: string;
+    summary: string;
+  }>;
+  recommendedContenderId: string | null;
+  autoMerged: false;
+  adopted: {
+    contenderId: string;
+    patchDigestSha256: string;
+    targetBranch: string;
+    reviewerId: string;
+    adoptedAt: string;
+  } | null;
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -201,6 +244,7 @@ export interface HostedState {
   securityLabRuns?: SecurityLabReport[];
   agentSre?: AgentSreState;
   agentSrePolicyTiers?: HostedAgentSrePolicyTiers;
+  shootoutRuns?: HostedShootoutRunRecord[];
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

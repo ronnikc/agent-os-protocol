@@ -119,6 +119,7 @@ import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
 import { SwarmBlackboardPanel } from './views/SwarmBlackboardPanel';
 import { SecurityLabView } from './views/SecurityLabView';
 import { AgentSreView } from './views/AgentSreView';
+import { ShootoutArenaView } from './views/ShootoutArenaView';
 import { LearningStudioView } from './views/LearningStudioView';
 import { MyServicesView } from './views/MyServicesView';
 import { ApprovalsView, WalletView } from './views/WalletAndApprovalsView';
@@ -131,7 +132,7 @@ import {
   useIsolationControl,
 } from './isolation/IsolationControl';
 
-type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'agent-sre' | 'diagnostics';
+type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'agent-sre' | 'shootout-arena' | 'diagnostics';
 type ServicesSubTab = 'drafts' | 'console' | 'trials';
 
 const NAV_GROUPS: ReadonlyArray<{
@@ -528,6 +529,7 @@ function WorkbenchApp() {
       { id: 'adv-isolation', label: 'Advanced → Live Viewport & Isolation', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('isolation'); } },
       { id: 'adv-pty', label: 'Advanced → Terminal & Companion', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('pty'); } },
       { id: 'adv-uiassist', label: 'Advanced → UI Assist Sessions', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('uiassist'); } },
+      { id: 'adv-shootout', label: 'Advanced → Shootout Arena & Snapshot Pool', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('shootout-arena'); } },
       { id: 'adv-ops', label: 'Advanced → Ops Cockpit, FinOps & Secret-Free Backup', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('diagnostics'); } },
       { id: 'ws-settings', label: 'Open Settings & Device Controls', group: 'System', action: () => setActiveWorkspace('settings') },
       { id: 'act-sample', label: 'Try Offline Sample Task ($0)', group: 'Actions', action: () => { setActiveWorkspace('home'); runOfflineSample(); } },
@@ -1155,6 +1157,7 @@ function WorkbenchApp() {
                     { id: 'uiassist', label: 'UI Assist', icon: <MousePointerClick size={13} aria-hidden="true" /> },
                     { id: 'security-lab', label: 'Security Lab', icon: <Lock size={13} aria-hidden="true" /> },
                     { id: 'agent-sre', label: 'Agent SRE & OWASP', icon: <Activity size={13} aria-hidden="true" /> },
+                    { id: 'shootout-arena', label: 'Shootout Arena', icon: <Activity size={13} aria-hidden="true" /> },
                     { id: 'diagnostics', label: 'Ops Cockpit & Diagnostics', icon: <Activity size={13} aria-hidden="true" /> },
                   ] as const).map((tab) => (
                     <button
@@ -1305,6 +1308,8 @@ function WorkbenchApp() {
                 {advancedTab === 'security-lab' && <SecurityLabView />}
 
                 {advancedTab === 'agent-sre' && <AgentSreView />}
+
+                {advancedTab === 'shootout-arena' && <ShootoutArenaView />}
 
                 {advancedTab === 'diagnostics' && (
                   <div className="space-y-4">

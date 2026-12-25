@@ -20,3 +20,4 @@ export * from './noca-backend.js';
 export * from './net-guard.js';
 export * from './windows-appcontainer.js';
 export * from './cli-sandbox.js';
+export * from './snapshot-pool.js';

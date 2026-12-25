@@ -38,6 +38,7 @@ import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
 import { DesktopAgentSreController, handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
+import { handleDesktopShootoutRoutes } from './panel-routes/shootout-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
   handlePanelEventsAndCompanionRoutes,
@@ -3792,6 +3793,29 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         return false;
       },
       operator: operatorAuthority,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Phase 46 Sprints 46.0.1 & 46.0.2 — Golden Snapshot Pool & Multi-Model Shootout Arena
+  if (
+    await handleDesktopShootoutRoutes(wave2RouteCtx, {
+      stateDir: join(USER_DATA_DIR, 'shootout-arena'),
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      enforceSreGate: (gateIn) =>
+        desktopAgentSreController.authorizeExecution({
+          action: gateIn.action,
+          actionKind: gateIn.actionKind,
+          threadId: gateIn.threadId,
+          requestedSpendUsd: gateIn.requestedSpendUsd,
+          isExternalNetwork: gateIn.isExternalNetwork,
+          executionRef: gateIn.executionRef,
+        }),
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
       },
