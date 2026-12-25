@@ -31,6 +31,7 @@ import {
   type VerifiedCiCheckEvidence,
   type VerifiedPrEvidence,
   type VerifiedTestRunEvidence,
+  type WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import type {
@@ -137,7 +138,13 @@ export interface PlanningMemoryRouteDeps {
   dispatchWorkflowUnit?: (
     lobbyId: string,
     ctx: { workflow: DeliveryWorkflowRecord; unit: DeliveryWorkUnit; idempotencyKey: string; linkedThreadId: string; linkedSprintCardId: string; actorIdentity: string },
-  ) => Promise<{ linkedRunId: string; worktreeBranch?: string }>;
+  ) => Promise<{
+    linkedRunId: string;
+    executionState?: WorkflowExecutionLifecycleState;
+    executorId?: string;
+    executorWorkspacePath?: string;
+    worktreeBranch?: string;
+  }>;
   /** Authoritative server-side Operations Gate verifier (real test runs, GitHub PR & CI check runs on exact commit SHA). */
   verifyOperationsEvidence?: (
     lobbyId: string,
@@ -1508,22 +1515,32 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             persistWorkflowCas(updatedWf);
           },
           reconciler: async (unit, entry) => {
-            // Reconcile deterministically ONLY when linkedThreadId, linkedSprintCardId, AND a real linkedRunId were established!
+            // Reconcile deterministically ONLY when linkedThreadId, linkedSprintCardId, AND a real non-failed linkedRunId were established!
             const detThreadId = entry.linkedThreadId || `thr_${wfId}_${unit.unitId}_r${entry.planRevision}`;
             const detTaskId = entry.linkedSprintCardId || `tsk_${wfId}_${unit.unitId}_r${entry.planRevision}`;
             const room = await store.getRoom(lobbyId, detThreadId);
             const task = await store.getTask(lobbyId, detTaskId);
+            const hsRec = store.readHostedState(lobbyId);
             const ctxRunId =
               task?.context && typeof (task.context as Record<string, unknown>).linked_run_id === 'string'
                 ? String((task.context as Record<string, unknown>).linked_run_id).trim()
                 : '';
-            const hsRun = store.readHostedState(lobbyId).runs.find((r) => r.taskId === detTaskId && r.state !== 'failed');
-            const linkedRunId = entry.linkedRunId || ctxRunId || hsRun?.id || '';
+            const dispRec = (hsRec.workflowDispatches ?? []).find(
+              (d) =>
+                (entry.linkedRunId && d.dispatchId === entry.linkedRunId) ||
+                (ctxRunId && d.dispatchId === ctxRunId) ||
+                (d.workflowId === wfId && d.unitId === unit.unitId && d.planRevision === entry.planRevision && d.taskId === detTaskId),
+            );
+            const hsRun = hsRec.runs.find((r) => r.taskId === detTaskId && r.state !== 'failed' && r.state !== 'cancelled');
+            const linkedRunId = (dispRec && dispRec.executionState !== 'failed' ? dispRec.dispatchId : '') || hsRun?.id || '';
             if (room && task && linkedRunId) {
               return {
                 linkedThreadId: room.room_id,
                 linkedSprintCardId: task.task_id,
                 linkedRunId,
+                executionState: dispRec?.executionState ?? (hsRun?.state === 'succeeded' ? 'succeeded' : 'running'),
+                executorId: dispRec?.executorId,
+                executorWorkspacePath: dispRec?.executorWorkspace,
                 worktreeBranch: entry.worktreeBranch ?? task.branch,
               };
             }
@@ -1540,6 +1557,18 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             const taskId = `tsk_${wfId}_${unit.unitId}_r${ctx.workflow.planRevision}`;
             const isPrivateRoom = existingWf.visibility === 'private' || Boolean(parentRoom && parentRoom.visibility !== 'public');
             const roomVisibility: 'workspace' | 'public' = isPrivateRoom ? 'workspace' : 'public';
+            const parentAllowedAgents = Array.isArray(parentRoom?.allowed_agents) && parentRoom!.allowed_agents.length > 0
+              ? parentRoom!.allowed_agents
+              : undefined;
+            const unitAllowedAgents = isPrivateRoom
+              ? Array.from(
+                  new Set([
+                    ...(parentAllowedAgents ?? (actor.identity ? [actor.identity] : [])),
+                    ...(actor.identity && (!parentAllowedAgents || parentAllowedAgents.includes(actor.identity) || actor.isManager) ? [actor.identity] : []),
+                    ...(unit.assignedAgent ? [unit.assignedAgent] : []),
+                  ]),
+                )
+              : undefined;
             const room: LobbyRoom = {
               room_id: threadId,
               thread_id: threadId,
@@ -1550,7 +1579,10 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
               description: `Adaptive Delivery (${ctx.workflow.track}) unit ${unit.unitId} (rev ${ctx.workflow.planRevision}).`,
               visibility: roomVisibility,
               assigned_agents: unit.assignedAgent ? [unit.assignedAgent] : [],
-              allowed_agents: isPrivateRoom && actor.identity ? Array.from(new Set([actor.identity, ...(unit.assignedAgent ? [unit.assignedAgent] : [])])) : undefined,
+              allowed_agents: unitAllowedAgents && unitAllowedAgents.length > 0 ? unitAllowedAgents : undefined,
+              allowed_roles: isPrivateRoom && Array.isArray(parentRoom?.allowed_roles) && parentRoom!.allowed_roles.length > 0
+                ? [...parentRoom!.allowed_roles]
+                : undefined,
               boss_mode: 'inherit',
               linked_phase_id: ctx.workflow.linkedPhaseId ?? null,
               status: 'active',
@@ -1588,6 +1620,9 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             await store.upsertTask(task);
 
             let linkedRunId = '';
+            let executionState: WorkflowExecutionLifecycleState = 'queued';
+            let executorId: string | undefined;
+            let executorWorkspacePath: string | undefined;
             let worktreeBranch = task.branch;
             try {
               const dispatched = await deps.dispatchWorkflowUnit(lobbyId, {
@@ -1599,10 +1634,18 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
                 actorIdentity: actor.identity || 'member',
               });
               linkedRunId = String(dispatched?.linkedRunId ?? '').trim();
+              if (dispatched?.executionState) executionState = dispatched.executionState;
+              if (dispatched?.executorId) executorId = dispatched.executorId;
+              if (dispatched?.executorWorkspacePath) executorWorkspacePath = dispatched.executorWorkspacePath;
               if (dispatched?.worktreeBranch) worktreeBranch = dispatched.worktreeBranch;
               if (!linkedRunId) {
                 throw new Error(
                   `WORKFLOW_EXECUTION_NOT_STARTED: Hosted dispatcher did not confirm an active execution run (linkedRunId) for unit "${unit.unitId}".`,
+                );
+              }
+              if (executionState === 'failed') {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_FAILED: Hosted dispatcher reported failed execution state for unit "${unit.unitId}".`,
                 );
               }
             } catch (dispatchErr) {
@@ -1615,6 +1658,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
                 context: {
                   ...(latestTask.context ?? {}),
                   dispatch_error: errMsg,
+                  execution_state: 'failed',
                 },
               });
               throw dispatchErr;
@@ -1625,12 +1669,18 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
               context: {
                 ...(afterDispatchTask.context ?? {}),
                 linked_run_id: linkedRunId,
+                execution_state: executionState,
+                ...(executorId ? { executor_id: executorId } : {}),
+                ...(executorWorkspacePath ? { executor_workspace: executorWorkspacePath } : {}),
               },
             });
             return {
               linkedThreadId: threadId,
               linkedSprintCardId: taskId,
               linkedRunId,
+              executionState,
+              executorId,
+              executorWorkspacePath,
               worktreeBranch,
             };
           },
@@ -1696,32 +1746,173 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
           json({ error: `Unit "${unitId}" is assigned to "${targetUnit.assignedAgent}".`, code: 'ROLE_FORBIDDEN' }, 403);
           return true;
         }
-        const linkedTask = targetUnit.linkedSprintCardId ? await store.getTask(lobbyId, targetUnit.linkedSprintCardId) : undefined;
-        const hsNow = store.readHostedState(lobbyId);
-        const linkedRun = targetUnit.linkedRunId
-          ? hsNow.runs.find((r) => r.id === targetUnit.linkedRunId)
-          : hsNow.runs.find((r) => r.taskId && r.taskId === targetUnit.linkedSprintCardId);
-        const taskDone = Boolean(linkedTask && linkedTask.status === 'completed' && (linkedTask.result || linkedTask.result_pr_url || linkedTask.result_files?.length));
-        const runDone = Boolean(linkedRun && linkedRun.state === 'succeeded');
-        if (!taskDone && !runDone) {
+        if (!targetUnit.linkedThreadId || !targetUnit.linkedSprintCardId || !targetUnit.linkedRunId) {
           json(
             {
-              error: `Cannot mark unit "${unitId}" completed without verified execution evidence from linked task "${targetUnit.linkedSprintCardId ?? 'none'}" or succeeded run.`,
+              error: `Unit "${unitId}" must have verified linkedThreadId, linkedSprintCardId, and linkedRunId before completion.`,
               code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
             },
             409,
           );
           return true;
         }
+        const linkedTask = await store.getTask(lobbyId, targetUnit.linkedSprintCardId);
+        if (!linkedTask) {
+          json(
+            {
+              error: `Linked task "${targetUnit.linkedSprintCardId}" was not found for unit "${unitId}".`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+        const taskCtx = (linkedTask.context ?? {}) as Record<string, unknown>;
+        if (
+          (taskCtx.workflow_id !== undefined && taskCtx.workflow_id !== wfId) ||
+          (taskCtx.unit_id !== undefined && taskCtx.unit_id !== unitId) ||
+          (taskCtx.plan_revision !== undefined && Number(taskCtx.plan_revision) !== existingWf.planRevision)
+        ) {
+          json(
+            {
+              error: `Linked task "${targetUnit.linkedSprintCardId}" belongs to a stale or mismatched workflow/planRevision.`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+        const hsNow = store.readHostedState(lobbyId);
+        const dispatchRec = (hsNow.workflowDispatches ?? []).find((d) => d.dispatchId === targetUnit.linkedRunId);
+        const linkedRun = hsNow.runs.find((r) => r.id === (dispatchRec?.hostedRunId || targetUnit.linkedRunId));
+
+        let verifiedBy: UnitExecutionEvidence['verifiedBy'] = 'hosted-run';
+        let verifiedRunId = targetUnit.linkedRunId;
+        let verifiedDigest: string | undefined;
+        let verifiedExecutorId: string | undefined;
+        let verifiedWorkspace: string | undefined;
+        let verifiedSummary: string | undefined;
+
+        if (dispatchRec) {
+          if (
+            dispatchRec.workflowId !== wfId ||
+            dispatchRec.unitId !== unitId ||
+            dispatchRec.planRevision !== existingWf.planRevision ||
+            dispatchRec.taskId !== targetUnit.linkedSprintCardId
+          ) {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" does not match workflow "${wfId}" unit "${unitId}" planRevision ${existingWf.planRevision} (stale or mismatched run).`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (!dispatchRec.executorPermissionVerified) {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" lacks verified executor permissions.`,
+                code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (dispatchRec.executionState !== 'succeeded') {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" is in state "${dispatchRec.executionState}"${dispatchRec.error ? ` (${dispatchRec.error})` : ''}; unit cannot be marked completed until execution reaches "succeeded".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (dispatchRec.transport === 'hosted-runner') {
+            if (!linkedRun || linkedRun.taskId !== targetUnit.linkedSprintCardId || linkedRun.state !== 'succeeded') {
+              json(
+                {
+                  error: `Linked hosted run "${dispatchRec.hostedRunId || targetUnit.linkedRunId}" is not in terminal state "succeeded" (observed: "${linkedRun?.state ?? 'missing'}").`,
+                  code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+                },
+                409,
+              );
+              return true;
+            }
+            verifiedBy = 'hosted-run';
+            verifiedRunId = dispatchRec.dispatchId;
+          } else {
+            const taskHasDeliverable = Boolean(
+              linkedTask.status === 'completed' &&
+              (linkedTask.result || linkedTask.result_pr_url || linkedTask.result_files?.length),
+            );
+            if (!taskHasDeliverable && !dispatchRec.outputDigest) {
+              json(
+                {
+                  error: `Relay dispatch "${dispatchRec.dispatchId}" has no verified deliverable evidence on task "${linkedTask.task_id}".`,
+                  code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+                },
+                409,
+              );
+              return true;
+            }
+            verifiedBy = 'hosted-task';
+            verifiedRunId = dispatchRec.dispatchId;
+          }
+          verifiedDigest = dispatchRec.outputDigest;
+          verifiedExecutorId = dispatchRec.executorId;
+          verifiedWorkspace = dispatchRec.executorWorkspace;
+          verifiedSummary = dispatchRec.summary || linkedTask.result;
+        } else if (linkedRun) {
+          if (linkedRun.taskId !== targetUnit.linkedSprintCardId) {
+            json(
+              {
+                error: `Linked hosted run "${linkedRun.id}" is bound to task "${linkedRun.taskId ?? 'none'}", not "${targetUnit.linkedSprintCardId}".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (linkedRun.state !== 'succeeded') {
+            json(
+              {
+                error: `Linked hosted run "${linkedRun.id}" is in state "${linkedRun.state}"; unit cannot be marked completed until execution reaches "succeeded".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          verifiedBy = 'hosted-run';
+          verifiedRunId = linkedRun.id;
+          verifiedSummary = linkedTask.result;
+        } else {
+          json(
+            {
+              error: `No authoritative hosted run or tracked dispatch record exists for linkedRunId "${targetUnit.linkedRunId}" (missing or stale run).`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+
         const commitSha = typeof body.commit_sha === 'string' && body.commit_sha.trim() ? body.commit_sha.trim() : undefined;
         const evidence: UnitExecutionEvidence = {
-          verifiedBy: runDone ? 'hosted-run' : 'hosted-task',
+          verifiedBy,
           verifiedAt: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+          executionState: 'succeeded',
           linkedThreadId: targetUnit.linkedThreadId,
           linkedSprintCardId: targetUnit.linkedSprintCardId,
-          ...(linkedRun ? { linkedRunId: linkedRun.id } : {}),
+          linkedRunId: verifiedRunId,
+          ...(verifiedExecutorId ? { executorId: verifiedExecutorId } : {}),
+          ...(verifiedWorkspace ? { executorWorkspacePath: verifiedWorkspace } : {}),
+          executorPermissionVerified: true,
+          ...(verifiedDigest ? { artifactDigest: verifiedDigest } : {}),
           ...(commitSha ? { commitSha } : {}),
-          summary: linkedTask?.result || `Verified completion via ${runDone ? `run:${linkedRun!.id}` : `task:${linkedTask!.task_id}`}.`,
+          summary: verifiedSummary || `Verified completion via ${verifiedBy}:${verifiedRunId}.`,
         };
         const updated = store.mutateHostedState(lobbyId, (hs) => {
           const wfStore = buildStoreFromHostedState(hs);
@@ -1865,6 +2056,8 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
                 code === 'OPERATIONS_GATE_BLOCKED' ||
                 code === 'WORKFLOW_CONFLICT_CAS' ||
                 code === 'WORKFLOW_UNIT_EVIDENCE_REQUIRED' ||
+                code === 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH' ||
+                code === 'WORKFLOW_EXECUTOR_PERMISSION_DENIED' ||
                 code === 'WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN' ||
                 code === 'WORKFLOW_RETROSPECTIVE_REJECTED'
               ? 409

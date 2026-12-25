@@ -5,30 +5,38 @@
  * Production Desktop Construction Unit Execution Dispatcher.
  *
  * Bridges Adaptive Delivery Construction fan-out on Desktop to REAL local agent execution —
- * never marking a unit `dispatched` merely because a thread, sprint card, or worktree was created:
+ * never marking a unit `dispatched` merely because a thread, sprint card, or worktree was created,
+ * and never marking a unit `completed` until verified linked execution reaches `'succeeded'`:
  *
- *   1. Live `MultiplexedAgentHost` session for the assigned agent (or sole/boss running session when unassigned).
- *   2. Live connected local relay WebSocket agent (`lobby-task-assigned` delivery + `localLobbyStore` task upsert).
+ *   1. Live `MultiplexedAgentHost` session whose ACTUAL `cwd` matches the unit's assigned workspace
+ *      or dedicated Git worktree and whose permissions permit execution.
+ *   2. Live connected local relay WebSocket agent whose registered `cwd`/permissions match the unit's
+ *      workspace/worktree (`queued` -> `acknowledged` -> `running` -> `succeeded` / `failed`, with
+ *      automatic failure on agent disconnect).
  *   3. Installed/configured local runtime adapter (`claude-cli`, `codex-cli`, `gemini-cli`, `antigravity-agy`,
- *      or configured local API runtime) via `detect()` -> `startAgent({ cwd: worktreePath })` -> `sendInput()`.
- *   4. Otherwise FAILS CLOSED (`WORKFLOW_NO_LIVE_EXECUTOR`) so no unit is ever marked dispatched without
- *      an actual started execution run (`linkedRunId`).
+ *      or configured local API runtime) spawned directly in `cwd: expectedWorkspacePath` via
+ *      `detect()` -> `startAgent({ cwd })` -> `sendInput()`.
+ *   4. Otherwise FAILS CLOSED (`WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH`, `WORKFLOW_EXECUTOR_PERMISSION_DENIED`,
+ *      or `WORKFLOW_NO_LIVE_EXECUTOR`) so no unit is ever dispatched into a wrong worktree or marked
+ *      completed prematurely.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type {
+  AgentCapabilityGrant,
   AgentRuntimeAdapter,
   DeliveryWorkUnit,
   DeliveryWorkflowRecord,
   LobbyTask,
   RuntimeId,
+  WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
 import type { MultiplexedAgentHost } from '../../../packages/relay/src/agent-host.js';
 
 export type DesktopWorkflowRunTransport = 'multiplexed-session' | 'local-relay-ws' | 'runtime-adapter';
-export type DesktopWorkflowRunState = 'running' | 'completed' | 'failed';
+export type DesktopWorkflowRunState = WorkflowExecutionLifecycleState;
 
 export interface DesktopWorkflowRunRecord {
   runId: string;
@@ -40,11 +48,19 @@ export interface DesktopWorkflowRunRecord {
   linkedSprintCardId: string;
   worktreeBranch?: string;
   worktreePath?: string;
+  /** Canonical workspace/worktree path the unit was bound to execute in. */
+  expectedWorkspacePath: string;
+  /** Verified actual workspace/worktree path of the executor process/session. */
+  executorWorkspacePath: string;
+  executorPermissionMode: string;
+  executorPermissionVerified: boolean;
   transport: DesktopWorkflowRunTransport;
   executorId: string;
   modelId?: string;
   status: DesktopWorkflowRunState;
   startedAt: string;
+  acknowledgedAt?: string;
+  runningAt?: string;
   completedAt?: string;
   outputDigest?: string;
   summary?: string;
@@ -56,19 +72,56 @@ export interface DesktopRelaySocketLike {
   send: (data: string) => void;
 }
 
+export interface DesktopRelayAgentMeta {
+  cwd?: string;
+  branch?: string;
+  permissionMode?: string;
+  allowedWorkspaces?: string[];
+  capabilities?: AgentCapabilityGrant;
+}
+
 export interface DesktopWorkflowDispatcherDeps {
   stateDir: string;
   getActiveWorkspaceDir: () => string;
   multiplexedAgentHost?: Pick<MultiplexedAgentHost, 'isRunning' | 'listSessions' | 'sendTurn'>;
   getLocalRelaySockets?: () => ReadonlyMap<string, DesktopRelaySocketLike>;
+  getLocalRelayAgentMeta?: (slug: string) => DesktopRelayAgentMeta | undefined;
   getLocalBossAgentSlug?: () => string | null;
   upsertLocalLobbyTask?: (task: LobbyTask) => Promise<void> | void;
   localLobbyId?: string;
   resolveRuntimeAdapter?: (providerOrRuntimeId: string) => AgentRuntimeAdapter | undefined;
+  /** Optional policy hook verifying the executor has permission to mutate `expectedWorkspacePath`. */
+  verifyExecutorPermissions?: (ctx: {
+    workflow: DeliveryWorkflowRecord;
+    unit: DeliveryWorkUnit;
+    executorId: string;
+    expectedWorkspacePath: string;
+    permissionMode?: string;
+  }) => Promise<{ allowed: boolean; reason?: string }> | { allowed: boolean; reason?: string };
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
 const WS_OPEN = 1;
+const PROTECTED_BRANCH_RE = /^(?:refs\/heads\/)?(?:main|master|production|prod|release\/.+)$/i;
+const DISALLOWED_PERMISSION_MODES = new Set(['read-only', 'readonly', 'observe-only', 'denied', 'none']);
+
+export function normalizeDesktopWorkspacePath(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  let canonical = resolved;
+  try {
+    if (existsSync(resolved)) canonical = realpathSync(resolved);
+  } catch {
+    // keep resolved
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
+function isPathInsideOrEqual(targetNorm: string, rootNorm: string): boolean {
+  if (targetNorm === rootNorm) return true;
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  const prefix = rootNorm.endsWith(sep) ? rootNorm : `${rootNorm}${sep}`;
+  return targetNorm.startsWith(prefix);
+}
 
 function buildUnitExecutionPrompt(ctx: {
   workflow: DeliveryWorkflowRecord;
@@ -164,6 +217,235 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
     return (workflowId ? all.filter((r) => r.workflowId === workflowId) : all).map((r) => ({ ...r }));
   };
 
+  const validateExecutorWorkspaceAndPermissions = async (input: {
+    workflow: DeliveryWorkflowRecord;
+    unit: DeliveryWorkUnit;
+    linkedThreadId: string;
+    expectedRawWorkspace: string;
+    executorId: string;
+    executorCwd?: string;
+    executorBranch?: string;
+    executorPermissionMode?: string;
+    threadPermissionMode?: string;
+    allowedWorkspaces?: string[];
+    capabilities?: AgentCapabilityGrant;
+  }): Promise<{ ok: true; canonicalWorkspace: string; permissionMode: string } | { ok: false; code: string; reason: string }> => {
+    const expectedNorm = normalizeDesktopWorkspacePath(input.expectedRawWorkspace);
+    const actualRaw = String(input.executorCwd ?? '').trim();
+    if (!actualRaw) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+        reason: `Executor "${input.executorId}" has no verified working directory; expected "${input.expectedRawWorkspace}".`,
+      };
+    }
+    const actualNorm = normalizeDesktopWorkspacePath(actualRaw);
+    if (actualNorm !== expectedNorm) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+        reason: `Executor "${input.executorId}" is running in workspace "${actualRaw}" instead of required unit worktree/workspace "${input.expectedRawWorkspace}".`,
+      };
+    }
+    if (Array.isArray(input.allowedWorkspaces) && input.allowedWorkspaces.length > 0) {
+      const permitted = input.allowedWorkspaces.some((w) => isPathInsideOrEqual(expectedNorm, normalizeDesktopWorkspacePath(w)));
+      if (!permitted) {
+        return {
+          ok: false,
+          code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+          reason: `Executor "${input.executorId}" allowedWorkspaces do not include "${input.expectedRawWorkspace}".`,
+        };
+      }
+    }
+    if (input.workflow.track === 'prototype' && input.executorBranch && PROTECTED_BRANCH_RE.test(input.executorBranch)) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+        reason: `Prototype unit "${input.unit.unitId}" cannot run on executor "${input.executorId}" attached to protected branch "${input.executorBranch}".`,
+      };
+    }
+
+    const threadMode = String(input.threadPermissionMode ?? 'supervised').trim().toLowerCase();
+    const execMode = String(input.executorPermissionMode ?? threadMode).trim().toLowerCase();
+    if (DISALLOWED_PERMISSION_MODES.has(threadMode) || DISALLOWED_PERMISSION_MODES.has(execMode)) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+        reason: `Executor "${input.executorId}" permission mode "${execMode}" (thread="${threadMode}") does not permit modifying unit "${input.unit.unitId}".`,
+      };
+    }
+
+    const caps = input.capabilities;
+    if (caps?.denied_tools && (caps.denied_tools.includes('*') || (input.workflow.inception.affectedPaths.length > 0 && caps.denied_tools.includes('write_file')))) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+        reason: `Executor "${input.executorId}" capability grant denies required write tools.`,
+      };
+    }
+    if (caps?.allowed_rooms && caps.allowed_rooms.length > 0 && !caps.allowed_rooms.includes('*') && !caps.allowed_rooms.includes(input.linkedThreadId)) {
+      return {
+        ok: false,
+        code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+        reason: `Executor "${input.executorId}" allowed_rooms excludes thread "${input.linkedThreadId}".`,
+      };
+    }
+    if (caps?.path_scopes && caps.path_scopes.length > 0 && !caps.path_scopes.includes('*') && input.workflow.inception.affectedPaths.length > 0) {
+      const uncovered = input.workflow.inception.affectedPaths.find(
+        (p) => !caps.path_scopes!.some((scope) => p === scope || p.startsWith(scope.endsWith('/') ? scope : `${scope}/`)),
+      );
+      if (uncovered) {
+        return {
+          ok: false,
+          code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+          reason: `Executor "${input.executorId}" path_scopes do not permit affected path "${uncovered}".`,
+        };
+      }
+    }
+
+    if (deps.verifyExecutorPermissions) {
+      const verdict = await deps.verifyExecutorPermissions({
+        workflow: input.workflow,
+        unit: input.unit,
+        executorId: input.executorId,
+        expectedWorkspacePath: input.expectedRawWorkspace,
+        permissionMode: execMode,
+      });
+      if (!verdict.allowed) {
+        return {
+          ok: false,
+          code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+          reason: verdict.reason || `Execution policy refused executor "${input.executorId}" on "${input.expectedRawWorkspace}".`,
+        };
+      }
+    }
+
+    return { ok: true, canonicalWorkspace: input.expectedRawWorkspace, permissionMode: execMode };
+  };
+
+  /**
+   * Advances a `local-relay-ws` workflow run through its truthful lifecycle (`queued` ->
+   * `acknowledged` -> `running` -> `succeeded` | `failed`) when the connected local relay agent
+   * reports a verified `lobby-task-update`.
+   */
+  const onLocalRelayTaskUpdate = (
+    agentId: string,
+    taskId: string,
+    status: string | undefined,
+    detail: { result?: string; resultFiles?: string[]; cwd?: string } = {},
+  ): void => {
+    if (!status) return;
+    const nowIso = new Date().toISOString();
+    for (const rec of runs.values()) {
+      if (
+        rec.transport !== 'local-relay-ws' ||
+        rec.linkedSprintCardId !== taskId ||
+        rec.executorId !== agentId ||
+        rec.status === 'succeeded' ||
+        rec.status === 'failed'
+      ) {
+        continue;
+      }
+      if (detail.cwd && normalizeDesktopWorkspacePath(detail.cwd) !== normalizeDesktopWorkspacePath(rec.expectedWorkspacePath)) {
+        updateRun(rec.runId, {
+          status: 'failed',
+          completedAt: nowIso,
+          error: `WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH: Relay agent "${agentId}" reported execution in "${detail.cwd}" instead of "${rec.expectedWorkspacePath}".`,
+        });
+        deps.onEvent?.('workbench_workflow_unit_finished', {
+          workflowId: rec.workflowId,
+          unitId: rec.unitId,
+          runId: rec.runId,
+          status: 'failed',
+        });
+        continue;
+      }
+      if (status === 'accepted') {
+        updateRun(rec.runId, {
+          status: 'acknowledged',
+          acknowledgedAt: rec.acknowledgedAt ?? nowIso,
+        });
+      } else if (status === 'in_progress') {
+        updateRun(rec.runId, {
+          status: 'running',
+          acknowledgedAt: rec.acknowledgedAt ?? nowIso,
+          runningAt: rec.runningAt ?? nowIso,
+        });
+      } else if (status === 'completed') {
+        const hasDeliverable = Boolean(
+          (typeof detail.result === 'string' && detail.result.trim().length > 0) ||
+          (Array.isArray(detail.resultFiles) && detail.resultFiles.length > 0),
+        );
+        if (!hasDeliverable) {
+          updateRun(rec.runId, {
+            status: 'failed',
+            completedAt: nowIso,
+            error: 'Relay agent marked task completed without any deliverable result or modified files.',
+          });
+          deps.onEvent?.('workbench_workflow_unit_finished', {
+            workflowId: rec.workflowId,
+            unitId: rec.unitId,
+            runId: rec.runId,
+            status: 'failed',
+          });
+          continue;
+        }
+        updateRun(rec.runId, {
+          status: 'succeeded',
+          acknowledgedAt: rec.acknowledgedAt ?? nowIso,
+          runningAt: rec.runningAt ?? nowIso,
+          completedAt: nowIso,
+          outputDigest: createHash('sha256')
+            .update(`${rec.runId}:${taskId}:${detail.result ?? ''}:${(detail.resultFiles ?? []).join(',')}`)
+            .digest('hex'),
+          summary: (detail.result ?? '').slice(0, 500),
+        });
+        deps.onEvent?.('workbench_workflow_unit_finished', {
+          workflowId: rec.workflowId,
+          unitId: rec.unitId,
+          runId: rec.runId,
+          status: 'succeeded',
+        });
+      } else if (status === 'failed' || status === 'cancelled') {
+        updateRun(rec.runId, {
+          status: 'failed',
+          completedAt: nowIso,
+          error: detail.result || `Local relay task marked ${status}.`,
+        });
+        deps.onEvent?.('workbench_workflow_unit_finished', {
+          workflowId: rec.workflowId,
+          unitId: rec.unitId,
+          runId: rec.runId,
+          status: 'failed',
+        });
+      }
+    }
+  };
+
+  /** Fails any active (`queued` | `acknowledged` | `running`) local-relay runs when their agent disconnects. */
+  const onLocalRelayAgentDisconnected = (agentId: string): void => {
+    const nowIso = new Date().toISOString();
+    for (const rec of runs.values()) {
+      if (
+        rec.transport === 'local-relay-ws' &&
+        rec.executorId === agentId &&
+        (rec.status === 'queued' || rec.status === 'acknowledged' || rec.status === 'running')
+      ) {
+        updateRun(rec.runId, {
+          status: 'failed',
+          completedAt: nowIso,
+          error: `Local relay agent "${agentId}" disconnected before completing unit "${rec.unitId}".`,
+        });
+        deps.onEvent?.('workbench_workflow_unit_finished', {
+          workflowId: rec.workflowId,
+          unitId: rec.unitId,
+          runId: rec.runId,
+          status: 'failed',
+        });
+      }
+    }
+  };
+
   const dispatchWorkflowUnit = async (ctx: {
     workflow: DeliveryWorkflowRecord;
     unit: DeliveryWorkUnit;
@@ -172,11 +454,27 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
     linkedSprintCardId: string;
     worktreeBranch?: string;
     worktreePath?: string;
-  }): Promise<{ linkedRunId: string }> => {
-    // Idempotent return if an active/completed run already exists for this exact idempotencyKey
+    permissionMode?: string;
+  }): Promise<{
+    linkedRunId: string;
+    executionState: DesktopWorkflowRunState;
+    executorId: string;
+    executorWorkspacePath: string;
+  }> => {
+    const expectedWorkspace = ctx.worktreePath || deps.getActiveWorkspaceDir();
+    // Idempotent return if an active/succeeded run already exists for this exact idempotencyKey & workspace
     for (const existing of runs.values()) {
-      if (existing.idempotencyKey === ctx.idempotencyKey && existing.status !== 'failed') {
-        return { linkedRunId: existing.runId };
+      if (
+        existing.idempotencyKey === ctx.idempotencyKey &&
+        existing.status !== 'failed' &&
+        normalizeDesktopWorkspacePath(existing.executorWorkspacePath) === normalizeDesktopWorkspacePath(expectedWorkspace)
+      ) {
+        return {
+          linkedRunId: existing.runId,
+          executionState: existing.status,
+          executorId: existing.executorId,
+          executorWorkspacePath: existing.executorWorkspacePath,
+        };
       }
     }
 
@@ -185,18 +483,38 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
     const bossSlug = deps.getLocalBossAgentSlug?.() || null;
     const nowIso = new Date().toISOString();
     const runId = `drun_${ctx.workflow.workflowId}_${ctx.unit.unitId}_r${ctx.workflow.planRevision}_${randomUUID().slice(0, 8)}`;
+    let lastValidationFailure: { code: string; reason: string } | null = null;
 
-    // 1. Live MultiplexedAgentHost session (never silently substitute a different agent when `assigned` is explicit)
+    // 1. Live MultiplexedAgentHost session — validate ACTUAL session `cwd` & permissions!
     if (deps.multiplexedAgentHost) {
-      let targetSlug: string | null = null;
-      if (assigned) {
-        if (deps.multiplexedAgentHost.isRunning(assigned)) targetSlug = assigned;
-      } else {
-        const live = deps.multiplexedAgentHost.listSessions();
-        if (bossSlug && live.some((s) => s.slug === bossSlug)) targetSlug = bossSlug;
-        else if (live.length > 0) targetSlug = live[0]!.slug;
-      }
-      if (targetSlug) {
+      const liveSessions = deps.multiplexedAgentHost.listSessions();
+      const ordered = assigned
+        ? liveSessions.filter((s) => s.slug === assigned && deps.multiplexedAgentHost!.isRunning(s.slug))
+        : [
+            ...liveSessions.filter((s) => bossSlug && s.slug === bossSlug),
+            ...liveSessions.filter((s) => !bossSlug || s.slug !== bossSlug),
+          ];
+
+      for (const session of ordered) {
+        const check = await validateExecutorWorkspaceAndPermissions({
+          workflow: ctx.workflow,
+          unit: ctx.unit,
+          linkedThreadId: ctx.linkedThreadId,
+          expectedRawWorkspace: expectedWorkspace,
+          executorId: session.slug,
+          executorCwd: session.cwd,
+          executorPermissionMode: session.permissionMode,
+          threadPermissionMode: ctx.permissionMode,
+          allowedWorkspaces: session.allowedWorkspaces,
+        });
+        if (!check.ok) {
+          lastValidationFailure = { code: check.code, reason: check.reason };
+          if (assigned) {
+            throw new Error(`${check.code}: ${check.reason}`);
+          }
+          continue;
+        }
+        const initialState: DesktopWorkflowRunState = session.status === 'busy' ? 'queued' : 'running';
         recordRun({
           runId,
           workflowId: ctx.workflow.workflowId,
@@ -207,27 +525,35 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
           linkedSprintCardId: ctx.linkedSprintCardId,
           worktreeBranch: ctx.worktreeBranch,
           worktreePath: ctx.worktreePath,
+          expectedWorkspacePath: expectedWorkspace,
+          executorWorkspacePath: check.canonicalWorkspace,
+          executorPermissionMode: check.permissionMode,
+          executorPermissionVerified: true,
           transport: 'multiplexed-session',
-          executorId: targetSlug,
+          executorId: session.slug,
           modelId: ctx.unit.modelId,
-          status: 'running',
+          status: initialState,
           startedAt: nowIso,
+          acknowledgedAt: nowIso,
+          ...(initialState === 'running' ? { runningAt: nowIso } : {}),
         });
         deps.onEvent?.('workbench_workflow_unit_started', {
           workflowId: ctx.workflow.workflowId,
           unitId: ctx.unit.unitId,
           runId,
           transport: 'multiplexed-session',
-          executorId: targetSlug,
+          executorId: session.slug,
+          status: initialState,
         });
         const host = deps.multiplexedAgentHost;
         void host
-          .sendTurn(targetSlug, prompt)
+          .sendTurn(session.slug, prompt)
           .then((outcome) => {
             const doneAt = new Date().toISOString();
             if (outcome.ok) {
               updateRun(runId, {
-                status: 'completed',
+                status: 'succeeded',
+                runningAt: runs.get(runId)?.runningAt ?? doneAt,
                 completedAt: doneAt,
                 outputDigest: createHash('sha256').update(outcome.output || runId).digest('hex'),
                 summary: (outcome.output || '').slice(0, 500),
@@ -243,7 +569,7 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
               workflowId: ctx.workflow.workflowId,
               unitId: ctx.unit.unitId,
               runId,
-              status: outcome.ok ? 'completed' : 'failed',
+              status: outcome.ok ? 'succeeded' : 'failed',
             });
           })
           .catch((err) => {
@@ -259,36 +585,52 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
               status: 'failed',
             });
           });
-        return { linkedRunId: runId };
+        return {
+          linkedRunId: runId,
+          executionState: runs.get(runId)?.status ?? initialState,
+          executorId: session.slug,
+          executorWorkspacePath: check.canonicalWorkspace,
+        };
       }
     }
 
-    // 2. Live connected local relay WebSocket agent
+    // 2. Live connected local relay WebSocket agent — validate actual `cwd`/permissions and track `queued` -> `acknowledged` -> `running` -> `succeeded`
     if (deps.getLocalRelaySockets) {
       const sockMap = deps.getLocalRelaySockets();
-      let targetSlug: string | null = null;
-      let targetSock: DesktopRelaySocketLike | undefined;
+      const candidateSlugs: string[] = [];
       if (assigned) {
         const s = sockMap.get(assigned);
-        if (s && s.readyState === WS_OPEN) {
-          targetSlug = assigned;
-          targetSock = s;
-        }
+        if (s && s.readyState === WS_OPEN) candidateSlugs.push(assigned);
       } else {
-        if (bossSlug && sockMap.get(bossSlug)?.readyState === WS_OPEN) {
-          targetSlug = bossSlug;
-          targetSock = sockMap.get(bossSlug);
-        } else {
-          for (const [slug, sock] of sockMap.entries()) {
-            if (sock.readyState === WS_OPEN) {
-              targetSlug = slug;
-              targetSock = sock;
-              break;
-            }
-          }
+        if (bossSlug && sockMap.get(bossSlug)?.readyState === WS_OPEN) candidateSlugs.push(bossSlug);
+        for (const [slug, sock] of sockMap.entries()) {
+          if (slug !== bossSlug && sock.readyState === WS_OPEN) candidateSlugs.push(slug);
         }
       }
-      if (targetSlug && targetSock) {
+      for (const slug of candidateSlugs) {
+        const targetSock = sockMap.get(slug);
+        if (!targetSock || targetSock.readyState !== WS_OPEN) continue;
+        const meta = deps.getLocalRelayAgentMeta?.(slug);
+        const check = await validateExecutorWorkspaceAndPermissions({
+          workflow: ctx.workflow,
+          unit: ctx.unit,
+          linkedThreadId: ctx.linkedThreadId,
+          expectedRawWorkspace: expectedWorkspace,
+          executorId: slug,
+          executorCwd: meta?.cwd,
+          executorBranch: meta?.branch,
+          executorPermissionMode: meta?.permissionMode,
+          threadPermissionMode: ctx.permissionMode,
+          allowedWorkspaces: meta?.allowedWorkspaces,
+          capabilities: meta?.capabilities,
+        });
+        if (!check.ok) {
+          lastValidationFailure = { code: check.code, reason: check.reason };
+          if (assigned) {
+            throw new Error(`${check.code}: ${check.reason}`);
+          }
+          continue;
+        }
         const task: LobbyTask = {
           task_id: ctx.linkedSprintCardId,
           lobby_id: deps.localLobbyId || 'local-lobby',
@@ -301,7 +643,7 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
           priority: ctx.workflow.track === 'production-release' ? 'high' : 'normal',
           category: 'implementation',
           assigned_by: 'desktop-operator',
-          assigned_to: targetSlug,
+          assigned_to: slug,
           assigned_at: nowIso,
           files: ctx.workflow.inception.affectedPaths,
           branch: ctx.worktreeBranch,
@@ -310,13 +652,12 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
             unit_id: ctx.unit.unitId,
             plan_revision: ctx.workflow.planRevision,
             linked_run_id: runId,
-            worktree_path: ctx.worktreePath,
+            worktree_path: expectedWorkspace,
           },
         };
         if (deps.upsertLocalLobbyTask) {
           await deps.upsertLocalLobbyTask(task);
         }
-        targetSock.send(JSON.stringify({ type: 'lobby-task-assigned', task }));
         recordRun({
           runId,
           workflowId: ctx.workflow.workflowId,
@@ -327,43 +668,75 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
           linkedSprintCardId: ctx.linkedSprintCardId,
           worktreeBranch: ctx.worktreeBranch,
           worktreePath: ctx.worktreePath,
+          expectedWorkspacePath: expectedWorkspace,
+          executorWorkspacePath: check.canonicalWorkspace,
+          executorPermissionMode: check.permissionMode,
+          executorPermissionVerified: true,
           transport: 'local-relay-ws',
-          executorId: targetSlug,
+          executorId: slug,
           modelId: ctx.unit.modelId,
-          status: 'running',
+          status: 'queued',
           startedAt: nowIso,
         });
+        try {
+          if (targetSock.readyState !== WS_OPEN) {
+            throw new Error('WebSocket closed before delivery.');
+          }
+          targetSock.send(JSON.stringify({ type: 'lobby-task-assigned', task }));
+        } catch (sendErr) {
+          updateRun(runId, {
+            status: 'failed',
+            completedAt: new Date().toISOString(),
+            error: `WORKFLOW_ASSIGNED_AGENT_DISCONNECTED: ${sendErr instanceof Error ? sendErr.message : String(sendErr)}`,
+          });
+          throw new Error(
+            `WORKFLOW_ASSIGNED_AGENT_DISCONNECTED: Failed to dispatch unit "${ctx.unit.unitId}" to local relay agent "${slug}".`,
+          );
+        }
         deps.onEvent?.('workbench_workflow_unit_started', {
           workflowId: ctx.workflow.workflowId,
           unitId: ctx.unit.unitId,
           runId,
           transport: 'local-relay-ws',
-          executorId: targetSlug,
+          executorId: slug,
+          status: 'queued',
         });
-        return { linkedRunId: runId };
+        return {
+          linkedRunId: runId,
+          executionState: runs.get(runId)?.status ?? 'queued',
+          executorId: slug,
+          executorWorkspacePath: check.canonicalWorkspace,
+        };
       }
     }
 
-    // 3. Direct installed/configured local Runtime Adapter (only when NO explicit offline agent was pinned, or when starting via providerId)
+    // 3. Direct installed/configured local Runtime Adapter — spawns directly in `cwd: expectedWorkspace`
     if (deps.resolveRuntimeAdapter && !assigned) {
       const candidates = mapProviderToRuntimeIds(ctx.unit.providerId);
-      const cwd = ctx.worktreePath || deps.getActiveWorkspaceDir();
+      const permCheck = await validateExecutorWorkspaceAndPermissions({
+        workflow: ctx.workflow,
+        unit: ctx.unit,
+        linkedThreadId: ctx.linkedThreadId,
+        expectedRawWorkspace: expectedWorkspace,
+        executorId: candidates[0] || 'runtime-adapter',
+        executorCwd: expectedWorkspace,
+        executorBranch: ctx.worktreeBranch,
+        threadPermissionMode: ctx.permissionMode,
+      });
+      if (!permCheck.ok) {
+        throw new Error(`${permCheck.code}: ${permCheck.reason}`);
+      }
       for (const runtimeId of candidates) {
         const adapter = deps.resolveRuntimeAdapter(runtimeId);
         if (!adapter) continue;
         const detected = await adapter.detect().catch(() => ({ runtime: runtimeId, installed: false }));
         if (!detected.installed) continue;
         const handle = await adapter.startAgent({
-          cwd,
+          cwd: expectedWorkspace,
           headless: true,
           model: ctx.unit.modelId,
         });
-        try {
-          await adapter.sendInput(handle, { type: 'user', content: prompt });
-        } catch (sendErr) {
-          await adapter.stopAgent(handle).catch(() => undefined);
-          throw sendErr;
-        }
+        const ackAt = new Date().toISOString();
         recordRun({
           runId,
           workflowId: ctx.workflow.workflowId,
@@ -374,18 +747,36 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
           linkedSprintCardId: ctx.linkedSprintCardId,
           worktreeBranch: ctx.worktreeBranch,
           worktreePath: ctx.worktreePath,
+          expectedWorkspacePath: expectedWorkspace,
+          executorWorkspacePath: expectedWorkspace,
+          executorPermissionMode: permCheck.permissionMode,
+          executorPermissionVerified: true,
           transport: 'runtime-adapter',
           executorId: `${adapter.id}:${handle.id}`,
           modelId: ctx.unit.modelId,
-          status: 'running',
+          status: 'acknowledged',
           startedAt: nowIso,
+          acknowledgedAt: ackAt,
         });
+        try {
+          await adapter.sendInput(handle, { type: 'user', content: prompt });
+        } catch (sendErr) {
+          await adapter.stopAgent(handle).catch(() => undefined);
+          updateRun(runId, {
+            status: 'failed',
+            completedAt: new Date().toISOString(),
+            error: sendErr instanceof Error ? sendErr.message : String(sendErr),
+          });
+          throw sendErr;
+        }
+        updateRun(runId, { status: 'running', runningAt: new Date().toISOString() });
         deps.onEvent?.('workbench_workflow_unit_started', {
           workflowId: ctx.workflow.workflowId,
           unitId: ctx.unit.unitId,
           runId,
           transport: 'runtime-adapter',
           executorId: adapter.id,
+          status: 'running',
         });
         void (async () => {
           let collected = '';
@@ -401,7 +792,7 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
               updateRun(runId, { status: 'failed', completedAt: doneAt, error: failedMsg });
             } else {
               updateRun(runId, {
-                status: 'completed',
+                status: 'succeeded',
                 completedAt: doneAt,
                 outputDigest: createHash('sha256').update(collected || runId).digest('hex'),
                 summary: collected.slice(0, 500),
@@ -423,8 +814,17 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
             });
           }
         })();
-        return { linkedRunId: runId };
+        return {
+          linkedRunId: runId,
+          executionState: runs.get(runId)?.status ?? 'running',
+          executorId: `${adapter.id}:${handle.id}`,
+          executorWorkspacePath: expectedWorkspace,
+        };
       }
+    }
+
+    if (lastValidationFailure) {
+      throw new Error(`${lastValidationFailure.code}: ${lastValidationFailure.reason}`);
     }
 
     throw new Error(
@@ -438,5 +838,7 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
     dispatchWorkflowUnit,
     getWorkflowRunStatus,
     listWorkflowRuns,
+    onLocalRelayTaskUpdate,
+    onLocalRelayAgentDisconnected,
   };
 }

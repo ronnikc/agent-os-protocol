@@ -66,6 +66,8 @@ export const WORKFLOW_APPROVER_MISMATCH_CODE = 'WORKFLOW_APPROVER_MISMATCH' as c
 export const WORKFLOW_WORKSPACE_MISMATCH_CODE = 'WORKFLOW_WORKSPACE_MISMATCH' as const;
 export const WORKFLOW_NO_TRUSTED_SIGNERS_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
 export const WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE = 'WORKFLOW_UNIT_EVIDENCE_REQUIRED' as const;
+export const WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE = 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH' as const;
+export const WORKFLOW_EXECUTOR_PERMISSION_DENIED_CODE = 'WORKFLOW_EXECUTOR_PERMISSION_DENIED' as const;
 export const WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN_CODE = 'WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN' as const;
 export const WORKFLOW_RETROSPECTIVE_REJECTED_CODE = 'WORKFLOW_RETROSPECTIVE_REJECTED' as const;
 
@@ -78,6 +80,12 @@ export type DeliveryTrackId = 'express-fix' | 'prototype' | 'feature-bolt' | 'pr
 export type DeliveryStageId = 'inception' | 'plan-approval' | 'construction' | 'operations' | 'completed';
 export type WorkflowAuthorizationPlane = 'hosted' | 'desktop';
 export type WorkflowVisibility = 'public' | 'private';
+export type WorkflowExecutionLifecycleState =
+  | 'queued'
+  | 'acknowledged'
+  | 'running'
+  | 'succeeded'
+  | 'failed';
 
 export interface DeliveryTrackSpec {
   id: DeliveryTrackId;
@@ -154,9 +162,14 @@ export function isValidDeliveryTrack(value: unknown): value is DeliveryTrackId {
 export interface UnitExecutionEvidence {
   verifiedBy: 'desktop-worktree' | 'hosted-task' | 'hosted-run' | 'ci-check-run';
   verifiedAt: string;
+  /** Terminal execution lifecycle verdict; completion requires `'succeeded'`. */
+  executionState: WorkflowExecutionLifecycleState;
   linkedThreadId?: string;
   linkedSprintCardId?: string;
   linkedRunId?: string;
+  executorId?: string;
+  executorWorkspacePath?: string;
+  executorPermissionVerified?: boolean;
   commitSha?: string;
   artifactDigest?: string;
   summary?: string;
@@ -170,9 +183,13 @@ export interface DeliveryWorkUnit {
   providerId?: string;
   modelId?: string;
   status: 'planned' | 'pending_dispatch' | 'dispatched' | 'in_progress' | 'completed' | 'failed' | 'superseded';
+  /** Granular execution lifecycle state distinct from dispatch acceptance (`queued` | `acknowledged` | `running` | `succeeded` | `failed`). */
+  executionState?: WorkflowExecutionLifecycleState;
   linkedThreadId?: string;
   linkedSprintCardId?: string;
   linkedRunId?: string;
+  executorId?: string;
+  executorWorkspacePath?: string;
   worktreeBranch?: string;
   worktreePath?: string;
   /** Deterministic idempotency key (`${workflowId}:rev${planRevision}:${unitId}`) preventing duplicate runs. */
@@ -189,9 +206,12 @@ export interface DispatchJournalEntry {
   unitId: string;
   planRevision: number;
   state: 'pending_dispatch' | 'dispatched' | 'failed' | 'superseded';
+  executionState?: WorkflowExecutionLifecycleState;
   linkedThreadId?: string;
   linkedSprintCardId?: string;
   linkedRunId?: string;
+  executorId?: string;
+  executorWorkspacePath?: string;
   worktreeBranch?: string;
   worktreePath?: string;
   error?: string;
@@ -383,6 +403,8 @@ export type DeliveryWorkflowErrorCode =
   | typeof WORKFLOW_WORKSPACE_MISMATCH_CODE
   | typeof WORKFLOW_NO_TRUSTED_SIGNERS_CODE
   | typeof WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE
+  | typeof WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE
+  | typeof WORKFLOW_EXECUTOR_PERMISSION_DENIED_CODE
   | typeof WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN_CODE
   | typeof WORKFLOW_RETROSPECTIVE_REJECTED_CODE
   | 'INVALID_DECISION_RECEIPT'
@@ -655,8 +677,12 @@ export interface ApprovePlanOptions {
 export interface ConstructionUnitDispatchResult {
   linkedThreadId: string;
   linkedSprintCardId: string;
-  /** Authoritative execution run ID proving an actual agent/runtime started work on this unit. */
+  /** Authoritative execution run/dispatch ID proving a real tracked runtime handoff exists. */
   linkedRunId: string;
+  /** Observed execution lifecycle state (`queued` | `acknowledged` | `running` | `succeeded`; `'failed'` aborts dispatch). */
+  executionState?: WorkflowExecutionLifecycleState;
+  executorId?: string;
+  executorWorkspacePath?: string;
   worktreeBranch?: string;
   worktreePath?: string;
 }
@@ -1417,18 +1443,24 @@ export class DeliveryWorkflowStore {
             u.linkedThreadId = reconciled.linkedThreadId;
             u.linkedSprintCardId = reconciled.linkedSprintCardId;
             if (reconciled.linkedRunId) u.linkedRunId = reconciled.linkedRunId;
+            u.executionState = reconciled.executionState ?? 'queued';
+            if (reconciled.executorId) u.executorId = reconciled.executorId;
+            if (reconciled.executorWorkspacePath) u.executorWorkspacePath = reconciled.executorWorkspacePath;
             if (reconciled.worktreeBranch) u.worktreeBranch = reconciled.worktreeBranch;
             if (reconciled.worktreePath) u.worktreePath = reconciled.worktreePath;
-            u.status = 'dispatched';
+            u.status = u.executionState === 'running' ? 'in_progress' : 'dispatched';
             u.dispatchCount = Math.max(1, u.dispatchCount);
             u.lastDispatchError = undefined;
             u.updatedAt = now;
             const je = wf.dispatchJournal.find((e) => e.idempotencyKey === key);
             if (je) {
               je.state = 'dispatched';
+              je.executionState = u.executionState;
               je.linkedThreadId = reconciled.linkedThreadId;
               je.linkedSprintCardId = reconciled.linkedSprintCardId;
               je.linkedRunId = reconciled.linkedRunId;
+              je.executorId = reconciled.executorId;
+              je.executorWorkspacePath = reconciled.executorWorkspacePath;
               je.worktreeBranch = reconciled.worktreeBranch;
               je.worktreePath = reconciled.worktreePath;
               je.error = undefined;
@@ -1514,9 +1546,15 @@ export class DeliveryWorkflowStore {
           !String(created.linkedRunId ?? '').trim()
         ) {
           throw new Error(
-            'Dispatcher did not return verified linkedThreadId, linkedSprintCardId, and linkedRunId proving an agent execution started.',
+            'Dispatcher did not return verified linkedThreadId, linkedSprintCardId, and linkedRunId proving a tracked execution dispatch.',
           );
         }
+        if (created.executionState === 'failed') {
+          throw new Error(
+            `Dispatcher reported failed executionState for unit "${unitSnap.unitId}"; refusing to mark unit dispatched.`,
+          );
+        }
+        const observedExecState: WorkflowExecutionLifecycleState = created.executionState ?? 'queued';
         this.runTransaction(undefined, () => {
           const wf = this.require(workflowId, options.workspaceScope);
           const u = wf.units.find((x) => x.unitId === unitSnap.unitId);
@@ -1526,20 +1564,26 @@ export class DeliveryWorkflowStore {
           u.linkedThreadId = created.linkedThreadId.trim();
           u.linkedSprintCardId = created.linkedSprintCardId.trim();
           if (created.linkedRunId) u.linkedRunId = created.linkedRunId.trim();
+          u.executionState = observedExecState;
+          if (created.executorId) u.executorId = created.executorId.trim();
+          if (created.executorWorkspacePath) u.executorWorkspacePath = created.executorWorkspacePath.trim();
           if (created.worktreeBranch) u.worktreeBranch = created.worktreeBranch.trim();
           if (created.worktreePath) u.worktreePath = created.worktreePath.trim();
           // If scope changed mid-dispatch, mark superseded rather than active
           const scopeDrifted = wf.planRevision !== targetRev || wf.planApproval.status !== 'approved';
-          u.status = scopeDrifted ? 'superseded' : 'dispatched';
+          u.status = scopeDrifted ? 'superseded' : observedExecState === 'running' ? 'in_progress' : 'dispatched';
           u.dispatchCount += 1;
           u.lastDispatchError = undefined;
           u.updatedAt = now;
           const je = wf.dispatchJournal.find((e) => e.idempotencyKey === key);
           if (je) {
             je.state = scopeDrifted ? 'superseded' : 'dispatched';
+            je.executionState = observedExecState;
             je.linkedThreadId = u.linkedThreadId;
             je.linkedSprintCardId = u.linkedSprintCardId;
             je.linkedRunId = u.linkedRunId;
+            je.executorId = u.executorId;
+            je.executorWorkspacePath = u.executorWorkspacePath;
             je.worktreeBranch = u.worktreeBranch;
             je.worktreePath = u.worktreePath;
             je.updatedAt = now;
@@ -1560,11 +1604,13 @@ export class DeliveryWorkflowStore {
           if (!u) return;
           const now = new Date().toISOString();
           u.status = 'failed';
+          u.executionState = 'failed';
           u.lastDispatchError = errMsg;
           u.updatedAt = now;
           const je = wf.dispatchJournal.find((e) => e.idempotencyKey === key);
           if (je) {
             je.state = 'failed';
+            je.executionState = 'failed';
             je.error = errMsg;
             je.updatedAt = now;
           }
@@ -1634,7 +1680,13 @@ export class DeliveryWorkflowStore {
     if (!evidence || typeof evidence !== 'object' || !evidence.verifiedBy || !evidence.verifiedAt) {
       throw new DeliveryWorkflowError(
         WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
-        'Unit completion requires verified execution evidence (verifiedBy, verifiedAt, and linked execution references).',
+        'Unit completion requires verified execution evidence (verifiedBy, verifiedAt, executionState="succeeded", and linked execution references).',
+      );
+    }
+    if (evidence.executionState !== 'succeeded') {
+      throw new DeliveryWorkflowError(
+        WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
+        `Unit "${unitId}" completion requires terminal executionState "succeeded" (received "${String(evidence.executionState ?? 'missing')}").`,
       );
     }
     return this.runTransaction(options.expectedStateRevision, () => {
@@ -1680,8 +1732,10 @@ export class DeliveryWorkflowStore {
       }
       const now = new Date().toISOString();
       unit.status = 'completed';
+      unit.executionState = 'succeeded';
       unit.completionEvidence = {
         ...evidence,
+        executionState: 'succeeded',
         linkedThreadId: unit.linkedThreadId,
         linkedSprintCardId: unit.linkedSprintCardId,
         linkedRunId: unit.linkedRunId,
@@ -1708,6 +1762,7 @@ export class DeliveryWorkflowStore {
       if (!unit) throw new DeliveryWorkflowError('WORKFLOW_INVALID_INPUT', `Unknown unit "${unitId}".`);
       const now = new Date().toISOString();
       unit.status = 'failed';
+      unit.executionState = 'failed';
       unit.lastDispatchError = String(error || 'Unit execution failed.');
       unit.updatedAt = now;
       wf.stateRevision += 1;

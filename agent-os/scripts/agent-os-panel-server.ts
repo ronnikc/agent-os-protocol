@@ -1473,6 +1473,10 @@ const desktopWorkflowDispatcher = createDesktopWorkflowDispatcher({
   getActiveWorkspaceDir: () => activeWorkspaceDir,
   multiplexedAgentHost,
   getLocalRelaySockets: () => localLobbyAgentConns,
+  getLocalRelayAgentMeta: (slug) => {
+    const live = localLobbyAgents.get(slug);
+    return live ? { cwd: live.cwd, branch: live.branch } : undefined;
+  },
   getLocalBossAgentSlug: () => localLobbyBossId || lobbyBossAgentId,
   upsertLocalLobbyTask: async (task) => {
     await localLobbyStore.upsertTask(task);
@@ -6774,6 +6778,17 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
           });
         }
       }
+      if (
+        msg.type === 'lobby-task-update' &&
+        conn.agentId &&
+        !result.out.some((o) => o.message.type === 'lobby-error')
+      ) {
+        desktopWorkflowDispatcher.onLocalRelayTaskUpdate(conn.agentId, msg.task_id, msg.status, {
+          result: msg.result,
+          resultFiles: msg.result_files,
+          cwd: localLobbyAgents.get(conn.agentId)?.cwd,
+        });
+      }
       dispatchLocalLobbyOut(conn, result.out);
 
       // Auto-appoint first non-human local agent as Boss if none is appointed yet
@@ -6798,6 +6813,7 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
     if (leavingId) {
       localLobbyAgents.delete(leavingId);
       localLobbyAgentConns.delete(leavingId);
+      desktopWorkflowDispatcher.onLocalRelayAgentDisconnected(leavingId);
     }
     dispatchLocalLobbyOut(conn, res.out);
   });

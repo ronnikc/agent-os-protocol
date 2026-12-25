@@ -111,7 +111,9 @@ import {
   type QuorumApprovalPolicy,
   type VerificationVerdict,
   type CapabilityRefusalRecord,
+  type WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
+import type { HostedWorkflowDispatchRecord } from './hosted/hosted-state.js';
 import {
   handleThreadRoutes,
   parseBoundedLimit,
@@ -2263,9 +2265,241 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(message));
   }
 
+  async function isTaskPrivateInLobby(lobbyId: string, task: LobbyTask): Promise<boolean> {
+    const taskCtx = (task.context ?? {}) as Record<string, unknown>;
+    if (taskCtx.private_workflow === true) return true;
+    const lobbyObj = await store.getLobby(lobbyId);
+    if (lobbyObj && lobbyObj.visibility !== 'public') return true;
+    if (task.room_id && task.room_id !== DEFAULT_ROOM_ID) {
+      const room = await store.getRoom(lobbyId, task.room_id);
+      if (
+        room &&
+        ((room.visibility && room.visibility !== 'public') ||
+          (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0) ||
+          (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0))
+      ) {
+        return true;
+      }
+    }
+    if (typeof taskCtx.workflow_id === 'string' && taskCtx.workflow_id) {
+      const wf = (store.readHostedState(lobbyId).workflows ?? []).find((w) => w.workflowId === taskCtx.workflow_id);
+      if (wf && wf.visibility !== 'public') return true;
+    }
+    return false;
+  }
+
+  async function canConnViewTask(lobbyId: string, conn: Connection | undefined, task: LobbyTask): Promise<boolean> {
+    const isPrivate = await isTaskPrivateInLobby(lobbyId, task);
+    if (!isPrivate) return true;
+    if (!conn) return false;
+    const room = task.room_id ? await store.getRoom(lobbyId, task.room_id) : undefined;
+    const hasAgentAllowlist = Boolean(room && Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0);
+    const hasRoleAllowlist = Boolean(room && Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0);
+
+    // Human / session-backed observer socket
+    if (conn.isHuman || (!conn.agentId && !conn.trusted)) {
+      const identity = conn.session?.identityRef;
+      if (!identity) return false;
+      if (await isLobbyManager(store, lobbyId, identity)) return true;
+      const member = await store.getMember(lobbyId, identity);
+      const active = Boolean(
+        member &&
+        member.status === 'active' &&
+        (!member.expires_at || Date.parse(member.expires_at) > Date.now()) &&
+        !['viewer', 'guest', 'observer'].includes(String(member.role ?? '')),
+      );
+      if (!active) return false;
+      if (hasAgentAllowlist) return room!.allowed_agents!.includes(identity);
+      if (hasRoleAllowlist) return Boolean(member?.role && room!.allowed_roles!.includes(member.role));
+      return task.assigned_by === identity || task.assigned_to === identity || room?.created_by === identity;
+    }
+
+    // Agent socket (hosted or external relay)
+    const agentId = conn.agentId;
+    if (!agentId) return false;
+    const agentRec = await store.getAgent(lobbyId, agentId);
+    if (agentRec?.identity_ref) {
+      const mem = await store.getMember(lobbyId, agentRec.identity_ref);
+      if (mem && (mem.status === 'revoked' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()))) {
+        return false;
+      }
+    }
+    if (conn.session?.identityRef) {
+      if (await isLobbyManager(store, lobbyId, conn.session.identityRef)) return true;
+      const mem = await store.getMember(lobbyId, conn.session.identityRef);
+      if (mem && (mem.status === 'revoked' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()))) {
+        return false;
+      }
+    }
+    const capRooms = (conn.capabilities ?? agentRec?.capabilities)?.allowed_rooms;
+    if (capRooms && capRooms.length > 0 && task.room_id && !capRooms.includes('*') && !capRooms.includes(task.room_id)) {
+      return false;
+    }
+    if (agentId === task.assigned_to) {
+      if (hasAgentAllowlist && !room!.allowed_agents!.includes(agentId) && (!agentRec?.identity_ref || !room!.allowed_agents!.includes(agentRec.identity_ref))) {
+        return false;
+      }
+      return true;
+    }
+    if (hasAgentAllowlist) {
+      return room!.allowed_agents!.includes(agentId) || Boolean(agentRec?.identity_ref && room!.allowed_agents!.includes(agentRec.identity_ref));
+    }
+    if (hasRoleAllowlist) {
+      return Boolean(agentRec?.agent_role && room!.allowed_roles!.includes(agentRec.agent_role));
+    }
+    if (room && Array.isArray(room.assigned_agents) && room.assigned_agents.length > 0) {
+      return room.assigned_agents.includes(agentId) || Boolean(agentRec?.agent_role && room.assigned_agents.includes(agentRec.agent_role));
+    }
+    return agentId === task.assigned_by;
+  }
+
+  async function broadcastTaskUpdateAuthorized(lobbyId: string, task: LobbyTask): Promise<void> {
+    const isPrivate = await isTaskPrivateInLobby(lobbyId, task);
+    const frame: LobbyToAgentMessage = { type: 'lobby-task-updated', task };
+    for (const cid of lobbyConns.get(lobbyId) ?? []) {
+      if (!isPrivate) {
+        send(cid, frame);
+      } else if (await canConnViewTask(lobbyId, connObjects.get(cid), task)) {
+        send(cid, frame);
+      }
+    }
+  }
+
+  function syncHostedWorkflowDispatchFromTaskUpdate(
+    lobbyId: string,
+    taskId: string,
+    actorAgentId: string,
+    status: string | undefined,
+    detail: { result?: string; resultFiles?: string[]; hostedRunId?: string } = {},
+  ): void {
+    if (!status) return;
+    const nowIso = new Date().toISOString();
+    store.mutateHostedState(lobbyId, (hs) => {
+      const dispatches = hs.workflowDispatches ?? [];
+      const rec = dispatches.find(
+        (d) =>
+          d.taskId === taskId &&
+          d.executorId === actorAgentId &&
+          d.executionState !== 'succeeded' &&
+          d.executionState !== 'failed',
+      );
+      if (!rec) return;
+      let nextState: WorkflowExecutionLifecycleState | null = null;
+      if (status === 'accepted') {
+        nextState = 'acknowledged';
+        rec.acknowledgedAt = rec.acknowledgedAt ?? nowIso;
+      } else if (status === 'in_progress') {
+        nextState = 'running';
+        rec.acknowledgedAt = rec.acknowledgedAt ?? nowIso;
+        rec.startedAt = rec.startedAt ?? nowIso;
+        if (detail.hostedRunId) {
+          rec.hostedRunId = detail.hostedRunId;
+        } else if (!rec.hostedRunId && rec.transport === 'hosted-runner') {
+          const liveRun = hs.runs.find((r) => r.taskId === taskId && r.state === 'running');
+          if (liveRun) rec.hostedRunId = liveRun.id;
+        }
+      } else if (status === 'completed') {
+        const hasDeliverable = Boolean(
+          (typeof detail.result === 'string' && detail.result.trim().length > 0) ||
+          (Array.isArray(detail.resultFiles) && detail.resultFiles.length > 0),
+        );
+        if (!hasDeliverable) return;
+        nextState = 'succeeded';
+        rec.acknowledgedAt = rec.acknowledgedAt ?? nowIso;
+        rec.startedAt = rec.startedAt ?? nowIso;
+        rec.completedAt = nowIso;
+        if (detail.hostedRunId) rec.hostedRunId = detail.hostedRunId;
+        rec.outputDigest = createHash('sha256')
+          .update(`${rec.dispatchId}:${taskId}:${detail.result ?? ''}:${(detail.resultFiles ?? []).join(',')}`)
+          .digest('hex');
+        rec.summary = (detail.result ?? '').slice(0, 500);
+      } else if (status === 'failed' || status === 'cancelled') {
+        nextState = 'failed';
+        rec.completedAt = nowIso;
+        rec.error = detail.result || `Task marked ${status}.`;
+      }
+      if (!nextState) return;
+      rec.executionState = nextState;
+      const wf = (hs.workflows ?? []).find((w) => w.workflowId === rec.workflowId);
+      const unit = wf?.units.find((u) => u.unitId === rec.unitId && u.linkedRunId === rec.dispatchId);
+      if (unit && wf) {
+        unit.executionState = nextState;
+        if (nextState === 'running' && unit.status === 'dispatched') {
+          unit.status = 'in_progress';
+        } else if (nextState === 'failed' && unit.status !== 'completed') {
+          unit.lastDispatchError = rec.error;
+        }
+        unit.updatedAt = nowIso;
+        const je = wf.dispatchJournal.find((e) => e.linkedRunId === rec.dispatchId);
+        if (je) {
+          je.executionState = nextState;
+          if (rec.error) je.error = rec.error;
+          je.updatedAt = nowIso;
+        }
+      }
+    });
+  }
+
+  async function failHostedWorkflowDispatchesForDisconnectedAgent(
+    lobbyId: string,
+    agentId: string,
+    reason: string,
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const affectedTaskIds: string[] = [];
+    store.mutateHostedState(lobbyId, (hs) => {
+      for (const rec of hs.workflowDispatches ?? []) {
+        if (
+          rec.executorId === agentId &&
+          (rec.executionState === 'queued' || rec.executionState === 'acknowledged' || rec.executionState === 'running')
+        ) {
+          rec.executionState = 'failed';
+          rec.completedAt = nowIso;
+          rec.error = reason;
+          affectedTaskIds.push(rec.taskId);
+          const wf = (hs.workflows ?? []).find((w) => w.workflowId === rec.workflowId);
+          const unit = wf?.units.find((u) => u.unitId === rec.unitId && u.linkedRunId === rec.dispatchId);
+          if (unit && wf) {
+            unit.executionState = 'failed';
+            if (unit.status !== 'completed') unit.lastDispatchError = reason;
+            unit.updatedAt = nowIso;
+            const je = wf.dispatchJournal.find((e) => e.linkedRunId === rec.dispatchId);
+            if (je) {
+              je.executionState = 'failed';
+              je.error = reason;
+              je.updatedAt = nowIso;
+            }
+          }
+        }
+      }
+    });
+    for (const taskId of affectedTaskIds) {
+      const t = await store.getTask(lobbyId, taskId);
+      if (t && t.status !== 'completed' && t.status !== 'failed' && t.status !== 'cancelled') {
+        const failedTask: LobbyTask = {
+          ...t,
+          status: 'failed',
+          result: reason,
+          context: { ...(t.context ?? {}), execution_state: 'failed', dispatch_error: reason },
+        };
+        await store.upsertTask(failedTask);
+        await broadcastTaskUpdateAuthorized(lobbyId, failedTask);
+      }
+    }
+  }
+
+  function isLikelyPrivateTaskSync(task: LobbyTask): boolean {
+    const ctx = (task.context ?? {}) as Record<string, unknown>;
+    return ctx.private_workflow === true || Boolean(task.room_id && task.room_id !== DEFAULT_ROOM_ID);
+  }
+
   // Outbound produced after a handle() call returned (gated Feast frontier completions).
   coordinator.setAsyncOutboundSink((lobbyId, out) => {
     for (const o of out) {
+      if (o.message.type === 'lobby-task-updated' && isLikelyPrivateTaskSync(o.message.task)) {
+        void broadcastTaskUpdateAuthorized(lobbyId, o.message.task);
+        continue;
+      }
       if (o.target.kind === 'agent') {
         const targetConn = agentConn.get(o.target.agentId);
         if (targetConn && lobbyConns.get(lobbyId)?.has(targetConn)) send(targetConn, o.message);
@@ -2282,6 +2516,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   function dispatch(conn: Connection, out: Outbound[]): void {
     for (const o of out) {
+      if (o.message.type === 'lobby-task-updated' && isLikelyPrivateTaskSync(o.message.task)) {
+        void broadcastTaskUpdateAuthorized(conn.lobbyId, o.message.task);
+        continue;
+      }
       if (o.target.kind === 'self') send(conn.connId, o.message);
       else if (o.target.kind === 'agent') {
         const targetConn = agentConn.get(o.target.agentId);
@@ -2502,6 +2740,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const r = await coordinator.handle(conn, {
             type: 'lobby-task-update', task_id: taskId, status, ...(result ? { result } : {}),
           } as AgentToLobbyMessage);
+          syncHostedWorkflowDispatchFromTaskUpdate(conn.lobbyId, taskId, myId, status, { result });
           dispatch(conn, r.out);
         };
         await upd('in_progress').catch(() => {});
@@ -2664,9 +2903,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         await persistPrEvidence();
         await upd(failed ? 'failed' : 'completed', resultWithPr || 'no result produced').catch(() => {});
 
-        // Report back to whoever assigned it; an unconnected assigner (e.g. WebUser) still sees the
-        // reply in message history, and the Boss is CC'd so coordination continues.
+        // Report back to whoever assigned it; never leak private-workflow task titles/results into public #general.
         if (marketplaceDelivery.isMarketplaceTask(conn.lobbyId, taskId)) return;
+        const isPrivWorkflowTask = (task.context as Record<string, unknown> | undefined)?.private_workflow === true;
+        if (isPrivWorkflowTask) return;
         const lobbyNow = await store.getLobby(conn.lobbyId);
         const recipients = new Set<string>();
         if (task.assigned_by) recipients.add(task.assigned_by);
@@ -2684,6 +2924,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const reply = await coordinator.handle(conn, {
           type: 'lobby-task-update', task_id: taskId, status: 'failed', result,
         } as AgentToLobbyMessage);
+        syncHostedWorkflowDispatchFromTaskUpdate(conn.lobbyId, taskId, myId, 'failed', { result });
         dispatch(conn, reply.out);
       });
       return;
@@ -8752,6 +8993,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const lobbyNow = await store.getLobby(lobbyId);
           if (!lobbyNow) throw new Error(`Lobby "${lobbyId}" not found.`);
           const roster = await store.roster(lobbyId);
+          const unitRoom = await store.getRoom(lobbyId, ctx.linkedThreadId);
+          const parentRoom = ctx.workflow.linkedThreadId ? await store.getRoom(lobbyId, ctx.workflow.linkedThreadId) : undefined;
+          const isPrivateWorkflow =
+            ctx.workflow.visibility !== 'public' ||
+            lobbyNow.visibility !== 'public' ||
+            Boolean(unitRoom && unitRoom.visibility !== 'public') ||
+            Boolean(parentRoom && parentRoom.visibility !== 'public');
+
           const isAgentLiveInLobby = (agentId: string): boolean => {
             const h = hostedAgents.get(agentId);
             if (h && h.conn.lobbyId === lobbyId) return true;
@@ -8761,8 +9010,94 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             return Boolean(sock && sock.readyState === WebSocket.OPEN && connObjects.get(cid)?.lobbyId === lobbyId);
           };
 
+          const PROTECTED_BRANCH_RE = /^(?:refs\/heads\/)?(?:main|master|production|prod|release\/.+)$/i;
+          const validateExecutorAuthority = async (agent: LobbyAgent): Promise<{ ok: true; workspace?: string } | { ok: false; code: string; reason: string }> => {
+            const hostedEntry = hostedAgents.get(agent.agent_id);
+            const cid = agentConn.get(agent.agent_id);
+            const targetConn = hostedEntry?.conn ?? (cid ? connObjects.get(cid) : undefined);
+
+            if (agent.identity_ref) {
+              const mem = await store.getMember(lobbyId, agent.identity_ref);
+              if (mem && (mem.status === 'revoked' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()))) {
+                return { ok: false, code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED', reason: `Agent "${agent.agent_id}" identity "${agent.identity_ref}" is revoked or expired.` };
+              }
+            }
+            if (isPrivateWorkflow && parentRoom) {
+              const pAgents = Array.isArray(parentRoom.allowed_agents) && parentRoom.allowed_agents.length > 0 ? parentRoom.allowed_agents : null;
+              const pRoles = Array.isArray(parentRoom.allowed_roles) && parentRoom.allowed_roles.length > 0 ? parentRoom.allowed_roles : null;
+              const pAssigned = Array.isArray(parentRoom.assigned_agents) && parentRoom.assigned_agents.length > 0 ? parentRoom.assigned_agents : null;
+              const inAgents = Boolean(pAgents && (pAgents.includes(agent.agent_id) || (agent.identity_ref && pAgents.includes(agent.identity_ref))));
+              const inRoles = Boolean(pRoles && agent.agent_role && pRoles.includes(agent.agent_role));
+              const inAssigned = Boolean(pAssigned && (pAssigned.includes(agent.agent_id) || (agent.agent_role && pAssigned.includes(agent.agent_role))));
+              const isTrustedBoss = Boolean(hostedEntry && lobbyNow.boss_agent_id === agent.agent_id);
+              if ((pAgents || pRoles || pAssigned) && !inAgents && !inRoles && !inAssigned && !isTrustedBoss) {
+                return {
+                  ok: false,
+                  code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+                  reason: `Agent "${agent.agent_id}" is outside the private thread "${parentRoom.room_id}" ACL and cannot receive private workflow units.`,
+                };
+              }
+            }
+
+            const caps = targetConn?.capabilities ?? agent.capabilities;
+            if (caps?.allowed_rooms && caps.allowed_rooms.length > 0 && !caps.allowed_rooms.includes('*') && !caps.allowed_rooms.includes(ctx.linkedThreadId)) {
+              return {
+                ok: false,
+                code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+                reason: `Agent "${agent.agent_id}" room capability grant excludes thread "${ctx.linkedThreadId}".`,
+              };
+            }
+            if (caps?.denied_tools && (caps.denied_tools.includes('*') || (ctx.workflow.inception.affectedPaths.length > 0 && caps.denied_tools.includes('write_file')))) {
+              return {
+                ok: false,
+                code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+                reason: `Agent "${agent.agent_id}" capability grant denies required write/execution tools.`,
+              };
+            }
+            if (caps?.path_scopes && caps.path_scopes.length > 0 && !caps.path_scopes.includes('*') && ctx.workflow.inception.affectedPaths.length > 0) {
+              const uncovered = ctx.workflow.inception.affectedPaths.find(
+                (p) => !caps.path_scopes!.some((scope) => p === scope || p.startsWith(scope.endsWith('/') ? scope : `${scope}/`)),
+              );
+              if (uncovered) {
+                return {
+                  ok: false,
+                  code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+                  reason: `Agent "${agent.agent_id}" path_scopes do not permit affected path "${uncovered}".`,
+                };
+              }
+            }
+
+            if (hostedEntry && hostedEntry.conn.lobbyId === lobbyId) {
+              if (ctx.workflow.repository && hostedEntry.repoClient) {
+                const boundRepo = `${hostedEntry.repoClient.owner}/${hostedEntry.repoClient.repo}`;
+                if (boundRepo.toLowerCase() !== ctx.workflow.repository.toLowerCase()) {
+                  return {
+                    ok: false,
+                    code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+                    reason: `Hosted agent "${agent.agent_id}" is bound to repository "${boundRepo}", not workflow repository "${ctx.workflow.repository}".`,
+                  };
+                }
+              }
+              const workspaceLabel = hostedEntry.repoClient
+                ? `${hostedEntry.repoClient.owner}/${hostedEntry.repoClient.repo}@${hostedEntry.workingBranch || 'main'}`
+                : `hosted:${lobbyId}`;
+              return { ok: true, workspace: workspaceLabel };
+            }
+
+            if (ctx.workflow.track === 'prototype' && agent.branch && PROTECTED_BRANCH_RE.test(agent.branch)) {
+              return {
+                ok: false,
+                code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+                reason: `Prototype unit "${ctx.unit.unitId}" cannot execute on agent "${agent.agent_id}" bound to protected branch "${agent.branch}".`,
+              };
+            }
+            return { ok: true, workspace: agent.cwd || (agent.branch ? `branch:${agent.branch}` : `relay:${agent.agent_id}`) };
+          };
+
           const requestedAssignee = ctx.unit.assignedAgent?.trim() || '';
           let targetAgentId: string | null = null;
+          let targetWorkspace: string | undefined;
+          let lastAuthorityRejection: { code: string; reason: string } | null = null;
           if (requestedAssignee) {
             const match = roster.find(
               (a) =>
@@ -8774,20 +9109,53 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                 `WORKFLOW_ASSIGNED_AGENT_OFFLINE: Assigned agent "${requestedAssignee}" is not live/connected in lobby "${lobbyId}". Start or connect "${requestedAssignee}" before dispatching unit "${ctx.unit.unitId}".`,
               );
             }
+            const verdict = await validateExecutorAuthority(match);
+            if (!verdict.ok) {
+              throw new Error(`${verdict.code}: ${verdict.reason}`);
+            }
             targetAgentId = match.agent_id;
+            targetWorkspace = verdict.workspace;
           } else {
+            const candidates: LobbyAgent[] = [];
             if (lobbyNow.boss_agent_id && isAgentLiveInLobby(lobbyNow.boss_agent_id)) {
-              targetAgentId = lobbyNow.boss_agent_id;
-            } else {
-              const firstLive = roster.find((a) => isAgentLiveInLobby(a.agent_id));
-              if (firstLive) targetAgentId = firstLive.agent_id;
+              const bossRec = roster.find((a) => a.agent_id === lobbyNow.boss_agent_id);
+              if (bossRec) candidates.push(bossRec);
+            }
+            for (const a of roster) {
+              if (a.agent_id !== lobbyNow.boss_agent_id && isAgentLiveInLobby(a.agent_id)) {
+                candidates.push(a);
+              }
+            }
+            for (const cand of candidates) {
+              const verdict = await validateExecutorAuthority(cand);
+              if (verdict.ok) {
+                targetAgentId = cand.agent_id;
+                targetWorkspace = verdict.workspace;
+                break;
+              }
+              lastAuthorityRejection = { code: verdict.code, reason: verdict.reason };
             }
           }
 
           if (!targetAgentId) {
+            if (lastAuthorityRejection) {
+              throw new Error(`${lastAuthorityRejection.code}: ${lastAuthorityRejection.reason}`);
+            }
             throw new Error(
               `WORKFLOW_NO_LIVE_AGENT: No live running hosted agent or connected relay agent is available in lobby "${lobbyId}" to start unit "${ctx.unit.unitId}".`,
             );
+          }
+
+          // For private unit rooms, grant the verified selected executor room ACL so it can execute & post status updates
+          if (isPrivateWorkflow && unitRoom) {
+            const updatedAllowed = Array.from(new Set([...(unitRoom.allowed_agents ?? []), targetAgentId]));
+            const updatedAssigned = Array.from(new Set([...(unitRoom.assigned_agents ?? []), targetAgentId]));
+            await store.upsertRoom({
+              ...unitRoom,
+              allowed_agents: updatedAllowed,
+              assigned_agents: updatedAssigned,
+              updated_at: new Date().toISOString(),
+            });
           }
 
           const existingTask = await store.getTask(lobbyId, ctx.linkedSprintCardId);
@@ -8800,22 +9168,37 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             status: 'assigned',
             context: {
               ...(existingTask.context ?? {}),
+              private_workflow: isPrivateWorkflow,
               dispatched_agent_id: targetAgentId,
               dispatch_idempotency_key: ctx.idempotencyKey,
             },
           };
           await store.upsertTask(assignedTask);
-          await recordEvent(lobbyId, 'task_created', ctx.actorIdentity, {
-            task_id: assignedTask.task_id,
-            assigned_to: targetAgentId,
-            workflow_id: ctx.workflow.workflowId,
-            unit_id: ctx.unit.unitId,
-          });
-          for (const cid of lobbyConns.get(lobbyId) ?? []) {
-            send(cid, { type: 'lobby-task-updated', task: assignedTask } as LobbyToAgentMessage);
+          if (isPrivateWorkflow) {
+            // Private workflow dispatches MUST NOT leak task/workflow metadata into the public lobby /events stream!
+            store.mutateHostedState(lobbyId, (hs) => {
+              hs.audit.push({
+                at: Date.now(),
+                actor: ctx.actorIdentity,
+                action: 'private_workflow_unit_dispatched',
+                subject: assignedTask.task_id,
+                target: targetAgentId,
+              });
+            });
+          } else {
+            await recordEvent(lobbyId, 'task_created', ctx.actorIdentity, {
+              task_id: assignedTask.task_id,
+              assigned_to: targetAgentId,
+              workflow_id: ctx.workflow.workflowId,
+              unit_id: ctx.unit.unitId,
+            });
           }
+          // Scope `lobby-task-updated` strictly to connections authorized under the private thread/workflow ACL!
+          await broadcastTaskUpdateAuthorized(lobbyId, assignedTask);
 
-          // Case 1: Live server-side HostedAgentRunner — invoke onHostedInbound and verify the HostedRun (or live runner queue) actually starts!
+          const nowIso = new Date().toISOString();
+
+          // Case 1: Live server-side HostedAgentRunner — invoke onHostedInbound and distinguish `running`/`succeeded` vs `queued`
           const hostedEntry = hostedAgents.get(targetAgentId);
           if (hostedEntry && hostedEntry.conn.lobbyId === lobbyId) {
             const preRunIds = new Set(store.readHostedState(lobbyId).runs.map((r) => r.id));
@@ -8829,41 +9212,153 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               immediateErr = err;
             });
 
-            let startedRunId = '';
+            let newRun: ReturnType<LobbyStore['readHostedState']>['runs'][number] | undefined;
             for (let waitStep = 0; waitStep < 30; waitStep += 1) {
               const hsNow = store.readHostedState(lobbyId);
-              const newRun = hsNow.runs.find((r) => r.taskId === assignedTask.task_id && !preRunIds.has(r.id));
-              if (newRun) {
-                startedRunId = newRun.id;
-                break;
-              }
-              if (immediateErr) break;
+              newRun = hsNow.runs.find((r) => r.taskId === assignedTask.task_id && !preRunIds.has(r.id));
+              if (newRun || immediateErr) break;
               await new Promise((r) => setTimeout(r, 5));
             }
             if (immediateErr) {
               throw immediateErr instanceof Error ? immediateErr : new Error(String(immediateErr));
             }
-            if (!startedRunId && wasBusy && hostedEntry.runner.busy) {
-              // Runner is genuinely busy executing a prior turn and has queued this task on its live runner queue
-              startedRunId = `hosted_queued_${assignedTask.task_id}`;
+            if (newRun) {
+              if (newRun.state === 'failed' || newRun.state === 'cancelled') {
+                throw new Error(`WORKFLOW_EXECUTION_FAILED: Hosted run "${newRun.id}" terminated with state "${newRun.state}".`);
+              }
+              const execState: WorkflowExecutionLifecycleState = newRun.state === 'succeeded' ? 'succeeded' : 'running';
+              const rec: HostedWorkflowDispatchRecord = {
+                dispatchId: newRun.id,
+                workflowId: ctx.workflow.workflowId,
+                unitId: ctx.unit.unitId,
+                planRevision: ctx.workflow.planRevision,
+                taskId: assignedTask.task_id,
+                threadId: ctx.linkedThreadId,
+                executorId: targetAgentId,
+                transport: 'hosted-runner',
+                executionState: execState,
+                hostedRunId: newRun.id,
+                expectedRepository: ctx.workflow.repository,
+                expectedBranch: assignedTask.branch,
+                executorWorkspace: targetWorkspace,
+                executorPermissionVerified: true,
+                privateWorkflow: isPrivateWorkflow,
+                dispatchedAt: nowIso,
+                acknowledgedAt: nowIso,
+                startedAt: new Date(newRun.started).toISOString(),
+                ...(execState === 'succeeded' ? { completedAt: new Date().toISOString() } : {}),
+              };
+              store.mutateHostedState(lobbyId, (hs) => {
+                hs.workflowDispatches = hs.workflowDispatches ?? [];
+                hs.workflowDispatches.push(rec);
+              });
+              return {
+                linkedRunId: rec.dispatchId,
+                executionState: execState,
+                executorId: targetAgentId,
+                executorWorkspacePath: targetWorkspace,
+                worktreeBranch: assignedTask.branch,
+              };
             }
-            if (!startedRunId) {
-              const taskAfter = await store.getTask(lobbyId, assignedTask.task_id);
-              const reason = taskAfter?.result || 'Hosted agent runner failed to start a model run (check lobby hosted policy/budget).';
-              throw new Error(`WORKFLOW_EXECUTION_NOT_STARTED: ${reason}`);
+            if (wasBusy && hostedEntry.runner.busy) {
+              const queuedId = `hdisp_${randomUUID().slice(0, 12)}`;
+              const rec: HostedWorkflowDispatchRecord = {
+                dispatchId: queuedId,
+                workflowId: ctx.workflow.workflowId,
+                unitId: ctx.unit.unitId,
+                planRevision: ctx.workflow.planRevision,
+                taskId: assignedTask.task_id,
+                threadId: ctx.linkedThreadId,
+                executorId: targetAgentId,
+                transport: 'hosted-runner',
+                executionState: 'queued',
+                expectedRepository: ctx.workflow.repository,
+                expectedBranch: assignedTask.branch,
+                executorWorkspace: targetWorkspace,
+                executorPermissionVerified: true,
+                privateWorkflow: isPrivateWorkflow,
+                dispatchedAt: nowIso,
+              };
+              store.mutateHostedState(lobbyId, (hs) => {
+                hs.workflowDispatches = hs.workflowDispatches ?? [];
+                hs.workflowDispatches.push(rec);
+              });
+              return {
+                linkedRunId: queuedId,
+                executionState: 'queued',
+                executorId: targetAgentId,
+                executorWorkspacePath: targetWorkspace,
+                worktreeBranch: assignedTask.branch,
+              };
             }
-            return { linkedRunId: startedRunId, worktreeBranch: assignedTask.branch };
+            const taskAfter = await store.getTask(lobbyId, assignedTask.task_id);
+            const reason = taskAfter?.result || 'Hosted agent runner failed to start a model run (check lobby hosted policy/budget).';
+            throw new Error(`WORKFLOW_EXECUTION_NOT_STARTED: ${reason}`);
           }
 
-          // Case 2: Live external WebSocket relay agent — deliver task assignment over the verified open socket
+          // Case 2: Live external WebSocket relay agent — record tracked `queued` dispatch BEFORE sending,
+          // verify socket stays open, and distinguish `queued` vs `acknowledged` vs `running` vs `succeeded`!
           const targetCid = agentConn.get(targetAgentId);
           const targetSock = targetCid ? sockets.get(targetCid) : undefined;
           if (!targetCid || !targetSock || targetSock.readyState !== WebSocket.OPEN) {
             throw new Error(`WORKFLOW_ASSIGNED_AGENT_OFFLINE: Agent "${targetAgentId}" socket closed before dispatch.`);
           }
-          targetSock.send(JSON.stringify({ type: 'lobby-task-assigned', task: assignedTask } as LobbyToAgentMessage));
+          const dispatchId = `hdisp_${randomUUID().slice(0, 12)}`;
+          const wsDispatchRec: HostedWorkflowDispatchRecord = {
+            dispatchId,
+            workflowId: ctx.workflow.workflowId,
+            unitId: ctx.unit.unitId,
+            planRevision: ctx.workflow.planRevision,
+            taskId: assignedTask.task_id,
+            threadId: ctx.linkedThreadId,
+            executorId: targetAgentId,
+            transport: 'relay-ws',
+            executionState: 'queued',
+            expectedRepository: ctx.workflow.repository,
+            expectedBranch: assignedTask.branch,
+            executorWorkspace: targetWorkspace,
+            executorPermissionVerified: true,
+            privateWorkflow: isPrivateWorkflow,
+            dispatchedAt: nowIso,
+          };
+          store.mutateHostedState(lobbyId, (hs) => {
+            hs.workflowDispatches = hs.workflowDispatches ?? [];
+            hs.workflowDispatches.push(wsDispatchRec);
+          });
+          try {
+            targetSock.send(JSON.stringify({ type: 'lobby-task-assigned', task: assignedTask } as LobbyToAgentMessage));
+          } catch (sendErr) {
+            await failHostedWorkflowDispatchesForDisconnectedAgent(
+              lobbyId,
+              targetAgentId,
+              `Socket send failed: ${sendErr instanceof Error ? sendErr.message : String(sendErr)}`,
+            );
+            throw new Error(`WORKFLOW_ASSIGNED_AGENT_DISCONNECTED: Failed to deliver task over WebSocket to "${targetAgentId}".`);
+          }
+          // Observe immediate ack/start OR immediate disconnect
+          for (let step = 0; step < 6; step += 1) {
+            const liveSock = sockets.get(targetCid);
+            if (!liveSock || liveSock.readyState !== WebSocket.OPEN || agentConn.get(targetAgentId) !== targetCid) {
+              await failHostedWorkflowDispatchesForDisconnectedAgent(
+                lobbyId,
+                targetAgentId,
+                `Executor agent "${targetAgentId}" disconnected immediately after dispatch.`,
+              );
+              throw new Error(`WORKFLOW_ASSIGNED_AGENT_DISCONNECTED: Agent "${targetAgentId}" disconnected before acknowledging unit "${ctx.unit.unitId}".`);
+            }
+            const curDisp = (store.readHostedState(lobbyId).workflowDispatches ?? []).find((d) => d.dispatchId === dispatchId);
+            if (curDisp && curDisp.executionState !== 'queued') break;
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          const finalDisp = (store.readHostedState(lobbyId).workflowDispatches ?? []).find((d) => d.dispatchId === dispatchId);
+          if (!finalDisp || finalDisp.executionState === 'failed') {
+            throw new Error(`WORKFLOW_EXECUTION_FAILED: ${finalDisp?.error || `Dispatch "${dispatchId}" failed.`}`);
+          }
           return {
-            linkedRunId: `ws_dispatch_${assignedTask.task_id}`,
+            linkedRunId: dispatchId,
+            executionState: finalDisp.executionState,
+            executorId: targetAgentId,
+            executorWorkspacePath: targetWorkspace,
             worktreeBranch: assignedTask.branch,
           };
         },
@@ -8918,9 +9413,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             const targetConn = connObjects.get(cid);
             const targetAgentId = targetConn?.agentId;
             if (!targetAgentId) {
-              // Human/observer socket subscribed to this lobby/room
+              // Human/observer socket subscribed to this lobby/room — never deliver non-public threads without explicit room subscription
               const rooms = targetConn?.rooms;
-              if (thread.thread_id === DEFAULT_ROOM_ID || !rooms || rooms.has(thread.thread_id)) {
+              const isPublicThread = thread.visibility === 'public';
+              if (thread.thread_id === DEFAULT_ROOM_ID || (isPublicThread && !rooms) || rooms?.has(thread.thread_id)) {
                 send(cid, outMsg);
               }
               continue;
@@ -8972,7 +9468,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!limitCheck.ok) {
           return json({ error: limitCheck.error, code: limitCheck.code }, limitCheck.status);
         }
-        const all = await store.listEvents(lobbyId);
+        const rawAll = await store.listEvents(lobbyId);
+        const identity = sessionIdentity(lobbyId);
+        const isMgr = Boolean(isVerifiedPlatformAdminReq || (identity && await isLobbyManager(store, lobbyId, identity)));
+        let all = rawAll;
+        if (!isMgr) {
+          const roomsById = new Map((await store.listRooms(lobbyId)).map((r) => [r.room_id, r]));
+          all = rawAll.filter((ev) => {
+            const det = ev.detail as Record<string, unknown> | undefined;
+            if (!det) return true;
+            if (det.private === true) return false;
+            const rid = typeof det.room_id === 'string' ? det.room_id : undefined;
+            if (rid && rid !== DEFAULT_ROOM_ID) {
+              const r = roomsById.get(rid);
+              if (r && ((r.visibility && r.visibility !== 'public') || (r.allowed_agents?.length ?? 0) > 0 || (r.allowed_roles?.length ?? 0) > 0)) {
+                return false;
+              }
+            }
+            return true;
+          });
+        }
         const rawBefore = url.searchParams.get('before');
         let slice = all;
         if (rawBefore && /^\d+$/.test(rawBefore)) {
@@ -10331,14 +10846,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             seq,
           };
           await store.upsertTask(task as Parameters<typeof store.upsertTask>[0]);
-          await recordEvent(lobbyId, 'task_created', task.assigned_by, { task_id: task.task_id, assigned_to: assignedTo });
-          // Deliver to the assignee (hosted agents act on lobby-task-assigned) + tell the lobby.
+          const taskObj = task as unknown as LobbyTask;
+          if (!(await isTaskPrivateInLobby(lobbyId, taskObj))) {
+            await recordEvent(lobbyId, 'task_created', task.assigned_by, { task_id: task.task_id, assigned_to: assignedTo });
+          }
+          // Deliver to the assignee (hosted agents act on lobby-task-assigned) + notify authorized lobby connections.
           if (task.output_mode !== 'workspace') {
             send(agentConn.get(assignedTo), { type: 'lobby-task-assigned', task } as LobbyToAgentMessage);
           }
-          for (const cid of lobbyConns.get(lobbyId) ?? []) {
-            send(cid, { type: 'lobby-task-updated', task } as LobbyToAgentMessage);
-          }
+          await broadcastTaskUpdateAuthorized(lobbyId, taskObj);
           return json({ task }, 201);
         }
 
@@ -10448,10 +10964,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           ...(typeof body.result === 'string' ? { result: body.result } : {}),
         };
         await store.upsertTask(updatedTask);
-        await recordEvent(lobbyId, 'task_updated', patchIdentity, { task_id: taskId, status: updatedTask.status });
-        for (const cid of lobbyConns.get(lobbyId) ?? []) {
-          send(cid, { type: 'lobby-task-updated', task: updatedTask } as LobbyToAgentMessage);
+        if (!(await isTaskPrivateInLobby(lobbyId, updatedTask))) {
+          await recordEvent(lobbyId, 'task_updated', patchIdentity, { task_id: taskId, status: updatedTask.status });
         }
+        await broadcastTaskUpdateAuthorized(lobbyId, updatedTask);
         // Reopen semantics: setting a task back to 'assigned' RE-DELIVERS it to the assignee —
         // hosted agents execute on lobby-task-assigned, so without this a reopened task sat
         // "assigned" forever with nobody told.
@@ -11123,17 +11639,37 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!lobbyConns.has(lobbyId)) lobbyConns.set(lobbyId, new Set());
         lobbyConns.get(lobbyId)!.add(conn.connId);
       }
+      if (
+        msg.type === 'lobby-task-update' &&
+        conn.agentId &&
+        !result.out.some((o) => o.message.type === 'lobby-error')
+      ) {
+        syncHostedWorkflowDispatchFromTaskUpdate(lobbyId, msg.task_id, conn.agentId, msg.status, {
+          result: msg.result,
+          resultFiles: msg.result_files,
+        });
+      }
       dispatch(conn, result.out);
       if (result.close) socket.close(result.closeCode);
     });
 
     socket.on('close', async () => {
+      const disconnectedAgentId = conn.agentId;
       const result = await coordinator.onDisconnect(conn, { serverShutdown: shuttingDown });
       dispatch(conn, result.out);
       sockets.delete(conn.connId);
       connObjects.delete(conn.connId);
       lobbyConns.get(lobbyId)?.delete(conn.connId);
-      if (conn.agentId) agentConn.delete(conn.agentId);
+      if (disconnectedAgentId) {
+        agentConn.delete(disconnectedAgentId);
+        if (!shuttingDown) {
+          await failHostedWorkflowDispatchesForDisconnectedAgent(
+            lobbyId,
+            disconnectedAgentId,
+            `Executor agent "${disconnectedAgentId}" disconnected before completing workflow unit.`,
+          );
+        }
+      }
     });
   });
 
@@ -11196,6 +11732,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               agentConn.delete(agentId);
             }
             console.log(`[lobby-server] reaped stale agent ${agentId} from lobby ${reapLobbyId}`);
+            await failHostedWorkflowDispatchesForDisconnectedAgent(
+              reapLobbyId,
+              agentId,
+              `Executor agent "${agentId}" reaped after heartbeat timeout.`,
+            );
           }
         }
       } catch (e) {

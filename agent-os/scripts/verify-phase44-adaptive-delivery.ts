@@ -42,6 +42,8 @@ import {
   WORKFLOW_AUTHORITY_REVOKED_CODE,
   WORKFLOW_CONFLICT_CAS_CODE,
   WORKFLOW_DISPATCHER_REQUIRED_CODE,
+  WORKFLOW_EXECUTOR_PERMISSION_DENIED_CODE,
+  WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE,
   WORKFLOW_NO_TRUSTED_SIGNERS_CODE,
   WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN_CODE,
   WORKFLOW_RECEIPT_EXPIRED_CODE,
@@ -400,18 +402,36 @@ async function main(): Promise<void> {
       new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
     );
 
-    // Unit completion requires genuine verified evidence
+    // Unit completion requires genuine verified evidence AND terminal executionState === 'succeeded'
     assert.throws(
-      () => storeRestarted.markUnitCompleted(wf.workflowId, 'u-core', { verifiedBy: '' as never, verifiedAt: '' }),
+      () => storeRestarted.markUnitCompleted(wf.workflowId, 'u-core', { verifiedBy: '' as never, verifiedAt: '', executionState: 'succeeded' }),
       new RegExp(WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE),
     );
+    for (const nonTerminal of ['queued', 'acknowledged', 'running', 'failed'] as const) {
+      assert.throws(
+        () =>
+          storeRestarted.markUnitCompleted(wf.workflowId, 'u-core', {
+            verifiedBy: 'desktop-worktree',
+            verifiedAt: new Date().toISOString(),
+            executionState: nonTerminal,
+            linkedThreadId: afterSwitch.units[0]!.linkedThreadId,
+            linkedSprintCardId: afterSwitch.units[0]!.linkedSprintCardId,
+            linkedRunId: afterSwitch.units[0]!.linkedRunId,
+            commitSha: GOOD_SHA,
+          }),
+        new RegExp(WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE),
+        `markUnitCompleted must reject non-terminal executionState=${nonTerminal}`,
+      );
+    }
 
     for (const u of afterSwitch.units) {
       storeRestarted.markUnitCompleted(wf.workflowId, u.unitId, {
         verifiedBy: 'desktop-worktree',
         verifiedAt: new Date().toISOString(),
+        executionState: 'succeeded',
         linkedThreadId: u.linkedThreadId,
         linkedSprintCardId: u.linkedSprintCardId,
+        linkedRunId: u.linkedRunId,
         commitSha: GOOD_SHA,
         summary: `Verified ${u.unitId}`,
       });
@@ -506,6 +526,7 @@ async function main(): Promise<void> {
     storeRestarted.markUnitCompleted(protoWf.workflowId, 'u-proto', {
       verifiedBy: 'desktop-worktree',
       verifiedAt: new Date().toISOString(),
+      executionState: 'succeeded',
       commitSha: GOOD_SHA,
     });
     assert.throws(
@@ -601,10 +622,28 @@ async function main(): Promise<void> {
         }),
         ...(hostedDispatchEnabled
           ? {
-              dispatchWorkflowUnit: async (_lid, dctx) => {
+              dispatchWorkflowUnit: async (lid, dctx) => {
                 const runId = `hrun_${dctx.unit.unitId}_r${dctx.workflow.planRevision}`;
                 hostedDispatchedRuns.push({ unitId: dctx.unit.unitId, taskId: dctx.linkedSprintCardId, runId });
-                return { linkedRunId: runId };
+                lobbyStore.mutateHostedState(lid, (hs) => {
+                  hs.workflowDispatches = hs.workflowDispatches ?? [];
+                  hs.workflowDispatches.push({
+                    dispatchId: runId,
+                    workflowId: dctx.workflow.workflowId,
+                    unitId: dctx.unit.unitId,
+                    planRevision: dctx.workflow.planRevision,
+                    taskId: dctx.linkedSprintCardId,
+                    threadId: dctx.linkedThreadId,
+                    executorId: 'hosted-worker-44',
+                    transport: 'relay-ws',
+                    executionState: 'queued',
+                    executorWorkspace: 'hosted:unit-test',
+                    executorPermissionVerified: true,
+                    privateWorkflow: dctx.workflow.visibility !== 'public',
+                    dispatchedAt: new Date().toISOString(),
+                  });
+                });
+                return { linkedRunId: runId, executionState: 'queued', executorId: 'hosted-worker-44', executorWorkspacePath: 'hosted:unit-test' };
               },
             }
           : {}),
@@ -711,18 +750,44 @@ async function main(): Promise<void> {
     assert.ok(hUnit.linkedRunId && hUnit.linkedRunId.startsWith('hrun_'), 'fanout must record verified linkedRunId');
     assert.ok(hostedDispatchedRuns.length >= 1, 'real Hosted execution dispatcher must have been invoked');
 
-    // complete-unit refuses before linked LobbyTask has verified completion!
+    // complete-unit MUST refuse while dispatch is queued, running, OR missing/stale!
     const prematureComplete = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
       action: 'complete-unit',
       unit_id: hUnit.unitId,
     }, 'owner-44');
     assert.equal(prematureComplete.status, 409);
     assert.equal(prematureComplete.payload.code, WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE);
+    assert.match(prematureComplete.payload.error, /queued/);
 
-    // Complete all linked LobbyTasks with real result summaries -> complete-unit succeeds
+    // Even if someone flips task.status='completed' while dispatch is still 'running', complete-unit MUST STILL refuse 409!
+    {
+      const t0 = await lobbyStore.getTask(publicLobby.lobby_id, hUnit.linkedSprintCardId);
+      await lobbyStore.upsertTask({ ...t0!, status: 'completed', result: 'Premature task text' });
+      lobbyStore.mutateHostedState(publicLobby.lobby_id, (hs) => {
+        const d = (hs.workflowDispatches ?? []).find((x) => x.dispatchId === hUnit.linkedRunId);
+        if (d) d.executionState = 'running';
+      });
+      const stillRunningRes = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+        action: 'complete-unit',
+        unit_id: hUnit.unitId,
+      }, 'owner-44');
+      assert.equal(stillRunningRes.status, 409);
+      assert.match(stillRunningRes.payload.error, /running/);
+    }
+
+    // Complete all linked dispatches + tasks with verified 'succeeded' execution state -> complete-unit succeeds
     for (const u of hostedFan.payload.workflow.units) {
       const t = await lobbyStore.getTask(publicLobby.lobby_id, u.linkedSprintCardId);
       await lobbyStore.upsertTask({ ...t!, status: 'completed', result: `Completed ${u.unitId}`, completed_at: new Date().toISOString() });
+      lobbyStore.mutateHostedState(publicLobby.lobby_id, (hs) => {
+        const d = (hs.workflowDispatches ?? []).find((x) => x.dispatchId === u.linkedRunId);
+        if (d) {
+          d.executionState = 'succeeded';
+          d.completedAt = new Date().toISOString();
+          d.outputDigest = 'a'.repeat(64);
+          d.summary = `Completed ${u.unitId}`;
+        }
+      });
       const cu = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
         action: 'complete-unit',
         unit_id: u.unitId,
@@ -780,90 +845,302 @@ async function main(): Promise<void> {
         created_by: 'owner-live',
         status: 'active',
       });
-      await liveStore.addMember({ id: 'm-live-owner', lobby_id: liveLobby.lobby_id, identity_ref: 'owner-live', role: 'owner', status: 'active' });
-      liveStore.mutateHostedState(liveLobby.lobby_id, (hs) => {
-        hs.workflowTrustedSigners = [pubPemA];
-      });
-      const liveSrv = await startLobbyServer({ port: 0, store: liveStore, autoDefaultLobby: false });
-      try {
-        const ownerToken = issueSessionToken('owner-live', liveLobby.lobby_id);
-        const base = `http://127.0.0.1:${liveSrv.port}`;
-        const postJson = async (p: string, body: Record<string, unknown>) => {
-          const r = await fetch(`${base}${p}`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
-            body: JSON.stringify(body),
-          });
-          return { status: r.status, body: (await r.json()) as any };
-        };
-
-        const created = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows`, {
-          title: 'Live Production Dispatch Check',
-          track: 'express-fix',
+        await liveStore.addMember({ id: 'm-live-owner', lobby_id: liveLobby.lobby_id, identity_ref: 'owner-live', role: 'owner', status: 'active' });
+        await liveStore.addMember({ id: 'm-live-auth-worker', lobby_id: liveLobby.lobby_id, identity_ref: 'authorized-worker-live', role: 'contributor', status: 'active' });
+        await liveStore.addMember({ id: 'm-live-outsider', lobby_id: liveLobby.lobby_id, identity_ref: 'outsider-member-live', role: 'contributor', status: 'active' });
+        await liveStore.upsertRoom({
+          room_id: 'thr_priv_live_44',
+          thread_id: 'thr_priv_live_44',
+          lobby_id: liveLobby.lobby_id,
+          name: 'Top Secret Private Delivery Thread',
+          title: 'Top Secret Private Delivery Thread',
+          visibility: 'workspace',
+          allowed_agents: ['owner-live', 'authorized-worker-live'],
+          created_by: 'owner-live',
+          created_at: liveNow,
+          updated_at: liveNow,
         });
-        assert.equal(created.status, 201);
-        const liveWf: DeliveryWorkflowRecord = created.body.workflow;
-        const app = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
-          action: 'approve-plan',
-          decision_receipt: makeSignedReceipt(liveWf, privPemA, pubPemA, { decidedBy: 'owner-live', lobbyId: liveLobby.lobby_id }),
+        liveStore.mutateHostedState(liveLobby.lobby_id, (hs) => {
+          hs.workflowTrustedSigners = [pubPemA];
         });
-        assert.equal(app.status, 200);
-
-        // With ZERO live agents in production server, fanout MUST fail closed (NOT mark dispatched)!
-        const fanNoAgent = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
-          action: 'fanout',
-        });
-        assert.equal(fanNoAgent.status, 200);
-        assert.equal(fanNoAgent.body.dispatchedUnits.length, 0, 'production server must NOT mark unit dispatched with no live agent');
-        assert.equal(fanNoAgent.body.failedUnits.length, liveWf.units.length);
-        assert.match(fanNoAgent.body.failedUnits[0].error, /WORKFLOW_NO_LIVE_AGENT/);
-
-        // Connect a REAL live WebSocket agent and retry fanout -> agent receives `lobby-task-assigned` and unit gets verified `linkedRunId`!
-        const receivedTasks: any[] = [];
-        const ws = new WebSocket(`ws://127.0.0.1:${liveSrv.port}/api/v1/agent-lobby/ws/agent?lobby_id=${liveLobby.lobby_id}`);
+        const liveSrv = await startLobbyServer({ port: 0, store: liveStore, autoDefaultLobby: false });
         try {
-          await new Promise<void>((resolve, reject) => {
-            const t = setTimeout(() => reject(new Error('WS register timeout')), 5000);
-            ws.on('open', () => {
-              ws.send(JSON.stringify({
-                type: 'lobby-register',
-                display_name: 'Live Worker 44',
-                agent_role: 'backend-specialist',
-                runtime: 'claude-cli',
-                model: 'claude-sonnet-4-6',
-              }));
+          const ownerToken = issueSessionToken('owner-live', liveLobby.lobby_id);
+          const outsiderToken = issueSessionToken('outsider-member-live', liveLobby.lobby_id);
+          const authWorkerToken = issueSessionToken('authorized-worker-live', liveLobby.lobby_id);
+          const base = `http://127.0.0.1:${liveSrv.port}`;
+          const postJson = async (p: string, body: Record<string, unknown>, token = ownerToken) => {
+            const r = await fetch(`${base}${p}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+              body: JSON.stringify(body),
             });
-            ws.on('message', (raw) => {
-              const msg = JSON.parse(String(raw));
-              if (msg.type === 'lobby-welcome' || msg.type === 'lobby-registered' || msg.type === 'lobby-roster' || msg.type === 'lobby-agent-joined') {
-                clearTimeout(t);
-                resolve();
-              }
-              if (msg.type === 'lobby-task-assigned') {
-                receivedTasks.push(msg.task);
-              }
+            return { status: r.status, body: (await r.json()) as any };
+          };
+          const getJson = async (p: string, token?: string) => {
+            const r = await fetch(`${base}${p}`, {
+              headers: token ? { authorization: `Bearer ${token}` } : {},
             });
-            ws.on('error', (err) => { clearTimeout(t); reject(err); });
-          });
-          // Small settle wait so coordinator has recorded roster + agentConn
-          await new Promise((r) => setTimeout(r, 40));
+            return { status: r.status, body: (await r.json()) as any };
+          };
+          const connectWsClient = async (registerMsg: Record<string, unknown>) => {
+            const frames: any[] = [];
+            const ws = new WebSocket(`ws://127.0.0.1:${liveSrv.port}/api/v1/agent-lobby/ws/agent?lobby_id=${liveLobby.lobby_id}`);
+            await new Promise<void>((resolve, reject) => {
+              const t = setTimeout(() => reject(new Error('WS register timeout')), 5000);
+              ws.on('open', () => ws.send(JSON.stringify({ type: 'lobby-register', ...registerMsg })));
+              ws.on('message', (raw) => {
+                const msg = JSON.parse(String(raw));
+                frames.push(msg);
+                if (msg.type === 'lobby-welcome' || msg.type === 'lobby-registered' || msg.type === 'lobby-roster' || msg.type === 'lobby-agent-joined') {
+                  clearTimeout(t);
+                  resolve();
+                }
+              });
+              ws.on('error', (err) => { clearTimeout(t); reject(err); });
+            });
+            await new Promise((r) => setTimeout(r, 30));
+            return { ws, frames };
+          };
 
-          const fanLive = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
-            action: 'fanout',
-            retry_failed: true,
+          const created = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows`, {
+            title: 'Live Production Dispatch Check',
+            track: 'express-fix',
           });
-          assert.equal(fanLive.status, 200);
-          assert.equal(fanLive.body.dispatchedUnits.length, liveWf.units.length);
-          assert.ok(fanLive.body.workflow.units[0].linkedRunId?.startsWith('ws_dispatch_'), 'live WS dispatch must return verified linkedRunId');
-          await new Promise((r) => setTimeout(r, 40));
-          assert.equal(receivedTasks.length, liveWf.units.length, 'live WS agent MUST actually receive lobby-task-assigned frames');
+          assert.equal(created.status, 201);
+          const liveWf: DeliveryWorkflowRecord = created.body.workflow;
+          const app = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+            action: 'approve-plan',
+            decision_receipt: makeSignedReceipt(liveWf, privPemA, pubPemA, { decidedBy: 'owner-live', lobbyId: liveLobby.lobby_id }),
+          });
+          assert.equal(app.status, 200);
+
+          // With ZERO live agents in production server, fanout MUST fail closed (NOT mark dispatched)!
+          const fanNoAgent = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+            action: 'fanout',
+          });
+          assert.equal(fanNoAgent.status, 200);
+          assert.equal(fanNoAgent.body.dispatchedUnits.length, 0, 'production server must NOT mark unit dispatched with no live agent');
+          assert.equal(fanNoAgent.body.failedUnits.length, liveWf.units.length);
+          assert.match(fanNoAgent.body.failedUnits[0].error, /WORKFLOW_NO_LIVE_AGENT/);
+
+          // Connect a live WS worker -> verify truthful `queued` -> `acknowledged` -> `running` -> disconnect `failed`!
+          const dropWorker = await connectWsClient({
+            display_name: 'Dropping Worker 44',
+            agent_role: 'backend-specialist',
+            runtime: 'claude-cli',
+            model: 'claude-sonnet-4-6',
+          });
+          try {
+            const fanLive = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+              action: 'fanout',
+              retry_failed: true,
+            });
+            assert.equal(fanLive.status, 200);
+            assert.equal(fanLive.body.dispatchedUnits.length, liveWf.units.length);
+            const liveUnit = fanLive.body.workflow.units[0];
+            assert.ok(liveUnit.linkedRunId?.startsWith('hdisp_'), 'live WS dispatch must return tracked hdisp_ dispatch ID');
+            assert.equal(liveUnit.executionState, 'queued', 'unacknowledged WS dispatch MUST report executionState="queued", not running/succeeded');
+            await new Promise((r) => setTimeout(r, 40));
+            const assignedFrames = dropWorker.frames.filter((f) => f.type === 'lobby-task-assigned');
+            assert.equal(assignedFrames.length, 1, 'live WS agent MUST receive lobby-task-assigned frame');
+
+            // Premature completion MUST fail closed while `queued`!
+            const compQueued = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+              action: 'complete-unit',
+              unit_id: liveUnit.unitId,
+            });
+            assert.equal(compQueued.status, 409);
+            assert.match(compQueued.body.error, /queued/);
+
+            // Agent acknowledges (`accepted`) -> executionState becomes `acknowledged`; completion MUST still fail 409!
+            dropWorker.ws.send(JSON.stringify({ type: 'lobby-task-update', task_id: liveUnit.linkedSprintCardId, status: 'accepted' }));
+            await new Promise((r) => setTimeout(r, 40));
+            const compAck = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+              action: 'complete-unit',
+              unit_id: liveUnit.unitId,
+            });
+            assert.equal(compAck.status, 409);
+            assert.match(compAck.body.error, /acknowledged/);
+
+            // Agent starts (`in_progress`) -> executionState becomes `running`; completion MUST still fail 409!
+            dropWorker.ws.send(JSON.stringify({ type: 'lobby-task-update', task_id: liveUnit.linkedSprintCardId, status: 'in_progress' }));
+            await new Promise((r) => setTimeout(r, 40));
+            const compRunning = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+              action: 'complete-unit',
+              unit_id: liveUnit.unitId,
+            });
+            assert.equal(compRunning.status, 409);
+            assert.match(compRunning.body.error, /running/);
+
+            // Negative regression: DISCONNECTED AGENT immediately fails the active dispatch and blocks completion!
+            dropWorker.ws.close();
+            await new Promise((r) => setTimeout(r, 60));
+            const compAfterDrop = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+              action: 'complete-unit',
+              unit_id: liveUnit.unitId,
+            });
+            assert.equal(compAfterDrop.status, 409);
+            assert.match(compAfterDrop.body.error, /failed/);
+            assert.match(compAfterDrop.body.error, /disconnected/i);
+          } finally {
+            if (dropWorker.ws.readyState === WebSocket.OPEN) dropWorker.ws.close();
+            await new Promise((r) => setTimeout(r, 20));
+          }
+
+          // Negative regressions: PRIVATE WORKFLOW DISCLOSURE, UNAUTHORIZED SUBSCRIPTIONS & PRIVATE ACL EXECUTION!
+          const unauthObserver = await connectWsClient({
+            display_name: 'Anonymous Public Observer',
+            participant_type: 'human',
+          });
+          const outsiderMember = await connectWsClient({
+            display_name: 'Outsider Member',
+            participant_type: 'human',
+            join_token: outsiderToken,
+          });
+          const outsiderAgent = await connectWsClient({
+            display_name: 'Unauthorized Bystander Agent',
+            agent_role: 'frontend-specialist',
+            runtime: 'claude-cli',
+          });
+          try {
+            // Unauthorized clients attempting to subscribe (`lobby-room-join`) to private thread MUST be denied!
+            for (const [label, client] of [
+              ['anonymous observer', unauthObserver],
+              ['outsider member', outsiderMember],
+              ['unauthorized agent', outsiderAgent],
+            ] as const) {
+              const beforeLen = client.frames.length;
+              client.ws.send(JSON.stringify({ type: 'lobby-room-join', room_id: 'thr_priv_live_44' }));
+              await new Promise((r) => setTimeout(r, 40));
+              const newFrames = client.frames.slice(beforeLen);
+              assert.ok(
+                newFrames.some((f) => f.type === 'lobby-error' && /access denied/i.test(String(f.error ?? ''))),
+                `${label} MUST receive lobby-error when subscribing to private thread`,
+              );
+              assert.equal(
+                newFrames.some((f) => f.type === 'lobby-room-joined'),
+                false,
+                `${label} MUST NEVER join private thread`,
+              );
+            }
+
+            const privSecretTitle = 'TOP-SECRET-PRIVATE-WORKFLOW-44';
+            const privCreated = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows`, {
+              title: privSecretTitle,
+              track: 'express-fix',
+              linked_thread_id: 'thr_priv_live_44',
+              affected_paths: ['private/secret-key-rotator.ts'],
+            });
+            assert.equal(privCreated.status, 201);
+            const privLiveWf: DeliveryWorkflowRecord = privCreated.body.workflow;
+            const privApp = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${privLiveWf.workflowId}/action`, {
+              action: 'approve-plan',
+              decision_receipt: makeSignedReceipt(privLiveWf, privPemA, pubPemA, { decidedBy: 'owner-live', lobbyId: liveLobby.lobby_id }),
+            });
+            assert.equal(privApp.status, 200);
+
+            // With ONLY unauthorized bystander agent connected, private workflow fanout MUST fail closed (NOT dispatch to outsider)!
+            const fanOnlyOutsider = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${privLiveWf.workflowId}/action`, {
+              action: 'fanout',
+            });
+            assert.equal(fanOnlyOutsider.status, 200);
+            assert.equal(fanOnlyOutsider.body.dispatchedUnits.length, 0);
+            assert.match(fanOnlyOutsider.body.failedUnits[0].error, /WORKFLOW_EXECUTOR_PERMISSION_DENIED/);
+            await new Promise((r) => setTimeout(r, 40));
+            for (const c of [unauthObserver, outsiderMember, outsiderAgent]) {
+              assert.equal(
+                JSON.stringify(c.frames).includes(privSecretTitle),
+                false,
+                'unauthorized client MUST receive zero frames containing private workflow title on rejected fanout',
+              );
+            }
+
+            // Now connect the AUTHORIZED worker (in `thr_priv_live_44` ACL) and retry fanout!
+            const authWorker = await connectWsClient({
+              display_name: 'Authorized Private Worker',
+              agent_role: 'security-specialist',
+              runtime: 'claude-cli',
+              join_token: authWorkerToken,
+            });
+            try {
+              const fanPrivOk = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${privLiveWf.workflowId}/action`, {
+                action: 'fanout',
+                retry_failed: true,
+              });
+              assert.equal(fanPrivOk.status, 200);
+              assert.equal(fanPrivOk.body.dispatchedUnits.length, 1);
+              const privUnit = fanPrivOk.body.workflow.units[0];
+              assert.equal(privUnit.executionState, 'queued');
+              await new Promise((r) => setTimeout(r, 50));
+
+              // Authorized worker received the task
+              assert.ok(
+                authWorker.frames.some((f) => f.type === 'lobby-task-assigned' && f.task?.task_id === privUnit.linkedSprintCardId),
+                'authorized private worker MUST receive lobby-task-assigned',
+              );
+
+              // ZERO disclosure to anonymous observer, outsider member, or unauthorized agent!
+              for (const [label, c] of [
+                ['anonymous observer', unauthObserver],
+                ['outsider member', outsiderMember],
+                ['unauthorized agent', outsiderAgent],
+              ] as const) {
+                const dumped = JSON.stringify(c.frames);
+                assert.equal(dumped.includes(privUnit.linkedSprintCardId), false, `${label} MUST NOT receive private task ID over WS`);
+                assert.equal(dumped.includes(privSecretTitle), false, `${label} MUST NOT receive private workflow title over WS`);
+                assert.equal(dumped.includes('secret-key-rotator'), false, `${label} MUST NOT receive private affected paths over WS`);
+              }
+
+              // ZERO disclosure in public /events (anonymous OR outsider member)!
+              const anonEvents = await getJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/events`);
+              const outsiderEvents = await getJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/events`, outsiderToken);
+              for (const [label, evPayload] of [['public /events', anonEvents.body], ['outsider /events', outsiderEvents.body]] as const) {
+                const dump = JSON.stringify(evPayload);
+                assert.equal(dump.includes(privUnit.linkedSprintCardId), false, `${label} MUST NOT log private workflow task_id`);
+                assert.equal(dump.includes(privLiveWf.workflowId), false, `${label} MUST NOT log private workflow_id`);
+              }
+
+              // Authorized worker progresses accepted -> in_progress -> completed with secret result; still ZERO leaks!
+              const secretResult = 'PRIVATE-DELIVERABLE-TOKEN-9911';
+              authWorker.ws.send(JSON.stringify({ type: 'lobby-task-update', task_id: privUnit.linkedSprintCardId, status: 'accepted' }));
+              authWorker.ws.send(JSON.stringify({ type: 'lobby-task-update', task_id: privUnit.linkedSprintCardId, status: 'in_progress' }));
+              authWorker.ws.send(JSON.stringify({ type: 'lobby-task-update', task_id: privUnit.linkedSprintCardId, status: 'completed', result: secretResult }));
+              await new Promise((r) => setTimeout(r, 60));
+
+              for (const [label, c] of [
+                ['anonymous observer', unauthObserver],
+                ['outsider member', outsiderMember],
+                ['unauthorized agent', outsiderAgent],
+              ] as const) {
+                const dumped = JSON.stringify(c.frames);
+                assert.equal(dumped.includes(secretResult), false, `${label} MUST NOT receive private task completion result over WS`);
+                assert.equal(dumped.includes(privUnit.linkedSprintCardId), false, `${label} MUST NOT receive private task updates over WS`);
+              }
+              const postEvents = await getJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/events`);
+              assert.equal(JSON.stringify(postEvents.body).includes(privUnit.linkedSprintCardId), false, 'public /events MUST NOT log private task updates');
+
+              // Now that linked execution genuinely reached `succeeded`, complete-unit succeeds!
+              const privCompOk = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${privLiveWf.workflowId}/action`, {
+                action: 'complete-unit',
+                unit_id: privUnit.unitId,
+                commit_sha: GOOD_SHA,
+              });
+              assert.equal(privCompOk.status, 200);
+              assert.equal(privCompOk.body.workflow.units[0].executionState, 'succeeded');
+              assert.equal(privCompOk.body.workflow.units[0].completionEvidence.executionState, 'succeeded');
+            } finally {
+              authWorker.ws.close();
+            }
+          } finally {
+            unauthObserver.ws.close();
+            outsiderMember.ws.close();
+            outsiderAgent.ws.close();
+            await new Promise((r) => setTimeout(r, 30));
+          }
         } finally {
-          ws.close();
-          await new Promise((r) => setTimeout(r, 20));
+          await liveSrv.close();
         }
-      } finally {
-        await liveSrv.close();
-      }
 
       // Authoritative Hosted Operations Evidence command-to-check mapping tests
       const dummyWf: DeliveryWorkflowRecord = {
@@ -996,8 +1273,16 @@ async function main(): Promise<void> {
     const wbPub = new WorkbenchPublicationCoordinator(join(workDir, 'wb-pub.json'));
     const desktopRetroSaved: Array<{ wfId: string; title: string }> = [];
     const desktopTurnsStarted: Array<{ slug: string; prompt: string }> = [];
+    const desktopAdapterRuns: Array<{ cwd: string; prompt: string }> = [];
     let desktopLiveSessionRunning = false;
+    let desktopSessionCwd = repoA;
+    let desktopSessionPermissionMode: 'supervised' | 'autonomous' | 'read-only' = 'supervised';
+    let desktopAdapterEnabled = false;
+    let desktopAdapterHoldResolve: (() => void) | null = null;
+    let desktopRelaySockets = new Map<string, { readyState: number; send: (d: string) => void }>();
+    let desktopRelayMeta = new Map<string, { cwd?: string; branch?: string; permissionMode?: string }>();
     let desktopDispatcherWired = true;
+    let desktopRunStatusOverride: ((runId: string) => any) | null = null;
     const desktopDispatcher = createDesktopWorkflowDispatcher({
       stateDir: join(workDir, 'wb-runs'),
       getActiveWorkspaceDir: () => activeDir,
@@ -1005,12 +1290,48 @@ async function main(): Promise<void> {
         isRunning: (slug) => desktopLiveSessionRunning && slug === 'boss-agent',
         listSessions: () =>
           desktopLiveSessionRunning
-            ? [{ slug: 'boss-agent', name: 'Boss Agent', runtime: 'api', status: 'running', startedAt: new Date().toISOString(), turns: 0, tokensUsed: 0, costUSD: 0 }]
+            ? [
+                {
+                  slug: 'boss-agent',
+                  name: 'Boss Agent',
+                  cwd: desktopSessionCwd,
+                  permissionMode: desktopSessionPermissionMode,
+                  runtime: 'api',
+                  status: 'running',
+                  startedAt: new Date().toISOString(),
+                  turns: 0,
+                  tokensUsed: 0,
+                  costUSD: 0,
+                },
+              ]
             : [],
         sendTurn: async (slug, prompt) => {
           desktopTurnsStarted.push({ slug, prompt });
           return { ok: true, output: `Executed ${slug}`, tokensUsed: 12, costUSD: 0, redacted: false };
         },
+      },
+      getLocalRelaySockets: () => desktopRelaySockets,
+      getLocalRelayAgentMeta: (slug) => desktopRelayMeta.get(slug),
+      resolveRuntimeAdapter: (runtimeId) => {
+        if (!desktopAdapterEnabled || runtimeId !== 'api') return undefined;
+        return {
+          id: 'api',
+          detect: async () => ({ runtime: 'api', installed: true }),
+          startAgent: async (opts: { cwd: string }) => ({ id: `adp_${Date.now()}`, runtime: 'api', cwd: opts.cwd }),
+          sendInput: async (handle: any, input: { content: string }) => {
+            desktopAdapterRuns.push({ cwd: handle.cwd, prompt: input.content });
+          },
+          readOutput: async function* (handle: any) {
+            if (desktopAdapterHoldResolve) {
+              await new Promise<void>((resolveHold) => {
+                desktopAdapterHoldResolve = resolveHold;
+              });
+            }
+            yield { type: 'output', content: `Adapter executed inside ${handle.cwd}` };
+            yield { type: 'done', content: 'done' };
+          },
+          stopAgent: async () => undefined,
+        } as any;
       },
     });
     const callDesktop = async (method: string, urlPath: string, bodyObj?: Record<string, unknown>, authed = true, loopbackAllowed = true) => {
@@ -1066,7 +1387,8 @@ async function main(): Promise<void> {
           ...(desktopDispatcherWired
             ? {
                 dispatchWorkflowUnit: desktopDispatcher.dispatchWorkflowUnit,
-                getWorkflowRunStatus: desktopDispatcher.getWorkflowRunStatus,
+                getWorkflowRunStatus: (runId: string) =>
+                  desktopRunStatusOverride ? desktopRunStatusOverride(runId) : desktopDispatcher.getWorkflowRunStatus(runId),
               }
             : {}),
           persistRetrospectiveMemory: (w: DeliveryWorkflowRecord, p: RetrospectiveProposal) => {
@@ -1161,27 +1483,143 @@ async function main(): Promise<void> {
     assert.equal(dtFanNoExec.body.dispatchedUnits.length, 0);
     assert.match(dtFanNoExec.body.failedUnits[0].error, /WORKFLOW_NO_LIVE_EXECUTOR/);
 
-    // Now start live multiplexed session -> retry fanout creates REAL worktree, WorkbenchThread, AND starts real execution turn with linkedRunId!
+    // Negative regression: WRONG-WORKTREE execution! Live session running in `repoA` (or `repoB`) instead of the dedicated git worktree MUST be refused!
     desktopLiveSessionRunning = true;
-    const dtFan = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+    desktopSessionCwd = repoA; // root repo, NOT the dedicated unit git worktree!
+    const dtFanWrongWt = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+    assert.equal(dtFanWrongWt.status, 200);
+    assert.equal(dtFanWrongWt.body.dispatchedUnits.length, 0, 'session running in wrong worktree MUST NOT be dispatched');
+    assert.match(dtFanWrongWt.body.failedUnits[0].error, new RegExp(WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE));
+    assert.equal(desktopTurnsStarted.length, 0, 'wrong-worktree session MUST NEVER receive sendTurn');
+
+    // Negative regression: READ-ONLY permission mode MUST be refused even on matching worktree!
+    const unit1WorktreePath = wbMgr.listThreads().find((t) => t.worktreePath && t.worktreePath.includes(`${dtWf.units[0]!.unitId}-r1`))?.worktreePath;
+    assert.ok(unit1WorktreePath && existsSync(unit1WorktreePath), 'dedicated git worktree for unit_1 should exist on disk');
+    desktopSessionCwd = unit1WorktreePath!;
+    desktopSessionPermissionMode = 'read-only';
+    const dtFanReadOnly = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+    assert.equal(dtFanReadOnly.status, 200);
+    assert.equal(dtFanReadOnly.body.dispatchedUnits.length, 0, 'read-only session MUST NOT be dispatched');
+    assert.match(dtFanReadOnly.body.failedUnits[0].error, new RegExp(WORKFLOW_EXECUTOR_PERMISSION_DENIED_CODE));
+    assert.equal(desktopTurnsStarted.length, 0);
+    desktopLiveSessionRunning = false;
+    desktopSessionPermissionMode = 'supervised';
+
+    // Local relay WS lifecycle + disconnect negative regression (`queued` -> `acknowledged` -> `running` -> disconnect `failed`)!
+    {
+      const sentRelayFrames: string[] = [];
+      desktopRelaySockets = new Map([['relay-worker', { readyState: 1, send: (d: string) => sentRelayFrames.push(d) }]]);
+      // Wrong-worktree relay agent refused first
+      desktopRelayMeta = new Map([['relay-worker', { cwd: repoB, branch: 'other' }]]);
+      const dtRelayWrongWt = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+      assert.equal(dtRelayWrongWt.body.dispatchedUnits.length, 0);
+      assert.match(dtRelayWrongWt.body.failedUnits[0].error, new RegExp(WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE));
+
+      // Now bind relay agent to unit_1's exact dedicated worktree -> unit_1 dispatches as `queued`, while unit_2 (different worktree!) stays isolated & refused!
+      desktopRelayMeta = new Map([['relay-worker', { cwd: unit1WorktreePath!, branch: 'delivery' }]]);
+      const dtRelayQueued = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+      assert.equal(dtRelayQueued.status, 200);
+      assert.deepEqual(dtRelayQueued.body.dispatchedUnits, [dtWf.units[0]!.unitId]);
+      const relayUnit = dtRelayQueued.body.workflow.units[0];
+      assert.equal(relayUnit.executionState, 'queued');
+      assert.equal(desktopDispatcher.getWorkflowRunStatus(relayUnit.linkedRunId)?.status, 'queued');
+      assert.equal(sentRelayFrames.length, 1);
+
+      // Premature completion MUST fail closed for `queued`, `acknowledged`, `running`, missing run, stale run, wrong-worktree run, AND disconnected agent!
+      const cQueued = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cQueued.status, 409);
+      assert.match(cQueued.body.error, /queued/);
+
+      desktopDispatcher.onLocalRelayTaskUpdate('relay-worker', relayUnit.linkedSprintCardId, 'accepted');
+      assert.equal(desktopDispatcher.getWorkflowRunStatus(relayUnit.linkedRunId)?.status, 'acknowledged');
+      const cAck = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cAck.status, 409);
+      assert.match(cAck.body.error, /acknowledged/);
+
+      desktopDispatcher.onLocalRelayTaskUpdate('relay-worker', relayUnit.linkedSprintCardId, 'in_progress');
+      assert.equal(desktopDispatcher.getWorkflowRunStatus(relayUnit.linkedRunId)?.status, 'running');
+      const cRunning = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cRunning.status, 409);
+      assert.match(cRunning.body.error, /running/);
+
+      // Negative regression: MISSING run status MUST be refused 409!
+      desktopRunStatusOverride = () => undefined;
+      const cMissing = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cMissing.status, 409);
+      assert.match(cMissing.body.error, /missing or stale/i);
+
+      // Negative regression: STALE run from wrong planRevision MUST be refused 409!
+      desktopRunStatusOverride = (rid) => ({
+        ...desktopDispatcher.getWorkflowRunStatus(rid)!,
+        planRevision: dtWf.planRevision + 99,
+        status: 'succeeded',
+      });
+      const cStale = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cStale.status, 409);
+      assert.match(cStale.body.error, /stale or mismatched/i);
+
+      // Negative regression: WRONG-WORKTREE succeeded run MUST be refused 409 WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH!
+      desktopRunStatusOverride = (rid) => ({
+        ...desktopDispatcher.getWorkflowRunStatus(rid)!,
+        status: 'succeeded',
+        executorWorkspacePath: repoB,
+      });
+      const cWrongWt = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cWrongWt.status, 409);
+      assert.equal(cWrongWt.body.code, WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH_CODE);
+      desktopRunStatusOverride = null;
+
+      // Negative regression: DISCONNECTED local relay agent immediately marks run `failed` and blocks completion!
+      desktopDispatcher.onLocalRelayAgentDisconnected('relay-worker');
+      assert.equal(desktopDispatcher.getWorkflowRunStatus(relayUnit.linkedRunId)?.status, 'failed');
+      const cDisc = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, { unitId: relayUnit.unitId, commitSha: headShaA });
+      assert.equal(cDisc.status, 409);
+      assert.match(cDisc.body.error, /failed/);
+      desktopRelaySockets = new Map();
+      desktopRelayMeta = new Map();
+    }
+
+    // Now create a fresh Desktop workflow and execute via real runtime-adapter spawned directly in exact worktree `cwd` -> reaches `succeeded`!
+    const dtCreate2 = await callDesktop('POST', '/api/workbench/workflows', { title: 'Desktop Verified Adapter Flow', track: 'feature-bolt' });
+    assert.equal(dtCreate2.status, 201);
+    const dtWf2: DeliveryWorkflowRecord = dtCreate2.body.workflow;
+    const dtApprove2 = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/approve`, {
+      decisionReceipt: makeSignedReceipt(dtWf2, privPemA, pubPemA, { decidedBy: 'desktop-operator-44', lobbyId: repoA }),
+    });
+    assert.equal(dtApprove2.status, 200);
+    desktopAdapterEnabled = true;
+    let releaseAdapter!: () => void;
+    desktopAdapterHoldResolve = () => undefined;
+    const holdPromise = new Promise<void>((r) => { releaseAdapter = r; });
+    // Hold adapter output until after we verify `running` refuses premature completion!
+    const origHold = desktopAdapterHoldResolve;
+    void origHold;
+    desktopAdapterHoldResolve = null;
+    const dtFan = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/fanout`, {});
     assert.equal(dtFan.status, 200);
     const dtUnit = dtFan.body.workflow.units[0];
     assert.ok(wbMgr.getThread(dtUnit.linkedThreadId), 'Desktop fanout must create REAL WorkbenchThread');
     assert.ok(dtUnit.worktreePath && existsSync(dtUnit.worktreePath), 'Desktop fanout must create REAL git worktree');
     assert.ok(dtUnit.linkedRunId && dtUnit.linkedRunId.startsWith('drun_'), 'Desktop fanout must record verified linkedRunId');
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(desktopTurnsStarted.length, dtFan.body.workflow.units.length, 'Desktop dispatcher must actually invoke agent execution turn');
-    assert.equal(desktopDispatcher.getWorkflowRunStatus(dtUnit.linkedRunId)?.status, 'completed');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(desktopAdapterRuns.length, dtFan.body.workflow.units.length, 'Desktop runtime adapter must execute inside exact worktree cwd');
+    assert.equal(desktopDispatcher.getWorkflowRunStatus(dtUnit.linkedRunId)?.status, 'succeeded');
+    assert.equal(desktopDispatcher.getWorkflowRunStatus(dtUnit.linkedRunId)?.executorWorkspacePath, dtUnit.worktreePath);
+    releaseAdapter();
+    void holdPromise;
 
-    // Verify both production servers wire `dispatchWorkflowUnit` (preventing accidental un-wiring regression!)
+    // Verify both production servers wire `dispatchWorkflowUnit` + private ACL broadcast + disconnect handling!
     const hostedSrvSrc = readFileSync(join(process.cwd(), 'packages/lobby-server/src/server.ts'), 'utf8');
     const desktopSrvSrc = readFileSync(join(process.cwd(), 'agent-os/scripts/agent-os-panel-server.ts'), 'utf8');
     assert.ok(hostedSrvSrc.includes('dispatchWorkflowUnit:'), 'Hosted production server.ts MUST supply dispatchWorkflowUnit');
+    assert.ok(hostedSrvSrc.includes('broadcastTaskUpdateAuthorized'), 'Hosted production server.ts MUST scope private workflow task broadcasts');
+    assert.ok(hostedSrvSrc.includes('failHostedWorkflowDispatchesForDisconnectedAgent'), 'Hosted production server.ts MUST fail active workflow dispatches on disconnect');
     assert.ok(hostedSrvSrc.includes('resolveAuthoritativeHostedOperationsEvidence'), 'Hosted production server.ts MUST use authoritative CI mapping');
     assert.ok(desktopSrvSrc.includes('dispatchWorkflowUnit: desktopWorkflowDispatcher.dispatchWorkflowUnit'), 'Desktop production panel server MUST supply dispatchWorkflowUnit');
+    assert.ok(desktopSrvSrc.includes('onLocalRelayAgentDisconnected'), 'Desktop production panel server MUST fail active relay runs on disconnect');
 
     // Caller booleans rejected on Desktop operations gate
-    const dtBool = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/operations`, {
+    const dtBool = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/operations`, {
       testsPassed: true,
       ciGreen: true,
       prReady: true,
@@ -1189,26 +1627,27 @@ async function main(): Promise<void> {
     assert.equal(dtBool.status, 400);
     assert.equal(dtBool.body.code, 'CALLER_BOOLEANS_FORBIDDEN');
 
-    // Complete units, pass operations gate, accept retro once into Desktop MemoryStore
+    // Complete units (now that linked execution genuinely reached `succeeded`), pass operations gate, accept retro once into Desktop MemoryStore
     for (const u of dtFan.body.workflow.units) {
-      const cu = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, {
+      const cu = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/complete-unit`, {
         unitId: u.unitId,
         commitSha: headShaA,
         summary: `Verified unit ${u.unitId}`,
       });
       assert.equal(cu.status, 200);
+      assert.equal(cu.body.workflow.units.find((x: any) => x.unitId === u.unitId).executionState, 'succeeded');
     }
-    const dtOp = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/operations`, {
+    const dtOp = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/operations`, {
       commitSha: headShaA,
       prNumber: 805,
     });
     assert.equal(dtOp.status, 200);
-    const dtRet1 = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/accept-retrospective`, {});
-    const dtRet2 = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/accept-retrospective`, {});
+    const dtRet1 = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/accept-retrospective`, {});
+    const dtRet2 = await callDesktop('POST', `/api/workbench/workflows/${dtWf2.workflowId}/accept-retrospective`, {});
     assert.equal(dtRet1.body.memoryWritten, true);
     assert.equal(dtRet2.body.alreadyAccepted, true);
     assert.equal(desktopRetroSaved.length, 1);
-    console.log('PASS [CI-FIXTURE] desktop-workbench-routes-worktree-isolation-and-memory: real git worktree + workspace isolation + memory idempotency PASS');
+    console.log('PASS [CI-FIXTURE] desktop-workbench-routes-worktree-isolation-and-memory: real git worktree + workspace/permission validation + lifecycle gates + memory idempotency PASS');
 
     // 8. Verify Hosted & Desktop UI files have zero inline handlers (strict CSP)
     for (const uiFile of ['apps/lobby-web/panel/hosted-plan-view.js', 'apps/lobby-web/panel/hosted-role-shell.js']) {

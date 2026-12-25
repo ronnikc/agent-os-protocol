@@ -23,7 +23,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -55,6 +55,7 @@ import {
   type WorkbenchPermissionMode,
   type WorkbenchThread,
   type WorkbenchWorkspaceMode,
+  type WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
 import {
   McpGatewayError,
@@ -133,9 +134,29 @@ export interface WorkbenchRouteDeps {
     linkedSprintCardId: string;
     worktreeBranch?: string;
     worktreePath?: string;
-  }) => Promise<{ linkedRunId: string }>;
-  /** Optional authoritative run-status inspector for Desktop workflow runs started via `dispatchWorkflowUnit`. */
-  getWorkflowRunStatus?: (runId: string) => { status: 'running' | 'completed' | 'failed'; error?: string; outputDigest?: string } | undefined;
+    permissionMode?: string;
+  }) => Promise<{
+    linkedRunId: string;
+    executionState?: WorkflowExecutionLifecycleState;
+    executorId?: string;
+    executorWorkspacePath?: string;
+  }>;
+  /** Required authoritative run-status inspector for Desktop workflow runs started via `dispatchWorkflowUnit`. */
+  getWorkflowRunStatus?: (runId: string) => {
+    runId: string;
+    workflowId: string;
+    unitId: string;
+    planRevision: number;
+    linkedThreadId: string;
+    linkedSprintCardId: string;
+    expectedWorkspacePath: string;
+    executorWorkspacePath: string;
+    executorPermissionVerified: boolean;
+    executorId?: string;
+    status: WorkflowExecutionLifecycleState;
+    error?: string;
+    outputDigest?: string;
+  } | undefined;
   /** Optional authoritative Desktop Operations Gate verifier (runs/inspects real test/CI/PR evidence for exact commitSha). */
   verifyDesktopOperationsEvidence?: (ctx: {
     workspaceDir: string;
@@ -1927,11 +1948,15 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
             const rid = entry.linkedRunId || (typeof c?.linkedRunId === 'string' ? c.linkedRunId : undefined);
             if (tid && rid && c && c.status !== 'failed') {
               const t = deps.manager.getThread(tid);
-              if (t) {
+              const rs = deps.getWorkflowRunStatus?.(rid);
+              if (t && rs && rs.status !== 'failed' && rs.workflowId === wfId && rs.unitId === unit.unitId && rs.planRevision === entry.planRevision) {
                 return {
                   linkedThreadId: t.threadId,
                   linkedSprintCardId: cardId,
                   linkedRunId: rid,
+                  executionState: rs.status,
+                  executorId: rs.executorId,
+                  executorWorkspacePath: rs.executorWorkspacePath,
                   worktreeBranch: t.branch ?? undefined,
                   worktreePath: t.worktreePath,
                 };
@@ -1987,6 +2012,9 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
               createdAt: new Date().toISOString(),
             });
             let linkedRunId = '';
+            let executionState: WorkflowExecutionLifecycleState = 'queued';
+            let executorId: string | undefined;
+            let executorWorkspacePath: string | undefined;
             try {
               const r = await deps.dispatchWorkflowUnit({
                 workflow: dctx.workflow,
@@ -1996,11 +2024,20 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
                 linkedSprintCardId: cardId,
                 worktreeBranch: thread.branch ?? undefined,
                 worktreePath: thread.worktreePath,
+                permissionMode: thread.permissionMode,
               });
               linkedRunId = String(r?.linkedRunId ?? '').trim();
+              if (r?.executionState) executionState = r.executionState;
+              if (r?.executorId) executorId = r.executorId;
+              if (r?.executorWorkspacePath) executorWorkspacePath = r.executorWorkspacePath;
               if (!linkedRunId) {
                 throw new Error(
                   `WORKFLOW_EXECUTION_NOT_STARTED: Desktop dispatcher did not return a verified execution run ID (linkedRunId) for unit "${unit.unitId}".`,
+                );
+              }
+              if (executionState === 'failed') {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_FAILED: Desktop dispatcher reported failed execution state for unit "${unit.unitId}".`,
                 );
               }
             } catch (dispatchErr) {
@@ -2017,6 +2054,7 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
                 scopeSummary: unit.scopeSummary,
                 idempotencyKey: dctx.idempotencyKey,
                 status: 'failed',
+                executionState: 'failed',
                 lastDispatchError: errMsg,
                 createdAt: new Date().toISOString(),
               });
@@ -2029,6 +2067,9 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
               planRevision: dctx.workflow.planRevision,
               linkedThreadId: thread.threadId,
               linkedRunId,
+              executionState,
+              executorId,
+              executorWorkspacePath,
               worktreeBranch: thread.branch ?? undefined,
               worktreePath: thread.worktreePath,
               title: unit.title,
@@ -2041,6 +2082,9 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
               linkedThreadId: thread.threadId,
               linkedSprintCardId: cardId,
               linkedRunId,
+              executionState,
+              executorId,
+              executorWorkspacePath,
               worktreeBranch: thread.branch ?? undefined,
               worktreePath: thread.worktreePath,
             };
@@ -2079,15 +2123,88 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
           sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Unit must be dispatched to a real Thread, Sprint card, and started execution run (linkedRunId) before completion.' }, 409, req);
           return true;
         }
-        const runStatus = deps.getWorkflowRunStatus?.(unit.linkedRunId);
-        if (runStatus && runStatus.status === 'failed') {
-          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: `Linked execution run "${unit.linkedRunId}" failed (${runStatus.error || 'execution error'}); unit cannot be marked completed.` }, 409, req);
+        if (!deps.getWorkflowRunStatus) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Desktop run-status inspector is not configured; cannot verify linked execution completion.' }, 409, req);
+          return true;
+        }
+        const runStatus = deps.getWorkflowRunStatus(unit.linkedRunId);
+        if (!runStatus) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: `Linked execution run "${unit.linkedRunId}" was not found (missing or stale run); unit cannot be marked completed.` }, 409, req);
+          return true;
+        }
+        if (
+          runStatus.workflowId !== wfId ||
+          runStatus.unitId !== unitId ||
+          runStatus.planRevision !== wf.planRevision ||
+          runStatus.linkedThreadId !== unit.linkedThreadId ||
+          runStatus.linkedSprintCardId !== unit.linkedSprintCardId
+        ) {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              error: `Linked execution run "${unit.linkedRunId}" does not match workflow "${wfId}" unit "${unitId}" planRevision ${wf.planRevision} (stale or mismatched run).`,
+            },
+            409,
+            req,
+          );
+          return true;
+        }
+        if (runStatus.status !== 'succeeded') {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              error: `Linked execution run "${unit.linkedRunId}" is in state "${runStatus.status}"${runStatus.error ? ` (${runStatus.error})` : ''}; unit cannot be marked completed until execution reaches "succeeded".`,
+            },
+            409,
+            req,
+          );
           return true;
         }
         const thread = deps.manager.getThread(unit.linkedThreadId);
         const card = readDesktopSprintCard(unit.linkedSprintCardId);
         if (!thread || !card) {
           sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Linked Desktop Thread or Sprint card not found on disk.' }, 409, req);
+          return true;
+        }
+        if (card.status === 'superseded' || Number(card.planRevision) !== wf.planRevision || card.linkedRunId !== unit.linkedRunId) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: `Linked Sprint card "${unit.linkedSprintCardId}" is stale or superseded.` }, 409, req);
+          return true;
+        }
+        const normalizeWsPath = (raw: string) => {
+          const r = resolve(raw);
+          let c = r;
+          try { if (existsSync(r)) c = realpathSync(r); } catch { /* keep resolved */ }
+          return process.platform === 'win32' ? c.toLowerCase() : c;
+        };
+        const expectedWorkDir = thread.workspaceMode === 'dedicated' ? thread.worktreePath : wsDir;
+        if (!runStatus.executorWorkspacePath || normalizeWsPath(runStatus.executorWorkspacePath) !== normalizeWsPath(expectedWorkDir)) {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH',
+              error: `Linked execution run "${unit.linkedRunId}" executed in "${runStatus.executorWorkspacePath || '(unknown)'}" instead of required thread workspace "${expectedWorkDir}".`,
+            },
+            409,
+            req,
+          );
+          return true;
+        }
+        if (!runStatus.executorPermissionVerified || String(thread.permissionMode ?? '').toLowerCase() === 'read-only') {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+              error: `Linked execution run "${unit.linkedRunId}" lacks verified workspace execution permissions.`,
+            },
+            409,
+            req,
+          );
           return true;
         }
         let verifiedSha = optString(body, 'commitSha', 64);
@@ -2114,10 +2231,14 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         const evidence: UnitExecutionEvidence = {
           verifiedBy: 'desktop-worktree',
           verifiedAt: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+          executionState: 'succeeded',
           linkedThreadId: thread.threadId,
           linkedSprintCardId: unit.linkedSprintCardId,
           linkedRunId: unit.linkedRunId,
-          ...(runStatus?.outputDigest ? { artifactDigest: runStatus.outputDigest } : {}),
+          ...(runStatus.executorId ? { executorId: runStatus.executorId } : {}),
+          executorWorkspacePath: runStatus.executorWorkspacePath,
+          executorPermissionVerified: true,
+          ...(runStatus.outputDigest ? { artifactDigest: runStatus.outputDigest } : {}),
           ...(verifiedSha ? { commitSha: verifiedSha } : {}),
           summary: optString(body, 'summary', 500) || `Verified Desktop Thread ${thread.threadId} (${thread.branch}, run=${unit.linkedRunId}).`,
         };
