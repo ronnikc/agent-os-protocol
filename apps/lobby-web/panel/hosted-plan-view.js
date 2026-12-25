@@ -256,7 +256,7 @@ export function renderPlanAndSprintsWorkspace(m) {
   } else if (subTab === 'workflows') {
     const trackBadges = [
       ['express-fix', 'Express Fix'],
-      ['prototype', 'Prototype'],
+      ['prototype', 'Prototype (Non-Production)'],
       ['feature-bolt', 'Feature Bolt'],
       ['production-release', 'Production Release'],
     ]
@@ -266,39 +266,94 @@ export function renderPlanAndSprintsWorkspace(m) {
       <div class="p39-hosted-banner">
         <div>
           <h3>Adaptive Delivery Workflows</h3>
-          <p>Choose a delivery track per Thread or Phase: Inception Brief → Plan Approval (<code>DecisionReceipt</code>) → Construction Fan-Out → Operations Gate &amp; Opt-In Sanitized Retrospective.</p>
+          <p>Repository-grounded Inception → Signed Plan Approval (<code>DecisionReceipt</code>) → Real Thread &amp; Sprint Fan-Out → Evidence-Backed Operations Gate &amp; Opt-In Sanitized Retrospective.</p>
           <div class="p39-hosted-actions" style="margin-top:0.5rem">${trackBadges}</div>
         </div>
         ${canCreate ? smBtn('new-workflow', '+ New Delivery Workflow', 'primary') : ''}
       </div>
-      <div class="p43-gantt-list">
+      <div class="p43-gantt-list" data-workflows-list>
         ${
           workflows.length
             ? workflows
                 .map((wf) => {
+                  if (wf.publicRedacted) {
+                    return `<article class="p43-phase-card" data-workflow-id="${esc(wf.workflowId)}" data-public-redacted="true">
+                      <div class="p43-phase-head">
+                        <div>
+                          <h4>Workflow ${esc(wf.workflowId)}</h4>
+                          <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · Units: ${esc(wf.completedUnitCount ?? 0)}/${esc(wf.unitCount ?? 0)}</p>
+                        </div>
+                        <div class="p39-hosted-actions">
+                          ${pill(label(wf.stage), wf.stage === 'completed' ? 'p39-pill-ok' : 'p39-pill-info')}
+                          ${pill('Public Summary (Redacted)', 'p39-pill-info')}
+                        </div>
+                      </div>
+                    </article>`;
+                  }
+                  const approvalStatus = wf.planApproval?.status || 'pending';
                   const approvalTone =
-                    wf.planApproval?.status === 'approved'
+                    approvalStatus === 'approved'
                       ? 'p39-pill-ok'
-                      : wf.planApproval?.status === 'invalidated'
+                      : approvalStatus === 'invalidated'
                         ? 'p39-pill-danger'
                         : 'p39-pill-warn';
-                  return `<article class="p43-phase-card" data-workflow-id="${esc(wf.workflowId)}">
+                  const units = Array.isArray(wf.units) ? wf.units : [];
+                  const hasFailedUnits = units.some((u) => u.status === 'failed');
+                  const wfAttr = `data-workflow-id="${esc(wf.workflowId)}"`;
+                  return `<article class="p43-phase-card" ${wfAttr}>
                     <div class="p43-phase-head">
                       <div>
                         <h4>${esc(wf.title)}</h4>
-                        <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · Units: ${esc((wf.units || []).length)}</p>
+                        <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · State Rev ${esc(wf.stateRevision ?? 1)} · Visibility: ${esc(wf.visibility || 'private')}</p>
+                        ${wf.planApprovalTermsDigest ? `<p class="p39-mono" style="font-size:11px">Approval terms_digest: <code>${esc(wf.planApprovalTermsDigest)}</code></p>` : ''}
                       </div>
                       <div class="p39-hosted-actions">
+                        ${wf.track === 'prototype' ? pill('Non-Production Prototype', 'p39-pill-warn') : ''}
                         ${pill(label(wf.stage), wf.stage === 'completed' ? 'p39-pill-ok' : 'p39-pill-info')}
-                        ${pill(`Plan: ${wf.planApproval?.status || 'pending'}`, approvalTone)}
+                        ${pill(`Plan: ${approvalStatus}`, approvalTone)}
                       </div>
                     </div>
-                    ${wf.planApproval?.invalidatedReason ? `<p role="alert" class="p39-muted">${esc(wf.planApproval.invalidatedReason)}</p>` : ''}
-                    ${wf.retrospective ? `<p class="p39-muted">Retrospective proposal: <strong>${wf.retrospective.accepted ? 'Saved (opt-in)' : 'Pending explicit opt-in'}</strong> · ${esc(wf.retrospective.sanitizedSummary)}</p>` : ''}
+                    ${wf.inception ? `<div class="p39-muted" style="margin:0.4rem 0">
+                      <p>${esc(wf.inception.repoSummary || '')}</p>
+                      ${wf.inception.affectedPaths?.length ? `<p class="p39-mono" style="font-size:11px">Paths: ${esc(wf.inception.affectedPaths.join(', '))}</p>` : ''}
+                      ${wf.inception.verificationCommands?.length ? `<p class="p39-mono" style="font-size:11px">Verify: ${esc(wf.inception.verificationCommands.join(' && '))}</p>` : ''}
+                    </div>` : ''}
+                    ${wf.planApproval?.invalidatedReason ? `<p role="alert" class="p39-muted"><strong>Scope Changed:</strong> ${esc(wf.planApproval.invalidatedReason)}</p>` : ''}
+                    <div class="p39-hosted-actions" style="margin:0.5rem 0;flex-wrap:wrap">
+                      ${canCreate ? smBtn('wf-edit-scope', 'Edit Scope', 'secondary', wfAttr) : ''}
+                      ${canManage && approvalStatus !== 'approved' ? smBtn('wf-approve-plan', 'Approve Plan (Receipt)', 'primary', wfAttr) : ''}
+                      ${canCreate && approvalStatus === 'approved' ? smBtn('wf-fanout', hasFailedUnits ? 'Retry / Dispatch Units' : 'Dispatch Fan-Out', 'primary', wfAttr) : ''}
+                      ${canCreate && approvalStatus === 'approved' ? smBtn('wf-operations', 'Evaluate Operations Gate', 'secondary', wfAttr) : ''}
+                    </div>
+                    ${units.length ? `<div class="p43-sprint-list" style="margin-top:0.4rem">
+                      ${units.map((u) => {
+                        const uAttr = `${wfAttr} data-unit-id="${esc(u.unitId)}"`;
+                        const uTone = u.status === 'completed' ? 'p39-pill-ok' : u.status === 'failed' || u.status === 'superseded' ? 'p39-pill-danger' : 'p39-pill-info';
+                        return `<div class="p43-sprint-row" data-unit-row="${esc(u.unitId)}">
+                          <span class="p39-mono">${esc(u.unitId)}</span>
+                          <span>${esc(u.title)}${u.linkedThreadId ? ` · Thread <code>${esc(u.linkedThreadId)}</code>` : ''}${u.linkedSprintCardId ? ` · Card <code>${esc(u.linkedSprintCardId)}</code>` : ''}${u.providerId ? ` · ${esc(u.providerId)}` : ''}</span>
+                          ${pill(label(u.status), uTone)}
+                          ${canCreate ? smBtn('wf-switch-provider', 'Switch Provider', 'secondary', uAttr) : ''}
+                          ${canCreate && (u.status === 'dispatched' || u.status === 'in_progress') ? smBtn('wf-complete-unit', 'Verify & Complete', 'secondary', uAttr) : ''}
+                        </div>`;
+                      }).join('')}
+                    </div>` : ''}
+                    ${wf.operations ? `<div class="p39-muted" style="margin-top:0.45rem;font-size:12px">
+                      <strong>Operations Gate (${esc(wf.operations.commitSha?.slice(0, 8) || 'unverified')}):</strong>
+                      ${wf.operations.passed ? 'PASSED' : `BLOCKED — ${esc((wf.operations.blockers || []).join(' '))}`}
+                    </div>` : ''}
+                    ${wf.retrospective ? `<div class="p39-card" style="margin-top:0.5rem;padding:0.65rem" data-workflow-retro="${esc(wf.workflowId)}">
+                      <p><strong>${esc(wf.retrospective.title)}</strong> (${esc(wf.retrospective.decision || (wf.retrospective.accepted ? 'accepted' : 'pending'))} · ${esc(wf.retrospective.redactionsApplied ?? 0)} secret redaction(s))</p>
+                      <p class="p39-muted">${esc(wf.retrospective.sanitizedSummary)}</p>
+                      ${canManage && wf.retrospective.decision === 'pending' ? `<div class="p39-hosted-actions" style="margin-top:0.4rem">
+                        ${smBtn('wf-accept-retro', 'Accept to Living Memory', 'primary', wfAttr)}
+                        ${smBtn('wf-reject-retro', 'Reject Retrospective', 'danger', wfAttr)}
+                      </div>` : ''}
+                    </div>` : ''}
                   </article>`;
                 })
                 .join('')
-            : '<p class="p39-empty">No adaptive delivery workflows started yet. Pick Express Fix, Prototype, Feature Bolt, or Production Release to begin Inception.</p>'
+            : '<p class="p39-empty">No adaptive delivery workflows started yet. Pick Express Fix, Prototype, Feature Bolt, or Production Release to begin brownfield Inception.</p>'
         }
       </div>
     `;

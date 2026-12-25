@@ -70,10 +70,19 @@ function buildVerifiedSandboxEnv(
   extraSafeEnv: Record<string, string>,
   options: { proxySession?: { proxyUrl: string; sessionToken: string; proxySocketPath?: string }; platform?: NodeJS.Platform },
 ): { env: Record<string, string>; leakCount: number } {
-  const sandboxHome = join(resolve(sandboxWorkDir), '.sandbox-home');
-  const sandboxTmp = join(resolve(sandboxWorkDir), '.sandbox-tmp');
-  mkdirSync(sandboxHome, { recursive: true, mode: 0o700 });
-  mkdirSync(sandboxTmp, { recursive: true, mode: 0o700 });
+  let sandboxHome = join(resolve(sandboxWorkDir), '.sandbox-home');
+  let sandboxTmp = join(resolve(sandboxWorkDir), '.sandbox-tmp');
+  try {
+    mkdirSync(sandboxHome, { recursive: true, mode: 0o700 });
+    mkdirSync(sandboxTmp, { recursive: true, mode: 0o700 });
+  } catch {
+    // Read-only workspace fallback: isolate sandbox HOME/TMP inside OS tmpdir without mutating workspace.
+    const fallbackBase = mkdtempSync(join(tmpdir(), 'agent-os-sbx-'));
+    sandboxHome = join(fallbackBase, 'home');
+    sandboxTmp = join(fallbackBase, 'tmp');
+    mkdirSync(sandboxHome, { recursive: true, mode: 0o700 });
+    mkdirSync(sandboxTmp, { recursive: true, mode: 0o700 });
+  }
 
   const sandboxOwned: Record<string, string> = {};
   const extras: Record<string, string> = {};
@@ -149,6 +158,8 @@ export function buildMacSeatbeltProfile(params: {
   secretPaths?: readonly WorkspaceSecretPath[];
   /** Paths whose writes are denied even inside the writable workspace (git metadata, hooks). */
   denyWritePaths?: readonly { path: string; kind: 'file' | 'dir' }[];
+  /** Explicit narrowed writable paths inside sandboxWorkDir (empty array => strictly read-only workspace). */
+  writablePaths?: readonly string[];
   /** Regexes (Seatbelt syntax, already escaped) whose writes are denied (e.g. any `.git` under the root). */
   denyWriteRegexes?: readonly string[];
   /** Files whose reads are denied (git configs carrying credentials: Seatbelt cannot substitute a redacted copy). */
@@ -170,17 +181,21 @@ export function buildMacSeatbeltProfile(params: {
     deniedDirs.push(escapeSeatbeltString(posix.resolve(params.userDataDir.replace(/\\/g, '/'))));
   }
 
+  const writeSubpaths = params.writablePaths !== undefined
+    ? params.writablePaths.map((w) => `(subpath "${escapeSeatbeltString(posix.resolve(w.replace(/\\/g, '/')))}")`)
+    : [`(subpath "${work}")`];
+  const sbPath = (p: string) => escapeSeatbeltString(posix.resolve(p.replace(/\\/g, '/')));
   const lines = [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* (subpath "${work}") (subpath "/private/tmp") (subpath "/tmp") (literal "/dev/null"))`,
-    ...deniedDirs.map(d => `(deny file-read* file-write* (subpath "${d}"))`),
+    `(allow file-write* ${writeSubpaths.join(' ')} (subpath "/private/tmp") (subpath "/tmp") (literal "/dev/null"))`,
   ];
 
-  const sbPath = (p: string) => escapeSeatbeltString(posix.resolve(p.replace(/\\/g, '/')));
   for (const d of params.denyReadSubpaths ?? []) lines.push(`(deny file-read* (subpath "${sbPath(d)}"))`);
   for (const a of params.allowReadSubpaths ?? []) lines.push(`(allow file-read* (subpath "${sbPath(a)}"))`);
+  // Emit sensitive host deniedDirs AFTER allowReadSubpaths so SBPL last-match-wins ALWAYS denies ~/.ssh, ~/.aws, Keychains even when workspaceDir is $HOME!
+  for (const d of deniedDirs) lines.push(`(deny file-read* file-write* (subpath "${d}"))`);
   // Git metadata stays read-only inside the writable workspace (the host executes it).
   for (const w of params.denyWritePaths ?? []) lines.push(`(deny file-write* (${w.kind === 'dir' ? 'subpath' : 'literal'} "${sbPath(w.path)}"))`);
   for (const r of params.denyWriteRegexes ?? []) lines.push(`(deny file-write* (regex #"${r}"))`);
@@ -189,6 +204,8 @@ export function buildMacSeatbeltProfile(params: {
     lines.push('(deny network*)');
   } else if (params.allowNetworkLoopbackOnly) {
     lines.push('(deny network-outbound)');
+    lines.push('(deny network-inbound)');
+    lines.push('(deny network-bind)');
     if (typeof params.proxyPort === 'number' && params.proxyPort > 0) {
       lines.push(`(allow network-outbound (remote ip "localhost:${Math.floor(params.proxyPort)}"))`);
     } else {
@@ -225,6 +242,12 @@ export interface LinuxBwrapPlanParams {
    * metadata and hooks: see `planWorkspaceGitProtection`).
    */
   readOnlyPaths?: readonly { path: string; kind: 'file' | 'dir' }[];
+  /**
+   * Optional explicit writable paths inside `sandboxWorkDir`. When defined:
+   * - `[]` mounts the entire workspace `--ro-bind` (strictly read-only).
+   * - Subset paths mount workspace `--ro-bind` first, then `--bind` ONLY those exact subpaths.
+   */
+  writablePaths?: readonly string[];
   /** Host files bound read-only over workspace paths (`source` → in-workspace `path`), e.g. redacted git configs. */
   fileOverlays?: readonly { source: string; path: string }[];
   /**
@@ -271,13 +294,33 @@ export function buildLinuxBwrapArgs(params: LinuxBwrapPlanParams): string[] {
   for (const m of params.outsideMasks ?? []) {
     if (isAbsolute(m.path) && reachable(m.path) && existsSync(m.path)) mask(m.path, m.kind);
   }
-  bwrapArgs.push('--bind', work, mountAt);
   /** In-sandbox path of a host path inside the workspace, or null when it is not inside. */
   const mapped = (hostPath: string): string | null => {
     const rel = relative(work, resolve(hostPath));
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
     return posix.join(mountAt, rel.split(/[\\/]/).join('/'));
   };
+  if (params.writablePaths !== undefined) {
+    const normalizedWritable = params.writablePaths.map((p) => {
+      const abs = resolve(p);
+      try { return existsSync(abs) ? realpathSync.native(abs) : abs; } catch { return abs; }
+    });
+    const realWork = (() => { try { return existsSync(work) ? realpathSync.native(work) : work; } catch { return work; } })();
+    const fullRootWritable = normalizedWritable.some((p) => p === work || p === realWork);
+    if (fullRootWritable) {
+      bwrapArgs.push('--bind', work, mountAt);
+    } else {
+      bwrapArgs.push('--ro-bind', work, mountAt);
+      for (const wp of normalizedWritable) {
+        const rel = relative(realWork, wp);
+        const inside = rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+        const inSandbox = inside ? posix.join(mountAt, rel.split(/[\\/]/).join('/')) : null;
+        if (inSandbox && existsSync(wp)) bwrapArgs.push('--bind', wp, inSandbox);
+      }
+    }
+  } else {
+    bwrapArgs.push('--bind', work, mountAt);
+  }
   // Git metadata/hooks read-only over the writable workspace (parents first), then redacted
   // copies over credential-bearing configs, then secret masks (so masks win everywhere).
   for (const ro of params.readOnlyPaths ?? []) {
@@ -356,6 +399,7 @@ export interface SandboxTurnCredentialScope {
   allowedActions: string[];
   ttlMs?: number;
   maxRequests?: number;
+  injectedHeadersByHost?: Record<string, Record<string, string>>;
 }
 
 export interface SandboxedCommandOptions {
@@ -558,6 +602,10 @@ export interface OsTerminalSandboxRequest {
   env: Record<string, string>;
   /** Session terminal root (host path); defaults to `cwd`. */
   root?: string;
+  /** Optional explicit writable paths inside `root` (empty array => strictly read-only workspace). */
+  writablePaths?: readonly string[];
+  /** Optional additional denied read paths resolved to host paths/kinds to mask inside the sandbox. */
+  extraDeniedReadPaths?: readonly WorkspaceSecretPath[];
   network?: { mode: 'isolated' | 'proxy-socket-only'; proxySocketPath?: string; proxyUrl?: string };
 }
 
@@ -906,8 +954,9 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
             ...(proxySocketPath ? { proxySocketPath } : {}),
             extraRoBinds: [...LINUX_TERMINAL_SYSTEM_FILES, ...toolchain.binds],
             outsideMasks: toolchain.masks,
-            secretPaths: ws.secrets,
+            secretPaths: [...ws.secrets, ...(req.extraDeniedReadPaths ?? [])],
             readOnlyPaths: ws.git.readOnly,
+            ...(req.writablePaths !== undefined ? { writablePaths: req.writablePaths } : {}),
             fileOverlays: redacted.overlays,
             hardened: true,
             homeDir: TERMINAL_SANDBOX_HOME,
@@ -964,7 +1013,8 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
           denyWriteRegexes: [`^${seatbeltRegexEscape(posix.resolve(root.replace(/\\/g, '/')))}(/.*)?/\\.(git|husky|githooks)(/.*)?$`],
           // Seatbelt cannot substitute a redacted copy: credential-bearing configs are unreadable.
           denyReadLiterals: ws.git.redactedConfigs.map((c) => c.path),
-          secretPaths: [...ws.secrets, ...toolchain.masks],
+          ...(req.writablePaths !== undefined ? { writablePaths: req.writablePaths } : {}),
+          secretPaths: [...ws.secrets, ...toolchain.masks, ...(req.extraDeniedReadPaths ?? [])],
         });
         const profilePath = join(tmpHome, 'profile.sb');
         writeFileSync(profilePath, profile, { encoding: 'utf8', mode: 0o600 });

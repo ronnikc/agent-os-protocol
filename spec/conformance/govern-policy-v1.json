@@ -1,6 +1,6 @@
 {
   "schemaVersion": "agent-os-govern-policy/v1",
-  "description": "Single authoritative cross-language policy evaluation contract and golden test vectors for 2-line drop-in govern() across TypeScript, Python, Go, and Rust (Phase 44 Sprint 44.0.3).",
+  "description": "Single authoritative cross-language policy evaluation contract and 20 golden test vectors for fail-closed 2-line drop-in govern() across TypeScript, Python, Go, and Rust (Phase 44 Sprint 44.0.3 + 44.0.5).",
   "mediationBoundary": "Mediates wrapped tool calls, MCP traffic, child process OS confinement, and declared approval gates; does not mediate opaque uninstrumented in-memory library internals.",
   "vectors": [
     {
@@ -302,6 +302,140 @@
         "receiptTermsDigestMatches": false
       },
       "expected": { "allowed": true, "code": "ALLOWED_BY_POLICY", "requiresApproval": false }
+    },
+    {
+      "id": "GV-13-absent-max-spend-enforces-zero-default",
+      "description": "When maxSpendUsd is omitted, evaluator enforces Browse-Only $0 default and blocks any positive spend.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "allowedTools": ["pay_x402"]
+      },
+      "invocation": {
+        "tool": "pay_x402",
+        "resource": "https://service.example/pay",
+        "spendUsd": 0.01,
+        "cumulativeSpendUsd": 0
+      },
+      "expected": { "allowed": false, "code": "SPEND_CAP_EXCEEDED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-14-absent-max-spend-allows-zero-spend",
+      "description": "When maxSpendUsd is omitted, $0 allowed read-only tools proceed cleanly.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "allowedTools": ["read_file"]
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:src/app.ts",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0
+      },
+      "expected": { "allowed": true, "code": "ALLOWED_BY_POLICY", "requiresApproval": false }
+    },
+    {
+      "id": "GV-15-negative-max-spend-invalid-policy",
+      "description": "Negative maxSpendUsd fails closed with INVALID_POLICY.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "allow",
+        "maxSpendUsd": -5,
+        "allowedTools": ["read_file"]
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:a.txt",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0
+      },
+      "expected": { "allowed": false, "code": "INVALID_POLICY", "requiresApproval": false }
+    },
+    {
+      "id": "GV-16-malformed-default-effect-invalid-policy",
+      "description": "Unknown defaultEffect value fails closed with INVALID_POLICY.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "permissive",
+        "maxSpendUsd": 0,
+        "allowedTools": ["read_file"]
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:a.txt",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0
+      },
+      "expected": { "allowed": false, "code": "INVALID_POLICY", "requiresApproval": false }
+    },
+    {
+      "id": "GV-17-negative-cumulative-spend-rejected",
+      "description": "Negative cumulativeSpendUsd fails closed with INVALID_SPEND_AMOUNT.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 10,
+        "allowedTools": ["pay_x402"]
+      },
+      "invocation": {
+        "tool": "pay_x402",
+        "resource": "https://service.example/pay",
+        "spendUsd": 1,
+        "cumulativeSpendUsd": -0.5
+      },
+      "expected": { "allowed": false, "code": "INVALID_SPEND_AMOUNT", "requiresApproval": false }
+    },
+    {
+      "id": "GV-18-cumulative-plus-spend-exceeds-cap",
+      "description": "Cumulative spend plus requested spend exceeding maxSpendUsd fails closed.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 1.0,
+        "allowedTools": ["pay_x402"]
+      },
+      "invocation": {
+        "tool": "pay_x402",
+        "resource": "https://service.example/pay",
+        "spendUsd": 0.3,
+        "cumulativeSpendUsd": 0.75
+      },
+      "expected": { "allowed": false, "code": "SPEND_CAP_EXCEEDED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-19-exact-micro-usd-boundary-allowed",
+      "description": "Exact decimal boundary 0.1 + 0.2 == 0.3 is allowed using integer micro-USD accounting without float drift.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0.3,
+        "allowedTools": ["pay_x402"]
+      },
+      "invocation": {
+        "tool": "pay_x402",
+        "resource": "https://service.example/pay",
+        "spendUsd": 0.2,
+        "cumulativeSpendUsd": 0.1
+      },
+      "expected": { "allowed": true, "code": "ALLOWED_BY_POLICY", "requiresApproval": false }
+    },
+    {
+      "id": "GV-20-empty-tool-name-rejected",
+      "description": "Empty tool identifier fails closed with INVALID_INVOCATION.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "allow",
+        "maxSpendUsd": 0,
+        "allowedTools": ["*"]
+      },
+      "invocation": {
+        "tool": "   ",
+        "resource": "workspace:a.txt",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0
+      },
+      "expected": { "allowed": false, "code": "INVALID_INVOCATION", "requiresApproval": false }
     }
   ]
 }

@@ -783,6 +783,18 @@ export class CredentialIsolatingProxy implements SandboxCredentialBroker {
     return this.revokeSessionToken(sessionIdOrToken, 'turn_ended');
   }
 
+  /** Immediately revokes every currently active session token (used by live kill-switch / shutdown). */
+  revokeAllActiveSessions(reason = 'revoked_all'): number {
+    const nowMs = this.now();
+    let count = 0;
+    for (const s of this.sessionsById.values()) {
+      if (!this.isDead(s, nowMs)) {
+        if (this.revokeSessionToken(s.sessionId, reason)) count += 1;
+      }
+    }
+    return count;
+  }
+
   recordBlockedCredentialLeak(detail: string): void {
     this.blockedCredentialLeaks += 1;
     this.recordAudit({

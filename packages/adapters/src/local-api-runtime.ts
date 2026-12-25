@@ -278,16 +278,22 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
       this.opts.harnessProfile ??
       (localTools ? parseHarnessProfile(env.AGENT_OS_HARNESS_PROFILE) : undefined);
     const inner = new ApiRuntimeAdapter({
-      provider: resolved.provider,
-      apiKey: resolved.apiKey,
-      fetchFn: this.opts.fetchFn,
-      providerEnv: env,
-      runtimeMode: 'local',
-      ...(harnessProfile ? { harnessProfile } : {}),
-      ...(this.opts.maxToolTurns ? { maxToolTurns: this.opts.maxToolTurns } : {}),
-      ...(this.opts.spendCapUsd ? { spendCapUsd: this.opts.spendCapUsd } : {}),
-      ...(localTools ? { localTools } : {}),
       ...extraCfg,
+      // When localOnly is active, extraCfg may NEVER swap the primary provider to a cloud provider
+      // or disable localOnly!
+      ...(this.opts.localOnly
+        ? { provider: resolved.provider, apiKey: resolved.apiKey, localOnly: true }
+        : {
+            provider: extraCfg.provider ?? resolved.provider,
+            apiKey: extraCfg.apiKey ?? resolved.apiKey,
+          }),
+      fetchFn: extraCfg.fetchFn ?? this.opts.fetchFn,
+      providerEnv: extraCfg.providerEnv ?? env,
+      runtimeMode: extraCfg.runtimeMode ?? 'local',
+      ...(harnessProfile ? { harnessProfile } : {}),
+      ...(extraCfg.maxToolTurns ?? this.opts.maxToolTurns ? { maxToolTurns: extraCfg.maxToolTurns ?? this.opts.maxToolTurns } : {}),
+      ...(extraCfg.spendCapUsd ?? this.opts.spendCapUsd ? { spendCapUsd: extraCfg.spendCapUsd ?? this.opts.spendCapUsd } : {}),
+      ...(localTools ? { localTools } : {}),
     });
     const innerHandle = await inner.startAgent(config);
     this.sessions.set(innerHandle.id, { inner, innerHandle });

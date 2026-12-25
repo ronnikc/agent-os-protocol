@@ -34,6 +34,7 @@ import {
   META_MUSE_DEFAULT_BASE_URL as CORE_META_MUSE_DEFAULT_BASE_URL,
   PROVIDER_TRANSPARENCY_SCHEMA_VERSION,
   checkMetaMuseBaseUrl,
+  createPinnedHttpsFetch,
   isRetiredMuseContributorModelId,
   redactSensitiveText,
   resolveMetaMuseBaseUrlSafely,
@@ -321,7 +322,11 @@ export async function listMetaMuseModels(
   const timeoutMs = Math.max(50, Math.min(30_000, options.timeoutMs ?? META_MUSE_DEFAULT_DISCOVERY_TIMEOUT_MS));
   const maxBytes = Math.max(1024, options.maxBytes ?? META_MUSE_DISCOVERY_MAX_BYTES);
   const maxEntries = Math.max(1, options.maxEntries ?? META_MUSE_DISCOVERY_MAX_ENTRIES);
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const fetchFn =
+    options.fetchFn ??
+    (!guard.official && guard.resolvedAddresses?.length
+      ? createPinnedHttpsFetch({ hostname: guard.host, addresses: guard.resolvedAddresses })
+      : globalThis.fetch);
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new DOMException('Meta Muse model discovery timed out', 'TimeoutError')),
@@ -518,6 +523,20 @@ export class MetaMuseCompatibleProvider extends OpenAICompatibleProvider {
     return checked.baseUrl;
   }
 
+  protected override async resolveRequestTransport(base: string): Promise<{ baseUrl: string; fetchFn: typeof fetch }> {
+    if (this.refusal) throw new MetaMuseBaseUrlRefusedError(this.refusal);
+    const checked = await resolveMetaMuseBaseUrlSafely(base, {
+      env: this.env ?? process.env,
+      lookup: this.lookup,
+    });
+    if (!checked.ok) throw new MetaMuseBaseUrlRefusedError(checked.reason);
+    const fetchFn =
+      !this.hasInjectedFetch && !checked.official && checked.resolvedAddresses?.length
+        ? createPinnedHttpsFetch({ hostname: checked.host, addresses: checked.resolvedAddresses })
+        : this.fetchFn;
+    return { baseUrl: checked.baseUrl, fetchFn };
+  }
+
   protected override errorText(detail: string, key?: string): string {
     const stripped = detail.startsWith('meta-muse-compatible: ')
       ? detail.slice('meta-muse-compatible: '.length)
@@ -536,7 +555,8 @@ export class MetaMuseCompatibleProvider extends OpenAICompatibleProvider {
     if (!key) {
       throw new Error(this.errorText(`BYOK key env ${META_API_KEY_ENV} (or ${META_API_KEY_FALLBACK_ENV}) is not configured`));
     }
-    const base = (await this.resolveRequestBaseUrl(cfg.baseUrl ?? META_MUSE_DEFAULT_BASE_URL)).replace(/\/+$/, '');
+    const transport = await this.resolveRequestTransport(cfg.baseUrl ?? META_MUSE_DEFAULT_BASE_URL);
+    const base = transport.baseUrl.replace(/\/+$/, '');
     const input = request.messages.map((m) => ({
       role: m.role === 'tool' ? 'user' : m.role,
       content: m.content,
@@ -547,13 +567,21 @@ export class MetaMuseCompatibleProvider extends OpenAICompatibleProvider {
       ...(request.maxOutputTokens ? { max_output_tokens: request.maxOutputTokens } : {}),
     });
 
-    const res = await this.fetchFn(`${base}/responses`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body,
-      signal: request.signal,
-      redirect: 'error',
-    });
+    let res: Response;
+    try {
+      res = await transport.fetchFn(`${base}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body,
+        signal: request.signal,
+        redirect: 'error',
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      const wrapped = new Error(this.errorText(detail, key));
+      if (err instanceof Error && err.name === 'AbortError') wrapped.name = 'AbortError';
+      throw wrapped;
+    }
     const rateLimit = parseProviderRateLimitHeaders(res.headers, res.status);
     this.lastRateLimit = rateLimit;
     if (!res.ok) {

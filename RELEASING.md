@@ -37,6 +37,11 @@ Python bridge to PyPI (`agent-os-bridge`) — see _Publishing the SDKs_ below. T
    git push origin v0.1.0
    ```
 7. **Publish release notes** on GitHub for the tag, using the matching `CHANGELOG.md` section.
+8. **Verify & sync the public website download manifest (mandatory post-publication handoff for `v6.6.0`, `v6.7.0`, and later):**
+   Once `publish-sdk.yml` (`verify-publication`) succeeds and the real `SHA256SUMS.txt` is published on GitHub Releases:
+   - Download the published `SHA256SUMS.txt` from `https://github.com/ronnikc/agent-os-protocol/releases/download/vX.Y.Z/SHA256SUMS.txt` into `docs/phase-43/evidence/vX.Y.Z-SHA256SUMS.txt` (do not edit locked Phase 38–42 docs).
+   - Update `apps/website/download/release-manifest.json`, `apps/website/download/index.html`, and `apps/website/quickstart/index.html` to pin the exact published `vX.Y.Z` tag, date, URLs, and 6 SHA-256 digests. Never pre-pin an unpublished tag whose installers have not been built and verified.
+   - Run `npm run verify-phase41-downloads-and-news` (confirming recorded manifest digests match the published `SHA256SUMS.txt` byte-for-byte) and merge the website handoff PR so `deploy.yml` publishes the verified download manifest.
 
 > The tag points at the **merge commit on `main`**, not a feature-branch commit — so cut it after
 > the release PR is merged.
