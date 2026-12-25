@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.6.0',
+    slug: 'v6.6.0',
+    date: '2026-12-25',
+    phase: 'Phase 43 (Sprints 43.0.0–43.0.7) — Unified Thread Architecture, Per-Thread Boss, Full Hosted Workspace Parity, Structured Concordium ID & UI Assist Views & 25,000+-Event Benchmarks',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.6.0: Unified Threads & Per-Thread Boss Across Web & Desktop, Full Hosted Workspace Parity & 25k+ Benchmarks',
+    summary:
+      'v6.6.0 delivers Phase 43 (Sprints 43.0.0–43.0.7, PRs #795–#800): restores fast scrolling Public Lobby and full interactive Hosted Web Panel controls (#795), ships the unified LobbyThread and WorkbenchThread protocol with Per-Thread Boss delegation (inherit, assigned, none), canonical /presets SHA-256 revisions, bounded pagination across all list routes (?limit=all refused fail-closed), Owner bounded export (capped at 20 pages / 10,000 messages / 32 MiB), non-destructive archiving (409 THREAD_ARCHIVED), exact 6-role x Public/Private x cross-workspace RBAC and immediate revocation, 2-pane Hosted Threads, and grouped 4/6/7/10 role navigation (#797, #800); adds first-class Hosted Plan & Sprints (4-column Kanban, authoritative HostedState.planning Phases & Gantt with completion evidence, exclusive work-unit claims, separate review authorization, truthful UTC Scheduled status, and Hosted Loop & Runs), Files & Code, Owner/Admin Living Memory (fail-closed secret guard, authorization_grant: false, reviewed full-file + digest-confirmed non-main branch sync), live /kb/query, Skills Studio, and Identity & DIDs (#798, #800); brings unified Threads, Per-Thread Boss, full-journal cursor paging, truthful Runtime Profiles, and structured Concordium Agent ID & Verified DIDs, UI Assist & Inbound Prompt Firewall, and Local Apps Hub views to the Installed Desktop Workbench alongside 9 refreshed 1280x800 Visual Tour captures (#798, #799, #800); and wires 6 permanent verify-phase43 suites (including 25,000+ and 5,000-event latency/payload benchmarks) into verify-all. Ad-hoc macOS / optional unsigned Windows signing, opt-in external provider live discovery (Phase 44 / v6.7.0), post-v7.0.0 owner laptop evaluation (O1–O7), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Making every conversation thread-scoped with explicit team presets, per-thread Boss authority, bounded pagination, non-destructive archiving, and full Plan/Files/Memory/Skills/Identity parity across both browser and desktop removes the gap between Hosted and Local Agent OS workspaces.',
+    highlights: [
+      {
+        title: 'Unified Thread Protocol, Per-Thread Boss & 6-Role Grouped Hosted Panel (#797, #800)',
+        body: 'Ships first-class LobbyThread and WorkbenchThread models with inherit/assigned/none Boss modes, canonical SHA-256 preset provenance, bounded pagination (?limit=all refused 400), Owner bounded export, non-destructive archiving, exact 6-role x visibility RBAC, and 2-pane Hosted Threads.',
+      },
+      {
+        title: 'Hosted Plan & Sprints, Files & Code, Living Memory & Live KB Query (#798, #800)',
+        body: 'Delivers authoritative HostedState.planning Phases & Gantt with completion evidence, 4-column Kanban, exclusive claims and separate review auth, UTC Scheduled enrichment, Files & Code, Owner/Admin Living Memory with secret guards and reviewed digest-confirmed non-main branch sync, and live /kb/query.',
+      },
+      {
+        title: 'Desktop Unified Threads, Concordium Agent ID, UI Assist & Local Apps Hub (#798–#800)',
+        body: 'Brings Team Presets, Per-Thread Boss, non-destructive archive, full-journal cursor paging, truthful Runtime Profiles, and structured Concordium Agent ID & Verified DIDs, UI Assist + Inbound Prompt Firewall, and Local Apps Hub views to Desktop along with 9 audited 1280x800 showcase captures.',
+      },
+      {
+        title: '25,000+-Event Benchmarks & Independent Sprint 43.0.7 Review Hardening (#798, #800)',
+        body: 'Measures cold/warm p50/p95 latencies and compact gzipped wire payloads across 25,000+ historical events and 5,000-event multi-thread workloads on Windows and Linux, with all 6 verify-phase43 suites wired permanently into verify-all.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase43 && npm run verify-phase42 && npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39',
+    tags: ['v6.6.0', 'Minor Release', 'Phase 43', 'Unified Threads', 'Per-Thread Boss', 'Hosted Panel', 'Concordium Agent ID', 'Benchmarks'],
+  },
+  {
     version: '6.5.0',
     slug: 'v6.5.0',
     date: '2026-12-23',

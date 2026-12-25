@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Wed, 23 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Fri, 25 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v6.6.0: Unified Threads &amp; Per-Thread Boss Across Web &amp; Desktop, Full Hosted Workspace Parity &amp; 25k+ Benchmarks</title>
+      <link>https://agent-os-protocol.com/news/v6.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.6.0.html</guid>
+      <pubDate>Fri, 25 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.6.0 delivers Phase 43 (Sprints 43.0.0–43.0.7, PRs #795–#800): restores fast scrolling Public Lobby and full interactive Hosted Web Panel controls (#795), ships the unified LobbyThread and WorkbenchThread protocol with Per-Thread Boss delegation (inherit, assigned, none), canonical /presets SHA-256 revisions, bounded pagination across all list routes (?limit=all refused fail-closed), Owner bounded export (capped at 20 pages / 10,000 messages / 32 MiB), non-destructive archiving (409 THREAD_ARCHIVED), exact 6-role x Public/Private x cross-workspace RBAC and immediate revocation, 2-pane Hosted Threads, and grouped 4/6/7/10 role navigation (#797, #800); adds first-class Hosted Plan &amp; Sprints (4-column Kanban, authoritative HostedState.planning Phases &amp; Gantt with completion evidence, exclusive work-unit claims, separate review authorization, truthful UTC Scheduled status, and Hosted Loop &amp; Runs), Files &amp; Code, Owner/Admin Living Memory (fail-closed secret guard, authorization_grant: false, reviewed full-file + digest-confirmed non-main branch sync), live /kb/query, Skills Studio, and Identity &amp; DIDs (#798, #800); brings unified Threads, Per-Thread Boss, full-journal cursor paging, truthful Runtime Profiles, and structured Concordium Agent ID &amp; Verified DIDs, UI Assist &amp; Inbound Prompt Firewall, and Local Apps Hub views to the Installed Desktop Workbench alongside 9 refreshed 1280x800 Visual Tour captures (#798, #799, #800); and wires 6 permanent verify-phase43 suites (including 25,000+ and 5,000-event latency/payload benchmarks) into verify-all. Ad-hoc macOS / optional unsigned Windows signing, opt-in external provider live discovery (Phase 44 / v6.7.0), post-v7.0.0 owner laptop evaluation (O1–O7), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate gates. Making every conversation thread-scoped with explicit team presets, per-thread Boss authority, bounded pagination, non-destructive archiving, and full Plan/Files/Memory/Skills/Identity parity across both browser and desktop removes the gap between Hosted and Local Agent OS workspaces.</description>
+      <category>v6.6.0</category>
+      <category>Minor Release</category>
+      <category>Phase 43</category>
+      <category>Unified Threads</category>
+      <category>Per-Thread Boss</category>
+      <category>Hosted Panel</category>
+      <category>Concordium Agent ID</category>
+      <category>Benchmarks</category>
+    </item>
     <item>
       <title>Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website Refresh &amp; Recovery Hardening</title>
       <link>https://agent-os-protocol.com/news/v6.5.0.html</link>
