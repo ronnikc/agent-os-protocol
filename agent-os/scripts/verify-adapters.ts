@@ -152,9 +152,9 @@ async function main(): Promise<void> {
   }
 
   // 1 ── Registry + capabilities ─────────────────────────────────────────────
-  await check('registry registers api, claude-cli, codex-cli, and gemini-cli', () => {
+  await check('registry registers antigravity-agy, api, claude-cli, codex-cli, and gemini-cli', () => {
     const ids = runtimeRegistry.list().map((a) => a.id).sort();
-    assert.deepEqual(ids, ['api', 'claude-cli', 'codex-cli', 'gemini-cli']);
+    assert.deepEqual(ids, ['antigravity-agy', 'api', 'claude-cli', 'codex-cli', 'gemini-cli']);
   });
 
   await check('codex-cli advertises its capabilities', () => {

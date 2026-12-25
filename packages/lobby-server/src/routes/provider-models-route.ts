@@ -10,8 +10,8 @@ import type { IncomingMessage } from 'node:http';
 import type { LobbyStore } from '../store.js';
 import { resolveProviderKey } from '../providers/key-custody.js';
 import { authorizeLobbyManager } from '../auth/lobbyAuthz.js';
-import { isXaiProviderId } from '@agent-os-protocol/protocol-core';
-import { listXaiModels } from '@agent-os/providers';
+import { isMetaMuseProviderId, isXaiProviderId } from '@agent-os-protocol/protocol-core';
+import { listMetaMuseModels, listXaiModels } from '@agent-os/providers';
 
 export interface ProviderModelsRouteContext {
   path: string;
@@ -58,6 +58,28 @@ export async function handleProviderModelsRoute(ctx: ProviderModelsRouteContext)
       json({
         models: [...result.models].sort(),
         source: result.source,
+        discovery_source: result.discoverySource ?? (result.source === 'live' ? 'live' : 'curated-fallback'),
+        data_boundary: 'external-provider-api (api.x.ai)',
+        ...(result.rateLimit ? { quota_status: result.rateLimit.quotaStatus } : {}),
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.warning ? { warning: result.warning } : {}),
+      });
+      return true;
+    }
+    if (isMetaMuseProviderId(provider)) {
+      // Meta Muse Standard key only ever goes to https://api.meta.ai (or an opted-in public https gateway).
+      const result = await listMetaMuseModels({
+        apiKey: resolved.apiKey,
+        ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
+        fetchFn,
+        bypassCache: true,
+      });
+      json({
+        models: [...result.models].sort(),
+        source: result.source,
+        discovery_source: result.discoverySource,
+        data_boundary: 'external-provider-api (api.meta.ai)',
+        ...(result.rateLimit ? { quota_status: result.rateLimit.quotaStatus } : {}),
         ...(result.code ? { code: result.code } : {}),
         ...(result.warning ? { warning: result.warning } : {}),
       });

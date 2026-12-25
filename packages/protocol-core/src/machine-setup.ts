@@ -11,8 +11,10 @@
 
 import { execFileSync } from 'node:child_process';
 import {
+  isMetaMuseProviderId,
   isMetadataEndpointHost,
   isXaiProviderId,
+  resolveMetaMuseBaseUrlSafely,
   resolveXaiBaseUrlSafely,
   scrubSecretFromText,
   type EndpointLookup,
@@ -295,14 +297,17 @@ export function inspectMachinePrerequisites(opts: InspectMachineOptions = {}): M
   ];
 
   // CLI runtimes (optional when using Local/Cloud API mode!)
+  const agyBin = platform === 'win32' ? 'agy.cmd' : 'agy';
   const claudeBin = platform === 'win32' ? 'claude.cmd' : 'claude';
   const codexBin = platform === 'win32' ? 'codex.cmd' : 'codex';
   const geminiBin = platform === 'win32' ? 'gemini.cmd' : 'gemini';
+  const aRes = probe(agyBin, ['--version']);
   const cRes = probe(claudeBin, ['--version']);
   const xRes = probe(codexBin, ['--version']);
   const gRes = probe(geminiBin, ['--version']);
 
   const runtimes = {
+    'antigravity-agy': { installed: aRes.ok, ...(aRes.ok ? { version: firstLine(aRes.stdout) } : {}) },
     'claude-cli': { installed: cRes.ok, ...(cRes.ok ? { version: firstLine(cRes.stdout) } : {}) },
     'codex-cli': { installed: xRes.ok, ...(xRes.ok ? { version: firstLine(xRes.stdout) } : {}) },
     'gemini-cli': { installed: gRes.ok, ...(gRes.ok ? { version: firstLine(gRes.stdout) } : {}) },
@@ -316,6 +321,8 @@ export function inspectMachinePrerequisites(opts: InspectMachineOptions = {}): M
     OPENAI_API_KEY: Boolean(env.OPENAI_API_KEY?.trim()),
     GEMINI_API_KEY: Boolean(env.GEMINI_API_KEY?.trim()),
     XAI_API_KEY: Boolean(env.XAI_API_KEY?.trim()),
+    META_API_KEY: Boolean(env.META_API_KEY?.trim()),
+    MODEL_API_KEY: Boolean(env.MODEL_API_KEY?.trim()),
     OLLAMA_BASE_URL: Boolean(env.OLLAMA_BASE_URL?.trim()),
     LMSTUDIO_BASE_URL: Boolean(env.LMSTUDIO_BASE_URL?.trim()),
   };
@@ -392,6 +399,7 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   'openai-compatible': 'https://api.openai.com/v1',
   'gemini-compatible': 'https://generativelanguage.googleapis.com/v1beta',
   'xai-compatible': 'https://api.x.ai/v1',
+  'meta-muse-compatible': 'https://api.meta.ai/v1',
 };
 
 const LOCAL_ONLY_PROVIDERS = new Set(['unsloth-local', 'ollama-local', 'lmstudio-local']);
@@ -409,7 +417,11 @@ export function providerEnvKeyAllowedFor(
   baseUrl: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const id = isXaiProviderId(providerId) ? 'xai-compatible' : providerId;
+  const id = isXaiProviderId(providerId)
+    ? 'xai-compatible'
+    : isMetaMuseProviderId(providerId)
+      ? 'meta-muse-compatible'
+      : providerId;
   const defaultBase = DEFAULT_BASE_URLS[id];
   if (!defaultBase) return false;
   if (!baseUrl) return true;
@@ -443,6 +455,7 @@ const PROVIDER_BASE_URL_ENV: Record<string, string> = {
   'anthropic-compatible': 'ANTHROPIC_BASE_URL',
   'gemini-compatible': 'GEMINI_BASE_URL',
   'xai-compatible': 'XAI_BASE_URL',
+  'meta-muse-compatible': 'META_BASE_URL',
   'unsloth-local': 'UNSLOTH_BASE_URL',
   'ollama-local': 'OLLAMA_BASE_URL',
   'lmstudio-local': 'LMSTUDIO_BASE_URL',
@@ -458,7 +471,8 @@ export async function testProviderConnection(
   const startedAt = Date.now();
   const rawProviderId = (params.providerId || 'unsloth-local').trim();
   const isXai = isXaiProviderId(rawProviderId);
-  const providerId = isXai ? 'xai-compatible' : rawProviderId;
+  const isMetaMuse = isMetaMuseProviderId(rawProviderId);
+  const providerId = isXai ? 'xai-compatible' : isMetaMuse ? 'meta-muse-compatible' : rawProviderId;
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = Math.max(1_000, Math.min(30_000, params.timeoutMs ?? 8_000));
   const isLocalPreset = LOCAL_ONLY_PROVIDERS.has(providerId);
@@ -487,6 +501,13 @@ export async function testProviderConnection(
   if (isXai) {
     const guard = await resolveXaiBaseUrlSafely(baseUrl, { env: params.env ?? process.env, lookup: params.lookup });
     if (!guard.ok) return refused(baseUrl.replace(/\/\/[^/@]*@/, '//'), 'Blocked xAI endpoint', `${guard.code}: ${guard.reason}`);
+    baseUrl = guard.baseUrl.replace(/\/+$/, '');
+  }
+
+  // Meta Muse Standard: the key may only go to https://api.meta.ai (or an opted-in public https gateway).
+  if (isMetaMuse) {
+    const guard = await resolveMetaMuseBaseUrlSafely(baseUrl, { env: params.env ?? process.env, lookup: params.lookup });
+    if (!guard.ok) return refused(baseUrl.replace(/\/\/[^/@]*@/, '//'), 'Blocked Meta Muse endpoint', `${guard.code}: ${guard.reason}`);
     baseUrl = guard.baseUrl.replace(/\/+$/, '');
   }
 

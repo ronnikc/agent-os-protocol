@@ -22,6 +22,12 @@ import {
   type ExecutionTraceSession,
   type GovernanceAuditBundle,
 } from '@agent-os-protocol/protocol-core';
+import {
+  explainSandboxExecution,
+  isValidSandboxProfile,
+  runCliSandbox,
+  type CliSandboxProfile,
+} from '@agent-os/local-sandbox';
 import { AcpGovernanceServer, type AcpJsonRpcRequest } from '../../packages/relay/src/acp-server.js';
 
 export interface HeadlessRunEvent {
@@ -178,6 +184,40 @@ async function main(): Promise<void> {
     }
 
     const asJson = args.includes('--json');
+    const sandboxIdx = args.indexOf('--sandbox');
+    if (sandboxIdx >= 0) {
+      const nextTok = args[sandboxIdx + 1];
+      const profile: CliSandboxProfile = nextTok && isValidSandboxProfile(nextTok) ? nextTok : 'strict';
+      const policyIdx = args.indexOf('--policy');
+      const policyPath = policyIdx >= 0 ? args[policyIdx + 1] : undefined;
+      const explain = args.includes('--explain');
+      const sepIdx = args.indexOf('--');
+      const command = sepIdx >= 0 ? args.slice(sepIdx + 1) : [];
+      if (explain) {
+        const plan = explainSandboxExecution({ workspaceDir: process.cwd(), command, profile, policyPath });
+        console.log(JSON.stringify(plan, null, 2));
+        process.exit(0);
+      }
+      if (command.length === 0) {
+        console.error('Usage: agent-os run --sandbox [strict|workspace|network-readonly] [--policy <file>] [--explain] -- <cmd...>');
+        process.exit(2);
+      }
+      const res = await runCliSandbox({
+        workspaceDir: process.cwd(),
+        command: command[0]!,
+        args: command.slice(1),
+        profile,
+        policyPath,
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        if (res.stdout) process.stdout.write(res.stdout);
+        if (res.stderr) process.stderr.write(res.stderr);
+      }
+      process.exit(res.ok ? 0 : (res.exitCode ?? 1));
+    }
+
     const agentIdx = args.indexOf('--agent');
     const budgetIdx = args.indexOf('--budget-usd');
     const agentId = agentIdx >= 0 ? args[agentIdx + 1] : undefined;

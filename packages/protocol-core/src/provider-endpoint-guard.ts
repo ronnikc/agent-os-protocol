@@ -27,6 +27,71 @@ export const XAI_ALLOW_CUSTOM_BASE_URL_ENV = 'XAI_ALLOW_CUSTOM_BASE_URL' as cons
 /** Stable refusal code for every xAI base-URL guard failure. */
 export const XAI_BASE_URL_REFUSED_CODE = 'XAI_BASE_URL_REFUSED' as const;
 
+export const META_MUSE_OFFICIAL_ORIGIN = 'https://api.meta.ai' as const;
+export const META_MUSE_OFFICIAL_HOST = 'api.meta.ai' as const;
+export const META_MUSE_DEFAULT_BASE_URL = 'https://api.meta.ai/v1' as const;
+/** Env opt-in that permits a non-official Meta Muse Standard base URL (still https + public only). */
+export const META_ALLOW_CUSTOM_BASE_URL_ENV = 'META_ALLOW_CUSTOM_BASE_URL' as const;
+/** Stable refusal code for every Meta Muse base-URL guard failure. */
+export const META_BASE_URL_REFUSED_CODE = 'META_BASE_URL_REFUSED' as const;
+
+export const PROVIDER_TRANSPARENCY_SCHEMA_VERSION = 'phase44.provider.v1' as const;
+
+export type ProviderRuntimeKind =
+  | 'local-acp'
+  | 'local-cli'
+  | 'local-cli-legacy'
+  | 'api'
+  | 'local-offline';
+
+export type ProviderAuthMode =
+  | 'byok-api-key (metered)'
+  | 'antigravity-account (entitled-plan)'
+  | 'cli-account-session (plan-managed)'
+  | 'host-managed'
+  | 'local-offline ($0)'
+  | 'unavailable (not configured)';
+
+export type ProviderDiscoverySource =
+  | 'live'
+  | 'simulated-fixture'
+  | 'curated-fallback'
+  | 'local-probe';
+
+export type ProviderQuotaStatus =
+  | 'ready'
+  | `rate-limited (retry at ${string})`
+  | 'budget-capped'
+  | 'entitlement-required'
+  | 'auth-required'
+  | 'unavailable';
+
+/** Mandatory structured provider/runtime transparency fields across Desktop & Hosted surfaces. */
+export interface ProviderTransparencyMetadata {
+  schemaVersion: typeof PROVIDER_TRANSPARENCY_SCHEMA_VERSION;
+  provider_id: string;
+  runtime_kind: ProviderRuntimeKind;
+  auth_mode: ProviderAuthMode;
+  billing_mode: string;
+  model_id: string;
+  discovery_source: ProviderDiscoverySource;
+  data_boundary: 'local-device-only' | `external-provider-api (${string})` | 'hosted-workspace-cloud';
+  quota_status: ProviderQuotaStatus;
+  hosted_supported: boolean;
+  desktop_supported: boolean;
+  zero_silent_billing_switch: true;
+}
+
+/**
+ * Pattern identifying retired Muse Contributor preview IDs that must never be shipped,
+ * curated, or returned by Meta Muse Standard integration.
+ */
+const RETIRED_MUSE_CONTRIBUTOR_RE = /(?:^|[^a-z0-9])(contributor|muse[-_]contrib|preview[-_]contrib)(?:$|[^a-z0-9])/i;
+
+export function isRetiredMuseContributorModelId(modelId: string): boolean {
+  return RETIRED_MUSE_CONTRIBUTOR_RE.test(String(modelId ?? '').trim());
+}
+
 export type EndpointIpClass =
   | 'public'
   | 'loopback'
@@ -257,6 +322,89 @@ export async function resolveXaiBaseUrlSafely(
 export function isXaiProviderId(providerId: string): boolean {
   const id = String(providerId ?? '').trim().toLowerCase();
   return id === 'xai' || id === 'grok' || id.startsWith('xai-') || id.startsWith('grok-');
+}
+
+export type MetaMuseBaseUrlCheck =
+  | { ok: true; baseUrl: string; official: boolean; host: string }
+  | { ok: false; code: typeof META_BASE_URL_REFUSED_CODE; reason: string };
+
+function refuseMeta(reason: string): MetaMuseBaseUrlCheck {
+  return { ok: false, code: META_BASE_URL_REFUSED_CODE, reason };
+}
+
+/**
+ * Synchronous Meta Muse Standard base-URL policy. Empty ⇒ official `https://api.meta.ai/v1`.
+ * Keys only transmit to `https://api.meta.ai` (port 443, no userinfo) unless
+ * `META_ALLOW_CUSTOM_BASE_URL=1` AND https AND a verified public host.
+ */
+export function checkMetaMuseBaseUrl(
+  raw: string | undefined | null,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): MetaMuseBaseUrlCheck {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return { ok: true, baseUrl: META_MUSE_DEFAULT_BASE_URL, official: true, host: META_MUSE_OFFICIAL_HOST };
+  }
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return refuseMeta('Meta Muse base URL is not a valid absolute URL.');
+  }
+  if (u.protocol !== 'https:') return refuseMeta(`Meta Muse base URL must use https: (got ${u.protocol}).`);
+  if (u.username || u.password) return refuseMeta('Meta Muse base URL must not contain userinfo credentials.');
+  if (u.search || u.hash) return refuseMeta('Meta Muse base URL must not contain a query string or fragment.');
+  const host = normalizeEndpointHostname(u.hostname);
+  const path = u.pathname.replace(/\/+$/, '');
+  const official = host === META_MUSE_OFFICIAL_HOST && (u.port === '' || u.port === '443');
+  if (official) {
+    return { ok: true, baseUrl: `${META_MUSE_OFFICIAL_ORIGIN}${path || '/v1'}`, official: true, host };
+  }
+  if (host === META_MUSE_OFFICIAL_HOST) return refuseMeta('Meta Muse official host is only reachable on port 443.');
+  if (!truthyEnv(env[META_ALLOW_CUSTOM_BASE_URL_ENV])) {
+    return refuseMeta(
+      `Meta Muse keys are only sent to ${META_MUSE_OFFICIAL_ORIGIN}; set ${META_ALLOW_CUSTOM_BASE_URL_ENV}=1 to permit a custom https gateway.`,
+    );
+  }
+  if (isNonPublicEndpointHost(host)) {
+    return refuseMeta(`Meta Muse custom base URL host ${host} is loopback, private, link-local, metadata or local-only.`);
+  }
+  const portPart = u.port ? `:${u.port}` : '';
+  return { ok: true, baseUrl: `https://${u.hostname}${portPart}${path}`, official: false, host };
+}
+
+/** Async Meta Muse Standard base-URL policy including DNS check for opted-in custom hostnames. */
+export async function resolveMetaMuseBaseUrlSafely(
+  raw: string | undefined | null,
+  options: { env?: NodeJS.ProcessEnv | Record<string, string | undefined>; lookup?: EndpointLookup } = {},
+): Promise<MetaMuseBaseUrlCheck> {
+  const checked = checkMetaMuseBaseUrl(raw, options.env ?? process.env);
+  if (!checked.ok || checked.official || classifyEndpointIp(checked.host) !== null) return checked;
+  let addrs: Array<{ address: string }>;
+  try {
+    addrs = await (options.lookup ?? defaultLookup)(checked.host);
+  } catch {
+    return refuseMeta(`Meta Muse custom base URL host ${checked.host} could not be resolved.`);
+  }
+  if (!Array.isArray(addrs) || addrs.length === 0) {
+    return refuseMeta(`Meta Muse custom base URL host ${checked.host} resolved to no addresses.`);
+  }
+  for (const a of addrs) {
+    if (classifyEndpointIp(String(a?.address ?? '')) !== 'public') {
+      return refuseMeta(`Meta Muse custom base URL host ${checked.host} resolves to a non-public address.`);
+    }
+  }
+  return checked;
+}
+
+/**
+ * True for the first-class Meta Muse Standard provider id and aliases:
+ * `meta`, `muse`, `meta-muse`, `meta-muse-compatible`, or `meta-muse-*` / `muse-*` prefix.
+ */
+export function isMetaMuseProviderId(providerId: string): boolean {
+  const id = String(providerId ?? '').trim().toLowerCase();
+  return id === 'meta' || id === 'muse' || id === 'meta-muse' || id === 'meta-muse-compatible'
+    || id.startsWith('meta-muse-') || id.startsWith('muse-');
 }
 
 /** Replaces every occurrence of `secret` (and generic key formats via the caller) with a marker. */

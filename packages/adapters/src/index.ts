@@ -8,6 +8,7 @@ export * from './cli-probe.js';
 export * from './claude-cli.js';
 export * from './codex-cli.js';
 export * from './gemini-cli.js';
+export * from './antigravity-acp.js';
 export * from './api-runtime.js';
 export * from './local-tools.js';
 export * from './resource-meter.js';

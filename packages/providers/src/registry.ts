@@ -12,6 +12,7 @@ import { openAICompatibleProvider } from './openai-compatible.js';
 import { anthropicCompatibleProvider, unslothLocalProvider } from './anthropic-compatible.js';
 import { geminiCompatibleProvider } from './gemini-compatible.js';
 import { xaiCompatibleProvider } from './xai-compatible.js';
+import { metaMuseCompatibleProvider } from './meta-muse-compatible.js';
 import { ollamaLocalProvider, lmStudioLocalProvider } from './local-offline.js';
 
 export class ProviderRegistry {
@@ -59,6 +60,7 @@ export const providerRegistry = new ProviderRegistry()
   .register(anthropicCompatibleProvider)
   .register(geminiCompatibleProvider)
   .register(xaiCompatibleProvider)
+  .register(metaMuseCompatibleProvider)
   .register(unslothLocalProvider)
   .register(ollamaLocalProvider)
   .register(lmStudioLocalProvider);

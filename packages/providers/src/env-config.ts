@@ -46,6 +46,13 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
     defaultModel: 'grok-4',
     defaultBaseUrl: 'https://api.x.ai/v1',
   },
+  'meta-muse-compatible': {
+    apiKeyEnv: 'META_API_KEY',
+    baseUrlEnv: 'META_BASE_URL',
+    modelEnv: 'META_MODEL',
+    defaultModel: 'muse-spark-1.3',
+    defaultBaseUrl: 'https://api.meta.ai/v1',
+  },
   'unsloth-local': {
     apiKeyEnv: 'UNSLOTH_AUTH_TOKEN',
     baseUrlEnv: 'UNSLOTH_BASE_URL',
@@ -80,7 +87,9 @@ export function loadProviderConfigsFromEnv(env: NodeJS.ProcessEnv = process.env)
       ? 'ANTHROPIC_AUTH_TOKEN'
       : id === 'unsloth-local' && !env.UNSLOTH_AUTH_TOKEN && env.ANTHROPIC_AUTH_TOKEN
         ? 'ANTHROPIC_AUTH_TOKEN'
-        : c.apiKeyEnv;
+        : id === 'meta-muse-compatible' && !env.META_API_KEY && env.MODEL_API_KEY
+          ? 'MODEL_API_KEY'
+          : c.apiKeyEnv;
     const effectiveAuthScheme = isAnthropicBearer ? 'bearer' : c.authScheme;
     out[id] = {
       id,
