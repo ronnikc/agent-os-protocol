@@ -12,7 +12,16 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import type { LobbyEventType, LobbySession } from '@agent-os-protocol/protocol-core';
+import {
+  DELIVERY_TRACKS,
+  DeliveryWorkflowError,
+  DeliveryWorkflowStore,
+  computeWorkflowPlanApprovalTermsDigest,
+  isValidDeliveryTrack,
+  type DeliveryTrackId,
+  type LobbyEventType,
+  type LobbySession,
+} from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import type {
   HostedMemoryEntry,
@@ -1019,6 +1028,168 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
       truncated: hits.length > limit,
       authorization_grant: false,
     });
+    return true;
+  }
+
+  // ── 5. Adaptive Delivery Workflows (Phase 44 Sprint 44.0.4) ──
+  const wfListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/workflows$/);
+  if (wfListMatch && (req.method === 'GET' || req.method === 'POST')) {
+    const lobbyId = wfListMatch[1];
+    const lobby = scopedLobby?.lobby_id === lobbyId ? scopedLobby : await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ error: 'lobby not found' }, 404);
+      return true;
+    }
+    const actor = await resolveRole(deps, lobby);
+    if (req.method === 'GET') {
+      if (lobby.visibility !== 'public' && !actor.isMember) {
+        json({ error: 'workspace membership required', code: actor.role === 'visitor' ? 'AUTH_REQUIRED' : 'ROLE_FORBIDDEN' }, actor.role === 'visitor' ? 401 : 403);
+        return true;
+      }
+      const hs = store.readHostedState(lobbyId);
+      json({ ok: true, tracks: Object.values(DELIVERY_TRACKS), workflows: hs.workflows ?? [] });
+      return true;
+    }
+    if (actor.role === 'visitor') {
+      json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      return true;
+    }
+    if (!actor.isMember) {
+      json({ error: 'workspace membership required to create delivery workflows', code: 'ROLE_FORBIDDEN' }, 403);
+      return true;
+    }
+    try {
+      const body = await readBody(req);
+      const track = String(body.track ?? 'feature-bolt').trim();
+      if (!isValidDeliveryTrack(track)) {
+        json({ error: 'track must be express-fix, prototype, feature-bolt, or production-release', code: 'WORKFLOW_INVALID_INPUT' }, 400);
+        return true;
+      }
+      const created = store.mutateHostedState(lobbyId, (hs) => {
+        const wfStore = new DeliveryWorkflowStore({ initialWorkflows: hs.workflows ?? [] });
+        const wf = wfStore.createWorkflow({
+          title: String(body.title ?? '').trim(),
+          track: track as DeliveryTrackId,
+          linkedThreadId: typeof body.linked_thread_id === 'string' ? body.linked_thread_id : undefined,
+          linkedPhaseId: typeof body.linked_phase_id === 'string' ? body.linked_phase_id : undefined,
+          repoSummary: String(body.repo_summary ?? body.title ?? '').trim(),
+          affectedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : [],
+          risks: Array.isArray(body.risks) ? body.risks.map(String) : [],
+          verificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
+          units: Array.isArray(body.units) ? body.units : [],
+        });
+        hs.workflows = wfStore.listWorkflows();
+        return wf;
+      });
+      await recordEvent(lobbyId, 'task_created', actor.identity || 'member', { workflow_id: created.workflowId, track: created.track });
+      json({ ok: true, workflow: created, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(created) }, 201);
+    } catch (err) {
+      const code = err instanceof DeliveryWorkflowError ? err.code : 'WORKFLOW_INVALID_INPUT';
+      json({ error: err instanceof Error ? err.message : String(err), code }, 400);
+    }
+    return true;
+  }
+
+  const wfActionMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/workflows\/([^/]+)\/action$/);
+  if (wfActionMatch && req.method === 'POST') {
+    const [, lobbyId, wfId] = wfActionMatch;
+    const lobby = scopedLobby?.lobby_id === lobbyId ? scopedLobby : await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ error: 'lobby not found' }, 404);
+      return true;
+    }
+    const actor = await resolveRole(deps, lobby);
+    if (actor.role === 'visitor') {
+      json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      return true;
+    }
+    if (!actor.isMember) {
+      json({ error: 'workspace membership required', code: 'ROLE_FORBIDDEN' }, 403);
+      return true;
+    }
+    try {
+      const body = await readBody(req);
+      const action = String(body.action ?? '').trim();
+      const hsCurrent = store.readHostedState(lobbyId);
+      const wfStore = new DeliveryWorkflowStore({ initialWorkflows: hsCurrent.workflows ?? [] });
+      let payload: Record<string, unknown>;
+      if (action === 'update-scope') {
+        const updated = wfStore.updatePlanScope(wfId, {
+          title: typeof body.title === 'string' ? body.title : undefined,
+          affectedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : undefined,
+          verificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
+          addUnits: Array.isArray(body.add_units) ? body.add_units : undefined,
+          reason: typeof body.reason === 'string' ? body.reason : undefined,
+        });
+        payload = { ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated) };
+      } else if (action === 'approve-plan') {
+        if (!actor.isManager) {
+          json({ error: 'owner/admin authorization required to approve delivery plans', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const approved = await wfStore.approvePlan(wfId, {
+          decisionReceipt: body.decision_receipt,
+          trustedPublicKeys: Array.isArray(body.trusted_public_keys) ? body.trusted_public_keys : undefined,
+          allowUntrustedSelfSigned: body.allow_untrusted_self_signed === true,
+          operatorId: actor.identity || 'owner',
+        });
+        payload = { ok: true, workflow: approved };
+      } else if (action === 'fanout') {
+        const resFanout = wfStore.fanOutConstructionUnits(wfId);
+        payload = { ok: true, ...resFanout };
+      } else if (action === 'complete-unit') {
+        const updated = wfStore.markUnitStatus(wfId, String(body.unit_id ?? ''), 'completed');
+        payload = { ok: true, workflow: updated };
+      } else if (action === 'complete-operations') {
+        const updated = wfStore.evaluateOperationsAndProposeRetrospective(wfId, {
+          testsPassed: Boolean(body.tests_passed),
+          ciGreen: Boolean(body.ci_green),
+          prReady: Boolean(body.pr_ready),
+          prUrl: typeof body.pr_url === 'string' ? body.pr_url : undefined,
+          commitSha: typeof body.commit_sha === 'string' ? body.commit_sha : undefined,
+          retrospectiveDraft: typeof body.retrospective_draft === 'string' ? body.retrospective_draft : undefined,
+          lessons: Array.isArray(body.lessons) ? body.lessons.map(String) : undefined,
+        });
+        payload = { ok: true, workflow: updated };
+      } else if (action === 'accept-retrospective') {
+        if (!actor.isManager) {
+          json({ error: 'owner/admin opt-in required to save retrospective into Living Memory', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const accepted = wfStore.acceptRetrospectiveProposal(wfId, actor.identity || 'owner');
+        store.mutateHostedState(lobbyId, (hs) => {
+          hs.memories = hs.memories ?? [];
+          hs.memories.unshift({
+            id: accepted.proposalId,
+            title: accepted.title,
+            content: `${accepted.sanitizedSummary}${accepted.lessons.length ? `\n\nLessons:\n- ${accepted.lessons.join('\n- ')}` : ''}`,
+            scope: 'workspace',
+            tags: ['retrospective', 'adaptive-delivery'],
+            pinned: false,
+            provenance: 'retrospective',
+            revision: 1,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            created_by: actor.identity || 'owner',
+          });
+          hs.workflows = wfStore.listWorkflows();
+        });
+        json({ ok: true, retrospective: accepted, savedToLivingMemory: true });
+        return true;
+      } else {
+        json({ error: `Unknown workflow action "${action}"`, code: 'WORKFLOW_INVALID_INPUT' }, 400);
+        return true;
+      }
+
+      store.mutateHostedState(lobbyId, (hs) => {
+        hs.workflows = wfStore.listWorkflows();
+      });
+      json(payload);
+    } catch (err) {
+      const code = err instanceof DeliveryWorkflowError ? err.code : 'WORKFLOW_INVALID_INPUT';
+      const status = code === 'WORKFLOW_NOT_FOUND' ? 404 : code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' || code === 'PLAN_APPROVAL_REQUIRED' || code === 'OPERATIONS_GATE_BLOCKED' ? 409 : 400;
+      json({ error: err instanceof Error ? err.message : String(err), code }, status);
+    }
     return true;
   }
 

@@ -76,3 +76,4 @@ export * from './job-services.js';
 export * from './declarative-job-definitions.js';
 export * from './upgrade-migration.js';
 export * from './journey-correlation.js';
+export * from './delivery-workflow.js';

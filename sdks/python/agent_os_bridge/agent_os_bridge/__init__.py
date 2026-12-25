@@ -55,6 +55,14 @@ from .byoa_harnesses import (
     wrap_pydantic_ai_tool,
     wrap_strands_tool,
 )
+from .govern import (
+    GOVERN_MEDIATION_BOUNDARY,
+    GOVERN_POLICY_SCHEMA_VERSION,
+    GovernPolicyDecision,
+    GovernedCallable,
+    evaluate_govern_policy,
+    govern,
+)
 
 __all__ = [
     "__version__",
@@ -63,6 +71,10 @@ __all__ = [
     "CONCORDIUM_MAINNET_GRPC_ENDPOINT",
     "CONCORDIUM_TESTNET_GRPC_ENDPOINT",
     "ConcordiumAccountVerifier",
+    "GOVERN_MEDIATION_BOUNDARY",
+    "GOVERN_POLICY_SCHEMA_VERSION",
+    "GovernPolicyDecision",
+    "GovernedCallable",
     "LocalGovernanceBridge",
     "PQ_AUDIT_DOMAIN_PREFIX",
     "PQ_COSIGNATURE_DOMAIN_PREFIX",
@@ -80,6 +92,8 @@ __all__ = [
     "decode_ed25519_signature",
     "encode_concordium_account_address",
     "encode_get_account_info_request",
+    "evaluate_govern_policy",
+    "govern",
     "verify_agent_passport_v2",
     "verify_concordium_account_signature",
     "verify_decision_receipt",
