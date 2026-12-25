@@ -6,18 +6,40 @@
  */
 
 import {
+  SwarmBlackboardError,
+  SwarmBlackboardStore,
+  acquireFileLeaseOnRecord,
+  claimWorkUnitOnRecord,
+  evaluateDeadEndsForRevision,
+  recordDeadEndOnRecord,
+  recordVerifiedFindingOnRecord,
+  releaseFileLeaseOnRecord,
+  setBlackboardModeOnRecord,
+  transitionClaimOnRecord,
+  type SwarmBoardVisibility,
+  type SwarmCoordinationMode,
+  type SwarmFindingVerdict,
+} from '@agent-os-protocol/protocol-core';
+import {
   SmartDispatcher,
   type CandidateAgentProfile,
   type LobbyCoordinator,
 } from '@agent-os/lobby-server';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export async function handleCoordinationRoutes(
   ctx: PanelRouteContext,
-  deps: { coordinator: LobbyCoordinator },
+  deps: {
+    coordinator: LobbyCoordinator;
+    swarmBlackboardStore?: SwarmBlackboardStore;
+    getActiveWorkspaceId?: () => string;
+    operator?: OperatorRequestCheck;
+    onEvent?: (type: string, payload: Record<string, unknown>) => void;
+  },
 ): Promise<boolean> {
   const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute } = ctx;
-  const { coordinator } = deps;
+  const { coordinator, swarmBlackboardStore } = deps;
 
   if (path === '/api/coordination/blackboards') {
     if (method === 'GET') {
@@ -162,6 +184,192 @@ export async function handleCoordinationRoutes(
     });
     sendJson(res, { ok: true, ...decision }, 200, req);
     return true;
+  }
+
+  // Phase 45 Sprint 45.0.1 — Dual Coordination Mode (Boss-Led / Self-Organizing) & Shared Context Blackboard
+  if (swarmBlackboardStore && path.startsWith('/api/swarm-blackboard')) {
+    const workspaceId = deps.getActiveWorkspaceId?.() || 'desktop-local';
+    const qThread = (url.searchParams.get('threadId') || 'general').trim() || 'general';
+    try {
+      if (path === '/api/swarm-blackboard' && method === 'GET') {
+        const board = swarmBlackboardStore.getOrCreate({
+          workspaceId,
+          threadId: qThread,
+          actor: 'desktop-operator',
+        });
+        const evalRev = (url.searchParams.get('repoRevision') || board.repoRevision).trim() || board.repoRevision;
+        sendJson(
+          res,
+          {
+            ok: true,
+            blackboard: board,
+            deadEndEvaluation: evaluateDeadEndsForRevision(board.deadEnds, evalRev),
+          },
+          200,
+          req,
+        );
+        return true;
+      }
+
+      if (method !== 'POST') {
+        sendJson(res, { ok: false, error: 'Method not allowed.' }, 405, req);
+        return true;
+      }
+      if (!isAllowedLocalMutation(req)) {
+        sendJson(res, { ok: false, error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
+        return true;
+      }
+      const body = await parseBody(req);
+      const threadId = (typeof body.threadId === 'string' && body.threadId.trim()) || qThread;
+      swarmBlackboardStore.getOrCreate({ workspaceId, threadId, actor: 'desktop-operator' });
+
+      if (path === '/api/swarm-blackboard/mode') {
+        if (deps.operator && refuseWithoutOperator(ctx, deps.operator, 'Changing swarm coordination mode')) {
+          return true;
+        }
+        const { board } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => ({
+          board: setBlackboardModeOnRecord(cur, {
+            mode: body.mode as SwarmCoordinationMode,
+            expectedRevision: Number(body.expectedRevision ?? cur.revision),
+            actor: typeof body.actor === 'string' ? body.actor : 'desktop-operator',
+            repoRevision: typeof body.repoRevision === 'string' ? body.repoRevision : undefined,
+            maxConcurrentClaims: body.maxConcurrentClaims !== undefined ? Number(body.maxConcurrentClaims) : undefined,
+            visibility: typeof body.visibility === 'string' ? (body.visibility as SwarmBoardVisibility) : undefined,
+            nowMs,
+          }),
+          result: null,
+        }));
+        deps.onEvent?.('swarm_blackboard_updated', { threadId, mode: board.mode, revision: board.revision });
+        sendJson(res, { ok: true, blackboard: board }, 200, req);
+        return true;
+      }
+
+      if (path === '/api/swarm-blackboard/claims') {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = claimWorkUnitOnRecord(cur, {
+            unitId: String(body.unitId ?? ''),
+            title: String(body.title ?? ''),
+            ownerAgentId: String(body.ownerAgentId ?? ''),
+            ownerRole: typeof body.ownerRole === 'string' ? body.ownerRole : 'specialist',
+            workerProfile: typeof body.workerProfile === 'string' ? body.workerProfile : 'desktop-worker',
+            workspaceScope: String(body.workspaceScope ?? ''),
+            branchName: String(body.branchName ?? ''),
+            ttlMs: body.ttlMs !== undefined ? Number(body.ttlMs) : undefined,
+            leasePaths: Array.isArray(body.leasePaths) ? body.leasePaths.map(String) : undefined,
+            expectedBoardRevision: body.expectedBoardRevision !== undefined ? Number(body.expectedBoardRevision) : undefined,
+            nowMs,
+          });
+          return { board: out.board, result: { claim: out.claim, lease: out.lease } };
+        });
+        deps.onEvent?.('swarm_blackboard_updated', { threadId, revision: board.revision });
+        sendJson(res, { ok: true, blackboard: board, ...result }, 201, req);
+        return true;
+      }
+
+      const claimActionMatch = matchRoute('/api/swarm-blackboard/claims/:claimId/:action', path);
+      if (claimActionMatch && ['renew', 'release', 'complete'].includes(claimActionMatch.action)) {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = transitionClaimOnRecord(cur, {
+            claimId: claimActionMatch.claimId,
+            action: claimActionMatch.action as 'renew' | 'release' | 'complete',
+            actorAgentId: String(body.actorAgentId ?? 'desktop-operator'),
+            expectedClaimRevision: Number(body.expectedClaimRevision),
+            allowManagerOverride: body.allowManagerOverride === true,
+            ttlMs: body.ttlMs !== undefined ? Number(body.ttlMs) : undefined,
+            completionSummary: typeof body.completionSummary === 'string' ? body.completionSummary : undefined,
+            nowMs,
+          });
+          return { board: out.board, result: out.claim };
+        });
+        sendJson(res, { ok: true, blackboard: board, claim: result }, 200, req);
+        return true;
+      }
+
+      if (path === '/api/swarm-blackboard/leases') {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = acquireFileLeaseOnRecord(cur, {
+            agentId: String(body.agentId ?? ''),
+            claimId: typeof body.claimId === 'string' ? body.claimId : null,
+            paths: Array.isArray(body.paths) ? body.paths.map(String) : [],
+            ttlMs: body.ttlMs !== undefined ? Number(body.ttlMs) : undefined,
+            nowMs,
+          });
+          return { board: out.board, result: out.lease };
+        });
+        sendJson(res, { ok: true, blackboard: board, lease: result }, 201, req);
+        return true;
+      }
+
+      const leaseReleaseMatch = matchRoute('/api/swarm-blackboard/leases/:leaseId/release', path);
+      if (leaseReleaseMatch) {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = releaseFileLeaseOnRecord(cur, {
+            leaseId: leaseReleaseMatch.leaseId,
+            actorAgentId: String(body.actorAgentId ?? 'desktop-operator'),
+            allowManagerOverride: body.allowManagerOverride === true,
+            nowMs,
+          });
+          return { board: out.board, result: out.lease };
+        });
+        sendJson(res, { ok: true, blackboard: board, lease: result }, 200, req);
+        return true;
+      }
+
+      if (path === '/api/swarm-blackboard/findings') {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = recordVerifiedFindingOnRecord(cur, {
+            claimId: String(body.claimId ?? ''),
+            verifierAgentId: String(body.verifierAgentId ?? ''),
+            verdict: String(body.verdict ?? '') as SwarmFindingVerdict,
+            summary: String(body.summary ?? ''),
+            evidenceRefs: Array.isArray(body.evidenceRefs) ? body.evidenceRefs.map(String) : undefined,
+            repoRevision: typeof body.repoRevision === 'string' ? body.repoRevision : undefined,
+            nowMs,
+          });
+          return { board: out.board, result: out.finding };
+        });
+        sendJson(res, { ok: true, blackboard: board, finding: result }, 201, req);
+        return true;
+      }
+
+      if (path === '/api/swarm-blackboard/dead-ends') {
+        const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
+          const out = recordDeadEndOnRecord(cur, {
+            unitId: String(body.unitId ?? ''),
+            agentId: String(body.agentId ?? ''),
+            strategy: String(body.strategy ?? ''),
+            failingCommand: String(body.failingCommand ?? ''),
+            errorSummary: String(body.errorSummary ?? ''),
+            repoRevision: String(body.repoRevision ?? cur.repoRevision),
+            contextDigest: typeof body.contextDigest === 'string' ? body.contextDigest : undefined,
+            nowMs,
+          });
+          return { board: out.board, result: out.deadEnd };
+        });
+        sendJson(
+          res,
+          {
+            ok: true,
+            blackboard: board,
+            deadEnd: result,
+            deadEndEvaluation: evaluateDeadEndsForRevision(board.deadEnds, board.repoRevision),
+          },
+          201,
+          req,
+        );
+        return true;
+      }
+
+      sendJson(res, { ok: false, error: 'Unknown swarm blackboard route.' }, 404, req);
+      return true;
+    } catch (err) {
+      if (err instanceof SwarmBlackboardError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message, ...(err.details ? { details: err.details } : {}) }, err.status, req);
+        return true;
+      }
+      sendJson(res, { ok: false, error: err instanceof Error ? err.message : 'Swarm blackboard error.' }, 500, req);
+      return true;
+    }
   }
 
   return false;

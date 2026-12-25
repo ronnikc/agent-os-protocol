@@ -36,6 +36,7 @@ import { handleBackgroundRoutes } from './panel-routes/background-routes.js';
 import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
+import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
   handlePanelEventsAndCompanionRoutes,
@@ -139,6 +140,7 @@ import {
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  SwarmBlackboardStore,
   ThreadWorkbenchManager,
   WalletHandoffManager,
   WorkspaceFinOpsGuard,
@@ -374,6 +376,7 @@ const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 // Threads persist (atomic JSON, 0600) so a Panel restart keeps them and their publication bindings.
 const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
+const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 /**
  * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
  * key file can be rotated without restarting. Empty => publication fails closed.
@@ -3248,11 +3251,19 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
-  // Precision Coordination API — Goal Blackboard, File Leases, Typed Handoffs & Smart Dispatch (Phase 6 Sprint 6.4.0)
+  // Precision Coordination API — Goal Blackboard, File Leases, Typed Handoffs, Smart Dispatch & Phase 45 Swarm Blackboard
   if (
     await handleCoordinationRoutes(
       { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute, broadcastWs },
-      { coordinator: localCoordinator },
+      {
+        coordinator: localCoordinator,
+        swarmBlackboardStore,
+        getActiveWorkspaceId: () => activeWorkspaceDir,
+        operator: operatorAuthority,
+        onEvent: (type, payload) => {
+          panelEventBus.publish(type, payload);
+        },
+      },
     )
   ) {
     return;
@@ -3558,6 +3569,19 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       localLobbyId: LOCAL_LOBBY_ID,
       unifiedReceiptStore,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Phase 45 Sprint 45.0.2 — Composable Defensive Security Lab (Probes × Buffs × Detectors)
+  if (
+    await handleDesktopSecurityLabRoutes(wave2RouteCtx, {
+      stateDir: join(USER_DATA_DIR, 'security-lab'),
+      operator: operatorAuthority,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
       },

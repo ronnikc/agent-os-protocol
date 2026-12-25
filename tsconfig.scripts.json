@@ -187,6 +187,9 @@
     "agent-os/scripts/verify-phase44-instant-sandbox.ts",
     "agent-os/scripts/verify-phase44-dropin-govern.ts",
     "agent-os/scripts/verify-phase44-adaptive-delivery.ts",
+    "agent-os/scripts/scan-cli.ts",
+    "agent-os/scripts/verify-phase45-self-organizing-swarm.ts",
+    "agent-os/scripts/verify-phase45-security-lab.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

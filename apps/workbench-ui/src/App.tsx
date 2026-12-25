@@ -116,6 +116,8 @@ import { DeviceAndModelView } from './views/DeviceAndModelView';
 import { MyAgentsView } from './views/MyAgentsView';
 import { WorkView } from './views/WorkView';
 import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
+import { SwarmBlackboardPanel } from './views/SwarmBlackboardPanel';
+import { SecurityLabView } from './views/SecurityLabView';
 import { LearningStudioView } from './views/LearningStudioView';
 import { MyServicesView } from './views/MyServicesView';
 import { ApprovalsView, WalletView } from './views/WalletAndApprovalsView';
@@ -128,7 +130,7 @@ import {
   useIsolationControl,
 } from './isolation/IsolationControl';
 
-type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'diagnostics';
+type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'diagnostics';
 type ServicesSubTab = 'drafts' | 'console' | 'trials';
 
 const NAV_GROUPS: ReadonlyArray<{
@@ -225,7 +227,7 @@ function WorkbenchApp() {
   }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
-  const [workTab, setWorkTab] = useState<'threads' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [workTab, setWorkTab] = useState<'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
   const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
   const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
@@ -926,6 +928,18 @@ function WorkbenchApp() {
                       <FolderOpen size={13} aria-hidden="true" />
                       Files
                     </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'blackboard'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'blackboard' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('blackboard')}
+                      data-testid="work-tab-blackboard"
+                    >
+                      <Users size={13} aria-hidden="true" />
+                      Swarm Blackboard
+                    </button>
                   </div>
                   <button
                     type="button"
@@ -963,6 +977,8 @@ function WorkbenchApp() {
                     onRecoverableCount={setRecoverableCount}
                     onNavigateWorkTab={(t) => setWorkTab(t)}
                   />
+                ) : workTab === 'blackboard' ? (
+                  <SwarmBlackboardPanel threadId={activeThreadId === ACTIVE_WORKSPACE_ID ? 'general' : activeThreadId} />
                 ) : workTab === 'jobs' ? (
                   <WorkView
                     legacyTasks={tasks}
@@ -1136,6 +1152,7 @@ function WorkbenchApp() {
                     { id: 'isolation', label: 'Live viewport & isolation', icon: <Monitor size={13} aria-hidden="true" /> },
                     { id: 'pty', label: 'Terminal & companion', icon: <Smartphone size={13} aria-hidden="true" /> },
                     { id: 'uiassist', label: 'UI Assist', icon: <MousePointerClick size={13} aria-hidden="true" /> },
+                    { id: 'security-lab', label: 'Security Lab', icon: <Lock size={13} aria-hidden="true" /> },
                     { id: 'diagnostics', label: 'Ops Cockpit & Diagnostics', icon: <Activity size={13} aria-hidden="true" /> },
                   ] as const).map((tab) => (
                     <button
@@ -1282,6 +1299,8 @@ function WorkbenchApp() {
                 )}
 
                 {advancedTab === 'uiassist' && <UiAssistAndOpsView mode="uiassist" />}
+
+                {advancedTab === 'security-lab' && <SecurityLabView />}
 
                 {advancedTab === 'diagnostics' && (
                   <div className="space-y-4">

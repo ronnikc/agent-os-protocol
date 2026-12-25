@@ -77,3 +77,5 @@ export * from './declarative-job-definitions.js';
 export * from './upgrade-migration.js';
 export * from './journey-correlation.js';
 export * from './delivery-workflow.js';
+export * from './swarm-blackboard.js';
+export * from './security-lab/index.js';
