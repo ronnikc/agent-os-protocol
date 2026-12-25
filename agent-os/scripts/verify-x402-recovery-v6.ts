@@ -50,6 +50,9 @@ import {
   evaluateVerdictDefinitionChangeReset,
   evaluateVerdictEvidenceGrade,
   readLedgerLockMetadata,
+  validateClientLedgerEntryIntegrity,
+  validateClientLedgerMonotonicTransition,
+  validateClientLedgerSnapshotIntegrity,
   withLedgerFileLockSync,
   ExternalEffectTracker,
   gradeRequiredSet,
@@ -4686,7 +4689,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }
     }
 
-    // Astra Persistence Finding 1: Stale public flush() MUST NEVER overwrite authoritative persisted state!
+    // Astra Persistence Finding 1: Unrestricted public flush() removed + stale-instance & monotonicity protection!
     {
       const casPath = join(TEMP_ROOT, `client-ledger-cas-${++journalSeq}.json`);
       const resolverUrl = 'https://resolver.example.test/x402/recover';
@@ -4715,33 +4718,46 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
           authorizationDigest: ORIGINAL_AUTH_DIGEST,
         },
       }));
-      let staleFlushRejected = false;
+      // Public flush() MUST NOT exist on DurableClientRecoveryLedger so stale instances can never push cached snapshots
+      const publicFlushRemoved =
+        !('flush' in l2) && typeof (l2 as unknown as Record<string, unknown>).flush === 'undefined';
+      // Stale instance l2 attempting to spend against its old 10,000 view must reload fresh disk state and fail closed
+      let staleSpendBlocked = false;
       try {
-        l2.flush();
+        l2.beginPendingPayment({
+          paymentIdentifier: 'pay_v6_cas_stale_002',
+          operationId: 'op_cas_002',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: 'sha256:3333333333333333333333333333333333333333333333333333333333333333',
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
       } catch (err) {
-        staleFlushRejected = err instanceof Error && err.message.includes('STALE_LEDGER_REVISION_CONFLICT');
+        staleSpendBlocked = err instanceof Error && err.message.includes('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
       }
       const reopenedCas = new DurableClientRecoveryLedger(casPath);
       const casSum = reopenedCas.getBudgetSummary();
-      // Also verify defensive snapshot cloning prevents external mutation from corrupting internal state,
-      // and even a forged matching-revision flush dropping settled entries is rejected by monotonicity!
+      // Defensive snapshot cloning prevents external mutation from corrupting internal state,
+      // and monotonic-transition validator rejects dropping settled entries even at matching revision!
       const leakedSnap = reopenedCas.snapshot;
       leakedSnap.entries.pop();
-      let forgedMonotonicityRejected = false;
+      let droppedEntryRejected = false;
       try {
-        (reopenedCas as unknown as { _snapshot: typeof leakedSnap })._snapshot = {
+        validateClientLedgerMonotonicTransition(reopenedCas.snapshot, {
           ...leakedSnap,
-          revision: reopenedCas.snapshot.revision,
-        };
-        reopenedCas.flush();
+          revision: reopenedCas.snapshot.revision + 1,
+        });
       } catch (err) {
-        forgedMonotonicityRejected = err instanceof Error && err.message.includes('LEDGER_MONOTONICITY_VIOLATION');
+        droppedEntryRejected =
+          err instanceof Error && err.message.includes('LEDGER_MONOTONICITY_VIOLATION:missing_persisted_entry');
       }
-      reopenedCas.reloadFromDisk();
       if (
         rSettled.settlementVerdict !== 'settled' ||
-        !staleFlushRejected ||
-        !forgedMonotonicityRejected ||
+        !publicFlushRemoved ||
+        !staleSpendBlocked ||
+        !droppedEntryRejected ||
         reopenedCas.snapshot.entries.length !== 1 ||
         reopenedCas.snapshot.entries[0]?.state !== 'settled' ||
         reopenedCas.snapshot.revision < 2 ||
@@ -4750,9 +4766,301 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         casSum.available !== 0n
       ) {
         clDisc.push(
-          `Persistence Finding 1 stale flush protection failed: staleFlushRejected=${staleFlushRejected} forgedMonotonicityRejected=${forgedMonotonicityRejected} entries=${reopenedCas.snapshot.entries.length} rev=${reopenedCas.snapshot.revision} spent=${casSum.spent} avail=${casSum.available}`,
+          `Persistence Finding 1 stale protection failed: publicFlushRemoved=${publicFlushRemoved} staleSpendBlocked=${staleSpendBlocked} droppedEntryRejected=${droppedEntryRejected} entries=${reopenedCas.snapshot.entries.length} rev=${reopenedCas.snapshot.revision} spent=${casSum.spent} avail=${casSum.available}`,
         );
       }
+    }
+
+    // Astra Persistence Finding 3: Deep-cloned input/output boundary isolation, immutable boundAuthorization &
+    // persisted evidence, and strict rejection of proofless budget release & inconsistent state/budget/proof tuples!
+    {
+      const isoPath = join(TEMP_ROOT, `client-ledger-isolation-${++journalSeq}.json`);
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const expCaseIso = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-eip3009-finalized-false-past-valid-before-proven-not-settled',
+      )!;
+      const originalBoundAuth = { ...expCaseIso.given.boundAuthorization! };
+      const expectedOriginalNonce = originalBoundAuth.nonce;
+      const expectedOriginalTo = originalBoundAuth.to;
+      const expectedOriginalFrom = originalBoundAuth.from;
+      const expectedOriginalValue = originalBoundAuth.value;
+      const expectedOriginalValidBefore = originalBoundAuth.validBeforeSec;
+
+      const inputParams = {
+        paymentIdentifier: 'pay_v6_isolation_001',
+        operationId: 'op_iso_001',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:1212121212121212121212121212121212121212121212121212121212121212',
+        boundAuthorization: originalBoundAuth,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      };
+      const isoLedger = new DurableClientRecoveryLedger(isoPath, '10000');
+      const returnedEntry = isoLedger.beginPendingPayment(inputParams);
+
+      // 3A: Exact Astra repro — mutate returned entry to proofless proven_not_settled / released_proven_not_settled
+      // AND mutate returned nested boundAuthorization!
+      returnedEntry.state = 'proven_not_settled';
+      returnedEntry.budgetState = 'released_proven_not_settled';
+      returnedEntry.accountedSpendCount = 0;
+      returnedEntry.nonSettlementProof = null;
+      returnedEntry.boundAuthorization!.nonce = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      returnedEntry.boundAuthorization!.to = '0x000000000000000000000000000000000000dead';
+      returnedEntry.boundAuthorization!.value = '1';
+
+      // 3B: Mutate original caller input AND original nested boundAuthorization object!
+      inputParams.reservedAmountMicroUnits = '1';
+      inputParams.recoveryIdentity = 'attacker@evil';
+      originalBoundAuth.nonce = '0xbadc0ffebadc0ffebadc0ffebadc0ffebadc0ffebadc0ffebadc0ffebadc0ffe';
+      originalBoundAuth.from = '0x000000000000000000000000000000000000beef';
+      originalBoundAuth.validBeforeSec = 1;
+
+      // Internal view, second reservation check, and freshly reopened disk snapshot MUST ALL be unaffected!
+      const isoSumBeforeReopen = isoLedger.getBudgetSummary();
+      let secondReserveBlocked = false;
+      try {
+        isoLedger.beginPendingPayment({
+          paymentIdentifier: 'pay_v6_iso_second_002',
+          operationId: 'op_iso_002',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: 'sha256:2323232323232323232323232323232323232323232323232323232323232323',
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch (err) {
+        secondReserveBlocked = err instanceof Error && err.message.includes('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
+      }
+      const isoReopened = new DurableClientRecoveryLedger(isoPath);
+      const isoEntry = isoReopened.snapshot.entries[0];
+      const isoSumReopened = isoReopened.getBudgetSummary();
+
+      if (
+        isoSumBeforeReopen.locked !== 10000n ||
+        isoSumBeforeReopen.available !== 0n ||
+        !secondReserveBlocked ||
+        isoSumReopened.locked !== 10000n ||
+        isoSumReopened.available !== 0n ||
+        isoEntry?.state !== 'pending' ||
+        isoEntry?.budgetState !== 'locked_pending' ||
+        isoEntry?.nonSettlementProof !== null ||
+        isoEntry?.reservedAmountMicroUnits !== '10000' ||
+        isoEntry?.recoveryIdentity !== 'buyer-alpha@tenant:alpha' ||
+        isoEntry?.boundAuthorization?.nonce !== expectedOriginalNonce ||
+        isoEntry?.boundAuthorization?.to !== expectedOriginalTo ||
+        isoEntry?.boundAuthorization?.from !== expectedOriginalFrom ||
+        isoEntry?.boundAuthorization?.value !== expectedOriginalValue ||
+        isoEntry?.boundAuthorization?.validBeforeSec !== expectedOriginalValidBefore
+      ) {
+        clDisc.push(
+          `Persistence Finding 3A/3B deep-clone isolation failed: locked=${isoSumReopened.locked} avail=${isoSumReopened.available} secondBlocked=${secondReserveBlocked} state=${isoEntry?.state} nonce=${isoEntry?.boundAuthorization?.nonce}`,
+        );
+      }
+
+      // Verify authoritative EIP-3009 reconciliation still succeeds against the immutable persisted boundAuthorization
+      const validPendingSnap = isoReopened.snapshot;
+      const rNonSettled = await isoReopened.reconcile('pay_v6_isolation_001', async () => ({
+        eip3009Fixture: expCaseIso.given.eip3009Fixture,
+        nowSec: 1798120900,
+      }));
+      // Mutating returned reconcile findings must not affect internal/reopened state
+      rNonSettled.findings.push('caller_mutated_finding');
+      const validReleasedSnap = isoReopened.snapshot;
+      if (
+        rNonSettled.settlementVerdict !== 'proven_not_settled' ||
+        validReleasedSnap.entries[0]?.nonSettlementProof?.source !== 'eip3009_chain' ||
+        validReleasedSnap.entries[0]?.nonSettlementProof?.verifiedAtSec !== 1798120900
+      ) {
+        clDisc.push(`Persistence Finding 3B authoritative reconcile after caller mutation failed`);
+      }
+
+      // 3C: Inconsistent state/budget/proof combinations & proofless budget release MUST ALL be rejected!
+      const expectThrows = (fn: () => void, expectedFragment: string, label: string): void => {
+        let matched = false;
+        let actual = 'NO_ERROR';
+        try {
+          fn();
+        } catch (err) {
+          actual = err instanceof Error ? err.message : String(err);
+          matched = actual.includes(expectedFragment);
+        }
+        if (!matched) {
+          clDisc.push(`Persistence Finding 3C (${label}) expected ${expectedFragment}, got: ${actual}`);
+        }
+      };
+
+      const cloneEntry = (src: typeof validPendingSnap.entries[0]) => JSON.parse(JSON.stringify(src)) as typeof src;
+      const basePending = cloneEntry(validPendingSnap.entries[0]);
+
+      // Proofless proven_not_settled (null proof)
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'proven_not_settled',
+            budgetState: 'released_proven_not_settled',
+            reconciliationCount: 1,
+            nonSettlementProof: null,
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        'proofless_proven_not_settled_null',
+      );
+      // proven_not_settled with source='none'
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'proven_not_settled',
+            budgetState: 'released_proven_not_settled',
+            reconciliationCount: 1,
+            nonSettlementProof: { verifiedAtSec: null, source: 'none' },
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        'proofless_proven_not_settled_source_none',
+      );
+      // proven_not_settled with non-authoritative source='authenticated_resolver'
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'proven_not_settled',
+            budgetState: 'released_proven_not_settled',
+            reconciliationCount: 1,
+            nonSettlementProof: { verifiedAtSec: null, source: 'authenticated_resolver' },
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        'proven_not_settled_invalid_source_resolver',
+      );
+      // pending with released_proven_not_settled budget
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'pending',
+            budgetState: 'released_proven_not_settled',
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:pending_inconsistent',
+        'pending_released_budget',
+      );
+      // could_not_check with released_proven_not_settled budget
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'could_not_check',
+            budgetState: 'released_proven_not_settled',
+            reconciliationCount: 1,
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:could_not_check_inconsistent',
+        'could_not_check_released_budget',
+      );
+      // settled without confirmedReceipt
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'settled',
+            budgetState: 'converted_to_spend',
+            accountedSpendCount: 1,
+            reconciliationCount: 1,
+            confirmedReceipt: null,
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:settled_missing_confirmed_receipt',
+        'settled_proofless',
+      );
+      // settled with locked_pending budget
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'settled',
+            budgetState: 'locked_pending',
+            accountedSpendCount: 1,
+            reconciliationCount: 1,
+            confirmedReceipt: { verifiedAtSec: null, source: 'authenticated_resolver' },
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:settled_inconsistent',
+        'settled_locked_budget',
+      );
+      // settled with BOTH confirmedReceipt and nonSettlementProof
+      expectThrows(
+        () =>
+          validateClientLedgerEntryIntegrity({
+            ...cloneEntry(basePending),
+            state: 'settled',
+            budgetState: 'converted_to_spend',
+            accountedSpendCount: 1,
+            reconciliationCount: 1,
+            confirmedReceipt: { verifiedAtSec: null, source: 'authenticated_resolver' },
+            nonSettlementProof: { verifiedAtSec: null, source: 'eip3009_chain' },
+          }),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:settled_inconsistent',
+        'contradictory_both_proofs',
+      );
+
+      // 3D: Monotonic transition validator MUST enforce immutable boundAuthorization & persisted evidence!
+      const mutatedBoundSnap = JSON.parse(JSON.stringify(validPendingSnap)) as typeof validPendingSnap;
+      mutatedBoundSnap.revision += 1;
+      mutatedBoundSnap.entries[0].boundAuthorization!.nonce =
+        expectedOriginalNonce.slice(0, -1) + (expectedOriginalNonce.endsWith('0') ? '1' : '0');
+      expectThrows(
+        () => validateClientLedgerMonotonicTransition(validPendingSnap, mutatedBoundSnap),
+        'LEDGER_MONOTONICITY_VIOLATION:bound_authorization_mutated',
+        'immutable_bound_authorization_nonce',
+      );
+      const mutatedBoundToSnap = JSON.parse(JSON.stringify(validPendingSnap)) as typeof validPendingSnap;
+      mutatedBoundToSnap.revision += 1;
+      mutatedBoundToSnap.entries[0].boundAuthorization!.to = '0x000000000000000000000000000000000000dEaD';
+      expectThrows(
+        () => validateClientLedgerMonotonicTransition(validPendingSnap, mutatedBoundToSnap),
+        'LEDGER_MONOTONICITY_VIOLATION:bound_authorization_mutated',
+        'immutable_bound_authorization_to',
+      );
+
+      const mutatedProofSnap = JSON.parse(JSON.stringify(validReleasedSnap)) as typeof validReleasedSnap;
+      mutatedProofSnap.revision += 1;
+      mutatedProofSnap.entries[0].nonSettlementProof = {
+        verifiedAtSec: 1798120999,
+        source: 'eip3009_chain',
+      };
+      expectThrows(
+        () => validateClientLedgerMonotonicTransition(validReleasedSnap, mutatedProofSnap),
+        'LEDGER_MONOTONICITY_VIOLATION:non_settlement_proof_mutated',
+        'immutable_non_settlement_proof',
+      );
+
+      const settledSnap = JSON.parse(JSON.stringify(validPendingSnap)) as typeof validPendingSnap;
+      settledSnap.revision += 1;
+      settledSnap.entries[0].state = 'settled';
+      settledSnap.entries[0].budgetState = 'converted_to_spend';
+      settledSnap.entries[0].accountedSpendCount = 1;
+      settledSnap.entries[0].reconciliationCount = 1;
+      settledSnap.entries[0].confirmedReceipt = { verifiedAtSec: 1798120900, source: 'authenticated_resolver' };
+      validateClientLedgerSnapshotIntegrity(settledSnap);
+      const mutatedReceiptSnap = JSON.parse(JSON.stringify(settledSnap)) as typeof settledSnap;
+      mutatedReceiptSnap.revision += 1;
+      mutatedReceiptSnap.entries[0].confirmedReceipt = { verifiedAtSec: 1798120901, source: 'eip3009_chain' };
+      expectThrows(
+        () => validateClientLedgerMonotonicTransition(settledSnap, mutatedReceiptSnap),
+        'LEDGER_MONOTONICITY_VIOLATION:confirmed_receipt_mutated',
+        'immutable_confirmed_receipt',
+      );
+
+      // Tampered disk file with proofless proven_not_settled MUST fail closed on reopen (never unlock budget!)
+      const tamperedPath = join(TEMP_ROOT, `client-ledger-tampered-proofless-${++journalSeq}.json`);
+      const tamperedSnap = JSON.parse(JSON.stringify(validPendingSnap)) as typeof validPendingSnap;
+      tamperedSnap.entries[0].state = 'proven_not_settled';
+      tamperedSnap.entries[0].budgetState = 'released_proven_not_settled';
+      tamperedSnap.entries[0].reconciliationCount = 1;
+      tamperedSnap.entries[0].nonSettlementProof = null;
+      writeFileSync(tamperedPath, JSON.stringify(tamperedSnap, null, 2) + '\n', 'utf8');
+      expectThrows(
+        () => new DurableClientRecoveryLedger(tamperedPath),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        'tampered_disk_proofless_release_fails_closed',
+      );
     }
 
     // Astra Persistence Finding 2: Real child-process abrupt termination (SIGKILL) BEFORE & AFTER atomic rename

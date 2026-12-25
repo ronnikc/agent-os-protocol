@@ -5838,14 +5838,321 @@ export function withLedgerFileLockSync<T>(
   }
 }
 
+const VALID_SETTLED_EVIDENCE_SOURCES = new Set<ClientAuthoritativeSource>([
+  'authenticated_resolver',
+  'eip3009_chain',
+  'resolver_and_eip3009_chain',
+  'persisted_receipt',
+]);
+
+const VALID_NON_SETTLEMENT_EVIDENCE_SOURCES = new Set<ClientAuthoritativeSource>([
+  'eip3009_chain',
+  'persisted_non_settlement_proof',
+]);
+
+const VALID_SETTLED_DELIVERY_STATES = new Set<ClientLedgerTransitionResult['deliveryState']>([
+  'delivered',
+  'delivery_unavailable',
+  'reconciliation_required',
+  'unknown',
+  'none',
+]);
+
+const VALID_UNCERTAIN_DELIVERY_STATES = new Set<ClientLedgerTransitionResult['deliveryState']>([
+  'none',
+  'unknown',
+  'reconciliation_required',
+]);
+
+function deepCloneJson<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function cloneAndValidateBoundAuthorization(
+  auth: PersistedEip3009AuthorizationIdentity | null | undefined,
+): PersistedEip3009AuthorizationIdentity | null {
+  if (auth === null || auth === undefined) {
+    return null;
+  }
+  if (typeof auth !== 'object' || Array.isArray(auth)) {
+    throw new Error('INVALID_BOUND_AUTHORIZATION:not_an_object');
+  }
+  const cloned = deepCloneJson(auth);
+  if (
+    typeof cloned.network !== 'string' ||
+    cloned.network.trim().length === 0 ||
+    typeof cloned.token !== 'string' ||
+    cloned.token.trim().length === 0 ||
+    typeof cloned.from !== 'string' ||
+    cloned.from.trim().length === 0 ||
+    typeof cloned.to !== 'string' ||
+    cloned.to.trim().length === 0 ||
+    typeof cloned.value !== 'string' ||
+    !/^[1-9]\d*$/.test(cloned.value) ||
+    typeof cloned.nonce !== 'string' ||
+    cloned.nonce.trim().length === 0 ||
+    typeof cloned.validAfterSec !== 'number' ||
+    !Number.isInteger(cloned.validAfterSec) ||
+    cloned.validAfterSec < 0 ||
+    typeof cloned.validBeforeSec !== 'number' ||
+    !Number.isInteger(cloned.validBeforeSec) ||
+    cloned.validBeforeSec < cloned.validAfterSec
+  ) {
+    throw new Error('INVALID_BOUND_AUTHORIZATION:malformed_fields');
+  }
+  return {
+    network: cloned.network,
+    token: cloned.token,
+    from: cloned.from,
+    to: cloned.to,
+    value: cloned.value,
+    nonce: cloned.nonce,
+    validAfterSec: cloned.validAfterSec,
+    validBeforeSec: cloned.validBeforeSec,
+  };
+}
+
+function isValidPersistedEvidenceRecord(
+  record: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null | undefined,
+  allowedSources: ReadonlySet<ClientAuthoritativeSource>,
+): boolean {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return false;
+  }
+  if (!allowedSources.has(record.source)) {
+    return false;
+  }
+  if (
+    record.verifiedAtSec !== null &&
+    (typeof record.verifiedAtSec !== 'number' ||
+      !Number.isInteger(record.verifiedAtSec) ||
+      record.verifiedAtSec <= 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function validateClientLedgerEntryIntegrity(entry: PersistedClientLedgerEntry): void {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error('LEDGER_ENTRY_INVARIANT_VIOLATION:not_an_object');
+  }
+  const fieldCheck = validateClientLedgerPreTransmitFields(entry);
+  if (!fieldCheck.ok) {
+    throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:invalid_fields:${fieldCheck.errors.join(',')}`);
+  }
+  if (typeof entry.operationId !== 'string' || entry.operationId.trim().length === 0) {
+    throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:invalid_operation_id:${entry.paymentIdentifier}`);
+  }
+  cloneAndValidateBoundAuthorization(entry.boundAuthorization);
+  if (
+    typeof entry.reconciliationCount !== 'number' ||
+    !Number.isInteger(entry.reconciliationCount) ||
+    entry.reconciliationCount < 0
+  ) {
+    throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:invalid_reconciliation_count:${entry.paymentIdentifier}`);
+  }
+  const receipt = entry.confirmedReceipt ?? null;
+  const nonSettlementProof = entry.nonSettlementProof ?? null;
+
+  if (entry.state === 'pending') {
+    if (
+      entry.budgetState !== 'locked_pending' ||
+      entry.accountedSpendCount !== 0 ||
+      entry.deliveryState !== 'none' ||
+      receipt !== null ||
+      nonSettlementProof !== null
+    ) {
+      throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:pending_inconsistent:${entry.paymentIdentifier}`);
+    }
+    return;
+  }
+
+  if (entry.state === 'could_not_check') {
+    if (
+      entry.budgetState !== 'locked_pending' ||
+      entry.accountedSpendCount !== 0 ||
+      !VALID_UNCERTAIN_DELIVERY_STATES.has(entry.deliveryState) ||
+      receipt !== null ||
+      nonSettlementProof !== null
+    ) {
+      throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:could_not_check_inconsistent:${entry.paymentIdentifier}`);
+    }
+    return;
+  }
+
+  if (entry.state === 'settled') {
+    if (
+      entry.budgetState !== 'converted_to_spend' ||
+      entry.accountedSpendCount !== 1 ||
+      !VALID_SETTLED_DELIVERY_STATES.has(entry.deliveryState) ||
+      nonSettlementProof !== null ||
+      entry.reconciliationCount < 1
+    ) {
+      throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:settled_inconsistent:${entry.paymentIdentifier}`);
+    }
+    if (!isValidPersistedEvidenceRecord(receipt, VALID_SETTLED_EVIDENCE_SOURCES)) {
+      throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:settled_missing_confirmed_receipt:${entry.paymentIdentifier}`);
+    }
+    return;
+  }
+
+  if (entry.state === 'proven_not_settled') {
+    if (
+      entry.budgetState !== 'released_proven_not_settled' ||
+      entry.accountedSpendCount !== 0 ||
+      entry.deliveryState !== 'none' ||
+      receipt !== null ||
+      entry.reconciliationCount < 1
+    ) {
+      throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_inconsistent:${entry.paymentIdentifier}`);
+    }
+    if (!isValidPersistedEvidenceRecord(nonSettlementProof, VALID_NON_SETTLEMENT_EVIDENCE_SOURCES)) {
+      throw new Error(
+        `LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof:${entry.paymentIdentifier}`,
+      );
+    }
+    return;
+  }
+
+  throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:unknown_state:${String(entry.state)}:${entry.paymentIdentifier}`);
+}
+
+export function validateClientLedgerSnapshotIntegrity(snap: PersistedClientLedgerSnapshot): void {
+  if (!snap || typeof snap !== 'object' || Array.isArray(snap)) {
+    throw new Error('LEDGER_SNAPSHOT_INVARIANT_VIOLATION:not_an_object');
+  }
+  if (snap.version !== 6) {
+    throw new Error(`LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_version:${String(snap.version)}`);
+  }
+  if (typeof snap.revision !== 'number' || !Number.isInteger(snap.revision) || snap.revision < 0) {
+    throw new Error(`LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_revision:${String(snap.revision)}`);
+  }
+  if (typeof snap.budgetTotalMicroUnits !== 'string' || !/^(?:0|[1-9]\d*)$/.test(snap.budgetTotalMicroUnits)) {
+    throw new Error('LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_budget_total');
+  }
+  if (!Array.isArray(snap.entries)) {
+    throw new Error('LEDGER_SNAPSHOT_INVARIANT_VIOLATION:entries_not_array');
+  }
+  const seenPaymentIds = new Set<string>();
+  const seenAuthDigests = new Set<string>();
+  const total = BigInt(snap.budgetTotalMicroUnits);
+  let locked = 0n;
+  let spent = 0n;
+  for (const entry of snap.entries) {
+    validateClientLedgerEntryIntegrity(entry);
+    if (seenPaymentIds.has(entry.paymentIdentifier)) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_payment_identifier:${entry.paymentIdentifier}`);
+    }
+    if (seenAuthDigests.has(entry.authorizationDigest)) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_authorization_digest:${entry.authorizationDigest}`);
+    }
+    seenPaymentIds.add(entry.paymentIdentifier);
+    seenAuthDigests.add(entry.authorizationDigest);
+    if (entry.budgetState === 'locked_pending') {
+      locked += BigInt(entry.reservedAmountMicroUnits);
+    } else if (entry.budgetState === 'converted_to_spend') {
+      spent += BigInt(entry.reservedAmountMicroUnits) * BigInt(entry.accountedSpendCount);
+    }
+  }
+  const available = total - locked - spent;
+  if (!(total >= 0n && locked >= 0n && spent >= 0n && available >= 0n && locked + spent <= total)) {
+    throw new Error(
+      `LEDGER_BUDGET_INVARIANT_VIOLATED: total=${total} locked=${locked} spent=${spent} available=${available}`,
+    );
+  }
+}
+
+export function validateClientLedgerMonotonicTransition(
+  onDisk: PersistedClientLedgerSnapshot,
+  candidate: PersistedClientLedgerSnapshot,
+): void {
+  validateClientLedgerSnapshotIntegrity(candidate);
+  if (candidate.budgetTotalMicroUnits !== onDisk.budgetTotalMicroUnits) {
+    throw new Error('LEDGER_MONOTONICITY_VIOLATION:budget_total_changed');
+  }
+  const candidateById = new Map<string, PersistedClientLedgerEntry>();
+  for (const e of candidate.entries) {
+    candidateById.set(e.paymentIdentifier, e);
+  }
+  for (const prev of onDisk.entries) {
+    const next = candidateById.get(prev.paymentIdentifier);
+    if (!next) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:missing_persisted_entry:${prev.paymentIdentifier}`);
+    }
+    if (
+      next.operationId !== prev.operationId ||
+      next.recoveryIdentity !== prev.recoveryIdentity ||
+      next.requestDigest !== prev.requestDigest ||
+      next.authorizationDigest !== prev.authorizationDigest ||
+      next.reservedAmountMicroUnits !== prev.reservedAmountMicroUnits ||
+      next.resolverEndpoint !== prev.resolverEndpoint
+    ) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:immutable_binding_mutated:${prev.paymentIdentifier}`);
+    }
+    if (canonicalJson(next.boundAuthorization ?? null) !== canonicalJson(prev.boundAuthorization ?? null)) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:bound_authorization_mutated:${prev.paymentIdentifier}`);
+    }
+    if (next.reconciliationCount < prev.reconciliationCount) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:reconciliation_count_regressed:${prev.paymentIdentifier}`);
+    }
+    if (prev.state === 'could_not_check' && next.state === 'pending') {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:state_regressed_to_pending:${prev.paymentIdentifier}`);
+    }
+    if (prev.deliveryState === 'delivered' && next.deliveryState !== 'delivered') {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:delivery_state_downgraded:${prev.paymentIdentifier}`);
+    }
+    const prevReceipt = prev.confirmedReceipt ?? null;
+    const nextReceipt = next.confirmedReceipt ?? null;
+    if (prevReceipt !== null && canonicalJson(nextReceipt) !== canonicalJson(prevReceipt)) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:confirmed_receipt_mutated:${prev.paymentIdentifier}`);
+    }
+    const prevNonSettlement = prev.nonSettlementProof ?? null;
+    const nextNonSettlement = next.nonSettlementProof ?? null;
+    if (prevNonSettlement !== null && canonicalJson(nextNonSettlement) !== canonicalJson(prevNonSettlement)) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:non_settlement_proof_mutated:${prev.paymentIdentifier}`);
+    }
+    if (
+      (prev.state === 'settled' || prevReceipt !== null) &&
+      (next.state !== 'settled' ||
+        next.budgetState !== 'converted_to_spend' ||
+        next.accountedSpendCount !== 1 ||
+        nextReceipt === null ||
+        nextNonSettlement !== null)
+    ) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:settled_entry_downgraded:${prev.paymentIdentifier}`);
+    }
+    if (
+      (prev.state === 'proven_not_settled' ||
+        prev.budgetState === 'released_proven_not_settled' ||
+        prevNonSettlement !== null) &&
+      (next.state !== 'proven_not_settled' ||
+        next.budgetState !== 'released_proven_not_settled' ||
+        next.accountedSpendCount !== 0 ||
+        nextReceipt !== null ||
+        nextNonSettlement === null)
+    ) {
+      throw new Error(`LEDGER_MONOTONICITY_VIOLATION:proven_not_settled_entry_downgraded:${prev.paymentIdentifier}`);
+    }
+  }
+}
+
 /**
  * Atomic disk-persisted client-side recovery ledger supporting monotonic revision CAS
- * protection, crash-recoverable liveness-verified cross-process locking, real child-process
- * restarts, terminal state preservation, and same-payment concurrent retry coalescing.
+ * protection, crash-recoverable liveness-verified cross-process locking, strict deep-cloned
+ * boundary isolation, immutable persisted bindings/evidence, real child-process restarts,
+ * terminal state preservation, and same-payment concurrent retry coalescing.
+ *
+ * Unrestricted public snapshot persistence (`flush()`) is intentionally NOT exposed: every
+ * persisted mutation occurs exclusively through controlled, lock-serialized, CAS-checked
+ * atomic domain transitions (`beginPendingPayment` and `reconcile`).
  */
 export class DurableClientRecoveryLedger {
   readonly filePath: string;
-  private _snapshot: PersistedClientLedgerSnapshot;
+  #snapshot: PersistedClientLedgerSnapshot;
   private readonly debugHooks: ClientLedgerDebugHooks;
 
   constructor(
@@ -5856,7 +6163,7 @@ export class DurableClientRecoveryLedger {
     assert.ok(/^(?:0|[1-9]\d*)$/.test(budgetTotalMicroUnits), 'Invalid budgetTotalMicroUnits');
     this.filePath = filePath;
     this.debugHooks = options.debugHooks ?? {};
-    this._snapshot = withLedgerFileLockSync(this.filePath, (lockInfo) => {
+    this.#snapshot = withLedgerFileLockSync(this.filePath, (lockInfo) => {
       if (existsSync(this.filePath)) {
         return this.readSnapshotLocked();
       }
@@ -5867,21 +6174,32 @@ export class DurableClientRecoveryLedger {
         entries: [],
       };
       this.writeInitialSnapshotLocked(initial, lockInfo);
-      return initial;
+      return deepCloneJson(initial);
     });
   }
 
   get snapshot(): PersistedClientLedgerSnapshot {
-    return JSON.parse(JSON.stringify(this._snapshot)) as PersistedClientLedgerSnapshot;
+    return deepCloneJson(this.#snapshot);
   }
 
   private normalizeSnapshot(raw: Partial<PersistedClientLedgerSnapshot>): PersistedClientLedgerSnapshot {
+    const entries = Array.isArray(raw.entries)
+      ? raw.entries.map((e) => {
+          const cloned = deepCloneJson(e as PersistedClientLedgerEntry);
+          return {
+            ...cloned,
+            boundAuthorization: cloned.boundAuthorization ?? null,
+            confirmedReceipt: cloned.confirmedReceipt ?? null,
+            nonSettlementProof: cloned.nonSettlementProof ?? null,
+          };
+        })
+      : [];
     return {
       version: 6,
       revision:
         typeof raw.revision === 'number' && Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0,
       budgetTotalMicroUnits: String(raw.budgetTotalMicroUnits ?? '0'),
-      entries: Array.isArray(raw.entries) ? (raw.entries as PersistedClientLedgerEntry[]) : [],
+      entries,
     };
   }
 
@@ -5904,89 +6222,24 @@ export class DurableClientRecoveryLedger {
     return { total, locked, spent, available: total - locked - spent };
   }
 
-  private assertBudgetInvariant(snap: PersistedClientLedgerSnapshot): void {
-    const { total, locked, spent, available } = this.computeBudgetSummary(snap);
-    assert.ok(
-      total >= 0n && locked >= 0n && spent >= 0n && available >= 0n && locked + spent <= total,
-      `LEDGER_BUDGET_INVARIANT_VIOLATED: total=${total} locked=${locked} spent=${spent} available=${available}`,
-    );
-  }
-
-  private assertMonotonicTransitionLocked(
-    onDisk: PersistedClientLedgerSnapshot,
-    candidate: PersistedClientLedgerSnapshot,
-  ): void {
-    if (candidate.budgetTotalMicroUnits !== onDisk.budgetTotalMicroUnits) {
-      throw new Error('LEDGER_MONOTONICITY_VIOLATION:budget_total_changed');
-    }
-    const candidateById = new Map<string, PersistedClientLedgerEntry>();
-    const seenAuthDigests = new Set<string>();
-    for (const e of candidate.entries) {
-      if (candidateById.has(e.paymentIdentifier)) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_payment_identifier:${e.paymentIdentifier}`);
-      }
-      if (seenAuthDigests.has(e.authorizationDigest)) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_authorization_digest:${e.authorizationDigest}`);
-      }
-      candidateById.set(e.paymentIdentifier, e);
-      seenAuthDigests.add(e.authorizationDigest);
-    }
-    for (const prev of onDisk.entries) {
-      const next = candidateById.get(prev.paymentIdentifier);
-      if (!next) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:missing_persisted_entry:${prev.paymentIdentifier}`);
-      }
-      if (
-        next.operationId !== prev.operationId ||
-        next.recoveryIdentity !== prev.recoveryIdentity ||
-        next.requestDigest !== prev.requestDigest ||
-        next.authorizationDigest !== prev.authorizationDigest ||
-        next.reservedAmountMicroUnits !== prev.reservedAmountMicroUnits ||
-        next.resolverEndpoint !== prev.resolverEndpoint
-      ) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:immutable_binding_mutated:${prev.paymentIdentifier}`);
-      }
-      if (next.reconciliationCount < prev.reconciliationCount) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:reconciliation_count_regressed:${prev.paymentIdentifier}`);
-      }
-      if (prev.deliveryState === 'delivered' && next.deliveryState !== 'delivered') {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:delivery_state_downgraded:${prev.paymentIdentifier}`);
-      }
-      if (
-        (prev.state === 'settled' || prev.confirmedReceipt !== null) &&
-        (next.state !== 'settled' ||
-          next.budgetState !== 'converted_to_spend' ||
-          next.accountedSpendCount !== 1 ||
-          (prev.confirmedReceipt !== null && next.confirmedReceipt === null))
-      ) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:settled_entry_downgraded:${prev.paymentIdentifier}`);
-      }
-      if (
-        (prev.state === 'proven_not_settled' || prev.budgetState === 'released_proven_not_settled') &&
-        (next.state !== 'proven_not_settled' ||
-          next.budgetState !== 'released_proven_not_settled' ||
-          next.accountedSpendCount !== 0 ||
-          (prev.nonSettlementProof !== null && next.nonSettlementProof === null))
-      ) {
-        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:proven_not_settled_entry_downgraded:${prev.paymentIdentifier}`);
-      }
-    }
-  }
-
   private readSnapshotLocked(): PersistedClientLedgerSnapshot {
     if (!existsSync(this.filePath)) {
-      return JSON.parse(JSON.stringify(this._snapshot)) as PersistedClientLedgerSnapshot;
+      const snap = deepCloneJson(this.#snapshot);
+      validateClientLedgerSnapshotIntegrity(snap);
+      return snap;
     }
-    return this.normalizeSnapshot(
+    const snap = this.normalizeSnapshot(
       JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedClientLedgerSnapshot>,
     );
+    validateClientLedgerSnapshotIntegrity(snap);
+    return snap;
   }
 
   private atomicWriteFileLocked(
     snap: PersistedClientLedgerSnapshot,
     lockInfo: { lockPath: string; token: string },
   ): void {
-    this.assertBudgetInvariant(snap);
+    validateClientLedgerSnapshotIntegrity(snap);
     const tmp = `${this.filePath}.tmp.${process.pid}.${++clientLedgerTmpSeq}.${Date.now()}`;
     const payload = JSON.stringify(snap, null, 2) + '\n';
     const fd = openSync(tmp, 'wx');
@@ -6034,6 +6287,12 @@ export class DurableClientRecoveryLedger {
     expectedRevision: number,
     lockInfo: { lockPath: string; token: string },
   ): PersistedClientLedgerSnapshot {
+    const candidate: PersistedClientLedgerSnapshot = {
+      version: 6,
+      revision: expectedRevision + 1,
+      budgetTotalMicroUnits: nextSnap.budgetTotalMicroUnits,
+      entries: deepCloneJson(nextSnap.entries),
+    };
     if (existsSync(this.filePath)) {
       const onDisk = this.readSnapshotLocked();
       if (onDisk.revision !== expectedRevision) {
@@ -6041,53 +6300,27 @@ export class DurableClientRecoveryLedger {
           `STALE_LEDGER_REVISION_CONFLICT:expected=${expectedRevision}:actual=${onDisk.revision}`,
         );
       }
-      this.assertMonotonicTransitionLocked(onDisk, nextSnap);
+      validateClientLedgerMonotonicTransition(onDisk, candidate);
+    } else {
+      validateClientLedgerSnapshotIntegrity(candidate);
     }
-    const committed: PersistedClientLedgerSnapshot = {
-      ...nextSnap,
-      version: 6,
-      revision: expectedRevision + 1,
-    };
-    this.atomicWriteFileLocked(committed, lockInfo);
-    return committed;
-  }
-
-  /**
-   * CAS-protected flush: refuses stale cached snapshots when a newer revision exists on disk
-   * and enforces monotonic preservation of all persisted entries and budget invariants.
-   */
-  flush(): void {
-    withLedgerFileLockSync(this.filePath, (lockInfo) => {
-      if (!existsSync(this.filePath)) {
-        this.writeInitialSnapshotLocked(this._snapshot, lockInfo);
-        return;
-      }
-      const onDisk = this.readSnapshotLocked();
-      if (onDisk.revision !== this._snapshot.revision) {
-        throw new Error(
-          `STALE_LEDGER_REVISION_CONFLICT:expected=${this._snapshot.revision}:actual=${onDisk.revision}`,
-        );
-      }
-      this.assertMonotonicTransitionLocked(onDisk, this._snapshot);
-      if (JSON.stringify(onDisk) === JSON.stringify(this._snapshot)) {
-        return;
-      }
-      this._snapshot = this.writeSnapshotLocked(this._snapshot, onDisk.revision, lockInfo);
-    });
+    this.atomicWriteFileLocked(candidate, lockInfo);
+    return deepCloneJson(candidate);
   }
 
   reloadFromDisk(): void {
-    this._snapshot = withLedgerFileLockSync(this.filePath, () => this.readSnapshotLocked());
+    this.#snapshot = withLedgerFileLockSync(this.filePath, () => this.readSnapshotLocked());
   }
 
   getBudgetSummary(): { total: bigint; locked: bigint; spent: bigint; available: bigint } {
-    return this.computeBudgetSummary(this._snapshot);
+    return this.computeBudgetSummary(this.#snapshot);
   }
 
   /**
-   * Atomically validates and persists the pending reservation, bindings, budget lock,
+   * Atomically validates and persists the pending reservation, deep-cloned bindings, budget lock,
    * and trusted resolver_endpoint under a cross-instance/cross-process file lock with
    * monotonic revision CAS BEFORE the client is permitted to transmit payment.
+   * Returns a detached deep copy so caller mutations can never alter internal or persisted state.
    */
   beginPendingPayment(params: {
     paymentIdentifier: string;
@@ -6102,6 +6335,7 @@ export class DurableClientRecoveryLedger {
     const fieldCheck = validateClientLedgerPreTransmitFields(params);
     assert.ok(fieldCheck.ok, `INVALID_PRE_TRANSMIT_RESERVATION:${fieldCheck.errors.join(',')}`);
     assert.ok(typeof params.operationId === 'string' && params.operationId.trim().length > 0, 'Invalid operationId');
+    const detachedBoundAuth = cloneAndValidateBoundAuthorization(params.boundAuthorization);
 
     return withLedgerFileLockSync(this.filePath, (lockInfo) => {
       const fresh = this.readSnapshotLocked();
@@ -6110,18 +6344,22 @@ export class DurableClientRecoveryLedger {
         (e) => e.paymentIdentifier === params.paymentIdentifier || e.authorizationDigest === params.authorizationDigest,
       );
       if (existing) {
-        this._snapshot = fresh;
+        this.#snapshot = deepCloneJson(fresh);
         throw new Error(`DUPLICATE_OR_INFLIGHT_PAYMENT_BLOCKED:${existing.paymentIdentifier}:${existing.state}`);
       }
       const { available } = this.computeBudgetSummary(fresh);
       const reserveAmt = BigInt(params.reservedAmountMicroUnits.trim());
       if (available < reserveAmt) {
-        this._snapshot = fresh;
+        this.#snapshot = deepCloneJson(fresh);
         throw new Error('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
       }
       const entry: PersistedClientLedgerEntry = {
-        ...params,
+        paymentIdentifier: params.paymentIdentifier,
+        operationId: params.operationId.trim(),
         recoveryIdentity: params.recoveryIdentity.trim(),
+        requestDigest: params.requestDigest,
+        authorizationDigest: params.authorizationDigest,
+        boundAuthorization: detachedBoundAuth,
         reservedAmountMicroUnits: params.reservedAmountMicroUnits.trim(),
         resolverEndpoint: params.resolverEndpoint.trim(),
         state: 'pending',
@@ -6133,8 +6371,8 @@ export class DurableClientRecoveryLedger {
         reconciliationCount: 0,
       };
       fresh.entries.push(entry);
-      this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
-      return entry;
+      this.#snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
+      return deepCloneJson(entry);
     });
   }
 
@@ -6151,7 +6389,7 @@ export class DurableClientRecoveryLedger {
     const flightKey = `${resolvePath(this.filePath)}::${paymentIdentifier}`;
     const existingFlight = CLIENT_LEDGER_INFLIGHT_BY_KEY.get(flightKey);
     if (existingFlight) {
-      return existingFlight;
+      return deepCloneJson(await existingFlight);
     }
     const run = (async () => {
       // Phase 1: Serialized pre-probe read under cross-process lock.
@@ -6177,15 +6415,15 @@ export class DurableClientRecoveryLedger {
             confirmedReceiptPresent: false,
             priorAccountedSpendCount: 0,
             callerEntitled: true,
-            boundAuthorization: entry.boundAuthorization,
+            boundAuthorization: deepCloneJson(entry.boundAuthorization),
           });
           entry.state = 'proven_not_settled';
           entry.budgetState = 'released_proven_not_settled';
           entry.accountedSpendCount = 0;
           entry.deliveryState = 'none';
           entry.reconciliationCount += 1;
-          this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
-          return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
+          this.#snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
+          return { shortCircuit: deepCloneJson(res) as ClientLedgerTransitionResult | null, entrySnapshot: deepCloneJson(entry) };
         }
 
         // Receipt-first for previously settled entry: apply confirmed receipt WITHOUT calling resolver
@@ -6205,22 +6443,22 @@ export class DurableClientRecoveryLedger {
             confirmedReceiptPresent: true,
             priorAccountedSpendCount: entry.accountedSpendCount,
             callerEntitled: true,
-            boundAuthorization: entry.boundAuthorization,
+            boundAuthorization: deepCloneJson(entry.boundAuthorization),
           });
           entry.state = 'settled';
           entry.budgetState = 'converted_to_spend';
           entry.accountedSpendCount = 1;
           entry.reconciliationCount += 1;
-          this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
-          return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
+          this.#snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
+          return { shortCircuit: deepCloneJson(res) as ClientLedgerTransitionResult | null, entrySnapshot: deepCloneJson(entry) };
         }
 
-        this._snapshot = fresh;
-        return { shortCircuit: null as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
+        this.#snapshot = deepCloneJson(fresh);
+        return { shortCircuit: null as ClientLedgerTransitionResult | null, entrySnapshot: deepCloneJson(entry) };
       });
 
       if (preCheck.shortCircuit !== null) {
-        return preCheck.shortCircuit;
+        return deepCloneJson(preCheck.shortCircuit);
       }
 
       // Phase 2: External probe outside the file lock so distinct payments can probe concurrently.
@@ -6266,7 +6504,7 @@ export class DurableClientRecoveryLedger {
           priorAccountedSpendCount: entry.accountedSpendCount,
           callerEntitled: true,
           validBeforeExpiredByClockOnly: probeResult.validBeforeExpiredByClockOnly,
-          boundAuthorization: entry.boundAuthorization,
+          boundAuthorization: deepCloneJson(entry.boundAuthorization),
           resolverResponse: probeResult.resolverResponse,
           eip3009Fixture: probeResult.eip3009Fixture,
         });
@@ -6306,13 +6544,13 @@ export class DurableClientRecoveryLedger {
           entry.budgetState = 'locked_pending';
           entry.accountedSpendCount = 0;
         }
-        this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
-        return res;
+        this.#snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
+        return deepCloneJson(res);
       });
     })();
     CLIENT_LEDGER_INFLIGHT_BY_KEY.set(flightKey, run);
     try {
-      return await run;
+      return deepCloneJson(await run);
     } finally {
       CLIENT_LEDGER_INFLIGHT_BY_KEY.delete(flightKey);
     }
