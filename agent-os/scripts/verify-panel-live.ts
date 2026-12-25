@@ -147,9 +147,21 @@ async function main(): Promise<void> {
     }
 
     await check('Live POST Coordination Handoff + Unified Approvals Inbox review succeeds end-to-end', async () => {
+      const unauthSub = await fetch(`${base}/api/coordination/handoffs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({
+          taskId: 'task-live-smoke-unauth',
+          fromAgent: 'backend',
+          toAgent: 'reviewer',
+          summary: 'Unpaired handoff must be rejected',
+        }),
+      });
+      assert.equal(unauthSub.status, 403, 'unpaired loopback client cannot mutate legacy coordination handoffs');
+
       const subRes = await fetch(`${base}/api/coordination/handoffs`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: base, 'X-Agent-OS-Operator-Session': operatorSession },
         body: JSON.stringify({
           taskId: 'task-live-smoke',
           fromAgent: 'backend',
