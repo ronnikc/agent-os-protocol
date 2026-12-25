@@ -221,6 +221,9 @@ switch (cmd) {
   case 'wrap':
     delegateTsx('agent-os/scripts/wrap-cli.ts', rest);
     break;
+  case 'scan':
+    delegateTsx('agent-os/scripts/scan-cli.ts', rest);
+    break;
   case 'airgap':
     delegateTsx('agent-os/scripts/airgap-cli.ts', rest);
     break;

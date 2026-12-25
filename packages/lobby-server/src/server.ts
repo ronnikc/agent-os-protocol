@@ -123,6 +123,8 @@ import {
   handlePlanningAndMemoryRoutes,
   computeScheduledTaskStatus,
 } from './routes/planning-memory-routes.js';
+import { handleSwarmBlackboardRoutes } from './routes/swarm-blackboard-routes.js';
+import { handleHostedSecurityLabRoutes } from './routes/security-lab-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -9382,6 +9384,46 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             githubClient,
           });
         },
+      })
+    ) {
+      return;
+    }
+
+    // Phase 45 / Sprint 45.0.1 — Dual Coordination Mode & Shared Context Blackboard
+    if (
+      await handleSwarmBlackboardRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+      })
+    ) {
+      return;
+    }
+
+    // Phase 45 / Sprint 45.0.2 — Composable Defensive Security Lab (Probes × Buffs × Detectors)
+    if (
+      await handleHostedSecurityLabRoutes({
+        path,
+        url,
+        req,
+        res,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
       })
     ) {
       return;

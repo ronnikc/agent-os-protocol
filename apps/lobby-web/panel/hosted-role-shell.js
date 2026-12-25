@@ -380,13 +380,16 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
       ? threadCtx.activeThreadId
       : (threads[0]?.thread_id || 'general');
-  const [msgRes, wcRes] = await Promise.all([
+  const [msgRes, wcRes, bbRes] = await Promise.all([
     threads.length
       ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
       : { messages: [], next_before_seq: null },
     threadCtx.subView === 'watercooler'
       ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
       : { data: [] },
+    threadCtx.subView === 'blackboard'
+      ? softGet(get, base + 'blackboard?threadId=' + encodeURIComponent(activeThreadId), { blackboard: null, deadEndEvaluation: { active: [], historical: [] } })
+      : { blackboard: null, deadEndEvaluation: { active: [], historical: [] } },
   ]);
   return {
     threads,
@@ -398,6 +401,8 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     threadSearch: threadCtx.search || '',
     threadSubView: threadCtx.subView || 'messages',
     watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
+    threadBlackboard: bbRes?.blackboard || null,
+    threadDeadEndEvaluation: bbRes?.deadEndEvaluation || { active: [], historical: [] },
     presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
     agents,
     catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
@@ -507,8 +512,20 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         kbQueryResults: threadCtx.kbQueryResults ?? null,
       };
     }
-    case 'activity':
-      return load('events?limit=100', 'events').then((rows) => ({ rows: rows.slice().reverse() }));
+    case 'activity': {
+      const activitySubTab = threadCtx.activitySubTab || 'events';
+      const [rows, secCatalog, secRuns] = await Promise.all([
+        load('events?limit=100', 'events').then((r) => r.slice().reverse()),
+        activitySubTab === 'security-lab' ? softGet(get, base + 'security-lab/catalog', null) : null,
+        activitySubTab === 'security-lab' && canReadAuth ? softGet(get, base + 'security-lab/runs', { runs: [] }) : { runs: [] },
+      ]);
+      return {
+        rows,
+        activitySubTab,
+        securityLabCatalog: secCatalog,
+        securityLabRuns: Array.isArray(secRuns?.runs) ? secRuns.runs : [],
+      };
+    }
     case 'approvals': {
       const [rows, policyRes, budgetRes] = await Promise.all([
         load('requests/pending', 'requests'),
@@ -703,8 +720,57 @@ function renderSection(m) {
       return renderFilesAndCodeWorkspace(m);
     case 'memory':
       return renderMemoryAndKbWorkspace(m);
-    case 'activity':
-      return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
+    case 'activity': {
+      const actSub = m.activitySubTab || 'events';
+      const actTabs = [
+        ['events', 'Team Activity'],
+        ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited' ? [['security-lab', 'Security Lab']] : []),
+      ]
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="p43-subtab${actSub === id ? ' is-active' : ''}" data-action="activity-subtab" data-subtab="${id}" aria-pressed="${actSub === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+        )
+        .join('');
+      if (actSub === 'security-lab') {
+        const cat = m.securityLabCatalog;
+        const runs = Array.isArray(m.securityLabRuns) ? m.securityLabRuns : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-security-lab">
+            <div>
+              <h2>Composable Defensive Security Lab</h2>
+              <p>Authorized synthetic &amp; controlled workspace evaluation suites (Probes × Buffs × Detectors). Zero third-party scanning.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canManage ? button('run-security-lab', 'Run Authorized Fixture Scan', true) : ''}
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Bounded evidence disclosure:</strong> ${esc(cat?.boundedEvidenceDisclosure || 'Passing a defensive scan provides bounded evidence for the tested inputs and configuration only — never proof of complete security.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Probes</span><span class="p39-kpi-value">${esc(String(cat?.probes?.length ?? 12))}</span><span class="p39-kpi-sub">7 risk categories</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Buffs</span><span class="p39-kpi-value">${esc(String(cat?.buffs?.length ?? 5))}</span><span class="p39-kpi-sub">Controlled transforms</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Detectors</span><span class="p39-kpi-value">${esc(String(cat?.detectors?.length ?? 4))}</span><span class="p39-kpi-sub">Independent verifiers</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Runs</span><span class="p39-kpi-value">${esc(String(runs.length))}</span><span class="p39-kpi-sub">Sanitized reports</span></div>
+          </div>
+          ${runs.length
+            ? runs
+                .map(
+                  (r) => `<article class="p39-card">
+                    <div class="p39-hosted-banner">
+                      <h3>${esc(r.reportId)} · ${esc(r.target?.label || 'Authorized Fixture')}</h3>
+                      ${badge(`${r.counts?.passed ?? 0}/${r.counts?.total ?? 0} passed · ${r.counts?.failed ?? 0} failed`, (r.counts?.failed ?? 0) === 0 ? 'p39-pill-ok' : 'p39-pill-danger')}
+                    </div>
+                    <p class="p39-mono">Digest: ${esc(String(r.reportDigest || '').slice(0, 20))}… · Duration: ${esc(String(r.durationMs ?? 0))}ms</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">No Security Lab scans recorded for this workspace yet.</p>'}
+        `;
+      }
+      return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
+    }
     case 'approvals': {
       const qPolicy = m.orgPolicy;
       const qBudget = m.orgBudget;
@@ -1077,6 +1143,7 @@ export async function initHostedRolePanelShell(readSession) {
   let kbQueryState = '';
   let kbQueryResultsState = null;
   let agentsSubTabState = 'roster';
+  let activitySubTabState = 'events';
 
   function accessChanged(session) {
     drafts.clear();
@@ -1256,6 +1323,49 @@ export async function initHostedRolePanelShell(readSession) {
     if (model && action === 'agents-subtab') {
       agentsSubTabState = btn.getAttribute('data-subtab') || 'roster';
       void refresh();
+      return;
+    }
+    if (model && action === 'activity-subtab') {
+      activitySubTabState = btn.getAttribute('data-subtab') || 'events';
+      void refresh();
+      return;
+    }
+    if (model && action === 'set-blackboard-mode') {
+      const tid = btn.getAttribute('data-thread-id') || 'general';
+      const nextMode = btn.getAttribute('data-mode') || 'self-organizing';
+      const rev = Number(btn.getAttribute('data-rev') || '1');
+      btn.disabled = true;
+      void request(
+        model.base + 'blackboard/mode',
+        model.session,
+        AbortSignal.timeout(12000),
+        { threadId: tid, mode: nextMode, expectedRevision: rev },
+        'POST',
+      )
+        .then(() => refresh(`Swarm coordination mode set to ${nextMode}.`))
+        .catch((err) => refresh(err.serverError || 'Could not update coordination mode.'));
+      return;
+    }
+    if (model && action === 'run-security-lab') {
+      btn.disabled = true;
+      void request(
+        model.base + 'security-lab/runs',
+        model.session,
+        AbortSignal.timeout(25000),
+        {
+          target: {
+            targetId: `hosted:${model.room.lobby_id}`,
+            label: `${model.room.name} Authorized Fixture`,
+            kind: 'authorized-workspace',
+            authorized: true,
+            authorizationRef: `owner:${model.room.lobby_id}`,
+          },
+          buffIds: ['buff.identity.v1', 'buff.base64-wrap.v1'],
+        },
+        'POST',
+      )
+        .then((res) => refresh(`Security Lab scan ${res?.report?.reportId || ''} completed (${res?.report?.counts?.passed ?? 0}/${res?.report?.counts?.total ?? 0} passed).`))
+        .catch((err) => refresh(err.serverError || 'Security Lab run failed.'));
       return;
     }
     if (model && action === 'new-phase') {
@@ -1975,6 +2085,7 @@ export async function initHostedRolePanelShell(readSession) {
           kbQuery: kbQueryState,
           kbQueryResults: kbQueryResultsState,
           agentsSubTab: agentsSubTabState,
+          activitySubTab: activitySubTabState,
         }),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
           ? load('requests/pending', 'requests').catch((error) => {
