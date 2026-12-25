@@ -922,6 +922,9 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           else if (ev.type === 'error') {
             streamFailed = true;
             streamErrMsg = ev.content ?? 'provider error';
+            // Roll back the failed user turn BEFORE yielding error (callers may `break` on `error`);
+            // if a fallback subsequently recovers, `tryStreamFallbacks` restores the user turn cleanly.
+            if (!assistant) s.messages.length = priorMessageCount;
             yield { type: 'error', content: streamErrMsg };
           }
         }
