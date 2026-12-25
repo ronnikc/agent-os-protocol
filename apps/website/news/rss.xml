@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Fri, 25 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v6.8.0: Self-Organizing Swarm Blackboard, Defensive Security Lab, Mandatory Forge Security Gate &amp; Agent SRE Budgets</title>
+      <link>https://agent-os-protocol.com/news/v6.8.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.8.0.html</guid>
+      <pubDate>Fri, 25 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.8.0 delivers Phase 45 (Sprints 45.0.1–45.0.5, PRs #809–#812): adds dual boss-led and self-organizing Swarm Blackboard coordination with shared Phase 44 room ACLs, atomic Hosted RMW, server-resolved roster identity binding, strict path-containment file-lease fencing, independent actor+agent maker/checker verification, and verified LobbyTask/HostedRun linkage rejecting unverified caller linkedRunId (403) and blocking false completion of incomplete tasks (409) (#809, #812); ships the Composable Defensive Security Lab (agent-os scan, 12 probes x 5 buffs x 5 detectors, JSON/SARIF 2.1.0/strict-CSP HTML) strictly separating fixture-synthetic from controlled-target-executed scans, failing closed on empty or non-refusal outputs, and blocking Hosted multi-tenant loopback SSRF (403) (#809, #812); activates the non-bypassable mandatory Forge Security Lab gate across ordinary ForgeService and SelfForgePromoter APIs paired with durable on-disk config-bound v2 Service Evaluation Receipts distinguishing authorized_evaluator from explicit self_attested with immediate config-drift invalidation (#811, #812); delivers Agent SRE rolling safety SLIs, automatic monotonic capability ratchets, durable Org x Workspace x Thread per-thread policy tiers enforced via threadId across Hosted SQLite and Desktop JSON restarts plus per-write TaskRepository.writeFile() and Hosted runWorkspace mid-run read-only ratchet and lease-fencing checks, trusted execution-outcome SLIs, scope-bound non-revoked DecisionReceipt restoration, truthful simulated chaos presets, honest OWASP Agentic Top 10 coverage, and secret-scrubbed OTel export (#811, #812); and fixes cross-surface active Concordium, EVM, and Solana wallet account-switch sync (#810). Desktop single-operator pairing intentionally prevents same-session maker/checker self-verification, Hosted multi-tenant Security Lab refuses loopback probes to prevent SSRF, SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet, while keeping Apple Developer Program enrollment and Microsoft Store MSIX as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (O1–O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates. Making peer swarm coordination fenced to real tasks and file leases, gating every Forge model promotion and x402 service listing on controlled-target security scans, and enforcing monotonic Org x Workspace x Thread SRE budgets inside every dispatch and repository write closes the loop between speed and verifiable safety.</description>
+      <category>v6.8.0</category>
+      <category>Minor Release</category>
+      <category>Phase 45</category>
+      <category>Swarm Blackboard</category>
+      <category>Security Lab</category>
+      <category>Forge Gate</category>
+      <category>Agent SRE</category>
+      <category>OWASP Agentic</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v6.7.0: Antigravity ACP &amp; Meta Muse Providers, Windows AppContainer Sandbox, 4-Language govern() SDK &amp; Real-Execution Adaptive Delivery</title>
       <link>https://agent-os-protocol.com/news/v6.7.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.7.0.html</guid>
