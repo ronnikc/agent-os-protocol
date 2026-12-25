@@ -111,10 +111,14 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
     return { toolUse: true, functionCalling: true, streaming: true, jsonMode: true, vision: true };
   }
 
+  protected resolveKey(config: ProviderConfig): string {
+    return this.injectedKey ?? resolveApiKey(config);
+  }
+
   private async endpoint(): Promise<{ url: string; headers: Record<string, string>; key: string }> {
     const config = this.requireConfig();
     // Hosted: use the directly-injected key; Local BYOK: resolve from the env var by name.
-    const key = this.injectedKey ?? resolveApiKey(config); // resolveApiKey throws when absent
+    const key = this.resolveKey(config); // throws when absent
     const base = (await this.resolveRequestBaseUrl(config.baseUrl ?? this.defaultBaseUrl)).replace(/\/$/, '');
     return {
       url: `${base}/chat/completions`,
@@ -156,7 +160,12 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
     const { url, headers, key } = await this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
+    } catch (err) {
+      throw new Error(this.errorText(err instanceof Error ? err.message : String(err), key));
+    }
     if (!res.ok) throw new Error(this.errorText(`${res.status} ${await safeText(res)}`, key));
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string; tool_calls?: any[] } }>;

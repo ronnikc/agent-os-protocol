@@ -70,17 +70,19 @@ export const DEFAULT_PROVIDER_PROXY_ORIGINS: readonly string[] = [
   'https://api.openai.com',
   'https://generativelanguage.googleapis.com',
   'https://api.x.ai',
+  'https://api.meta.ai',
 ];
 
 /** Refusal code when a provider credential is bound to an origin outside that provider's allowlist. */
 export const SANDBOX_PROVIDER_ORIGIN_DENIED_CODE = 'SANDBOX_PROVIDER_ORIGIN_DENIED' as const;
 
 /** Provider credential families the proxy recognises and pins to exact origins. */
-export type ProviderCredentialFamily = 'xai' | 'anthropic' | 'gemini' | 'openai';
+export type ProviderCredentialFamily = 'xai' | 'meta' | 'anthropic' | 'gemini' | 'openai';
 
 /** Exact default origin per provider family (bare `https://host`, port 443). */
 export const PROVIDER_PROXY_ORIGINS_BY_FAMILY: Readonly<Record<ProviderCredentialFamily, readonly string[]>> = {
   xai: ['https://api.x.ai'],
+  meta: ['https://api.meta.ai'],
   anthropic: ['https://api.anthropic.com'],
   gemini: ['https://generativelanguage.googleapis.com'],
   openai: ['https://api.openai.com'],
@@ -139,6 +141,7 @@ export function providerFamilyForId(providerId: string | undefined): ProviderCre
   const id = String(providerId ?? '').trim().toLowerCase();
   if (!id) return null;
   if (id === 'xai' || id === 'grok' || id.startsWith('xai-') || id.startsWith('grok-')) return 'xai';
+  if (id === 'meta' || id === 'muse' || id === 'meta-muse' || id.startsWith('meta-muse-') || id.startsWith('muse-')) return 'meta';
   if (id === 'anthropic' || id.startsWith('anthropic-')) return 'anthropic';
   if (id === 'gemini' || id.startsWith('gemini-') || id === 'google') return 'gemini';
   if (id === 'openai' || id.startsWith('openai-')) return 'openai';

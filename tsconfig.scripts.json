@@ -194,6 +194,9 @@
     "agent-os/scripts/verify-phase43-files-memory-skills.ts",
     "agent-os/scripts/verify-phase43-desktop-threads.ts",
     "agent-os/scripts/verify-phase43-perf-and-compat.ts",
+    "agent-os/scripts/sandbox-cli.ts",
+    "agent-os/scripts/verify-phase44-providers.ts",
+    "agent-os/scripts/verify-phase44-instant-sandbox.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

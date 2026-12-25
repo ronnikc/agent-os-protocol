@@ -19,10 +19,14 @@
 import { createHash } from 'node:crypto';
 import type {
   ProviderConfig,
+  ProviderDiscoverySource,
+  ProviderQuotaStatus,
+  ProviderTransparencyMetadata,
   ProviderValidationResult,
   EndpointLookup,
 } from '@agent-os-protocol/protocol-core';
 import {
+  PROVIDER_TRANSPARENCY_SCHEMA_VERSION,
   XAI_ALLOW_CUSTOM_BASE_URL_ENV,
   XAI_BASE_URL_REFUSED_CODE,
   XAI_DEFAULT_BASE_URL as CORE_XAI_DEFAULT_BASE_URL,
@@ -33,11 +37,17 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import { OpenAICompatibleProvider, type OpenAICompatibleOptions } from './openai-compatible.js';
 import { hasApiKey } from './byok.js';
+import { parseProviderRateLimitHeaders, type ProviderRateLimitInfo } from './meta-muse-compatible.js';
 
 export const XAI_DEFAULT_BASE_URL = CORE_XAI_DEFAULT_BASE_URL;
 export const XAI_DEFAULT_MODEL = 'grok-4' as const;
 export const XAI_API_KEY_ENV = 'XAI_API_KEY' as const;
 export const XAI_CURATED_FALLBACK_MODELS: readonly string[] = ['grok-4', 'grok-3', 'grok-3-mini'];
+export const XAI_VERIFIED_CURATED_METADATA: Readonly<Record<string, { id: string; tier: 'deep' | 'balanced' | 'fast'; contextWindowTokens: number }>> = {
+  'grok-4': { id: 'grok-4', tier: 'deep', contextWindowTokens: 256_000 },
+  'grok-3': { id: 'grok-3', tier: 'balanced', contextWindowTokens: 131_072 },
+  'grok-3-mini': { id: 'grok-3-mini', tier: 'fast', contextWindowTokens: 131_072 },
+};
 export const XAI_DEFAULT_DISCOVERY_TIMEOUT_MS = 5_000;
 /** Max bytes read from `GET /models` before the response is refused. */
 export const XAI_DISCOVERY_MAX_BYTES = 1024 * 1024;
@@ -62,11 +72,15 @@ export type XaiDiscoveryCode =
 export interface XaiModelDiscoveryResult {
   models: string[];
   source: 'live' | 'fallback';
+  /** Structured transparency discovery source (live, simulated-fixture, or curated-fallback). */
+  discoverySource?: ProviderDiscoverySource;
   warning?: string;
   /** Stable machine-readable reason when `source` is `fallback` (or the live list was truncated). */
   code?: XaiDiscoveryCode | 'XAI_DISCOVERY_TRUNCATED';
   /** True when this result was served from the in-memory discovery cache. */
   cached?: boolean;
+  /** Parsed xAI rate-limit headers when present. */
+  rateLimit?: ProviderRateLimitInfo;
 }
 
 export interface ListXaiModelsOptions {
@@ -84,6 +98,8 @@ export interface ListXaiModelsOptions {
   bypassCache?: boolean;
   /** Clock seam for cache tests. */
   now?: () => number;
+  /** Marks simulated CI fixture discovery honestly instead of claiming live external discovery. */
+  simulatedFixture?: boolean;
 }
 
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -105,8 +121,15 @@ function cacheKey(baseUrl: string, apiKey: string): string {
   return createHash('sha256').update(`${baseUrl}\u0000${keyHash}`, 'utf8').digest('hex');
 }
 
-function fallback(code: XaiDiscoveryCode, warning: string): XaiModelDiscoveryResult {
-  return { models: [...XAI_CURATED_FALLBACK_MODELS], source: 'fallback', code, warning: `${warning}; using curated fallback Grok models.` };
+function fallback(code: XaiDiscoveryCode, warning: string, rateLimit?: ProviderRateLimitInfo): XaiModelDiscoveryResult {
+  return {
+    models: [...XAI_CURATED_FALLBACK_MODELS],
+    source: 'fallback',
+    discoverySource: 'curated-fallback',
+    code,
+    warning: `${warning}; using curated fallback Grok models.`,
+    ...(rateLimit ? { rateLimit } : {}),
+  };
 }
 
 class DiscoveryError extends Error {
@@ -199,6 +222,7 @@ export async function listXaiModels(options: ListXaiModelsOptions = {}): Promise
       redirect: 'error',
       signal,
     });
+    const rateLimit = parseProviderRateLimitHeaders(res.headers, res.status, now());
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       throw new DiscoveryError('XAI_DISCOVERY_HTTP_ERROR', `xAI model discovery returned HTTP ${res.status}`);
@@ -230,9 +254,10 @@ export async function listXaiModels(options: ListXaiModelsOptions = {}): Promise
       ids.push(id);
     }
     if (ids.length === 0) throw new DiscoveryError('XAI_DISCOVERY_EMPTY', 'xAI model discovery returned no valid model ids');
+    const discoverySource: ProviderDiscoverySource = options.simulatedFixture ? 'simulated-fixture' : 'live';
     result = truncated
-      ? { models: ids, source: 'live', code: 'XAI_DISCOVERY_TRUNCATED', warning: `xAI model list truncated to ${maxEntries} entries.` }
-      : { models: ids, source: 'live' };
+      ? { models: ids, source: 'live', discoverySource, code: 'XAI_DISCOVERY_TRUNCATED', warning: `xAI model list truncated to ${maxEntries} entries.`, rateLimit }
+      : { models: ids, source: 'live', discoverySource, rateLimit };
   } catch (err) {
     ttl = Math.min(ttl, XAI_DISCOVERY_NEGATIVE_CACHE_TTL_MS);
     if (err instanceof DiscoveryError) {
@@ -330,6 +355,37 @@ export class XaiCompatibleProvider extends OpenAICompatibleProvider {
     const stripped = detail.startsWith('xai-compatible: ') ? detail.slice('xai-compatible: '.length) : detail;
     return super.errorText(stripped, key);
   }
+}
+
+export function getXaiProviderTransparency(options: {
+  modelId?: string;
+  configured?: boolean;
+  discoverySource?: ProviderDiscoverySource;
+  baseUrl?: string;
+  quotaStatus?: ProviderQuotaStatus;
+} = {}): ProviderTransparencyMetadata {
+  let host = 'api.x.ai';
+  if (options.baseUrl) {
+    try {
+      host = new URL(options.baseUrl).hostname || host;
+    } catch {
+      /* keep official host */
+    }
+  }
+  return {
+    schemaVersion: PROVIDER_TRANSPARENCY_SCHEMA_VERSION,
+    provider_id: 'xai-compatible',
+    runtime_kind: 'api',
+    auth_mode: options.configured === false ? 'unavailable (not configured)' : 'byok-api-key (metered)',
+    billing_mode: 'byok-api-key (metered)',
+    model_id: options.modelId || XAI_DEFAULT_MODEL,
+    discovery_source: options.discoverySource ?? 'curated-fallback',
+    data_boundary: `external-provider-api (${host})`,
+    quota_status: options.quotaStatus ?? (options.configured === false ? 'auth-required' : 'ready'),
+    hosted_supported: true,
+    desktop_supported: true,
+    zero_silent_billing_switch: true,
+  };
 }
 
 export const xaiCompatibleProvider = new XaiCompatibleProvider();

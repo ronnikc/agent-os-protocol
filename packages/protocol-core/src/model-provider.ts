@@ -7,13 +7,14 @@
  * AgentRuntimeAdapter. BYOK; keys stay local. See IMPLEMENTATION-PLAN.md §6 / charter §13.
  */
 
-import { isXaiProviderId } from './provider-endpoint-guard.js';
+import { isMetaMuseProviderId, isXaiProviderId } from './provider-endpoint-guard.js';
 
 export type ProviderId =
   | 'openai-compatible'
   | 'anthropic-compatible'
   | 'gemini-compatible'
   | 'xai-compatible'
+  | 'meta-muse-compatible'
   | 'unsloth-local'
   | 'ollama-local'
   | 'lmstudio-local'
@@ -42,6 +43,11 @@ const TIER_MODELS: Record<string, Record<ModelTier, string>> = {
     fast: 'grok-3-mini',
     balanced: 'grok-3',
     deep: 'grok-4',
+  },
+  'meta-muse-compatible': {
+    fast: 'muse-ember-1.1',
+    balanced: 'muse-spark-1.3',
+    deep: 'muse-wonder-1.0',
   },
   'unsloth-local': {
     fast: 'unsloth/local-model',
@@ -72,7 +78,9 @@ export function resolveModelForTier(tier: ModelTier, providerId: string): string
           ? 'gemini-compatible'
           : isXaiProviderId(providerId)
             ? 'xai-compatible'
-            : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
+            : isMetaMuseProviderId(providerId)
+              ? 'meta-muse-compatible'
+              : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
   return TIER_MODELS[key][tier];
 }
 

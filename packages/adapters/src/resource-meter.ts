@@ -64,6 +64,9 @@ function defaultContextWindow(providerId: string, model: string): number {
   if (providerId === 'xai-compatible' || m.startsWith('grok-4')) {
     return 256_000;
   }
+  if (providerId === 'meta-muse-compatible' || m.startsWith('muse-')) {
+    return m.includes('ember') ? 128_000 : 256_000;
+  }
   return 128_000;
 }
 
@@ -84,6 +87,11 @@ function defaultPricingPer1M(providerId: string, model = ''): { input: number; o
   if (providerId === 'xai-compatible') {
     if (m.includes('mini')) return { input: 0.3, output: 0.5 };
     return { input: 3.0, output: 15.0 };
+  }
+  if (providerId === 'meta-muse-compatible') {
+    if (m.includes('ember')) return { input: 0.4, output: 1.6 };
+    if (m.includes('wonder')) return { input: 2.5, output: 10.0 };
+    return { input: 1.2, output: 4.8 };
   }
   return { input: 1.0, output: 4.0 };
 }

@@ -163,7 +163,7 @@ export function renderAgentsControlCenter(m) {
         `,
         )
         .join('')
-    : '<tr><td colspan="6">No provider keys configured yet. Add an Anthropic, OpenAI, Gemini, OpenRouter, or custom key to launch hosted cloud agents.</td></tr>';
+    : '<tr><td colspan="6">No provider keys configured yet. Add an Anthropic, OpenAI, Gemini, Meta Muse Standard, xAI/Grok, OpenRouter, or custom key to launch hosted cloud agents.</td></tr>';
 
   const providerDisclosure = canManage
     ? `
@@ -663,7 +663,7 @@ export function renderIntegrationsWorkspace(m) {
       <div class="p39-hosted-banner">
         <div>
           <h3>Provider Keys (Server-Side Encrypted Custody)</h3>
-          <p>Bring your own Anthropic, OpenAI, Gemini, OpenRouter, or OpenAI-compatible API key to power cloud agents.</p>
+          <p>Bring your own Anthropic, OpenAI, Gemini, Meta Muse Standard, xAI / Grok, OpenRouter, or OpenAI-compatible API key (BYOK · metered) to power cloud agents. Desktop-local harnesses (Google Antigravity <code>agy</code>/ACP, legacy Gemini CLI, Claude Code CLI, Codex CLI, Local Offline LLMs) stay on Desktop only and never transfer local sessions to cloud.</p>
         </div>
         ${canManage ? smBtn('add-provider-key', '+ Add Provider Key', 'primary') : ''}
       </div>
@@ -737,7 +737,7 @@ export function openStartAgentDialog(root, m, specs, requestFn, reload, accessCh
     ? [...new Set(providerKeys.map((k) => k.provider))]
         .map((p) => `<option value="${esc(p)}">${esc(p)}</option>`)
         .join('')
-    : ['anthropic', 'openai', 'gemini', 'openrouter', 'custom']
+    : ['anthropic', 'openai', 'gemini', 'meta', 'xai', 'openrouter', 'custom']
         .map((p) => `<option value="${p}">${p}</option>`)
         .join('');
 
@@ -814,15 +814,18 @@ export function openProviderKeyDialog(root, m, requestFn, reload, accessChanged)
     <p>Sealed at rest on the server for <strong>${esc(m.room.name)}</strong>. Never echoed back in plaintext.</p>
     <label>Provider
       <select name="provider" required>
-        <option value="anthropic">Anthropic (Claude)</option>
-        <option value="openai">OpenAI (GPT)</option>
-        <option value="gemini">Google Gemini</option>
-        <option value="openrouter">OpenRouter</option>
-        <option value="custom">Custom OpenAI-Compatible</option>
+        <option value="anthropic">Anthropic (Claude · BYOK API)</option>
+        <option value="openai">OpenAI (GPT · BYOK API)</option>
+        <option value="gemini">Google Gemini Developer API (BYOK API)</option>
+        <option value="meta">Meta Muse Standard (api.meta.ai · BYOK API)</option>
+        <option value="xai">xAI / Grok (api.x.ai · BYOK API)</option>
+        <option value="openrouter">OpenRouter (BYOK API)</option>
+        <option value="custom">Custom OpenAI-Compatible (BYOK API)</option>
       </select>
     </label>
-    <label>API Key<input name="api_key" type="password" required autocomplete="off" placeholder="sk-..."></label>
-    <label>Default Model (optional)<input name="model" placeholder="e.g. claude-sonnet-4-20250514 or gpt-4o"></label>
+    <p class="p39-muted" style="font-size:0.8rem">Google Antigravity (<code>agy</code>/ACP), legacy Gemini CLI, Claude Code CLI, Codex CLI &amp; Local Offline LLMs are Desktop-only and never run via Hosted keys.</p>
+    <label>API Key<input name="api_key" type="password" required autocomplete="off" placeholder="sk-... / xai-... / META_API_KEY"></label>
+    <label>Default Model (optional)<input name="model" placeholder="e.g. muse-spark-1.3, grok-4, claude-sonnet-4-6, gpt-4o"></label>
     <label>Base URL (optional, for custom/compatible endpoints)<input name="base_url" placeholder="https://api.example.com/v1"></label>
     <p role="alert" data-err></p>
     <div class="p39-hosted-actions">

@@ -62,9 +62,20 @@ export interface ThreadTeamPresetProvenance {
 
 export interface DesktopRuntimeProfile {
   id: string;
+  provider_id?: string;
   label: string;
   runtimeKind: string;
+  runtime_kind?: string;
+  auth_mode?: string;
   billingMode: string;
+  billing_mode?: string;
+  model_id?: string;
+  models?: string[];
+  discovery_source?: string;
+  data_boundary?: string;
+  quota_status?: string;
+  hosted_supported?: boolean;
+  desktop_supported?: boolean;
   status: 'connected' | 'ready' | 'unavailable';
   detail: string;
   zeroSilentBillingSwitch: boolean;

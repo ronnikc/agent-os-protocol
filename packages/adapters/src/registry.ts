@@ -8,6 +8,7 @@
  */
 
 import type { AgentRuntimeAdapter, RuntimeId, RuntimeDetectionResult } from '@agent-os-protocol/protocol-core';
+import { antigravityAcpAdapter } from './antigravity-acp.js';
 import { claudeCliAdapter } from './claude-cli.js';
 import { codexCliAdapter } from './codex-cli.js';
 import { geminiCliAdapter } from './gemini-cli.js';
@@ -43,8 +44,9 @@ export class AdapterRegistry {
   }
 }
 
-/** The default registry — Claude CLI, Codex CLI, Gemini CLI, and Local/Cloud API runtime are registered first-class. */
+/** The default registry — Google Antigravity (agy/ACP), Claude CLI, Codex CLI, legacy Gemini CLI, and Local/Cloud API runtime. */
 export const runtimeRegistry = new AdapterRegistry()
+  .register(antigravityAcpAdapter)
   .register(claudeCliAdapter)
   .register(codexCliAdapter)
   .register(geminiCliAdapter)

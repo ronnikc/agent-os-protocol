@@ -66,6 +66,7 @@ function runDoctor(asJson) {
     git: checkBinary('git'),
     sqlite: sqliteAvailable,
     runtimes: {
+      'antigravity-agy': checkBinary(process.platform === 'win32' ? 'agy.cmd' : 'agy'),
       'claude-cli': checkBinary(process.platform === 'win32' ? 'claude.cmd' : 'claude'),
       'codex-cli': checkBinary(process.platform === 'win32' ? 'codex.cmd' : 'codex'),
       'gemini-cli': checkBinary(process.platform === 'win32' ? 'gemini.cmd' : 'gemini'),
@@ -75,6 +76,8 @@ function runDoctor(asJson) {
       OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY?.trim()),
       GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
       XAI_API_KEY: Boolean(process.env.XAI_API_KEY?.trim()),
+      META_API_KEY: Boolean(process.env.META_API_KEY?.trim()),
+      MODEL_API_KEY: Boolean(process.env.MODEL_API_KEY?.trim()),
     },
   };
 
@@ -211,6 +214,9 @@ switch (cmd) {
     break;
   case 'mcp-proxy':
     delegateTsx('agent-os/scripts/mcp-proxy-cli.ts', rest);
+    break;
+  case 'sandbox':
+    delegateTsx('agent-os/scripts/sandbox-cli.ts', rest);
     break;
   case 'airgap':
     delegateTsx('agent-os/scripts/airgap-cli.ts', rest);
