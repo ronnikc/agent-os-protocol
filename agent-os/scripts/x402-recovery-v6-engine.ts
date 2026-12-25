@@ -12,11 +12,25 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  linkSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
-import { resolve as resolvePath } from 'node:path';
+import { hostname } from 'node:os';
+import { basename, dirname, join as joinPath, resolve as resolvePath } from 'node:path';
 
 export const REQUEST_BINDING_PREFIX = 'agent-os-x402-request-binding-v6:';
 export const PROFILE_DIGEST_PREFIX = 'agent-os-x402-profile-v6:';
@@ -5452,8 +5466,23 @@ export interface PersistedClientLedgerEntry {
 
 export interface PersistedClientLedgerSnapshot {
   version: 6;
+  revision: number;
   budgetTotalMicroUnits: string;
   entries: PersistedClientLedgerEntry[];
+}
+
+export interface LedgerLockMetadata {
+  version: 1;
+  token: string;
+  pid: number;
+  hostname: string;
+  acquiredAtMs: number;
+  linuxProcStartTime?: string;
+}
+
+export interface ClientLedgerDebugHooks {
+  beforeRename?: (tmpPath: string, lockPath: string, token: string) => void;
+  afterRenameBeforeUnlock?: (lockPath: string, token: string) => void;
 }
 
 const CLIENT_LEDGER_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -5464,65 +5493,396 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(CLIENT_LEDGER_SLEEP_BUF, 0, 0, ms);
 }
 
-function withLedgerFileLockSync<T>(filePath: string, fn: () => T, timeoutMs = 15000): T {
-  const lockPath = `${resolvePath(filePath)}.lock`;
-  const deadline = Date.now() + timeoutMs;
-  let fd: number | null = null;
-  while (true) {
-    try {
-      fd = openSync(lockPath, 'wx');
-      writeSync(fd, `${process.pid}:${Date.now()}\n`);
-      closeSync(fd);
-      fd = null;
-      break;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-          // ignore close errors
+function readLinuxProcStat(pid: number): { state: string; startTime: string } | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = raw.lastIndexOf(')');
+    if (closeParen < 0) return null;
+    const fields = raw
+      .slice(closeParen + 1)
+      .trim()
+      .split(/\s+/);
+    if (fields.length < 20) return null;
+    return { state: fields[0], startTime: fields[19] };
+  } catch {
+    return null;
+  }
+}
+
+function isProcessAlive(pid: number, expectedLinuxStartTime?: string): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ESRCH') return false;
+    // EPERM indicates the process exists under another privilege context -> treat as ALIVE!
+    return true;
+  }
+  // On Linux, an unreaped zombie process still responds to kill(pid, 0), and recycled PIDs have a different starttime.
+  if (process.platform === 'linux') {
+    const stat = readLinuxProcStat(pid);
+    if (stat !== null) {
+      if (stat.state === 'Z' || stat.state === 'X') return false;
+      if (expectedLinuxStartTime && stat.startTime !== expectedLinuxStartTime) return false;
+    } else {
+      try {
+        const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+        if (/^State:\s+Z\b/m.test(status)) {
+          return false;
         }
-        fd = null;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
       }
-      if ((code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY') && Date.now() < deadline) {
-        sleepSyncMs(5);
-        continue;
-      }
-      throw err;
     }
   }
+  return true;
+}
+
+export function readLedgerLockMetadata(lockPath: string): LedgerLockMetadata | null {
   try {
-    return fn();
-  } finally {
+    const raw = readFileSync(lockPath, 'utf8').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LedgerLockMetadata>;
+    if (
+      parsed &&
+      parsed.version === 1 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length >= 16 &&
+      typeof parsed.pid === 'number' &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      typeof parsed.hostname === 'string' &&
+      parsed.hostname.length > 0 &&
+      typeof parsed.acquiredAtMs === 'number' &&
+      Number.isFinite(parsed.acquiredAtMs) &&
+      (parsed.linuxProcStartTime === undefined ||
+        (typeof parsed.linuxProcStartTime === 'string' && /^\d+$/.test(parsed.linuxProcStartTime)))
+    ) {
+      return parsed as LedgerLockMetadata;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function tryAcquireAtomicLockFile(lockPath: string, meta: LedgerLockMetadata): { acquired: boolean; errorCode?: string } {
+  const payload = JSON.stringify(meta) + '\n';
+  const stagePath = `${lockPath}.stage.${process.pid}.${meta.token}`;
+  let stageFd: number | null = null;
+  try {
+    stageFd = openSync(stagePath, 'wx');
+    writeSync(stageFd, payload);
+    fsyncSync(stageFd);
+    closeSync(stageFd);
+    stageFd = null;
     try {
-      unlinkSync(lockPath);
+      linkSync(stagePath, lockPath);
+      return { acquired: true };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOTSUP' || code === 'EXDEV') {
+        // Fallback only on filesystems that lack hard links
+        let directFd: number | null = null;
+        try {
+          directFd = openSync(lockPath, 'wx');
+          writeSync(directFd, payload);
+          fsyncSync(directFd);
+          closeSync(directFd);
+          directFd = null;
+          return { acquired: true };
+        } catch (directErr) {
+          if (directFd !== null) {
+            try {
+              closeSync(directFd);
+            } catch {
+              // ignore
+            }
+          }
+          return { acquired: false, errorCode: (directErr as NodeJS.ErrnoException)?.code };
+        }
+      }
+      return { acquired: false, errorCode: code };
+    }
+  } finally {
+    if (stageFd !== null) {
+      try {
+        closeSync(stageFd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      unlinkSync(stagePath);
     } catch {
       // ignore if already removed
     }
   }
 }
 
+function releaseOwnedLockFile(lockPath: string, expectedToken: string): void {
+  const current = readLedgerLockMetadata(lockPath);
+  if (current !== null && current.token === expectedToken && current.pid === process.pid) {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore ENOENT
+    }
+  }
+}
+
+function sweepOrphanedArtifactsForDeadPid(resolvedFilePath: string, lockPath: string, deadPid: number): void {
+  try {
+    const dir = dirname(resolvedFilePath);
+    const tmpPrefix = `${basename(resolvedFilePath)}.tmp.${deadPid}.`;
+    const stagePrefix = `${basename(lockPath)}.stage.${deadPid}.`;
+    const reclaimPrefix = `${basename(lockPath)}.reclaim.`;
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith(tmpPrefix) || name.startsWith(stagePrefix)) {
+        try {
+          unlinkSync(joinPath(dir, name));
+        } catch {
+          // ignore cleanup race
+        }
+      } else if (name.startsWith(reclaimPrefix)) {
+        const full = joinPath(dir, name);
+        const meta = readLedgerLockMetadata(full);
+        if (meta !== null && meta.pid === deadPid && !isProcessAlive(meta.pid, meta.linuxProcStartTime)) {
+          try {
+            unlinkSync(full);
+          } catch {
+            // ignore cleanup race
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore directory read errors
+  }
+}
+
+function makeLocalLockMetadata(localHost: string): LedgerLockMetadata {
+  const selfLinuxStat = readLinuxProcStat(process.pid);
+  const meta: LedgerLockMetadata = {
+    version: 1,
+    token: randomBytes(16).toString('hex'),
+    pid: process.pid,
+    hostname: localHost,
+    acquiredAtMs: Date.now(),
+  };
+  if (selfLinuxStat?.startTime) {
+    meta.linuxProcStartTime = selfLinuxStat.startTime;
+  }
+  return meta;
+}
+
 /**
- * Atomic disk-persisted client-side recovery ledger supporting serialized cross-instance
- * and cross-process read-modify-write persistence, real child-process restarts, terminal
- * state preservation, and same-payment concurrent retry coalescing.
+ * Race-free reclamation of an abandoned lock owned by a definitively dead local process.
+ * Uses a per-dead-token atomic `.reclaim.<deadToken>` lock so two recovering contenders can
+ * NEVER unlink a newly acquired lock belonging to a live writer (zero ABA hazard).
+ * NEVER removes a lock owned by a live process or a remote host.
+ */
+function tryReclaimAbandonedLock(
+  resolvedFilePath: string,
+  lockPath: string,
+  observedDeadOwner: LedgerLockMetadata,
+): boolean {
+  const localHost = hostname();
+  if (
+    observedDeadOwner.hostname !== localHost ||
+    isProcessAlive(observedDeadOwner.pid, observedDeadOwner.linuxProcStartTime)
+  ) {
+    return false;
+  }
+  const reclaimPath = `${lockPath}.reclaim.${observedDeadOwner.token}`;
+  const reclaimMeta = makeLocalLockMetadata(localHost);
+
+  let acquiredReclaim = tryAcquireAtomicLockFile(reclaimPath, reclaimMeta).acquired;
+  if (!acquiredReclaim) {
+    // Handle the rare crash-during-reclaim case strictly via dead-PID liveness verification
+    const existingReclaim = readLedgerLockMetadata(reclaimPath);
+    if (
+      existingReclaim !== null &&
+      existingReclaim.hostname === localHost &&
+      !isProcessAlive(existingReclaim.pid, existingReclaim.linuxProcStartTime)
+    ) {
+      const recheck = readLedgerLockMetadata(reclaimPath);
+      if (
+        recheck !== null &&
+        recheck.token === existingReclaim.token &&
+        recheck.pid === existingReclaim.pid &&
+        !isProcessAlive(recheck.pid, recheck.linuxProcStartTime)
+      ) {
+        try {
+          unlinkSync(reclaimPath);
+        } catch {
+          // ignore
+        }
+        acquiredReclaim = tryAcquireAtomicLockFile(reclaimPath, reclaimMeta).acquired;
+      }
+    }
+  }
+  if (!acquiredReclaim) {
+    return false;
+  }
+
+  try {
+    const current = readLedgerLockMetadata(lockPath);
+    if (
+      current !== null &&
+      current.token === observedDeadOwner.token &&
+      current.pid === observedDeadOwner.pid &&
+      current.hostname === localHost &&
+      !isProcessAlive(current.pid, current.linuxProcStartTime)
+    ) {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // ignore ENOENT
+      }
+      sweepOrphanedArtifactsForDeadPid(resolvedFilePath, lockPath, current.pid);
+      return true;
+    }
+    return false;
+  } finally {
+    releaseOwnedLockFile(reclaimPath, reclaimMeta.token);
+  }
+}
+
+function tryReclaimEmptyLockFile(lockPath: string, localHost: string): boolean {
+  const reclaimPath = `${lockPath}.reclaim.zero`;
+  const reclaimMeta = makeLocalLockMetadata(localHost);
+  if (!tryAcquireAtomicLockFile(reclaimPath, reclaimMeta).acquired) {
+    return false;
+  }
+  try {
+    if (!existsSync(lockPath)) return true;
+    if (readLedgerLockMetadata(lockPath) !== null) return false;
+    const st = statSync(lockPath);
+    if (st.size === 0 && Date.now() - st.mtimeMs > 500) {
+      try {
+        unlinkSync(lockPath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    releaseOwnedLockFile(reclaimPath, reclaimMeta.token);
+  }
+}
+
+export function withLedgerFileLockSync<T>(
+  filePath: string,
+  fn: (lockInfo: { lockPath: string; token: string }) => T,
+  timeoutMs = 15000,
+): T {
+  const resolved = resolvePath(filePath);
+  const lockPath = `${resolved}.lock`;
+  const localHost = hostname();
+  const deadline = Date.now() + timeoutMs;
+  const myMeta = makeLocalLockMetadata(localHost);
+
+  while (true) {
+    myMeta.acquiredAtMs = Date.now();
+    const attempt = tryAcquireAtomicLockFile(lockPath, myMeta);
+    if (attempt.acquired) {
+      break;
+    }
+    const code = attempt.errorCode;
+    if (code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY') {
+      const owner = readLedgerLockMetadata(lockPath);
+      if (owner !== null && owner.hostname === localHost && !isProcessAlive(owner.pid, owner.linuxProcStartTime)) {
+        if (tryReclaimAbandonedLock(resolved, lockPath, owner)) {
+          continue;
+        }
+      } else if (owner === null && existsSync(lockPath)) {
+        // Guard against an abandoned 0-byte fallback lock file under a serialized reclaim mutex
+        try {
+          const st = statSync(lockPath);
+          if (st.size === 0 && Date.now() - st.mtimeMs > 500) {
+            if (tryReclaimEmptyLockFile(lockPath, localHost)) {
+              continue;
+            }
+          }
+        } catch {
+          // disappeared concurrently
+          continue;
+        }
+      }
+      if (Date.now() < deadline) {
+        sleepSyncMs(5);
+        continue;
+      }
+      const activeOwner = readLedgerLockMetadata(lockPath);
+      if (activeOwner !== null) {
+        throw new Error(
+          `LEDGER_LOCK_ACTIVE_WRITER_TIMEOUT:pid=${activeOwner.pid}:host=${activeOwner.hostname}:token=${activeOwner.token}`,
+        );
+      }
+      throw new Error(`LEDGER_LOCK_TIMEOUT:${code ?? 'UNKNOWN'}`);
+    }
+    throw new Error(`LEDGER_LOCK_ACQUIRE_FAILED:${code ?? 'UNKNOWN'}`);
+  }
+
+  try {
+    return fn({ lockPath, token: myMeta.token });
+  } finally {
+    releaseOwnedLockFile(lockPath, myMeta.token);
+  }
+}
+
+/**
+ * Atomic disk-persisted client-side recovery ledger supporting monotonic revision CAS
+ * protection, crash-recoverable liveness-verified cross-process locking, real child-process
+ * restarts, terminal state preservation, and same-payment concurrent retry coalescing.
  */
 export class DurableClientRecoveryLedger {
   readonly filePath: string;
-  snapshot: PersistedClientLedgerSnapshot;
+  private _snapshot: PersistedClientLedgerSnapshot;
+  private readonly debugHooks: ClientLedgerDebugHooks;
 
-  constructor(filePath: string, budgetTotalMicroUnits = '100000') {
+  constructor(
+    filePath: string,
+    budgetTotalMicroUnits = '100000',
+    options: { debugHooks?: ClientLedgerDebugHooks } = {},
+  ) {
     assert.ok(/^(?:0|[1-9]\d*)$/.test(budgetTotalMicroUnits), 'Invalid budgetTotalMicroUnits');
     this.filePath = filePath;
-    this.snapshot = withLedgerFileLockSync(this.filePath, () => {
+    this.debugHooks = options.debugHooks ?? {};
+    this._snapshot = withLedgerFileLockSync(this.filePath, (lockInfo) => {
       if (existsSync(this.filePath)) {
-        return JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+        return this.readSnapshotLocked();
       }
-      const initial: PersistedClientLedgerSnapshot = { version: 6, budgetTotalMicroUnits, entries: [] };
-      this.writeSnapshotLocked(initial);
+      const initial: PersistedClientLedgerSnapshot = {
+        version: 6,
+        revision: 0,
+        budgetTotalMicroUnits,
+        entries: [],
+      };
+      this.writeInitialSnapshotLocked(initial, lockInfo);
       return initial;
     });
+  }
+
+  get snapshot(): PersistedClientLedgerSnapshot {
+    return JSON.parse(JSON.stringify(this._snapshot)) as PersistedClientLedgerSnapshot;
+  }
+
+  private normalizeSnapshot(raw: Partial<PersistedClientLedgerSnapshot>): PersistedClientLedgerSnapshot {
+    return {
+      version: 6,
+      revision:
+        typeof raw.revision === 'number' && Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0,
+      budgetTotalMicroUnits: String(raw.budgetTotalMicroUnits ?? '0'),
+      entries: Array.isArray(raw.entries) ? (raw.entries as PersistedClientLedgerEntry[]) : [],
+    };
   }
 
   private computeBudgetSummary(snap: PersistedClientLedgerSnapshot): {
@@ -5552,21 +5912,97 @@ export class DurableClientRecoveryLedger {
     );
   }
 
-  private readSnapshotLocked(): PersistedClientLedgerSnapshot {
-    if (!existsSync(this.filePath)) {
-      return this.snapshot;
+  private assertMonotonicTransitionLocked(
+    onDisk: PersistedClientLedgerSnapshot,
+    candidate: PersistedClientLedgerSnapshot,
+  ): void {
+    if (candidate.budgetTotalMicroUnits !== onDisk.budgetTotalMicroUnits) {
+      throw new Error('LEDGER_MONOTONICITY_VIOLATION:budget_total_changed');
     }
-    return JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+    const candidateById = new Map<string, PersistedClientLedgerEntry>();
+    const seenAuthDigests = new Set<string>();
+    for (const e of candidate.entries) {
+      if (candidateById.has(e.paymentIdentifier)) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_payment_identifier:${e.paymentIdentifier}`);
+      }
+      if (seenAuthDigests.has(e.authorizationDigest)) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:duplicate_authorization_digest:${e.authorizationDigest}`);
+      }
+      candidateById.set(e.paymentIdentifier, e);
+      seenAuthDigests.add(e.authorizationDigest);
+    }
+    for (const prev of onDisk.entries) {
+      const next = candidateById.get(prev.paymentIdentifier);
+      if (!next) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:missing_persisted_entry:${prev.paymentIdentifier}`);
+      }
+      if (
+        next.operationId !== prev.operationId ||
+        next.recoveryIdentity !== prev.recoveryIdentity ||
+        next.requestDigest !== prev.requestDigest ||
+        next.authorizationDigest !== prev.authorizationDigest ||
+        next.reservedAmountMicroUnits !== prev.reservedAmountMicroUnits ||
+        next.resolverEndpoint !== prev.resolverEndpoint
+      ) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:immutable_binding_mutated:${prev.paymentIdentifier}`);
+      }
+      if (next.reconciliationCount < prev.reconciliationCount) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:reconciliation_count_regressed:${prev.paymentIdentifier}`);
+      }
+      if (prev.deliveryState === 'delivered' && next.deliveryState !== 'delivered') {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:delivery_state_downgraded:${prev.paymentIdentifier}`);
+      }
+      if (
+        (prev.state === 'settled' || prev.confirmedReceipt !== null) &&
+        (next.state !== 'settled' ||
+          next.budgetState !== 'converted_to_spend' ||
+          next.accountedSpendCount !== 1 ||
+          (prev.confirmedReceipt !== null && next.confirmedReceipt === null))
+      ) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:settled_entry_downgraded:${prev.paymentIdentifier}`);
+      }
+      if (
+        (prev.state === 'proven_not_settled' || prev.budgetState === 'released_proven_not_settled') &&
+        (next.state !== 'proven_not_settled' ||
+          next.budgetState !== 'released_proven_not_settled' ||
+          next.accountedSpendCount !== 0 ||
+          (prev.nonSettlementProof !== null && next.nonSettlementProof === null))
+      ) {
+        throw new Error(`LEDGER_MONOTONICITY_VIOLATION:proven_not_settled_entry_downgraded:${prev.paymentIdentifier}`);
+      }
+    }
   }
 
-  private writeSnapshotLocked(snap: PersistedClientLedgerSnapshot): void {
+  private readSnapshotLocked(): PersistedClientLedgerSnapshot {
+    if (!existsSync(this.filePath)) {
+      return JSON.parse(JSON.stringify(this._snapshot)) as PersistedClientLedgerSnapshot;
+    }
+    return this.normalizeSnapshot(
+      JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedClientLedgerSnapshot>,
+    );
+  }
+
+  private atomicWriteFileLocked(
+    snap: PersistedClientLedgerSnapshot,
+    lockInfo: { lockPath: string; token: string },
+  ): void {
     this.assertBudgetInvariant(snap);
     const tmp = `${this.filePath}.tmp.${process.pid}.${++clientLedgerTmpSeq}.${Date.now()}`;
-    writeFileSync(tmp, JSON.stringify(snap, null, 2) + '\n', 'utf8');
+    const payload = JSON.stringify(snap, null, 2) + '\n';
+    const fd = openSync(tmp, 'wx');
+    try {
+      writeSync(fd, payload);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    this.debugHooks.beforeRename?.(tmp, lockInfo.lockPath, lockInfo.token);
+    let renamed = false;
     for (let attempt = 0; attempt < 15; attempt++) {
       try {
         renameSync(tmp, this.filePath);
-        return;
+        renamed = true;
+        break;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 14) {
@@ -5581,26 +6017,77 @@ export class DurableClientRecoveryLedger {
         throw err;
       }
     }
+    if (renamed) {
+      this.debugHooks.afterRenameBeforeUnlock?.(lockInfo.lockPath, lockInfo.token);
+    }
   }
 
+  private writeInitialSnapshotLocked(
+    initial: PersistedClientLedgerSnapshot,
+    lockInfo: { lockPath: string; token: string },
+  ): void {
+    this.atomicWriteFileLocked(initial, lockInfo);
+  }
+
+  private writeSnapshotLocked(
+    nextSnap: PersistedClientLedgerSnapshot,
+    expectedRevision: number,
+    lockInfo: { lockPath: string; token: string },
+  ): PersistedClientLedgerSnapshot {
+    if (existsSync(this.filePath)) {
+      const onDisk = this.readSnapshotLocked();
+      if (onDisk.revision !== expectedRevision) {
+        throw new Error(
+          `STALE_LEDGER_REVISION_CONFLICT:expected=${expectedRevision}:actual=${onDisk.revision}`,
+        );
+      }
+      this.assertMonotonicTransitionLocked(onDisk, nextSnap);
+    }
+    const committed: PersistedClientLedgerSnapshot = {
+      ...nextSnap,
+      version: 6,
+      revision: expectedRevision + 1,
+    };
+    this.atomicWriteFileLocked(committed, lockInfo);
+    return committed;
+  }
+
+  /**
+   * CAS-protected flush: refuses stale cached snapshots when a newer revision exists on disk
+   * and enforces monotonic preservation of all persisted entries and budget invariants.
+   */
   flush(): void {
-    withLedgerFileLockSync(this.filePath, () => {
-      this.writeSnapshotLocked(this.snapshot);
+    withLedgerFileLockSync(this.filePath, (lockInfo) => {
+      if (!existsSync(this.filePath)) {
+        this.writeInitialSnapshotLocked(this._snapshot, lockInfo);
+        return;
+      }
+      const onDisk = this.readSnapshotLocked();
+      if (onDisk.revision !== this._snapshot.revision) {
+        throw new Error(
+          `STALE_LEDGER_REVISION_CONFLICT:expected=${this._snapshot.revision}:actual=${onDisk.revision}`,
+        );
+      }
+      this.assertMonotonicTransitionLocked(onDisk, this._snapshot);
+      if (JSON.stringify(onDisk) === JSON.stringify(this._snapshot)) {
+        return;
+      }
+      this._snapshot = this.writeSnapshotLocked(this._snapshot, onDisk.revision, lockInfo);
     });
   }
 
   reloadFromDisk(): void {
-    this.snapshot = withLedgerFileLockSync(this.filePath, () => this.readSnapshotLocked());
+    this._snapshot = withLedgerFileLockSync(this.filePath, () => this.readSnapshotLocked());
   }
 
   getBudgetSummary(): { total: bigint; locked: bigint; spent: bigint; available: bigint } {
-    return this.computeBudgetSummary(this.snapshot);
+    return this.computeBudgetSummary(this._snapshot);
   }
 
   /**
    * Atomically validates and persists the pending reservation, bindings, budget lock,
-   * and trusted resolver_endpoint under a cross-instance/cross-process file lock
-   * BEFORE the client is permitted to transmit payment.
+   * and trusted resolver_endpoint under a cross-instance/cross-process file lock with
+   * monotonic revision CAS BEFORE the client is permitted to transmit payment.
    */
   beginPendingPayment(params: {
     paymentIdentifier: string;
@@ -5616,19 +6103,20 @@ export class DurableClientRecoveryLedger {
     assert.ok(fieldCheck.ok, `INVALID_PRE_TRANSMIT_RESERVATION:${fieldCheck.errors.join(',')}`);
     assert.ok(typeof params.operationId === 'string' && params.operationId.trim().length > 0, 'Invalid operationId');
 
-    return withLedgerFileLockSync(this.filePath, () => {
+    return withLedgerFileLockSync(this.filePath, (lockInfo) => {
       const fresh = this.readSnapshotLocked();
+      const expectedRev = fresh.revision;
       const existing = fresh.entries.find(
         (e) => e.paymentIdentifier === params.paymentIdentifier || e.authorizationDigest === params.authorizationDigest,
       );
       if (existing) {
-        this.snapshot = fresh;
+        this._snapshot = fresh;
         throw new Error(`DUPLICATE_OR_INFLIGHT_PAYMENT_BLOCKED:${existing.paymentIdentifier}:${existing.state}`);
       }
       const { available } = this.computeBudgetSummary(fresh);
       const reserveAmt = BigInt(params.reservedAmountMicroUnits.trim());
       if (available < reserveAmt) {
-        this.snapshot = fresh;
+        this._snapshot = fresh;
         throw new Error('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
       }
       const entry: PersistedClientLedgerEntry = {
@@ -5645,8 +6133,7 @@ export class DurableClientRecoveryLedger {
         reconciliationCount: 0,
       };
       fresh.entries.push(entry);
-      this.writeSnapshotLocked(fresh);
-      this.snapshot = fresh;
+      this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
       return entry;
     });
   }
@@ -5669,8 +6156,9 @@ export class DurableClientRecoveryLedger {
     const run = (async () => {
       // Phase 1: Serialized pre-probe read under cross-process lock.
       // Apply receipt-first & terminal non-settlement short-circuit BEFORE calling external resolver!
-      const preCheck = withLedgerFileLockSync(this.filePath, () => {
+      const preCheck = withLedgerFileLockSync(this.filePath, (lockInfo) => {
         const fresh = this.readSnapshotLocked();
+        const expectedRev = fresh.revision;
         const entry = fresh.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
         assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
 
@@ -5696,8 +6184,7 @@ export class DurableClientRecoveryLedger {
           entry.accountedSpendCount = 0;
           entry.deliveryState = 'none';
           entry.reconciliationCount += 1;
-          this.writeSnapshotLocked(fresh);
-          this.snapshot = fresh;
+          this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
           return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
         }
 
@@ -5724,12 +6211,11 @@ export class DurableClientRecoveryLedger {
           entry.budgetState = 'converted_to_spend';
           entry.accountedSpendCount = 1;
           entry.reconciliationCount += 1;
-          this.writeSnapshotLocked(fresh);
-          this.snapshot = fresh;
+          this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
           return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
         }
 
-        this.snapshot = fresh;
+        this._snapshot = fresh;
         return { shortCircuit: null as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
       });
 
@@ -5758,10 +6244,11 @@ export class DurableClientRecoveryLedger {
         };
       }
 
-      // Phase 3: Serialized atomic Read-Modify-Write commit under cross-process lock.
+      // Phase 3: Serialized atomic Read-Modify-Write commit under cross-process lock with CAS revision!
       // Reload fresh snapshot from disk so concurrent distinct payments/instances NEVER clobber each other!
-      return withLedgerFileLockSync(this.filePath, () => {
+      return withLedgerFileLockSync(this.filePath, (lockInfo) => {
         const fresh = this.readSnapshotLocked();
+        const expectedRev = fresh.revision;
         const entry = fresh.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
         assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
 
@@ -5819,8 +6306,7 @@ export class DurableClientRecoveryLedger {
           entry.budgetState = 'locked_pending';
           entry.accountedSpendCount = 0;
         }
-        this.writeSnapshotLocked(fresh);
-        this.snapshot = fresh;
+        this._snapshot = this.writeSnapshotLocked(fresh, expectedRev, lockInfo);
         return res;
       });
     })();
@@ -5833,9 +6319,45 @@ export class DurableClientRecoveryLedger {
   }
 }
 
-// Child-process CLI entry point for real cross-process journal restart verification (V6-11 / V6-13 / V6-14 / V6-15)
+// Child-process CLI entry point for real cross-process journal restart & crash-recovery verification
 const isDirect = process.argv[1]?.replace(/\\/g, '/').endsWith('x402-recovery-v6-engine.ts');
-if (isDirect && process.argv.includes('--begin-pending-client-ledger')) {
+if (isDirect && process.argv.includes('--crash-test-client-ledger')) {
+  const ledgerPath = process.argv[process.argv.indexOf('--crash-test-client-ledger') + 1];
+  const phase = process.argv[process.argv.indexOf('--phase') + 1];
+  const reqJson = process.argv[process.argv.indexOf('--entry-json') + 1];
+  const holdIdx = process.argv.indexOf('--hold-ms');
+  const holdMs = holdIdx >= 0 ? Number(process.argv[holdIdx + 1]) : 30000;
+  assert.ok(ledgerPath && phase && reqJson, 'Missing required crash-test client-ledger args');
+  const params = JSON.parse(readFileSync(reqJson, 'utf8')) as Parameters<
+    DurableClientRecoveryLedger['beginPendingPayment']
+  >[0];
+  const debugHooks: ClientLedgerDebugHooks = {};
+  if (phase === 'before_rename') {
+    debugHooks.beforeRename = (tmpPath, lockPath, token) => {
+      process.stdout.write(
+        JSON.stringify({ ready: true, phase, pid: process.pid, tmpPath, lockPath, token }) + '\n',
+      );
+      sleepSyncMs(holdMs);
+    };
+  } else if (phase === 'after_rename') {
+    debugHooks.afterRenameBeforeUnlock = (lockPath, token) => {
+      process.stdout.write(
+        JSON.stringify({ ready: true, phase, pid: process.pid, lockPath, token }) + '\n',
+      );
+      sleepSyncMs(holdMs);
+    };
+  } else if (phase === 'hold_active') {
+    debugHooks.beforeRename = (tmpPath, lockPath, token) => {
+      process.stdout.write(
+        JSON.stringify({ ready: true, phase, pid: process.pid, tmpPath, lockPath, token }) + '\n',
+      );
+      sleepSyncMs(holdMs);
+    };
+  }
+  const ledger = new DurableClientRecoveryLedger(ledgerPath, '10000', { debugHooks });
+  ledger.beginPendingPayment(params);
+  process.stdout.write(JSON.stringify({ done: true, phase, pid: process.pid }) + '\n');
+} else if (isDirect && process.argv.includes('--begin-pending-client-ledger')) {
   const ledgerPath = process.argv[process.argv.indexOf('--begin-pending-client-ledger') + 1];
   const reqJson = process.argv[process.argv.indexOf('--entry-json') + 1];
   assert.ok(ledgerPath && reqJson, 'Missing required begin-pending client-ledger args');

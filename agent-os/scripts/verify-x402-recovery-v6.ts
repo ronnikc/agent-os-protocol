@@ -19,8 +19,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,8 @@ import {
   evaluateV605AuthorizationReuse,
   evaluateVerdictDefinitionChangeReset,
   evaluateVerdictEvidenceGrade,
+  readLedgerLockMetadata,
+  withLedgerFileLockSync,
   ExternalEffectTracker,
   gradeRequiredSet,
   sha256Hex,
@@ -4681,6 +4683,340 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         noAuthEntry?.budgetState !== 'locked_pending'
       ) {
         clDisc.push(`Finding 4B resolver 200 missing authorizationDigest was not rejected: rNoAuth=${JSON.stringify(rNoAuth)}`);
+      }
+    }
+
+    // Astra Persistence Finding 1: Stale public flush() MUST NEVER overwrite authoritative persisted state!
+    {
+      const casPath = join(TEMP_ROOT, `client-ledger-cas-${++journalSeq}.json`);
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const l1 = new DurableClientRecoveryLedger(casPath, '10000');
+      const l2 = new DurableClientRecoveryLedger(casPath, '10000'); // stale instance at revision 0
+      const pidCas = 'pay_v6_cas_stale_001';
+      l1.beginPendingPayment({
+        paymentIdentifier: pidCas,
+        operationId: 'op_cas_001',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      const rSettled = await l1.reconcile(pidCas, async () => ({
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 200,
+          code: null,
+          reason: 'stored_answer',
+          paymentIdentifier: pidCas,
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        },
+      }));
+      let staleFlushRejected = false;
+      try {
+        l2.flush();
+      } catch (err) {
+        staleFlushRejected = err instanceof Error && err.message.includes('STALE_LEDGER_REVISION_CONFLICT');
+      }
+      const reopenedCas = new DurableClientRecoveryLedger(casPath);
+      const casSum = reopenedCas.getBudgetSummary();
+      // Also verify defensive snapshot cloning prevents external mutation from corrupting internal state,
+      // and even a forged matching-revision flush dropping settled entries is rejected by monotonicity!
+      const leakedSnap = reopenedCas.snapshot;
+      leakedSnap.entries.pop();
+      let forgedMonotonicityRejected = false;
+      try {
+        (reopenedCas as unknown as { _snapshot: typeof leakedSnap })._snapshot = {
+          ...leakedSnap,
+          revision: reopenedCas.snapshot.revision,
+        };
+        reopenedCas.flush();
+      } catch (err) {
+        forgedMonotonicityRejected = err instanceof Error && err.message.includes('LEDGER_MONOTONICITY_VIOLATION');
+      }
+      reopenedCas.reloadFromDisk();
+      if (
+        rSettled.settlementVerdict !== 'settled' ||
+        !staleFlushRejected ||
+        !forgedMonotonicityRejected ||
+        reopenedCas.snapshot.entries.length !== 1 ||
+        reopenedCas.snapshot.entries[0]?.state !== 'settled' ||
+        reopenedCas.snapshot.revision < 2 ||
+        casSum.spent !== 10000n ||
+        casSum.locked !== 0n ||
+        casSum.available !== 0n
+      ) {
+        clDisc.push(
+          `Persistence Finding 1 stale flush protection failed: staleFlushRejected=${staleFlushRejected} forgedMonotonicityRejected=${forgedMonotonicityRejected} entries=${reopenedCas.snapshot.entries.length} rev=${reopenedCas.snapshot.revision} spent=${casSum.spent} avail=${casSum.available}`,
+        );
+      }
+    }
+
+    // Astra Persistence Finding 2: Real child-process abrupt termination (SIGKILL) BEFORE & AFTER atomic rename
+    // plus active-writer non-stealing negative control!
+    {
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const spawnCrashChild = (
+        ledgerPath: string,
+        phase: 'before_rename' | 'after_rename' | 'hold_active',
+        entry: Parameters<DurableClientRecoveryLedger['beginPendingPayment']>[0],
+        holdMs = 30000,
+      ): Promise<{
+        child: ReturnType<typeof spawn>;
+        ready: { ready: boolean; phase: string; pid: number; tmpPath?: string; lockPath: string; token: string };
+        exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+      }> => {
+        const entryPath = join(TEMP_ROOT, `client-crash-entry-${++journalSeq}.json`);
+        writeFileSync(entryPath, JSON.stringify(entry), 'utf8');
+        const child = spawn(
+          process.execPath,
+          [
+            '--import',
+            'tsx',
+            ENGINE_SCRIPT_PATH,
+            '--crash-test-client-ledger',
+            ledgerPath,
+            '--phase',
+            phase,
+            '--entry-json',
+            entryPath,
+            '--hold-ms',
+            String(holdMs),
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+          child.once('exit', (code, signal) => resolve({ code, signal }));
+        });
+        return new Promise((resolve, reject) => {
+          let buf = '';
+          let stderr = '';
+          const timer = setTimeout(() => {
+            child.kill('SIGKILL');
+            reject(new Error(`Crash-test child (${phase}) timed out before ready; stderr=${stderr}`));
+          }, 45000);
+          child.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString('utf8');
+          });
+          child.stdout.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8');
+            const nl = buf.indexOf('\n');
+            if (nl >= 0) {
+              clearTimeout(timer);
+              try {
+                const ready = JSON.parse(buf.slice(0, nl).trim());
+                resolve({ child, ready, exitPromise });
+              } catch (err) {
+                reject(err);
+              }
+            }
+          });
+          child.once('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+      };
+
+      // 2A: Abrupt termination BEFORE atomic rename -> abandoned lock reclaimed, orphan tmp swept, last committed state intact
+      const crashBeforePath = join(TEMP_ROOT, `client-ledger-crash-before-${++journalSeq}.json`);
+      const lBefore = new DurableClientRecoveryLedger(crashBeforePath, '10000');
+      lBefore.beginPendingPayment({
+        paymentIdentifier: 'pay_v6_crash_pre_001',
+        operationId: 'op_crash_pre_1',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:4444444444444444444444444444444444444444444444444444444444444444',
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '4000',
+        resolverEndpoint: resolverUrl,
+      });
+      const preCrash = await spawnCrashChild(crashBeforePath, 'before_rename', {
+        paymentIdentifier: 'pay_v6_crash_aborted_002',
+        operationId: 'op_crash_aborted_2',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:5555555555555555555555555555555555555555555555555555555555555555',
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '5000',
+        resolverEndpoint: resolverUrl,
+      });
+      const lockBeforeKill = readLedgerLockMetadata(preCrash.ready.lockPath);
+      const tmpExistedBeforeKill = preCrash.ready.tmpPath ? existsSync(preCrash.ready.tmpPath) : false;
+      preCrash.child.kill('SIGKILL');
+      await preCrash.exitPromise;
+      const lockSurvivedKill = existsSync(preCrash.ready.lockPath);
+      const recoverStart = Date.now();
+      const recoveredBefore = new DurableClientRecoveryLedger(crashBeforePath);
+      const recoverElapsedMs = Date.now() - recoverStart;
+      const tmpSweptAfterRecover = preCrash.ready.tmpPath ? !existsSync(preCrash.ready.tmpPath) : false;
+      // Confirm subsequent mutation succeeds immediately without lockout
+      recoveredBefore.beginPendingPayment({
+        paymentIdentifier: 'pay_v6_crash_post_003',
+        operationId: 'op_crash_post_3',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:6666666666666666666666666666666666666666666666666666666666666666',
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '6000',
+        resolverEndpoint: resolverUrl,
+      });
+      const sumBefore = recoveredBefore.getBudgetSummary();
+      if (
+        lockBeforeKill?.pid !== preCrash.ready.pid ||
+        !tmpExistedBeforeKill ||
+        !lockSurvivedKill ||
+        recoverElapsedMs > 5000 ||
+        !tmpSweptAfterRecover ||
+        recoveredBefore.snapshot.entries.some((e) => e.paymentIdentifier === 'pay_v6_crash_aborted_002') ||
+        recoveredBefore.snapshot.entries.length !== 2 ||
+        sumBefore.locked !== 10000n ||
+        sumBefore.available !== 0n
+      ) {
+        clDisc.push(
+          `Persistence Finding 2A SIGKILL before rename recovery failed: lockSurvived=${lockSurvivedKill} elapsed=${recoverElapsedMs}ms tmpSwept=${tmpSweptAfterRecover} locked=${sumBefore.locked}`,
+        );
+      }
+
+      // 2B: Abrupt termination AFTER atomic rename (before unlock) -> abandoned lock reclaimed, newly committed entry preserved!
+      const crashAfterPath = join(TEMP_ROOT, `client-ledger-crash-after-${++journalSeq}.json`);
+      const lAfter = new DurableClientRecoveryLedger(crashAfterPath, '10000');
+      lAfter.beginPendingPayment({
+        paymentIdentifier: 'pay_v6_crash_after_001',
+        operationId: 'op_crash_after_1',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:7777777777777777777777777777777777777777777777777777777777777777',
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '4000',
+        resolverEndpoint: resolverUrl,
+      });
+      const postCrash = await spawnCrashChild(crashAfterPath, 'after_rename', {
+        paymentIdentifier: 'pay_v6_crash_committed_002',
+        operationId: 'op_crash_committed_2',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:8888888888888888888888888888888888888888888888888888888888888888',
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '6000',
+        resolverEndpoint: resolverUrl,
+      });
+      postCrash.child.kill('SIGKILL');
+      await postCrash.exitPromise;
+      const afterLockSurvived = existsSync(postCrash.ready.lockPath);
+      const recoveredAfter = new DurableClientRecoveryLedger(crashAfterPath);
+      const sumAfter = recoveredAfter.getBudgetSummary();
+      let overBudgetAfterCrashBlocked = false;
+      try {
+        recoveredAfter.beginPendingPayment({
+          paymentIdentifier: 'pay_v6_crash_over_003',
+          operationId: 'op_crash_over_3',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: 'sha256:9999999999999999999999999999999999999999999999999999999999999999',
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '1000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch {
+        overBudgetAfterCrashBlocked = true;
+      }
+      if (
+        !afterLockSurvived ||
+        recoveredAfter.snapshot.entries.length !== 2 ||
+        !recoveredAfter.snapshot.entries.some((e) => e.paymentIdentifier === 'pay_v6_crash_committed_002') ||
+        sumAfter.locked !== 10000n ||
+        sumAfter.available !== 0n ||
+        !overBudgetAfterCrashBlocked
+      ) {
+        clDisc.push(
+          `Persistence Finding 2B SIGKILL after rename recovery failed: lockSurvived=${afterLockSurvived} entries=${recoveredAfter.snapshot.entries.length} locked=${sumAfter.locked} overBlocked=${overBudgetAfterCrashBlocked}`,
+        );
+      }
+
+      // 2C: Negative control — NEVER remove an active writer's lock merely because a timeout elapsed!
+      const activeLockPath = join(TEMP_ROOT, `client-ledger-active-lock-${++journalSeq}.json`);
+      new DurableClientRecoveryLedger(activeLockPath, '10000');
+      const liveWriter = await spawnCrashChild(
+        activeLockPath,
+        'hold_active',
+        {
+          paymentIdentifier: 'pay_v6_live_writer_001',
+          operationId: 'op_live_writer_1',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: 'sha256:abababababababababababababababababababababababababababababababab',
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '5000',
+          resolverEndpoint: resolverUrl,
+        },
+        1500,
+      );
+      let activeTimeoutErr = '';
+      try {
+        withLedgerFileLockSync(
+          activeLockPath,
+          () => {
+            clDisc.push('Persistence Finding 2C illegally acquired lock held by active writer');
+          },
+          150,
+        );
+      } catch (err) {
+        activeTimeoutErr = err instanceof Error ? err.message : String(err);
+      }
+      const lockStillOwnedByLiveWriter = readLedgerLockMetadata(liveWriter.ready.lockPath);
+      const liveExit = await liveWriter.exitPromise;
+      const afterLive = new DurableClientRecoveryLedger(activeLockPath);
+      const sumLive = afterLive.getBudgetSummary();
+      if (
+        !activeTimeoutErr.includes('LEDGER_LOCK_ACTIVE_WRITER_TIMEOUT') ||
+        lockStillOwnedByLiveWriter?.pid !== liveWriter.ready.pid ||
+        lockStillOwnedByLiveWriter?.token !== liveWriter.ready.token ||
+        liveExit.code !== 0 ||
+        existsSync(liveWriter.ready.lockPath) ||
+        afterLive.snapshot.entries.length !== 1 ||
+        sumLive.locked !== 5000n ||
+        sumLive.available !== 5000n
+      ) {
+        clDisc.push(
+          `Persistence Finding 2C active-writer lock protection failed: err=${activeTimeoutErr} ownerMatch=${lockStillOwnedByLiveWriter?.token === liveWriter.ready.token} exit=${liveExit.code} locked=${sumLive.locked}`,
+        );
+      }
+
+      // 2D: Negative control — NEVER remove a lock owned by a different hostname (cannot verify remote PID liveness)!
+      const remoteLockTarget = join(TEMP_ROOT, `client-ledger-remote-lock-${++journalSeq}.json`);
+      const remoteLockFile = `${remoteLockTarget}.lock`;
+      const remoteToken = 'abcdef0123456789abcdef0123456789';
+      writeFileSync(
+        remoteLockFile,
+        JSON.stringify({
+          version: 1,
+          token: remoteToken,
+          pid: 999999999,
+          hostname: 'remote-writer.invalid.example',
+          acquiredAtMs: Date.now() - 60000,
+        }) + '\n',
+        'utf8',
+      );
+      let remoteTimeoutErr = '';
+      try {
+        withLedgerFileLockSync(remoteLockTarget, () => {}, 100);
+      } catch (err) {
+        remoteTimeoutErr = err instanceof Error ? err.message : String(err);
+      }
+      const remoteMetaAfter = readLedgerLockMetadata(remoteLockFile);
+      rmSync(remoteLockFile, { force: true });
+      if (
+        !remoteTimeoutErr.includes('LEDGER_LOCK_ACTIVE_WRITER_TIMEOUT') ||
+        remoteMetaAfter?.token !== remoteToken ||
+        remoteMetaAfter?.hostname !== 'remote-writer.invalid.example'
+      ) {
+        clDisc.push(
+          `Persistence Finding 2D remote-host lock protection failed: err=${remoteTimeoutErr} token=${remoteMetaAfter?.token}`,
+        );
       }
     }
 
