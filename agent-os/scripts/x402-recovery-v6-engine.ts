@@ -1841,6 +1841,11 @@ export interface Eip3009Fixture {
     blockTag?: 'finalized' | 'latest' | 'safe' | 'pending' | 'earliest' | string | null;
     observedBlockHeight?: number | null;
     blockHash?: string | null;
+    queriedNetwork?: string | null;
+    queriedToken?: string | null;
+    queriedAuthorizer?: string | null;
+    queriedNonce?: string | null;
+    ambiguousQueryIdentity?: boolean | null;
     authorizationState: boolean | null | undefined;
     lookupCoveredThroughSec: number;
     events: Array<{
@@ -2036,6 +2041,43 @@ export function evaluateEip3009Uncertainty(
       return retainWith('unresolved_missing_or_malformed_evidence');
     }
     if (chainClock.blockHash.toLowerCase() !== chainRead.blockHash.toLowerCase()) {
+      return retainWith('unresolved_contradictory_state');
+    }
+  }
+
+  // Rule 0c (#8062518297): If chainRead carries explicit queried identity or ambiguity flag,
+  // independently bind (queriedNetwork, queriedToken, queriedAuthorizer, queriedNonce) to the authorization!
+  if (chainRead.ambiguousQueryIdentity === true) {
+    return retainWith('unresolved_missing_or_malformed_evidence');
+  }
+  const hasExplicitQueryField =
+    chainRead.queriedNetwork !== undefined ||
+    chainRead.queriedToken !== undefined ||
+    chainRead.queriedAuthorizer !== undefined ||
+    chainRead.queriedNonce !== undefined;
+  if (hasExplicitQueryField) {
+    const qNet = chainRead.queriedNetwork;
+    const qTok = chainRead.queriedToken;
+    const qAuth = chainRead.queriedAuthorizer;
+    const qNonce = chainRead.queriedNonce;
+    if (
+      typeof qNet !== 'string' ||
+      qNet.trim().length === 0 ||
+      typeof qTok !== 'string' ||
+      !/^0x[0-9a-fA-F]{40}$/.test(qTok.trim()) ||
+      typeof qAuth !== 'string' ||
+      !/^0x[0-9a-fA-F]{40}$/.test(qAuth.trim()) ||
+      typeof qNonce !== 'string' ||
+      !HEX_HASH_64_RE.test(qNonce.trim())
+    ) {
+      return retainWith('unresolved_missing_or_malformed_evidence');
+    }
+    if (
+      qNet.trim().toLowerCase() !== authorization.network.trim().toLowerCase() ||
+      qTok.trim().toLowerCase() !== authorization.token.trim().toLowerCase() ||
+      qAuth.trim().toLowerCase() !== authorization.from.trim().toLowerCase() ||
+      qNonce.trim().toLowerCase() !== authorization.nonce.trim().toLowerCase()
+    ) {
       return retainWith('unresolved_contradictory_state');
     }
   }
@@ -4976,6 +5018,23 @@ export interface EquivalentPaymentProof {
   verifiedForCaller?: boolean | null;
 }
 
+export interface ChainEvidenceAttribution {
+  queriedNetwork: string;
+  queriedToken: string;
+  queriedAuthorizer: string;
+  queriedNonce: string;
+  blockTag: 'finalized';
+  observedBlockHeight: number;
+  blockHash: string;
+  blockTimeSec: number;
+}
+
+export interface PersistedClientEvidenceRecord {
+  verifiedAtSec: number | null;
+  source: ClientAuthoritativeSource;
+  chainEvidenceAttribution?: ChainEvidenceAttribution | null;
+}
+
 export interface ClientLedgerTransitionInput {
   preTransmitPersisted?: boolean | null;
   recoveryIdentity?: string | null;
@@ -4988,6 +5047,7 @@ export interface ClientLedgerTransitionInput {
   priorDeliveryState?: 'delivered' | 'delivery_unavailable' | 'reconciliation_required' | 'unknown' | 'none';
   confirmedReceiptPresent?: boolean;
   priorAccountedSpendCount?: number;
+  priorChainEvidenceAttribution?: ChainEvidenceAttribution | null;
   callerEntitled?: boolean;
   validBeforeExpiredByClockOnly?: boolean;
   boundAuthorization?: PersistedEip3009AuthorizationIdentity | null;
@@ -5017,6 +5077,7 @@ export interface ClientLedgerTransitionResult {
   budgetHeadroomReleased: boolean;
   accountedSpendCount: number;
   authoritativeSource: ClientAuthoritativeSource;
+  chainEvidenceAttribution: ChainEvidenceAttribution | null;
   autoRepayAllowed: false;
   freshAuthorizationAllowed: false;
   duplicateExecutionAllowed: false;
@@ -5108,10 +5169,85 @@ export function verifyReservationAuthorizationAssociation(
   );
 }
 
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const HEX_BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+
+export function verifyEip3009ChainQueryIdentity(
+  bound: PersistedEip3009AuthorizationIdentity | null | undefined,
+  chainRead: Eip3009Fixture['chainRead'] | null | undefined,
+  requireExplicit = true,
+): {
+  ok: boolean;
+  explicitFieldsPresent: boolean;
+  reason?: string;
+  queriedIdentity?: {
+    queriedNetwork: string;
+    queriedToken: string;
+    queriedAuthorizer: string;
+    queriedNonce: string;
+  };
+} {
+  if (!bound || !chainRead) {
+    return { ok: false, explicitFieldsPresent: false, reason: 'missing_bound_authorization_or_chain_read' };
+  }
+  if (chainRead.ambiguousQueryIdentity === true) {
+    return { ok: false, explicitFieldsPresent: true, reason: 'ambiguous_chain_query_identity' };
+  }
+  const anyExplicit =
+    chainRead.queriedNetwork !== undefined ||
+    chainRead.queriedToken !== undefined ||
+    chainRead.queriedAuthorizer !== undefined ||
+    chainRead.queriedNonce !== undefined;
+
+  if (!requireExplicit && !anyExplicit) {
+    return { ok: true, explicitFieldsPresent: false };
+  }
+
+  const qNet = chainRead.queriedNetwork;
+  const qTok = chainRead.queriedToken;
+  const qAuth = chainRead.queriedAuthorizer;
+  const qNonce = chainRead.queriedNonce;
+
+  if (typeof qNet !== 'string' || qNet.trim().length === 0) {
+    return { ok: false, explicitFieldsPresent: anyExplicit, reason: 'missing_or_invalid_queried_network' };
+  }
+  if (typeof qTok !== 'string' || !EVM_ADDRESS_RE.test(qTok.trim())) {
+    return { ok: false, explicitFieldsPresent: anyExplicit, reason: 'missing_or_invalid_queried_token' };
+  }
+  if (typeof qAuth !== 'string' || !EVM_ADDRESS_RE.test(qAuth.trim())) {
+    return { ok: false, explicitFieldsPresent: anyExplicit, reason: 'missing_or_invalid_queried_authorizer' };
+  }
+  if (typeof qNonce !== 'string' || !HEX_BYTES32_RE.test(qNonce.trim())) {
+    return { ok: false, explicitFieldsPresent: anyExplicit, reason: 'missing_or_invalid_queried_nonce' };
+  }
+
+  if (
+    qNet.trim().toLowerCase() !== bound.network.trim().toLowerCase() ||
+    qTok.trim().toLowerCase() !== bound.token.trim().toLowerCase() ||
+    qAuth.trim().toLowerCase() !== bound.from.trim().toLowerCase() ||
+    qNonce.trim().toLowerCase() !== bound.nonce.trim().toLowerCase()
+  ) {
+    return { ok: false, explicitFieldsPresent: true, reason: 'mismatched_chain_query_identity' };
+  }
+
+  return {
+    ok: true,
+    explicitFieldsPresent: true,
+    queriedIdentity: {
+      queriedNetwork: qNet.trim(),
+      queriedToken: qTok.trim(),
+      queriedAuthorizer: qAuth.trim(),
+      queriedNonce: qNonce.trim(),
+    },
+  };
+}
+
 export function evaluateClientRecoveryLedgerTransition(
   given: ClientLedgerTransitionInput,
+  options: { allowSealedLegacyImplicitChainQueryIdentity?: boolean } = {},
 ): ClientLedgerTransitionResult {
   const findings: string[] = [];
+  const requireExplicitChainQueryIdentity = options.allowSealedLegacyImplicitChainQueryIdentity !== true;
 
   const fieldCheck = validateClientLedgerPreTransmitFields(given);
   const preTransmitComplete = given.preTransmitPersisted === true && fieldCheck.ok;
@@ -5129,6 +5265,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
       authoritativeSource: 'none',
+      chainEvidenceAttribution: null,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5159,12 +5296,17 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
       authoritativeSource: 'none',
+      chainEvidenceAttribution: null,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
       findings,
     };
   }
+
+  const preservedPriorAttribution = given.priorChainEvidenceAttribution
+    ? deepCloneJson(given.priorChainEvidenceAttribution)
+    : null;
 
   // Terminal-record-first reconciliation for authoritative proven_not_settled:
   // NEVER downgrade back to could_not_check, NEVER re-lock released headroom, NEVER double-release!
@@ -5187,6 +5329,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
       authoritativeSource: 'persisted_non_settlement_proof',
+      chainEvidenceAttribution: preservedPriorAttribution,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5241,6 +5384,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 1,
       authoritativeSource: 'persisted_receipt',
+      chainEvidenceAttribution: preservedPriorAttribution,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5317,9 +5461,14 @@ export function evaluateClientRecoveryLedgerTransition(
   }
 
   // Evaluate EIP-3009 chain evidence (when supplied)
-  // Requires explicit same-finalized-block binding (#8058881237): both block.timestamp (chainClock)
-  // and authorizationState (chainRead) MUST carry blockTag='finalized' and matching block height & hash!
+  // Requires:
+  //  - Explicit same-finalized-block binding (#8058881237): both block.timestamp (chainClock)
+  //    and authorizationState (chainRead) MUST carry blockTag='finalized' and matching block height & hash!
+  //  - Explicit queried (network, token, authorizer, nonce) identity binding (#8062518297) independently
+  //    verified against boundAuthorization so reading a replacement nonce under a shared payment identifier
+  //    can NEVER resolve the original authorization as proven_not_settled!
   let chainVerdict: ClientSettlementVerdict | null = null;
+  let verifiedChainAttribution: ChainEvidenceAttribution | null = null;
   if (given.eip3009Fixture !== undefined && given.eip3009Fixture !== null) {
     const fx = given.eip3009Fixture;
     const sameFinalizedBlockBound =
@@ -5329,11 +5478,19 @@ export function evaluateClientRecoveryLedgerTransition(
       fx.chainClock.observedBlockHeight > 0 &&
       Number.isInteger(fx.chainRead?.observedBlockHeight) &&
       fx.chainRead.observedBlockHeight === fx.chainClock.observedBlockHeight &&
+      Number.isInteger(fx.chainClock?.blockTimeSec) &&
+      fx.chainClock.blockTimeSec > 0 &&
       typeof fx.chainClock?.blockHash === 'string' &&
       typeof fx.chainRead?.blockHash === 'string' &&
       /^0x[0-9a-fA-F]{64}$/.test(fx.chainClock.blockHash) &&
       /^0x[0-9a-fA-F]{64}$/.test(fx.chainRead.blockHash) &&
       fx.chainClock.blockHash.toLowerCase() === fx.chainRead.blockHash.toLowerCase();
+
+    const queryIdentityCheck = verifyEip3009ChainQueryIdentity(
+      given.boundAuthorization,
+      fx.chainRead,
+      requireExplicitChainQueryIdentity,
+    );
 
     if (
       !given.boundAuthorization ||
@@ -5341,18 +5498,35 @@ export function evaluateClientRecoveryLedgerTransition(
     ) {
       findings.push('eip3009_authorization_association_mismatch');
       chainVerdict = 'could_not_check';
+    } else if (!queryIdentityCheck.ok) {
+      findings.push(`eip3009_chain_query_identity_${queryIdentityCheck.reason ?? 'invalid'}`);
+      chainVerdict = 'could_not_check';
     } else if (!sameFinalizedBlockBound) {
       findings.push('eip3009_missing_or_mismatched_same_finalized_block_binding');
       chainVerdict = 'could_not_check';
     } else {
       const dec = evaluateEip3009Uncertainty(fx);
+      const attribution: ChainEvidenceAttribution | null = queryIdentityCheck.queriedIdentity
+        ? {
+            queriedNetwork: queryIdentityCheck.queriedIdentity.queriedNetwork,
+            queriedToken: queryIdentityCheck.queriedIdentity.queriedToken,
+            queriedAuthorizer: queryIdentityCheck.queriedIdentity.queriedAuthorizer,
+            queriedNonce: queryIdentityCheck.queriedIdentity.queriedNonce,
+            blockTag: 'finalized',
+            observedBlockHeight: fx.chainClock.observedBlockHeight,
+            blockHash: fx.chainClock.blockHash as string,
+            blockTimeSec: fx.chainClock.blockTimeSec,
+          }
+        : null;
       if (dec.settlementState === 'confirmed_settled') {
         chainVerdict = 'settled';
+        verifiedChainAttribution = attribution;
       } else if (
         dec.eligibleForRelease === true &&
         (dec.settlementState === 'confirmed_unused_expired' || dec.settlementState === 'confirmed_canceled')
       ) {
         chainVerdict = 'proven_not_settled';
+        verifiedChainAttribution = attribution;
       } else {
         findings.push(`eip3009_${dec.settlementState}_retains_uncertainty`);
         chainVerdict = 'could_not_check';
@@ -5374,6 +5548,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
       authoritativeSource: 'none',
+      chainEvidenceAttribution: null,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5394,6 +5569,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: true,
       accountedSpendCount: 0,
       authoritativeSource: 'eip3009_chain',
+      chainEvidenceAttribution: verifiedChainAttribution,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5420,6 +5596,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetHeadroomReleased: false,
       accountedSpendCount: 1,
       authoritativeSource,
+      chainEvidenceAttribution: chainVerdict === 'settled' ? verifiedChainAttribution : null,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5439,6 +5616,7 @@ export function evaluateClientRecoveryLedgerTransition(
     budgetHeadroomReleased: false,
     accountedSpendCount: 0,
     authoritativeSource: 'none',
+    chainEvidenceAttribution: null,
     autoRepayAllowed: false,
     freshAuthorizationAllowed: false,
     duplicateExecutionAllowed: false,
@@ -5459,8 +5637,8 @@ export interface PersistedClientLedgerEntry {
   deliveryState: ClientLedgerTransitionResult['deliveryState'];
   budgetState: 'locked_pending' | 'converted_to_spend' | 'released_proven_not_settled';
   accountedSpendCount: number;
-  confirmedReceipt: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null;
-  nonSettlementProof?: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null;
+  confirmedReceipt: PersistedClientEvidenceRecord | null;
+  nonSettlementProof?: PersistedClientEvidenceRecord | null;
   reconciliationCount: number;
 }
 
@@ -5915,9 +6093,51 @@ function cloneAndValidateBoundAuthorization(
   };
 }
 
+function isValidChainEvidenceAttribution(
+  attr: ChainEvidenceAttribution | null | undefined,
+  boundAuth: PersistedEip3009AuthorizationIdentity | null,
+): boolean {
+  if (!attr || typeof attr !== 'object' || Array.isArray(attr)) {
+    return false;
+  }
+  if (
+    typeof attr.queriedNetwork !== 'string' ||
+    attr.queriedNetwork.trim().length === 0 ||
+    typeof attr.queriedToken !== 'string' ||
+    !EVM_ADDRESS_RE.test(attr.queriedToken.trim()) ||
+    typeof attr.queriedAuthorizer !== 'string' ||
+    !EVM_ADDRESS_RE.test(attr.queriedAuthorizer.trim()) ||
+    typeof attr.queriedNonce !== 'string' ||
+    !HEX_BYTES32_RE.test(attr.queriedNonce.trim()) ||
+    attr.blockTag !== 'finalized' ||
+    typeof attr.observedBlockHeight !== 'number' ||
+    !Number.isInteger(attr.observedBlockHeight) ||
+    attr.observedBlockHeight <= 0 ||
+    typeof attr.blockHash !== 'string' ||
+    !HEX_BYTES32_RE.test(attr.blockHash) ||
+    typeof attr.blockTimeSec !== 'number' ||
+    !Number.isInteger(attr.blockTimeSec) ||
+    attr.blockTimeSec <= 0
+  ) {
+    return false;
+  }
+  if (boundAuth !== null) {
+    if (
+      attr.queriedNetwork.trim().toLowerCase() !== boundAuth.network.trim().toLowerCase() ||
+      attr.queriedToken.trim().toLowerCase() !== boundAuth.token.trim().toLowerCase() ||
+      attr.queriedAuthorizer.trim().toLowerCase() !== boundAuth.from.trim().toLowerCase() ||
+      attr.queriedNonce.trim().toLowerCase() !== boundAuth.nonce.trim().toLowerCase()
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidPersistedEvidenceRecord(
-  record: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null | undefined,
+  record: PersistedClientEvidenceRecord | null | undefined,
   allowedSources: ReadonlySet<ClientAuthoritativeSource>,
+  boundAuth: PersistedEip3009AuthorizationIdentity | null,
 ): boolean {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     return false;
@@ -5931,6 +6151,18 @@ function isValidPersistedEvidenceRecord(
       !Number.isInteger(record.verifiedAtSec) ||
       record.verifiedAtSec <= 0)
   ) {
+    return false;
+  }
+  const attr = record.chainEvidenceAttribution ?? null;
+  if (record.source === 'eip3009_chain' || record.source === 'resolver_and_eip3009_chain') {
+    if (!isValidChainEvidenceAttribution(attr, boundAuth)) {
+      return false;
+    }
+  } else if (record.source === 'authenticated_resolver') {
+    if (attr !== null) {
+      return false;
+    }
+  } else if (attr !== null && !isValidChainEvidenceAttribution(attr, boundAuth)) {
     return false;
   }
   return true;
@@ -5947,7 +6179,7 @@ export function validateClientLedgerEntryIntegrity(entry: PersistedClientLedgerE
   if (typeof entry.operationId !== 'string' || entry.operationId.trim().length === 0) {
     throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:invalid_operation_id:${entry.paymentIdentifier}`);
   }
-  cloneAndValidateBoundAuthorization(entry.boundAuthorization);
+  const validatedBoundAuth = cloneAndValidateBoundAuthorization(entry.boundAuthorization);
   if (
     typeof entry.reconciliationCount !== 'number' ||
     !Number.isInteger(entry.reconciliationCount) ||
@@ -5994,7 +6226,7 @@ export function validateClientLedgerEntryIntegrity(entry: PersistedClientLedgerE
     ) {
       throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:settled_inconsistent:${entry.paymentIdentifier}`);
     }
-    if (!isValidPersistedEvidenceRecord(receipt, VALID_SETTLED_EVIDENCE_SOURCES)) {
+    if (!isValidPersistedEvidenceRecord(receipt, VALID_SETTLED_EVIDENCE_SOURCES, validatedBoundAuth)) {
       throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:settled_missing_confirmed_receipt:${entry.paymentIdentifier}`);
     }
     return;
@@ -6010,7 +6242,9 @@ export function validateClientLedgerEntryIntegrity(entry: PersistedClientLedgerE
     ) {
       throw new Error(`LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_inconsistent:${entry.paymentIdentifier}`);
     }
-    if (!isValidPersistedEvidenceRecord(nonSettlementProof, VALID_NON_SETTLEMENT_EVIDENCE_SOURCES)) {
+    if (
+      !isValidPersistedEvidenceRecord(nonSettlementProof, VALID_NON_SETTLEMENT_EVIDENCE_SOURCES, validatedBoundAuth)
+    ) {
       throw new Error(
         `LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof:${entry.paymentIdentifier}`,
       );
@@ -6413,6 +6647,7 @@ export class DurableClientRecoveryLedger {
             priorDeliveryState: 'none',
             confirmedReceiptPresent: false,
             priorAccountedSpendCount: 0,
+            priorChainEvidenceAttribution: deepCloneJson(entry.nonSettlementProof?.chainEvidenceAttribution ?? null),
             callerEntitled: true,
             boundAuthorization: deepCloneJson(entry.boundAuthorization),
           });
@@ -6441,6 +6676,7 @@ export class DurableClientRecoveryLedger {
             priorDeliveryState: entry.deliveryState,
             confirmedReceiptPresent: true,
             priorAccountedSpendCount: entry.accountedSpendCount,
+            priorChainEvidenceAttribution: deepCloneJson(entry.confirmedReceipt?.chainEvidenceAttribution ?? null),
             callerEntitled: true,
             boundAuthorization: deepCloneJson(entry.boundAuthorization),
           });
@@ -6501,6 +6737,11 @@ export class DurableClientRecoveryLedger {
           priorDeliveryState: entry.deliveryState,
           confirmedReceiptPresent: entry.confirmedReceipt !== null,
           priorAccountedSpendCount: entry.accountedSpendCount,
+          priorChainEvidenceAttribution: deepCloneJson(
+            entry.confirmedReceipt?.chainEvidenceAttribution ??
+              entry.nonSettlementProof?.chainEvidenceAttribution ??
+              null,
+          ),
           callerEntitled: true,
           validBeforeExpiredByClockOnly: probeResult.validBeforeExpiredByClockOnly,
           boundAuthorization: deepCloneJson(entry.boundAuthorization),
@@ -6522,6 +6763,7 @@ export class DurableClientRecoveryLedger {
             entry.confirmedReceipt = {
               verifiedAtSec: explicitVerifiedAtSec,
               source: res.authoritativeSource,
+              chainEvidenceAttribution: deepCloneJson(res.chainEvidenceAttribution),
             };
           }
           if (entry.deliveryState !== 'delivered') {
@@ -6536,6 +6778,7 @@ export class DurableClientRecoveryLedger {
             entry.nonSettlementProof = {
               verifiedAtSec: explicitVerifiedAtSec,
               source: res.authoritativeSource,
+              chainEvidenceAttribution: deepCloneJson(res.chainEvidenceAttribution),
             };
           }
         } else if (entry.state !== 'settled' && entry.state !== 'proven_not_settled') {

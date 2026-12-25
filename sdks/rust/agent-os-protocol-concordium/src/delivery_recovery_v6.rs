@@ -348,6 +348,35 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
         }
     }
 
+    // Rule 0c (#8062518297): Explicit queried (network, token, authorizer, nonce) identity binding.
+    let is_evm_addr_v6 = |s: &str| {
+        s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if cr.get("ambiguousQueryIdentity").and_then(|v| v.as_bool()) == Some(true) {
+        return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+    }
+    let has_explicit_query_field = cr.get("queriedNetwork").is_some()
+        || cr.get("queriedToken").is_some()
+        || cr.get("queriedAuthorizer").is_some()
+        || cr.get("queriedNonce").is_some();
+    if has_explicit_query_field {
+        let (Some(q_net), Some(q_tok), Some(q_auth), Some(q_nonce)) = (
+            cr.get("queriedNetwork").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()),
+            cr.get("queriedToken").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_evm_addr_v6(s)),
+            cr.get("queriedAuthorizer").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_evm_addr_v6(s)),
+            cr.get("queriedNonce").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_hex64_v6(s)),
+        ) else {
+            return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+        };
+        if !q_net.eq_ignore_ascii_case(net.trim())
+            || !q_tok.eq_ignore_ascii_case(tok.trim())
+            || !q_auth.eq_ignore_ascii_case(from.trim())
+            || !q_nonce.eq_ignore_ascii_case(nonce.trim())
+        {
+            return retain_eip3009_v6("unresolved_contradictory_state");
+        }
+    }
+
     if !cc_fin || cc_stale || !cr_fin || cr_stale {
         return retain_eip3009_v6("unknown");
     }
@@ -3053,6 +3082,271 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         if let Some(w) = e.get("autoRepayAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
         if let Some(w) = e.get("freshAuthorizationAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
         if let Some(w) = e.get("duplicateExecutionAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
+    }
+
+    // 6n. Proposed EIP-3009 chain-query identity binding & attribution profile (#8062518297, 13 additive portable cases + 4 redacted Base pairs) in Rust
+    let cqb_pack: Value = serde_json::from_str(&read_utf8_lf(
+        &spec_dir.join("x402-delivery-recovery-4774-v6-chain-query-binding.json"),
+    ))
+    .unwrap();
+    assert_eq!(cqb_pack["schema"].as_str(), Some("agent-os.x402.delivery-recovery.chain-query-binding.v6"));
+    assert_eq!(cqb_pack["executionMode"].as_str(), Some("synthetic-model"));
+    assert_eq!(cqb_pack["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(cqb_pack["requiresExplicitChainQueryIdentity"].as_bool(), Some(true));
+    assert_eq!(cqb_pack["noNewLiveTransactions"].as_bool(), Some(true));
+    assert_eq!(cqb_pack["rawNonceRedactionPreserved"].as_bool(), Some(true));
+    let cqb_cases = cqb_pack["cases"].as_array().unwrap();
+    assert_eq!(cqb_cases.len(), 13);
+
+    // Cross-verify the 4 redacted Base Mainnet original/replacement pairs against base-live-replay-2026-12-24/observations.json
+    let ref_base = &cqb_pack["referencedBaseOriginalReplacementPairs"];
+    let live_obs_raw_cqb = read_utf8_lf(
+        &spec_dir.join("evidence").join("base-live-replay-2026-12-24").join("observations.json"),
+    );
+    let live_obs_cqb: Value = serde_json::from_str(&live_obs_raw_cqb).unwrap();
+    assert_eq!(sha256_hex(live_obs_raw_cqb.as_bytes()), ref_base["evidenceSha256"].as_str().unwrap());
+    assert_eq!(ref_base["network"], live_obs_cqb["network"]);
+    assert_eq!(ref_base["contract"], live_obs_cqb["contract"]);
+    assert_eq!(ref_base["endBlockHeight"], live_obs_cqb["windowVerification"]["scanToBlock"]["height"]);
+    assert_eq!(ref_base["endBlockHash"], live_obs_cqb["windowVerification"]["scanToBlock"]["blockHash"]);
+    assert_eq!(ref_base["endBlockTimestamp"], live_obs_cqb["windowVerification"]["scanToBlock"]["timestamp"]);
+    assert_eq!(ref_base["rawPayerAddressPublished"].as_bool(), Some(false));
+    assert_eq!(ref_base["rawPayeeAddressesPublished"].as_bool(), Some(false));
+    assert_eq!(ref_base["rawAuthorizationNoncesPublished"].as_bool(), Some(false));
+    assert_eq!(ref_base["payerAddressSha256"], live_obs_cqb["redactionPolicy"]["payerAddressSha256"]);
+    assert_eq!(ref_base["additionalLiveRecoveryCases"].as_i64(), Some(0));
+    let ref_pairs = ref_base["pairs"].as_array().unwrap();
+    assert_eq!(ref_pairs.len(), 4);
+    let obs_purchases = live_obs_cqb["verifiedPurchases"].as_array().unwrap();
+    let mut seen_pair_nonces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for pair in ref_pairs {
+        let pid = pair["purchaseId"].as_str().unwrap();
+        let obs = obs_purchases.iter().find(|p| p["id"].as_str() == Some(pid)).unwrap();
+        let rep = &obs["replacementAuthorization"];
+        assert!(rep.is_object(), "pair {} must have replacementAuthorization", pid);
+        assert_eq!(pair["transactionHash"], obs["transactionHash"]);
+        assert_eq!(pair["receiptBlockNumber"], obs["blockNumber"]);
+        assert_eq!(pair["receiptBlockHash"], obs["blockHash"]);
+        assert_eq!(pair["receiptBlockTimestamp"], obs["blockTimestamp"]);
+        let orig_sha = pair["originalNonceSha256"].as_str().unwrap();
+        let repl_sha = pair["replacementNonceSha256"].as_str().unwrap();
+        assert!(is_sha_digest(orig_sha) && is_sha_digest(repl_sha) && orig_sha != repl_sha);
+        assert!(seen_pair_nonces.insert(orig_sha.to_string()));
+        assert!(seen_pair_nonces.insert(repl_sha.to_string()));
+        assert_eq!(orig_sha, obs["originalNonceSha256"].as_str().unwrap());
+        assert_eq!(pair["originalAuthorizationStateAtEndBlock"].as_bool(), Some(true));
+        assert_eq!(obs["authorizationStateAtEndBlock"].as_bool(), Some(true));
+        assert_eq!(repl_sha, rep["replacementNonceSha256"].as_str().unwrap());
+        assert_eq!(pair["replacementValidBeforeSec"], rep["validBeforeSec"]);
+        assert_eq!(pair["replacementAuthorizationStateAtEndBlock"].as_bool(), Some(false));
+        assert_eq!(rep["authorizationStateAtEndBlock"].as_bool(), Some(false));
+        let delta = pair["replacementEndBlockMinusValidBeforeSec"].as_i64().unwrap();
+        assert_eq!(delta, rep["endBlockTimestampMinusValidBeforeSec"].as_i64().unwrap());
+        assert_eq!(
+            ref_base["endBlockTimestamp"].as_i64().unwrap() - pair["replacementValidBeforeSec"].as_i64().unwrap(),
+            delta
+        );
+        assert!(delta > 60);
+    }
+
+    let is_evm_addr_cqb = |s: &str| {
+        s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    for sc in cqb_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let prior_state = g.get("priorLedgerState").and_then(|v| v.as_str()).unwrap_or("");
+        let prior_deliv_state = g.get("priorDeliveryState").and_then(|v| v.as_str()).unwrap_or("");
+        let conf_rec = g.get("confirmedReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
+        let res_ep = g.get("resolverEndpoint").and_then(|v| v.as_str()).unwrap_or("");
+        let pay_id = g.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
+        let req_dig = g.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let auth_dig = g.get("authorizationDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let res_resp = g.get("resolverResponse").filter(|v| v.is_object());
+        let prior_attr = g.get("priorChainEvidenceAttribution").filter(|v| v.is_object()).cloned();
+
+        let mut receipt_first = false;
+        let mut downgrade_prev = false;
+        let mut verdict = "could_not_check";
+        let mut deliv_state = "unknown";
+        let mut budget_action = "keep_locked";
+        let mut budget_released = false;
+        let mut spend_count = 0i64;
+        let mut auth_source = "none";
+        let mut attr: Option<Value> = None;
+
+        if prior_state == "proven_not_settled" {
+            receipt_first = true;
+            downgrade_prev = res_resp.is_some();
+            verdict = "proven_not_settled";
+            deliv_state = "none";
+            budget_action = "keep_released_once";
+            budget_released = false;
+            spend_count = 0;
+            auth_source = "persisted_non_settlement_proof";
+            attr = prior_attr;
+        } else if prior_state == "settled" || conf_rec {
+            receipt_first = true;
+            downgrade_prev = res_resp.is_some();
+            verdict = "settled";
+            deliv_state = if prior_deliv_state.is_empty() { "delivery_unavailable" } else { prior_deliv_state };
+            budget_action = "keep_accounted_spend_once";
+            budget_released = false;
+            spend_count = 1;
+            auth_source = "persisted_receipt";
+            attr = prior_attr;
+        } else {
+            let mut res_verdict: Option<&'static str> = None;
+            let mut res_deliv = "unknown";
+            if let Some(r) = res_resp {
+                let q_ep = r.get("queriedEndpoint").and_then(|v| v.as_str()).unwrap_or("");
+                let te = r.get("transportError").and_then(|v| v.as_str()).unwrap_or("");
+                let authed = r.get("authenticatedForCaller").and_then(|v| v.as_bool()) == Some(true);
+                let st = r.get("httpStatus").and_then(|v| v.as_i64());
+                let cd = r.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let rsn = r.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                if q_ep.trim() != res_ep.trim()
+                    || !te.is_empty()
+                    || !authed
+                    || matches!(st, Some(404) | Some(410) | Some(402) | Some(500) | Some(502) | Some(503))
+                    || (st == Some(409) && (cd == "payment_unknown" || rsn == "retention_expired"))
+                    || !has_auth_payment_assoc(r, pay_id, req_dig, auth_dig)
+                {
+                    res_verdict = Some("could_not_check");
+                } else if st == Some(200) {
+                    res_verdict = Some("settled");
+                    res_deliv = "delivered";
+                } else {
+                    res_verdict = Some("could_not_check");
+                }
+            }
+
+            let mut chain_verdict: Option<&'static str> = None;
+            let mut verified_attr: Option<Value> = None;
+            if let Some(fx) = g.get("eip3009Fixture").filter(|v| v.is_object()) {
+                let dec_direct = evaluate_eip3009_v6(fx);
+                let exp_dec = &fx["expectedDecision"];
+                assert_eq!(dec_direct.reservation_action, exp_dec["reservationAction"].as_str().unwrap(), "cqb {}", id);
+                assert_eq!(dec_direct.eligible_for_release, exp_dec["eligibleForRelease"].as_bool().unwrap(), "cqb {}", id);
+                assert_eq!(dec_direct.settlement_state, exp_dec["settlementState"].as_str().unwrap(), "cqb {}", id);
+
+                let bound = g.get("boundAuthorization").filter(|v| v.is_object());
+                let cc = &fx["chainClock"];
+                let cr = &fx["chainRead"];
+                let explicit_query_opt = bound.and_then(|b| {
+                    if cr.get("ambiguousQueryIdentity").and_then(|v| v.as_bool()) == Some(true) {
+                        return None;
+                    }
+                    let q_net = cr.get("queriedNetwork").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty())?;
+                    let q_tok = cr.get("queriedToken").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_evm_addr_cqb(s))?;
+                    let q_auth = cr.get("queriedAuthorizer").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_evm_addr_cqb(s))?;
+                    let q_nonce = cr.get("queriedNonce").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| is_hex64_v6(s))?;
+                    if q_net.eq_ignore_ascii_case(b["network"].as_str()?.trim())
+                        && q_tok.eq_ignore_ascii_case(b["token"].as_str()?.trim())
+                        && q_auth.eq_ignore_ascii_case(b["from"].as_str()?.trim())
+                        && q_nonce.eq_ignore_ascii_case(b["nonce"].as_str()?.trim())
+                    {
+                        Some((q_net, q_tok, q_auth, q_nonce))
+                    } else {
+                        None
+                    }
+                });
+                let same_fin_block = cc.get("blockTag").and_then(|v| v.as_str()) == Some("finalized")
+                    && cr.get("blockTag").and_then(|v| v.as_str()) == Some("finalized")
+                    && match (
+                        cc.get("observedBlockHeight").and_then(|v| v.as_i64()),
+                        cr.get("observedBlockHeight").and_then(|v| v.as_i64()),
+                        cc.get("blockTimeSec").and_then(|v| v.as_i64()),
+                    ) {
+                        (Some(ch), Some(rh), Some(bt)) => ch > 0 && ch == rh && bt > 0,
+                        _ => false,
+                    }
+                    && match (
+                        cc.get("blockHash").and_then(|v| v.as_str()),
+                        cr.get("blockHash").and_then(|v| v.as_str()),
+                    ) {
+                        (Some(ch), Some(rh)) => is_hex64_v6(ch) && is_hex64_v6(rh) && ch.eq_ignore_ascii_case(rh),
+                        _ => false,
+                    };
+
+                if let (Some(b), Some((q_net, q_tok, q_auth, q_nonce))) = (bound, explicit_query_opt) {
+                    if verify_reservation_authorization_association_v6(b, &fx["authorization"]) && same_fin_block {
+                        let built_attr = serde_json::json!({
+                            "queriedNetwork": q_net,
+                            "queriedToken": q_tok,
+                            "queriedAuthorizer": q_auth,
+                            "queriedNonce": q_nonce,
+                            "blockTag": "finalized",
+                            "observedBlockHeight": cc["observedBlockHeight"].as_i64().unwrap(),
+                            "blockHash": cc["blockHash"].as_str().unwrap(),
+                            "blockTimeSec": cc["blockTimeSec"].as_i64().unwrap(),
+                        });
+                        if dec_direct.settlement_state == "confirmed_settled" {
+                            chain_verdict = Some("settled");
+                            verified_attr = Some(built_attr);
+                        } else if dec_direct.eligible_for_release
+                            && matches!(dec_direct.settlement_state, "confirmed_unused_expired" | "confirmed_canceled")
+                        {
+                            chain_verdict = Some("proven_not_settled");
+                            verified_attr = Some(built_attr);
+                        } else {
+                            chain_verdict = Some("could_not_check");
+                        }
+                    } else {
+                        chain_verdict = Some("could_not_check");
+                    }
+                } else {
+                    chain_verdict = Some("could_not_check");
+                }
+            }
+
+            if res_verdict == Some("settled") && chain_verdict == Some("proven_not_settled") {
+                verdict = "could_not_check";
+                deliv_state = "unknown";
+                budget_action = "keep_locked";
+                budget_released = false;
+                spend_count = 0;
+                auth_source = "none";
+                attr = None;
+            } else if chain_verdict == Some("proven_not_settled") {
+                verdict = "proven_not_settled";
+                deliv_state = "none";
+                budget_action = "release_reservation";
+                budget_released = true;
+                spend_count = 0;
+                auth_source = "eip3009_chain";
+                attr = verified_attr;
+            } else if chain_verdict == Some("settled") || res_verdict == Some("settled") {
+                verdict = "settled";
+                deliv_state = if res_verdict == Some("settled") { res_deliv } else { "delivery_unavailable" };
+                budget_action = "convert_to_spend_once";
+                budget_released = false;
+                spend_count = 1;
+                if chain_verdict == Some("settled") {
+                    auth_source = "eip3009_chain";
+                    attr = verified_attr;
+                } else {
+                    auth_source = "authenticated_resolver";
+                }
+            }
+        }
+
+        if let Some(w) = e.get("receiptFirstApplied").and_then(|v| v.as_bool()) { assert_eq!(receipt_first, w, "cqb {}", id); }
+        if let Some(w) = e.get("downgradePrevented").and_then(|v| v.as_bool()) { assert_eq!(downgrade_prev, w, "cqb {}", id); }
+        if let Some(w) = e.get("settlementVerdict").and_then(|v| v.as_str()) { assert_eq!(verdict, w, "cqb {}", id); }
+        if let Some(w) = e.get("deliveryState").and_then(|v| v.as_str()) { assert_eq!(deliv_state, w, "cqb {}", id); }
+        if let Some(w) = e.get("budgetAction").and_then(|v| v.as_str()) { assert_eq!(budget_action, w, "cqb {}", id); }
+        if let Some(w) = e.get("budgetHeadroomReleased").and_then(|v| v.as_bool()) { assert_eq!(budget_released, w, "cqb {}", id); }
+        if let Some(w) = e.get("accountedSpendCount").and_then(|v| v.as_i64()) { assert_eq!(spend_count, w, "cqb {}", id); }
+        if let Some(w) = e.get("authoritativeSource").and_then(|v| v.as_str()) { assert_eq!(auth_source, w, "cqb {}", id); }
+        if let Some(want_attr) = e.get("chainEvidenceAttribution") {
+            if want_attr.is_null() {
+                assert!(attr.is_none(), "cqb {} expected null chainEvidenceAttribution, got {:?}", id, attr);
+            } else {
+                assert_eq!(attr.as_ref(), Some(want_attr), "cqb {} chainEvidenceAttribution mismatch", id);
+            }
+        }
     }
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification

@@ -326,6 +326,11 @@ type v6Eip3009Fixture struct {
 		BlockTag                *string           `json:"blockTag"`
 		ObservedBlockHeight     *int64            `json:"observedBlockHeight"`
 		BlockHash               *string           `json:"blockHash"`
+		QueriedNetwork          *string           `json:"queriedNetwork"`
+		QueriedToken            *string           `json:"queriedToken"`
+		QueriedAuthorizer       *string           `json:"queriedAuthorizer"`
+		QueriedNonce            *string           `json:"queriedNonce"`
+		AmbiguousQueryIdentity  *bool             `json:"ambiguousQueryIdentity"`
 		AuthorizationState      *bool             `json:"authorizationState"`
 		LookupCoveredThroughSec *int64            `json:"lookupCoveredThroughSec"`
 		Events                  *[]v6Eip3009Event `json:"events"`
@@ -527,6 +532,29 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 			return retainEip3009Go("unresolved_missing_or_malformed_evidence")
 		}
 		if !strings.EqualFold(*fx.ChainClock.BlockHash, *fx.ChainRead.BlockHash) {
+			return retainEip3009Go("unresolved_contradictory_state")
+		}
+	}
+
+	// Rule 0c (#8062518297): Explicit queried (network, token, authorizer, nonce) identity binding.
+	v6EvmAddrRe := regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	if fx.ChainRead.AmbiguousQueryIdentity != nil && *fx.ChainRead.AmbiguousQueryIdentity {
+		return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+	}
+	if fx.ChainRead.QueriedNetwork != nil ||
+		fx.ChainRead.QueriedToken != nil ||
+		fx.ChainRead.QueriedAuthorizer != nil ||
+		fx.ChainRead.QueriedNonce != nil {
+		if fx.ChainRead.QueriedNetwork == nil || strings.TrimSpace(*fx.ChainRead.QueriedNetwork) == "" ||
+			fx.ChainRead.QueriedToken == nil || !v6EvmAddrRe.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedToken)) ||
+			fx.ChainRead.QueriedAuthorizer == nil || !v6EvmAddrRe.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer)) ||
+			fx.ChainRead.QueriedNonce == nil || !v6HexHash64Re.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedNonce)) {
+			return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+		}
+		if !strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedNetwork), strings.TrimSpace(fx.Authorization.Network)) ||
+			!strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedToken), strings.TrimSpace(fx.Authorization.Token)) ||
+			!strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer), strings.TrimSpace(fx.Authorization.From)) ||
+			!strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedNonce), strings.TrimSpace(fx.Authorization.Nonce)) {
 			return retainEip3009Go("unresolved_contradictory_state")
 		}
 	}
@@ -3931,6 +3959,316 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
+	// 6n. Proposed EIP-3009 chain-query identity binding & attribution profile (#8062518297, 13 additive portable cases + 4 redacted Base pairs) in Go
+	var cqbPack struct {
+		Schema                              string `json:"schema"`
+		ExecutionMode                       string `json:"executionMode"`
+		CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+		RequiresExplicitChainQueryIdentity  bool   `json:"requiresExplicitChainQueryIdentity"`
+		NoNewLiveTransactions               bool   `json:"noNewLiveTransactions"`
+		RawNonceRedactionPreserved          bool   `json:"rawNonceRedactionPreserved"`
+		ReferencedBasePairs                 struct {
+			EvidenceSha256                  string `json:"evidenceSha256"`
+			Network                         string `json:"network"`
+			Contract                        string `json:"contract"`
+			EndBlockHeight                  int64  `json:"endBlockHeight"`
+			EndBlockHash                    string `json:"endBlockHash"`
+			EndBlockTimestamp               int64  `json:"endBlockTimestamp"`
+			RawPayerAddressPublished        bool   `json:"rawPayerAddressPublished"`
+			RawPayeeAddressesPublished      bool   `json:"rawPayeeAddressesPublished"`
+			RawAuthorizationNoncesPublished bool   `json:"rawAuthorizationNoncesPublished"`
+			PayerAddressSha256              string `json:"payerAddressSha256"`
+			AdditionalLiveRecoveryCases     int    `json:"additionalLiveRecoveryCases"`
+			Pairs                           []struct {
+				PurchaseID                              string `json:"purchaseId"`
+				TransactionHash                         string `json:"transactionHash"`
+				ReceiptBlockNumber                      int64  `json:"receiptBlockNumber"`
+				ReceiptBlockHash                        string `json:"receiptBlockHash"`
+				ReceiptBlockTimestamp                   int64  `json:"receiptBlockTimestamp"`
+				OriginalNonceSha256                     string `json:"originalNonceSha256"`
+				OriginalAuthorizationStateAtEndBlock    bool   `json:"originalAuthorizationStateAtEndBlock"`
+				ReplacementNonceSha256                  string `json:"replacementNonceSha256"`
+				ReplacementValidBeforeSec               int64  `json:"replacementValidBeforeSec"`
+				ReplacementAuthorizationStateAtEndBlock bool   `json:"replacementAuthorizationStateAtEndBlock"`
+				ReplacementEndBlockMinusValidBeforeSec  int64  `json:"replacementEndBlockMinusValidBeforeSec"`
+			} `json:"pairs"`
+		} `json:"referencedBaseOriginalReplacementPairs"`
+		Cases []struct {
+			ID     string         `json:"id"`
+			Given  map[string]any `json:"given"`
+			Expect map[string]any `json:"expect"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, specDir, "x402-delivery-recovery-4774-v6-chain-query-binding.json")), &cqbPack); err != nil {
+		t.Fatalf("parse chain-query-binding pack: %v", err)
+	}
+	if cqbPack.Schema != "agent-os.x402.delivery-recovery.chain-query-binding.v6" ||
+		cqbPack.ExecutionMode != "synthetic-model" ||
+		cqbPack.CountsTowardIndependentRecoveryRuns ||
+		!cqbPack.RequiresExplicitChainQueryIdentity ||
+		!cqbPack.NoNewLiveTransactions ||
+		!cqbPack.RawNonceRedactionPreserved ||
+		len(cqbPack.Cases) != 13 {
+		t.Fatalf("chain-query-binding metadata mismatch: cases=%d", len(cqbPack.Cases))
+	}
+	rb := cqbPack.ReferencedBasePairs
+	if sha256HexBytesGo([]byte(liveObsRaw)) != rb.EvidenceSha256 ||
+		rb.Network != liveObs.Network ||
+		rb.Contract != liveObs.Contract ||
+		rb.EndBlockHeight != liveObs.WindowVerification.ScanToBlock.Height ||
+		rb.EndBlockTimestamp != liveObs.WindowVerification.ScanToBlock.Timestamp ||
+		rb.RawPayerAddressPublished || rb.RawPayeeAddressesPublished || rb.RawAuthorizationNoncesPublished ||
+		rb.PayerAddressSha256 != liveObs.RedactionPolicy.PayerAddressSha256 ||
+		rb.AdditionalLiveRecoveryCases != 0 ||
+		len(rb.Pairs) != 4 {
+		t.Fatalf("chain-query-binding referenced Base pairs metadata mismatch")
+	}
+	obsMap := map[string]int{}
+	for idx, p := range liveObs.VerifiedPurchases {
+		obsMap[p.ID] = idx
+	}
+	seenCqbDigests := map[string]bool{}
+	for _, pair := range rb.Pairs {
+		idx, ok := obsMap[pair.PurchaseID]
+		if !ok || liveObs.VerifiedPurchases[idx].ReplacementAuthorization == nil {
+			t.Fatalf("chain-query-binding pair %s missing from Base live replay observations", pair.PurchaseID)
+		}
+		p := liveObs.VerifiedPurchases[idx]
+		rep := p.ReplacementAuthorization
+		if pair.TransactionHash != p.TransactionHash ||
+			pair.ReceiptBlockNumber != p.BlockNumber ||
+			pair.ReceiptBlockHash != p.BlockHash ||
+			!shaDigestRe.MatchString(pair.OriginalNonceSha256) ||
+			!shaDigestRe.MatchString(pair.ReplacementNonceSha256) ||
+			pair.OriginalNonceSha256 == pair.ReplacementNonceSha256 ||
+			pair.OriginalNonceSha256 != p.OriginalNonceSha256 ||
+			!pair.OriginalAuthorizationStateAtEndBlock ||
+			pair.ReplacementNonceSha256 != rep.ReplacementNonceSha256 ||
+			pair.ReplacementValidBeforeSec != rep.ValidBeforeSec ||
+			pair.ReplacementAuthorizationStateAtEndBlock ||
+			pair.ReplacementEndBlockMinusValidBeforeSec != rep.EndBlockTimestampMinusValidBeforeSec ||
+			rb.EndBlockTimestamp-pair.ReplacementValidBeforeSec != pair.ReplacementEndBlockMinusValidBeforeSec ||
+			pair.ReplacementEndBlockMinusValidBeforeSec <= 60 ||
+			seenCqbDigests[pair.OriginalNonceSha256] ||
+			seenCqbDigests[pair.ReplacementNonceSha256] {
+			t.Fatalf("chain-query-binding Base pair %s cross-check failed", pair.PurchaseID)
+		}
+		seenCqbDigests[pair.OriginalNonceSha256] = true
+		seenCqbDigests[pair.ReplacementNonceSha256] = true
+	}
+
+	evmAddrReGo := regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	type chainAttrGo struct {
+		QueriedNetwork      string `json:"queriedNetwork"`
+		QueriedToken        string `json:"queriedToken"`
+		QueriedAuthorizer   string `json:"queriedAuthorizer"`
+		QueriedNonce        string `json:"queriedNonce"`
+		BlockTag            string `json:"blockTag"`
+		ObservedBlockHeight int64  `json:"observedBlockHeight"`
+		BlockHash           string `json:"blockHash"`
+		BlockTimeSec        int64  `json:"blockTimeSec"`
+	}
+	for _, sc := range cqbPack.Cases {
+		g := sc.Given
+		e := sc.Expect
+		priorState, _ := asStrMapGo(g, "priorLedgerState")
+		priorDelivState, _ := asStrMapGo(g, "priorDeliveryState")
+		confRec, _ := asBoolMapGo(g, "confirmedReceiptPresent")
+		resEp, _ := asStrMapGo(g, "resolverEndpoint")
+		payID, _ := asStrMapGo(g, "paymentIdentifier")
+		reqDig, _ := asStrMapGo(g, "requestDigest")
+		authDig, _ := asStrMapGo(g, "authorizationDigest")
+		var resResp map[string]any
+		if rawRR, ok := g["resolverResponse"].(map[string]any); ok {
+			resResp = rawRR
+		}
+		var priorAttr *chainAttrGo
+		if rawPA, ok := g["priorChainEvidenceAttribution"]; ok && rawPA != nil {
+			paBytes, _ := json.Marshal(rawPA)
+			var parsed chainAttrGo
+			if json.Unmarshal(paBytes, &parsed) == nil {
+				priorAttr = &parsed
+			}
+		}
+
+		receiptFirst := false
+		downgradePrev := false
+		verdict := "could_not_check"
+		delivState := "unknown"
+		budgetAction := "keep_locked"
+		budgetReleased := false
+		spendCount := int64(0)
+		authSource := "none"
+		var attr *chainAttrGo
+
+		if priorState == "proven_not_settled" {
+			receiptFirst = true
+			downgradePrev = resResp != nil
+			verdict, delivState, budgetAction, budgetReleased, spendCount, authSource = "proven_not_settled", "none", "keep_released_once", false, 0, "persisted_non_settlement_proof"
+			attr = priorAttr
+		} else if priorState == "settled" || confRec {
+			receiptFirst = true
+			downgradePrev = resResp != nil
+			verdict, delivState, budgetAction, budgetReleased, spendCount, authSource = "settled", priorDelivState, "keep_accounted_spend_once", false, 1, "persisted_receipt"
+			if delivState == "" {
+				delivState = "delivery_unavailable"
+			}
+			attr = priorAttr
+		} else {
+			resVerdict := ""
+			resDeliv := "unknown"
+			if resResp != nil {
+				qEp, hasQEp := asStrMapGo(resResp, "queriedEndpoint")
+				te, hasTe := asStrMapGo(resResp, "transportError")
+				authed, _ := asBoolMapGo(resResp, "authenticatedForCaller")
+				st, hasSt := asInt64MapGo(resResp, "httpStatus")
+				cd, _ := asStrMapGo(resResp, "code")
+				rsn, _ := asStrMapGo(resResp, "reason")
+				if !hasQEp || strings.TrimSpace(qEp) != strings.TrimSpace(resEp) || (hasTe && te != "") || !authed ||
+					(hasSt && (st == 404 || st == 410 || st == 402 || st == 500 || st == 502 || st == 503)) ||
+					(hasSt && st == 409 && (cd == "payment_unknown" || rsn == "retention_expired")) ||
+					!hasAuthPaymentAssocGo(resResp, payID, reqDig, authDig) {
+					resVerdict = "could_not_check"
+				} else if hasSt && st == 200 {
+					resVerdict, resDeliv = "settled", "delivered"
+				} else {
+					resVerdict = "could_not_check"
+				}
+			}
+
+			chainVerdict := ""
+			var verifiedAttr *chainAttrGo
+			if rawFx, exists := g["eip3009Fixture"]; exists && rawFx != nil {
+				rawBound, hasBound := g["boundAuthorization"]
+				if !hasBound || rawBound == nil {
+					chainVerdict = "could_not_check"
+				} else {
+					bBytes, err1 := json.Marshal(rawBound)
+					fBytes, err2 := json.Marshal(rawFx)
+					var boundAuth v6Eip3009Authorization
+					var fx v6Eip3009Fixture
+					if err1 != nil || err2 != nil || json.Unmarshal(bBytes, &boundAuth) != nil || json.Unmarshal(fBytes, &fx) != nil {
+						t.Fatalf("cqb %s decode error", sc.ID)
+					}
+					decDirect := evaluateEip3009V6Go(fx)
+					if decDirect.ReservationAction != fx.ExpectedDecision.ReservationAction ||
+						decDirect.EligibleForRelease != fx.ExpectedDecision.EligibleForRelease ||
+						decDirect.SettlementState != fx.ExpectedDecision.SettlementState {
+						t.Fatalf("cqb %s evaluateEip3009V6Go mismatch: got %+v want %+v", sc.ID, decDirect, fx.ExpectedDecision)
+					}
+					explicitQueryMatch := (fx.ChainRead.AmbiguousQueryIdentity == nil || !*fx.ChainRead.AmbiguousQueryIdentity) &&
+						fx.ChainRead.QueriedNetwork != nil && strings.TrimSpace(*fx.ChainRead.QueriedNetwork) != "" &&
+						fx.ChainRead.QueriedToken != nil && evmAddrReGo.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedToken)) &&
+						fx.ChainRead.QueriedAuthorizer != nil && evmAddrReGo.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer)) &&
+						fx.ChainRead.QueriedNonce != nil && v6HexHash64Re.MatchString(strings.TrimSpace(*fx.ChainRead.QueriedNonce)) &&
+						strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedNetwork), strings.TrimSpace(boundAuth.Network)) &&
+						strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedToken), strings.TrimSpace(boundAuth.Token)) &&
+						strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer), strings.TrimSpace(boundAuth.From)) &&
+						strings.EqualFold(strings.TrimSpace(*fx.ChainRead.QueriedNonce), strings.TrimSpace(boundAuth.Nonce))
+					sameFinBlock := fx.ChainClock.BlockTag != nil && *fx.ChainClock.BlockTag == "finalized" &&
+						fx.ChainRead.BlockTag != nil && *fx.ChainRead.BlockTag == "finalized" &&
+						fx.ChainClock.ObservedBlockHeight != nil && *fx.ChainClock.ObservedBlockHeight > 0 &&
+						fx.ChainRead.ObservedBlockHeight != nil && *fx.ChainRead.ObservedBlockHeight == *fx.ChainClock.ObservedBlockHeight &&
+						fx.ChainClock.BlockTimeSec != nil && *fx.ChainClock.BlockTimeSec > 0 &&
+						fx.ChainClock.BlockHash != nil && fx.ChainRead.BlockHash != nil &&
+						v6HexHash64Re.MatchString(*fx.ChainClock.BlockHash) &&
+						v6HexHash64Re.MatchString(*fx.ChainRead.BlockHash) &&
+						strings.EqualFold(*fx.ChainClock.BlockHash, *fx.ChainRead.BlockHash)
+
+					if !verifyReservationAuthorizationAssociationV6Go(boundAuth, fx.Authorization) || !explicitQueryMatch || !sameFinBlock {
+						chainVerdict = "could_not_check"
+					} else if decDirect.SettlementState == "confirmed_settled" {
+						chainVerdict = "settled"
+						verifiedAttr = &chainAttrGo{
+							QueriedNetwork:      strings.TrimSpace(*fx.ChainRead.QueriedNetwork),
+							QueriedToken:        strings.TrimSpace(*fx.ChainRead.QueriedToken),
+							QueriedAuthorizer:   strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer),
+							QueriedNonce:        strings.TrimSpace(*fx.ChainRead.QueriedNonce),
+							BlockTag:            "finalized",
+							ObservedBlockHeight: *fx.ChainClock.ObservedBlockHeight,
+							BlockHash:           *fx.ChainClock.BlockHash,
+							BlockTimeSec:        *fx.ChainClock.BlockTimeSec,
+						}
+					} else if decDirect.EligibleForRelease && (decDirect.SettlementState == "confirmed_unused_expired" || decDirect.SettlementState == "confirmed_canceled") {
+						chainVerdict = "proven_not_settled"
+						verifiedAttr = &chainAttrGo{
+							QueriedNetwork:      strings.TrimSpace(*fx.ChainRead.QueriedNetwork),
+							QueriedToken:        strings.TrimSpace(*fx.ChainRead.QueriedToken),
+							QueriedAuthorizer:   strings.TrimSpace(*fx.ChainRead.QueriedAuthorizer),
+							QueriedNonce:        strings.TrimSpace(*fx.ChainRead.QueriedNonce),
+							BlockTag:            "finalized",
+							ObservedBlockHeight: *fx.ChainClock.ObservedBlockHeight,
+							BlockHash:           *fx.ChainClock.BlockHash,
+							BlockTimeSec:        *fx.ChainClock.BlockTimeSec,
+						}
+					} else {
+						chainVerdict = "could_not_check"
+					}
+				}
+			}
+
+			if resVerdict == "settled" && chainVerdict == "proven_not_settled" {
+				verdict, delivState, budgetAction, budgetReleased, spendCount, authSource, attr = "could_not_check", "unknown", "keep_locked", false, 0, "none", nil
+			} else if chainVerdict == "proven_not_settled" {
+				verdict, delivState, budgetAction, budgetReleased, spendCount, authSource, attr = "proven_not_settled", "none", "release_reservation", true, 0, "eip3009_chain", verifiedAttr
+			} else if chainVerdict == "settled" || resVerdict == "settled" {
+				verdict, budgetAction, budgetReleased, spendCount = "settled", "convert_to_spend_once", false, 1
+				if chainVerdict == "settled" {
+					authSource, attr = "eip3009_chain", verifiedAttr
+				} else {
+					authSource = "authenticated_resolver"
+				}
+				if resVerdict == "settled" {
+					delivState = resDeliv
+				} else {
+					delivState = "delivery_unavailable"
+				}
+			}
+		}
+
+		if w, ok := asBoolMapGo(e, "receiptFirstApplied"); ok && receiptFirst != w {
+			t.Fatalf("cqb %s receiptFirstApplied: got %v want %v", sc.ID, receiptFirst, w)
+		}
+		if w, ok := asBoolMapGo(e, "downgradePrevented"); ok && downgradePrev != w {
+			t.Fatalf("cqb %s downgradePrevented: got %v want %v", sc.ID, downgradePrev, w)
+		}
+		if w, ok := asStrMapGo(e, "settlementVerdict"); ok && verdict != w {
+			t.Fatalf("cqb %s settlementVerdict: got %q want %q", sc.ID, verdict, w)
+		}
+		if w, ok := asStrMapGo(e, "deliveryState"); ok && delivState != w {
+			t.Fatalf("cqb %s deliveryState: got %q want %q", sc.ID, delivState, w)
+		}
+		if w, ok := asStrMapGo(e, "budgetAction"); ok && budgetAction != w {
+			t.Fatalf("cqb %s budgetAction: got %q want %q", sc.ID, budgetAction, w)
+		}
+		if w, ok := asBoolMapGo(e, "budgetHeadroomReleased"); ok && budgetReleased != w {
+			t.Fatalf("cqb %s budgetHeadroomReleased: got %v want %v", sc.ID, budgetReleased, w)
+		}
+		if w, ok := asInt64MapGo(e, "accountedSpendCount"); ok && spendCount != w {
+			t.Fatalf("cqb %s accountedSpendCount: got %d want %d", sc.ID, spendCount, w)
+		}
+		if w, ok := asStrMapGo(e, "authoritativeSource"); ok && authSource != w {
+			t.Fatalf("cqb %s authoritativeSource: got %q want %q", sc.ID, authSource, w)
+		}
+		rawWantAttr, hasWantAttr := e["chainEvidenceAttribution"]
+		if hasWantAttr {
+			if rawWantAttr == nil {
+				if attr != nil {
+					t.Fatalf("cqb %s expected nil chainEvidenceAttribution, got %+v", sc.ID, *attr)
+				}
+			} else {
+				if attr == nil {
+					t.Fatalf("cqb %s expected non-nil chainEvidenceAttribution, got nil", sc.ID)
+				}
+				wantBytes, _ := json.Marshal(rawWantAttr)
+				var wantAttr chainAttrGo
+				if err := json.Unmarshal(wantBytes, &wantAttr); err != nil || *attr != wantAttr {
+					t.Fatalf("cqb %s chainEvidenceAttribution mismatch: got %+v want %+v", sc.ID, *attr, wantAttr)
+				}
+			}
+		}
+	}
+
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
 	fzdlDir := filepath.Join(specDir, "evidence", "fzdl-v2-2026-12-22")
 	var manifest struct {
@@ -4126,5 +4464,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced), upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
 }

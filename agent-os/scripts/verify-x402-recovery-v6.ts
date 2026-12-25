@@ -61,6 +61,7 @@ import {
   V6ReferenceMerchant,
   verifyProfileDeclaration,
   verifyVersionedRailPolicy,
+  type ChainEvidenceAttribution,
   type ClientLedgerTransitionInput,
   type ConformanceRowResult,
   type DeclaredProfile,
@@ -3934,10 +3935,28 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }),
     );
 
-    // Subcase N (Client-side durable recovery ledger profile: 24 portable vectors + real child-process restarts + concurrent retries)
+    // Subcase N (Client-side durable recovery ledger profile: 42 sealed portable vectors + 13 strict chain-query-binding vectors + real child-process restarts + concurrent retries)
+    const withExplicitChainQuery = (fx: Eip3009Fixture | null | undefined): Eip3009Fixture | null | undefined => {
+      if (!fx) return fx;
+      return {
+        ...fx,
+        chainClock: { ...fx.chainClock },
+        authorization: { ...fx.authorization },
+        chainRead: {
+          ...fx.chainRead,
+          queriedNetwork: fx.authorization.network,
+          queriedToken: fx.authorization.token,
+          queriedAuthorizer: fx.authorization.from,
+          queriedNonce: fx.authorization.nonce,
+        },
+      };
+    };
+
     const clDisc: string[] = [];
     for (const sc of pack.clientRecoveryLedgerProfile.cases) {
-      const res = evaluateClientRecoveryLedgerTransition(sc.given);
+      const res = evaluateClientRecoveryLedgerTransition(sc.given, {
+        allowSealedLegacyImplicitChainQueryIdentity: true,
+      });
       const e = sc.expect;
       if (
         res.autoRepayAllowed !== false ||
@@ -4122,6 +4141,10 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
             blockTag: 'finalized',
             observedBlockHeight: expEip3009.chainClock.observedBlockHeight,
             blockHash: '0x1050105010501050105010501050105010501050105010501050105010501050',
+            queriedNetwork: expEip3009.authorization.network,
+            queriedToken: expEip3009.authorization.token,
+            queriedAuthorizer: expEip3009.authorization.from,
+            queriedNonce: expEip3009.authorization.nonce,
           },
         },
       });
@@ -4193,7 +4216,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
 
       // Child 8: subsequent same-block finalized read observes matching AuthorizationUsed -> settles ONCE (spent 10000+15000=25000)!
       const c8 = runChildClientLedgerReload(ledgerPath, pid3, {
-        eip3009Fixture: reorgStep2.given.eip3009Fixture,
+        eip3009Fixture: withExplicitChainQuery(reorgStep2.given.eip3009Fixture),
       });
       if (
         c8.result.settlementVerdict !== 'settled' ||
@@ -4502,7 +4525,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         resolverEndpoint: resolverUrl,
       });
       const rNotSettled = await termLedger.reconcile(pidOrig, async () => ({
-        eip3009Fixture: expCase.given.eip3009Fixture,
+        eip3009Fixture: withExplicitChainQuery(expCase.given.eip3009Fixture),
       }));
       // Reserve the released 10000 for a second purchase (total budget is ONLY 10000!)
       termLedger.beginPendingPayment({
@@ -4862,7 +4885,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       // Verify authoritative EIP-3009 reconciliation still succeeds against the immutable persisted boundAuthorization
       const validPendingSnap = isoReopened.snapshot;
       const rNonSettled = await isoReopened.reconcile('pay_v6_isolation_001', async () => ({
-        eip3009Fixture: expCaseIso.given.eip3009Fixture,
+        eip3009Fixture: withExplicitChainQuery(expCaseIso.given.eip3009Fixture),
         nowSec: 1798120900,
       }));
       // Mutating returned reconcile findings must not affect internal/reopened state
@@ -5024,11 +5047,26 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       mutatedProofSnap.entries[0].nonSettlementProof = {
         verifiedAtSec: 1798120999,
         source: 'eip3009_chain',
+        chainEvidenceAttribution: JSON.parse(
+          JSON.stringify(validReleasedSnap.entries[0].nonSettlementProof?.chainEvidenceAttribution ?? null),
+        ),
       };
       expectThrows(
         () => validateClientLedgerMonotonicTransition(validReleasedSnap, mutatedProofSnap),
         'LEDGER_MONOTONICITY_VIOLATION:non_settlement_proof_mutated',
         'immutable_non_settlement_proof',
+      );
+      // Missing chainEvidenceAttribution on eip3009_chain nonSettlementProof MUST be rejected!
+      const missingAttrProofSnap = JSON.parse(JSON.stringify(validReleasedSnap)) as typeof validReleasedSnap;
+      missingAttrProofSnap.entries[0].nonSettlementProof = {
+        verifiedAtSec: 1798120900,
+        source: 'eip3009_chain',
+        chainEvidenceAttribution: null,
+      };
+      expectThrows(
+        () => validateClientLedgerEntryIntegrity(missingAttrProofSnap.entries[0]),
+        'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        'eip3009_chain_missing_chain_evidence_attribution',
       );
 
       const settledSnap = JSON.parse(JSON.stringify(validPendingSnap)) as typeof validPendingSnap;
@@ -5037,11 +5075,19 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       settledSnap.entries[0].budgetState = 'converted_to_spend';
       settledSnap.entries[0].accountedSpendCount = 1;
       settledSnap.entries[0].reconciliationCount = 1;
-      settledSnap.entries[0].confirmedReceipt = { verifiedAtSec: 1798120900, source: 'authenticated_resolver' };
+      settledSnap.entries[0].confirmedReceipt = {
+        verifiedAtSec: 1798120900,
+        source: 'authenticated_resolver',
+        chainEvidenceAttribution: null,
+      };
       validateClientLedgerSnapshotIntegrity(settledSnap);
       const mutatedReceiptSnap = JSON.parse(JSON.stringify(settledSnap)) as typeof settledSnap;
       mutatedReceiptSnap.revision += 1;
-      mutatedReceiptSnap.entries[0].confirmedReceipt = { verifiedAtSec: 1798120901, source: 'eip3009_chain' };
+      mutatedReceiptSnap.entries[0].confirmedReceipt = {
+        verifiedAtSec: 1798120901,
+        source: 'authenticated_resolver',
+        chainEvidenceAttribution: null,
+      };
       expectThrows(
         () => validateClientLedgerMonotonicTransition(settledSnap, mutatedReceiptSnap),
         'LEDGER_MONOTONICITY_VIOLATION:confirmed_receipt_mutated',
@@ -5270,6 +5316,350 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       ) {
         clDisc.push(
           `Persistence Finding 4 valid snapshot positive control failed: lockedBefore=${validSumBefore.locked} overBlocked=${overBudgetBlockedValid} verdict=${settledValid.settlementVerdict} spentAfter=${validSumAfter.spent}`,
+        );
+      }
+    }
+
+    // Selliksss #8062518297: Explicit EIP-3009 chain-query identity binding (queriedNetwork, queriedToken,
+    // queriedAuthorizer, queriedNonce), finalized-read attribution persistence across child-process restarts,
+    // 13 additive portable vectors (preserving all 9 sealed baselines unchanged), and redacted reference to
+    // the 4 independently verified Base Mainnet original/replacement pairs!
+    {
+      const cqbPack = JSON.parse(
+        readSpecUtf8Lf('x402-delivery-recovery-4774-v6-chain-query-binding.json'),
+      ) as {
+        schema: string;
+        status: string;
+        sourceComment: string;
+        executionMode: string;
+        countsTowardIndependentRecoveryRuns: boolean;
+        requiresExplicitChainQueryIdentity: boolean;
+        noNewLiveTransactions: boolean;
+        rawNonceRedactionPreserved: boolean;
+        referencedBaseOriginalReplacementPairs: {
+          evidencePath: string;
+          evidenceSha256: string;
+          network: string;
+          contract: string;
+          endBlockHeight: number;
+          endBlockHash: string;
+          endBlockTimestamp: number;
+          rawPayerAddressPublished: boolean;
+          rawPayeeAddressesPublished: boolean;
+          rawAuthorizationNoncesPublished: boolean;
+          payerAddressSha256: string;
+          additionalLiveRecoveryCases: number;
+          pairs: Array<{
+            purchaseId: string;
+            service: string;
+            transactionHash: string;
+            receiptBlockNumber: number;
+            receiptBlockHash: string;
+            receiptBlockTimestamp: number;
+            originalNonceSha256: string;
+            originalAuthorizationStateAtEndBlock: boolean;
+            replacementNonceSha256: string;
+            replacementValidBeforeSec: number;
+            replacementAuthorizationStateAtEndBlock: boolean;
+            replacementEndBlockMinusValidBeforeSec: number;
+          }>;
+        };
+        cases: Array<{
+          id: string;
+          given: ClientLedgerTransitionInput;
+          expect: {
+            transmissionPermitted?: boolean;
+            receiptFirstApplied?: boolean;
+            downgradePrevented?: boolean;
+            settlementVerdict: string;
+            deliveryState: string;
+            budgetAction: string;
+            budgetHeadroomReleased: boolean;
+            accountedSpendCount: number;
+            authoritativeSource: string;
+            chainEvidenceAttribution: ChainEvidenceAttribution | null;
+            autoRepayAllowed: boolean;
+            freshAuthorizationAllowed: boolean;
+            duplicateExecutionAllowed: boolean;
+          };
+        }>;
+      };
+
+      if (
+        cqbPack.schema !== 'agent-os.x402.delivery-recovery.chain-query-binding.v6' ||
+        cqbPack.executionMode !== 'synthetic-model' ||
+        cqbPack.countsTowardIndependentRecoveryRuns !== false ||
+        cqbPack.requiresExplicitChainQueryIdentity !== true ||
+        cqbPack.noNewLiveTransactions !== true ||
+        cqbPack.rawNonceRedactionPreserved !== true ||
+        cqbPack.cases.length !== 13
+      ) {
+        clDisc.push(`Selliksss #8062518297 additive pack metadata mismatch: cases=${cqbPack.cases.length}`);
+      }
+
+      // Cross-verify the 4 independently verified Base Mainnet original/replacement pairs (redacted!)
+      const refBase = cqbPack.referencedBaseOriginalReplacementPairs;
+      const liveObsRaw = readSpecUtf8Lf('evidence/base-live-replay-2026-12-24/observations.json');
+      const liveObsSha = sha256Hex(liveObsRaw);
+      const liveObs = JSON.parse(liveObsRaw) as {
+        network: string;
+        contract: string;
+        redactionPolicy: {
+          rawPayerAddressPublished: boolean;
+          rawPayeeAddressesPublished: boolean;
+          rawAuthorizationNoncesPublished: boolean;
+          payerAddressSha256: string;
+        };
+        windowVerification: { scanToBlock: { height: number; blockHash: string; timestamp: number } };
+        verifiedPurchases: Array<{
+          id: string;
+          transactionHash: string;
+          blockNumber: number;
+          blockHash: string;
+          blockTimestamp: number;
+          originalNonceSha256: string;
+          authorizationStateAtEndBlock: boolean;
+          replacementAuthorization: null | {
+            replacementNonceSha256: string;
+            validBeforeSec: number;
+            authorizationStateAtEndBlock: boolean;
+            endBlockTimestampMinusValidBeforeSec: number;
+          };
+        }>;
+      };
+      const sha256Re = /^sha256:[0-9a-f]{64}$/;
+      if (
+        liveObsSha !== refBase.evidenceSha256 ||
+        refBase.network !== liveObs.network ||
+        refBase.contract !== liveObs.contract ||
+        refBase.endBlockHeight !== liveObs.windowVerification.scanToBlock.height ||
+        refBase.endBlockHash !== liveObs.windowVerification.scanToBlock.blockHash ||
+        refBase.endBlockTimestamp !== liveObs.windowVerification.scanToBlock.timestamp ||
+        refBase.rawPayerAddressPublished !== false ||
+        refBase.rawPayeeAddressesPublished !== false ||
+        refBase.rawAuthorizationNoncesPublished !== false ||
+        refBase.payerAddressSha256 !== liveObs.redactionPolicy.payerAddressSha256 ||
+        refBase.additionalLiveRecoveryCases !== 0 ||
+        refBase.pairs.length !== 4
+      ) {
+        clDisc.push(`Selliksss #8062518297 referenced Base replay metadata mismatch: sha=${liveObsSha}`);
+      }
+      const obsById = new Map(liveObs.verifiedPurchases.map((p) => [p.id, p]));
+      const seenPairDigests = new Set<string>();
+      for (const pair of refBase.pairs) {
+        const obs = obsById.get(pair.purchaseId);
+        if (
+          !obs ||
+          !obs.replacementAuthorization ||
+          pair.transactionHash !== obs.transactionHash ||
+          pair.receiptBlockNumber !== obs.blockNumber ||
+          pair.receiptBlockHash !== obs.blockHash ||
+          pair.receiptBlockTimestamp !== obs.blockTimestamp ||
+          !sha256Re.test(pair.originalNonceSha256) ||
+          !sha256Re.test(pair.replacementNonceSha256) ||
+          pair.originalNonceSha256 === pair.replacementNonceSha256 ||
+          pair.originalNonceSha256 !== obs.originalNonceSha256 ||
+          pair.originalAuthorizationStateAtEndBlock !== true ||
+          obs.authorizationStateAtEndBlock !== true ||
+          pair.replacementNonceSha256 !== obs.replacementAuthorization.replacementNonceSha256 ||
+          pair.replacementValidBeforeSec !== obs.replacementAuthorization.validBeforeSec ||
+          pair.replacementAuthorizationStateAtEndBlock !== false ||
+          obs.replacementAuthorization.authorizationStateAtEndBlock !== false ||
+          pair.replacementEndBlockMinusValidBeforeSec !==
+            obs.replacementAuthorization.endBlockTimestampMinusValidBeforeSec ||
+          refBase.endBlockTimestamp - pair.replacementValidBeforeSec !== pair.replacementEndBlockMinusValidBeforeSec ||
+          pair.replacementEndBlockMinusValidBeforeSec <= 60 ||
+          seenPairDigests.has(pair.originalNonceSha256) ||
+          seenPairDigests.has(pair.replacementNonceSha256)
+        ) {
+          clDisc.push(`Selliksss #8062518297 Base pair cross-check failed for ${pair.purchaseId}`);
+        }
+        seenPairDigests.add(pair.originalNonceSha256);
+        seenPairDigests.add(pair.replacementNonceSha256);
+      }
+
+      // Evaluate all 13 additive portable cases in STRICT mode (default: explicit chain query identity required!)
+      const attrEqual = (a: ChainEvidenceAttribution | null, b: ChainEvidenceAttribution | null): boolean =>
+        JSON.stringify(a) === JSON.stringify(b);
+
+      for (const sc of cqbPack.cases) {
+        const res = evaluateClientRecoveryLedgerTransition(sc.given);
+        const e = sc.expect;
+        if (
+          res.autoRepayAllowed !== false ||
+          res.freshAuthorizationAllowed !== false ||
+          res.duplicateExecutionAllowed !== false ||
+          (e.transmissionPermitted !== undefined && res.transmissionPermitted !== e.transmissionPermitted) ||
+          (e.receiptFirstApplied !== undefined && res.receiptFirstApplied !== e.receiptFirstApplied) ||
+          (e.downgradePrevented !== undefined && res.downgradePrevented !== e.downgradePrevented) ||
+          res.settlementVerdict !== e.settlementVerdict ||
+          res.deliveryState !== e.deliveryState ||
+          res.budgetAction !== e.budgetAction ||
+          res.budgetHeadroomReleased !== e.budgetHeadroomReleased ||
+          res.accountedSpendCount !== e.accountedSpendCount ||
+          res.authoritativeSource !== e.authoritativeSource ||
+          !attrEqual(res.chainEvidenceAttribution, e.chainEvidenceAttribution)
+        ) {
+          clDisc.push(
+            `Selliksss #8062518297 portable case ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`,
+          );
+        }
+        // Also verify evaluateEip3009Uncertainty independently matches expectedDecision on each case carrying a fixture
+        if (sc.given.eip3009Fixture) {
+          const dec = evaluateEip3009Uncertainty(sc.given.eip3009Fixture);
+          if (
+            dec.reservationAction !== sc.given.eip3009Fixture.expectedDecision.reservationAction ||
+            dec.eligibleForRelease !== sc.given.eip3009Fixture.expectedDecision.eligibleForRelease ||
+            dec.settlementState !== sc.given.eip3009Fixture.expectedDecision.settlementState
+          ) {
+            clDisc.push(
+              `Selliksss #8062518297 evaluateEip3009Uncertainty mismatch on ${sc.id}: got=${JSON.stringify(dec)}`,
+            );
+          }
+        }
+      }
+
+      // Real disk-persisted DurableClientRecoveryLedger + real child-process OS restarts verifying:
+      //  1) Same paymentIdentifier with original nonce vs replacement nonce
+      //  2) Missing & mismatched queried nonce retain could_not_check
+      //  3) Persisted confirmedReceipt & nonSettlementProof carry chainEvidenceAttribution across restart & re-reconcile
+      const cqbCase1 = cqbPack.cases.find((c) => c.id === 'cqb-01-same-id-original-nonce-consumed-finalized-settled')!;
+      const cqbCase2 = cqbPack.cases.find(
+        (c) => c.id === 'cqb-02-same-id-replacement-nonce-unused-past-expiry-proven-not-settled',
+      )!;
+      const cqbCase3 = cqbPack.cases.find(
+        (c) => c.id === 'cqb-03-nc-same-id-original-bound-but-replacement-nonce-queried-stays-locked',
+      )!;
+      const cqbCase4 = cqbPack.cases.find(
+        (c) => c.id === 'cqb-04-nc-same-id-replacement-bound-but-original-nonce-queried-stays-locked',
+      )!;
+      const cqbCase5 = cqbPack.cases.find((c) => c.id === 'cqb-05-nc-missing-queried-nonce-retains-could-not-check')!;
+
+      // Ledger A: Original nonce under shared paymentIdentifier pay_v6_shared_cqb_001
+      const cqbOrigPath = join(TEMP_ROOT, `client-ledger-cqb-orig-${++journalSeq}.json`);
+      const cqbOrigLedger = new DurableClientRecoveryLedger(cqbOrigPath, '10000');
+      cqbOrigLedger.beginPendingPayment({
+        paymentIdentifier: cqbCase1.given.paymentIdentifier!,
+        operationId: 'op_cqb_orig_1',
+        recoveryIdentity: cqbCase1.given.recoveryIdentity!,
+        requestDigest: cqbCase1.given.requestDigest!,
+        authorizationDigest: cqbCase1.given.authorizationDigest!,
+        boundAuthorization: cqbCase1.given.boundAuthorization!,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: cqbCase1.given.resolverEndpoint!,
+      });
+      // Attempt 1: Missing queriedNonce -> MUST stay locked could_not_check
+      const origMissing = await cqbOrigLedger.reconcile(cqbCase1.given.paymentIdentifier!, async () => ({
+        resolverResponse: cqbCase5.given.resolverResponse,
+        eip3009Fixture: {
+          ...cqbCase1.given.eip3009Fixture!,
+          chainRead: { ...cqbCase1.given.eip3009Fixture!.chainRead, queriedNonce: undefined },
+        },
+      }));
+      // Attempt 2: Replacement nonce queried (unused past expiry!) -> MUST stay locked could_not_check (NEVER license 2nd sig!)
+      const origWrongNonce = await cqbOrigLedger.reconcile(cqbCase1.given.paymentIdentifier!, async () => ({
+        resolverResponse: cqbCase3.given.resolverResponse,
+        eip3009Fixture: cqbCase3.given.eip3009Fixture,
+      }));
+      // Attempt 3: Matching original nonce finalized consumed -> settles & persists chainEvidenceAttribution
+      const origSettled = await cqbOrigLedger.reconcile(cqbCase1.given.paymentIdentifier!, async () => ({
+        resolverResponse: cqbCase1.given.resolverResponse,
+        eip3009Fixture: cqbCase1.given.eip3009Fixture,
+      }));
+      // Child-process OS restart + re-reconcile on timeout -> preserves settled + full chainEvidenceAttribution!
+      const origRestart = runChildClientLedgerReload(cqbOrigPath, cqbCase1.given.paymentIdentifier!, {
+        throwMessage: 'ETIMEDOUT_AFTER_SETTLED_CHAIN_ATTR',
+      });
+      const origReopened = new DurableClientRecoveryLedger(cqbOrigPath);
+      const origPersistedAttr = origReopened.snapshot.entries[0]?.confirmedReceipt?.chainEvidenceAttribution ?? null;
+      if (
+        origMissing.settlementVerdict !== 'could_not_check' ||
+        origMissing.chainEvidenceAttribution !== null ||
+        origWrongNonce.settlementVerdict !== 'could_not_check' ||
+        origWrongNonce.budgetHeadroomReleased !== false ||
+        origWrongNonce.chainEvidenceAttribution !== null ||
+        origSettled.settlementVerdict !== 'settled' ||
+        !attrEqual(origSettled.chainEvidenceAttribution, cqbCase1.expect.chainEvidenceAttribution) ||
+        origRestart.probeCalled !== false ||
+        origRestart.result.settlementVerdict !== 'settled' ||
+        !attrEqual(origRestart.result.chainEvidenceAttribution, cqbCase1.expect.chainEvidenceAttribution) ||
+        !attrEqual(origPersistedAttr, cqbCase1.expect.chainEvidenceAttribution)
+      ) {
+        clDisc.push(
+          `Selliksss #8062518297 original-nonce restart attribution check failed: missing=${origMissing.settlementVerdict} wrong=${origWrongNonce.settlementVerdict} restartAttr=${JSON.stringify(origRestart.result.chainEvidenceAttribution)} persistedAttr=${JSON.stringify(origPersistedAttr)}`,
+        );
+      }
+
+      // Ledger B: Replacement nonce under the SAME paymentIdentifier pay_v6_shared_cqb_001
+      const cqbReplPath = join(TEMP_ROOT, `client-ledger-cqb-repl-${++journalSeq}.json`);
+      const cqbReplLedger = new DurableClientRecoveryLedger(cqbReplPath, '10000');
+      cqbReplLedger.beginPendingPayment({
+        paymentIdentifier: cqbCase2.given.paymentIdentifier!,
+        operationId: 'op_cqb_repl_1',
+        recoveryIdentity: cqbCase2.given.recoveryIdentity!,
+        requestDigest: cqbCase2.given.requestDigest!,
+        authorizationDigest: cqbCase2.given.authorizationDigest!,
+        boundAuthorization: cqbCase2.given.boundAuthorization!,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: cqbCase2.given.resolverEndpoint!,
+      });
+      // Attempt 1: Original consumed nonce queried -> MUST stay locked could_not_check
+      const replWrongNonce = await cqbReplLedger.reconcile(cqbCase2.given.paymentIdentifier!, async () => ({
+        eip3009Fixture: cqbCase4.given.eip3009Fixture,
+      }));
+      // Attempt 2: Matching replacement nonce finalized unused past validBefore -> proven_not_settled + attribution!
+      const replReleased = await cqbReplLedger.reconcile(cqbCase2.given.paymentIdentifier!, async () => ({
+        resolverResponse: cqbCase2.given.resolverResponse,
+        eip3009Fixture: cqbCase2.given.eip3009Fixture,
+      }));
+      // Child-process OS restart + re-reconcile on timeout -> preserves proven_not_settled + full chainEvidenceAttribution!
+      const replRestart = runChildClientLedgerReload(cqbReplPath, cqbCase2.given.paymentIdentifier!, {
+        throwMessage: 'ETIMEDOUT_AFTER_RELEASE_CHAIN_ATTR',
+      });
+      const replReopened = new DurableClientRecoveryLedger(cqbReplPath);
+      const replPersistedAttr = replReopened.snapshot.entries[0]?.nonSettlementProof?.chainEvidenceAttribution ?? null;
+      if (
+        replWrongNonce.settlementVerdict !== 'could_not_check' ||
+        replWrongNonce.chainEvidenceAttribution !== null ||
+        replReleased.settlementVerdict !== 'proven_not_settled' ||
+        !replReleased.budgetHeadroomReleased ||
+        !attrEqual(replReleased.chainEvidenceAttribution, cqbCase2.expect.chainEvidenceAttribution) ||
+        replRestart.probeCalled !== false ||
+        replRestart.result.settlementVerdict !== 'proven_not_settled' ||
+        replRestart.result.budgetAction !== 'keep_released_once' ||
+        replRestart.budget.available !== '10000' ||
+        !attrEqual(replRestart.result.chainEvidenceAttribution, cqbCase2.expect.chainEvidenceAttribution) ||
+        !attrEqual(replPersistedAttr, cqbCase2.expect.chainEvidenceAttribution)
+      ) {
+        clDisc.push(
+          `Selliksss #8062518297 replacement-nonce restart attribution check failed: wrong=${replWrongNonce.settlementVerdict} released=${replReleased.settlementVerdict} restartAttr=${JSON.stringify(replRestart.result.chainEvidenceAttribution)} persistedAttr=${JSON.stringify(replPersistedAttr)}`,
+        );
+      }
+
+      // Negative control: Tampered persisted chainEvidenceAttribution (wrong queriedNonce or blockTag='latest') rejected!
+      const tamperedAttrSnap = replReopened.snapshot;
+      tamperedAttrSnap.entries[0].nonSettlementProof!.chainEvidenceAttribution!.queriedNonce =
+        cqbCase1.given.boundAuthorization!.nonce;
+      let wrongAttrNonceRejected = false;
+      try {
+        validateClientLedgerEntryIntegrity(tamperedAttrSnap.entries[0]);
+      } catch (err) {
+        wrongAttrNonceRejected =
+          err instanceof Error && err.message.includes('LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof');
+      }
+      const tamperedTagSnap = replReopened.snapshot;
+      (tamperedTagSnap.entries[0].nonSettlementProof!.chainEvidenceAttribution as unknown as { blockTag: string }).blockTag =
+        'latest';
+      let latestAttrTagRejected = false;
+      try {
+        validateClientLedgerEntryIntegrity(tamperedTagSnap.entries[0]);
+      } catch (err) {
+        latestAttrTagRejected =
+          err instanceof Error && err.message.includes('LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof');
+      }
+      if (!wrongAttrNonceRejected || !latestAttrTagRejected) {
+        clDisc.push(
+          `Selliksss #8062518297 tampered persisted chainEvidenceAttribution check failed: wrongNonce=${wrongAttrNonceRejected} latestTag=${latestAttrTagRejected}`,
         );
       }
     }
@@ -6910,6 +7300,8 @@ try {
       transportParityCasesVerified: pack.transportParityScenarios.cases.length,
       concordiumPreFinality402CasesVerified: pack.concordiumPreFinality402Exception.cases.length,
       clientRecoveryLedgerCasesVerified: pack.clientRecoveryLedgerProfile.cases.length,
+      chainQueryBindingCasesVerified: 13,
+      referencedBaseOrigReplPairsVerified: 4,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -6932,7 +7324,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced, multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });
