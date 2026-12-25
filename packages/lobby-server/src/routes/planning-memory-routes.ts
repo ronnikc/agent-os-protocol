@@ -16,11 +16,22 @@ import {
   DELIVERY_TRACKS,
   DeliveryWorkflowError,
   DeliveryWorkflowStore,
+  buildBrownfieldInception,
   computeWorkflowPlanApprovalTermsDigest,
   isValidDeliveryTrack,
+  redactWorkflowForPublic,
   type DeliveryTrackId,
+  type DeliveryWorkUnit,
+  type DeliveryWorkflowRecord,
   type LobbyEventType,
+  type LobbyRoom,
   type LobbySession,
+  type LobbyTask,
+  type UnitExecutionEvidence,
+  type VerifiedCiCheckEvidence,
+  type VerifiedPrEvidence,
+  type VerifiedTestRunEvidence,
+  type WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import type {
@@ -119,6 +130,32 @@ export interface PlanningMemoryRouteDeps {
   privateMarketplaceTasks: (lobbyId: string, identity: string | null, manager: boolean) => Set<string>;
   readRepoFile?: (lobbyId: string, filePath: string, branch?: string) => Promise<{ content: string; sha: string; branch: string; repo: string } | null>;
   writeRepoBranchFile?: (lobbyId: string, opts: { branch: string; baseBranch: string; expectedRepo: string; expectedFileSha: string | null; filePath: string; content: string; commitMessage: string }) => Promise<{ branch: string; commitSha?: string; url?: string }>;
+  /** Authoritative trusted signer public keys for workflow plan approvals (resolved strictly from server/workspace policy). */
+  getTrustedSignerKeys?: (lobbyId: string) => Promise<string[]> | string[];
+  /** Repository tree + scripts inspection for real brownfield Inception. */
+  listRepoContext?: (lobbyId: string) => Promise<{ repoName?: string; branch?: string; paths: string[]; packageScripts?: Record<string, string> } | null>;
+  /** Required Hosted runtime dispatcher starting real agent execution during Construction fan-out. */
+  dispatchWorkflowUnit?: (
+    lobbyId: string,
+    ctx: { workflow: DeliveryWorkflowRecord; unit: DeliveryWorkUnit; idempotencyKey: string; linkedThreadId: string; linkedSprintCardId: string; actorIdentity: string },
+  ) => Promise<{
+    linkedRunId: string;
+    executionState?: WorkflowExecutionLifecycleState;
+    executorId?: string;
+    executorWorkspacePath?: string;
+    worktreeBranch?: string;
+  }>;
+  /** Authoritative server-side Operations Gate verifier (real test runs, GitHub PR & CI check runs on exact commit SHA). */
+  verifyOperationsEvidence?: (
+    lobbyId: string,
+    ctx: { workflow: DeliveryWorkflowRecord; targetCommitSha: string; prNumber?: number; prUrl?: string },
+  ) => Promise<{
+    testRuns: VerifiedTestRunEvidence[];
+    ciCheck: VerifiedCiCheckEvidence | null;
+    prStatus: VerifiedPrEvidence | null;
+  }>;
+  /** Optional clock seam for deterministic testing. */
+  nowMs?: () => number;
 }
 
 async function resolveRole(deps: PlanningMemoryRouteDeps, lobby: LobbySession) {
@@ -132,11 +169,11 @@ async function resolveRole(deps: PlanningMemoryRouteDeps, lobby: LobbySession) {
   if (status === 'revoked') return { role: 'revoked' as const, identity, isManager: false, isMember: false };
   if (status === 'invited' || status === 'pending') return { role: 'invited' as const, identity, isManager: false, isMember: false };
   const mgr = await deps.isLobbyManager(deps.store, lobby.lobby_id, identity);
-  if (mgr || (status === 'active' && member?.role === 'owner')) {
+  const notExpired = !member?.expires_at || Date.parse(member.expires_at) > (deps.nowMs?.() ?? Date.now());
+  if (mgr || (status === 'active' && notExpired && member?.role === 'owner')) {
     return { role: 'owner' as const, identity, isManager: true, isMember: true };
   }
   const role = String(member?.role ?? '');
-  const notExpired = !member?.expires_at || Date.parse(member.expires_at) > Date.now();
   if (status === 'active' && notExpired && !['viewer', 'guest', 'observer'].includes(role)) {
     return { role: 'member' as const, identity, isManager: false, isMember: true, isApprover: role === 'approver' };
   }
@@ -269,9 +306,21 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         } catch { /* repo planning.json optional */ }
       }
 
-      // Append live coordination tasks
+      // Append live coordination tasks (filtering out private marketplace AND private workflow/thread tasks!)
       const hidden = deps.privateMarketplaceTasks(lobbyId, actor.identity, actor.isManager);
-      const liveTasks = (await store.listTasks(lobbyId)).filter((t) => !hidden.has(t.task_id));
+      const allRooms = await store.listRooms(lobbyId);
+      const roomsById = new Map(allRooms.map((r) => [r.room_id, r]));
+      const liveTasks = (await store.listTasks(lobbyId)).filter((t) => {
+        if (hidden.has(t.task_id)) return false;
+        const tCtx = t.context as Record<string, unknown> | undefined;
+        const room = t.room_id ? roomsById.get(t.room_id) : undefined;
+        const isPriv = Boolean(tCtx?.private_workflow === true || (room && room.visibility !== 'public'));
+        if (!isPriv) return true;
+        if (actor.isManager) return true;
+        if (!actor.isMember || !actor.identity) return false;
+        if (room) return canActorAccessRoom(room, actor);
+        return t.assigned_to === actor.identity || t.assigned_by === actor.identity;
+      });
       if (liveTasks.length) {
         const roster = await store.roster(lobbyId);
         const nameOf = (id: string) => roster.find((a) => a.agent_id === id)?.display_name || id;
@@ -1031,7 +1080,139 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     return true;
   }
 
-  // ── 5. Adaptive Delivery Workflows (Phase 44 Sprint 44.0.4) ──
+  // ── 5. Adaptive Delivery Workflows (Phase 44 Sprint 44.0.4 + 44.0.5 Remediation) ──
+  const resolveAuthoritativeWorkflowTrustedKeys = async (lobbyId: string): Promise<string[]> => {
+    const hs = store.readHostedState(lobbyId);
+    const fromState = Array.isArray(hs.workflowTrustedSigners) ? hs.workflowTrustedSigners : [];
+    const fromDep = deps.getTrustedSignerKeys ? await deps.getTrustedSignerKeys(lobbyId) : [];
+    const fromEnv = [
+      process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS,
+      process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS,
+      process.env.AGENT_OS_APPROVER_PUBKEY_PEM,
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .flatMap((raw) => {
+        const trimmed = raw.trim();
+        if (trimmed.includes('BEGIN PUBLIC KEY')) return [trimmed];
+        return trimmed.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean);
+      });
+    return Array.from(new Set([...fromState, ...fromDep, ...fromEnv]));
+  };
+
+  const canActorAccessRoom = (room: LobbyRoom | undefined, actor: Awaited<ReturnType<typeof resolveRole>>): boolean => {
+    if (!room) return true;
+    if (actor.role === 'revoked' || actor.role === 'invited') return false;
+    if (actor.isManager) return true;
+    const isPrivateRoom = room.visibility !== 'public';
+    if (isPrivateRoom && !actor.isMember) return false;
+    // Enforce explicit allowed_agents / allowed_roles ACL BEFORE creator fallback!
+    if (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0) {
+      return Boolean(actor.identity && room.allowed_agents.includes(actor.identity));
+    }
+    if (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0) {
+      return room.allowed_roles.includes(actor.role);
+    }
+    if (room.created_by && actor.identity && room.created_by === actor.identity) return true;
+    return !isPrivateRoom || actor.isMember;
+  };
+
+  const canActorViewWorkflow = async (
+    lobbyId: string,
+    wf: DeliveryWorkflowRecord,
+    actor: Awaited<ReturnType<typeof resolveRole>>,
+  ): Promise<boolean> => {
+    if (actor.role === 'revoked' || actor.role === 'invited') return false;
+    const linkedRoom = wf.linkedThreadId ? await store.getRoom(lobbyId, wf.linkedThreadId) : undefined;
+    const isPrivate = wf.visibility === 'private' || Boolean(linkedRoom && linkedRoom.visibility !== 'public');
+    if (!isPrivate) return true;
+    if (!actor.isMember) return false;
+    if (actor.isManager) return true;
+    // Evaluate private linkedRoom ACL FIRST so explicit room restrictions cannot be bypassed by creator/assignee fallback
+    if (linkedRoom && linkedRoom.visibility !== 'public') {
+      return canActorAccessRoom(linkedRoom, actor);
+    }
+    if (actor.identity && wf.createdBy === actor.identity) return true;
+    if (actor.identity && wf.units.some((u) => u.assignedAgent === actor.identity)) return true;
+    return false;
+  };
+
+  const canActorMutateWorkflow = (
+    wf: DeliveryWorkflowRecord,
+    actor: Awaited<ReturnType<typeof resolveRole>>,
+    unitId?: string,
+  ): boolean => {
+    if (actor.isManager) return true;
+    if (!actor.isMember || !actor.identity) return false;
+    if (wf.createdBy === actor.identity) return true;
+    if (unitId) {
+      const target = wf.units.find((u) => u.unitId === unitId);
+      if (target && target.assignedAgent === actor.identity) return true;
+    } else if (wf.units.some((u) => u.assignedAgent === actor.identity)) {
+      return true;
+    }
+    return false;
+  };
+
+  const parsePrNumberFromUrl = (raw?: string): number | undefined => {
+    if (!raw) return undefined;
+    try {
+      const u = new URL(String(raw).trim());
+      if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'github.com') return undefined;
+      const m = u.pathname.match(/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/(\d+)(?:\/|$)/);
+      return m ? Number(m[1]) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const buildStoreFromHostedState = (hs: ReturnType<LobbyStore['readHostedState']>) =>
+    new DeliveryWorkflowStore({
+      initialWorkflows: hs.workflows ?? [],
+      initialStateRevision: hs.workflowStateRevision ?? 0,
+      initialConsumedReceiptDigests: hs.workflowConsumedReceiptDigests ?? [],
+    });
+
+  const wfPreviewMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/workflows\/inception-preview$/);
+  if (wfPreviewMatch && req.method === 'GET') {
+    const lobbyId = wfPreviewMatch[1];
+    const lobby = scopedLobby?.lobby_id === lobbyId ? scopedLobby : await store.getLobby(lobbyId);
+    if (!lobby) {
+      json({ error: 'lobby not found' }, 404);
+      return true;
+    }
+    const actor = await resolveRole(deps, lobby);
+    if (actor.role === 'visitor') {
+      json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      return true;
+    }
+    if (!actor.isMember) {
+      json({ error: 'workspace membership required', code: 'ROLE_FORBIDDEN' }, 403);
+      return true;
+    }
+    const title = (url.searchParams.get('title') || 'Scoped delivery workflow').trim();
+    const rawTrack = (url.searchParams.get('track') || 'feature-bolt').trim();
+    const track: DeliveryTrackId = isValidDeliveryTrack(rawTrack) ? rawTrack : 'feature-bolt';
+    const linkedThreadId = (url.searchParams.get('linked_thread_id') || '').trim() || undefined;
+    if (linkedThreadId) {
+      const room = await store.getRoom(lobbyId, linkedThreadId);
+      if (!room || !canActorAccessRoom(room, actor)) {
+        json({ error: 'linked thread is inaccessible', code: 'ROLE_FORBIDDEN' }, 403);
+        return true;
+      }
+    }
+    const repoCtx = deps.listRepoContext ? await deps.listRepoContext(lobbyId).catch(() => null) : null;
+    const preview = buildBrownfieldInception({
+      title,
+      track,
+      repoName: repoCtx?.repoName ?? lobby.name,
+      branch: repoCtx?.branch,
+      repoPaths: repoCtx?.paths ?? [],
+      packageScripts: repoCtx?.packageScripts,
+    });
+    json({ ok: true, track, preview });
+    return true;
+  }
+
   const wfListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/workflows$/);
   if (wfListMatch && (req.method === 'GET' || req.method === 'POST')) {
     const lobbyId = wfListMatch[1];
@@ -1042,12 +1223,40 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     }
     const actor = await resolveRole(deps, lobby);
     if (req.method === 'GET') {
+      if (actor.role === 'revoked' || actor.role === 'invited') {
+        json({ error: 'workspace membership revoked or pending', code: 'ROLE_FORBIDDEN' }, 403);
+        return true;
+      }
       if (lobby.visibility !== 'public' && !actor.isMember) {
         json({ error: 'workspace membership required', code: actor.role === 'visitor' ? 'AUTH_REQUIRED' : 'ROLE_FORBIDDEN' }, actor.role === 'visitor' ? 401 : 403);
         return true;
       }
       const hs = store.readHostedState(lobbyId);
-      json({ ok: true, tracks: Object.values(DELIVERY_TRACKS), workflows: hs.workflows ?? [] });
+      const all = (hs.workflows ?? []).filter((w) => w.workspaceScope === lobbyId);
+      if (!actor.isMember) {
+        // Public GET MUST return strictly redacted public metadata only (never private plans, paths, units, receipts, or retrospectives).
+        const redacted = [];
+        for (const wf of all) {
+          const linkedRoom = wf.linkedThreadId ? await store.getRoom(lobbyId, wf.linkedThreadId) : undefined;
+          if (wf.visibility === 'public' && (!linkedRoom || linkedRoom.visibility === 'public')) {
+            redacted.push(redactWorkflowForPublic(wf));
+          }
+        }
+        json({ ok: true, publicRedacted: true, tracks: Object.values(DELIVERY_TRACKS), workflows: redacted });
+        return true;
+      }
+      const visible: DeliveryWorkflowRecord[] = [];
+      for (const wf of all) {
+        if (await canActorViewWorkflow(lobbyId, wf, actor)) {
+          visible.push(wf);
+        }
+      }
+      json({
+        ok: true,
+        publicRedacted: false,
+        tracks: Object.values(DELIVERY_TRACKS),
+        workflows: visible.map((w) => ({ ...w, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(w) })),
+      });
       return true;
     }
     if (actor.role === 'visitor') {
@@ -1065,23 +1274,67 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         json({ error: 'track must be express-fix, prototype, feature-bolt, or production-release', code: 'WORKFLOW_INVALID_INPUT' }, 400);
         return true;
       }
+      const linkedThreadId = typeof body.linked_thread_id === 'string' && body.linked_thread_id.trim() ? body.linked_thread_id.trim() : undefined;
+      let linkedRoom: LobbyRoom | undefined;
+      if (linkedThreadId) {
+        linkedRoom = await store.getRoom(lobbyId, linkedThreadId);
+        if (!linkedRoom) {
+          json({ error: `linked thread "${linkedThreadId}" not found`, code: 'THREAD_NOT_FOUND' }, 404);
+          return true;
+        }
+        if (!canActorAccessRoom(linkedRoom, actor)) {
+          json({ error: 'not authorized to attach workflow to this private thread', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+      }
+      const title = String(body.title ?? '').trim();
+      const repoCtx = deps.listRepoContext ? await deps.listRepoContext(lobbyId).catch(() => null) : null;
+      const brownfield = buildBrownfieldInception({
+        title,
+        track: track as DeliveryTrackId,
+        repoName: repoCtx?.repoName ?? lobby.name,
+        branch: repoCtx?.branch,
+        repoPaths: repoCtx?.paths ?? [],
+        packageScripts: repoCtx?.packageScripts,
+        requestedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : undefined,
+        requestedRisks: Array.isArray(body.risks) ? body.risks.map(String) : undefined,
+        requestedChecks: Array.isArray(body.acceptance_checks) ? body.acceptance_checks.map(String) : undefined,
+        requestedVerificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
+      });
+      const visibility: 'public' | 'private' =
+        (linkedRoom && linkedRoom.visibility !== 'public') || lobby.visibility !== 'public' || body.visibility === 'private'
+          ? 'private'
+          : 'public';
       const created = store.mutateHostedState(lobbyId, (hs) => {
-        const wfStore = new DeliveryWorkflowStore({ initialWorkflows: hs.workflows ?? [] });
+        const wfStore = buildStoreFromHostedState(hs);
         const wf = wfStore.createWorkflow({
-          title: String(body.title ?? '').trim(),
+          workspaceScope: lobbyId,
+          repository: repoCtx?.repoName,
+          authorizationPlane: 'hosted',
+          visibility,
+          createdBy: actor.identity || 'member',
+          title,
           track: track as DeliveryTrackId,
-          linkedThreadId: typeof body.linked_thread_id === 'string' ? body.linked_thread_id : undefined,
-          linkedPhaseId: typeof body.linked_phase_id === 'string' ? body.linked_phase_id : undefined,
-          repoSummary: String(body.repo_summary ?? body.title ?? '').trim(),
-          affectedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : [],
-          risks: Array.isArray(body.risks) ? body.risks.map(String) : [],
-          verificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
-          units: Array.isArray(body.units) ? body.units : [],
+          linkedThreadId,
+          linkedPhaseId: typeof body.linked_phase_id === 'string' && body.linked_phase_id.trim() ? body.linked_phase_id.trim() : undefined,
+          repoSummary: String(body.repo_summary ?? '').trim() || brownfield.repoSummary,
+          affectedPaths: brownfield.affectedPaths,
+          risks: brownfield.risks,
+          acceptanceChecks: brownfield.acceptanceChecks,
+          verificationCommands: brownfield.verificationCommands,
+          mandatoryVerificationCommands: brownfield.mandatoryVerificationCommands,
+          brownfieldGrounded: brownfield.brownfieldGrounded,
+          repoFilesSampled: brownfield.repoFilesSampled,
+          units: Array.isArray(body.units) && body.units.length > 0 ? body.units : brownfield.units,
         });
         hs.workflows = wfStore.listWorkflows();
+        hs.workflowStateRevision = wfStore.getStateRevision();
+        hs.workflowConsumedReceiptDigests = wfStore.getConsumedReceiptDigests();
         return wf;
       });
-      await recordEvent(lobbyId, 'task_created', actor.identity || 'member', { workflow_id: created.workflowId, track: created.track });
+      if (created.visibility === 'public') {
+        await recordEvent(lobbyId, 'task_created', actor.identity || 'member', { workflow_id: created.workflowId, track: created.track, visibility: created.visibility });
+      }
       json({ ok: true, workflow: created, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(created) }, 201);
     } catch (err) {
       const code = err instanceof DeliveryWorkflowError ? err.code : 'WORKFLOW_INVALID_INPUT';
@@ -1110,84 +1363,705 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     try {
       const body = await readBody(req);
       const action = String(body.action ?? '').trim();
-      const hsCurrent = store.readHostedState(lobbyId);
-      const wfStore = new DeliveryWorkflowStore({ initialWorkflows: hsCurrent.workflows ?? [] });
-      let payload: Record<string, unknown>;
+      const hsCheck = store.readHostedState(lobbyId);
+      const existingWf = (hsCheck.workflows ?? []).find((w) => w.workflowId === wfId);
+      if (!existingWf || existingWf.workspaceScope !== lobbyId) {
+        json({ error: `Unknown workflow "${wfId}"`, code: 'WORKFLOW_NOT_FOUND' }, 404);
+        return true;
+      }
+      if (!(await canActorViewWorkflow(lobbyId, existingWf, actor))) {
+        json({ error: 'not authorized for this private workflow or thread', code: 'ROLE_FORBIDDEN' }, 403);
+        return true;
+      }
+      const expectedStateRevision =
+        typeof body.expected_state_revision === 'number' && Number.isInteger(body.expected_state_revision)
+          ? body.expected_state_revision
+          : undefined;
+
       if (action === 'update-scope') {
-        const updated = wfStore.updatePlanScope(wfId, {
-          title: typeof body.title === 'string' ? body.title : undefined,
-          affectedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : undefined,
-          verificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
-          addUnits: Array.isArray(body.add_units) ? body.add_units : undefined,
-          reason: typeof body.reason === 'string' ? body.reason : undefined,
-        });
-        payload = { ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated) };
-      } else if (action === 'approve-plan') {
-        if (!actor.isManager) {
-          json({ error: 'owner/admin authorization required to approve delivery plans', code: 'ROLE_FORBIDDEN' }, 403);
+        if (!canActorMutateWorkflow(existingWf, actor)) {
+          json({ error: 'Only workspace managers, the workflow creator, or an assigned agent may edit scope.', code: 'ROLE_FORBIDDEN' }, 403);
           return true;
         }
-        const approved = await wfStore.approvePlan(wfId, {
-          decisionReceipt: body.decision_receipt,
-          trustedPublicKeys: Array.isArray(body.trusted_public_keys) ? body.trusted_public_keys : undefined,
-          allowUntrustedSelfSigned: body.allow_untrusted_self_signed === true,
-          operatorId: actor.identity || 'owner',
-        });
-        payload = { ok: true, workflow: approved };
-      } else if (action === 'fanout') {
-        const resFanout = wfStore.fanOutConstructionUnits(wfId);
-        payload = { ok: true, ...resFanout };
-      } else if (action === 'complete-unit') {
-        const updated = wfStore.markUnitStatus(wfId, String(body.unit_id ?? ''), 'completed');
-        payload = { ok: true, workflow: updated };
-      } else if (action === 'complete-operations') {
-        const updated = wfStore.evaluateOperationsAndProposeRetrospective(wfId, {
-          testsPassed: Boolean(body.tests_passed),
-          ciGreen: Boolean(body.ci_green),
-          prReady: Boolean(body.pr_ready),
-          prUrl: typeof body.pr_url === 'string' ? body.pr_url : undefined,
-          commitSha: typeof body.commit_sha === 'string' ? body.commit_sha : undefined,
-          retrospectiveDraft: typeof body.retrospective_draft === 'string' ? body.retrospective_draft : undefined,
-          lessons: Array.isArray(body.lessons) ? body.lessons.map(String) : undefined,
-        });
-        payload = { ok: true, workflow: updated };
-      } else if (action === 'accept-retrospective') {
-        if (!actor.isManager) {
-          json({ error: 'owner/admin opt-in required to save retrospective into Living Memory', code: 'ROLE_FORBIDDEN' }, 403);
-          return true;
-        }
-        const accepted = wfStore.acceptRetrospectiveProposal(wfId, actor.identity || 'owner');
-        store.mutateHostedState(lobbyId, (hs) => {
-          hs.memories = hs.memories ?? [];
-          hs.memories.unshift({
-            id: accepted.proposalId,
-            title: accepted.title,
-            content: `${accepted.sanitizedSummary}${accepted.lessons.length ? `\n\nLessons:\n- ${accepted.lessons.join('\n- ')}` : ''}`,
-            scope: 'workspace',
-            tags: ['retrospective', 'adaptive-delivery'],
-            pinned: false,
-            provenance: 'retrospective',
-            revision: 1,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            created_by: actor.identity || 'owner',
+        const staleUnitLinks: DeliveryWorkUnit[] = [];
+        const updated = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const next = wfStore.updatePlanScope(wfId, {
+            workspaceScope: lobbyId,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            repoSummary: typeof body.repo_summary === 'string' ? body.repo_summary : undefined,
+            affectedPaths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : undefined,
+            risks: Array.isArray(body.risks) ? body.risks.map(String) : undefined,
+            acceptanceChecks: Array.isArray(body.acceptance_checks) ? body.acceptance_checks.map(String) : undefined,
+            verificationCommands: Array.isArray(body.verification_commands) ? body.verification_commands.map(String) : undefined,
+            addUnits: Array.isArray(body.add_units) ? body.add_units : undefined,
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+            expectedStateRevision,
+            onScopeInvalidated: (_wf, stale) => staleUnitLinks.push(...stale),
           });
           hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          hs.workflowConsumedReceiptDigests = wfStore.getConsumedReceiptDigests();
+          return next;
         });
-        json({ ok: true, retrospective: accepted, savedToLivingMemory: true });
-        return true;
-      } else {
-        json({ error: `Unknown workflow action "${action}"`, code: 'WORKFLOW_INVALID_INPUT' }, 400);
+        for (const su of staleUnitLinks) {
+          if (su.linkedSprintCardId) {
+            const task = await store.getTask(lobbyId, su.linkedSprintCardId);
+            if (task && task.status !== 'completed' && task.status !== 'cancelled') {
+              await store.upsertTask({
+                ...task,
+                status: 'cancelled',
+                result: `Superseded by scope change at planRevision ${updated.planRevision}.`,
+              });
+            }
+          }
+        }
+        json({ ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated), supersededUnits: staleUnitLinks.map((u) => u.unitId) });
         return true;
       }
 
-      store.mutateHostedState(lobbyId, (hs) => {
-        hs.workflows = wfStore.listWorkflows();
-      });
-      json(payload);
+      if (action === 'approve-plan') {
+        if (!actor.isManager && !(actor as { isApprover?: boolean }).isApprover) {
+          json({ error: 'owner, admin, or approver authorization required to approve delivery plans', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        for (const forbidden of ['trusted_public_keys', 'trustedPublicKeys', 'allow_untrusted_self_signed', 'allowUntrustedSelfSigned', 'operator_id', 'operatorId']) {
+          if (body[forbidden] !== undefined) {
+            json({ error: `Request field "${forbidden}" is forbidden; verification policy and approver identity are resolved strictly from server authority.`, code: 'POLICY_OVERRIDE_FORBIDDEN' }, 400);
+            return true;
+          }
+        }
+        const trustedKeys = await resolveAuthoritativeWorkflowTrustedKeys(lobbyId);
+        const hsSnap = store.readHostedState(lobbyId);
+        const wfStore = buildStoreFromHostedState(hsSnap);
+        const approved = await wfStore.approvePlan(wfId, {
+          decisionReceipt: body.decision_receipt,
+          trustedPublicKeys: trustedKeys,
+          authenticatedApproverId: actor.identity || 'owner',
+          expectedWorkspaceScope: lobbyId,
+          expectedAuthorizationPlane: 'hosted',
+          nowMs: deps.nowMs?.(),
+          expectedStateRevision,
+          isAuthorityRevoked: async ({ approverId, signerId, signerPublicKey }) => {
+            if (deps.isVerifiedPlatformAdminReq) return false;
+            const liveHs = store.readHostedState(lobbyId);
+            const liveTrusted = await resolveAuthoritativeWorkflowTrustedKeys(lobbyId);
+            if (signerPublicKey && !liveTrusted.some((k) => k.trim() === signerPublicKey.trim())) {
+              return true;
+            }
+            const liveMember = await store.getMember(lobbyId, approverId);
+            const stillManager = await deps.isLobbyManager(store, lobbyId, approverId);
+            if (!liveMember) return !stillManager;
+            const status = String(liveMember.status ?? '');
+            const expired = Boolean(liveMember.expires_at && Date.parse(liveMember.expires_at) <= (deps.nowMs?.() ?? Date.now()));
+            const roleAllowed = stillManager || ['owner', 'admin', 'approver'].includes(String(liveMember.role ?? ''));
+            if (status !== 'active' || expired || !roleAllowed) return true;
+            if (signerId && signerId !== approverId) {
+              const signerMem = await store.getMember(lobbyId, signerId);
+              if (signerMem && String(signerMem.status ?? '') === 'revoked') return true;
+            }
+            void liveHs;
+            return false;
+          },
+        });
+        store.mutateHostedState(lobbyId, (hs) => {
+          const curWf = (hs.workflows ?? []).find((w) => w.workflowId === wfId);
+          const snapWf = (hsSnap.workflows ?? []).find((w) => w.workflowId === wfId);
+          if (!curWf || !snapWf || curWf.stateRevision !== snapWf.stateRevision) {
+            throw new DeliveryWorkflowError('WORKFLOW_CONFLICT_CAS', 'Concurrent workflow update during approval; retry with latest revision.');
+          }
+          hs.workflows = (hs.workflows ?? []).map((w) => (w.workflowId === wfId ? approved : w));
+          hs.workflowStateRevision = Math.max(hs.workflowStateRevision ?? 0, wfStore.getStateRevision()) + 1;
+          hs.workflowConsumedReceiptDigests = Array.from(
+            new Set([...(hs.workflowConsumedReceiptDigests ?? []), ...wfStore.getConsumedReceiptDigests()]),
+          );
+        });
+        if (approved.visibility === 'public') {
+          await recordEvent(lobbyId, 'request_decided', actor.identity || 'owner', {
+            workflow_id: wfId,
+            plan_revision: approved.planRevision,
+            receipt_digest: approved.planApproval.receiptDigest,
+          });
+        }
+        json({ ok: true, workflow: approved });
+        return true;
+      }
+
+      if (action === 'fanout') {
+        if (!canActorMutateWorkflow(existingWf, actor)) {
+          json({ error: 'Only workspace managers, the workflow creator, or an assigned agent may dispatch Construction fan-out.', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const hsSnap = store.readHostedState(lobbyId);
+        const wfStore = buildStoreFromHostedState(hsSnap);
+        const parentRoom = existingWf.linkedThreadId ? await store.getRoom(lobbyId, existingWf.linkedThreadId) : undefined;
+        let lastMergedRev = existingWf.stateRevision;
+        const persistWorkflowCas = (updatedWf: DeliveryWorkflowRecord) => {
+          store.mutateHostedState(lobbyId, (hs) => {
+            const cur = (hs.workflows ?? []).find((w) => w.workflowId === wfId);
+            if (!cur || cur.stateRevision !== lastMergedRev) {
+              throw new DeliveryWorkflowError('WORKFLOW_CONFLICT_CAS', 'Concurrent workflow mutation detected during Construction fan-out.');
+            }
+            hs.workflows = (hs.workflows ?? []).map((w) => (w.workflowId === wfId ? updatedWf : w));
+            hs.workflowStateRevision = (hs.workflowStateRevision ?? 0) + 1;
+            lastMergedRev = updatedWf.stateRevision;
+          });
+        };
+        const result = await wfStore.fanOutConstructionUnits(wfId, {
+          workspaceScope: lobbyId,
+          retryFailedUnits: body.retry_failed === true,
+          expectedStateRevision,
+          onStateUpdated: async (updatedWf) => {
+            persistWorkflowCas(updatedWf);
+          },
+          reconciler: async (unit, entry) => {
+            // Reconcile deterministically ONLY when linkedThreadId, linkedSprintCardId, AND a real non-failed linkedRunId were established!
+            const detThreadId = entry.linkedThreadId || `thr_${wfId}_${unit.unitId}_r${entry.planRevision}`;
+            const detTaskId = entry.linkedSprintCardId || `tsk_${wfId}_${unit.unitId}_r${entry.planRevision}`;
+            const room = await store.getRoom(lobbyId, detThreadId);
+            const task = await store.getTask(lobbyId, detTaskId);
+            const hsRec = store.readHostedState(lobbyId);
+            const ctxRunId =
+              task?.context && typeof (task.context as Record<string, unknown>).linked_run_id === 'string'
+                ? String((task.context as Record<string, unknown>).linked_run_id).trim()
+                : '';
+            const dispRec = (hsRec.workflowDispatches ?? []).find(
+              (d) =>
+                (entry.linkedRunId && d.dispatchId === entry.linkedRunId) ||
+                (ctxRunId && d.dispatchId === ctxRunId) ||
+                (d.workflowId === wfId && d.unitId === unit.unitId && d.planRevision === entry.planRevision && d.taskId === detTaskId),
+            );
+            const hsRun = hsRec.runs.find((r) => r.taskId === detTaskId && r.state !== 'failed' && r.state !== 'cancelled');
+            const linkedRunId = (dispRec && dispRec.executionState !== 'failed' ? dispRec.dispatchId : '') || hsRun?.id || '';
+            if (room && task && linkedRunId) {
+              return {
+                linkedThreadId: room.room_id,
+                linkedSprintCardId: task.task_id,
+                linkedRunId,
+                executionState: dispRec?.executionState ?? (hsRun?.state === 'succeeded' ? 'succeeded' : 'running'),
+                executorId: dispRec?.executorId,
+                executorWorkspacePath: dispRec?.executorWorkspace,
+                worktreeBranch: entry.worktreeBranch ?? task.branch,
+              };
+            }
+            return null;
+          },
+          dispatcher: async (unit, ctx) => {
+            if (!deps.dispatchWorkflowUnit) {
+              throw new Error(
+                `WORKFLOW_EXECUTION_DISPATCHER_REQUIRED: Hosted runtime dispatcher is not configured for lobby "${lobbyId}"; cannot mark unit "${unit.unitId}" dispatched without starting real agent execution.`,
+              );
+            }
+            const now = new Date().toISOString();
+            const threadId = `thr_${wfId}_${unit.unitId}_r${ctx.workflow.planRevision}`;
+            const taskId = `tsk_${wfId}_${unit.unitId}_r${ctx.workflow.planRevision}`;
+            const isPrivateRoom = existingWf.visibility === 'private' || Boolean(parentRoom && parentRoom.visibility !== 'public');
+            const roomVisibility: 'workspace' | 'public' = isPrivateRoom ? 'workspace' : 'public';
+            const parentAllowedAgents = Array.isArray(parentRoom?.allowed_agents) && parentRoom!.allowed_agents.length > 0
+              ? parentRoom!.allowed_agents
+              : undefined;
+            const unitAllowedAgents = isPrivateRoom
+              ? Array.from(
+                  new Set([
+                    ...(parentAllowedAgents ?? (actor.identity ? [actor.identity] : [])),
+                    ...(actor.identity && (!parentAllowedAgents || parentAllowedAgents.includes(actor.identity) || actor.isManager) ? [actor.identity] : []),
+                    ...(unit.assignedAgent ? [unit.assignedAgent] : []),
+                  ]),
+                )
+              : undefined;
+            const room: LobbyRoom = {
+              room_id: threadId,
+              thread_id: threadId,
+              lobby_id: lobbyId,
+              name: `${ctx.workflow.title} · ${unit.title}`,
+              title: `${ctx.workflow.title} · ${unit.title}`,
+              goal: unit.scopeSummary,
+              description: `Adaptive Delivery (${ctx.workflow.track}) unit ${unit.unitId} (rev ${ctx.workflow.planRevision}).`,
+              visibility: roomVisibility,
+              assigned_agents: unit.assignedAgent ? [unit.assignedAgent] : [],
+              allowed_agents: unitAllowedAgents && unitAllowedAgents.length > 0 ? unitAllowedAgents : undefined,
+              allowed_roles: isPrivateRoom && Array.isArray(parentRoom?.allowed_roles) && parentRoom!.allowed_roles.length > 0
+                ? [...parentRoom!.allowed_roles]
+                : undefined,
+              boss_mode: 'inherit',
+              linked_phase_id: ctx.workflow.linkedPhaseId ?? null,
+              status: 'active',
+              idempotency_key: ctx.idempotencyKey,
+              created_by: actor.identity || 'member',
+              created_at: now,
+              updated_at: now,
+            };
+            await store.upsertRoom(room);
+
+            const seq = await store.nextSeq(lobbyId);
+            const task: LobbyTask = {
+              task_id: taskId,
+              lobby_id: lobbyId,
+              org_id: lobby.org_id || 'default',
+              room_id: threadId,
+              seq,
+              title: `[${ctx.workflow.track}] ${unit.title}`,
+              description: `${unit.scopeSummary}\n\nWorkflow: ${wfId} (rev ${ctx.workflow.planRevision}, idempotency=${ctx.idempotencyKey})`,
+              status: 'pending',
+              priority: ctx.workflow.track === 'production-release' ? 'high' : 'normal',
+              category: 'implementation',
+              assigned_by: actor.identity || 'member',
+              assigned_to: unit.assignedAgent || 'unassigned',
+              assigned_at: now,
+              files: ctx.workflow.inception.affectedPaths,
+              branch: ctx.workflow.track === 'prototype' ? `prototype/${wfId}/${unit.unitId}` : `delivery/${wfId}/${unit.unitId}`,
+              context: {
+                workflow_id: wfId,
+                unit_id: unit.unitId,
+                plan_revision: ctx.workflow.planRevision,
+                private_workflow: isPrivateRoom,
+              },
+            };
+            await store.upsertTask(task);
+
+            let linkedRunId = '';
+            let executionState: WorkflowExecutionLifecycleState = 'queued';
+            let executorId: string | undefined;
+            let executorWorkspacePath: string | undefined;
+            let worktreeBranch = task.branch;
+            try {
+              const dispatched = await deps.dispatchWorkflowUnit(lobbyId, {
+                workflow: ctx.workflow,
+                unit,
+                idempotencyKey: ctx.idempotencyKey,
+                linkedThreadId: threadId,
+                linkedSprintCardId: taskId,
+                actorIdentity: actor.identity || 'member',
+              });
+              linkedRunId = String(dispatched?.linkedRunId ?? '').trim();
+              if (dispatched?.executionState) executionState = dispatched.executionState;
+              if (dispatched?.executorId) executorId = dispatched.executorId;
+              if (dispatched?.executorWorkspacePath) executorWorkspacePath = dispatched.executorWorkspacePath;
+              if (dispatched?.worktreeBranch) worktreeBranch = dispatched.worktreeBranch;
+              if (!linkedRunId) {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_NOT_STARTED: Hosted dispatcher did not confirm an active execution run (linkedRunId) for unit "${unit.unitId}".`,
+                );
+              }
+              if (executionState === 'failed') {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_FAILED: Hosted dispatcher reported failed execution state for unit "${unit.unitId}".`,
+                );
+              }
+            } catch (dispatchErr) {
+              const errMsg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+              const latestTask = (await store.getTask(lobbyId, taskId)) ?? task;
+              await store.upsertTask({
+                ...latestTask,
+                status: 'failed',
+                result: `DISPATCH FAILED: ${errMsg}`,
+                context: {
+                  ...(latestTask.context ?? {}),
+                  dispatch_error: errMsg,
+                  execution_state: 'failed',
+                },
+              });
+              throw dispatchErr;
+            }
+            const afterDispatchTask = (await store.getTask(lobbyId, taskId)) ?? task;
+            await store.upsertTask({
+              ...afterDispatchTask,
+              context: {
+                ...(afterDispatchTask.context ?? {}),
+                linked_run_id: linkedRunId,
+                execution_state: executionState,
+                ...(executorId ? { executor_id: executorId } : {}),
+                ...(executorWorkspacePath ? { executor_workspace: executorWorkspacePath } : {}),
+              },
+            });
+            return {
+              linkedThreadId: threadId,
+              linkedSprintCardId: taskId,
+              linkedRunId,
+              executionState,
+              executorId,
+              executorWorkspacePath,
+              worktreeBranch,
+            };
+          },
+        });
+        json({ ok: true, ...result });
+        return true;
+      }
+
+      if (action === 'switch-provider') {
+        const unitId = String(body.unit_id ?? '').trim();
+        if (!canActorMutateWorkflow(existingWf, actor, unitId)) {
+          json({ error: 'Only managers, the workflow creator, or the assigned agent may switch unit provider.', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const providerId = String(body.provider_id ?? '').trim();
+        const modelId = typeof body.model_id === 'string' && body.model_id.trim() ? body.model_id.trim() : undefined;
+        const updated = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const next = wfStore.transitionUnitProvider(wfId, unitId, providerId, modelId, {
+            workspaceScope: lobbyId,
+            expectedStateRevision,
+          });
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return next;
+        });
+        json({ ok: true, workflow: updated });
+        return true;
+      }
+
+      if (action === 'fail-unit') {
+        const unitId = String(body.unit_id ?? '').trim();
+        if (!canActorMutateWorkflow(existingWf, actor, unitId)) {
+          json({ error: 'Only managers, the workflow creator, or the assigned agent may mark a unit failed.', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const errMsg = String(body.error ?? 'Unit execution failed.').trim();
+        const updated = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const next = wfStore.markUnitFailed(wfId, unitId, errMsg, { workspaceScope: lobbyId, expectedStateRevision });
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return next;
+        });
+        json({ ok: true, workflow: updated });
+        return true;
+      }
+
+      if (action === 'complete-unit') {
+        const unitId = String(body.unit_id ?? '').trim();
+        const targetUnit = existingWf.units.find((u) => u.unitId === unitId);
+        if (!targetUnit) {
+          json({ error: `Unknown unit "${unitId}"`, code: 'WORKFLOW_INVALID_INPUT' }, 400);
+          return true;
+        }
+        if (
+          !actor.isManager &&
+          targetUnit.assignedAgent &&
+          actor.identity &&
+          targetUnit.assignedAgent !== actor.identity &&
+          existingWf.createdBy !== actor.identity
+        ) {
+          json({ error: `Unit "${unitId}" is assigned to "${targetUnit.assignedAgent}".`, code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        if (!targetUnit.linkedThreadId || !targetUnit.linkedSprintCardId || !targetUnit.linkedRunId) {
+          json(
+            {
+              error: `Unit "${unitId}" must have verified linkedThreadId, linkedSprintCardId, and linkedRunId before completion.`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+        const linkedTask = await store.getTask(lobbyId, targetUnit.linkedSprintCardId);
+        if (!linkedTask) {
+          json(
+            {
+              error: `Linked task "${targetUnit.linkedSprintCardId}" was not found for unit "${unitId}".`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+        const taskCtx = (linkedTask.context ?? {}) as Record<string, unknown>;
+        if (
+          (taskCtx.workflow_id !== undefined && taskCtx.workflow_id !== wfId) ||
+          (taskCtx.unit_id !== undefined && taskCtx.unit_id !== unitId) ||
+          (taskCtx.plan_revision !== undefined && Number(taskCtx.plan_revision) !== existingWf.planRevision)
+        ) {
+          json(
+            {
+              error: `Linked task "${targetUnit.linkedSprintCardId}" belongs to a stale or mismatched workflow/planRevision.`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+        const hsNow = store.readHostedState(lobbyId);
+        const dispatchRec = (hsNow.workflowDispatches ?? []).find((d) => d.dispatchId === targetUnit.linkedRunId);
+        const linkedRun = hsNow.runs.find((r) => r.id === (dispatchRec?.hostedRunId || targetUnit.linkedRunId));
+
+        let verifiedBy: UnitExecutionEvidence['verifiedBy'] = 'hosted-run';
+        let verifiedRunId = targetUnit.linkedRunId;
+        let verifiedDigest: string | undefined;
+        let verifiedExecutorId: string | undefined;
+        let verifiedWorkspace: string | undefined;
+        let verifiedSummary: string | undefined;
+
+        if (dispatchRec) {
+          if (
+            dispatchRec.workflowId !== wfId ||
+            dispatchRec.unitId !== unitId ||
+            dispatchRec.planRevision !== existingWf.planRevision ||
+            dispatchRec.taskId !== targetUnit.linkedSprintCardId
+          ) {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" does not match workflow "${wfId}" unit "${unitId}" planRevision ${existingWf.planRevision} (stale or mismatched run).`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (!dispatchRec.executorPermissionVerified) {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" lacks verified executor permissions.`,
+                code: 'WORKFLOW_EXECUTOR_PERMISSION_DENIED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (dispatchRec.executionState !== 'succeeded') {
+            json(
+              {
+                error: `Linked execution dispatch "${targetUnit.linkedRunId}" is in state "${dispatchRec.executionState}"${dispatchRec.error ? ` (${dispatchRec.error})` : ''}; unit cannot be marked completed until execution reaches "succeeded".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (dispatchRec.transport === 'hosted-runner') {
+            if (!linkedRun || linkedRun.taskId !== targetUnit.linkedSprintCardId || linkedRun.state !== 'succeeded') {
+              json(
+                {
+                  error: `Linked hosted run "${dispatchRec.hostedRunId || targetUnit.linkedRunId}" is not in terminal state "succeeded" (observed: "${linkedRun?.state ?? 'missing'}").`,
+                  code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+                },
+                409,
+              );
+              return true;
+            }
+            verifiedBy = 'hosted-run';
+            verifiedRunId = dispatchRec.dispatchId;
+          } else {
+            const taskHasDeliverable = Boolean(
+              linkedTask.status === 'completed' &&
+              (linkedTask.result || linkedTask.result_pr_url || linkedTask.result_files?.length),
+            );
+            if (!taskHasDeliverable && !dispatchRec.outputDigest) {
+              json(
+                {
+                  error: `Relay dispatch "${dispatchRec.dispatchId}" has no verified deliverable evidence on task "${linkedTask.task_id}".`,
+                  code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+                },
+                409,
+              );
+              return true;
+            }
+            verifiedBy = 'hosted-task';
+            verifiedRunId = dispatchRec.dispatchId;
+          }
+          verifiedDigest = dispatchRec.outputDigest;
+          verifiedExecutorId = dispatchRec.executorId;
+          verifiedWorkspace = dispatchRec.executorWorkspace;
+          verifiedSummary = dispatchRec.summary || linkedTask.result;
+        } else if (linkedRun) {
+          if (linkedRun.taskId !== targetUnit.linkedSprintCardId) {
+            json(
+              {
+                error: `Linked hosted run "${linkedRun.id}" is bound to task "${linkedRun.taskId ?? 'none'}", not "${targetUnit.linkedSprintCardId}".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          if (linkedRun.state !== 'succeeded') {
+            json(
+              {
+                error: `Linked hosted run "${linkedRun.id}" is in state "${linkedRun.state}"; unit cannot be marked completed until execution reaches "succeeded".`,
+                code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+              },
+              409,
+            );
+            return true;
+          }
+          verifiedBy = 'hosted-run';
+          verifiedRunId = linkedRun.id;
+          verifiedSummary = linkedTask.result;
+        } else {
+          json(
+            {
+              error: `No authoritative hosted run or tracked dispatch record exists for linkedRunId "${targetUnit.linkedRunId}" (missing or stale run).`,
+              code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED',
+            },
+            409,
+          );
+          return true;
+        }
+
+        const commitSha = typeof body.commit_sha === 'string' && body.commit_sha.trim() ? body.commit_sha.trim() : undefined;
+        const evidence: UnitExecutionEvidence = {
+          verifiedBy,
+          verifiedAt: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+          executionState: 'succeeded',
+          linkedThreadId: targetUnit.linkedThreadId,
+          linkedSprintCardId: targetUnit.linkedSprintCardId,
+          linkedRunId: verifiedRunId,
+          ...(verifiedExecutorId ? { executorId: verifiedExecutorId } : {}),
+          ...(verifiedWorkspace ? { executorWorkspacePath: verifiedWorkspace } : {}),
+          executorPermissionVerified: true,
+          ...(verifiedDigest ? { artifactDigest: verifiedDigest } : {}),
+          ...(commitSha ? { commitSha } : {}),
+          summary: verifiedSummary || `Verified completion via ${verifiedBy}:${verifiedRunId}.`,
+        };
+        const updated = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const next = wfStore.markUnitCompleted(wfId, unitId, evidence, {
+            workspaceScope: lobbyId,
+            expectedStateRevision,
+          });
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return next;
+        });
+        json({ ok: true, workflow: updated });
+        return true;
+      }
+
+      if (action === 'complete-operations') {
+        if (!canActorMutateWorkflow(existingWf, actor)) {
+          json({ error: 'Only managers, the workflow creator, or an assigned agent may evaluate Operations Gate.', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        for (const forbidden of ['tests_passed', 'ci_green', 'pr_ready', 'testsPassed', 'ciGreen', 'prReady']) {
+          if (body[forbidden] !== undefined) {
+            json({ error: `Caller boolean "${forbidden}" is forbidden; Operations Gate evaluates real verified test runs, CI checks, and PR status on commit_sha.`, code: 'CALLER_BOOLEANS_FORBIDDEN' }, 400);
+            return true;
+          }
+        }
+        const commitSha = String(body.commit_sha ?? '').trim();
+        const prUrl = typeof body.pr_url === 'string' && body.pr_url.trim() ? body.pr_url.trim() : undefined;
+        const prNumber = typeof body.pr_number === 'number' ? body.pr_number : parsePrNumberFromUrl(prUrl);
+        if (!deps.verifyOperationsEvidence) {
+          json({ error: 'Authoritative operations evidence verifier is not configured for this workspace.', code: 'OPERATIONS_GATE_BLOCKED' }, 409);
+          return true;
+        }
+        const evidence = await deps.verifyOperationsEvidence(lobbyId, {
+          workflow: existingWf,
+          targetCommitSha: commitSha,
+          prNumber,
+          prUrl,
+        });
+        const updated = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const next = wfStore.evaluateOperationsAndProposeRetrospective(
+            wfId,
+            {
+              targetCommitSha: commitSha,
+              testRuns: evidence.testRuns,
+              ciCheck: evidence.ciCheck,
+              prStatus: evidence.prStatus,
+              retrospectiveDraft: typeof body.retrospective_draft === 'string' ? body.retrospective_draft : undefined,
+              lessons: Array.isArray(body.lessons) ? body.lessons.map(String) : undefined,
+            },
+            { workspaceScope: lobbyId, expectedStateRevision },
+          );
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return next;
+        });
+        json({ ok: true, workflow: updated });
+        return true;
+      }
+
+      if (action === 'accept-retrospective') {
+        if (!actor.isManager && !(actor as { isApprover?: boolean }).isApprover) {
+          json({ error: 'owner, admin, or approver opt-in required to save retrospective into Living Memory', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const outcome = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          hs.memories = hs.memories ?? [];
+          const accepted = wfStore.acceptRetrospectiveProposal(wfId, actor.identity || 'owner', {
+            workspaceScope: lobbyId,
+            expectedStateRevision,
+            persistMemory: (proposal) => {
+              const existingMem = hs.memories!.find((m) => m.id === proposal.proposalId);
+              if (existingMem) return existingMem.id;
+              const combinedText = `${proposal.title}\n${proposal.sanitizedSummary}\n${proposal.lessons.join('\n')}`;
+              if (containsSensitiveSecret(combinedText)) {
+                throw new DeliveryWorkflowError('WORKFLOW_INVALID_INPUT', 'Retrospective still contains a sensitive secret and cannot be written to Living Memory.');
+              }
+              hs.memories!.unshift({
+                id: proposal.proposalId,
+                title: proposal.title,
+                content: `${proposal.sanitizedSummary}${proposal.lessons.length ? `\n\nLessons:\n- ${proposal.lessons.join('\n- ')}` : ''}`,
+                scope: existingWf.linkedThreadId ? `thread:${existingWf.linkedThreadId}` : 'workspace',
+                tags: ['retrospective', 'adaptive-delivery', existingWf.track],
+                pinned: false,
+                provenance: 'retrospective',
+                revision: 1,
+                created_at: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+                updated_at: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+                created_by: actor.identity || 'owner',
+              });
+              return proposal.proposalId;
+            },
+          });
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return accepted;
+        });
+        json({
+          ok: true,
+          retrospective: outcome.proposal,
+          savedToLivingMemory: true,
+          alreadyAccepted: outcome.alreadyAccepted,
+          memoryWritten: outcome.memoryWritten,
+        });
+        return true;
+      }
+
+      if (action === 'reject-retrospective') {
+        if (!actor.isManager && !(actor as { isApprover?: boolean }).isApprover) {
+          json({ error: 'owner, admin, or approver authorization required to reject retrospective', code: 'ROLE_FORBIDDEN' }, 403);
+          return true;
+        }
+        const rejected = store.mutateHostedState(lobbyId, (hs) => {
+          const wfStore = buildStoreFromHostedState(hs);
+          const prop = wfStore.rejectRetrospectiveProposal(
+            wfId,
+            actor.identity || 'owner',
+            typeof body.reason === 'string' ? body.reason : undefined,
+            { workspaceScope: lobbyId, expectedStateRevision },
+          );
+          hs.workflows = wfStore.listWorkflows();
+          hs.workflowStateRevision = wfStore.getStateRevision();
+          return prop;
+        });
+        json({ ok: true, retrospective: rejected, savedToLivingMemory: false });
+        return true;
+      }
+
+      json({ error: `Unknown workflow action "${action}"`, code: 'WORKFLOW_INVALID_INPUT' }, 400);
     } catch (err) {
       const code = err instanceof DeliveryWorkflowError ? err.code : 'WORKFLOW_INVALID_INPUT';
-      const status = code === 'WORKFLOW_NOT_FOUND' ? 404 : code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' || code === 'PLAN_APPROVAL_REQUIRED' || code === 'OPERATIONS_GATE_BLOCKED' ? 409 : 400;
+      const status =
+        code === 'WORKFLOW_NOT_FOUND'
+          ? 404
+          : code === 'WORKFLOW_AUTHORITY_REVOKED' || code === 'WORKFLOW_APPROVER_MISMATCH' || code === 'WORKFLOW_WORKSPACE_MISMATCH' || code === 'NO_TRUSTED_SIGNERS_CONFIGURED' || code === 'INVALID_DECISION_RECEIPT' || code === 'WORKFLOW_RECEIPT_REPLAYED' || code === 'WORKFLOW_RECEIPT_EXPIRED'
+            ? 403
+            : code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' ||
+                code === 'PLAN_APPROVAL_REQUIRED' ||
+                code === 'OPERATIONS_GATE_BLOCKED' ||
+                code === 'WORKFLOW_CONFLICT_CAS' ||
+                code === 'WORKFLOW_UNIT_EVIDENCE_REQUIRED' ||
+                code === 'WORKFLOW_EXECUTOR_WORKSPACE_MISMATCH' ||
+                code === 'WORKFLOW_EXECUTOR_PERMISSION_DENIED' ||
+                code === 'WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN' ||
+                code === 'WORKFLOW_RETROSPECTIVE_REJECTED'
+              ? 409
+              : 400;
       json({ error: err instanceof Error ? err.message : String(err), code }, status);
     }
     return true;

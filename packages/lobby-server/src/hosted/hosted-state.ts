@@ -151,6 +151,31 @@ export interface HostedWorkUnitClaim {
   completion_evidence?: string | null;
 }
 
+export interface HostedWorkflowDispatchRecord {
+  dispatchId: string;
+  workflowId: string;
+  unitId: string;
+  planRevision: number;
+  taskId: string;
+  threadId: string;
+  executorId: string;
+  transport: 'hosted-runner' | 'relay-ws';
+  executionState: 'queued' | 'acknowledged' | 'running' | 'succeeded' | 'failed';
+  hostedRunId?: string;
+  expectedRepository?: string;
+  expectedBranch?: string;
+  executorWorkspace?: string;
+  executorPermissionVerified: boolean;
+  privateWorkflow: boolean;
+  dispatchedAt: string;
+  acknowledgedAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  outputDigest?: string;
+  summary?: string;
+  error?: string;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -160,6 +185,10 @@ export interface HostedState {
   policy?: HostedPolicy;
   planning?: HostedPlanningState;
   workflows?: DeliveryWorkflowRecord[];
+  workflowStateRevision?: number;
+  workflowConsumedReceiptDigests?: string[];
+  workflowTrustedSigners?: string[];
+  workflowDispatches?: HostedWorkflowDispatchRecord[];
   memories?: HostedMemoryEntry[];
   workUnitClaims?: Record<string, HostedWorkUnitClaim>;
   runs: HostedRun[];

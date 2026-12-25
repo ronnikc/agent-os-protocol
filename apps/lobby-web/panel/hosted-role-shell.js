@@ -1240,17 +1240,23 @@ export async function initHostedRolePanelShell(readSession) {
       dialog.setAttribute('aria-labelledby', 'new-wf-title');
       dialog.innerHTML = `<form>
         <h2 id="new-wf-title">Start Adaptive Delivery Workflow</h2>
-        <p>Select a delivery track to create an Inception Brief and Plan Approval Gate.</p>
-        <label>Title<input name="title" required maxlength="180" placeholder="e.g. Ship Phase 44 provider checks"></label>
+        <p>Load repository-grounded brownfield Inception, review/edit scope paths, verification commands, and work units.</p>
+        <label>Title<input name="title" required maxlength="180" placeholder="e.g. Harden Phase 44 provider checks"></label>
         <label>Delivery Track
           <select name="track" required>
-            <option value="express-fix">Express Fix (low ceremony + mandatory checks)</option>
+            <option value="express-fix">Express Fix (low ceremony + mandatory repository verification)</option>
             <option value="prototype">Prototype (scoped non-production exploration)</option>
-            <option value="feature-bolt" selected>Feature Bolt (multi-unit fan-out + CI gate)</option>
+            <option value="feature-bolt" selected>Feature Bolt (multi-unit fan-out + CI/PR gate)</option>
             <option value="production-release">Production Release (full Inception -> Construction -> Operations)</option>
           </select>
         </label>
-        <label>Scope Summary<textarea name="repo_summary" rows="2" placeholder="Affected packages, risks, and verification commands"></textarea></label>
+        <div class="p39-hosted-actions" style="margin:0.25rem 0">
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-load-inception>Load Repository Brownfield Preview</button>
+        </div>
+        <label>Scope Summary<textarea name="repo_summary" rows="2" placeholder="Repository-grounded scope summary"></textarea></label>
+        <label>Affected Repository Paths (comma-separated)<input name="affected_paths" placeholder="packages/protocol-core/src/delivery-workflow.ts"></label>
+        <label>Verification Commands (comma-separated)<input name="verification_commands" value="npm run verify-all"></label>
+        <label>Risks (one per line)<textarea name="risks" rows="2" placeholder="Backward compatibility, RBAC boundaries"></textarea></label>
         <p role="alert" data-err></p>
         <div class="p39-hosted-actions">
           <button type="submit" class="p39-btn-primary">Create Workflow</button>
@@ -1261,22 +1267,182 @@ export async function initHostedRolePanelShell(readSession) {
       const form = dialog.querySelector('form');
       const errEl = form.querySelector('[data-err]');
       const cancelBtn = form.querySelector('[data-cancel]');
+      const previewBtn = form.querySelector('[data-load-inception]');
       cancelBtn.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove());
+      previewBtn.addEventListener('click', async () => {
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        const qTitle = encodeURIComponent(String(fd.get('title') || 'Scoped delivery task').trim());
+        const qTrack = encodeURIComponent(String(fd.get('track') || 'feature-bolt').trim());
+        try {
+          const res = await request(`${model.base}workflows/inception-preview?title=${qTitle}&track=${qTrack}`, model.session, AbortSignal.timeout(12000));
+          if (res?.preview) {
+            form.querySelector('[name="repo_summary"]').value = res.preview.repoSummary || '';
+            form.querySelector('[name="affected_paths"]').value = (res.preview.affectedPaths || []).join(', ');
+            form.querySelector('[name="verification_commands"]').value = (res.preview.verificationCommands || []).join(', ');
+            form.querySelector('[name="risks"]').value = (res.preview.risks || []).join('\n');
+          }
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not load brownfield preview.';
+        }
+      });
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const splitLines = (v) => String(v || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        try {
+          await request(model.base + 'workflows', model.session, AbortSignal.timeout(12000), {
+            title: String(fd.get('title') || '').trim(),
+            track: String(fd.get('track') || 'feature-bolt').trim(),
+            repo_summary: String(fd.get('repo_summary') || '').trim(),
+            affected_paths: splitCsv(fd.get('affected_paths')),
+            verification_commands: splitCsv(fd.get('verification_commands')),
+            risks: splitLines(fd.get('risks')),
+          }, 'POST');
+          dialog.close();
+          void refresh('Adaptive delivery workflow created.');
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not create workflow.';
+        }
+      });
+      dialog.showModal();
+      return;
+    }
+    if (model && ['wf-edit-scope', 'wf-approve-plan', 'wf-fanout', 'wf-switch-provider', 'wf-complete-unit', 'wf-operations', 'wf-accept-retro', 'wf-reject-retro'].includes(action)) {
+      const wfId = btn.dataset.workflowId || '';
+      const unitId = btn.dataset.unitId || '';
+      const workflows = Array.isArray(model.workflows?.workflows) ? model.workflows.workflows : [];
+      const wf = workflows.find((w) => w.workflowId === wfId);
+      if (!wf) return;
+      const wfEndpoint = `${model.base}workflows/${encodeURIComponent(wfId)}/action`;
+
+      if (action === 'wf-fanout') {
+        btn.disabled = true;
+        const retryFailed = (wf.units || []).some((u) => u.status === 'failed');
+        void request(wfEndpoint, model.session, AbortSignal.timeout(20000), { action: 'fanout', retry_failed: retryFailed, expected_state_revision: wf.stateRevision }, 'POST')
+          .then((r) => refresh(`Fan-out complete: dispatched=${(r.dispatchedUnits || []).length}, skipped=${(r.skippedIdempotentUnits || []).length}, failed=${(r.failedUnits || []).length}.`))
+          .catch((err) => refresh(err.serverError || err.message || 'Construction fan-out failed.'));
+        return;
+      }
+      if (action === 'wf-complete-unit') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'complete-unit', unit_id: unitId, expected_state_revision: wf.stateRevision }, 'POST')
+          .then(() => refresh(`Verified and completed unit ${unitId}.`))
+          .catch((err) => refresh(err.serverError || err.message || 'Unit completion requires verified execution evidence.'));
+        return;
+      }
+      if (action === 'wf-accept-retro') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'accept-retrospective', expected_state_revision: wf.stateRevision }, 'POST')
+          .then((r) => refresh(r.alreadyAccepted ? 'Retrospective already saved in Living Memory (idempotent).' : 'Sanitized retrospective accepted into Living Memory.'))
+          .catch((err) => refresh(err.serverError || err.message || 'Could not accept retrospective.'));
+        return;
+      }
+      if (action === 'wf-reject-retro') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'reject-retrospective', reason: 'Rejected by operator in Hosted Panel', expected_state_revision: wf.stateRevision }, 'POST')
+          .then(() => refresh('Retrospective rejected; not written to Living Memory.'))
+          .catch((err) => refresh(err.serverError || err.message || 'Could not reject retrospective.'));
+        return;
+      }
+
+      const dialog = document.createElement('dialog');
+      dialog.className = 'p39-dialog';
+      if (action === 'wf-edit-scope') {
+        dialog.innerHTML = `<form>
+          <h2>Edit Workflow Scope (Rev ${escHtml(wf.planRevision)})</h2>
+          <p>Changing scope increments <code>planRevision</code> and invalidates prior approvals.</p>
+          <label>Affected Paths (comma-separated)<input name="affected_paths" value="${escHtml((wf.inception?.affectedPaths || []).join(', '))}"></label>
+          <label>Verification Commands (comma-separated)<input name="verification_commands" value="${escHtml((wf.inception?.verificationCommands || []).join(', '))}"></label>
+          <label>Reason<input name="reason" placeholder="Describe why scope changed"></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Save Scope Revision</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else if (action === 'wf-approve-plan') {
+        dialog.innerHTML = `<form>
+          <h2>Approve Plan Revision ${escHtml(wf.planRevision)}</h2>
+          <p>Sign canonical <code>terms_digest</code>: <code>${escHtml(wf.planApprovalTermsDigest || '')}</code> with an authoritative workspace signer key and paste the signed <code>DecisionReceipt</code> JSON below.</p>
+          <label>Signed DecisionReceipt JSON<textarea name="decision_receipt" rows="6" required placeholder='{"payload":{...},"payload_digest":"...","signer":{...},"signature":"..."}'></textarea></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Verify &amp; Approve Plan</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else if (action === 'wf-switch-provider') {
+        dialog.innerHTML = `<form>
+          <h2>Switch Provider for ${escHtml(unitId)}</h2>
+          <p>Preserves the exact same work unit, linked Thread, and Sprint Card without duplicate dispatch.</p>
+          <label>Provider<select name="provider_id">
+            <option value="meta-muse-compatible">Meta Muse Standard (api.meta.ai)</option>
+            <option value="xai-compatible">xAI / Grok (api.x.ai)</option>
+            <option value="openai-compatible">OpenAI</option>
+            <option value="anthropic-compatible">Anthropic</option>
+            <option value="gemini-compatible">Google Gemini API</option>
+          </select></label>
+          <label>Model ID<input name="model_id" placeholder="e.g. muse-spark-1.3 or grok-4"></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Switch Provider</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else {
+        dialog.innerHTML = `<form>
+          <h2>Evaluate Operations Gate</h2>
+          <p>Evaluates real verified test runs, GitHub CI check-runs, and PR readiness on the exact 40-char commit SHA.</p>
+          <label>Target Commit SHA (40-char hex)<input name="commit_sha" required minlength="40" maxlength="40" placeholder="40-character git commit SHA"></label>
+          <label>Pull Request URL (optional)<input name="pr_url" placeholder="https://github.com/org/repo/pull/123"></label>
+          <label>Retrospective Draft (optional; secrets auto-redacted)<textarea name="retrospective_draft" rows="2"></textarea></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Verify &amp; Complete Operations</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      }
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
       dialog.addEventListener('close', () => dialog.remove());
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         errEl.textContent = '';
         const fd = new FormData(form);
         try {
-          await request(model.base + 'workflows', model.session, AbortSignal.timeout(12000), {
-            title: String(fd.get('title') || '').trim(),
-            track: String(fd.get('track') || 'feature-bolt').trim(),
-            repo_summary: String(fd.get('repo_summary') || '').trim(),
-          }, 'POST');
+          if (action === 'wf-edit-scope') {
+            const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'update-scope',
+              affected_paths: splitCsv(fd.get('affected_paths')),
+              verification_commands: splitCsv(fd.get('verification_commands')),
+              reason: String(fd.get('reason') || '').trim(),
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else if (action === 'wf-approve-plan') {
+            let parsed;
+            try { parsed = JSON.parse(String(fd.get('decision_receipt') || '')); } catch { throw new Error('DecisionReceipt must be valid JSON.'); }
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'approve-plan',
+              decision_receipt: parsed,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else if (action === 'wf-switch-provider') {
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'switch-provider',
+              unit_id: unitId,
+              provider_id: String(fd.get('provider_id') || '').trim(),
+              model_id: String(fd.get('model_id') || '').trim() || undefined,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else {
+            await request(wfEndpoint, model.session, AbortSignal.timeout(20000), {
+              action: 'complete-operations',
+              commit_sha: String(fd.get('commit_sha') || '').trim(),
+              pr_url: String(fd.get('pr_url') || '').trim() || undefined,
+              retrospective_draft: String(fd.get('retrospective_draft') || '').trim() || undefined,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          }
           dialog.close();
-          void refresh('Adaptive delivery workflow created.');
+          void refresh(`Workflow action "${action}" completed.`);
         } catch (err) {
-          errEl.textContent = err.serverError || err.message || 'Could not create workflow.';
+          errEl.textContent = err.serverError || err.message || 'Workflow action failed.';
         }
       });
       dialog.showModal();

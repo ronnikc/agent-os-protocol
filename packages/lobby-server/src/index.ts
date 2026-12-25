@@ -25,6 +25,7 @@ export * from './integrations/chatWebhook.js';
 export * from './hosted/skills.js';
 export * from './hosted/task-dag.js';
 export * from './hosted/run-trace.js';
+export * from './hosted/operations-evidence.js';
 export * from './otel-export.js';
 export * from './org-rbac.js';
 export * from './workstation-bridge.js';

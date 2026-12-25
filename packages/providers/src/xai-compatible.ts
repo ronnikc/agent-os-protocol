@@ -31,6 +31,7 @@ import {
   XAI_BASE_URL_REFUSED_CODE,
   XAI_DEFAULT_BASE_URL as CORE_XAI_DEFAULT_BASE_URL,
   checkXaiBaseUrl,
+  createPinnedHttpsFetch,
   redactSensitiveText,
   resolveXaiBaseUrlSafely,
   scrubSecretFromText,
@@ -206,7 +207,11 @@ export async function listXaiModels(options: ListXaiModelsOptions = {}): Promise
   const timeoutMs = Math.max(50, Math.min(30_000, options.timeoutMs ?? XAI_DEFAULT_DISCOVERY_TIMEOUT_MS));
   const maxBytes = Math.max(1024, options.maxBytes ?? XAI_DISCOVERY_MAX_BYTES);
   const maxEntries = Math.max(1, options.maxEntries ?? XAI_DISCOVERY_MAX_ENTRIES);
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const fetchFn =
+    options.fetchFn ??
+    (!guard.official && guard.resolvedAddresses?.length
+      ? createPinnedHttpsFetch({ hostname: guard.host, addresses: guard.resolvedAddresses })
+      : globalThis.fetch);
   // A ref'd timer (AbortSignal.timeout's timer is unref'd, which would let a process with only a
   // stalled discovery pending exit instead of falling back).
   const controller = new AbortController();
@@ -348,6 +353,17 @@ export class XaiCompatibleProvider extends OpenAICompatibleProvider {
     const checked = await resolveXaiBaseUrlSafely(base, { env: this.env ?? process.env, lookup: this.lookup });
     if (!checked.ok) throw new XaiBaseUrlRefusedError(checked.reason);
     return checked.baseUrl;
+  }
+
+  protected override async resolveRequestTransport(base: string): Promise<{ baseUrl: string; fetchFn: typeof fetch }> {
+    if (this.refusal) throw new XaiBaseUrlRefusedError(this.refusal);
+    const checked = await resolveXaiBaseUrlSafely(base, { env: this.env ?? process.env, lookup: this.lookup });
+    if (!checked.ok) throw new XaiBaseUrlRefusedError(checked.reason);
+    const fetchFn =
+      !this.hasInjectedFetch && !checked.official && checked.resolvedAddresses?.length
+        ? createPinnedHttpsFetch({ hostname: checked.host, addresses: checked.resolvedAddresses })
+        : this.fetchFn;
+    return { baseUrl: checked.baseUrl, fetchFn };
   }
 
   protected override errorText(detail: string, key?: string): string {

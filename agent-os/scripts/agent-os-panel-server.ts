@@ -43,6 +43,7 @@ import {
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import { createDesktopWorkflowDispatcher } from './panel-routes/desktop-workflow-dispatcher.js';
 import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
 import { handleDesktopServicesWalletRoutes } from './panel-routes/desktop-services-wallet-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
@@ -1464,6 +1465,27 @@ const multiplexedAgentHost = new MultiplexedAgentHost({
     if (evt.type === 'start') broadcastWs('agent-start', { slug: evt.slug, mode: 'multiplexed', ...(evt.detail || {}) });
     if (evt.type === 'stop') broadcastWs('agent-exit', { slug: evt.slug, mode: 'multiplexed' });
     if (evt.type === 'turn' || evt.type === 'error') broadcastWs('agent-turn', { slug: evt.slug, type: evt.type, ...(evt.detail || {}) });
+  },
+});
+
+const desktopWorkflowDispatcher = createDesktopWorkflowDispatcher({
+  stateDir: join(USER_DATA_DIR, 'workbench'),
+  getActiveWorkspaceDir: () => activeWorkspaceDir,
+  multiplexedAgentHost,
+  getLocalRelaySockets: () => localLobbyAgentConns,
+  getLocalRelayAgentMeta: (slug) => {
+    const live = localLobbyAgents.get(slug);
+    return live ? { cwd: live.cwd, branch: live.branch } : undefined;
+  },
+  getLocalBossAgentSlug: () => localLobbyBossId || lobbyBossAgentId,
+  upsertLocalLobbyTask: async (task) => {
+    await localLobbyStore.upsertTask(task);
+    broadcastWs('lobby-task-update', { type: 'lobby-task-assigned', task });
+  },
+  localLobbyId: LOCAL_LOBBY_ID,
+  resolveRuntimeAdapter: (runtimeId) => runtimeRegistry.get(runtimeId as RuntimeId),
+  onEvent: (type, payload) => {
+    panelEventBus.publish(type, payload);
   },
 });
 
@@ -3612,6 +3634,20 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getMcpGatewayServer: resolveMcpGatewayServer,
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
       operator: operatorAuthority,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      dispatchWorkflowUnit: desktopWorkflowDispatcher.dispatchWorkflowUnit,
+      getWorkflowRunStatus: desktopWorkflowDispatcher.getWorkflowRunStatus,
+      persistRetrospectiveMemory: (wf, proposal) => {
+        const mem = getLivingMemoryStore().addMemory({
+          id: proposal.proposalId,
+          kind: 'decision',
+          title: proposal.title,
+          content: `${proposal.sanitizedSummary}${proposal.lessons.length ? `\n\nLessons:\n- ${proposal.lessons.join('\n- ')}` : ''}`,
+          scopePath: wf.inception.affectedPaths[0] ?? wf.workspaceScope,
+          sourceRef: `delivery-workflow:${wf.workflowId}:rev${wf.planRevision}`,
+        });
+        return mem.id;
+      },
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
         if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);
@@ -6742,6 +6778,17 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
           });
         }
       }
+      if (
+        msg.type === 'lobby-task-update' &&
+        conn.agentId &&
+        !result.out.some((o) => o.message.type === 'lobby-error')
+      ) {
+        desktopWorkflowDispatcher.onLocalRelayTaskUpdate(conn.agentId, msg.task_id, msg.status, {
+          result: msg.result,
+          resultFiles: msg.result_files,
+          cwd: localLobbyAgents.get(conn.agentId)?.cwd,
+        });
+      }
       dispatchLocalLobbyOut(conn, result.out);
 
       // Auto-appoint first non-human local agent as Boss if none is appointed yet
@@ -6766,6 +6813,7 @@ localLobbyWss.on('connection', (ws: WebSocket) => {
     if (leavingId) {
       localLobbyAgents.delete(leavingId);
       localLobbyAgentConns.delete(leavingId);
+      desktopWorkflowDispatcher.onLocalRelayAgentDisconnected(leavingId);
     }
     dispatchLocalLobbyOut(conn, res.out);
   });
