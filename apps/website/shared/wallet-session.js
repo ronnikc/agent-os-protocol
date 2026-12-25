@@ -35,8 +35,25 @@ export function saveGlobalWalletSession(patch) {
       updatedAt: new Date().toISOString(),
     };
     localStorage.setItem(GLOBAL_WALLET_STORAGE_KEY, JSON.stringify(next));
-    if (current.concordiumAddress !== next.concordiumAddress || current.evmAddress !== next.evmAddress ||
-        current.solanaAddress !== next.solanaAddress) window.dispatchEvent(new Event('buyer-session-changed'));
+    const ccdChanged = (current.concordiumAddress || '') !== (next.concordiumAddress || '');
+    const evmChanged = (current.evmAddress || '').toLowerCase() !== (next.evmAddress || '').toLowerCase();
+    const solChanged = (current.solanaAddress || '') !== (next.solanaAddress || '');
+    if (ccdChanged) {
+      const tokAddr = (() => {
+        try {
+          const raw = sessionStorage.getItem(SELLER_SESSION_STORAGE_KEY);
+          return raw ? String(JSON.parse(raw)?.account || '') : '';
+        } catch {
+          return '';
+        }
+      })();
+      if (tokAddr && tokAddr !== (next.concordiumAddress || '')) {
+        try { sessionStorage.removeItem(SELLER_SESSION_STORAGE_KEY); } catch {}
+      }
+    }
+    if (ccdChanged || evmChanged || solChanged) {
+      window.dispatchEvent(new Event('buyer-session-changed'));
+    }
     return next;
   } catch {
     return patch || {};
@@ -86,6 +103,260 @@ function withTimeout(promise, ms = 1500) {
   ]);
 }
 
+function normalizeLiveCcdAddr(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : String(raw?.address || '').trim();
+  if (!s) return '';
+  return s.includes(':') ? s.split(':').pop().trim() : s;
+}
+
+function emitWalletAccountChanged(detail) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('wallet-account-changed', { detail }));
+  } catch {}
+}
+
+let _liveListenersBound = false;
+let _ccdProviderBound = null;
+let _ethProviderBound = null;
+let _solProviderBound = null;
+let _lastFocusSyncAt = 0;
+
+function bindProviderEvents() {
+  if (typeof window === 'undefined') return;
+
+  const ccd = window.concordium;
+  if (ccd && ccd !== _ccdProviderBound && typeof ccd.on === 'function') {
+    _ccdProviderBound = ccd;
+    try {
+      ccd.on('accountChanged', (rawAcc) => {
+        const addr = normalizeLiveCcdAddr(rawAcc);
+        const prev = readGlobalWalletSession();
+        const prevAddr = String(prev.concordiumAddress || '');
+        if (addr === prevAddr) return;
+        const next = saveGlobalWalletSession({
+          concordiumAddress: addr,
+          concordiumDid: addr ? `did:ccd:mainnet:${addr}` : '',
+        });
+        emitWalletAccountChanged({
+          family: 'concordium',
+          previousAddress: prevAddr,
+          address: addr,
+          session: next,
+        });
+      });
+      ccd.on('accountDisconnected', () => {
+        const prev = readGlobalWalletSession();
+        const prevAddr = String(prev.concordiumAddress || '');
+        if (!prevAddr) return;
+        const next = saveGlobalWalletSession({
+          concordiumAddress: '',
+          concordiumDid: '',
+        });
+        emitWalletAccountChanged({
+          family: 'concordium',
+          previousAddress: prevAddr,
+          address: '',
+          disconnected: true,
+          session: next,
+        });
+      });
+      ccd.on('chainChanged', () => {
+        void syncLiveWalletAccounts();
+      });
+    } catch {}
+  }
+
+  const eth = window.ethereum;
+  if (eth && eth !== _ethProviderBound && typeof eth.on === 'function') {
+    _ethProviderBound = eth;
+    try {
+      eth.on('accountsChanged', (accounts) => {
+        const addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]).trim() : '';
+        const prev = readGlobalWalletSession();
+        const prevAddr = String(prev.evmAddress || '');
+        if (addr.toLowerCase() === prevAddr.toLowerCase()) return;
+        const next = saveGlobalWalletSession({ evmAddress: addr });
+        emitWalletAccountChanged({
+          family: 'evm',
+          previousAddress: prevAddr,
+          address: addr,
+          session: next,
+        });
+      });
+      eth.on('chainChanged', (chainId) => {
+        if (!chainId) return;
+        const next = saveGlobalWalletSession({ evmChainId: String(chainId) });
+        emitWalletAccountChanged({
+          family: 'evm',
+          previousAddress: String(next.evmAddress || ''),
+          address: String(next.evmAddress || ''),
+          chainId: String(chainId),
+          session: next,
+        });
+      });
+    } catch {}
+  }
+
+  const sol = window.phantom?.solana || window.solana;
+  if (sol && sol !== _solProviderBound && typeof sol.on === 'function') {
+    _solProviderBound = sol;
+    try {
+      sol.on('accountChanged', (pubKey) => {
+        const addr = pubKey?.toString?.() ? String(pubKey.toString()).trim() : '';
+        const prev = readGlobalWalletSession();
+        const prevAddr = String(prev.solanaAddress || '');
+        if (addr === prevAddr) return;
+        const next = saveGlobalWalletSession({ solanaAddress: addr });
+        emitWalletAccountChanged({
+          family: 'solana',
+          previousAddress: prevAddr,
+          address: addr,
+          session: next,
+        });
+      });
+      sol.on('disconnect', () => {
+        const prev = readGlobalWalletSession();
+        const prevAddr = String(prev.solanaAddress || '');
+        if (!prevAddr) return;
+        const next = saveGlobalWalletSession({ solanaAddress: '' });
+        emitWalletAccountChanged({
+          family: 'solana',
+          previousAddress: prevAddr,
+          address: '',
+          disconnected: true,
+          session: next,
+        });
+      });
+    } catch {}
+  }
+}
+
+function installLiveWalletListeners() {
+  if (typeof window === 'undefined') return;
+  bindProviderEvents();
+  if (_liveListenersBound) return;
+  _liveListenersBound = true;
+
+  const hasWinListen = typeof window.addEventListener === 'function';
+  if (hasWinListen) {
+    window.addEventListener('concordium#initialized', () => {
+      bindProviderEvents();
+      void syncLiveWalletAccounts();
+    });
+  }
+  // Some browser wallet extensions inject slightly after DOMContentLoaded.
+  setTimeout(() => bindProviderEvents(), 600);
+  setTimeout(() => bindProviderEvents(), 2000);
+
+  const onReturnFocus = () => {
+    bindProviderEvents();
+    const now = Date.now();
+    if (now - _lastFocusSyncAt < 1200) return;
+    _lastFocusSyncAt = now;
+    void syncLiveWalletAccounts();
+  };
+  if (hasWinListen) {
+    window.addEventListener('focus', onReturnFocus);
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== GLOBAL_WALLET_STORAGE_KEY) return;
+      const next = readGlobalWalletSession();
+      emitWalletAccountChanged({
+        family: 'storage',
+        address: String(next.concordiumAddress || next.evmAddress || next.solanaAddress || ''),
+        session: next,
+      });
+    });
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onReturnFocus();
+    });
+  }
+}
+
+/**
+ * Non-interactive live check of injected Concordium / EVM / Solana wallet extensions.
+ * If the user switched accounts in their wallet extension (even in a popup or another tab),
+ * updates `localStorage`, clears any stale seller session token for the previous account,
+ * and dispatches `wallet-account-changed`.
+ */
+export async function syncLiveWalletAccounts() {
+  installLiveWalletListeners();
+  const prev = readGlobalWalletSession();
+  const patch = {};
+  const changes = [];
+
+  try {
+    const ccd = typeof window !== 'undefined' ? window.concordium : null;
+    if (ccd && typeof ccd.getMostRecentlySelectedAccount === 'function') {
+      const acc = await withTimeout(ccd.getMostRecentlySelectedAccount(), 1200);
+      const addr = normalizeLiveCcdAddr(acc);
+      const prevAddr = String(prev.concordiumAddress || '');
+      if (addr && addr !== prevAddr) {
+        patch.concordiumAddress = addr;
+        patch.concordiumDid = `did:ccd:mainnet:${addr}`;
+        changes.push({ family: 'concordium', previousAddress: prevAddr, address: addr });
+      }
+    }
+  } catch {}
+
+  try {
+    const eth = typeof window !== 'undefined' ? window.ethereum : null;
+    if (eth?.request) {
+      const accounts = await withTimeout(eth.request({ method: 'eth_accounts' }), 1200);
+      if (Array.isArray(accounts)) {
+        const addr = accounts[0] ? String(accounts[0]).trim() : '';
+        const prevAddr = String(prev.evmAddress || '');
+        if (addr.toLowerCase() !== prevAddr.toLowerCase()) {
+          patch.evmAddress = addr;
+          changes.push({ family: 'evm', previousAddress: prevAddr, address: addr });
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const sol = typeof window !== 'undefined' ? (window.phantom?.solana || window.solana) : null;
+    if (sol?.publicKey) {
+      const addr = String(sol.publicKey.toString() || '').trim();
+      const prevAddr = String(prev.solanaAddress || '');
+      if (addr && addr !== prevAddr) {
+        patch.solanaAddress = addr;
+        changes.push({ family: 'solana', previousAddress: prevAddr, address: addr });
+      }
+    }
+  } catch {}
+
+  const session = Object.keys(patch).length > 0 ? saveGlobalWalletSession(patch) : prev;
+  for (const ch of changes) {
+    emitWalletAccountChanged({ ...ch, session });
+  }
+  return { session, changes };
+}
+
+/**
+ * Subscribe to real-time wallet account switches across Concordium, EVM, Solana,
+ * WalletConnect, and cross-tab storage updates. Returns an unsubscribe function.
+ */
+export function subscribeLiveWalletChanges(handler) {
+  installLiveWalletListeners();
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof handler !== 'function') {
+    return () => {};
+  }
+  const listener = (ev) => {
+    try {
+      handler(ev.detail || { family: 'unknown', session: readGlobalWalletSession() });
+    } catch {}
+  };
+  window.addEventListener('wallet-account-changed', listener);
+  return () => {
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('wallet-account-changed', listener);
+    }
+  };
+}
+
 /**
  * Silently detects already-authorized browser wallets with ZERO user popups, merged with
  * the shared cross-page Agent OS session (so connecting once on `/launch/`, `/services/`, or `/marketplace/`
@@ -95,6 +366,7 @@ function withTimeout(promise, ms = 1500) {
  * wallet extension never blocks page hydration.
  */
 export async function silentReconnectWallets() {
+  installLiveWalletListeners();
   const saved = readGlobalWalletSession();
   const result = {
     concordiumAddress: typeof saved.concordiumAddress === 'string' ? saved.concordiumAddress : '',
