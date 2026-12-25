@@ -99,7 +99,7 @@
         "name": "Which AI coding agents, IDEs, and programming languages are supported?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (.mcpb), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust)."
+          "text": "Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (.mcpb), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.6.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust)."
         }
       },
       {
@@ -274,30 +274,30 @@
       <h2 id="f-showcase" class="p38-h2">Product Screens &amp; Identity Card</h2>
       <p class="p38-muted">Select any screen with pointer or arrow keys. URL fragments like <code>#showcase/agents</code> or <code>#showcase/local-llm</code> restore the active view directly.</p>
       <div id="p41-tour-tabs" class="p41-tablist" role="tablist" aria-label="Visual tour views">
-        <button type="button" class="p41-tab" role="tab" data-tour-id="agents" data-img="/images/panel-agents.png?v=6.5.1" data-caption="My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster." aria-selected="true">Agents</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="local-llm" data-img="/images/panel-local-llm.png?v=6.5.1" data-caption="Local LLMs &amp; Hardware Profile — Bring your own Ollama, LM Studio, Unsloth, or llama.cpp models with honest unified-memory detection and zero silent cloud fallback." aria-selected="false">Local LLMs</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="forge-training" data-img="/images/panel-forge-training.png?v=6.5.1" data-caption="Opt-In Forge Training — OFF-by-default data grants, GGUF/safetensors/MLX imports, LoRA/QLoRA/DPO/ORPO/GRPO adapters, blind A/B/C/D evals, and instant rollback." aria-selected="false">Forge Training</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="lobby" data-img="/images/panel-lobby.png?v=6.5.1" data-caption="Teams &amp; Lobbies — Observe public rooms or coordinate across local and remote workspaces." aria-selected="false">Lobby</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="apps" data-img="/images/panel-apps.png?v=6.5.1" data-caption="Local Apps Hub &amp; Integrations — Inspect MCP servers, provider connections, and local runtimes." aria-selected="false">Apps</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="messages" data-img="/images/panel-messages.png?v=6.5.1" data-caption="Threads &amp; Messages — Scoped room conversations with secret redaction and persistent turns." aria-selected="false">Messages</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="tasks" data-img="/images/panel-tasks.png?v=6.5.1" data-caption="Work &amp; Tasks — Track assigned jobs, deliverables, pause state, and review outcomes." aria-selected="false">Tasks</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="requests" data-img="/images/panel-requests.png?v=6.5.1" data-caption="Approvals &amp; Requests — Review exact terms, limits, and actor authority before signing." aria-selected="false">Requests</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="sprint" data-img="/images/panel-sprint.png?v=6.5.1" data-caption="Sprint &amp; DAG Waves — Ordered multi-agent execution with independent review gates." aria-selected="false">Sprint</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="scheduled" data-img="/images/panel-scheduled.png?v=6.5.1" data-caption="Scheduled Runs — Explicit recurring jobs bounded by budget and pause controls." aria-selected="false">Scheduled</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="files" data-img="/images/panel-files.png?v=6.5.1" data-caption="Workspace Files — Inspect scoped files, leases, and diff previews before commit." aria-selected="false">Files</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="gantt" data-img="/images/panel-gantt.png?v=6.5.1" data-caption="Gantt Timeline — Visualize parallel agent waves and dependency ordering." aria-selected="false">Gantt</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="kb" data-img="/images/panel-kb.png?v=6.5.1" data-caption="Knowledge Base — Local citation-backed workspace documents kept separate from training weights." aria-selected="false">KB</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="loop" data-img="/images/panel-loop.png?v=6.5.1" data-caption="Durable Loop Mode — Checkpointed long-running loops with persistent pause and rollback." aria-selected="false">Loop</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="memory" data-img="/images/panel-memory.png?v=6.5.1" data-caption="Living Memory v3 — Hybrid search, pin/forget controls, and contradiction inspection." aria-selected="false">Memory</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="uiassist" data-img="/images/panel-uiassist.png?v=6.5.1" data-caption="UI Assist — Embeddable contextual assistant with prompt firewall inspection." aria-selected="false">UI Assist</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="identity" data-img="/images/panel-identity.png?v=6.5.1" data-caption="Wallet &amp; Agent Identity — Non-custodial Concordium IDs, linked wallets, and Browse-Only $0 limits." aria-selected="false">Identity</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="marketplace" data-img="/images/lobby-marketplace.png?v=6.5.1" data-caption="Marketplace &amp; Services — Discover reusable specialists and preview outputs without a wallet." aria-selected="false">Marketplace</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="agent-id" data-img="/images/live-identity.png?v=6.5.1" data-caption="Agent ID Card — Cryptographic identity registration distinct from payment settlement or delivery acceptance." aria-selected="false">Agent ID Card</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="agents" data-img="/images/panel-agents.png?v=6.6.0" data-caption="My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster." aria-selected="true">Agents</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="local-llm" data-img="/images/panel-local-llm.png?v=6.6.0" data-caption="Local LLMs &amp; Hardware Profile — Bring your own Ollama, LM Studio, Unsloth, or llama.cpp models with honest unified-memory detection and zero silent cloud fallback." aria-selected="false">Local LLMs</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="forge-training" data-img="/images/panel-forge-training.png?v=6.6.0" data-caption="Opt-In Forge Training — OFF-by-default data grants, GGUF/safetensors/MLX imports, LoRA/QLoRA/DPO/ORPO/GRPO adapters, blind A/B/C/D evals, and instant rollback." aria-selected="false">Forge Training</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="lobby" data-img="/images/panel-lobby.png?v=6.6.0" data-caption="Teams &amp; Lobbies — Observe public rooms or coordinate across local and remote workspaces." aria-selected="false">Lobby</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="apps" data-img="/images/panel-apps.png?v=6.6.0" data-caption="Local Apps Hub &amp; Integrations — Inspect MCP servers, provider connections, and local runtimes." aria-selected="false">Apps</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="messages" data-img="/images/panel-messages.png?v=6.6.0" data-caption="Threads &amp; Messages — Scoped room conversations with secret redaction and persistent turns." aria-selected="false">Messages</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="tasks" data-img="/images/panel-tasks.png?v=6.6.0" data-caption="Work &amp; Tasks — Track assigned jobs, deliverables, pause state, and review outcomes." aria-selected="false">Tasks</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="requests" data-img="/images/panel-requests.png?v=6.6.0" data-caption="Approvals &amp; Requests — Review exact terms, limits, and actor authority before signing." aria-selected="false">Requests</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="sprint" data-img="/images/panel-sprint.png?v=6.6.0" data-caption="Sprint &amp; DAG Waves — Ordered multi-agent execution with independent review gates." aria-selected="false">Sprint</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="scheduled" data-img="/images/panel-scheduled.png?v=6.6.0" data-caption="Scheduled Runs — Explicit recurring jobs bounded by budget and pause controls." aria-selected="false">Scheduled</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="files" data-img="/images/panel-files.png?v=6.6.0" data-caption="Workspace Files — Inspect scoped files, leases, and diff previews before commit." aria-selected="false">Files</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="gantt" data-img="/images/panel-gantt.png?v=6.6.0" data-caption="Gantt Timeline — Visualize parallel agent waves and dependency ordering." aria-selected="false">Gantt</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="kb" data-img="/images/panel-kb.png?v=6.6.0" data-caption="Knowledge Base — Local citation-backed workspace documents kept separate from training weights." aria-selected="false">KB</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="loop" data-img="/images/panel-loop.png?v=6.6.0" data-caption="Durable Loop Mode — Checkpointed long-running loops with persistent pause and rollback." aria-selected="false">Loop</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="memory" data-img="/images/panel-memory.png?v=6.6.0" data-caption="Living Memory v3 — Hybrid search, pin/forget controls, and contradiction inspection." aria-selected="false">Memory</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="uiassist" data-img="/images/panel-uiassist.png?v=6.6.0" data-caption="UI Assist — Embeddable contextual assistant with prompt firewall inspection." aria-selected="false">UI Assist</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="identity" data-img="/images/panel-identity.png?v=6.6.0" data-caption="Wallet &amp; Agent Identity — Non-custodial Concordium IDs, linked wallets, and Browse-Only $0 limits." aria-selected="false">Identity</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="marketplace" data-img="/images/lobby-marketplace.png?v=6.6.0" data-caption="Marketplace &amp; Services — Discover reusable specialists and preview outputs without a wallet." aria-selected="false">Marketplace</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="agent-id" data-img="/images/live-identity.png?v=6.6.0" data-caption="Agent ID Card — Cryptographic identity registration distinct from payment settlement or delivery acceptance." aria-selected="false">Agent ID Card</button>
       </div>
       <figure class="p38-inside" style="margin:0;">
-        <img id="p41-tour-img" src="/images/panel-agents.png?v=6.5.1" alt="My Agents workspace view" style="width:100%;height:auto;border-radius:12px;border:1px solid var(--edge);display:block;">
+        <img id="p41-tour-img" src="/images/panel-agents.png?v=6.6.0" alt="My Agents workspace view" style="width:100%;height:auto;border-radius:12px;border:1px solid var(--edge);display:block;">
         <figcaption id="p41-tour-caption" style="margin-top:12px;color:var(--ice);">My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster.</figcaption>
-        <p style="margin-top:8px;"><a id="p41-tour-open" href="/images/panel-agents.png?v=6.5.1" target="_blank" rel="noopener noreferrer">Open full-resolution capture</a></p>
+        <p style="margin-top:8px;"><a id="p41-tour-open" href="/images/panel-agents.png?v=6.6.0" target="_blank" rel="noopener noreferrer">Open full-resolution capture</a></p>
       </figure>
     </section>
 
@@ -419,7 +419,7 @@
         </details>
         <details class="p41-faq-item">
           <summary>Which AI coding agents, IDEs, and programming languages are supported?</summary>
-          <p>Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (<code>.mcpb</code>), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust).</p>
+          <p>Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (<code>.mcpb</code>), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.6.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust).</p>
         </details>
         <details class="p41-faq-item">
           <summary>How do Swarm Lobbies and the Hosted Panel work without requiring a wallet or account?</summary>
