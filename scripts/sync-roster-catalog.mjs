@@ -25,6 +25,7 @@ import {
   SKILL_CATEGORY_MAP,
   SKILL_CATEGORY_META,
 } from './roster-taxonomy.mjs';
+import { harmonizeCardSummary } from './catalog-card-summary.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -274,7 +275,7 @@ function buildWebsiteRosterSection(agents, skills) {
       const badge = COHORT_META[a.cohort]?.badge || 'Engineering';
       const searchBlob = [a.name, a.slug, a.scope, a.cohort, ...a.keywords, ...a.skills].join(' ');
       const tags = (a.skills.length > 0 ? a.skills.slice(0, 3) : a.keywords.slice(0, 3))
-        .map((t) => `<span>${escapeHtml(t)}</span>`)
+        .map((t) => `<button type="button" class="catalog-tag-btn" data-tag="${escapeHtml(t)}" aria-pressed="false">${escapeHtml(t)}</button>`)
         .join('');
       return [
         `        <div class="roster-card" data-cohort="${a.cohort}" data-search="${escapeHtml(searchBlob)}">`,
@@ -282,7 +283,7 @@ function buildWebsiteRosterSection(agents, skills) {
         `            <h4>${escapeHtml(a.name)}</h4>`,
         `            <span class="badge-cohort ${a.cohort}">${escapeHtml(badge)}</span>`,
         `          </div>`,
-        `          <p>${escapeHtml(sanitizeCardCopy(a.scope))}</p>`,
+        `          <p>${escapeHtml(harmonizeCardSummary(sanitizeCardCopy(a.scope), a.slug, 'agent'))}</p>`,
         `          <div class="skills-tags">${tags}</div>`,
         `        </div>`,
       ].join('\n');
@@ -333,7 +334,7 @@ function buildWebsiteSkillsSection(skills) {
       const searchBlob = [s.title, s.slug, s.whenToUse, ...s.keywords, ...s.agents].join(' ');
       const agentTags = s.agents
         .slice(0, 8)
-        .map((a) => `<span>${escapeHtml(a)}</span>`)
+        .map((a) => `<button type="button" class="catalog-tag-btn" data-tag="${escapeHtml(a)}" aria-pressed="false">${escapeHtml(a)}</button>`)
         .join('');
       return [
         `        <div class="skill-card" data-category="${s.category}" data-search="${escapeHtml(searchBlob)}">`,
@@ -342,7 +343,7 @@ function buildWebsiteSkillsSection(skills) {
         `            <span class="badge-skill ${s.category}">${escapeHtml(badge)}</span>`,
         `          </div>`,
         `          <code class="skill-slug">${escapeHtml(s.slug)}</code>`,
-        `          <p>${escapeHtml(sanitizeCardCopy(s.whenToUse))}</p>`,
+        `          <p>${escapeHtml(harmonizeCardSummary(sanitizeCardCopy(s.whenToUse), s.slug, 'skill'))}</p>`,
         `          <div class="skills-tags">${agentTags}</div>`,
         `        </div>`,
       ].join('\n');
