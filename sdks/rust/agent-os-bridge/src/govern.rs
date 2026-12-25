@@ -863,7 +863,7 @@ mod tests {
                 tool.call(i, GovernCallOptions { resource: "x402:pay", spend_usd: 0.30, decision_receipt: None }).is_ok()
             }));
         }
-        let ok_count = handles.into_iter().filter(|h| h.join().unwrap()).count();
+        let ok_count = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
         assert_eq!(ok_count, 3);
         assert_eq!(executed.load(Ordering::SeqCst), 3);
         assert!((ledger.lock().unwrap().spent_usd() - 0.90).abs() < 1e-6);
