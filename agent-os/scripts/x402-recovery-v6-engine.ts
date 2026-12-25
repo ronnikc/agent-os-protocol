@@ -2646,12 +2646,14 @@ export interface V605AuthReuseProfile {
     expectedStatus: number;
     expectedError: string;
     requireRetryAfter: boolean;
+    allowNewChallenge: boolean;
   };
   postSettlement: {
     expectedStatus: number;
     expectedError: string | null;
     requireDoNotAutoRepay: boolean;
     requireNonChargeStatement: boolean;
+    allowNewChallenge: boolean;
     usedPaymentRetentionSeconds: number | null;
     answerRetentionSeconds: number | null;
   };
@@ -2708,6 +2710,7 @@ export function evaluateV605AuthorizationReuse(
     findings.push('extra_execution_violates_v6_05_invariant');
   }
 
+  const hasContradictoryChallenge = given.newChallengeIssued === true && given.observedStatus !== 402;
   let profileBehaviorMatched = false;
   if (given.timingBranch === 'pre_settlement') {
     const statusOk = given.observedStatus === prof.preSettlement.expectedStatus;
@@ -2717,7 +2720,10 @@ export function evaluateV605AuthorizationReuse(
       (typeof given.retryAfterSeconds === 'number' &&
         Number.isInteger(given.retryAfterSeconds) &&
         given.retryAfterSeconds > 0);
-    profileBehaviorMatched = statusOk && errOk && retryOk;
+    const chalOk =
+      !hasContradictoryChallenge &&
+      (prof.preSettlement.allowNewChallenge === true || given.newChallengeIssued !== true);
+    profileBehaviorMatched = statusOk && errOk && retryOk && chalOk;
   } else if (given.timingBranch === 'post_settlement') {
     const statusOk = given.observedStatus === prof.postSettlement.expectedStatus;
     const errOk =
@@ -2725,7 +2731,10 @@ export function evaluateV605AuthorizationReuse(
     const hintOk = !prof.postSettlement.requireDoNotAutoRepay || given.doNotAutoRepay === true;
     const nonChargeOk =
       !prof.postSettlement.requireNonChargeStatement || given.chargedForThisRequest === false;
-    profileBehaviorMatched = statusOk && errOk && hintOk && nonChargeOk;
+    const chalOk =
+      !hasContradictoryChallenge &&
+      (prof.postSettlement.allowNewChallenge === true || given.newChallengeIssued !== true);
+    profileBehaviorMatched = statusOk && errOk && hintOk && nonChargeOk && chalOk;
   } else if (given.timingBranch === 'facilitator_refused_race') {
     if (prof.facilitatorRefusedRaceMappedTo409) {
       profileBehaviorMatched =
@@ -2733,9 +2742,13 @@ export function evaluateV605AuthorizationReuse(
         (given.observedError === 'payment_in_use' || given.observedError === 'payment_already_used') &&
         given.newChallengeIssued !== true;
     } else {
-      profileBehaviorMatched =
-        given.observedStatus === prof.preSettlement.expectedStatus ||
-        given.observedStatus === prof.postSettlement.expectedStatus;
+      const matchedPre =
+        given.observedStatus === prof.preSettlement.expectedStatus &&
+        (prof.preSettlement.allowNewChallenge === true || given.newChallengeIssued !== true);
+      const matchedPost =
+        given.observedStatus === prof.postSettlement.expectedStatus &&
+        (prof.postSettlement.allowNewChallenge === true || given.newChallengeIssued !== true);
+      profileBehaviorMatched = !hasContradictoryChallenge && (matchedPre || matchedPost);
     }
   } else if (given.timingBranch === 'post_retention_expired') {
     profileBehaviorMatched =
@@ -2760,16 +2773,22 @@ export function evaluateV605AuthorizationReuse(
   const hasPointer = typeof given.settlementPointer === 'string' && given.settlementPointer.trim().length > 0;
   const hasNoRepaySignal = given.doNotAutoRepay === true && (hasUsedReason || hasPointer);
 
-  const isBare402Risk =
+  const isSafe409 = given.observedStatus === 409 && hasUsedReason && given.newChallengeIssued !== true;
+  const isSafe402 =
     given.observedStatus === 402 &&
-    (given.newChallengeIssued === true || !hasNoRepaySignal);
-  const isPostRetention402 = given.timingBranch === 'post_retention_expired' && given.observedStatus === 402;
-  const ambiguousFreshSigningRisk = isBare402Risk || isPostRetention402;
+    hasNoRepaySignal &&
+    given.newChallengeIssued !== true &&
+    given.timingBranch !== 'post_retention_expired';
+  const ambiguousFreshSigningRisk = !(isSafe409 || isSafe402);
 
-  if (isPostRetention402) {
+  if (hasContradictoryChallenge) {
+    findings.push(`${given.timingBranch}_contradictory_fresh_challenge_on_non_402_response`);
+  } else if (given.timingBranch === 'post_retention_expired' && given.observedStatus === 402) {
     findings.push('post_retention_fallback_402_may_trigger_fresh_signing');
-  } else if (isBare402Risk) {
-    findings.push('settled_branch_bare_402_may_trigger_fresh_signing_by_status_only_clients');
+  } else if (given.observedStatus === 402 && (given.newChallengeIssued === true || !hasNoRepaySignal)) {
+    findings.push(`${given.timingBranch}_bare_402_may_trigger_fresh_signing_by_status_only_clients`);
+  } else if (ambiguousFreshSigningRisk) {
+    findings.push(`${given.timingBranch}_ambiguous_response_may_trigger_fresh_signing`);
   }
 
   let clientSigningSafety:
@@ -2779,11 +2798,9 @@ export function evaluateV605AuthorizationReuse(
     | 'unsafe_extra_settlement_or_execution';
   if (!zeroAdditionalSettlementPassed || !zeroAdditionalExecutionPassed) {
     clientSigningSafety = 'unsafe_extra_settlement_or_execution';
-  } else if (ambiguousFreshSigningRisk) {
-    clientSigningSafety = 'ambiguous_may_trigger_fresh_signing';
-  } else if (given.observedStatus === 409 && hasUsedReason && given.newChallengeIssued !== true) {
+  } else if (isSafe409) {
     clientSigningSafety = 'safe_non_402_conflict';
-  } else if (given.observedStatus === 402 && hasNoRepaySignal && given.newChallengeIssued !== true) {
+  } else if (isSafe402) {
     clientSigningSafety = 'safe_with_explicit_no_repay_signal';
   } else {
     clientSigningSafety = 'ambiguous_may_trigger_fresh_signing';
@@ -2797,8 +2814,7 @@ export function evaluateV605AuthorizationReuse(
     zeroAdditionalSettlementPassed,
     zeroAdditionalExecutionPassed,
     profileBehaviorMatched,
-    ambiguousFreshSigningRisk:
-      clientSigningSafety === 'ambiguous_may_trigger_fresh_signing',
+    ambiguousFreshSigningRisk,
     clientSigningSafety,
     findings,
   };
@@ -2822,8 +2838,10 @@ export function evaluateProvisionalRecheckLifecycle(given: {
   transactionHash?: string | null;
   buyerReturned?: boolean;
 }): {
+  chronologyValid: boolean;
+  chronologyErrors: string[];
   initialElapsedSeconds: number;
-  initialVerdict: 'paid_provisional' | 'paid';
+  initialVerdict: 'paid_provisional' | 'paid' | 'unresolved';
   marginEndsAtSec: number;
   expectedDecideBySec: number;
   decisionDeadlinePassed: boolean;
@@ -2844,32 +2862,107 @@ export function evaluateProvisionalRecheckLifecycle(given: {
     transactionHash: string | null;
   }>;
 } {
+  const chronologyErrors: string[] = [];
+  const coreValid =
+    Number.isInteger(given.eventBlock) &&
+    given.eventBlock > 0 &&
+    Number.isInteger(given.servedAtBlock) &&
+    given.servedAtBlock > 0 &&
+    Number.isInteger(given.eventBlockTime) &&
+    given.eventBlockTime > 0 &&
+    Number.isInteger(given.servedBlockTime) &&
+    given.servedBlockTime > 0 &&
+    Number.isInteger(given.marginSeconds) &&
+    given.marginSeconds > 0 &&
+    Number.isInteger(given.decideByOffsetAfterMarginSec) &&
+    given.decideByOffsetAfterMarginSec > 0 &&
+    Number.isInteger(given.recheckObservedAtSec) &&
+    given.recheckObservedAtSec > 0;
+  if (!coreValid) {
+    chronologyErrors.push('invalid_nonpositive_or_noninteger_chronology_field');
+  }
+
   const initialElapsedSeconds = given.servedBlockTime - given.eventBlockTime;
+  if (given.servedAtBlock < given.eventBlock) {
+    chronologyErrors.push('served_block_precedes_event_block');
+  }
+  if (initialElapsedSeconds < 0) {
+    chronologyErrors.push('negative_initial_elapsed_time');
+  }
+  if (given.servedAtBlock === given.eventBlock && given.servedBlockTime !== given.eventBlockTime) {
+    chronologyErrors.push('same_block_timestamp_mismatch_event_vs_served');
+  }
+  if (given.recheckObservedAtSec < given.servedBlockTime) {
+    chronologyErrors.push('recheck_observation_precedes_served_time');
+  }
+  const initialChronologyValid = chronologyErrors.length === 0;
+
+  const hasRecheckBlock = typeof given.recheckBlock === 'number' && Number.isInteger(given.recheckBlock);
+  const hasRecheckTime = typeof given.recheckBlockTime === 'number' && Number.isInteger(given.recheckBlockTime);
+  if (given.recheckBlock !== null) {
+    if (!hasRecheckBlock || (given.recheckBlock as number) <= 0) {
+      chronologyErrors.push('invalid_recheck_block');
+    } else {
+      if ((given.recheckBlock as number) < given.servedAtBlock) {
+        chronologyErrors.push('recheck_block_precedes_served_block');
+      }
+      if ((given.recheckBlock as number) < given.eventBlock) {
+        chronologyErrors.push('recheck_block_precedes_event_block');
+      }
+    }
+  }
+  if (given.recheckBlockTime !== null) {
+    if (!hasRecheckTime || (given.recheckBlockTime as number) <= 0) {
+      chronologyErrors.push('invalid_recheck_block_time');
+    } else {
+      if ((given.recheckBlockTime as number) < given.servedBlockTime) {
+        chronologyErrors.push('recheck_timestamp_precedes_served_timestamp');
+      }
+      if ((given.recheckBlockTime as number) < given.eventBlockTime) {
+        chronologyErrors.push('negative_recheck_elapsed_time');
+      }
+      if (given.recheckObservedAtSec < (given.recheckBlockTime as number)) {
+        chronologyErrors.push('recheck_observation_precedes_recheck_block_time');
+      }
+    }
+  }
+  if (hasRecheckBlock && hasRecheckTime) {
+    if (given.recheckBlock === given.servedAtBlock && given.recheckBlockTime !== given.servedBlockTime) {
+      chronologyErrors.push('same_block_timestamp_mismatch_served_vs_recheck');
+    }
+    if (given.recheckBlock === given.eventBlock && given.recheckBlockTime !== given.eventBlockTime) {
+      chronologyErrors.push('same_block_timestamp_mismatch_event_vs_recheck');
+    }
+  }
+  const chronologyValid = chronologyErrors.length === 0;
+
   const initialMarginMet =
-    given.marginRule === 'more_than'
+    initialChronologyValid &&
+    (given.marginRule === 'more_than'
       ? initialElapsedSeconds > given.marginSeconds
-      : initialElapsedSeconds >= given.marginSeconds;
-  const initialVerdict: 'paid_provisional' | 'paid' = initialMarginMet ? 'paid' : 'paid_provisional';
+      : initialElapsedSeconds >= given.marginSeconds);
+  const initialVerdict: 'paid_provisional' | 'paid' | 'unresolved' = !initialChronologyValid
+    ? 'unresolved'
+    : initialMarginMet
+      ? 'paid'
+      : 'paid_provisional';
   const marginEndsAtSec = given.eventBlockTime + given.marginSeconds;
   const expectedDecideBySec = marginEndsAtSec + given.decideByOffsetAfterMarginSec;
   const decisionDeadlinePassed = given.recheckObservedAtSec > expectedDecideBySec;
 
   const validBlockOrder =
-    typeof given.recheckBlock === 'number' &&
-    Number.isInteger(given.recheckBlock) &&
-    given.recheckBlock > 0 &&
-    Number.isInteger(given.servedAtBlock) &&
-    given.servedAtBlock > 0 &&
-    Number.isInteger(given.eventBlock) &&
-    given.eventBlock > 0 &&
+    chronologyValid &&
+    hasRecheckBlock &&
+    (given.recheckBlock as number) > 0 &&
     given.eventBlock <= given.servedAtBlock &&
-    given.servedAtBlock <= given.recheckBlock;
-  const recheckElapsedSeconds =
-    typeof given.recheckBlockTime === 'number' && Number.isInteger(given.recheckBlockTime)
-      ? given.recheckBlockTime - given.eventBlockTime
-      : null;
+    given.servedAtBlock <= (given.recheckBlock as number);
+  const recheckElapsedSeconds = hasRecheckTime
+    ? (given.recheckBlockTime as number) - given.eventBlockTime
+    : null;
   const recheckMarginMet =
+    chronologyValid &&
     recheckElapsedSeconds !== null &&
+    recheckElapsedSeconds >= 0 &&
     (given.marginRule === 'more_than'
       ? recheckElapsedSeconds > given.marginSeconds
       : recheckElapsedSeconds >= given.marginSeconds);
@@ -2878,7 +2971,10 @@ export function evaluateProvisionalRecheckLifecycle(given: {
   let appendedVerdict: 'pending' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
   let secondHeaderEmitted = true;
 
-  if (!given.readComplete) {
+  if (!chronologyValid) {
+    appendedVerdict = 'unresolved';
+    secondHeaderEmitted = true;
+  } else if (!given.readComplete) {
     // Cut-short / incomplete read decides NOTHING before decide-by; after decide-by it MUST NOT remain pending!
     if (decisionDeadlinePassed) {
       appendedVerdict = 'unresolved';
@@ -2892,12 +2988,17 @@ export function evaluateProvisionalRecheckLifecycle(given: {
   } else if (given.recheckResult === 'confirmed') {
     appendedVerdict = validBlockOrder && recheckMarginMet && hasTx ? 'paid_confirmed' : 'unresolved';
   } else if (given.recheckResult === 'vanished_with_evidence') {
-    appendedVerdict = validBlockOrder && recheckElapsedSeconds !== null && recheckElapsedSeconds >= 0 ? 'settlement_vanished' : 'unresolved';
+    appendedVerdict =
+      validBlockOrder && recheckElapsedSeconds !== null && recheckElapsedSeconds >= 0
+        ? 'settlement_vanished'
+        : 'unresolved';
   } else {
     appendedVerdict = 'unresolved';
   }
 
   return {
+    chronologyValid,
+    chronologyErrors,
     initialElapsedSeconds,
     initialVerdict,
     marginEndsAtSec,
@@ -2922,8 +3023,8 @@ export function evaluateProvisionalRecheckLifecycle(given: {
       },
       {
         mark: appendedVerdict,
-        block: given.readComplete ? given.recheckBlock : null,
-        blockTimeSec: given.readComplete ? given.recheckBlockTime : null,
+        block: given.readComplete && chronologyValid ? given.recheckBlock : null,
+        blockTimeSec: given.readComplete && chronologyValid ? given.recheckBlockTime : null,
         observedAtSec: given.recheckObservedAtSec,
         decideBySec: expectedDecideBySec,
         transactionHash: appendedVerdict === 'paid_confirmed' && hasTx ? given.transactionHash! : null,
@@ -3216,6 +3317,15 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
   }
   if (typeof record.scope !== 'string' || record.scope.trim() === '') {
     errors.push('missing_scope');
+  } else {
+    const scopeTrimmed = record.scope.trim();
+    const verdictTrimmed = (record.verdict ?? '').trim();
+    if (
+      scopeTrimmed.toLowerCase().startsWith('service:') ||
+      (verdictTrimmed !== '' && !scopeTrimmed.includes(verdictTrimmed))
+    ) {
+      errors.push('scope_must_be_verdict_scoped_and_match_verdict');
+    }
   }
   if (typeof record.asOfUtc !== 'string' || !ISO_UTC_RE.test(record.asOfUtc)) {
     errors.push('missing_or_invalid_as_of_utc');
@@ -3265,6 +3375,8 @@ export function evaluateVerdictDefinitionChangeReset(given: {
 }): {
   valid: boolean;
   definitionChanged: boolean;
+  serviceVersionChanged: boolean;
+  scopeChanged: boolean;
   resetRequired: boolean;
   resetApplied: boolean;
   staleCountCarryoverRejected: boolean;
@@ -3274,35 +3386,67 @@ export function evaluateVerdictDefinitionChangeReset(given: {
   const nextEval = evaluateVerdictEvidenceGrade(given.next);
   const errors = [...priorEval.errors, ...nextEval.errors];
 
+  const verdictChanged = given.prior.verdict !== given.next.verdict;
+  if (verdictChanged) {
+    errors.push('verdict_mismatch_across_reset_transition');
+  }
+
   const definitionChanged =
     given.prior.verdictDefinitionVersion !== given.next.verdictDefinitionVersion ||
+    given.prior.profileId !== given.next.profileId ||
     given.prior.profileVersion !== given.next.profileVersion;
-  const resetRequired = definitionChanged;
+  const serviceVersionChanged = given.prior.serviceVersion !== given.next.serviceVersion;
+  const scopeChanged = given.prior.scope !== given.next.scope;
+  const resetRequired = definitionChanged || serviceVersionChanged || scopeChanged;
+
   const newSightings = given.newLiveSightingsUnderNewDefinition ?? 0;
+  const validNewSightings = Number.isInteger(newSightings) && newSightings >= 0;
+  if (!validNewSightings) {
+    errors.push('invalid_new_live_sightings_under_new_definition');
+  }
 
   let staleCountCarryoverRejected = false;
   let resetApplied = false;
 
-  if (definitionChanged) {
-    if (
-      given.carriedPriorCount === true ||
-      (nextEval.effectiveGrade === 'live_observed' && newSightings < 1)
-    ) {
+  if (resetRequired) {
+    const liveMismatch =
+      nextEval.effectiveGrade === 'live_observed' &&
+      (!validNewSightings || newSightings < 1 || nextEval.effectiveLiveCount !== newSightings);
+    const testOnlyMismatch =
+      nextEval.effectiveGrade === 'test_only' &&
+      (nextEval.effectiveLiveCount !== 0 || newSightings !== 0);
+    const unknownMismatch =
+      nextEval.effectiveGrade === 'unknown' &&
+      (nextEval.effectiveLiveCount !== null || newSightings !== 0);
+
+    if (given.carriedPriorCount === true || liveMismatch || testOnlyMismatch || unknownMismatch) {
       staleCountCarryoverRejected = true;
-      errors.push('stale_live_count_carryover_across_definition_change_forbidden');
+      errors.push(
+        liveMismatch
+          ? 'live_count_does_not_match_new_observations_after_reset'
+          : 'stale_live_count_carryover_across_isolation_boundary_forbidden',
+      );
     } else if (
-      (nextEval.effectiveGrade === 'test_only' && nextEval.effectiveLiveCount === 0) ||
-      (nextEval.effectiveGrade === 'unknown' && nextEval.effectiveLiveCount === null)
+      nextEval.valid &&
+      !verdictChanged &&
+      ((nextEval.effectiveGrade === 'test_only' && nextEval.effectiveLiveCount === 0 && newSightings === 0) ||
+        (nextEval.effectiveGrade === 'unknown' && nextEval.effectiveLiveCount === null && newSightings === 0) ||
+        (nextEval.effectiveGrade === 'live_observed' &&
+          newSightings >= 1 &&
+          nextEval.effectiveLiveCount === newSightings))
     ) {
       resetApplied = true;
-    } else if (nextEval.effectiveGrade === 'live_observed' && newSightings >= 1 && nextEval.effectiveLiveCount === newSightings) {
-      resetApplied = true;
+    } else {
+      staleCountCarryoverRejected = true;
+      errors.push('invalid_post_reset_evidence_record');
     }
   }
 
   return {
     valid: errors.length === 0,
     definitionChanged,
+    serviceVersionChanged,
+    scopeChanged,
     resetRequired,
     resetApplied,
     staleCountCarryoverRejected,
@@ -3341,9 +3485,51 @@ export interface TransportParityInput {
   buyerReceiptIndependentlySigned?: boolean;
 }
 
-export function evaluateTransportParityCase(given: TransportParityInput): {
+const EXPECTED_HTTP_STATUS_BY_SCENARIO: Record<TransportParityInput['scenarioKind'], number> = {
+  in_use_reuse: 409,
+  already_used_reuse: 409,
+  interrupted_delivery_recovery: 200,
+  existing_task_recovery: 200,
+  delivery_pending_bounded: 202,
+};
+
+export interface TransportParityRule {
+  usesHttpStatus: boolean;
+  expectedStatusByScenario: Record<string, number> | null;
+  requireExplanatoryPlainMessage: boolean;
+}
+
+const DEFAULT_TRANSPORT_RULES: Record<TransportParityInput['transport'], TransportParityRule> = {
+  http: {
+    usesHttpStatus: true,
+    expectedStatusByScenario: EXPECTED_HTTP_STATUS_BY_SCENARIO,
+    requireExplanatoryPlainMessage: true,
+  },
+  mcp: {
+    usesHttpStatus: false,
+    expectedStatusByScenario: null,
+    requireExplanatoryPlainMessage: true,
+  },
+  mpp: {
+    usesHttpStatus: true,
+    expectedStatusByScenario: EXPECTED_HTTP_STATUS_BY_SCENARIO,
+    requireExplanatoryPlainMessage: true,
+  },
+  a2a: {
+    usesHttpStatus: true,
+    expectedStatusByScenario: EXPECTED_HTTP_STATUS_BY_SCENARIO,
+    requireExplanatoryPlainMessage: true,
+  },
+};
+
+export function evaluateTransportParityCase(
+  given: TransportParityInput,
+  transportRules?: Record<string, TransportParityRule>,
+): {
   transport: string;
   scenarioKind: string;
+  transportStatusValid: boolean;
+  messagePreserved: boolean;
   reasonPreserved: boolean;
   autoRepayPrevented: boolean;
   existingTaskRecovered: boolean | null;
@@ -3359,8 +3545,66 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
   findings: string[];
 } {
   const findings: string[] = [];
+  const rule = transportRules?.[given.transport] ?? DEFAULT_TRANSPORT_RULES[given.transport];
+  assert.ok(rule, `Missing declared transport parity rule for ${given.transport}`);
 
-  // 1. Strict 4-way evidence separation (settlement, execution, delivery, buyer receipt NEVER collapsed)
+  // 1. Declared transport-specific status validation (MCP has no HTTP status; HTTP/MPP/A2A require exact scenario status)
+  let transportStatusValid = false;
+  if (!rule.usesHttpStatus) {
+    transportStatusValid = given.httpStatus === null;
+  } else {
+    const expectedStatus = rule.expectedStatusByScenario?.[given.scenarioKind];
+    transportStatusValid =
+      typeof expectedStatus === 'number' &&
+      typeof given.httpStatus === 'number' &&
+      Number.isInteger(given.httpStatus) &&
+      given.httpStatus === expectedStatus;
+  }
+  if (!transportStatusValid) {
+    findings.push(`${given.transport}_unexpected_status_${String(given.httpStatus)}_for_${given.scenarioKind}`);
+  }
+
+  // 2. Explanatory plain-message validation (non-empty, non-opaque, scenario-relevant explanation)
+  const trimmedMsg = typeof given.plainMessage === 'string' ? given.plainMessage.trim() : '';
+  const msgLower = trimmedMsg.toLowerCase();
+  const isOpaqueGenericMsg =
+    trimmedMsg.length < 16 ||
+    msgLower === 'settlement failed' ||
+    msgLower === 'payment failed' ||
+    msgLower === 'error' ||
+    msgLower === 'failed';
+  let messagePreserved = !rule.requireExplanatoryPlainMessage || !isOpaqueGenericMsg;
+  if (rule.requireExplanatoryPlainMessage && messagePreserved) {
+    if (given.scenarioKind === 'in_use_reuse') {
+      messagePreserved =
+        msgLower.includes('in use') ||
+        msgLower.includes('in-use') ||
+        msgLower.includes('in flight') ||
+        msgLower.includes('in-flight') ||
+        msgLower.includes('retry') ||
+        msgLower.includes('wait');
+    } else if (given.scenarioKind === 'already_used_reuse') {
+      messagePreserved =
+        msgLower.includes('already used') ||
+        msgLower.includes('already-used') ||
+        msgLower.includes('nothing was charged') ||
+        msgLower.includes('nothing charged') ||
+        msgLower.includes('do not re-sign') ||
+        msgLower.includes('do not resign') ||
+        msgLower.includes('new purchase without');
+    } else if (given.scenarioKind === 'delivery_pending_bounded') {
+      messagePreserved =
+        msgLower.includes('pending') ||
+        msgLower.includes('in progress') ||
+        msgLower.includes('deadline') ||
+        msgLower.includes('poll');
+    }
+  }
+  if (!messagePreserved) {
+    findings.push(`${given.transport}_missing_or_opaque_explanatory_message`);
+  }
+
+  // 3. Strict 4-way evidence separation (settlement, execution, delivery, buyer receipt NEVER collapsed)
   let evidenceSeparationValid = true;
   if (given.buyerReceiptEvidence === 'verified_independent' && given.buyerReceiptIndependentlySigned !== true) {
     evidenceSeparationValid = false;
@@ -3371,7 +3615,7 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
     findings.push('delivery_recorded_without_separate_settlement_and_execution_evidence');
   }
 
-  // 2. Reason preservation across HTTP, MCP, MPP, A2A
+  // 4. Reason preservation across HTTP, MCP, MPP, A2A
   let reasonPreserved = false;
   let existingTaskRecovered: boolean | null = null;
   let bindingsKeptSeparate = true;
@@ -3400,7 +3644,12 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
       );
     }
   } else if (given.scenarioKind === 'interrupted_delivery_recovery') {
+    const recoveryReasonOk =
+      given.machineReason === null ||
+      given.machineReason === '' ||
+      given.machineReason === 'replayed_stored_artifact';
     reasonPreserved =
+      recoveryReasonOk &&
       given.additionalSettlements === 0 &&
       given.additionalHandlerRuns === 0 &&
       !given.newChallengeIssued &&
@@ -3417,7 +3666,12 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
     bindingsKeptSeparate =
       typeof given.requestBindingVerified === 'boolean' &&
       typeof given.deliveryReceiptBindingVerified === 'boolean';
+    const recoveryReasonOk =
+      given.machineReason === null ||
+      given.machineReason === '' ||
+      given.machineReason === 'recovered_existing_task';
     reasonPreserved =
+      recoveryReasonOk &&
       existingTaskRecovered &&
       bindingsKeptSeparate &&
       given.requestBindingVerified === true &&
@@ -3453,6 +3707,8 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
   }
 
   const passed =
+    transportStatusValid &&
+    messagePreserved &&
     reasonPreserved &&
     autoRepayPrevented &&
     evidenceSeparationValid &&
@@ -3464,6 +3720,8 @@ export function evaluateTransportParityCase(given: TransportParityInput): {
   return {
     transport: given.transport,
     scenarioKind: given.scenarioKind,
+    transportStatusValid,
+    messagePreserved,
     reasonPreserved,
     autoRepayPrevented,
     existingTaskRecovered,

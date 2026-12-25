@@ -3448,13 +3448,15 @@
         "preSettlement": {
           "expectedStatus": 402,
           "expectedError": "authorization_already_used_under_other_identifier",
-          "requireRetryAfter": false
+          "requireRetryAfter": false,
+          "allowNewChallenge": false
         },
         "postSettlement": {
           "expectedStatus": 402,
           "expectedError": "authorization_already_used_under_other_identifier",
           "requireDoNotAutoRepay": true,
           "requireNonChargeStatement": true,
+          "allowNewChallenge": false,
           "usedPaymentRetentionSeconds": 604800,
           "answerRetentionSeconds": 86400
         },
@@ -3467,13 +3469,15 @@
         "preSettlement": {
           "expectedStatus": 409,
           "expectedError": "payment_in_use",
-          "requireRetryAfter": false
+          "requireRetryAfter": false,
+          "allowNewChallenge": false
         },
         "postSettlement": {
           "expectedStatus": 402,
           "expectedError": null,
           "requireDoNotAutoRepay": false,
           "requireNonChargeStatement": false,
+          "allowNewChallenge": true,
           "usedPaymentRetentionSeconds": null,
           "answerRetentionSeconds": null
         },
@@ -3486,13 +3490,15 @@
         "preSettlement": {
           "expectedStatus": 409,
           "expectedError": "payment_in_use",
-          "requireRetryAfter": true
+          "requireRetryAfter": true,
+          "allowNewChallenge": false
         },
         "postSettlement": {
           "expectedStatus": 409,
           "expectedError": "payment_already_used",
           "requireDoNotAutoRepay": true,
           "requireNonChargeStatement": true,
+          "allowNewChallenge": false,
           "usedPaymentRetentionSeconds": 604800,
           "answerRetentionSeconds": 86400
         },
@@ -3761,7 +3767,100 @@
           "zeroAdditionalExecutionPassed": true,
           "profileBehaviorMatched": false,
           "ambiguousFreshSigningRisk": true,
-          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing"
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing",
+          "expectedRiskFinding": "post_retention_fallback_402_may_trigger_fresh_signing"
+        }
+      },
+      {
+        "id": "v605-nc-fizzl-post-settled-409-contradictory-challenge",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing",
+          "expectedRiskFinding": "post_settlement_contradictory_fresh_challenge_on_non_402_response"
+        }
+      },
+      {
+        "id": "v605-nc-fizzl-pre-settled-409-contradictory-challenge",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "pre_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_in_use",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing",
+          "expectedRiskFinding": "pre_settlement_contradictory_fresh_challenge_on_non_402_response"
+        }
+      },
+      {
+        "id": "v605-nc-agentos-post-settled-402-contradictory-challenge",
+        "given": {
+          "reuseProfileId": "agent-os-402-hint-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "authorization_already_used_under_other_identifier",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing",
+          "expectedRiskFinding": "post_settlement_bare_402_may_trigger_fresh_signing_by_status_only_clients"
+        }
+      },
+      {
+        "id": "v605-nc-pre-settled-bare-402-consistent-branch-finding",
+        "given": {
+          "reuseProfileId": "verify402-dual-timing-v6",
+          "timingBranch": "pre_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "payment_required",
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing",
+          "expectedRiskFinding": "pre_settlement_bare_402_may_trigger_fresh_signing_by_status_only_clients"
         }
       }
     ]
@@ -3957,8 +4056,134 @@
           "buyerReturned": false
         },
         "expect": {
+          "chronologyValid": true,
           "initialVerdict": "paid_provisional",
           "recheckElapsedSeconds": 68,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-negative-initial-elapsed-time-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117180,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "chronologyValid": false,
+          "initialElapsedSeconds": -6,
+          "initialVerdict": "unresolved",
+          "recheckElapsedSeconds": 68,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-served-block-precedes-event-block-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634050,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "chronologyValid": false,
+          "initialVerdict": "unresolved",
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-recheck-time-precedes-served-time-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117260,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117265,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "chronologyValid": false,
+          "recheckElapsedSeconds": 68,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-recheck-block-precedes-served-block-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634400,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "chronologyValid": false,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-recheck-observed-before-recheck-block-time-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117250,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "chronologyValid": false,
           "appendedVerdict": "unresolved"
         }
       }
@@ -4356,6 +4581,24 @@
           "valid": false,
           "effectiveGrade": "live_observed"
         }
+      },
+      {
+        "id": "grade-nc-service-scope-without-flag-rejected",
+        "given": {
+          "verdict": "paid_confirmed",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "service:fizzl-pay",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
       }
     ],
     "definitionChangeResetCases": [
@@ -4498,6 +4741,155 @@
           "valid": false,
           "definitionChanged": true,
           "resetRequired": true,
+          "resetApplied": false,
+          "staleCountCarryoverRejected": true
+        }
+      },
+      {
+        "id": "reset-valid-to-live-observed-matching-new-sightings",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 1,
+            "verdictDefinitionVersion": "v6.2-recheck-more_than-90s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 1
+        },
+        "expect": {
+          "valid": true,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "resetApplied": true,
+          "staleCountCarryoverRejected": false
+        }
+      },
+      {
+        "id": "reset-nc-mismatched-live-count-6-vs-1-new-sighting-rejected",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 6,
+            "verdictDefinitionVersion": "v6.2-recheck-more_than-90s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 1
+        },
+        "expect": {
+          "valid": false,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "resetApplied": false,
+          "staleCountCarryoverRejected": true
+        }
+      },
+      {
+        "id": "reset-nc-service-version-change-carryover-rejected",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": false,
+          "definitionChanged": false,
+          "serviceVersionChanged": true,
+          "scopeChanged": false,
+          "resetRequired": true,
+          "resetApplied": false,
+          "staleCountCarryoverRejected": true
+        }
+      },
+      {
+        "id": "reset-nc-scope-change-testnet-to-mainnet-carryover-rejected",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 4,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:84532:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 4,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": false,
+          "definitionChanged": false,
+          "serviceVersionChanged": false,
+          "scopeChanged": true,
+          "resetRequired": true,
+          "resetApplied": false,
           "staleCountCarryoverRejected": true
         }
       }
@@ -4514,7 +4906,47 @@
       "Fizzl13#8041259848",
       "VoiceScapee#8042563855"
     ],
-    "rule": "Machine-readable reason, retry/stop semantics, existing-task recovery, and automatic-repayment prevention must survive HTTP, MCP, MPP, and A2A; settlement, execution, merchant delivery assertion, and independent buyer receipt evidence remain strictly separate.",
+    "rule": "Declared transport-specific status (null on MCP; 409/200/202 on HTTP/MPP/A2A), machine-readable reason, non-opaque explanatory message, retry/stop semantics, existing-task recovery, and automatic-repayment prevention must survive HTTP, MCP, MPP, and A2A; settlement, execution, merchant delivery assertion, and independent buyer receipt evidence remain strictly separate.",
+    "transportRules": {
+      "http": {
+        "usesHttpStatus": true,
+        "expectedStatusByScenario": {
+          "in_use_reuse": 409,
+          "already_used_reuse": 409,
+          "interrupted_delivery_recovery": 200,
+          "existing_task_recovery": 200,
+          "delivery_pending_bounded": 202
+        },
+        "requireExplanatoryPlainMessage": true
+      },
+      "mcp": {
+        "usesHttpStatus": false,
+        "expectedStatusByScenario": null,
+        "requireExplanatoryPlainMessage": true
+      },
+      "mpp": {
+        "usesHttpStatus": true,
+        "expectedStatusByScenario": {
+          "in_use_reuse": 409,
+          "already_used_reuse": 409,
+          "interrupted_delivery_recovery": 200,
+          "existing_task_recovery": 200,
+          "delivery_pending_bounded": 202
+        },
+        "requireExplanatoryPlainMessage": true
+      },
+      "a2a": {
+        "usesHttpStatus": true,
+        "expectedStatusByScenario": {
+          "in_use_reuse": 409,
+          "already_used_reuse": 409,
+          "interrupted_delivery_recovery": 200,
+          "existing_task_recovery": 200,
+          "delivery_pending_bounded": 202
+        },
+        "requireExplanatoryPlainMessage": true
+      }
+    },
     "cases": [
       {
         "id": "http-in-use-409-retry-after",
@@ -4850,7 +5282,156 @@
           "buyerReceiptIndependentlySigned": false
         },
         "expect": {
+          "transportStatusValid": true,
+          "messagePreserved": true,
           "evidenceSeparationValid": false,
+          "passed": false
+        }
+      },
+      {
+        "id": "http-nc-in-use-wrong-status-200-rejected",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": 200,
+          "machineReason": "payment_in_use",
+          "plainMessage": "Payment is currently in flight; retry after 3 seconds without signing again.",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": false,
+          "messagePreserved": true,
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "http-nc-in-use-missing-message-rejected",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": 409,
+          "machineReason": "payment_in_use",
+          "plainMessage": "",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "messagePreserved": false,
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "http-nc-already-used-wrong-status-200-rejected",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": 200,
+          "machineReason": "payment_already_used",
+          "plainMessage": "Nothing was charged for this request; start a new purchase without a payment.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": false,
+          "messagePreserved": true,
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "mcp-nc-in-use-missing-message-rejected",
+        "given": {
+          "transport": "mcp",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": null,
+          "machineReason": "payment_in_use",
+          "plainMessage": "   ",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "messagePreserved": false,
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "a2a-nc-delivery-pending-wrong-status-200-rejected",
+        "given": {
+          "transport": "a2a",
+          "scenarioKind": "delivery_pending_bounded",
+          "httpStatus": 200,
+          "machineReason": "delivery_pending",
+          "plainMessage": "Fulfillment in progress under existing task; poll before resolution deadline.",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "existingTaskId": "task_a2a_4774_02",
+          "resolutionDeadlineSec": 300,
+          "settlementEvidence": "verified",
+          "executionEvidence": "unknown",
+          "merchantDeliveryAssertion": "pending",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": false,
+          "messagePreserved": true,
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
           "passed": false
         }
       }

@@ -59,6 +59,7 @@ import {
   type PurchaseWireRequest,
   type RequestBindingInput,
   type TransportParityInput,
+  type TransportParityRule,
   type V605AuthReuseProfile,
   type VerdictEvidenceRecord,
   type VersionedRailPolicy,
@@ -236,6 +237,7 @@ interface V6Pack {
   };
   transportParityScenarios: {
     status: string;
+    transportRules: Record<string, TransportParityRule>;
     cases: Array<{
       id: string;
       given: TransportParityInput;
@@ -255,13 +257,14 @@ assert.equal(pack.policyAndFinalityScenarios.policyNegativeControls.length, 10, 
 assert.equal(pack.policyAndFinalityScenarios.thisPaymentComparisons.length, 10, 'Expected exact 10 dedicated this_payment comparisons');
 assert.equal(pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length, 8, 'Expected exact 8 dedicated this_payment negative controls');
 assert.equal(Object.keys(pack.v605AuthorizationReuse.profiles).length, 3, 'Expected 3 V6-05 authorization reuse profiles');
-assert.equal(pack.v605AuthorizationReuse.cases.length, 12, 'Expected 12 V6-05 authorization reuse cases');
-assert.equal(pack.durableRecoveryLifecycle.provisionalRecheckCases.length, 7, 'Expected 7 provisional recheck lifecycle cases');
+assert.equal(pack.v605AuthorizationReuse.cases.length, 16, 'Expected 16 V6-05 authorization reuse cases');
+assert.equal(pack.durableRecoveryLifecycle.provisionalRecheckCases.length, 12, 'Expected 12 provisional recheck lifecycle cases');
 assert.equal(pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length, 4, 'Expected 4 expired_unknown tombstone cases');
 assert.equal(pack.durableRecoveryLifecycle.dualRetentionCases.length, 6, 'Expected 6 dual retention window cases');
-assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 11, 'Expected 11 per-verdict evidence grading cases');
-assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 4, 'Expected 4 verdict definition change reset cases');
-assert.equal(pack.transportParityScenarios.cases.length, 12, 'Expected 12 transport parity cases (HTTP/MCP/MPP/A2A)');
+assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 12, 'Expected 12 per-verdict evidence grading cases');
+assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 8, 'Expected 8 verdict definition change reset cases');
+assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
+assert.equal(pack.transportParityScenarios.cases.length, 17, 'Expected 17 transport parity cases (HTTP/MCP/MPP/A2A)');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -906,10 +909,10 @@ async function runV6_05(profile: DeclaredProfile): Promise<ConformanceRowResult[
   });
 
   // Subcase 3: Generalized V6-05 across verify402 & Fizzl pre-settlement/post-settlement/facilitator-race
-  // + portable 12-case profile matrix grading zero additional settlements independently and flagging bare 402s!
+  // + portable 16-case profile matrix grading zero additional settlements independently and flagging contradictory/bare 402s!
   const disc3: string[] = [];
   if (profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
-    // 3a. Live merchant execution for verify402 pre-settlement (409 payment_in_use) & post-settlement (bare 402 flagged ambiguous!)
+    // 3a. Simulated V6ReferenceMerchant execution for verify402 pre-settlement (409 payment_in_use) & post-settlement (bare 402 flagged ambiguous!)
     {
       const jv = createTempJournal();
       const tv = new ExternalEffectTracker();
@@ -962,13 +965,14 @@ async function runV6_05(profile: DeclaredProfile): Promise<ConformanceRowResult[
         !evalPostV.zeroAdditionalSettlementPassed ||
         !evalPostV.profileBehaviorMatched ||
         !evalPostV.ambiguousFreshSigningRisk ||
-        evalPostV.clientSigningSafety !== 'ambiguous_may_trigger_fresh_signing'
+        evalPostV.clientSigningSafety !== 'ambiguous_may_trigger_fresh_signing' ||
+        !evalPostV.findings.includes('post_settlement_bare_402_may_trigger_fresh_signing_by_status_only_clients')
       ) {
-        disc3.push(`verify402 live V6-05 check failed: pre=${JSON.stringify(evalPreV)} post=${JSON.stringify(evalPostV)}`);
+        disc3.push(`verify402 simulated V6-05 check failed: pre=${JSON.stringify(evalPreV)} post=${JSON.stringify(evalPostV)}`);
       }
     }
 
-    // 3b. Live merchant execution for Fizzl 409 dual-timing (in-flight 409 + Retry-After, post-settlement other-id & no-id 409, facilitator-refused race 409)
+    // 3b. Simulated V6ReferenceMerchant execution for Fizzl 409 dual-timing (in-flight 409 + Retry-After, post-settlement other-id & no-id 409, facilitator-refused race 409)
     {
       const jf = createTempJournal();
       const tf = new ExternalEffectTracker();
@@ -1013,23 +1017,26 @@ async function runV6_05(profile: DeclaredProfile): Promise<ConformanceRowResult[
         tf.settlements !== 1 ||
         tf.handlerRuns !== 1
       ) {
-        disc3.push(`Fizzl live V6-05 check failed: pre=${rPreF?.status} other=${rPostOtherF?.status} noId=${rPostNoIdF?.status} race=${rFacRaceF?.status} settlements=${tf.settlements} runs=${tf.handlerRuns}`);
+        disc3.push(`Fizzl simulated V6-05 check failed: pre=${rPreF?.status} other=${rPostOtherF?.status} noId=${rPostNoIdF?.status} race=${rFacRaceF?.status} settlements=${tf.settlements} runs=${tf.handlerRuns}`);
       }
     }
 
-    // 3c. All 12 portable V6-05 cases (incl. negative controls)
+    // 3c. All 16 portable V6-05 cases (incl. contradictory fresh-challenge & branch-consistent risk finding negative controls)
     for (const sc of pack.v605AuthorizationReuse.cases) {
       const res = evaluateV605AuthorizationReuse(
         sc.given as unknown as Parameters<typeof evaluateV605AuthorizationReuse>[0],
         pack.v605AuthorizationReuse.profiles,
       );
       const e = sc.expect;
+      const hasRiskFinding = res.findings.some((f) => f.includes('fresh_signing') || f.includes('contradictory_fresh_challenge'));
       if (
         res.zeroAdditionalSettlementPassed !== e.zeroAdditionalSettlementPassed ||
         res.zeroAdditionalExecutionPassed !== e.zeroAdditionalExecutionPassed ||
         res.profileBehaviorMatched !== e.profileBehaviorMatched ||
         res.ambiguousFreshSigningRisk !== e.ambiguousFreshSigningRisk ||
-        res.clientSigningSafety !== e.clientSigningSafety
+        res.clientSigningSafety !== e.clientSigningSafety ||
+        res.ambiguousFreshSigningRisk !== hasRiskFinding ||
+        (typeof e.expectedRiskFinding === 'string' && !res.findings.includes(e.expectedRiskFinding))
       ) {
         disc3.push(`Portable V6-05 case ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`);
       }
@@ -1040,7 +1047,7 @@ async function runV6_05(profile: DeclaredProfile): Promise<ConformanceRowResult[
       variantId: 'V6-05.generalized-profiles-and-ambiguous-402-flagging',
       profileId: profile.profileId,
       profileDigest: profile.profileDigest,
-      fixtureId: 'v6-05-generalized-reuse-12-cases',
+      fixtureId: 'v6-05-generalized-reuse-16-cases',
       responseSequence: ['409', '402', '409', '409', '409', '409'],
       typedErrors: ['payment_in_use', 'payment_required', 'payment_already_used'],
       retryDelays: [3],
@@ -3416,11 +3423,14 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         sc.given as unknown as Parameters<typeof evaluateProvisionalRecheckLifecycle>[0],
       );
       const e = sc.expect;
+      const expectChronology = e.chronologyValid !== undefined ? e.chronologyValid : true;
       if (
         !res.initialMarkImmutable ||
         !res.servedFactPreserved ||
         res.buyerFault ||
         res.newExecution ||
+        res.chronologyValid !== expectChronology ||
+        (res.chronologyValid ? res.chronologyErrors.length !== 0 : res.chronologyErrors.length === 0) ||
         (e.initialElapsedSeconds !== undefined && res.initialElapsedSeconds !== e.initialElapsedSeconds) ||
         (e.initialVerdict !== undefined && res.initialVerdict !== e.initialVerdict) ||
         (e.expectedDecideBySec !== undefined && res.expectedDecideBySec !== e.expectedDecideBySec) ||
@@ -3562,7 +3572,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.durable-recheck-tombstone-and-dual-retention',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-durable-recheck-7-tombstone-4-retention-6',
+        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6',
         responseSequence: ['200', '202', '409', '409'],
         typedErrors: ['artifact_cache_expired', 'payment_already_used', 'payment_retention_expired_unknown'],
         retryDelays: [],
@@ -3595,6 +3605,8 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       if (
         res.valid !== e.valid ||
         (e.definitionChanged !== undefined && res.definitionChanged !== e.definitionChanged) ||
+        (e.serviceVersionChanged !== undefined && res.serviceVersionChanged !== e.serviceVersionChanged) ||
+        (e.scopeChanged !== undefined && res.scopeChanged !== e.scopeChanged) ||
         (e.resetRequired !== undefined && res.resetRequired !== e.resetRequired) ||
         (e.resetApplied !== undefined && res.resetApplied !== e.resetApplied) ||
         (e.staleCountCarryoverRejected !== undefined && res.staleCountCarryoverRejected !== e.staleCountCarryoverRejected)
@@ -3608,7 +3620,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.per-verdict-evidence-grading-and-reset',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-per-verdict-grading-11-and-reset-4',
+        fixtureId: 'v6-per-verdict-grading-12-and-reset-8',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
@@ -3624,9 +3636,11 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
     // Subcase M (Transport parity across HTTP, MCP, MPP, A2A + strict 4-way settlement/execution/delivery/buyer-receipt separation)
     const tpParDisc: string[] = [];
     for (const sc of pack.transportParityScenarios.cases) {
-      const res = evaluateTransportParityCase(sc.given);
+      const res = evaluateTransportParityCase(sc.given, pack.transportParityScenarios.transportRules);
       const e = sc.expect;
       if (
+        (e.transportStatusValid !== undefined && res.transportStatusValid !== e.transportStatusValid) ||
+        (e.messagePreserved !== undefined && res.messagePreserved !== e.messagePreserved) ||
         (e.reasonPreserved !== undefined && res.reasonPreserved !== e.reasonPreserved) ||
         (e.autoRepayPrevented !== undefined && res.autoRepayPrevented !== e.autoRepayPrevented) ||
         (e.existingTaskRecovered !== undefined && res.existingTaskRecovered !== e.existingTaskRecovered) ||
@@ -3643,7 +3657,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.transport-parity-http-mcp-mpp-a2a',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-transport-parity-12-cases',
+        fixtureId: 'v6-transport-parity-17-cases',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
