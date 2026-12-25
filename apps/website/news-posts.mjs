@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.7.0',
+    slug: 'v6.7.0',
+    date: '2026-12-25',
+    phase: 'Phase 44 (Sprints 44.0.1–44.0.5) — Universal Providers (Antigravity agy/ACP, Meta Muse Standard, xAI/Grok), Zero-Docker OS & Windows AppContainer Sandbox, 4-Language govern() SDK & agent-os wrap, Real-Execution Adaptive Delivery & Website/Panel Polish',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.7.0: Antigravity ACP & Meta Muse Providers, Windows AppContainer Sandbox, 4-Language govern() SDK & Real-Execution Adaptive Delivery',
+    summary:
+      'v6.7.0 delivers Phase 44 (Sprints 44.0.1–44.0.5, PRs #802–#806): adds official Desktop Google Antigravity (agy acp) persistent stdio integration for entitled Gemini 4 Neon accounts while preserving legacy gemini-cli and metered GEMINI_API_KEY separately, ships first-class Meta Muse Standard (api.meta.ai/v1) and refreshed xAI/Grok with connect-time DNS-pinned HTTPS, hard localOnly enforcement, and atomic pre-call cross-billing failover budget reservations (#802, #804); introduces one-command zero-Docker OS confinement (agent-os sandbox) anchored to a trusted operator ceiling across macOS Seatbelt, Linux bwrap, and Windows AppContainer + Job Objects with exact byte-for-byte SDDL restoration (#802, #804); ships the fail-closed 4-language govern() SDK across TypeScript, Python, Go, and Rust backed by 20 shared golden conformance vectors (Browse-Only $0 default, micro-USD fail-safe rounding, signed remote receipt verification) plus agent-os wrap integrating a live Governed MCP Gateway, CredentialIsolatingProxy, and kill-switch process-tree teardown (#803, #804); delivers 4-track Adaptive Delivery Workflows (Express Fix, Prototype, Feature Bolt, Production Release) wired to real Hosted and Desktop execution with private-thread ACL WebSocket/event isolation, strict queued/acknowledged/running/succeeded/failed lifecycle gates, disconnect failure, actual executor workspace/permission validation, and GitHub Actions workflow-at-SHA CI command mapping (#803, #804); and polishes website frontpage spacing, harmonized 142x142 clickable catalog tags, Quickstart, and Hosted Panel side-by-side Files & Code and Tasks & Sprints views (#806) alongside the Phase 47 Projects & signing plan (#805). Pre-call failover reservations use worst-case local estimates, static workflow-at-SHA mapping does not inspect runtime step logs or external reusable workflows, agent-os wrap does not mediate uninstrumented in-memory libraries, Apple Developer and Windows SignPath Foundation enrollments are pending review, and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (O1–O7), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Bringing Antigravity ACP, Meta Muse Standard, genuine zero-Docker Windows/macOS/Linux sandboxing, identical 4-language govern() policy enforcement, and real-execution Adaptive Delivery workflows into one audited Apache-2.0 release lets developers adopt Agent OS governance in two lines of code or one CLI command without lock-in.',
+    highlights: [
+      {
+        title: 'Antigravity (agy/ACP), Meta Muse Standard, xAI/Grok & Pre-Call Budget Reservation (#802, #804)',
+        body: 'Connects Desktop agy acp persistent stdio sessions for entitled Gemini 4 Neon accounts, registers first-class Meta Muse Standard (api.meta.ai/v1), refreshes xAI/Grok with connect-time DNS-pinned HTTPS, enforces localOnly hard boundaries, and atomically reserves worst-case failover budget before any chargeable fallback call.',
+      },
+      {
+        title: 'Zero-Docker Cross-OS Sandbox with Windows AppContainer + Job Objects (#802, #804)',
+        body: 'Runs untrusted CLI and build commands inside macOS Seatbelt, Linux bwrap, or Windows AppContainer + Job Objects anchored to a trusted operator ceiling, refusing symlink escapes and restoring pre-run Windows DACL SDDL byte-for-byte with zero icacls /reset.',
+      },
+      {
+        title: 'Fail-Closed 4-Language govern() SDK & agent-os wrap Gateway (#803, #804)',
+        body: 'Shares 20 deterministic conformance vectors across TypeScript, Python, Go, and Rust with Browse-Only $0 defaults and signed remote DecisionReceipt checks, paired with agent-os wrap live MCP Gateway, CredentialIsolatingProxy, and instant kill-switch teardown.',
+      },
+      {
+        title: 'Real-Execution Adaptive Delivery Workflows, Private ACL Isolation & UX Polish (#803–#806)',
+        body: 'Wires 4-track workflows into genuine Hosted and Desktop executors enforcing private-thread WS/event ACLs, strict queued/acknowledged/running/succeeded lifecycle gates, actual executor worktree/permission validation, and workflow-at-SHA CI evidence alongside harmonized clickable catalog tags and side-by-side Hosted Panel Files & Code.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase44 && npm run verify-phase43 && npm run verify-phase42 && npm run verify-phase41',
+    tags: ['v6.7.0', 'Minor Release', 'Phase 44', 'Antigravity ACP', 'Meta Muse', 'AppContainer Sandbox', 'govern() SDK', 'Adaptive Delivery'],
+  },
+  {
     version: '6.6.0',
     slug: 'v6.6.0',
     date: '2026-12-25',
