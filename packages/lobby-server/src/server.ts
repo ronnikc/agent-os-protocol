@@ -136,6 +136,7 @@ import {
   recordHostedTrustedSliOutcome,
 } from './routes/agent-sre-routes.js';
 import { handleHostedShootoutRoutes } from './routes/shootout-routes.js';
+import { handleHostedMigrateRoutes } from './routes/migrate-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -9622,6 +9623,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             threadId: gateCtx.threadId,
             requestedSpendUsd: gateCtx.requestedSpendUsd,
             isExternalNetwork: gateCtx.isExternalNetwork,
+            executionRef: gateCtx.executionRef,
+          }),
+      })
+    ) {
+      return;
+    }
+
+    // Phase 46 / Sprint 46.0.4 — One-Click Harness Migration (Authorized Repo Snapshot)
+    if (
+      await handleHostedMigrateRoutes({
+        path,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        enforceSreGate: (lid, gateCtx) =>
+          enforceHostedSreExecutionGate(store, lid, {
+            action: gateCtx.action,
+            actionKind: gateCtx.actionKind,
+            threadId: gateCtx.threadId,
             executionRef: gateCtx.executionRef,
           }),
       })
