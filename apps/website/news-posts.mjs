@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.8.0',
+    slug: 'v6.8.0',
+    date: '2026-12-25',
+    phase: 'Phase 45 (Sprints 45.0.1–45.0.5) — Self-Organizing Swarm Blackboard, Composable Defensive Security Lab (agent-os scan), Mandatory Forge Security Gate & Durable Service Evaluation Receipts, and Agent SRE 3-Tier Monotonic Policy Enforcement',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.8.0: Self-Organizing Swarm Blackboard, Defensive Security Lab, Mandatory Forge Security Gate & Agent SRE Budgets',
+    summary:
+      'v6.8.0 delivers Phase 45 (Sprints 45.0.1–45.0.5, PRs #809–#812): adds dual boss-led and self-organizing Swarm Blackboard coordination with shared Phase 44 room ACLs, atomic Hosted RMW, server-resolved roster identity binding, strict path-containment file-lease fencing, independent actor+agent maker/checker verification, and verified LobbyTask/HostedRun linkage rejecting unverified caller linkedRunId (403) and blocking false completion of incomplete tasks (409) (#809, #812); ships the Composable Defensive Security Lab (agent-os scan, 12 probes x 5 buffs x 5 detectors, JSON/SARIF 2.1.0/strict-CSP HTML) strictly separating fixture-synthetic from controlled-target-executed scans, failing closed on empty or non-refusal outputs, and blocking Hosted multi-tenant loopback SSRF (403) (#809, #812); activates the non-bypassable mandatory Forge Security Lab gate across ordinary ForgeService and SelfForgePromoter APIs paired with durable on-disk config-bound v2 Service Evaluation Receipts distinguishing authorized_evaluator from explicit self_attested with immediate config-drift invalidation (#811, #812); delivers Agent SRE rolling safety SLIs, automatic monotonic capability ratchets, durable Org x Workspace x Thread per-thread policy tiers enforced via threadId across Hosted SQLite and Desktop JSON restarts plus per-write TaskRepository.writeFile() and Hosted runWorkspace mid-run read-only ratchet and lease-fencing checks, trusted execution-outcome SLIs, scope-bound non-revoked DecisionReceipt restoration, truthful simulated chaos presets, honest OWASP Agentic Top 10 coverage, and secret-scrubbed OTel export (#811, #812); and fixes cross-surface active Concordium, EVM, and Solana wallet account-switch sync (#810). Desktop single-operator pairing intentionally prevents same-session maker/checker self-verification, Hosted multi-tenant Security Lab refuses loopback probes to prevent SSRF, SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet, while keeping Apple Developer Program enrollment and Microsoft Store MSIX as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (O1–O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Making peer swarm coordination fenced to real tasks and file leases, gating every Forge model promotion and x402 service listing on controlled-target security scans, and enforcing monotonic Org x Workspace x Thread SRE budgets inside every dispatch and repository write closes the loop between speed and verifiable safety.',
+    highlights: [
+      {
+        title: 'Self-Organizing Swarm Mode, Fenced File Leases & Zero False Task Completion (#809, #812)',
+        body: 'Switches threads cleanly between boss-led and self-organizing modes under shared Phase 44 room ACLs, atomic CAS fencing tokens, strict path-containment file leases, independent maker/checker sessions, and authoritative task/run verification so blackboard summaries never falsely complete unfinished tasks.',
+      },
+      {
+        title: 'Composable Defensive Security Lab & agent-os scan (#809, #812)',
+        body: 'Runs 12 built-in probes x 5 obfuscation buffs x 5 detectors with JSON, OASIS SARIF 2.1.0, and strict-CSP HTML outputs, explicitly separating fixture-synthetic from controlled-target-executed evidence while blocking third-party targets and Hosted multi-tenant loopback SSRF.',
+      },
+      {
+        title: 'Mandatory Forge Security Gate & Durable Service Evaluation Receipts (#811, #812)',
+        body: 'Enforces exact artifact/model/suite/case-coverage security regression gates across ForgeService and SelfForgePromoter with zero bypass flags, and persists spot-price-safe config-bound v2 Service Evaluation Receipts distinguishing independent authorized evaluators from explicit self-attestations.',
+      },
+      {
+        title: 'Agent SRE Safety Budgets, Stored Per-Thread Policies & Mid-Run Write Fencing (#811, #812)',
+        body: 'Ratchets effective capability automatically when trusted execution SLIs burn error budgets, enforces durable Org x Workspace x Thread policies via threadId across restarts, and checks live SRE capability and file-lease fencing inside every TaskRepository.writeFile() and Hosted runWorkspace write.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase45 && npm run verify-phase44 && npm run verify-phase43 && npm run verify-phase42',
+    tags: ['v6.8.0', 'Minor Release', 'Phase 45', 'Swarm Blackboard', 'Security Lab', 'Forge Gate', 'Agent SRE', 'OWASP Agentic'],
+  },
+  {
     version: '6.7.0',
     slug: 'v6.7.0',
     date: '2026-12-25',

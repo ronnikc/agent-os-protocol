@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     assert.ok(css.includes('backdrop-filter'), 'website styles.css does not implement glassmorphism blur');
   });
 
-  await check('website News blog index, RSS feed, sitemap, /try tour, /launch, /llms.txt, and all v1.0.0..v6.7.0 release posts exist', () => {
+  await check('website News blog index, RSS feed, sitemap, /try tour, /launch, /llms.txt, and all v1.0.0..v6.8.0 release posts exist', () => {
     const mainHtml = read('apps/website/index.html');
     assert.ok(mainHtml.includes('href="/news/"'), 'website index.html missing News menu link');
     assert.ok(mainHtml.includes('href="/launch/"'), 'website index.html missing Launch Agent menu link');
@@ -148,10 +148,10 @@ async function main(): Promise<void> {
     assert.ok(existsSync(R('apps/website/news/index.html')), 'apps/website/news/index.html missing');
     assert.ok(existsSync(R('apps/website/news/rss.xml')), 'apps/website/news/rss.xml missing');
     const newsIndex = read('apps/website/news/index.html');
-    const latestPost = read('apps/website/news/v6.7.0.html');
+    const latestPost = read('apps/website/news/v6.8.0.html');
     for (const tag of ['og:site_name', 'og:image:width', 'og:image:height', 'twitter:title', 'twitter:description', 'twitter:image']) {
       assert.ok(newsIndex.includes(tag), `apps/website/news/index.html missing ${tag}`);
-      assert.ok(latestPost.includes(tag), `apps/website/news/v6.7.0.html missing ${tag}`);
+      assert.ok(latestPost.includes(tag), `apps/website/news/v6.8.0.html missing ${tag}`);
     }
     assert.ok(latestPost.includes('og-card.jpg'), 'news posts must reference 1200x630 og-card.jpg');
     assert.ok(latestPost.includes('T12:00:00Z'), 'article:published_time must include full ISO-8601 timestamp');
@@ -161,7 +161,7 @@ async function main(): Promise<void> {
     assert.ok(sitemap.includes('/launch/'), 'sitemap.xml missing /launch/');
     assert.ok(sitemap.includes('/try/'), 'sitemap.xml missing /try/');
     assert.ok(sitemap.includes('/llms.txt'), 'sitemap.xml missing /llms.txt');
-    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0', 'v3.2.0', 'v3.3.0', 'v3.4.0', 'v3.5.0', 'v3.5.1', 'v3.5.2', 'v3.6.0', 'v3.7.0', 'v3.8.0', 'v3.9.0', 'v4.0.0', 'v4.0.1', 'v4.1.0', 'v4.2.0', 'v4.3.0', 'v4.4.1', 'v4.5.0', 'v4.6.0', 'v5.0.1', 'v5.1.0', 'v5.2.0', 'v5.3.0', 'v5.4.0', 'v5.5.0', 'v5.6.0', 'v5.7.0', 'v5.8.0', 'v5.9.0', 'v6.0.0', 'v6.1.0', 'v6.2.0', 'v6.3.0', 'v6.4.0', 'v6.5.0', 'v6.6.0', 'v6.7.0']) {
+    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0', 'v3.2.0', 'v3.3.0', 'v3.4.0', 'v3.5.0', 'v3.5.1', 'v3.5.2', 'v3.6.0', 'v3.7.0', 'v3.8.0', 'v3.9.0', 'v4.0.0', 'v4.0.1', 'v4.1.0', 'v4.2.0', 'v4.3.0', 'v4.4.1', 'v4.5.0', 'v4.6.0', 'v5.0.1', 'v5.1.0', 'v5.2.0', 'v5.3.0', 'v5.4.0', 'v5.5.0', 'v5.6.0', 'v5.7.0', 'v5.8.0', 'v5.9.0', 'v6.0.0', 'v6.1.0', 'v6.2.0', 'v6.3.0', 'v6.4.0', 'v6.5.0', 'v6.6.0', 'v6.7.0', 'v6.8.0']) {
       assert.ok(existsSync(R(`apps/website/news/${ver}.html`)), `Missing release post ${ver}.html`);
       assert.ok(newsIndex.includes(`/news/${ver}.html`), `News index missing link to ${ver}`);
       assert.ok(sitemap.includes(`/news/${ver}.html`), `sitemap.xml missing ${ver}`);
