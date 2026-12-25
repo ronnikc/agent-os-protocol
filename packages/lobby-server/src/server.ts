@@ -11946,15 +11946,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           result: msg.result,
           resultFiles: msg.result_files,
         });
-        if (msg.status === 'completed' || msg.status === 'failed') {
-          recordHostedTrustedSliOutcome(store, lobbyId, {
-            sli: 'verifier_pass_rate',
-            good: msg.status === 'completed',
-            source: 'trusted_executor',
-            executionRef: `ws-task-update:${msg.task_id}`,
-            note: `Connected agent "${conn.agentId}" reported status=${msg.status}.`,
-          });
-        }
+        // Note: External WebSocket agents' self-reported `lobby-task-update` statuses (including
+        // Feast local-tier stall retries) are NOT trusted server-side verifier outcomes and MUST
+        // NOT mutate Agent SRE error budgets directly (server-side hosted task execution, governed
+        // tool execution, and authenticated verifier routes feed trusted SLIs instead).
       }
       dispatch(conn, result.out);
       if (result.close) socket.close(result.closeCode);
