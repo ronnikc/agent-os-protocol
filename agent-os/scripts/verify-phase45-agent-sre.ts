@@ -384,10 +384,10 @@ async function main(): Promise<void> {
       const callHosted = async (method: string, subPath: string, identity: string | null, body: Record<string, unknown> = {}) => {
         let status = 0;
         let payload: any = null;
-        const full = `/api/v1/agent-lobby/lobbies/${lobby.lobby_id}${subPath}`;
+        const parsed = new URL(`http://127.0.0.1/api/v1/agent-lobby/lobbies/${lobby.lobby_id}${subPath}`);
         const handled = await handleHostedAgentSreRoutes({
-          path: full,
-          url: new URL(`http://127.0.0.1${full}`),
+          path: parsed.pathname,
+          url: parsed,
           req: { method } as IncomingMessage,
           store: lobbyStore,
           scopedLobby: lobby,
@@ -602,6 +602,119 @@ async function main(): Promise<void> {
       assert.equal(localOnlyBlocked.allowed, false);
       assert.equal(localOnlyBlocked.code, 'LOCAL_ONLY_IMMEDIATE_DENY');
 
+      // Stored per-thread policy tier (Org ∩ Workspace ∩ Thread): real server.ts dispatch/write calls
+      // pass ONLY `threadId` (without explicit `threadPolicy`) — the gate MUST resolve the stored
+      // thread policy from durable Hosted SQLite state and enforce it across restarts!
+      const badCapPolicy = await callHosted('POST', '/sre/policy', 'owner-sre', {
+        tier: 'thread',
+        threadId: 'thread-readonly',
+        policy: { maxSpendUsd: -5 },
+      });
+      assert.equal(badCapPolicy.status, 400, 'negative spend cap in thread policy must fail closed');
+      assert.equal(badCapPolicy.payload.code, 'POLICY_HIERARCHY_INVALID_CAP');
+
+      const widenPolicy = await callHosted('POST', '/sre/policy', 'owner-sre', {
+        tier: 'thread',
+        threadId: 'thread-readonly',
+        rejectWidening: true,
+        policy: { maxCapability: 'full-access' },
+      });
+      assert.equal(widenPolicy.status, 403, 'widening thread policy above workspace ceiling must fail closed when rejectWidening=true');
+      assert.equal(widenPolicy.payload.code, 'POLICY_HIERARCHY_WIDENING_DENIED');
+
+      const setRoThread = await callHosted('POST', '/sre/policy', 'owner-sre', {
+        tier: 'thread',
+        threadId: 'thread-readonly',
+        policy: {
+          maxCapability: 'read-only',
+          deniedTools: ['repo.write_file'],
+          deniedPaths: ['secrets/'],
+          localOnly: true,
+        },
+      });
+      assert.equal(setRoThread.status, 200);
+      assert.equal(setRoThread.payload.effectivePolicy.maxCapability, 'read-only');
+
+      const setSupThread = await callHosted('POST', '/sre/policy', 'owner-sre', {
+        tier: 'thread',
+        threadId: 'thread-supervised',
+        policy: {
+          maxCapability: 'supervised',
+          deniedTools: ['db.drop'],
+          localOnly: true,
+        },
+      });
+      assert.equal(setSupThread.status, 200);
+      assert.equal(setSupThread.payload.effectivePolicy.maxCapability, 'supervised');
+
+      // Overview scoped by threadId reports the thread's monotonic effective policy
+      const roOverview = await callHosted('GET', '/sre/overview?threadId=thread-readonly', 'owner-sre');
+      assert.equal(roOverview.status, 200);
+      assert.equal(roOverview.payload.effectivePolicy.maxCapability, 'read-only');
+      assert.ok(roOverview.payload.storedThreadPolicyIds.includes('thread-readonly'));
+
+      // Real server.ts call pattern: threadId ONLY (NO threadPolicy argument!) MUST enforce stored tier!
+      const roDispatchBlocked = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'hosted.task.execute:t-ro',
+        actionKind: 'mutate',
+        phase: 'queued',
+        threadId: 'thread-readonly',
+        executionRef: 'hosted-task:t-ro',
+        nowMs: clockMs + 2500,
+      });
+      assert.equal(roDispatchBlocked.allowed, false, 'stored read-only thread policy must block mutate dispatch when called with threadId only');
+      assert.equal(roDispatchBlocked.code, 'SRE_CAPABILITY_READ_ONLY');
+
+      // Unrelated thread ("general") remains unaffected and allowed
+      const generalDispatchAllowed = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'hosted.task.execute:t-gen',
+        actionKind: 'mutate',
+        phase: 'queued',
+        threadId: 'general',
+        executionRef: 'hosted-task:t-gen',
+        nowMs: clockMs + 2500,
+      });
+      assert.equal(generalDispatchAllowed.allowed, true, 'unrelated thread without restricted policy remains allowed');
+
+      // Stored thread-supervised enforces deniedTools, localOnly, supervised approval, AND refuses caller widening!
+      const supToolBlocked = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'tool.db.drop',
+        actionKind: 'tool_exec',
+        toolName: 'db.drop',
+        threadId: 'thread-supervised',
+        executionRef: 'sup-tool-1',
+        nowMs: clockMs + 2500,
+      });
+      assert.equal(supToolBlocked.allowed, false);
+      assert.equal(supToolBlocked.code, 'TOOL_HARD_DENIED');
+
+      const supWidenBlocked = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'hosted.task.execute:t-sup-widen',
+        actionKind: 'mutate',
+        threadId: 'thread-supervised',
+        threadPolicy: { maxCapability: 'full-access', localOnly: false },
+        isExternalNetwork: true,
+        executionRef: 'sup-widen-1',
+        nowMs: clockMs + 2500,
+      });
+      assert.equal(supWidenBlocked.allowed, false, 'caller threadPolicy must never widen stored thread localOnly/capability restriction');
+      assert.equal(supWidenBlocked.code, 'LOCAL_ONLY_IMMEDIATE_DENY');
+
+      // Hosted SQLite RESTART preserves stored per-thread policy enforcement!
+      lobbyStore.close();
+      lobbyStore = new SqliteLobbyStore(dbPath);
+      const roStillBlockedAfterRestart = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'hosted.repo.write:t-ro-after-restart',
+        actionKind: 'tool_write',
+        toolName: 'repo.write_file',
+        phase: 'in_flight',
+        threadId: 'thread-readonly',
+        executionRef: 'hosted-task:t-ro-after-restart',
+        nowMs: clockMs + 3000,
+      });
+      assert.equal(roStillBlockedAfterRestart.allowed, false, 'stored per-thread policy must survive Hosted SQLite restart');
+      assert.equal(roStillBlockedAfterRestart.code, 'TOOL_HARD_DENIED');
+
       lobbyStore.close();
 
       // 7. Desktop DesktopAgentSreController + HTTP routes: execution boundary, trusted SLIs, restart & restore!
@@ -639,15 +752,16 @@ async function main(): Promise<void> {
       assert.equal(deskBlocked.code, 'SRE_CAPABILITY_READ_ONLY');
 
       // Desktop HTTP route refuses raw caller SLI assertion (403)
-      const callDesktop = async (method: string, path: string, body: Record<string, unknown> = {}) => {
+      const callDesktop = async (method: string, pathWithQuery: string, body: Record<string, unknown> = {}) => {
         let status = 0;
         let payload: any = null;
+        const parsedUrl = new URL(`http://127.0.0.1:4800${pathWithQuery}`);
         const handled = await handleDesktopAgentSreRoutes(
           {
             req: { method, headers: { host: '127.0.0.1:4800' } } as IncomingMessage,
             res: {} as ServerResponse,
-            url: new URL(`http://127.0.0.1:4800${path}`),
-            path,
+            url: parsedUrl,
+            path: parsedUrl.pathname,
             method,
             parseBody: async () => body,
             sendJson: (_r, d, s = 200) => {
@@ -698,6 +812,39 @@ async function main(): Promise<void> {
         deskCtrl.authorizeExecution({ action: 'desktop.task.dispatch', actionKind: 'dispatch', executionRef: 'desk-after-restore' }).allowed,
         true,
       );
+
+      // Desktop stored per-thread policy tier persists across controller restarts and enforces via threadId alone!
+      const deskSetThread = await callDesktop('POST', '/api/agent-sre/policy', {
+        tier: 'thread',
+        threadId: 'desk-thread-ro',
+        policy: { maxCapability: 'read-only', localOnly: true },
+      });
+      assert.equal(deskSetThread.status, 200);
+      assert.equal(deskSetThread.payload.effectivePolicy.maxCapability, 'read-only');
+
+      const deskThreadOv = await callDesktop('GET', '/api/agent-sre/overview?threadId=desk-thread-ro');
+      assert.equal(deskThreadOv.status, 200);
+      assert.equal(deskThreadOv.payload.effectivePolicy.maxCapability, 'read-only');
+      assert.ok(deskThreadOv.payload.storedThreadPolicyIds.includes('desk-thread-ro'));
+
+      // Restart Desktop controller from disk -> stored thread policy STILL blocks dispatch with threadId alone!
+      deskCtrl = new DesktopAgentSreController(deskDir, { nowMs: () => clockMs });
+      const deskThreadBlocked = deskCtrl.authorizeExecution({
+        action: 'desktop.task.dispatch',
+        actionKind: 'dispatch',
+        threadId: 'desk-thread-ro',
+        executionRef: 'desk-thread-ro-dispatch',
+      });
+      assert.equal(deskThreadBlocked.allowed, false, 'Desktop stored per-thread policy must enforce via threadId across restart');
+      assert.equal(deskThreadBlocked.code, 'SRE_CAPABILITY_READ_ONLY');
+
+      const deskGeneralAllowed = deskCtrl.authorizeExecution({
+        action: 'desktop.task.dispatch',
+        actionKind: 'dispatch',
+        threadId: 'general',
+        executionRef: 'desk-general-dispatch',
+      });
+      assert.equal(deskGeneralAllowed.allowed, true);
     });
 
     console.log(`\nverify-phase45-agent-sre: ${passed} passed, 0 failed ✓`);

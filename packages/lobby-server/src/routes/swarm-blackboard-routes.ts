@@ -60,9 +60,55 @@ export interface SwarmBlackboardRouteDeps {
   readBody: (req: IncomingMessage, maxBytes?: number) => Promise<Record<string, any>>;
   json: (data: unknown, status?: number) => void;
   recordEvent: (lobbyId: string, type: LobbyEventType, actorId: string, detail?: Record<string, unknown>) => Promise<void>;
+  /** Optional server-side execution run verifier binding linkedRunId to an authoritative Hosted run/dispatch record. */
+  verifyLinkedRun?: (
+    lobbyId: string,
+    runId: string,
+    expectedTaskId: string,
+  ) =>
+    | Promise<{ ok: true; status: string } | { ok: false; status: number; code: string; error: string }>
+    | { ok: true; status: string }
+    | { ok: false; status: number; code: string; error: string };
   /** Optional Agent SRE + monotonic policy gate executed before mutating blackboard claim dispatch. */
   enforceSreGate?: (lobbyId: string, ctx: { action: string; actionKind: 'dispatch' | 'mutate' | 'read'; toolName?: string; threadId?: string; sessionRevoked?: boolean }) => { allowed: boolean; status: number; code?: string; reason: string };
   nowMs?: () => number;
+}
+
+async function verifyAuthoritativeHostedRun(
+  deps: SwarmBlackboardRouteDeps,
+  lobbyId: string,
+  runId: string,
+  expectedTaskId: string,
+): Promise<{ ok: true; status: string } | { ok: false; status: number; code: string; error: string }> {
+  if (deps.verifyLinkedRun) {
+    return await deps.verifyLinkedRun(lobbyId, runId, expectedTaskId);
+  }
+  const hs = deps.store.readHostedState(lobbyId);
+  const run = hs.runs.find((r) => r.id === runId && r.taskId === expectedTaskId);
+  if (run) {
+    return { ok: true, status: String(run.state) };
+  }
+  const disp = (hs.workflowDispatches ?? []).find(
+    (d) => (d.hostedRunId === runId || d.dispatchId === runId) && d.taskId === expectedTaskId,
+  );
+  if (disp) {
+    return { ok: true, status: String(disp.executionState) };
+  }
+  return {
+    ok: false,
+    status: 403,
+    code: 'UNVERIFIED_LINKED_RUN_ID',
+    error: `Run "${runId}" is not an authoritative server-verified execution run for task "${expectedTaskId}".`,
+  };
+}
+
+function hasAuthoritativeTaskCompletionEvidence(taskRec: LobbyTask): boolean {
+  if (taskRec.status !== 'completed') return false;
+  const trimmedResult = typeof taskRec.result === 'string' ? taskRec.result.trim() : '';
+  const hasDeliverableText = trimmedResult.length > 0 && !/^(⚠|BLOCKED:)/i.test(trimmedResult);
+  const hasPrUrl = typeof taskRec.result_pr_url === 'string' && taskRec.result_pr_url.trim().length > 0;
+  const hasFiles = Array.isArray(taskRec.result_files) && taskRec.result_files.length > 0;
+  return hasDeliverableText || hasPrUrl || hasFiles;
 }
 
 async function resolveBoardActor(deps: SwarmBlackboardRouteDeps, lobby: LobbySession, nowMs: number): Promise<RoomAccessActor> {
@@ -481,6 +527,41 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
         };
       }
 
+      // Refuse unverified caller-supplied linkedRunId fail-closed — a claim may ONLY reference a
+      // server-verified Hosted execution run belonging to linkedTask.task_id.
+      const requestedRunId = typeof body.linkedRunId === 'string' && body.linkedRunId.trim() ? body.linkedRunId.trim() : null;
+      let verifiedLinkedRunId: string | null = null;
+      if (requestedRunId) {
+        if (!requestedTaskId) {
+          json(
+            {
+              ok: false,
+              code: 'UNVERIFIED_LINKED_RUN_ID',
+              error: 'Caller-supplied linkedRunId cannot be attached to a newly created task without an authoritative server run record.',
+            },
+            403,
+          );
+          return true;
+        }
+        const runCheck = await verifyAuthoritativeHostedRun(deps, lobbyId, requestedRunId, linkedTask.task_id);
+        if (!runCheck.ok) {
+          json({ ok: false, code: runCheck.code, error: runCheck.error }, runCheck.status);
+          return true;
+        }
+        if (['failed', 'cancelled'].includes(runCheck.status)) {
+          json(
+            {
+              ok: false,
+              code: 'LINKED_RUN_NOT_ACTIVE',
+              error: `Linked run "${requestedRunId}" is "${runCheck.status}" and cannot be claimed.`,
+            },
+            409,
+          );
+          return true;
+        }
+        verifiedLinkedRunId = requestedRunId;
+      }
+
       // Atomic commit of the claim against LIVE hosted state (eliminates async TOCTOU / duplicate tokens!)
       const { board: next, result: claimOut } = mutateHostedBoardAtomic(
         store,
@@ -500,7 +581,7 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
             workspaceScope: String(body.workspaceScope ?? ''),
             branchName: String(body.branchName ?? ''),
             linkedTaskId: linkedTask.task_id,
-            linkedRunId: typeof body.linkedRunId === 'string' && body.linkedRunId.trim() ? body.linkedRunId.trim() : null,
+            linkedRunId: verifiedLinkedRunId,
             ttlMs: body.ttlMs !== undefined ? Number(body.ttlMs) : undefined,
             leasePaths: Array.isArray(body.leasePaths) ? body.leasePaths.map(String) : undefined,
             expectedBoardRevision: body.expectedBoardRevision !== undefined ? Number(body.expectedBoardRevision) : undefined,
@@ -548,8 +629,9 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
         return true;
       }
 
-      // Pre-check linked LobbyTask for completion before atomic claim commit
-      let linkedTaskToComplete: LobbyTask | undefined;
+      // Pre-check authoritative server-side execution completion BEFORE mutating the blackboard claim.
+      // Blackboard claim summaries are coordination metadata ONLY and MUST NEVER promote an
+      // in_progress/assigned/pending/failed task into "completed".
       if (subAction === 'complete') {
         const snapshot = readHostedBoardReadOnly(store, lobby, threadId, room, nowMs, actor.identity);
         const targetClaim = snapshot.claims.find((c) => c.claimId === itemId);
@@ -563,11 +645,31 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
             json({ ok: false, code: 'CLAIM_EXECUTION_LINK_REQUIRED', error: `Linked task "${targetClaim.linkedTaskId}" is missing.` }, 409);
             return true;
           }
-          if (taskRec.status === 'failed' || taskRec.status === 'cancelled' || body.executionStatus === 'failed') {
-            json({ ok: false, code: 'CLAIM_EXECUTION_INCOMPLETE', error: `Linked execution task "${taskRec.task_id}" is "${taskRec.status}" and cannot be marked completed.` }, 409);
+          if (body.executionStatus === 'failed' || !hasAuthoritativeTaskCompletionEvidence(taskRec)) {
+            json(
+              {
+                ok: false,
+                code: 'CLAIM_EXECUTION_INCOMPLETE',
+                error: `Linked execution task "${taskRec.task_id}" is "${taskRec.status}" without verified completed execution output; blackboard claims cannot complete an unfinished task.`,
+              },
+              409,
+            );
             return true;
           }
-          linkedTaskToComplete = taskRec;
+          if (targetClaim.linkedRunId) {
+            const runCheck = await verifyAuthoritativeHostedRun(deps, lobbyId, targetClaim.linkedRunId, taskRec.task_id);
+            if (!runCheck.ok || runCheck.status !== 'succeeded') {
+              json(
+                {
+                  ok: false,
+                  code: 'CLAIM_EXECUTION_INCOMPLETE',
+                  error: `Linked execution run "${targetClaim.linkedRunId}" has not reached terminal succeeded state (${runCheck.ok ? runCheck.status : runCheck.code}).`,
+                },
+                409,
+              );
+              return true;
+            }
+          }
         }
       }
 
@@ -588,14 +690,7 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
         return { board: out.board, result: out.claim };
       });
 
-      if (subAction === 'complete' && linkedTaskToComplete && claim.linkedTaskId === linkedTaskToComplete.task_id) {
-        await store.upsertTask({
-          ...linkedTaskToComplete,
-          status: 'completed',
-          completed_at: new Date(nowMs).toISOString(),
-          result: claim.completionSummary ?? linkedTaskToComplete.result,
-        });
-      } else if (subAction === 'release' && claim.linkedTaskId) {
+      if (subAction === 'release' && claim.linkedTaskId) {
         const taskRec = await store.getTask(lobbyId, claim.linkedTaskId);
         if (taskRec && taskRec.status === 'in_progress') {
           await store.upsertTask({ ...taskRec, status: 'assigned' });

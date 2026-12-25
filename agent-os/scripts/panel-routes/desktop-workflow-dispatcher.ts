@@ -102,6 +102,7 @@ export interface DesktopWorkflowDispatcherDeps {
   authorizeExecution?: (input: {
     action: string;
     actionKind: 'dispatch' | 'mutate' | 'read';
+    threadId?: string;
     phase?: 'new' | 'queued' | 'in_flight';
     executionRef?: string;
   }) => { allowed: boolean; status: number; code?: string; reason: string };
@@ -494,6 +495,7 @@ export function createDesktopWorkflowDispatcher(deps: DesktopWorkflowDispatcherD
       const sreGate = deps.authorizeExecution({
         action: `desktop.workflow.dispatch:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
         actionKind: 'dispatch',
+        threadId: ctx.linkedThreadId,
         phase: 'new',
         executionRef: `desktop-workflow:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
       });

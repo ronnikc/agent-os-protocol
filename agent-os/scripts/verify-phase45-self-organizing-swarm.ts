@@ -773,6 +773,20 @@ async function main(): Promise<void> {
       assert.equal(indVer.payload.finding.verifierAgentId, 'code-review-agent');
       assert.equal(redactBlackboardForPublic(indVer.payload.blackboard).redacted, true);
 
+      // Caller-supplied unverified linkedRunId MUST be rejected fail-closed (403) — never blindly stored!
+      const spoofedRunClaim = await callHosted('POST', '/blackboard/claims', 'did:ccd:mainnet:reviewer2', {
+        threadId: 'priv-thread-45',
+        unitId: 'hosted-u-spoof-run',
+        title: 'Spoofed linkedRunId attempt',
+        ownerAgentId: 'code-review-agent',
+        workspaceScope: 'wt/spoof-run',
+        branchName: 'swarm/spoof-run',
+        linkedRunId: 'spoof-run-999',
+        ttlMs: 10_000,
+      });
+      assert.equal(spoofedRunClaim.status, 403, 'unverified caller-supplied linkedRunId must fail closed with 403');
+      assert.equal(spoofedRunClaim.payload.code, 'UNVERIFIED_LINKED_RUN_ID');
+
       // Stale lease fencing: expire member1's claim/lease, reviewer2 takes over with higher fencingToken,
       // then stale holder attempting renew/fence-check with old fencingToken fails closed with 409!
       clockMs += 6_000;
@@ -787,6 +801,7 @@ async function main(): Promise<void> {
         leasePaths: ['packages/protocol-core/src/swarm-blackboard.ts'],
       });
       assert.equal(takeover.status, 201);
+      assert.equal(takeover.payload.claim.linkedRunId, null, 'claim without verified server run must store linkedRunId=null');
       assert.ok(takeover.payload.lease.fencingToken > staleFenceToken, 'successor lease must hold strictly higher fencingToken');
 
       const staleFenceCheck = await callHosted('POST', `/blackboard/leases/${staleLeaseId}/fence-check`, 'did:ccd:mainnet:member1', {
@@ -796,7 +811,50 @@ async function main(): Promise<void> {
       });
       assert.equal(staleFenceCheck.status, 409, 'stale lease fencing token must fail closed with 409');
 
-      // Complete takeover claim updates linked LobbyTask to completed
+      // NO FALSE TASK COMPLETION: completing a blackboard claim while its linked LobbyTask is still
+      // in_progress MUST fail closed (409 CLAIM_EXECUTION_INCOMPLETE) and leave the task in_progress!
+      const prematureComplete = await callHosted(
+        'POST',
+        `/blackboard/claims/${takeover.payload.claim.claimId}/complete`,
+        'did:ccd:mainnet:reviewer2',
+        {
+          threadId: 'priv-thread-45',
+          expectedClaimRevision: takeover.payload.claim.revision,
+          expectedFencingToken: takeover.payload.claim.fencingToken,
+          completionSummary: 'Trying to mark in_progress task completed via claim summary',
+        },
+      );
+      assert.equal(prematureComplete.status, 409, 'blackboard claim summary must not complete an in_progress task');
+      assert.equal(prematureComplete.payload.code, 'CLAIM_EXECUTION_INCOMPLETE');
+      const taskStillInProgress = await lobbyStore.getTask(lobby.lobby_id, takeover.payload.claim.linkedTaskId);
+      assert.equal(taskStillInProgress?.status, 'in_progress', 'linked task must remain in_progress after refused claim completion');
+
+      // Even status="completed" with missing/BLOCKED execution output MUST fail closed (409)!
+      await lobbyStore.upsertTask({
+        ...taskStillInProgress!,
+        status: 'completed',
+        result: 'BLOCKED: No concrete artifact produced',
+      });
+      const blockedOutputComplete = await callHosted(
+        'POST',
+        `/blackboard/claims/${takeover.payload.claim.claimId}/complete`,
+        'did:ccd:mainnet:reviewer2',
+        {
+          threadId: 'priv-thread-45',
+          expectedClaimRevision: takeover.payload.claim.revision,
+          expectedFencingToken: takeover.payload.claim.fencingToken,
+          completionSummary: 'Blocked output must not qualify',
+        },
+      );
+      assert.equal(blockedOutputComplete.status, 409, 'completed task with BLOCKED result must be refused');
+
+      // Genuine authoritative server-side execution completion with concrete output allows claim completion (200)
+      await lobbyStore.upsertTask({
+        ...taskStillInProgress!,
+        status: 'completed',
+        completed_at: new Date(clockMs).toISOString(),
+        result: 'Implemented and verified swarm blackboard lease fencing (commit abc1234).',
+      });
       const completedTakeover = await callHosted(
         'POST',
         `/blackboard/claims/${takeover.payload.claim.claimId}/complete`,
@@ -811,6 +869,103 @@ async function main(): Promise<void> {
       assert.equal(completedTakeover.status, 200);
       const completedTask = await lobbyStore.getTask(lobby.lobby_id, takeover.payload.claim.linkedTaskId);
       assert.equal(completedTask?.status, 'completed');
+      assert.equal(
+        completedTask?.result,
+        'Implemented and verified swarm blackboard lease fencing (commit abc1234).',
+        'blackboard claim completion must not overwrite authoritative task execution output',
+      );
+
+      // Verified server-side linkedRunId flow: pre-existing LobbyTask + real HostedRun record in hs.runs
+      await lobbyStore.upsertTask({
+        task_id: 'task-with-real-run',
+        lobby_id: lobby.lobby_id,
+        org_id: lobby.org_id,
+        room_id: 'priv-thread-45',
+        assigned_by: 'did:ccd:mainnet:owner',
+        assigned_to: 'code-review-agent',
+        assigned_at: new Date(clockMs).toISOString(),
+        title: 'Task backed by real HostedRun',
+        description: 'Requires verified run succeeded before claim completion',
+        priority: 'normal',
+        category: 'general',
+        status: 'in_progress',
+        seq: await lobbyStore.nextSeq(lobby.lobby_id),
+      });
+      lobbyStore.mutateHostedState(lobby.lobby_id, (st) => {
+        st.runs.push({
+          id: 'hrun_verified_01',
+          kind: 'workspace',
+          taskId: 'task-with-real-run',
+          state: 'running',
+          cleanup: 'pending',
+          started: clockMs,
+          deadline: clockMs + 60_000,
+          usage: [],
+        });
+      });
+      // Bogus linkedRunId for existing task still rejected 403
+      const bogusRunExistingTask = await callHosted('POST', '/blackboard/claims', 'did:ccd:mainnet:reviewer2', {
+        threadId: 'priv-thread-45',
+        unitId: 'hosted-u-real-run',
+        title: 'Wrong run id',
+        ownerAgentId: 'code-review-agent',
+        workspaceScope: 'wt/real-run',
+        branchName: 'swarm/real-run',
+        linkedTaskId: 'task-with-real-run',
+        linkedRunId: 'hrun_does_not_exist',
+        ttlMs: 10_000,
+      });
+      assert.equal(bogusRunExistingTask.status, 403);
+      assert.equal(bogusRunExistingTask.payload.code, 'UNVERIFIED_LINKED_RUN_ID');
+
+      // Matching server-verified HostedRun accepted (201)
+      const verifiedRunClaim = await callHosted('POST', '/blackboard/claims', 'did:ccd:mainnet:reviewer2', {
+        threadId: 'priv-thread-45',
+        unitId: 'hosted-u-real-run',
+        title: 'Verified run claim',
+        ownerAgentId: 'code-review-agent',
+        workspaceScope: 'wt/real-run',
+        branchName: 'swarm/real-run',
+        linkedTaskId: 'task-with-real-run',
+        linkedRunId: 'hrun_verified_01',
+        ttlMs: 10_000,
+      });
+      assert.equal(verifiedRunClaim.status, 201);
+      assert.equal(verifiedRunClaim.payload.claim.linkedRunId, 'hrun_verified_01');
+
+      // Even if task is marked completed, claim completion MUST fail closed while linked HostedRun is still 'running'
+      const runTaskRec = await lobbyStore.getTask(lobby.lobby_id, 'task-with-real-run');
+      await lobbyStore.upsertTask({ ...runTaskRec!, status: 'completed', result: 'Artifact ready' });
+      const stillRunningComplete = await callHosted(
+        'POST',
+        `/blackboard/claims/${verifiedRunClaim.payload.claim.claimId}/complete`,
+        'did:ccd:mainnet:reviewer2',
+        {
+          threadId: 'priv-thread-45',
+          expectedClaimRevision: verifiedRunClaim.payload.claim.revision,
+          expectedFencingToken: verifiedRunClaim.payload.claim.fencingToken,
+          completionSummary: 'Run still running',
+        },
+      );
+      assert.equal(stillRunningComplete.status, 409, 'claim with linked running HostedRun must fail closed');
+
+      // Once linked HostedRun reaches terminal 'succeeded', completion succeeds (200)
+      lobbyStore.mutateHostedState(lobby.lobby_id, (st) => {
+        const r = st.runs.find((x) => x.id === 'hrun_verified_01');
+        if (r) r.state = 'succeeded';
+      });
+      const succeededRunComplete = await callHosted(
+        'POST',
+        `/blackboard/claims/${verifiedRunClaim.payload.claim.claimId}/complete`,
+        'did:ccd:mainnet:reviewer2',
+        {
+          threadId: 'priv-thread-45',
+          expectedClaimRevision: verifiedRunClaim.payload.claim.revision,
+          expectedFencingToken: verifiedRunClaim.payload.claim.fencingToken,
+          completionSummary: 'Run succeeded and verified',
+        },
+      );
+      assert.equal(succeededRunComplete.status, 200);
 
       // Mid-session revocation immediately blocks reviewer2 on subsequent read/write
       await lobbyStore.addMember({
@@ -845,7 +1000,7 @@ async function main(): Promise<void> {
       let deskNowMs = Date.parse('2026-12-25T17:00:00.000Z');
       let desktopStore = new SwarmBlackboardStore(storePath, { nowMs: () => deskNowMs });
       const coordinator = new LobbyCoordinator(new InMemoryLobbyStore(join(tmpRoot, 'desk-coord.json'), true));
-      const desktopTasks = new Map<string, { taskId: string; status: string; ownerAgentId: string }>();
+      const desktopTasks = new Map<string, { taskId: string; status: string; ownerAgentId: string; result?: string }>();
       const desktopRoster: Record<string, string> = {
         'desktop-coder': 'operator:maker',
         'desktop-reviewer': 'operator:checker',
@@ -903,17 +1058,28 @@ async function main(): Promise<void> {
               return { ok: true, actorIdentity: actorId, agentId: targetAgent, role: 'operator', isManager: actorId === 'operator:maker' };
             },
             linkBlackboardTask: (info) => {
+              if (info.requestedRunId) {
+                return { ok: false, status: 403, code: 'UNVERIFIED_LINKED_RUN_ID', error: 'Unverified Desktop linkedRunId refused.' };
+              }
               const taskId = info.linkedTaskId || `dtask_${desktopTasks.size + 1}`;
               if (info.linkedTaskId && !desktopTasks.has(info.linkedTaskId)) {
                 return { ok: false, status: 404, code: 'TASK_NOT_FOUND', error: 'Desktop task not found.' };
               }
               desktopTasks.set(taskId, { taskId, status: 'in_progress', ownerAgentId: info.ownerAgentId });
-              return { ok: true, taskId, runId: `drun_${taskId}` };
+              return { ok: true, taskId, runId: null };
+            },
+            verifyBlackboardTaskCompleted: ({ taskId }) => {
+              const rec = desktopTasks.get(taskId);
+              if (!rec) return { ok: false, status: 404, code: 'TASK_NOT_FOUND', error: 'Desktop task missing.' };
+              if (rec.status !== 'completed' || !rec.result || !rec.result.trim()) {
+                return { ok: false, status: 409, code: 'CLAIM_EXECUTION_INCOMPLETE', error: `Desktop task "${taskId}" is "${rec.status}" without concrete execution output.` };
+              }
+              return { ok: true };
             },
             transitionBlackboardTask: ({ taskId, action }) => {
               const rec = desktopTasks.get(taskId);
               if (!rec) return { ok: false, status: 404, code: 'TASK_NOT_FOUND', error: 'Desktop task missing.' };
-              rec.status = action === 'complete' ? 'completed' : 'pending';
+              if (action === 'release' && rec.status === 'in_progress') rec.status = 'assigned';
               return { ok: true };
             },
           },
@@ -950,6 +1116,19 @@ async function main(): Promise<void> {
       });
       assert.equal(spoofDesk.status, 403);
 
+      // Spoofed caller-supplied linkedRunId on Desktop refused 403
+      const spoofRunDesk = await callDesktop('POST', '/api/swarm-blackboard/claims', {
+        threadId: 'desk-1',
+        unitId: 'desk-spoof-run',
+        title: 'Spoof run claim',
+        ownerAgentId: 'desktop-coder',
+        workspaceScope: 'wt/spoof-run',
+        branchName: 'swarm/spoof-run',
+        linkedRunId: 'fake-desk-run-1',
+      });
+      assert.equal(spoofRunDesk.status, 403);
+      assert.equal(spoofRunDesk.payload.code, 'UNVERIFIED_LINKED_RUN_ID');
+
       const c1 = await callDesktop('POST', '/api/swarm-blackboard/claims', {
         threadId: 'desk-1',
         unitId: 'desk-unit-1',
@@ -961,8 +1140,20 @@ async function main(): Promise<void> {
         leasePaths: ['apps/workbench-ui/src/App.tsx'],
       });
       assert.equal(c1.status, 201);
+      assert.equal(c1.payload.claim.linkedRunId, null);
       assert.ok(c1.payload.claim.linkedTaskId && desktopTasks.get(c1.payload.claim.linkedTaskId)?.status === 'in_progress');
       assert.equal(c1.payload.claim.ownerActorId, 'operator:maker');
+
+      // Completing Desktop claim while task is still in_progress MUST fail closed 409 without mutating claim or task!
+      const deskPremature = await callDesktop('POST', `/api/swarm-blackboard/claims/${c1.payload.claim.claimId}/complete`, {
+        threadId: 'desk-1',
+        expectedClaimRevision: c1.payload.claim.revision,
+        expectedFencingToken: c1.payload.claim.fencingToken,
+        completionSummary: 'Premature Desktop claim completion',
+      });
+      assert.equal(deskPremature.status, 409);
+      assert.equal(deskPremature.payload.code, 'CLAIM_EXECUTION_INCOMPLETE');
+      assert.equal(desktopTasks.get(c1.payload.claim.linkedTaskId)?.status, 'in_progress');
 
       // Same session cannot self-verify; distinct authenticated checker succeeds
       const selfDesk = await callDesktop('POST', '/api/swarm-blackboard/findings', {
@@ -982,6 +1173,18 @@ async function main(): Promise<void> {
         summary: 'Verified by independent Desktop reviewer session',
       }, 'operator:checker');
       assert.equal(okDeskVer.status, 201);
+
+      // Once Desktop task finishes with genuine output, completing the claim succeeds (200)
+      const dt = desktopTasks.get(c1.payload.claim.linkedTaskId)!;
+      dt.status = 'completed';
+      dt.result = 'Desktop build verified clean.';
+      const deskCompleteOk = await callDesktop('POST', `/api/swarm-blackboard/claims/${c1.payload.claim.claimId}/complete`, {
+        threadId: 'desk-1',
+        expectedClaimRevision: c1.payload.claim.revision,
+        expectedFencingToken: c1.payload.claim.fencingToken,
+        completionSummary: 'Verified Desktop deliverable',
+      });
+      assert.equal(deskCompleteOk.status, 200);
 
       // Restart store from disk and verify fencing rejects expired lease token
       deskNowMs += 5_000;

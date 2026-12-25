@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path';
 import {
   AGENT_SRE_CHAOS_PRESETS,
   AgentSreError,
+  PolicyHierarchyError,
   buildOwaspAgenticCoverageDashboard,
   computeAgentSreSnapshots,
   createAgentSreState,
@@ -115,6 +116,53 @@ function loadSecurityLabReports(securityLabDir?: string): SecurityLabReport[] {
   }
 }
 
+interface PersistedDesktopPolicyTiers {
+  organization?: Omit<PolicyTierSpec, 'tier'>;
+  workspace?: Omit<PolicyTierSpec, 'tier'>;
+  threads?: Record<string, Omit<PolicyTierSpec, 'tier'>>;
+}
+
+function normalizeDesktopThreadId(threadId?: string): string | undefined {
+  if (typeof threadId !== 'string') return undefined;
+  const trimmed = threadId.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeDesktopPolicyTier(raw: unknown): Omit<PolicyTierSpec, 'tier'> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'Policy tier specification must be an object.', 400);
+  }
+  const src = raw as Record<string, unknown>;
+  const out: Omit<PolicyTierSpec, 'tier'> = {};
+  if ('maxSpendUsd' in src && src.maxSpendUsd !== undefined) out.maxSpendUsd = src.maxSpendUsd as number;
+  if ('maxCapability' in src && src.maxCapability !== undefined) out.maxCapability = src.maxCapability as AgentCapabilityLevel;
+  if ('deniedTools' in src && src.deniedTools !== undefined) {
+    if (!Array.isArray(src.deniedTools)) throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'deniedTools must be an array.', 400);
+    out.deniedTools = src.deniedTools.map(String);
+  }
+  if ('allowedTools' in src && src.allowedTools !== undefined) {
+    if (!Array.isArray(src.allowedTools)) throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'allowedTools must be an array.', 400);
+    out.allowedTools = src.allowedTools.map(String);
+  }
+  if ('deniedPaths' in src && src.deniedPaths !== undefined) {
+    if (!Array.isArray(src.deniedPaths)) throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'deniedPaths must be an array.', 400);
+    out.deniedPaths = src.deniedPaths.map(String);
+  }
+  if ('allowedDomains' in src && src.allowedDomains !== undefined) {
+    if (!Array.isArray(src.allowedDomains)) throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'allowedDomains must be an array.', 400);
+    out.allowedDomains = src.allowedDomains.map(String);
+  }
+  if ('localOnly' in src && src.localOnly !== undefined) {
+    if (typeof src.localOnly !== 'boolean') throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'localOnly must be a boolean.', 400);
+    out.localOnly = src.localOnly;
+  }
+  if ('requireHumanReceiptFor' in src && src.requireHumanReceiptFor !== undefined) {
+    if (!Array.isArray(src.requireHumanReceiptFor)) throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'requireHumanReceiptFor must be an array.', 400);
+    out.requireHumanReceiptFor = src.requireHumanReceiptFor.map(String);
+  }
+  return out;
+}
+
 /**
  * Durable Desktop Agent SRE & Monotonic Policy Controller enforced at actual local execution,
  * queued/in-flight task run, and tool authorization boundaries.
@@ -170,44 +218,104 @@ export class DesktopAgentSreController {
     this.lastKnownSeq = state.stateSeq;
   }
 
-  private loadPersistedPolicyTiers(): {
-    organization?: Omit<PolicyTierSpec, 'tier'>;
-    workspace?: Omit<PolicyTierSpec, 'tier'>;
-  } {
+  private loadPersistedPolicyTiers(): PersistedDesktopPolicyTiers {
     if (!existsSync(this.policyFile)) return {};
     try {
-      const parsed = JSON.parse(readFileSync(this.policyFile, 'utf8')) as {
-        organization?: Omit<PolicyTierSpec, 'tier'>;
-        workspace?: Omit<PolicyTierSpec, 'tier'>;
-      };
+      const parsed = JSON.parse(readFileSync(this.policyFile, 'utf8')) as PersistedDesktopPolicyTiers;
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       return {};
     }
   }
 
-  public getEffectivePolicy(threadPolicy?: Omit<PolicyTierSpec, 'tier'>): EffectiveMonotonicPolicy {
-    const persisted = this.loadPersistedPolicyTiers();
+  private resolveEffectivePolicyFromTiers(
+    persisted: PersistedDesktopPolicyTiers,
+    threadPolicy?: Omit<PolicyTierSpec, 'tier'>,
+    threadId?: string,
+    rejectWidening = false,
+  ): EffectiveMonotonicPolicy {
     const orgTier = persisted.organization ?? {};
     const wsTier = persisted.workspace ?? {};
-    return resolveMonotonicPolicyHierarchy({
-      organization: {
-        ...this.orgPolicy,
-        ...orgTier,
-        maxSpendUsd:
-          typeof orgTier.maxSpendUsd === 'number' && typeof this.orgPolicy.maxSpendUsd === 'number'
-            ? Math.min(this.orgPolicy.maxSpendUsd, orgTier.maxSpendUsd)
-            : (orgTier.maxSpendUsd ?? this.orgPolicy.maxSpendUsd),
-        deniedTools: [...new Set([...(this.orgPolicy.deniedTools ?? []), ...(orgTier.deniedTools ?? [])])],
-        deniedPaths: [...new Set([...(this.orgPolicy.deniedPaths ?? []), ...(orgTier.deniedPaths ?? [])])],
-        requireHumanReceiptFor: [...new Set([...(this.orgPolicy.requireHumanReceiptFor ?? []), ...(orgTier.requireHumanReceiptFor ?? [])])],
-      },
-      workspace: {
-        ...this.workspacePolicy,
-        ...wsTier,
-      },
-      threadAgent: threadPolicy ?? {},
+    const tid = normalizeDesktopThreadId(threadId);
+    const storedThreadTier = tid ? persisted.threads?.[tid] : undefined;
+
+    const orgSpec: Omit<PolicyTierSpec, 'tier'> = {
+      ...this.orgPolicy,
+      ...orgTier,
+      maxSpendUsd:
+        typeof orgTier.maxSpendUsd === 'number' && typeof this.orgPolicy.maxSpendUsd === 'number'
+          ? Math.min(this.orgPolicy.maxSpendUsd, orgTier.maxSpendUsd)
+          : (orgTier.maxSpendUsd ?? this.orgPolicy.maxSpendUsd),
+      deniedTools: [...new Set([...(this.orgPolicy.deniedTools ?? []), ...(orgTier.deniedTools ?? [])])],
+      deniedPaths: [...new Set([...(this.orgPolicy.deniedPaths ?? []), ...(orgTier.deniedPaths ?? [])])],
+      requireHumanReceiptFor: [...new Set([...(this.orgPolicy.requireHumanReceiptFor ?? []), ...(orgTier.requireHumanReceiptFor ?? [])])],
+    };
+    const wsSpec: Omit<PolicyTierSpec, 'tier'> = {
+      ...this.workspacePolicy,
+      ...wsTier,
+    };
+
+    const base = resolveMonotonicPolicyHierarchy({
+      organization: orgSpec,
+      workspace: wsSpec,
+      threadAgent: storedThreadTier ?? threadPolicy ?? {},
+      rejectWidening,
     });
+    if (storedThreadTier && threadPolicy) {
+      const narrowed = resolveMonotonicPolicyHierarchy({
+        organization: {
+          maxSpendUsd: base.maxSpendUsd,
+          maxCapability: base.maxCapability,
+          deniedTools: base.deniedTools,
+          ...(base.allowedTools !== null ? { allowedTools: base.allowedTools } : {}),
+          deniedPaths: base.deniedPaths,
+          ...(base.allowedDomains !== null ? { allowedDomains: base.allowedDomains } : {}),
+          localOnly: base.localOnly,
+          requireHumanReceiptFor: base.requireHumanReceiptFor,
+        },
+        workspace: {},
+        threadAgent: threadPolicy,
+        rejectWidening,
+      });
+      return {
+        ...narrowed,
+        wideningAttemptsBlocked: [...base.wideningAttemptsBlocked, ...narrowed.wideningAttemptsBlocked],
+      };
+    }
+    return base;
+  }
+
+  public setPolicyTier(input: {
+    tier: 'organization' | 'workspace' | 'thread';
+    threadId?: string;
+    policy: Omit<PolicyTierSpec, 'tier'>;
+    rejectWidening?: boolean;
+  }): { effectivePolicy: EffectiveMonotonicPolicy; policyTiers: PersistedDesktopPolicyTiers } {
+    const sanitized = sanitizeDesktopPolicyTier(input.policy);
+    const tid = input.tier === 'thread' ? normalizeDesktopThreadId(input.threadId) : undefined;
+    if (input.tier === 'thread' && !tid) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'threadId is required when setting a thread policy tier.', 400);
+    }
+    const next = structuredClone(this.loadPersistedPolicyTiers());
+    if (input.tier === 'organization') {
+      next.organization = sanitized;
+    } else if (input.tier === 'workspace') {
+      next.workspace = sanitized;
+    } else {
+      next.threads = { ...(next.threads ?? {}), [tid!]: sanitized };
+    }
+    const effectivePolicy = this.resolveEffectivePolicyFromTiers(next, undefined, tid, input.rejectWidening === true);
+    writeAtomicSync(this.policyFile, `${JSON.stringify(next, null, 2)}\n`);
+    return { effectivePolicy, policyTiers: next };
+  }
+
+  public listStoredThreadPolicyIds(): string[] {
+    const persisted = this.loadPersistedPolicyTiers();
+    return Object.keys(persisted.threads ?? {}).sort();
+  }
+
+  public getEffectivePolicy(threadPolicy?: Omit<PolicyTierSpec, 'tier'>, threadId?: string): EffectiveMonotonicPolicy {
+    return this.resolveEffectivePolicyFromTiers(this.loadPersistedPolicyTiers(), threadPolicy, threadId);
   }
 
   public authorizeExecution(input: {
@@ -220,6 +328,7 @@ export class DesktopAgentSreController {
     humanReceiptVerified?: boolean;
     requestedSpendUsd?: number;
     sessionRevoked?: boolean;
+    threadId?: string;
     threadPolicy?: Omit<PolicyTierSpec, 'tier'>;
     phase?: 'new' | 'queued' | 'in_flight';
     executionRef?: string;
@@ -231,7 +340,7 @@ export class DesktopAgentSreController {
     effectiveCapability: AgentCapabilityLevel;
   } {
     const state = this.getState();
-    const effectivePolicy = this.getEffectivePolicy(input.threadPolicy);
+    const effectivePolicy = this.getEffectivePolicy(input.threadPolicy, input.threadId);
     const out = evaluateExecutionAndToolGate(
       state,
       {
@@ -281,6 +390,7 @@ export class DesktopAgentSreController {
     targetPath?: string;
     requestedSpendUsd?: number;
     sessionRevoked?: boolean;
+    threadId?: string;
     threadPolicy?: Omit<PolicyTierSpec, 'tier'>;
     phase?: 'new' | 'queued' | 'in_flight';
     executionRef: string;
@@ -297,6 +407,7 @@ export class DesktopAgentSreController {
       targetPath: input.targetPath,
       requestedSpendUsd: input.requestedSpendUsd,
       sessionRevoked: input.sessionRevoked,
+      threadId: input.threadId,
       threadPolicy: input.threadPolicy,
       phase: input.phase,
       executionRef: input.executionRef,
@@ -342,9 +453,11 @@ export class DesktopAgentSreController {
     isExternalNetwork?: boolean;
     requestedSpendUsd?: number;
     sessionRevoked?: boolean;
+    threadId?: string;
+    threadPolicy?: Omit<PolicyTierSpec, 'tier'>;
   }) {
     const state = this.getState();
-    const effectivePolicy = this.getEffectivePolicy();
+    const effectivePolicy = this.getEffectivePolicy(input.threadPolicy, input.threadId);
     const out = evaluateHardControlBeforeSli(state, { ...input, effectivePolicy }, this.nowMs());
     this.saveStateCas(state.stateSeq, out.state);
     return out;
@@ -358,7 +471,8 @@ export class DesktopAgentSreController {
     trustedPublicKeys: string[];
   }) {
     const state = this.getState();
-    const effectivePolicy = this.getEffectivePolicy();
+    const threadKey = input.threadId && input.threadId !== 'workspace' ? input.threadId : undefined;
+    const effectivePolicy = this.getEffectivePolicy(undefined, threadKey);
     const restored = restoreCapabilityWithReceipt(state, {
       toCapability: input.toCapability,
       policyCeiling: effectivePolicy.maxCapability,
@@ -385,13 +499,14 @@ export async function handleDesktopAgentSreRoutes(
   ctx: PanelRouteContext,
   deps: DesktopAgentSreDeps,
 ): Promise<boolean> {
-  const { req, res, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
+  const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
   if (!path.startsWith('/api/agent-sre/')) return false;
 
   const controller = deps.controller ?? new DesktopAgentSreController(deps.stateDir, { nowMs: deps.nowMs });
   const nowMs = deps.nowMs?.() ?? Date.now();
   const state = controller.getState();
-  const effectivePolicy = controller.getEffectivePolicy();
+  const queryThreadId = normalizeDesktopThreadId(url.searchParams.get('threadId') ?? undefined);
+  const effectivePolicy = controller.getEffectivePolicy(undefined, queryThreadId);
 
   try {
     if (path === '/api/agent-sre/overview' && method === 'GET') {
@@ -404,6 +519,8 @@ export async function handleDesktopAgentSreRoutes(
         res,
         {
           ok: true,
+          threadId: queryThreadId ?? null,
+          storedThreadPolicyIds: controller.listStoredThreadPolicyIds(),
           state: {
             workspaceId: state.workspaceId,
             agentId: state.agentId,
@@ -416,7 +533,7 @@ export async function handleDesktopAgentSreRoutes(
           },
           snapshots,
           effectivePolicy,
-          restorePreview: previewCapabilityRestoreTerms(state, effectivePolicy.maxCapability, 'workspace'),
+          restorePreview: previewCapabilityRestoreTerms(state, effectivePolicy.maxCapability, queryThreadId ?? 'workspace'),
           chaosPresets: AGENT_SRE_CHAOS_PRESETS,
           owasp,
         },
@@ -445,14 +562,35 @@ export async function handleDesktopAgentSreRoutes(
 
     const body = await parseBody(req);
 
+    if (path === '/api/agent-sre/policy') {
+      const tier = String(body.tier ?? '').trim() as 'organization' | 'workspace' | 'thread';
+      if (!['organization', 'workspace', 'thread'].includes(tier)) {
+        sendJson(res, { ok: false, code: 'POLICY_HIERARCHY_INVALID_INPUT', error: 'tier must be "organization", "workspace", or "thread".' }, 400, req);
+        return true;
+      }
+      const reqThreadId = typeof body.threadId === 'string' ? body.threadId.trim() : undefined;
+      const updated = controller.setPolicyTier({
+        tier,
+        threadId: reqThreadId,
+        policy: body.policy as Omit<PolicyTierSpec, 'tier'>,
+        rejectWidening: body.rejectWidening === true,
+      });
+      deps.onEvent?.('agent_sre_policy_updated', { tier, threadId: reqThreadId ?? null });
+      sendJson(res, { ok: true, tier, threadId: reqThreadId ?? null, effectivePolicy: updated.effectivePolicy }, 200, req);
+      return true;
+    }
+
     if (path === '/api/agent-sre/events') {
       if (body.kind === 'hard_control_check') {
         const out = controller.evaluateHardControl({
           action: String(body.action ?? 'tool.exec'),
           toolName: typeof body.toolName === 'string' ? body.toolName : undefined,
           targetPath: typeof body.targetPath === 'string' ? body.targetPath : undefined,
+          targetDomain: typeof body.targetDomain === 'string' ? body.targetDomain : undefined,
+          isExternalNetwork: body.isExternalNetwork === true,
           requestedSpendUsd: body.requestedSpendUsd !== undefined ? Number(body.requestedSpendUsd) : 0,
           sessionRevoked: body.sessionRevoked === true,
+          threadId: typeof body.threadId === 'string' ? body.threadId : undefined,
         });
         sendJson(res, { ok: out.verdict.allowed, verdict: out.verdict, effectiveCapability: out.state.effectiveCapability }, out.verdict.allowed ? 200 : 403, req);
         return true;
@@ -506,7 +644,7 @@ export async function handleDesktopAgentSreRoutes(
     sendJson(res, { ok: false, error: 'Unknown Agent SRE route.' }, 404, req);
     return true;
   } catch (err) {
-    if (err instanceof AgentSreError) {
+    if (err instanceof AgentSreError || err instanceof PolicyHierarchyError) {
       sendJson(res, { ok: false, code: err.code, error: err.message }, err.status, req);
       return true;
     }

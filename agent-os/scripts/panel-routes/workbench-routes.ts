@@ -118,6 +118,7 @@ export interface WorkbenchRouteDeps {
     actionKind: 'dispatch' | 'mutate' | 'tool_exec' | 'tool_write';
     toolName?: string;
     targetPath?: string;
+    threadId?: string;
     phase?: 'new' | 'queued' | 'in_flight';
     executionRef?: string;
   }) => { allowed: boolean; status: number; code?: string; reason: string };
@@ -948,6 +949,7 @@ export async function handleWorkbenchRoutes(
           actionKind: 'tool_exec',
           toolName: 'pty.create_session',
           targetPath: worktreePath,
+          threadId,
           phase: 'new',
           executionRef: `pty:${threadId}`,
         });

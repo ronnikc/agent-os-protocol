@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { AgentSreState, DeliveryWorkflowRecord, SecurityLabReport, SkillRecord, SwarmBlackboardRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
+import type { AgentSreState, DeliveryWorkflowRecord, PolicyTierSpec, SecurityLabReport, SkillRecord, SwarmBlackboardRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
 import type { IntegrationSecret, LobbyIntegration } from '../models.js';
 import type { AgentWalletRecord } from './agent-wallets.js';
 
@@ -176,6 +176,12 @@ export interface HostedWorkflowDispatchRecord {
   error?: string;
 }
 
+export interface HostedAgentSrePolicyTiers {
+  organization?: Omit<PolicyTierSpec, 'tier'>;
+  workspace?: Omit<PolicyTierSpec, 'tier'>;
+  threads?: Record<string, Omit<PolicyTierSpec, 'tier'>>;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -194,6 +200,7 @@ export interface HostedState {
   swarmBlackboards?: Record<string, SwarmBlackboardRecord>;
   securityLabRuns?: SecurityLabReport[];
   agentSre?: AgentSreState;
+  agentSrePolicyTiers?: HostedAgentSrePolicyTiers;
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

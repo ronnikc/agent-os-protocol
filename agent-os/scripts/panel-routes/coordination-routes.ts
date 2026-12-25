@@ -61,7 +61,7 @@ export async function handleCoordinationRoutes(
       req: IncomingMessage,
       requestedAgentId?: string,
     ) => DesktopBlackboardResolvedIdentity | DesktopBlackboardIdentityDenied;
-    /** Links a blackboard claim to a durable Desktop task/run record. */
+    /** Links a blackboard claim to a durable Desktop task/run record (verifying any requestedRunId server-side). */
     linkBlackboardTask?: (input: {
       workspaceId: string;
       threadId: string;
@@ -70,11 +70,20 @@ export async function handleCoordinationRoutes(
       ownerAgentId: string;
       ownerActorId: string;
       linkedTaskId?: string | null;
+      requestedRunId?: string | null;
     }) =>
       | Promise<{ ok: true; taskId: string; runId?: string | null } | { ok: false; status: number; code: string; error: string }>
       | { ok: true; taskId: string; runId?: string | null }
       | { ok: false; status: number; code: string; error: string };
-    /** Updates linked Desktop task/run status on claim complete/release. */
+    /** Verifies authoritative server-side execution completion BEFORE a claim may transition to completed. */
+    verifyBlackboardTaskCompleted?: (input: {
+      taskId: string;
+      linkedRunId?: string | null;
+    }) =>
+      | Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }>
+      | { ok: true }
+      | { ok: false; status: number; code: string; error: string };
+    /** Updates linked Desktop task/run status on claim release (never promotes incomplete tasks to completed). */
     transitionBlackboardTask?: (input: {
       taskId: string;
       action: 'complete' | 'release';
@@ -365,9 +374,23 @@ export async function handleCoordinationRoutes(
         if (!actor) return true;
 
         let linkedTaskId: string | null = typeof body.linkedTaskId === 'string' && body.linkedTaskId.trim() ? body.linkedTaskId.trim() : null;
-        let linkedRunId: string | null = typeof body.linkedRunId === 'string' && body.linkedRunId.trim() ? body.linkedRunId.trim() : null;
+        const requestedRunId: string | null = typeof body.linkedRunId === 'string' && body.linkedRunId.trim() ? body.linkedRunId.trim() : null;
+        if (requestedRunId && !deps.linkBlackboardTask) {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'UNVERIFIED_LINKED_RUN_ID',
+              error: 'Caller-supplied linkedRunId cannot be accepted without server-side execution verification.',
+            },
+            403,
+            req,
+          );
+          return true;
+        }
         // Commit blackboard claim atomically FIRST (preventing orphaned tasks on 409/400 claim rejections),
-        // then create/verify linked task (rolling back the claim cleanly if task linkage fails!).
+        // then create/verify linked task (rolling back the claim cleanly if task/run linkage fails!).
+        // NEVER store unverified caller-supplied linkedRunId.
         const { board: claimedBoard, result: claimedResult } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
           const out = claimWorkUnitOnRecord(cur, {
             unitId: String(body.unitId ?? ''),
@@ -379,7 +402,7 @@ export async function handleCoordinationRoutes(
             workspaceScope: String(body.workspaceScope ?? ''),
             branchName: String(body.branchName ?? ''),
             linkedTaskId,
-            linkedRunId,
+            linkedRunId: null,
             ttlMs: body.ttlMs !== undefined ? Number(body.ttlMs) : undefined,
             leasePaths: Array.isArray(body.leasePaths) ? body.leasePaths.map(String) : undefined,
             expectedBoardRevision: body.expectedBoardRevision !== undefined ? Number(body.expectedBoardRevision) : undefined,
@@ -399,9 +422,10 @@ export async function handleCoordinationRoutes(
             ownerAgentId: actor.agentId,
             ownerActorId: actor.actorIdentity,
             linkedTaskId,
+            requestedRunId,
           });
           if (!linked.ok) {
-            // Roll back the claim atomically if task binding failed
+            // Roll back the claim atomically if task/run binding failed
             swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
               const rolled = transitionClaimOnRecord(cur, {
                 claimId: finalClaim.claimId,
@@ -419,13 +443,13 @@ export async function handleCoordinationRoutes(
             return true;
           }
           linkedTaskId = linked.taskId;
-          linkedRunId = linked.runId ?? linkedRunId;
+          const verifiedRunId = linked.runId ?? null;
           const patched = swarmBlackboardStore.mutate(workspaceId, threadId, (cur) => {
             const next = structuredClone(cur);
             const target = next.claims.find((c) => c.claimId === finalClaim.claimId);
             if (target) {
               target.linkedTaskId = linkedTaskId;
-              target.linkedRunId = linkedRunId;
+              target.linkedRunId = verifiedRunId;
             }
             return { board: next, result: target ? structuredClone(target) : finalClaim };
           });
@@ -441,6 +465,34 @@ export async function handleCoordinationRoutes(
       if (claimActionMatch && ['renew', 'release', 'complete'].includes(claimActionMatch.action)) {
         const actor = resolveIdentity(typeof body.actorAgentId === 'string' ? body.actorAgentId : undefined);
         if (!actor) return true;
+        // Before marking a claim completed, require authoritative server-side proof that the linked
+        // Desktop task has ALREADY completed with concrete execution output (never promote in_progress!).
+        if (claimActionMatch.action === 'complete') {
+          const snapshot = swarmBlackboardStore.get(workspaceId, threadId);
+          const targetClaim = snapshot?.claims.find((c) => c.claimId === claimActionMatch.claimId);
+          if (targetClaim) {
+            if (!targetClaim.linkedTaskId) {
+              sendJson(res, { ok: false, code: 'CLAIM_EXECUTION_LINK_REQUIRED', error: 'Claim has no linked Desktop task record and cannot be completed.' }, 409, req);
+              return true;
+            }
+            if (body.executionStatus === 'failed') {
+              sendJson(res, { ok: false, code: 'CLAIM_EXECUTION_INCOMPLETE', error: 'Failed execution cannot complete a blackboard claim.' }, 409, req);
+              return true;
+            }
+            if (!deps.verifyBlackboardTaskCompleted) {
+              sendJson(res, { ok: false, code: 'CLAIM_EXECUTION_INCOMPLETE', error: 'Server-side execution completion verifier is required before completing a blackboard claim.' }, 409, req);
+              return true;
+            }
+            const verified = await deps.verifyBlackboardTaskCompleted({
+              taskId: targetClaim.linkedTaskId,
+              linkedRunId: targetClaim.linkedRunId ?? null,
+            });
+            if (!verified.ok) {
+              sendJson(res, { ok: false, code: verified.code, error: verified.error }, verified.status, req);
+              return true;
+            }
+          }
+        }
         const { board, result } = swarmBlackboardStore.mutate(workspaceId, threadId, (cur, nowMs) => {
           const out = transitionClaimOnRecord(cur, {
             claimId: claimActionMatch.claimId,
@@ -456,10 +508,10 @@ export async function handleCoordinationRoutes(
           });
           return { board: out.board, result: out.claim };
         });
-        if ((claimActionMatch.action === 'complete' || claimActionMatch.action === 'release') && result.linkedTaskId && deps.transitionBlackboardTask) {
+        if (claimActionMatch.action === 'release' && result.linkedTaskId && deps.transitionBlackboardTask) {
           const tr = await deps.transitionBlackboardTask({
             taskId: result.linkedTaskId,
-            action: claimActionMatch.action as 'complete' | 'release',
+            action: 'release',
             summary: result.completionSummary,
           });
           if (!tr.ok) {

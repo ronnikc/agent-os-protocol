@@ -3457,6 +3457,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const bossGate = enforceHostedSreExecutionGate(store, params.lobbyId, {
           action: 'hosted.boss.delegate_task',
           actionKind: 'dispatch',
+          threadId: typeof (input as { room_id?: string }).room_id === 'string' ? (input as { room_id?: string }).room_id : undefined,
           phase: 'in_flight',
           executionRef: `boss-delegate:${input.agent}`,
         });
@@ -6995,9 +6996,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             if (typeof body.taskId === 'string' && !marketplaceDelivery.canExecute(lobbyId, body.taskId)) {
               return json({ error: 'Marketplace engagement is closed to execution.' }, 409);
             }
+            const runTask = typeof body.taskId === 'string' ? await store.getTask(lobbyId, body.taskId) : undefined;
+            const runThreadId = runTask?.room_id ?? (typeof body.threadId === 'string' ? body.threadId : typeof body.room_id === 'string' ? body.room_id : undefined);
             const runGate = enforceHostedSreExecutionGate(store, lobbyId, {
               action: 'hosted.workspace.request',
               actionKind: 'dispatch',
+              threadId: runThreadId,
               phase: 'new',
               executionRef: typeof body.taskId === 'string' ? `hosted-run:${body.taskId}` : 'hosted-run:new',
             });
@@ -8808,6 +8812,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const governed = await executeHostedGovernedTool(store, targetLobbyId, {
             toolName: tool,
             actionKind: isReadTool ? 'read' : 'tool_exec',
+            threadId: typeof body.threadId === 'string' ? body.threadId : typeof body.room_id === 'string' ? body.room_id : undefined,
             executionRef: `registry-mcp:${tool}`,
             handler: () => registryMcp.callTool(tool, args),
           });
@@ -10958,11 +10963,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             return json({ error: `role "${taskCaps.role}" is not authorized to assign tasks`, code: 'ROLE_FORBIDDEN' }, 403);
           }
           // Enforce monotonic policy + current Agent SRE capability before dispatching a Hosted coordination task
+          const reqRoomId = typeof body.room_id === 'string' && body.room_id.trim()
+            ? body.room_id.trim()
+            : typeof body.thread_id === 'string' && body.thread_id.trim()
+              ? body.thread_id.trim()
+              : undefined;
           const sreDispatchGate = enforceHostedSreExecutionGate(store, lobbyId, {
             action: `lobby.task.dispatch:${assignedTo}`,
             actionKind: 'dispatch',
             toolName: typeof body.tool_name === 'string' ? body.tool_name : undefined,
-            threadId: typeof body.room_id === 'string' ? body.room_id : undefined,
+            threadId: reqRoomId,
             phase: 'new',
             executionRef: `dispatch:${lobbyId}:${assignedTo}`,
           });
@@ -11007,6 +11017,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             task_id: randomUUID(),
             lobby_id: lobbyId,
             org_id: lobby.org_id,
+            ...(reqRoomId ? { room_id: reqRoomId } : {}),
             assigned_by: 'LobbyOwner',
             assigned_to: assignedTo,
             assigned_at: new Date().toISOString(),

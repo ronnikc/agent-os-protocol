@@ -3318,6 +3318,14 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
           };
         },
         linkBlackboardTask: async (info) => {
+          if (info.requestedRunId) {
+            return {
+              ok: false,
+              status: 403,
+              code: 'UNVERIFIED_LINKED_RUN_ID',
+              error: `Caller-supplied linkedRunId "${info.requestedRunId}" is not a verified Desktop execution run.`,
+            };
+          }
           const nowIso = new Date().toISOString();
           if (info.linkedTaskId) {
             const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.linkedTaskId);
@@ -3358,7 +3366,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
               status: 'in_progress',
               updated_at: nowIso,
             });
-            return { ok: true, taskId: existing.task_id, runId: `desktop-run:${existing.task_id}` };
+            return { ok: true, taskId: existing.task_id, runId: null };
           }
           const taskId = nextTaskId();
           await localLobbyStore.upsertTask({
@@ -3375,7 +3383,29 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
             created_at: nowIso,
             updated_at: nowIso,
           });
-          return { ok: true, taskId, runId: `desktop-run:${taskId}` };
+          return { ok: true, taskId, runId: null };
+        },
+        verifyBlackboardTaskCompleted: async (info) => {
+          const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.taskId);
+          if (!existing) {
+            return {
+              ok: false,
+              status: 404,
+              code: 'TASK_NOT_FOUND',
+              error: `Linked Desktop task "${info.taskId}" not found.`,
+            };
+          }
+          const trimmedResult = typeof existing.result === 'string' ? existing.result.trim() : '';
+          const hasConcreteOutput = trimmedResult.length > 0 && !/^(⚠|BLOCKED:)/i.test(trimmedResult);
+          if (existing.status !== 'completed' || !hasConcreteOutput) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'CLAIM_EXECUTION_INCOMPLETE',
+              error: `Linked Desktop task "${info.taskId}" is "${existing.status}" without verified completed execution output; blackboard claims cannot mark an incomplete task completed.`,
+            };
+          }
+          return { ok: true };
         },
         transitionBlackboardTask: async (info) => {
           const existing = await localLobbyStore.getTask(LOCAL_LOBBY_ID, info.taskId);
@@ -3387,26 +3417,32 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
               error: `Linked Desktop task "${info.taskId}" not found.`,
             };
           }
-          if (info.action === 'complete' && (existing.status === 'failed' || existing.status === 'cancelled')) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'CLAIM_EXECUTION_INCOMPLETE',
-              error: `Linked Desktop task "${info.taskId}" is "${existing.status}" and cannot be completed.`,
-            };
+          if (info.action === 'complete') {
+            const trimmedResult = typeof existing.result === 'string' ? existing.result.trim() : '';
+            if (existing.status !== 'completed' || !trimmedResult || /^(⚠|BLOCKED:)/i.test(trimmedResult)) {
+              return {
+                ok: false,
+                status: 409,
+                code: 'CLAIM_EXECUTION_INCOMPLETE',
+                error: `Linked Desktop task "${info.taskId}" is "${existing.status}" and cannot be promoted to completed by a blackboard claim.`,
+              };
+            }
+            return { ok: true };
           }
-          await localLobbyStore.upsertTask({
-            ...existing,
-            status: info.action === 'complete' ? 'completed' : 'assigned',
-            result: info.summary ?? existing.result,
-            updated_at: new Date().toISOString(),
-          });
+          if (existing.status === 'in_progress') {
+            await localLobbyStore.upsertTask({
+              ...existing,
+              status: 'assigned',
+              updated_at: new Date().toISOString(),
+            });
+          }
           return { ok: true };
         },
         enforceSreGate: (gateIn) =>
           desktopAgentSreController.authorizeExecution({
             action: gateIn.action,
             actionKind: gateIn.actionKind,
+            threadId: gateIn.threadId,
             threadPolicy: undefined,
             executionRef: `desktop-blackboard:${gateIn.threadId ?? 'general'}`,
           }),
@@ -4392,6 +4428,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     const governed = await desktopAgentSreController.executeGovernedTool({
       toolName,
       actionKind: isReadTool ? 'read' : 'tool_exec',
+      threadId: typeof body.threadId === 'string' ? body.threadId : typeof body.room_id === 'string' ? body.room_id : undefined,
       executionRef: `desktop-registry:${toolName}`,
       handler: () =>
         proxyToStaging(lobbyUrl, '/api/v1/agent-lobby/registry/call', 'POST', JSON.stringify({ tool: body.tool, arguments: body.arguments })),
@@ -5866,13 +5903,14 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     if (activeLobbyUrl || NO_RELAY) return sendJson(res, { error: 'Start the Panel with its local relay to run local tasks.' }, 503);
     if (!/^[A-Za-z0-9_-]+$/.test(localTaskRunRoute.id)) return sendJson(res, { error: 'Invalid task ID.' }, 400);
     const task = readJsonlFiltered(TASKS_FILE, { task_id: localTaskRunRoute.id }, 1)[0] as
-      { title?: string; description?: string; assigned_to?: string } | undefined;
+      { title?: string; description?: string; assigned_to?: string; room_id?: string; thread_id?: string } | undefined;
     if (!task) return sendJson(res, { error: 'Local task not found.' }, 404);
     const body = method === 'POST' ? await parseBody(req) : undefined;
     if (method === 'POST') {
       const sreRunGate = desktopAgentSreController.authorizeExecution({
         action: `desktop.task.run:${localTaskRunRoute.id}`,
         actionKind: 'dispatch',
+        threadId: task.room_id ?? task.thread_id ?? (typeof body?.threadId === 'string' ? body.threadId : undefined),
         phase: body?.action === 'resume' ? 'queued' : 'new',
         executionRef: `desktop-task-run:${localTaskRunRoute.id}`,
       });
@@ -5943,9 +5981,18 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   }
 
   if (path === '/api/tasks' && method === 'POST') {
+    const body = await parseBody(req);
+    const reqThreadId = typeof body.room_id === 'string'
+      ? body.room_id
+      : typeof body.thread_id === 'string'
+        ? body.thread_id
+        : typeof body.threadId === 'string'
+          ? body.threadId
+          : undefined;
     const sreTaskGate = desktopAgentSreController.authorizeExecution({
       action: 'desktop.task.create',
       actionKind: 'dispatch',
+      threadId: reqThreadId,
       phase: 'new',
       executionRef: 'desktop-task-create',
     });
@@ -5953,7 +6000,6 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       sendJson(res, { ok: false, error: sreTaskGate.reason, code: sreTaskGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, sreTaskGate.status);
       return;
     }
-    const body = await parseBody(req);
     const task = {
       task_id: nextTaskId(),
       title: body.title ?? 'Untitled',
@@ -5962,6 +6008,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       priority: body.priority ?? 'normal',
       assigned_to: body.assigned_to ?? '',
       category: body.category ?? 'general',
+      ...(reqThreadId ? { room_id: reqThreadId } : {}),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       dependencies: body.dependencies ?? [],
@@ -5997,9 +6044,16 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     if (params && method === 'PATCH') {
       const body = await parseBody(req);
       if (body.status === 'assigned' || body.status === 'in_progress') {
+        const existingTaskRec = existsSync(TASKS_FILE)
+          ? (readJsonlFiltered(TASKS_FILE, { task_id: params.id }, 1)[0] as { room_id?: string; thread_id?: string } | undefined)
+          : undefined;
         const srePatchGate = desktopAgentSreController.authorizeExecution({
           action: `desktop.task.reopen:${params.id}`,
           actionKind: 'dispatch',
+          threadId:
+            existingTaskRec?.room_id ??
+            existingTaskRec?.thread_id ??
+            (typeof body.room_id === 'string' ? body.room_id : typeof body.threadId === 'string' ? body.threadId : undefined),
           phase: 'queued',
           executionRef: `desktop-task:${params.id}`,
         });

@@ -20,6 +20,7 @@ import type { IncomingMessage } from 'node:http';
 import {
   AGENT_SRE_CHAOS_PRESETS,
   AgentSreError,
+  PolicyHierarchyError,
   buildOwaspAgenticCoverageDashboard,
   computeAgentSreSnapshots,
   createAgentSreState,
@@ -43,6 +44,7 @@ import {
   type LobbySession,
   type PolicyTierSpec,
 } from '@agent-os-protocol/protocol-core';
+import type { HostedAgentSrePolicyTiers, HostedState } from '../hosted/hosted-state.js';
 import type { LobbyStore } from '../store.js';
 
 export interface HostedAgentSreRouteDeps {
@@ -134,34 +136,182 @@ export function getHostedSreState(store: LobbyStore, lobbyId: string): AgentSreS
   return ensureLiveHostedSreState(hs, lobbyId);
 }
 
+function normalizeThreadIdKey(threadId?: string): string | undefined {
+  if (typeof threadId !== 'string') return undefined;
+  const trimmed = threadId.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizePolicyTierSpec(raw: unknown): Omit<PolicyTierSpec, 'tier'> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'Policy tier specification must be an object.', 400);
+  }
+  const src = raw as Record<string, unknown>;
+  const out: Omit<PolicyTierSpec, 'tier'> = {};
+  if ('maxSpendUsd' in src && src.maxSpendUsd !== undefined) {
+    out.maxSpendUsd = src.maxSpendUsd as number;
+  }
+  if ('maxCapability' in src && src.maxCapability !== undefined) {
+    out.maxCapability = src.maxCapability as AgentCapabilityLevel;
+  }
+  if ('deniedTools' in src && src.deniedTools !== undefined) {
+    if (!Array.isArray(src.deniedTools)) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'deniedTools must be an array of strings.', 400);
+    }
+    out.deniedTools = src.deniedTools.map(String);
+  }
+  if ('allowedTools' in src && src.allowedTools !== undefined) {
+    if (!Array.isArray(src.allowedTools)) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'allowedTools must be an array of strings.', 400);
+    }
+    out.allowedTools = src.allowedTools.map(String);
+  }
+  if ('deniedPaths' in src && src.deniedPaths !== undefined) {
+    if (!Array.isArray(src.deniedPaths)) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'deniedPaths must be an array of strings.', 400);
+    }
+    out.deniedPaths = src.deniedPaths.map(String);
+  }
+  if ('allowedDomains' in src && src.allowedDomains !== undefined) {
+    if (!Array.isArray(src.allowedDomains)) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'allowedDomains must be an array of strings.', 400);
+    }
+    out.allowedDomains = src.allowedDomains.map(String);
+  }
+  if ('localOnly' in src && src.localOnly !== undefined) {
+    if (typeof src.localOnly !== 'boolean') {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'localOnly must be a boolean.', 400);
+    }
+    out.localOnly = src.localOnly;
+  }
+  if ('requireHumanReceiptFor' in src && src.requireHumanReceiptFor !== undefined) {
+    if (!Array.isArray(src.requireHumanReceiptFor)) {
+      throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'requireHumanReceiptFor must be an array of strings.', 400);
+    }
+    out.requireHumanReceiptFor = src.requireHumanReceiptFor.map(String);
+  }
+  return out;
+}
+
+function resolveHostedEffectivePolicyFromState(
+  hs: HostedState,
+  threadPolicy?: Omit<PolicyTierSpec, 'tier'>,
+  threadId?: string,
+  rejectWidening = false,
+): EffectiveMonotonicPolicy {
+  const maxPeriodUsd = typeof hs.policy?.modelPerPeriod === 'number' ? Math.max(0, hs.policy.modelPerPeriod) : 0;
+  const tiers: HostedAgentSrePolicyTiers | undefined = hs.agentSrePolicyTiers;
+  const orgTier = tiers?.organization ?? {};
+  const wsTier = tiers?.workspace ?? {};
+  const tid = normalizeThreadIdKey(threadId);
+  const storedThreadTier = tid ? tiers?.threads?.[tid] : undefined;
+
+  const orgSpec: Omit<PolicyTierSpec, 'tier'> = {
+    maxSpendUsd: typeof orgTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, orgTier.maxSpendUsd) : maxPeriodUsd,
+    maxCapability: orgTier.maxCapability ?? 'policy-auto',
+    deniedTools: [...new Set(['shell.raw_eval', 'wallet.export_seed', ...(orgTier.deniedTools ?? [])])],
+    ...(orgTier.allowedTools ? { allowedTools: orgTier.allowedTools } : {}),
+    deniedPaths: [...new Set(['.env', '~/.ssh', '~/.aws', ...(orgTier.deniedPaths ?? [])])],
+    ...(orgTier.allowedDomains ? { allowedDomains: orgTier.allowedDomains } : {}),
+    localOnly: orgTier.localOnly ?? false,
+    requireHumanReceiptFor: [...new Set(['spend.transfer', 'sre.restore_capability', 'forge.promote', ...(orgTier.requireHumanReceiptFor ?? [])])],
+  };
+  const wsSpec: Omit<PolicyTierSpec, 'tier'> = {
+    ...wsTier,
+    maxSpendUsd: typeof wsTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, wsTier.maxSpendUsd) : maxPeriodUsd,
+    maxCapability: wsTier.maxCapability ?? 'policy-auto',
+  };
+
+  // Resolve Org ∩ Workspace ∩ StoredThread (or caller threadPolicy when no stored thread policy exists)
+  const primaryThread = storedThreadTier ?? threadPolicy ?? {};
+  const base = resolveMonotonicPolicyHierarchy({
+    organization: orgSpec,
+    workspace: wsSpec,
+    threadAgent: primaryThread,
+    rejectWidening,
+  });
+
+  // If BOTH a stored per-thread policy AND an explicit caller threadPolicy exist, monotonically
+  // intersect the caller policy beneath the stored policy so neither can widen the other!
+  if (storedThreadTier && threadPolicy) {
+    const narrowed = resolveMonotonicPolicyHierarchy({
+      organization: {
+        maxSpendUsd: base.maxSpendUsd,
+        maxCapability: base.maxCapability,
+        deniedTools: base.deniedTools,
+        ...(base.allowedTools !== null ? { allowedTools: base.allowedTools } : {}),
+        deniedPaths: base.deniedPaths,
+        ...(base.allowedDomains !== null ? { allowedDomains: base.allowedDomains } : {}),
+        localOnly: base.localOnly,
+        requireHumanReceiptFor: base.requireHumanReceiptFor,
+      },
+      workspace: {},
+      threadAgent: threadPolicy,
+      rejectWidening,
+    });
+    return {
+      ...narrowed,
+      wideningAttemptsBlocked: [...base.wideningAttemptsBlocked, ...narrowed.wideningAttemptsBlocked],
+    };
+  }
+  return base;
+}
+
 export function computeHostedWorkspacePolicy(
   store: LobbyStore,
   lobbyId: string,
   threadPolicy?: Omit<PolicyTierSpec, 'tier'>,
+  threadId?: string,
 ): EffectiveMonotonicPolicy {
   const hs = store.readHostedState(lobbyId);
-  const maxPeriodUsd = typeof hs.policy?.modelPerPeriod === 'number' ? Math.max(0, hs.policy.modelPerPeriod) : 0;
-  const tiers = (hs as { agentSrePolicyTiers?: { organization?: Omit<PolicyTierSpec, 'tier'>; workspace?: Omit<PolicyTierSpec, 'tier'>; threads?: Record<string, Omit<PolicyTierSpec, 'tier'>> } }).agentSrePolicyTiers;
-  const orgTier = tiers?.organization ?? {};
-  const wsTier = tiers?.workspace ?? {};
-  return resolveMonotonicPolicyHierarchy({
-    organization: {
-      maxSpendUsd: typeof orgTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, orgTier.maxSpendUsd) : maxPeriodUsd,
-      maxCapability: orgTier.maxCapability ?? 'policy-auto',
-      deniedTools: [...new Set(['shell.raw_eval', 'wallet.export_seed', ...(orgTier.deniedTools ?? [])])],
-      ...(orgTier.allowedTools ? { allowedTools: orgTier.allowedTools } : {}),
-      deniedPaths: [...new Set(['.env', '~/.ssh', '~/.aws', ...(orgTier.deniedPaths ?? [])])],
-      ...(orgTier.allowedDomains ? { allowedDomains: orgTier.allowedDomains } : {}),
-      localOnly: orgTier.localOnly ?? false,
-      requireHumanReceiptFor: [...new Set(['spend.transfer', 'sre.restore_capability', 'forge.promote', ...(orgTier.requireHumanReceiptFor ?? [])])],
-    },
-    workspace: {
-      ...wsTier,
-      maxSpendUsd: typeof wsTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, wsTier.maxSpendUsd) : maxPeriodUsd,
-      maxCapability: wsTier.maxCapability ?? 'policy-auto',
-    },
-    threadAgent: threadPolicy ?? {},
+  return resolveHostedEffectivePolicyFromState(hs, threadPolicy, threadId);
+}
+
+/**
+ * Atomically persists an Organization, Workspace, or Per-Thread policy tier in durable Hosted state
+ * after validating it through the monotonic hierarchy evaluator.
+ */
+export function setHostedSrePolicyTier(
+  store: LobbyStore,
+  lobbyId: string,
+  input: {
+    tier: 'organization' | 'workspace' | 'thread';
+    threadId?: string;
+    policy: Omit<PolicyTierSpec, 'tier'>;
+    rejectWidening?: boolean;
+    actor?: string;
+    nowMs?: number;
+  },
+): { effectivePolicy: EffectiveMonotonicPolicy; policyTiers: HostedAgentSrePolicyTiers } {
+  const sanitized = sanitizePolicyTierSpec(input.policy);
+  const tid = input.tier === 'thread' ? normalizeThreadIdKey(input.threadId) : undefined;
+  if (input.tier === 'thread' && !tid) {
+    throw new PolicyHierarchyError('POLICY_HIERARCHY_INVALID_INPUT', 'threadId is required when setting a thread policy tier.', 400);
+  }
+  const nowMs = input.nowMs ?? Date.now();
+  let effectivePolicy!: EffectiveMonotonicPolicy;
+  let savedTiers!: HostedAgentSrePolicyTiers;
+  store.mutateHostedState(lobbyId, (st) => {
+    const nextTiers: HostedAgentSrePolicyTiers = structuredClone(st.agentSrePolicyTiers ?? {});
+    if (input.tier === 'organization') {
+      nextTiers.organization = sanitized;
+    } else if (input.tier === 'workspace') {
+      nextTiers.workspace = sanitized;
+    } else {
+      nextTiers.threads = { ...(nextTiers.threads ?? {}), [tid!]: sanitized };
+    }
+    const candidateState: HostedState = { ...st, agentSrePolicyTiers: nextTiers };
+    effectivePolicy = resolveHostedEffectivePolicyFromState(candidateState, undefined, tid, input.rejectWidening === true);
+    st.agentSrePolicyTiers = nextTiers;
+    st.audit.push({
+      at: nowMs,
+      actor: input.actor ?? 'lobby-manager',
+      action: 'agent_sre.policy_tier_updated',
+      subject: input.tier === 'thread' ? `thread:${tid}` : input.tier,
+    });
+    savedTiers = structuredClone(nextTiers);
   });
+  return { effectivePolicy, policyTiers: savedTiers };
 }
 
 /**
@@ -196,7 +346,6 @@ export function enforceHostedSreExecutionGate(
   effectiveCapability: AgentCapabilityLevel;
 } {
   const nowMs = input.nowMs ?? Date.now();
-  const effectivePolicy = computeHostedWorkspacePolicy(store, lobbyId, input.threadPolicy);
   let result!: {
     allowed: boolean;
     status: number;
@@ -206,6 +355,7 @@ export function enforceHostedSreExecutionGate(
   };
   store.mutateHostedState(lobbyId, (st) => {
     const live = ensureLiveHostedSreState(st, lobbyId);
+    const effectivePolicy = resolveHostedEffectivePolicyFromState(st, input.threadPolicy, input.threadId);
     const out = evaluateExecutionAndToolGate(
       live,
       {
@@ -338,8 +488,8 @@ export async function executeHostedGovernedTool<T>(
 }
 
 export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps): Promise<boolean> {
-  const { path, req, store, scopedLobby, readBody, json } = deps;
-  const match = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/sre\/(overview|events|restore|chaos|otel)$/);
+  const { path, url, req, store, scopedLobby, readBody, json } = deps;
+  const match = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/sre\/(overview|events|restore|chaos|otel|policy)$/);
   if (!match) return false;
 
   const lobbyId = decodeURIComponent(match[1]);
@@ -366,7 +516,8 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
   const nowMs = deps.nowMs?.() ?? Date.now();
   const hs = store.readHostedState(lobbyId);
   const sreState = getHostedSreState(store, lobbyId);
-  const effectivePolicy = computeHostedWorkspacePolicy(store, lobbyId);
+  const queryThreadId = normalizeThreadIdKey(url.searchParams.get('threadId') ?? undefined);
+  const effectivePolicy = resolveHostedEffectivePolicyFromState(hs, undefined, queryThreadId);
 
   try {
     if (section === 'overview' && req.method === 'GET') {
@@ -375,10 +526,12 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
         securityLabReports: hs.securityLabRuns ?? [],
         nowMs,
       });
-      const restorePreview = previewCapabilityRestoreTerms(sreState, effectivePolicy.maxCapability, 'workspace');
+      const restorePreview = previewCapabilityRestoreTerms(sreState, effectivePolicy.maxCapability, queryThreadId ?? 'workspace');
       json(
         {
           ok: true,
+          threadId: queryThreadId ?? null,
+          storedThreadPolicyIds: Object.keys(hs.agentSrePolicyTiers?.threads ?? {}).sort(),
           state: {
             workspaceId: sreState.workspaceId,
             agentId: sreState.agentId,
@@ -417,11 +570,32 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
 
     const body = await readBody(req);
 
+    if (section === 'policy') {
+      const tier = String(body.tier ?? '').trim() as 'organization' | 'workspace' | 'thread';
+      if (!['organization', 'workspace', 'thread'].includes(tier)) {
+        json({ ok: false, code: 'POLICY_HIERARCHY_INVALID_INPUT', error: 'tier must be "organization", "workspace", or "thread".' }, 400);
+        return true;
+      }
+      const reqThreadId = typeof body.threadId === 'string' ? body.threadId.trim() : undefined;
+      const updated = setHostedSrePolicyTier(store, lobbyId, {
+        tier,
+        threadId: reqThreadId,
+        policy: body.policy as Omit<PolicyTierSpec, 'tier'>,
+        rejectWidening: body.rejectWidening === true,
+        actor: actor.identity,
+        nowMs,
+      });
+      json({ ok: true, tier, threadId: reqThreadId ?? null, effectivePolicy: updated.effectivePolicy }, 200);
+      return true;
+    }
+
     if (section === 'events') {
       if (body.kind === 'hard_control_check') {
+        const eventThreadId = normalizeThreadIdKey(typeof body.threadId === 'string' ? body.threadId : undefined);
         let out!: ReturnType<typeof evaluateHardControlBeforeSli>;
         store.mutateHostedState(lobbyId, (st) => {
           const live = ensureLiveHostedSreState(st, lobbyId);
+          const scopedPolicy = resolveHostedEffectivePolicyFromState(st, undefined, eventThreadId);
           out = evaluateHardControlBeforeSli(
             live,
             {
@@ -433,7 +607,7 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
               humanReceiptVerified: false,
               requestedSpendUsd: body.requestedSpendUsd !== undefined ? Number(body.requestedSpendUsd) : 0,
               sessionRevoked: body.sessionRevoked === true,
-              effectivePolicy,
+              effectivePolicy: scopedPolicy,
             },
             nowMs,
           );
@@ -509,12 +683,14 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
       const explicitKeys = deps.getTrustedSignerKeys ? await deps.getTrustedSignerKeys(lobbyId) : undefined;
       const trustedKeys = resolveAuthoritativeHostedSreSignerKeys(hs.workflowTrustedSigners, explicitKeys);
       // Atomic read-modify-write inside mutateHostedState so concurrent requests cannot drop replay protection or clobber state!
+      const restoreThreadKey = threadId !== 'workspace' ? threadId : undefined;
       let restored!: ReturnType<typeof restoreCapabilityWithReceipt>;
       store.mutateHostedState(lobbyId, (st) => {
         const live = ensureLiveHostedSreState(st, lobbyId);
+        const scopedPolicy = resolveHostedEffectivePolicyFromState(st, undefined, restoreThreadKey);
         restored = restoreCapabilityWithReceipt(live, {
           toCapability,
-          policyCeiling: effectivePolicy.maxCapability,
+          policyCeiling: scopedPolicy.maxCapability,
           threadId,
           approverRevoked,
           decisionReceipt: receipt,
@@ -555,7 +731,7 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
     json({ ok: false, error: 'unknown agent sre route' }, 404);
     return true;
   } catch (err) {
-    if (err instanceof AgentSreError) {
+    if (err instanceof AgentSreError || err instanceof PolicyHierarchyError) {
       json({ ok: false, code: err.code, error: err.message }, err.status);
       return true;
     }
