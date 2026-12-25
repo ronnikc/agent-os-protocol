@@ -1311,8 +1311,14 @@ export class V6ReferenceMerchant {
     paymentIdentifier?: string;
     merchantScope?: string;
     txHashOnly?: string;
+    facilitatorError?: string;
   }): MerchantReply {
+    // Yannick #8063467509: facilitator duplicate_settlement / already_executed alone NEVER establishes
+    // buyer entitlement or authorizes saved-answer retrieval (public tx/signature replay is untrusted).
     if (params.txHashOnly && !params.paymentIdentifier) {
+      return this.opaqueNotFound();
+    }
+    if (!params.paymentIdentifier || !isValidPaymentIdentifier(params.paymentIdentifier)) {
       return this.opaqueNotFound();
     }
     const found = this.journal.snapshot.reservations.find(
@@ -4579,17 +4585,44 @@ export function gradeRequiredSet(rows: ConformanceRowResult[], faults: FaultConf
   return { overall, passed, failed, undecided };
 }
 
+export const DEFAULT_MAX_REQUEST_BODY_BYTES = 256 * 1024;
+
 /**
  * Loopback HTTP wrapper for V6ReferenceMerchant supporting real TCP socket destruction (V6-08),
- * real concurrent requests (V6-07, V6-17), and exact byte/header comparisons (V6-06).
+ * real concurrent requests (V6-07, V6-17), exact byte/header comparisons (V6-06), and
+ * configurable pre-payment request-body size limiting (`413`, 0 settlement attempts, 0 handler executions; #8063467509).
  */
 export async function startLoopbackV6Server(
   merchant: V6ReferenceMerchant,
   options: {
     beforeSettlement?: () => Promise<void>;
     duringHandler?: (destroySocket: () => void) => Promise<void>;
+    maxRequestBodyBytes?: number;
   } = {},
-): Promise<{ port: number; baseUrl: string; close: () => Promise<void> }> {
+): Promise<{ port: number; baseUrl: string; maxRequestBodyBytes: number; close: () => Promise<void> }> {
+  const maxRequestBodyBytes = options.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
+  assert.ok(
+    Number.isInteger(maxRequestBodyBytes) && maxRequestBodyBytes > 0,
+    `Invalid maxRequestBodyBytes: ${String(maxRequestBodyBytes)}`,
+  );
+
+  const rejectTooLarge = (res: import('node:http').ServerResponse, req: import('node:http').IncomingMessage) => {
+    if (!res.headersSent && !res.destroyed) {
+      res.writeHead(413, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        connection: 'close',
+      });
+      res.end(
+        JSON.stringify({
+          error: 'request_body_too_large',
+          maxRequestBodyBytes,
+        }),
+      );
+    }
+    req.resume();
+  };
+
   const server: Server = createServer(async (req, res) => {
     res.sendDate = false;
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -4599,15 +4632,40 @@ export async function startLoopbackV6Server(
         tenantScope: String(req.headers['x-tenant-scope'] ?? 'tenant:alpha'),
         paymentIdentifier: req.headers['payment-identifier'] ? String(req.headers['payment-identifier']) : undefined,
         txHashOnly: url.searchParams.get('txHash') ?? undefined,
+        facilitatorError: req.headers['x-facilitator-error'] ? String(req.headers['x-facilitator-error']) : undefined,
       });
       res.writeHead(reply.status, reply.headers);
       res.end(reply.body);
       return;
     }
 
+    // Pre-payment Content-Length size limit check BEFORE reading body or invoking settlement/handler (#8063467509)
+    const rawContentLength = req.headers['content-length'];
+    if (rawContentLength !== undefined) {
+      const clStr = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
+      if (!/^\d+$/.test(clStr.trim())) {
+        res.writeHead(400, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: 'invalid_content_length' }));
+        req.resume();
+        return;
+      }
+      if (Number(clStr.trim()) > maxRequestBodyBytes) {
+        rejectTooLarge(res, req);
+        return;
+      }
+    }
+
+    // Pre-payment streaming byte limit check (covers Transfer-Encoding: chunked without Content-Length)
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxRequestBodyBytes) {
+        rejectTooLarge(res, req);
+        return;
+      }
+      chunks.push(buf);
     }
     const wire = JSON.parse(Buffer.concat(chunks).toString('utf8')) as PurchaseWireRequest;
     const reply = await merchant.handlePurchase(wire, {
@@ -4632,6 +4690,7 @@ export async function startLoopbackV6Server(
   return {
     port: addr.port,
     baseUrl: `http://127.0.0.1:${addr.port}`,
+    maxRequestBodyBytes,
     close: async () => {
       server.close();
       server.closeAllConnections();
@@ -5423,9 +5482,13 @@ export function evaluateClientRecoveryLedgerTransition(
       (r.code === 'payment_unknown' ||
         r.code === 'payment_in_use' ||
         r.code === 'operation_in_flight' ||
+        r.code === 'duplicate_settlement' ||
+        r.code === 'already_executed' ||
         r.reason === 'retention_expired' ||
         r.reason === 'settlement_unclear' ||
-        r.reason === 'used_on_chain')
+        r.reason === 'used_on_chain' ||
+        r.reason === 'duplicate_settlement' ||
+        r.reason === 'already_executed')
     ) {
       findings.push(`resolver_409_${r.reason ?? r.code}_retains_uncertainty`);
       resolverVerdict = 'could_not_check';
@@ -5620,6 +5683,131 @@ export function evaluateClientRecoveryLedgerTransition(
     autoRepayAllowed: false,
     freshAuthorizationAllowed: false,
     duplicateExecutionAllowed: false,
+    findings,
+  };
+}
+
+export interface DuplicateSettlementControlInput {
+  facilitatorError?: 'duplicate_settlement' | 'already_executed' | 'none' | string | null;
+  replayedPublicSettledTx?: boolean;
+  hasValidPaymentIdentifier?: boolean;
+  callerEntitled?: boolean;
+  sameRequestBinding?: boolean;
+  merchantSavedAnswerBound?: boolean;
+  requestBodyBytes?: number | null;
+  maxRequestBodyBytes?: number | null;
+}
+
+export interface DuplicateSettlementControlResult {
+  httpStatus: number;
+  code: string | null;
+  entitlementEstablished: boolean;
+  savedAnswerAuthorized: boolean;
+  opaque404Preserved: boolean;
+  settlementAttemptsAllowed: number;
+  handlerExecutionsAllowed: number;
+  settlementVerdict: ClientSettlementVerdict;
+  autoRepayAllowed: false;
+  findings: string[];
+}
+
+/**
+ * Portable negative-control evaluator for Yannick #8063467509 / sui-x402#17:
+ *  - Pre-payment body-size limit rejects oversized requests with 413, 0 settlement attempts, 0 handler executions.
+ *  - `duplicate_settlement` and `already_executed` alone NEVER establish buyer entitlement or authorize
+ *    saved-answer retrieval (even alongside a replayed public settled tx/signature).
+ *  - Only an entitled buyer presenting a valid bound payment identifier + matching canonical request binding
+ *    against a merchant-persisted saved answer may retrieve the saved answer (200, 0 extra settlement/execution).
+ */
+export function evaluateDuplicateSettlementAndBodyLimitControl(
+  given: DuplicateSettlementControlInput,
+): DuplicateSettlementControlResult {
+  const findings: string[] = [];
+  const bodyBytes = typeof given.requestBodyBytes === 'number' ? given.requestBodyBytes : 0;
+  const maxBytes =
+    typeof given.maxRequestBodyBytes === 'number' && Number.isInteger(given.maxRequestBodyBytes) && given.maxRequestBodyBytes > 0
+      ? given.maxRequestBodyBytes
+      : DEFAULT_MAX_REQUEST_BODY_BYTES;
+
+  if (bodyBytes > maxBytes) {
+    findings.push('pre_payment_request_body_too_large_rejected_before_settlement_and_handler');
+    return {
+      httpStatus: 413,
+      code: 'request_body_too_large',
+      entitlementEstablished: false,
+      savedAnswerAuthorized: false,
+      opaque404Preserved: false,
+      settlementAttemptsAllowed: 0,
+      handlerExecutionsAllowed: 0,
+      settlementVerdict: 'could_not_check',
+      autoRepayAllowed: false,
+      findings,
+    };
+  }
+
+  const facErr = given.facilitatorError ?? 'none';
+  if (facErr === 'duplicate_settlement' || facErr === 'already_executed') {
+    findings.push(`facilitator_${facErr}_alone_never_proves_buyer_entitlement`);
+  }
+
+  if (given.hasValidPaymentIdentifier !== true || given.callerEntitled !== true) {
+    findings.push('opaque_404_preserved_without_entitlement_or_saved_answer_disclosure');
+    return {
+      httpStatus: 404,
+      code: 'recovery_not_found',
+      entitlementEstablished: false,
+      savedAnswerAuthorized: false,
+      opaque404Preserved: true,
+      settlementAttemptsAllowed: 0,
+      handlerExecutionsAllowed: 0,
+      settlementVerdict: 'could_not_check',
+      autoRepayAllowed: false,
+      findings,
+    };
+  }
+
+  if (given.sameRequestBinding !== true) {
+    findings.push('changed_request_binding_rejected_409_request_mismatch');
+    return {
+      httpStatus: 409,
+      code: 'request_mismatch',
+      entitlementEstablished: false,
+      savedAnswerAuthorized: false,
+      opaque404Preserved: false,
+      settlementAttemptsAllowed: 0,
+      handlerExecutionsAllowed: 0,
+      settlementVerdict: 'could_not_check',
+      autoRepayAllowed: false,
+      findings,
+    };
+  }
+
+  if (given.merchantSavedAnswerBound !== true) {
+    findings.push('facilitator_error_without_merchant_bound_entitlement_retains_uncertainty');
+    return {
+      httpStatus: facErr === 'already_executed' ? 402 : 409,
+      code: facErr === 'none' ? 'payment_unknown' : String(facErr),
+      entitlementEstablished: false,
+      savedAnswerAuthorized: false,
+      opaque404Preserved: false,
+      settlementAttemptsAllowed: 0,
+      handlerExecutionsAllowed: 0,
+      settlementVerdict: 'could_not_check',
+      autoRepayAllowed: false,
+      findings,
+    };
+  }
+
+  return {
+    httpStatus: 200,
+    code: 'stored_answer',
+    entitlementEstablished: true,
+    savedAnswerAuthorized: true,
+    opaque404Preserved: false,
+    settlementAttemptsAllowed: 0,
+    handlerExecutionsAllowed: 0,
+    settlementVerdict: 'settled',
+    autoRepayAllowed: false,
     findings,
   };
 }

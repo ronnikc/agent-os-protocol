@@ -4269,6 +4269,127 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
+	// 6o. Proposed duplicate_settlement / already_executed & pre-payment 413 body-limit controls + third-party reported Sui mapping (#8063467509) in Go
+	var suiCtrlPack struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                       string `json:"executionMode"`
+			ThirdPartyReportedEvidence          bool   `json:"thirdPartyReportedEvidence"`
+			IndependentlyVerifiedOnSuiByAgentOs bool   `json:"independentlyVerifiedOnSuiByAgentOs"`
+			CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+			AdditionalLiveRecoveryCases         int    `json:"additionalLiveRecoveryCases"`
+			NoNewBlockchainIntegration          bool   `json:"noNewBlockchainIntegration"`
+			NoNewLivePayments                   bool   `json:"noNewLivePayments"`
+		} `json:"evidenceClassification"`
+		OutOfScopeDeclarations struct {
+			StreamedResponseRecovery string `json:"streamedResponseRecovery"`
+		} `json:"outOfScopeDeclarations"`
+		ThirdPartyReportedSuiTestnetMapping struct {
+			IndependentlyVerifiedOnSuiByAgentOs bool `json:"independentlyVerifiedOnSuiByAgentOs"`
+			Mappings                            []struct {
+				ReportedCase  string   `json:"reportedCase"`
+				MappedV6Cases []string `json:"mappedV6Cases"`
+			} `json:"mappings"`
+		} `json:"thirdPartyReportedSuiTestnetMapping"`
+		DuplicateControls []struct {
+			ID     string         `json:"id"`
+			Given  map[string]any `json:"given"`
+			Expect map[string]any `json:"expect"`
+		} `json:"duplicateSettlementAndBodyLimitControls"`
+		ClientLedgerDupControls []struct {
+			ID     string         `json:"id"`
+			Given  map[string]any `json:"given"`
+			Expect map[string]any `json:"expect"`
+		} `json:"clientLedgerDuplicateSettlementControls"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, specDir, "x402-delivery-recovery-4774-v6-sui-evidence-controls.json")), &suiCtrlPack); err != nil {
+		t.Fatalf("parse sui-evidence-controls pack: %v", err)
+	}
+	if suiCtrlPack.Schema != "agent-os.x402.delivery-recovery.sui-controls.v6" ||
+		suiCtrlPack.EvidenceClassification.ExecutionMode != "synthetic-model" ||
+		!suiCtrlPack.EvidenceClassification.ThirdPartyReportedEvidence ||
+		suiCtrlPack.EvidenceClassification.IndependentlyVerifiedOnSuiByAgentOs ||
+		suiCtrlPack.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		suiCtrlPack.EvidenceClassification.AdditionalLiveRecoveryCases != 0 ||
+		!suiCtrlPack.EvidenceClassification.NoNewBlockchainIntegration ||
+		!suiCtrlPack.EvidenceClassification.NoNewLivePayments ||
+		suiCtrlPack.OutOfScopeDeclarations.StreamedResponseRecovery != "out_of_scope" ||
+		suiCtrlPack.ThirdPartyReportedSuiTestnetMapping.IndependentlyVerifiedOnSuiByAgentOs ||
+		len(suiCtrlPack.ThirdPartyReportedSuiTestnetMapping.Mappings) != 7 ||
+		len(suiCtrlPack.DuplicateControls) != 8 ||
+		len(suiCtrlPack.ClientLedgerDupControls) != 2 {
+		t.Fatalf("sui-evidence-controls metadata mismatch")
+	}
+	for _, sc := range suiCtrlPack.DuplicateControls {
+		g, e := sc.Given, sc.Expect
+		bodyBytes, _ := asInt64MapGo(g, "requestBodyBytes")
+		maxBytes, hasMax := asInt64MapGo(g, "maxRequestBodyBytes")
+		if !hasMax || maxBytes <= 0 {
+			maxBytes = 256 * 1024
+		}
+		facErr, _ := asStrMapGo(g, "facilitatorError")
+		hasValidId, _ := asBoolMapGo(g, "hasValidPaymentIdentifier")
+		callerEnt, _ := asBoolMapGo(g, "callerEntitled")
+		sameBind, _ := asBoolMapGo(g, "sameRequestBinding")
+		savedBound, _ := asBoolMapGo(g, "merchantSavedAnswerBound")
+
+		var gotStatus int64
+		var gotCode string
+		gotEnt, gotAuth, gotOpaque := false, false, false
+		gotVerdict := "could_not_check"
+		if bodyBytes > maxBytes {
+			gotStatus, gotCode = 413, "request_body_too_large"
+		} else if !hasValidId || !callerEnt {
+			gotStatus, gotCode, gotOpaque = 404, "recovery_not_found", true
+		} else if !sameBind {
+			gotStatus, gotCode = 409, "request_mismatch"
+		} else if !savedBound {
+			if facErr == "already_executed" {
+				gotStatus, gotCode = 402, "already_executed"
+			} else if facErr != "" && facErr != "none" {
+				gotStatus, gotCode = 409, facErr
+			} else {
+				gotStatus, gotCode = 409, "payment_unknown"
+			}
+		} else {
+			gotStatus, gotCode, gotEnt, gotAuth, gotVerdict = 200, "stored_answer", true, true, "settled"
+		}
+		if w, ok := asInt64MapGo(e, "httpStatus"); ok && gotStatus != w {
+			t.Fatalf("suiCtrl %s httpStatus: got %d want %d", sc.ID, gotStatus, w)
+		}
+		if w, ok := asStrMapGo(e, "code"); ok && gotCode != w {
+			t.Fatalf("suiCtrl %s code: got %q want %q", sc.ID, gotCode, w)
+		}
+		if w, ok := asBoolMapGo(e, "entitlementEstablished"); ok && gotEnt != w {
+			t.Fatalf("suiCtrl %s entitlementEstablished: got %v want %v", sc.ID, gotEnt, w)
+		}
+		if w, ok := asBoolMapGo(e, "savedAnswerAuthorized"); ok && gotAuth != w {
+			t.Fatalf("suiCtrl %s savedAnswerAuthorized: got %v want %v", sc.ID, gotAuth, w)
+		}
+		if w, ok := asBoolMapGo(e, "opaque404Preserved"); ok && gotOpaque != w {
+			t.Fatalf("suiCtrl %s opaque404Preserved: got %v want %v", sc.ID, gotOpaque, w)
+		}
+		if w, ok := asStrMapGo(e, "settlementVerdict"); ok && gotVerdict != w {
+			t.Fatalf("suiCtrl %s settlementVerdict: got %q want %q", sc.ID, gotVerdict, w)
+		}
+	}
+	for _, sc := range suiCtrlPack.ClientLedgerDupControls {
+		rr, ok := sc.Given["resolverResponse"].(map[string]any)
+		if !ok {
+			t.Fatalf("suiClientCtrl %s missing resolverResponse", sc.ID)
+		}
+		st, _ := asInt64MapGo(rr, "httpStatus")
+		cd, _ := asStrMapGo(rr, "code")
+		rsn, _ := asStrMapGo(rr, "reason")
+		retainsUnc := st == 402 || (st == 409 && (cd == "duplicate_settlement" || cd == "already_executed" || rsn == "duplicate_settlement" || rsn == "already_executed"))
+		if !retainsUnc {
+			t.Fatalf("suiClientCtrl %s expected uncertainty retention for status=%d code=%q", sc.ID, st, cd)
+		}
+		if w, ok := asStrMapGo(sc.Expect, "settlementVerdict"); ok && w != "could_not_check" {
+			t.Fatalf("suiClientCtrl %s must expect could_not_check", sc.ID)
+		}
+	}
+
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
 	fzdlDir := filepath.Join(specDir, "evidence", "fzdl-v2-2026-12-22")
 	var manifest struct {
@@ -4464,5 +4585,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced), upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 controls, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
 }

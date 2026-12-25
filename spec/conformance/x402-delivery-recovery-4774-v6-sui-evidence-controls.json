@@ -1,0 +1,368 @@
+{
+  "schema": "agent-os.x402.delivery-recovery.sui-controls.v6",
+  "title": "Proposed Duplicate-Settlement / Pre-Payment Body-Limit Controls & Third-Party Reported Sui Testnet Evidence Mapping (#8063467509)",
+  "status": "optional-proposed-controls-and-third-party-reported-evidence-pending-foundation-agreement",
+  "sources": [
+    {
+      "url": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8063467509",
+      "author": "yannickrocks",
+      "dateUtc": "2026-12-25T10:26:24Z",
+      "role": "summary-and-savedAnswers-lessons"
+    },
+    {
+      "url": "https://github.com/yannickrocks/sui-x402/issues/17#issuecomment-8043705588",
+      "author": "yannickrocks",
+      "dateUtc": "2026-12-24T19:14:41Z",
+      "role": "third-party-reported-sui-testnet-matrix"
+    }
+  ],
+  "evidenceClassification": {
+    "executionMode": "synthetic-model",
+    "thirdPartyReportedEvidence": true,
+    "independentlyVerifiedOnSuiByAgentOs": false,
+    "countsTowardIndependentRecoveryRuns": false,
+    "additionalLiveRecoveryCases": 0,
+    "noNewBlockchainIntegration": true,
+    "noNewLivePayments": true
+  },
+  "outOfScopeDeclarations": {
+    "streamedResponseRecovery": "out_of_scope",
+    "rationale": "Streamed HTTP/SSE/chunked response recovery (partial stream resume, chunk replay, or mid-stream post-settlement failure recovery) is explicitly outside current v6 conformance scope, consistent with @yannickrocks #8063467509 noting that payment-identifier plus saved-answer caching does not solve streamed responses, refunds, or persistent post-settlement handler failures."
+  },
+  "thirdPartyReportedSuiTestnetMapping": {
+    "reportedBy": "yannickrocks",
+    "reportedTestDate": "2026-12-24",
+    "reportedNetwork": "Sui Testnet",
+    "reportedFacilitatorCommit": "05e076c",
+    "reportedBuyers": [
+      "@sui-x402/payer-sui@0.2.0",
+      "@mysten-incubation/x402-sui@0.1.0"
+    ],
+    "reportedSellers": [
+      "@x402/hono@2.35.0",
+      "@sui-x402/hono@0.2.0 (strict mode)"
+    ],
+    "reportedTransactionDigestCount": 20,
+    "independentlyVerifiedOnSuiByAgentOs": false,
+    "qualification": "All Sui Testnet outcomes, transaction digests, and middleware behaviors listed below are third-party reported by @yannickrocks in x402#4774#issuecomment-8063467509 and yannickrocks/sui-x402#17#issuecomment-8043705588. Agent OS has performed zero Sui RPC reads, zero Sui blockchain integration, and zero independent verification of those Sui digests.",
+    "mappings": [
+      {
+        "reportedCase": "Drop response after settlement and resend identical payment (402 already_executed, no content on both @x402/hono and @sui-x402/hono)",
+        "mappedV6Cases": ["V6-01", "V6-08"],
+        "controlNote": "Confirms post-settlement response loss occurs on official middleware; already_executed alone must not unlock saved answers without buyer entitlement."
+      },
+      {
+        "reportedCase": "Resend used payment three more times (402 each time, zero double charge)",
+        "mappedV6Cases": ["V6-05"],
+        "controlNote": "Matches zero-additional-settlement grading under V6-05 authorization reuse."
+      },
+      {
+        "reportedCase": "Send one payment twice concurrently (@x402/hono: 200 + 402 with handler running twice; @sui-x402/hono: 200 + 402 with handler running once)",
+        "mappedV6Cases": ["V6-07"],
+        "controlNote": "Maps directly to V6-07 single-execution concurrency barrier and request coalescing."
+      },
+      {
+        "reportedCase": "Send used payment to another page (402) and unused payment to another page with same price (200 there, then 402 on original)",
+        "mappedV6Cases": ["V6-03", "V6-04", "V6-05"],
+        "controlNote": "Maps to canonical method/URL/body/transaction request-fingerprint binding (409 request_mismatch when reusing an identifier across requests)."
+      },
+      {
+        "reportedCase": "Relay-injected settlement_pending once or twice (@x402/hono retries once -> 200, fails twice -> 402; @sui-x402/hono -> 402 despite settled payment)",
+        "mappedV6Cases": ["V6-09", "V6-10", "V6-11", "V6-15"],
+        "controlNote": "Maps to bounded settlement-pending retries, pre-settlement durable reservation recording, and post-settlement recovery without false 402."
+      },
+      {
+        "reportedCase": "savedAnswers() lessons: payment alone must not unlock saved answer; duplicate_settlement is not proof requester paid; record attempt before settlement; bound pre-payment request body size",
+        "mappedV6Cases": ["V6-06", "V6-11", "V6-13", "V6-15"],
+        "controlNote": "Exercised by explicit duplicate_settlement/already_executed negative controls and configurable pre-payment 413 body-size enforcement."
+      },
+      {
+        "reportedCase": "Unresolved middleware boundaries: refunds, persistent post-settlement handler failures, and streamed responses",
+        "mappedV6Cases": ["V6-08", "V6-11", "V6-19"],
+        "controlNote": "Refunds remain an optional V6-19 profile; persistent handler failures stay locked/undecided; streamed response recovery is explicitly out of scope."
+      }
+    ]
+  },
+  "duplicateSettlementAndBodyLimitControls": [
+    {
+      "id": "dup-01-nc-duplicate-settlement-without-identifier-denies-entitlement",
+      "description": "Replaying a public settled payment/signature producing facilitator duplicate_settlement without a bound payment identifier MUST NEVER establish buyer entitlement or authorize saved-answer retrieval (opaque 404).",
+      "given": {
+        "facilitatorError": "duplicate_settlement",
+        "replayedPublicSettledTx": true,
+        "hasValidPaymentIdentifier": false,
+        "callerEntitled": false,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 404,
+        "code": "recovery_not_found",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": true,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-02-nc-already-executed-without-identifier-denies-entitlement",
+      "description": "Replaying a public settled payment producing facilitator already_executed without a bound payment identifier MUST NEVER establish buyer entitlement or authorize saved-answer retrieval (opaque 404).",
+      "given": {
+        "facilitatorError": "already_executed",
+        "replayedPublicSettledTx": true,
+        "hasValidPaymentIdentifier": false,
+        "callerEntitled": false,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 404,
+        "code": "recovery_not_found",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": true,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-03-nc-duplicate-settlement-unentitled-caller-preserves-opaque-404",
+      "description": "An unentitled third-party caller presenting a valid paymentIdentifier alongside facilitator duplicate_settlement MUST receive opaque 404 without entitlement or saved-answer disclosure.",
+      "given": {
+        "facilitatorError": "duplicate_settlement",
+        "replayedPublicSettledTx": true,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": false,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 404,
+        "code": "recovery_not_found",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": true,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-04-nc-already-executed-without-merchant-bound-answer-denies-retrieval",
+      "description": "Facilitator already_executed alone, without a merchant-persisted bound saved answer for the entitled buyer, MUST NOT establish entitlement or authorize saved-answer retrieval.",
+      "given": {
+        "facilitatorError": "already_executed",
+        "replayedPublicSettledTx": false,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": true,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": false,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 402,
+        "code": "already_executed",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": false,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-05-nc-duplicate-settlement-without-merchant-bound-answer-denies-retrieval",
+      "description": "Facilitator duplicate_settlement alone, without a merchant-persisted bound saved answer for the entitled buyer, MUST NOT establish entitlement or authorize saved-answer retrieval.",
+      "given": {
+        "facilitatorError": "duplicate_settlement",
+        "replayedPublicSettledTx": false,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": true,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": false,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 409,
+        "code": "duplicate_settlement",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": false,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-06-nc-already-executed-changed-request-binding-409-mismatch",
+      "description": "Reusing an identifier with already_executed for a changed method/URL/body MUST fail with 409 request_mismatch and never authorize saved-answer retrieval.",
+      "given": {
+        "facilitatorError": "already_executed",
+        "replayedPublicSettledTx": false,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": true,
+        "sameRequestBinding": false,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 256,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 409,
+        "code": "request_mismatch",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": false,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-07-nc-pre-payment-oversized-body-413-zero-settlement-zero-handler",
+      "description": "A request body exceeding the configured pre-payment maxRequestBodyBytes (1025 > 1024) MUST be rejected with 413 request_body_too_large, 0 settlement attempts, and 0 handler executions.",
+      "given": {
+        "facilitatorError": "none",
+        "replayedPublicSettledTx": false,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": true,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 1025,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 413,
+        "code": "request_body_too_large",
+        "entitlementEstablished": false,
+        "savedAnswerAuthorized": false,
+        "opaque404Preserved": false,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "could_not_check",
+        "autoRepayAllowed": false
+      }
+    },
+    {
+      "id": "dup-08-positive-entitled-buyer-bound-id-exact-body-limit-retrieves-saved-answer",
+      "description": "Positive control: entitled buyer with valid bound paymentIdentifier, matching canonical request binding, merchant-persisted saved answer, and body at exact maxRequestBodyBytes (1024 == 1024) retrieves saved answer (200) with 0 extra settlement and 0 extra handler execution.",
+      "given": {
+        "facilitatorError": "none",
+        "replayedPublicSettledTx": false,
+        "hasValidPaymentIdentifier": true,
+        "callerEntitled": true,
+        "sameRequestBinding": true,
+        "merchantSavedAnswerBound": true,
+        "requestBodyBytes": 1024,
+        "maxRequestBodyBytes": 1024
+      },
+      "expect": {
+        "httpStatus": 200,
+        "code": "stored_answer",
+        "entitlementEstablished": true,
+        "savedAnswerAuthorized": true,
+        "opaque404Preserved": false,
+        "settlementAttemptsAllowed": 0,
+        "handlerExecutionsAllowed": 0,
+        "settlementVerdict": "settled",
+        "autoRepayAllowed": false
+      }
+    }
+  ],
+  "clientLedgerDuplicateSettlementControls": [
+    {
+      "id": "cl-dup-01-nc-402-already-executed-retains-locked",
+      "description": "Client ledger receiving 402 already_executed (as observed on official middleware after lost response) MUST retain reservation locked as could_not_check with zero auto-repay.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_sui_dup_ctrl_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 402,
+          "code": "already_executed",
+          "reason": "already_executed",
+          "paymentIdentifier": "pay_v6_sui_dup_ctrl_001",
+          "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+          "authorizationDigest": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+        }
+      },
+      "expect": {
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cl-dup-02-nc-409-duplicate-settlement-alone-retains-locked",
+      "description": "Client ledger receiving facilitator-only 409 duplicate_settlement MUST NOT infer settled or release budget; retains could_not_check with zero auto-repay.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_sui_dup_ctrl_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "duplicate_settlement",
+          "reason": "duplicate_settlement",
+          "paymentIdentifier": "pay_v6_sui_dup_ctrl_001",
+          "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+          "authorizationDigest": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+        }
+      },
+      "expect": {
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    }
+  ]
+}

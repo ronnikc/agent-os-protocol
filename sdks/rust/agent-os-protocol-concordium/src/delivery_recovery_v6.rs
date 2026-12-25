@@ -3349,6 +3349,90 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         }
     }
 
+    // 6o. Proposed duplicate_settlement / already_executed & pre-payment 413 body-limit controls + third-party reported Sui mapping (#8063467509) in Rust
+    let sui_pack: Value = serde_json::from_str(&read_utf8_lf(
+        &spec_dir.join("x402-delivery-recovery-4774-v6-sui-evidence-controls.json"),
+    ))
+    .unwrap();
+    assert_eq!(sui_pack["schema"].as_str(), Some("agent-os.x402.delivery-recovery.sui-controls.v6"));
+    assert_eq!(sui_pack["evidenceClassification"]["executionMode"].as_str(), Some("synthetic-model"));
+    assert_eq!(sui_pack["evidenceClassification"]["thirdPartyReportedEvidence"].as_bool(), Some(true));
+    assert_eq!(sui_pack["evidenceClassification"]["independentlyVerifiedOnSuiByAgentOs"].as_bool(), Some(false));
+    assert_eq!(sui_pack["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(sui_pack["evidenceClassification"]["additionalLiveRecoveryCases"].as_i64(), Some(0));
+    assert_eq!(sui_pack["evidenceClassification"]["noNewBlockchainIntegration"].as_bool(), Some(true));
+    assert_eq!(sui_pack["evidenceClassification"]["noNewLivePayments"].as_bool(), Some(true));
+    assert_eq!(sui_pack["outOfScopeDeclarations"]["streamedResponseRecovery"].as_str(), Some("out_of_scope"));
+    assert_eq!(
+        sui_pack["thirdPartyReportedSuiTestnetMapping"]["independentlyVerifiedOnSuiByAgentOs"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        sui_pack["thirdPartyReportedSuiTestnetMapping"]["mappings"].as_array().unwrap().len(),
+        7
+    );
+    let dup_controls = sui_pack["duplicateSettlementAndBodyLimitControls"].as_array().unwrap();
+    assert_eq!(dup_controls.len(), 8);
+    for sc in dup_controls {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let body_bytes = g.get("requestBodyBytes").and_then(|v| v.as_i64()).unwrap_or(0);
+        let max_bytes = g
+            .get("maxRequestBodyBytes")
+            .and_then(|v| v.as_i64())
+            .filter(|&v| v > 0)
+            .unwrap_or(256 * 1024);
+        let fac_err = g.get("facilitatorError").and_then(|v| v.as_str()).unwrap_or("none");
+        let has_valid_id = g.get("hasValidPaymentIdentifier").and_then(|v| v.as_bool()) == Some(true);
+        let caller_ent = g.get("callerEntitled").and_then(|v| v.as_bool()) == Some(true);
+        let same_bind = g.get("sameRequestBinding").and_then(|v| v.as_bool()) == Some(true);
+        let saved_bound = g.get("merchantSavedAnswerBound").and_then(|v| v.as_bool()) == Some(true);
+
+        let (got_status, got_code, got_ent, got_auth, got_opaque, got_verdict) = if body_bytes > max_bytes {
+            (413i64, "request_body_too_large", false, false, false, "could_not_check")
+        } else if !has_valid_id || !caller_ent {
+            (404i64, "recovery_not_found", false, false, true, "could_not_check")
+        } else if !same_bind {
+            (409i64, "request_mismatch", false, false, false, "could_not_check")
+        } else if !saved_bound {
+            if fac_err == "already_executed" {
+                (402i64, "already_executed", false, false, false, "could_not_check")
+            } else if !fac_err.is_empty() && fac_err != "none" {
+                (409i64, fac_err, false, false, false, "could_not_check")
+            } else {
+                (409i64, "payment_unknown", false, false, false, "could_not_check")
+            }
+        } else {
+            (200i64, "stored_answer", true, true, false, "settled")
+        };
+
+        assert_eq!(got_status, e["httpStatus"].as_i64().unwrap(), "suiCtrl {}", id);
+        assert_eq!(got_code, e["code"].as_str().unwrap(), "suiCtrl {}", id);
+        assert_eq!(got_ent, e["entitlementEstablished"].as_bool().unwrap(), "suiCtrl {}", id);
+        assert_eq!(got_auth, e["savedAnswerAuthorized"].as_bool().unwrap(), "suiCtrl {}", id);
+        assert_eq!(got_opaque, e["opaque404Preserved"].as_bool().unwrap(), "suiCtrl {}", id);
+        assert_eq!(got_verdict, e["settlementVerdict"].as_str().unwrap(), "suiCtrl {}", id);
+        assert_eq!(e["settlementAttemptsAllowed"].as_i64(), Some(0), "suiCtrl {}", id);
+        assert_eq!(e["handlerExecutionsAllowed"].as_i64(), Some(0), "suiCtrl {}", id);
+        assert_eq!(e["autoRepayAllowed"].as_bool(), Some(false), "suiCtrl {}", id);
+    }
+    let cl_dup_controls = sui_pack["clientLedgerDuplicateSettlementControls"].as_array().unwrap();
+    assert_eq!(cl_dup_controls.len(), 2);
+    for sc in cl_dup_controls {
+        let id = sc["id"].as_str().unwrap();
+        let rr = &sc["given"]["resolverResponse"];
+        let st = rr["httpStatus"].as_i64().unwrap();
+        let cd = rr["code"].as_str().unwrap_or("");
+        let rsn = rr["reason"].as_str().unwrap_or("");
+        let retains_unc = st == 402
+            || (st == 409
+                && (matches!(cd, "duplicate_settlement" | "already_executed")
+                    || matches!(rsn, "duplicate_settlement" | "already_executed")));
+        assert!(retains_unc, "suiClientCtrl {} must retain uncertainty", id);
+        assert_eq!(sc["expect"]["settlementVerdict"].as_str(), Some("could_not_check"), "suiClientCtrl {}", id);
+    }
+
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification
     let fzdl_dir = spec_dir.join("evidence").join("fzdl-v2-2026-12-22");
     let manifest: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("manifest.json"))).unwrap();

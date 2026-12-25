@@ -21,6 +21,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,7 @@ import {
   evaluateClientRecoveryLedgerTransition,
   evaluateConcordiumPreFinality402Exception,
   evaluateDualRetentionWindow,
+  evaluateDuplicateSettlementAndBodyLimitControl,
   evaluateEip3009Uncertainty,
   evaluateExpiredUnknownTombstone,
   evaluateFizzlRetentionProfile,
@@ -65,6 +67,7 @@ import {
   type ClientLedgerTransitionInput,
   type ConformanceRowResult,
   type DeclaredProfile,
+  type DuplicateSettlementControlInput,
   type Eip3009Fixture,
   type FaultConfig,
   type PersistedRetryState,
@@ -5664,6 +5667,339 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }
     }
 
+    // Yannick #8063467509 / sui-x402#17: Explicit duplicate_settlement / already_executed negative controls,
+    // configurable pre-payment request-body size limit (413, 0 settlement attempts, 0 handler executions),
+    // third-party reported Sui testnet evidence mapping (zero independent Sui verification), and
+    // explicit out-of-scope declaration for streamed response recovery!
+    {
+      const suiCtrlPack = JSON.parse(
+        readSpecUtf8Lf('x402-delivery-recovery-4774-v6-sui-evidence-controls.json'),
+      ) as {
+        schema: string;
+        evidenceClassification: {
+          executionMode: string;
+          thirdPartyReportedEvidence: boolean;
+          independentlyVerifiedOnSuiByAgentOs: boolean;
+          countsTowardIndependentRecoveryRuns: boolean;
+          additionalLiveRecoveryCases: number;
+          noNewBlockchainIntegration: boolean;
+          noNewLivePayments: boolean;
+        };
+        outOfScopeDeclarations: {
+          streamedResponseRecovery: string;
+        };
+        thirdPartyReportedSuiTestnetMapping: {
+          independentlyVerifiedOnSuiByAgentOs: boolean;
+          reportedTransactionDigestCount: number;
+          mappings: Array<{ reportedCase: string; mappedV6Cases: string[] }>;
+        };
+        duplicateSettlementAndBodyLimitControls: Array<{
+          id: string;
+          given: DuplicateSettlementControlInput;
+          expect: {
+            httpStatus: number;
+            code: string | null;
+            entitlementEstablished: boolean;
+            savedAnswerAuthorized: boolean;
+            opaque404Preserved: boolean;
+            settlementAttemptsAllowed: number;
+            handlerExecutionsAllowed: number;
+            settlementVerdict: string;
+            autoRepayAllowed: boolean;
+          };
+        }>;
+        clientLedgerDuplicateSettlementControls: Array<{
+          id: string;
+          given: ClientLedgerTransitionInput;
+          expect: {
+            settlementVerdict: string;
+            deliveryState: string;
+            budgetAction: string;
+            budgetHeadroomReleased: boolean;
+            accountedSpendCount: number;
+            authoritativeSource: string;
+            autoRepayAllowed: boolean;
+            freshAuthorizationAllowed: boolean;
+            duplicateExecutionAllowed: boolean;
+          };
+        }>;
+      };
+
+      if (
+        suiCtrlPack.schema !== 'agent-os.x402.delivery-recovery.sui-controls.v6' ||
+        suiCtrlPack.evidenceClassification.executionMode !== 'synthetic-model' ||
+        suiCtrlPack.evidenceClassification.thirdPartyReportedEvidence !== true ||
+        suiCtrlPack.evidenceClassification.independentlyVerifiedOnSuiByAgentOs !== false ||
+        suiCtrlPack.evidenceClassification.countsTowardIndependentRecoveryRuns !== false ||
+        suiCtrlPack.evidenceClassification.additionalLiveRecoveryCases !== 0 ||
+        suiCtrlPack.evidenceClassification.noNewBlockchainIntegration !== true ||
+        suiCtrlPack.evidenceClassification.noNewLivePayments !== true ||
+        suiCtrlPack.outOfScopeDeclarations.streamedResponseRecovery !== 'out_of_scope' ||
+        suiCtrlPack.thirdPartyReportedSuiTestnetMapping.independentlyVerifiedOnSuiByAgentOs !== false ||
+        suiCtrlPack.thirdPartyReportedSuiTestnetMapping.mappings.length !== 7 ||
+        suiCtrlPack.duplicateSettlementAndBodyLimitControls.length !== 8 ||
+        suiCtrlPack.clientLedgerDuplicateSettlementControls.length !== 2
+      ) {
+        clDisc.push('Yannick #8063467509 sui-controls pack metadata mismatch');
+      }
+
+      // Evaluate all 8 portable duplicate_settlement / already_executed / 413 body-limit controls
+      for (const sc of suiCtrlPack.duplicateSettlementAndBodyLimitControls) {
+        const res = evaluateDuplicateSettlementAndBodyLimitControl(sc.given);
+        const e = sc.expect;
+        if (
+          res.httpStatus !== e.httpStatus ||
+          res.code !== e.code ||
+          res.entitlementEstablished !== e.entitlementEstablished ||
+          res.savedAnswerAuthorized !== e.savedAnswerAuthorized ||
+          res.opaque404Preserved !== e.opaque404Preserved ||
+          res.settlementAttemptsAllowed !== e.settlementAttemptsAllowed ||
+          res.handlerExecutionsAllowed !== e.handlerExecutionsAllowed ||
+          res.settlementVerdict !== e.settlementVerdict ||
+          res.autoRepayAllowed !== false
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 portable control ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`,
+          );
+        }
+      }
+
+      // Evaluate client-ledger negative controls for 402 already_executed and 409 duplicate_settlement
+      for (const sc of suiCtrlPack.clientLedgerDuplicateSettlementControls) {
+        const res = evaluateClientRecoveryLedgerTransition(sc.given);
+        const e = sc.expect;
+        if (
+          res.settlementVerdict !== e.settlementVerdict ||
+          res.deliveryState !== e.deliveryState ||
+          res.budgetAction !== e.budgetAction ||
+          res.budgetHeadroomReleased !== e.budgetHeadroomReleased ||
+          res.accountedSpendCount !== e.accountedSpendCount ||
+          res.authoritativeSource !== e.authoritativeSource ||
+          res.autoRepayAllowed !== false ||
+          res.freshAuthorizationAllowed !== false ||
+          res.duplicateExecutionAllowed !== false
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 client-ledger control ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`,
+          );
+        }
+      }
+
+      // Live loopback HTTP harness regressions:
+      //  1) Invalid maxRequestBodyBytes (0, -1, 1.5) rejected on startup
+      //  2) Oversized Content-Length (> 1024) rejected with 413, 0 settlement attempts, 0 handler executions, 0 journal entries
+      //  3) Oversized chunked body without Content-Length (> 1024) rejected with 413, 0 settlement attempts, 0 handler executions
+      //  4) Valid purchase within configurable 1024-byte limit succeeds (200)
+      //  5) GET /retrieve with x-facilitator-error: duplicate_settlement / already_executed NEVER grants entitlement
+      //     to replayed txHash-only or wrong caller/tenant (opaque 404), while entitled buyer with bound ID gets 200
+      const limitJournalPath = join(TEMP_ROOT, `v6-body-limit-${++journalSeq}.json`);
+      const limitJournal = new DurableV6Journal(limitJournalPath, { chainTimeSec: 1766500100, serverTimeSec: 1766500100 });
+      const limitTracker = new ExternalEffectTracker();
+      const limitMerchant = new V6ReferenceMerchant({
+        profile,
+        journal: limitJournal,
+        tracker: limitTracker,
+      });
+
+      for (const badLimit of [0, -1, 1.5]) {
+        let badLimitRejected = false;
+        try {
+          const badSrv = await startLoopbackV6Server(limitMerchant, { maxRequestBodyBytes: badLimit });
+          await badSrv.close();
+        } catch {
+          badLimitRejected = true;
+        }
+        if (!badLimitRejected) {
+          clDisc.push(`Yannick #8063467509 startLoopbackV6Server accepted invalid maxRequestBodyBytes=${badLimit}`);
+        }
+      }
+
+      const limitSrv = await startLoopbackV6Server(limitMerchant, { maxRequestBodyBytes: 1024 });
+      try {
+        // 1. Oversized Content-Length request BEFORE any purchase -> 413, 0 attempts, 0 settlements, 0 handler runs, 0 reservations
+        const oversizedWire: PurchaseWireRequest = {
+          callerId: 'buyer-alpha',
+          tenantScope: 'tenant:alpha',
+          paymentIdentifier: 'pay_v6_oversized_cl_001',
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          bindingInput: {
+            ...BASE_INPUT,
+            rawBodyUtf8: JSON.stringify({ pad: 'X'.repeat(1400) }),
+          },
+        };
+        const oversizedPayload = JSON.stringify(oversizedWire);
+        assert.ok(Buffer.byteLength(oversizedPayload, 'utf8') > 1024);
+        const r413Cl = await fetch(`${limitSrv.baseUrl}/purchase`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: oversizedPayload,
+        });
+        const r413ClBody = (await r413Cl.json()) as { error?: string; maxRequestBodyBytes?: number };
+        if (
+          r413Cl.status !== 413 ||
+          r413ClBody.error !== 'request_body_too_large' ||
+          r413ClBody.maxRequestBodyBytes !== 1024 ||
+          limitTracker.settlementAttempts !== 0 ||
+          limitTracker.settlements !== 0 ||
+          limitTracker.handlerRuns !== 0 ||
+          limitTracker.completedExecutions !== 0 ||
+          limitJournal.snapshot.reservations.length !== 0
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 oversized Content-Length 413 failed: status=${r413Cl.status} body=${JSON.stringify(r413ClBody)} attempts=${limitTracker.settlementAttempts} execs=${limitTracker.completedExecutions}`,
+          );
+        }
+
+        // 2. Oversized chunked request (Transfer-Encoding: chunked, NO Content-Length header) -> 413, 0 attempts, 0 handler runs
+        const chunkedResult = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          let settledPromise = false;
+          const req = httpRequest(
+            `${limitSrv.baseUrl}/purchase`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+            },
+            (res) => {
+              const bufs: Buffer[] = [];
+              res.on('data', (c: Buffer) => bufs.push(c));
+              res.on('end', () => {
+                if (!settledPromise) {
+                  settledPromise = true;
+                  resolve({ status: res.statusCode ?? 0, body: Buffer.concat(bufs).toString('utf8') });
+                }
+              });
+            },
+          );
+          req.on('error', (err) => {
+            if (!settledPromise) {
+              settledPromise = true;
+              reject(err);
+            }
+          });
+          req.write(oversizedPayload.slice(0, 600));
+          req.write(oversizedPayload.slice(600));
+          req.end();
+        });
+        const chunkedParsed = JSON.parse(chunkedResult.body) as { error?: string; maxRequestBodyBytes?: number };
+        if (
+          chunkedResult.status !== 413 ||
+          chunkedParsed.error !== 'request_body_too_large' ||
+          chunkedParsed.maxRequestBodyBytes !== 1024 ||
+          limitTracker.settlementAttempts !== 0 ||
+          limitTracker.settlements !== 0 ||
+          limitTracker.handlerRuns !== 0 ||
+          limitTracker.completedExecutions !== 0 ||
+          limitJournal.snapshot.reservations.length !== 0
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 oversized chunked 413 failed: status=${chunkedResult.status} body=${chunkedResult.body} attempts=${limitTracker.settlementAttempts} execs=${limitTracker.completedExecutions}`,
+          );
+        }
+
+        // 3. Valid purchase within 1024-byte limit succeeds (200, 1 attempt, 1 settlement, 1 handler execution)
+        const okPid = 'pay_v6_within_limit_001';
+        const validWire: PurchaseWireRequest = {
+          callerId: 'buyer-alpha',
+          tenantScope: 'tenant:alpha',
+          paymentIdentifier: okPid,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          bindingInput: { ...BASE_INPUT },
+        };
+        const validPayload = JSON.stringify(validWire);
+        assert.ok(Buffer.byteLength(validPayload, 'utf8') <= 1024);
+        const rOk = await fetch(`${limitSrv.baseUrl}/purchase`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: validPayload,
+        });
+        const rOkJson = (await rOk.json()) as { receipt?: string; answer?: string };
+        if (
+          rOk.status !== 200 ||
+          limitTracker.settlementAttempts !== 1 ||
+          limitTracker.settlements !== 1 ||
+          limitTracker.handlerRuns !== 1 ||
+          limitTracker.completedExecutions !== 1
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 valid purchase within 1024B limit failed: status=${rOk.status} attempts=${limitTracker.settlementAttempts} execs=${limitTracker.completedExecutions}`,
+          );
+        }
+
+        // 4. Live loopback GET /retrieve negative controls with duplicate_settlement & already_executed headers:
+        //    replayed txHash without ID, wrong caller, wrong tenant -> byte-for-byte identical opaque 404!
+        const rUnknownBase = await fetch(`${limitSrv.baseUrl}/retrieve`, {
+          headers: {
+            'x-caller-id': 'buyer-intruder',
+            'x-tenant-scope': 'tenant:alpha',
+            'payment-identifier': 'pay_v6_nonexistent_id_999',
+          },
+        });
+        const unknownBody = await rUnknownBase.text();
+
+        const rDupTxOnly = await fetch(
+          `${limitSrv.baseUrl}/retrieve?txHash=${encodeURIComponent(rOkJson.receipt ?? 'tx_settled_1')}`,
+          {
+            headers: {
+              'x-caller-id': 'buyer-intruder',
+              'x-tenant-scope': 'tenant:alpha',
+              'x-facilitator-error': 'duplicate_settlement',
+            },
+          },
+        );
+        const dupTxOnlyBody = await rDupTxOnly.text();
+
+        const rAlreadyExecWrongCaller = await fetch(`${limitSrv.baseUrl}/retrieve`, {
+          headers: {
+            'x-caller-id': 'buyer-intruder',
+            'x-tenant-scope': 'tenant:alpha',
+            'payment-identifier': okPid,
+            'x-facilitator-error': 'already_executed',
+          },
+        });
+        const alreadyExecWrongCallerBody = await rAlreadyExecWrongCaller.text();
+
+        const rDupWrongTenant = await fetch(`${limitSrv.baseUrl}/retrieve`, {
+          headers: {
+            'x-caller-id': 'buyer-alpha',
+            'x-tenant-scope': 'tenant:beta',
+            'payment-identifier': okPid,
+            'x-facilitator-error': 'duplicate_settlement',
+          },
+        });
+        const dupWrongTenantBody = await rDupWrongTenant.text();
+
+        const rEntitledBuyer = await fetch(`${limitSrv.baseUrl}/retrieve`, {
+          headers: {
+            'x-caller-id': 'buyer-alpha',
+            'x-tenant-scope': 'tenant:alpha',
+            'payment-identifier': okPid,
+          },
+        });
+        const entitledJson = (await rEntitledBuyer.json()) as { answer?: string };
+
+        if (
+          rUnknownBase.status !== 404 ||
+          rDupTxOnly.status !== 404 ||
+          dupTxOnlyBody !== unknownBody ||
+          rAlreadyExecWrongCaller.status !== 404 ||
+          alreadyExecWrongCallerBody !== unknownBody ||
+          rDupWrongTenant.status !== 404 ||
+          dupWrongTenantBody !== unknownBody ||
+          rEntitledBuyer.status !== 200 ||
+          entitledJson.answer !== rOkJson.answer ||
+          limitTracker.settlementAttempts !== 1 ||
+          limitTracker.handlerRuns !== 1 ||
+          limitTracker.completedExecutions !== 1
+        ) {
+          clDisc.push(
+            `Yannick #8063467509 live loopback duplicate_settlement/already_executed entitlement control failed: txOnly=${rDupTxOnly.status} wrongCaller=${rAlreadyExecWrongCaller.status} wrongTenant=${rDupWrongTenant.status} entitled=${rEntitledBuyer.status}`,
+          );
+        }
+      } finally {
+        await limitSrv.close();
+      }
+    }
+
     // Astra Persistence Finding 2: Real child-process abrupt termination (SIGKILL) BEFORE & AFTER atomic rename
     // plus active-writer non-stealing negative control!
     {
@@ -7302,6 +7638,7 @@ try {
       clientRecoveryLedgerCasesVerified: pack.clientRecoveryLedgerProfile.cases.length,
       chainQueryBindingCasesVerified: 13,
       referencedBaseOrigReplPairsVerified: 4,
+      duplicateSettlementAndBodyLimitControlsVerified: 10,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -7324,7 +7661,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced, multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 body-limit controls (live loopback 413 Content-Length & chunked checks, multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });
