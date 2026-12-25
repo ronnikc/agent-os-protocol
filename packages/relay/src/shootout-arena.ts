@@ -23,6 +23,7 @@
  *    Security Lab patches, and binds adoption to `expectedPatchDigestSha256`.
  */
 
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -57,9 +58,16 @@ export type ShootoutArenaErrorCode =
   | 'SHOOTOUT_BUDGET_CAP_EXCEEDED'
   | 'SHOOTOUT_RUN_NOT_FOUND'
   | 'SHOOTOUT_CONTENDER_NOT_FOUND'
+  | 'SHOOTOUT_CONTENDER_NOT_ADOPTABLE'
+  | 'SHOOTOUT_APPROVAL_REQUIRED'
   | 'SHOOTOUT_PATCH_DIGEST_MISMATCH'
   | 'SHOOTOUT_PROTECTED_BRANCH_FORBIDDEN'
   | 'SHOOTOUT_SECURITY_GATE_FAILED'
+  | 'SHOOTOUT_SECRET_VIOLATION'
+  | 'SHOOTOUT_NOT_GIT_REPO'
+  | 'SHOOTOUT_BASE_SHA_MISMATCH'
+  | 'SHOOTOUT_DIRTY_TARGET_WORKTREE'
+  | 'SHOOTOUT_BRANCH_ALREADY_EXISTS'
   | 'SHOOTOUT_ALREADY_ADOPTED'
   | 'SHOOTOUT_CONFLICT';
 
@@ -175,6 +183,10 @@ export interface ShootoutCostReport {
 export interface ShootoutContenderExecutionOutput {
   summary: string;
   error?: string;
+  /** True when the requested provider/runtime is not installed or configured (produces no adoptable patch). */
+  unavailable?: boolean;
+  /** True when policy, SRE, or spend limits blocked this contender before execution. */
+  blocked?: boolean;
   cost?: Partial<ShootoutCostReport>;
 }
 
@@ -188,7 +200,9 @@ export interface ShootoutContenderScorecard {
   harnessProfile?: string;
   forkId: string;
   isolationBackend: SnapshotIsolationBackend;
-  status: 'completed' | 'failed' | 'budget-blocked';
+  status: 'completed' | 'failed' | 'unavailable' | 'blocked' | 'budget-blocked';
+  /** True ONLY when status === 'completed', Security Lab passed with clean secret hygiene, and a non-empty verified diff exists. */
+  adoptable: boolean;
   elapsedMs: number;
   acceptance: ShootoutAcceptanceResult;
   passRate: number;
@@ -200,7 +214,7 @@ export interface ShootoutContenderScorecard {
     deletedCount: number;
     linesAdded: number;
     linesRemoved: number;
-    patchDigestSha256: string;
+    patchDigestSha256: string | null;
     changes: SnapshotForkDiffResult['changes'];
   };
   summary: string;
@@ -213,6 +227,9 @@ export interface ShootoutAdoptionRecord {
   patchDigestSha256: string;
   targetRepoDir: string;
   targetBranch: string;
+  baseRepoSha: string;
+  adoptedCommitSha: string;
+  adoptedWorktreeDir: string;
   reviewerId: string;
   adoptedAt: string;
   appliedFiles: string[];
@@ -223,6 +240,7 @@ export interface ShootoutAdoptionRecord {
 export interface ShootoutRunRecord {
   schema: 'agent-os-shootout-run/v1';
   runId: string;
+  runStatus: 'completed' | 'partial' | 'unavailable' | 'blocked';
   title: string;
   prompt: string;
   repositoryVisibility: ShootoutRepoVisibility;
@@ -237,7 +255,7 @@ export interface ShootoutRunRecord {
   mixedExecutionModesWarning: boolean;
   consent: ShootoutConsentPolicy;
   contenders: ShootoutContenderScorecard[];
-  /** Recommended top candidate by (security pass, test passRate, elapsedMs) — informational ONLY, never auto-merged! */
+  /** Recommended top candidate by (adoptable + security pass, test passRate, elapsedMs) — informational ONLY, never auto-merged! */
   recommendedContenderId: string | null;
   autoMerged: false;
   adopted: ShootoutAdoptionRecord | null;
@@ -258,6 +276,12 @@ export interface ExecuteShootoutInput {
   consent: ShootoutConsentPolicy;
   pool: GoldenSnapshotPool;
   store?: ShootoutArenaStore;
+  /** Optional per-contender authorization hook checked right before EACH contender executes (SRE + spend). */
+  authorizeContenderExecution?: (ctx: {
+    contender: ShootoutContenderSpec;
+    spentSoFarUsd: number;
+    remainingBudgetUsd: number;
+  }) => Promise<{ allowed: true } | { allowed: false; code?: string; reason: string }> | { allowed: true } | { allowed: false; code?: string; reason: string };
   /** Execute contender against its isolated writable fork directory. */
   executeContender: (ctx: {
     contender: ShootoutContenderSpec;
@@ -287,12 +311,15 @@ export interface AdoptContenderPatchInput {
   runId: string;
   contenderId: string;
   expectedPatchDigestSha256: string;
+  explicitHumanApproval: boolean;
   targetRepoDir: string;
   targetBranch: string;
   reviewerId: string;
   pool: GoldenSnapshotPool;
   store: ShootoutArenaStore;
   backupRootDir?: string;
+  /** Optional parent directory for the isolated review Git worktree created on `targetBranch`. */
+  worktreeParentDir?: string;
   nowMs?: () => number;
 }
 
@@ -318,6 +345,32 @@ function writeAtomicSync(filePath: string, content: string): void {
     }
     throw err;
   }
+}
+
+const SUBSCRIPTION_CLI_PROVIDERS: ReadonlySet<ShootoutProviderId> = new Set<ShootoutProviderId>([
+  'antigravity-agy',
+  'claude-cli',
+  'codex-cli',
+  'gemini-cli',
+]);
+
+/**
+ * Authoritative server-side billing classification by provider — never allows callers to
+ * classify external metered API providers as `local-free` to bypass paid consent or budget caps.
+ */
+export const SERVER_MIN_METERED_RESERVATION_USD = 0.01;
+
+export function resolveAuthoritativeBillingMode(provider: ShootoutProviderId): ShootoutBillingMode {
+  if (SHOOTOUT_LOCAL_PROVIDERS.has(provider)) return 'local-free';
+  if (SUBSCRIPTION_CLI_PROVIDERS.has(provider)) return 'subscription-entitled';
+  return 'metered-api';
+}
+
+export function resolveServerSpendReserveUsd(provider: ShootoutProviderId, callerEstimateUsd?: number): number {
+  const est = typeof callerEstimateUsd === 'number' && Number.isFinite(callerEstimateUsd) && callerEstimateUsd >= 0 ? callerEstimateUsd : 0;
+  return resolveAuthoritativeBillingMode(provider) === 'metered-api'
+    ? Math.max(SERVER_MIN_METERED_RESERVATION_USD, est)
+    : est;
 }
 
 export function isLocalShootoutProvider(provider: ShootoutProviderId): boolean {
@@ -359,8 +412,8 @@ export function validateShootoutPreconditions(input: {
 
   for (const c of input.contenders) {
     const cid = String(c.contenderId ?? '').trim();
-    if (!cid || seenIds.has(cid)) {
-      throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Duplicate or empty contenderId "${cid}".`, 400);
+    if (!cid || !/^[a-zA-Z0-9._-]{1,64}$/.test(cid) || cid.includes('..') || seenIds.has(cid)) {
+      throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Invalid or duplicate contenderId "${cid}".`, 400);
     }
     seenIds.add(cid);
 
@@ -401,11 +454,12 @@ export function validateShootoutPreconditions(input: {
       );
     }
 
+    const authoritativeBilling = resolveAuthoritativeBillingMode(c.provider);
     const est = c.estimatedMaxCostUsd ?? 0;
     if (!Number.isFinite(est) || est < 0) {
       throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Contender "${cid}" estimatedMaxCostUsd must be finite >= 0.`, 400);
     }
-    if (c.billingMode === 'metered-api' || est > 0) {
+    if (authoritativeBilling === 'metered-api' || c.billingMode === 'metered-api' || est > 0) {
       if (!input.consent.paidUsageApproved) {
         throw new ShootoutArenaError(
           'SHOOTOUT_PAID_CONSENT_REQUIRED',
@@ -413,7 +467,7 @@ export function validateShootoutPreconditions(input: {
           403,
         );
       }
-      totalEstimatedCost += est;
+      totalEstimatedCost += resolveServerSpendReserveUsd(c.provider, est);
     }
   }
 
@@ -469,18 +523,23 @@ function normalizeCostReport(contender: ShootoutContenderSpec, raw?: Partial<Sho
 }
 
 function pickRecommendedContender(scorecards: readonly ShootoutContenderScorecard[]): string | null {
-  const eligible = scorecards.filter((c) => c.status === 'completed' && c.securityLab.status !== 'failed');
+  const eligible = scorecards.filter((c) => c.status === 'completed' && c.adoptable && c.securityLab.status === 'passed');
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
     if (b.passRate !== a.passRate) return b.passRate - a.passRate;
-    const secRank = (s: ShootoutSecurityStatus) => (s === 'passed' ? 2 : s === 'skipped-unconfigured' ? 1 : 0);
-    if (secRank(b.securityLab.status) !== secRank(a.securityLab.status)) {
-      return secRank(b.securityLab.status) - secRank(a.securityLab.status);
-    }
     if (a.elapsedMs !== b.elapsedMs) return a.elapsedMs - b.elapsedMs;
     return a.contenderId.localeCompare(b.contenderId);
   });
   return sorted[0]?.contenderId ?? null;
+}
+
+function deriveRunStatus(scorecards: readonly ShootoutContenderScorecard[]): ShootoutRunRecord['runStatus'] {
+  if (scorecards.length === 0) return 'unavailable';
+  const completedCount = scorecards.filter((c) => c.status === 'completed').length;
+  if (completedCount === scorecards.length) return 'completed';
+  if (completedCount > 0) return 'partial';
+  if (scorecards.every((c) => c.status === 'blocked' || c.status === 'budget-blocked')) return 'blocked';
+  return 'unavailable';
 }
 
 /**
@@ -517,7 +576,11 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
   const scorecards: ShootoutContenderScorecard[] = [];
   let cumulativeBudgetSpent = 0;
 
-  for (const contender of input.contenders) {
+  for (const rawContender of input.contenders) {
+    const contender: ShootoutContenderSpec = {
+      ...rawContender,
+      billingMode: resolveAuthoritativeBillingMode(rawContender.provider),
+    };
     const cStartHr = process.hrtime.bigint();
     const fork = input.pool.fork(snapshot.snapshotId, {
       ownerTag: `shootout:${runId}:${contender.contenderId}`,
@@ -543,16 +606,38 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
     };
     let diff: SnapshotForkDiffResult | null = null;
     let suspendedForReview = false;
+    let adoptable = false;
 
     try {
-      // Check remaining cumulative budget before launching metered contender
-      const estMax = contender.estimatedMaxCostUsd ?? 0;
-      if ((contender.billingMode === 'metered-api' || estMax > 0) && cumulativeBudgetSpent + estMax > input.consent.maxTotalBudgetUsd + 1e-9) {
+      // 1. Recheck per-side-effect SRE / policy / spend authorization BEFORE EVERY contender runs
+      const reserveUsd = resolveServerSpendReserveUsd(contender.provider, contender.estimatedMaxCostUsd);
+      const remainingBudgetUsd = Math.max(0, Number((input.consent.maxTotalBudgetUsd - cumulativeBudgetSpent).toFixed(6)));
+      if (input.authorizeContenderExecution) {
+        const authRes = await input.authorizeContenderExecution({
+          contender,
+          spentSoFarUsd: cumulativeBudgetSpent,
+          remainingBudgetUsd,
+        });
+        if (!authRes.allowed) {
+          status = 'blocked';
+          error = `${authRes.code ?? 'SHOOTOUT_EXECUTION_BLOCKED'}: ${authRes.reason}`;
+          summary = error;
+        }
+      }
+
+      // 2. Enforce remaining cumulative spend cap using server-authoritative reservation (never trust $0 caller estimates!)
+      if (
+        status === 'completed' &&
+        (contender.billingMode === 'metered-api' || reserveUsd > 0) &&
+        (cumulativeBudgetSpent > input.consent.maxTotalBudgetUsd + 1e-9 ||
+          cumulativeBudgetSpent + reserveUsd > input.consent.maxTotalBudgetUsd + 1e-9)
+      ) {
         status = 'budget-blocked';
-        error = `Remaining shootout budget insufficient for contender "${contender.contenderId}".`;
+        error = `Remaining shootout budget ($${remainingBudgetUsd.toFixed(4)}) insufficient for contender "${contender.contenderId}" (requires $${reserveUsd.toFixed(4)} reserve).`;
         summary = error;
-        diff = input.pool.diffFork(fork.forkId);
-      } else {
+      }
+
+      if (status === 'completed') {
         const execOut = await input.executeContender({
           contender,
           forkDir: fork.forkDir,
@@ -561,46 +646,82 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
           prompt,
         });
         summary = execOut.summary ?? '';
-        if (execOut.error) {
+        if (execOut.unavailable) {
+          status = 'unavailable';
+          error = execOut.error ?? `Provider "${contender.provider}" is not configured or installed.`;
+        } else if (execOut.blocked) {
+          status = 'blocked';
+          error = execOut.error ?? `Contender "${contender.contenderId}" was blocked by policy.`;
+        } else if (execOut.error) {
           status = 'failed';
           error = execOut.error;
         }
         costReport = normalizeCostReport(contender, execOut.cost);
         if (typeof costReport.amountUsd === 'number') {
-          cumulativeBudgetSpent += costReport.amountUsd;
+          cumulativeBudgetSpent = Number((cumulativeBudgetSpent + costReport.amountUsd).toFixed(6));
+        } else if (contender.billingMode === 'metered-api' && status !== 'unavailable' && status !== 'blocked') {
+          // Conservative reservation accounting when a metered provider omits cost telemetry
+          cumulativeBudgetSpent = Number((cumulativeBudgetSpent + reserveUsd).toFixed(6));
         }
 
-        // Compute deterministic diff against the immutable golden snapshot
-        diff = input.pool.diffFork(fork.forkId);
+        // Inspect diff, run Security Lab BEFORE executing untrusted acceptance tests in the fork!
+        if (status === 'completed') {
+          diff = input.pool.diffFork(fork.forkId);
 
-        // Execute identical acceptance suite inside this contender's isolated fork
-        acceptance = await input.runAcceptanceTests({
-          contender,
-          forkDir: fork.forkDir,
-          repoSha: snapshot.repoSha,
-        });
+          if (!diff.secretHygienePassed) {
+            securityLab = {
+              status: 'failed',
+              failedCases: diff.secretViolations.length,
+              totalCases: Math.max(1, diff.secretViolations.length),
+              note: `Fork introduced credential/secret violation(s): ${diff.secretViolations.map((v) => `${v.relPath}:${v.reason}`).join(', ')}`,
+            };
+            acceptance = {
+              passedCount: 0,
+              totalCount: 0,
+              exitCode: 1,
+              durationMs: 0,
+              summary: 'Skipped acceptance execution: fork failed secret hygiene check.',
+            };
+          } else {
+            if (input.runSecurityCheck) {
+              securityLab = await input.runSecurityCheck({
+                contender,
+                forkDir: fork.forkDir,
+                diff,
+              });
+            }
+            if (securityLab.status === 'failed') {
+              acceptance = {
+                passedCount: 0,
+                totalCount: 0,
+                exitCode: 1,
+                durationMs: 0,
+                summary: 'Skipped acceptance execution: contender patch failed Security Lab gate.',
+              };
+            } else {
+              acceptance = await input.runAcceptanceTests({
+                contender,
+                forkDir: fork.forkDir,
+                repoSha: snapshot.repoSha,
+              });
+            }
+          }
 
-        // Execute identical Security Lab check if supplied
-        if (input.runSecurityCheck) {
-          securityLab = await input.runSecurityCheck({
-            contender,
-            forkDir: fork.forkDir,
-            diff,
-          });
+          adoptable =
+            status === 'completed' &&
+            diff.secretHygienePassed &&
+            diff.changes.length > 0 &&
+            securityLab.status === 'passed';
         }
       }
     } catch (err) {
       status = 'failed';
       error = err instanceof Error ? err.message : String(err);
       summary = summary || `Execution error: ${error}`;
-      try {
-        diff = input.pool.diffFork(fork.forkId);
-      } catch {
-        // ignore if fork already removed
-      }
+      adoptable = false;
     } finally {
       try {
-        if (retainForReview && status === 'completed' && diff && diff.changes.length > 0) {
+        if (retainForReview && adoptable && diff && diff.changes.length > 0) {
           input.pool.suspend(fork.forkId);
           suspendedForReview = true;
         } else {
@@ -608,12 +729,19 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
         }
       } catch {
         // best-effort cleanup
+        try {
+          input.pool.cleanup(fork.forkId);
+        } catch {
+          // ignore
+        }
       }
     }
 
     const elapsedMs = Number((Number(process.hrtime.bigint() - cStartHr) / 1e6).toFixed(2));
     const passRate =
-      acceptance.totalCount > 0 ? Number(((acceptance.passedCount / acceptance.totalCount) * 100).toFixed(1)) : 0;
+      status === 'completed' && acceptance.totalCount > 0
+        ? Number(((acceptance.passedCount / acceptance.totalCount) * 100).toFixed(1))
+        : 0;
 
     scorecards.push({
       contenderId: contender.contenderId,
@@ -626,6 +754,7 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
       forkId: fork.forkId,
       isolationBackend: fork.isolationBackend,
       status,
+      adoptable,
       elapsedMs,
       acceptance,
       passRate,
@@ -637,8 +766,8 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
         deletedCount: diff?.deletedCount ?? 0,
         linesAdded: diff?.linesAdded ?? 0,
         linesRemoved: diff?.linesRemoved ?? 0,
-        patchDigestSha256: diff?.patchDigestSha256 ?? createHash('sha256').update('empty').digest('hex'),
-        changes: diff?.changes ?? [],
+        patchDigestSha256: adoptable && diff ? diff.patchDigestSha256 : null,
+        changes: status === 'completed' && diff ? diff.changes : [],
       },
       summary,
       ...(error ? { error } : {}),
@@ -656,6 +785,7 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
   const record: ShootoutRunRecord = {
     schema: 'agent-os-shootout-run/v1',
     runId,
+    runStatus: deriveRunStatus(scorecards),
     title,
     prompt,
     repositoryVisibility: input.repositoryVisibility,
@@ -688,18 +818,27 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
 
 /**
  * Deliberate side-by-side **Review & Adopt** workflow:
- * Applies ONE explicitly selected contender's verified diff onto a non-protected target
- * branch/workspace after checking `expectedPatchDigestSha256`, Security Lab status, and creating
- * a pre-apply backup. Never auto-merges or widens authority.
+ * Verifies explicit human approval, completed & adoptable contender status, Security Lab pass,
+ * clean target Git repo matching exact base `run.repoSha`, valid non-existent non-protected
+ * `targetBranch`, and `expectedPatchDigestSha256`. Stages atomically in a dedicated Git worktree
+ * on `<targetBranch>`, commits cleanly without touching `HEAD`/main, and rolls back completely
+ * on any failure. Never auto-merges or widens authority.
  */
 export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): ShootoutAdoptionRecord {
+  if (input.explicitHumanApproval !== true) {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_APPROVAL_REQUIRED',
+      'Explicit human approval (explicitHumanApproval=true) is required before adopting a shootout patch.',
+      403,
+    );
+  }
   const reviewerId = String(input.reviewerId ?? '').trim();
   const targetBranch = String(input.targetBranch ?? '').trim();
   if (!reviewerId) {
     throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', 'reviewerId is required to adopt a shootout patch.', 400);
   }
-  if (!targetBranch) {
-    throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', 'targetBranch is required to adopt a shootout patch.', 400);
+  if (!targetBranch || targetBranch.startsWith('-') || /[\s~^:?*[\]\\]/.test(targetBranch)) {
+    throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Invalid Git review branch name "${targetBranch}".`, 400);
   }
   if (PROTECTED_BRANCH_RE.test(targetBranch)) {
     throw new ShootoutArenaError(
@@ -724,10 +863,17 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
   if (!contender) {
     throw new ShootoutArenaError('SHOOTOUT_CONTENDER_NOT_FOUND', `Contender "${input.contenderId}" not found in run "${input.runId}".`, 404);
   }
-  if (contender.securityLab.status === 'failed') {
+  if (contender.status !== 'completed' || !contender.adoptable || !contender.diff.patchDigestSha256) {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_CONTENDER_NOT_ADOPTABLE',
+      `Contender "${contender.contenderId}" (status=${contender.status}) does not have an eligible adoptable patch.`,
+      409,
+    );
+  }
+  if (contender.securityLab.status !== 'passed') {
     throw new ShootoutArenaError(
       'SHOOTOUT_SECURITY_GATE_FAILED',
-      `Contender "${contender.contenderId}" failed Security Lab checks (${contender.securityLab.failedCases}/${contender.securityLab.totalCases}) and cannot be adopted.`,
+      `Contender "${contender.contenderId}" has Security Lab status "${contender.securityLab.status}" (requires "passed") and cannot be adopted.`,
       409,
     );
   }
@@ -744,6 +890,61 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
     throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Target workspace "${input.targetRepoDir}" does not exist.`, 400);
   }
 
+  // Verify targetDir is a real Git repository with a clean worktree matching run.repoSha and a free branch name!
+  const gitExec = (args: string[], cwd = targetDir): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+
+  let actualHead: string;
+  try {
+    const inside = gitExec(['rev-parse', '--is-inside-work-tree']);
+    if (inside !== 'true') throw new Error('not a git work tree');
+    actualHead = gitExec(['rev-parse', 'HEAD']).toLowerCase();
+  } catch {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_NOT_GIT_REPO',
+      `Target workspace "${targetDir}" is not a valid Git repository; branch adoption requires Git verification.`,
+      409,
+    );
+  }
+
+  if (actualHead !== run.repoSha.toLowerCase()) {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_BASE_SHA_MISMATCH',
+      `Target repository HEAD (${actualHead.slice(0, 12)}) does not match shootout pinned base (${run.repoSha.slice(0, 12)}).`,
+      409,
+    );
+  }
+
+  const porcelain = gitExec(['status', '--porcelain']);
+  if (porcelain.length > 0) {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_DIRTY_TARGET_WORKTREE',
+      'Target repository has uncommitted changes; clean or stash working tree before adopting a shootout patch.',
+      409,
+    );
+  }
+
+  try {
+    gitExec(['check-ref-format', '--branch', targetBranch]);
+  } catch {
+    throw new ShootoutArenaError('SHOOTOUT_INVALID_INPUT', `Invalid Git branch ref "${targetBranch}".`, 400);
+  }
+
+  let branchExists = false;
+  try {
+    gitExec(['show-ref', '--verify', '--quiet', `refs/heads/${targetBranch}`]);
+    branchExists = true;
+  } catch {
+    branchExists = false;
+  }
+  if (branchExists) {
+    throw new ShootoutArenaError(
+      'SHOOTOUT_BRANCH_ALREADY_EXISTS',
+      `Review branch "${targetBranch}" already exists; choose a fresh branch name to avoid overwriting prior work.`,
+      409,
+    );
+  }
+
   // Restore the suspended fork into a verified temporary workspace to copy exact checked bytes
   const fork = input.pool.getFork(contender.forkId);
   if (!fork || (fork.state !== 'suspended' && fork.state !== 'active')) {
@@ -753,18 +954,33 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
       409,
     );
   }
-  const restored = fork.state === 'suspended' ? input.pool.restore(fork.forkId) : fork;
-  const backupDir = join(
-    resolve(input.backupRootDir ?? join(targetDir, '.agent-os', 'shootout-backups')),
-    `${run.runId}-${contender.contenderId}-${randomBytes(4).toString('hex')}`,
-  );
+  const wasSuspended = fork.state === 'suspended';
+  const restored = wasSuspended ? input.pool.restore(fork.forkId) : fork;
+  const safeContenderSlug = contender.contenderId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const suffix = `${run.runId}-${safeContenderSlug}-${randomBytes(4).toString('hex')}`;
+  const backupBase = resolve(input.backupRootDir ?? join(targetDir, '.agent-os', 'shootout-backups'));
+  const worktreeParent = resolve(input.worktreeParentDir ?? join(targetDir, '.agent-os', 'worktrees'));
+  const backupDir = assertInsideRoot(backupBase, suffix);
+  const adoptedWorktreeDir = assertInsideRoot(worktreeParent, `adopt-${suffix}`);
   mkdirSync(backupDir, { recursive: true });
+  mkdirSync(worktreeParent, { recursive: true });
 
   const appliedFiles: string[] = [];
   const deletedFiles: string[] = [];
+  let worktreeCreated = false;
+  let adoptedCommitSha = '';
+  let adoption: ShootoutAdoptionRecord | null = null;
+
   try {
-    // Re-verify live diff digest matches expectedPatchDigestSha256 before writing anything
+    // Re-verify live diff digest AND secret hygiene BEFORE touching Git or files
     const verifiedDiff = input.pool.diffFork(restored.forkId);
+    if (!verifiedDiff.secretHygienePassed) {
+      throw new ShootoutArenaError(
+        'SHOOTOUT_SECRET_VIOLATION',
+        `Restored contender fork failed secret hygiene recheck (${verifiedDiff.secretViolations.map((v) => v.relPath).join(', ')}); adoption aborted.`,
+        403,
+      );
+    }
     if (verifiedDiff.patchDigestSha256 !== input.expectedPatchDigestSha256) {
       throw new ShootoutArenaError(
         'SHOOTOUT_PATCH_DIGEST_MISMATCH',
@@ -772,8 +988,21 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
         409,
       );
     }
+
+    // Re-verify clean target HEAD immediately prior to worktree creation (closes TOCTOU window)
+    if (gitExec(['rev-parse', 'HEAD']).toLowerCase() !== run.repoSha.toLowerCase()) {
+      throw new ShootoutArenaError('SHOOTOUT_BASE_SHA_MISMATCH', 'Target HEAD changed while preparing adoption.', 409);
+    }
+    if (gitExec(['status', '--porcelain']).length > 0) {
+      throw new ShootoutArenaError('SHOOTOUT_DIRTY_TARGET_WORKTREE', 'Target worktree became dirty while preparing adoption.', 409);
+    }
+
+    // Create dedicated isolated Git worktree & new review branch pinned to exact run.repoSha (never touches main!)
+    gitExec(['worktree', 'add', '-b', targetBranch, adoptedWorktreeDir, run.repoSha]);
+    worktreeCreated = true;
+
     for (const ch of verifiedDiff.changes) {
-      const targetFile = assertInsideRoot(targetDir, ch.relPath);
+      const targetFile = assertInsideRoot(adoptedWorktreeDir, ch.relPath);
       const backupFile = assertInsideRoot(backupDir, ch.relPath);
       if (existsSync(targetFile)) {
         mkdirSync(dirname(backupFile), { recursive: true });
@@ -784,34 +1013,99 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
         deletedFiles.push(ch.relPath);
       } else {
         const srcFile = assertInsideRoot(restored.forkDir, ch.relPath);
+        const expectedSha = ch.newSha256!;
         mkdirSync(dirname(targetFile), { recursive: true });
         copyFileSync(srcFile, targetFile);
+        const writtenSha = createHash('sha256').update(readFileSync(targetFile)).digest('hex');
+        if (writtenSha !== expectedSha) {
+          throw new ShootoutArenaError('SHOOTOUT_PATCH_DIGEST_MISMATCH', `Byte verification failed while staging "${ch.relPath}".`, 409);
+        }
         appliedFiles.push(ch.relPath);
       }
     }
-  } finally {
-    // Re-suspend or clean up the restored review fork cleanly
+
+    // Commit staged changes cleanly on the review branch inside the isolated worktree (disable GPG/hooks so non-interactive review commits never hang)
+    gitExec(['add', '-A'], adoptedWorktreeDir);
+    gitExec(
+      [
+        '-c',
+        `user.name=${reviewerId}`,
+        '-c',
+        'user.email=shootout-review@agent-os-protocol.local',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--no-verify',
+        '-m',
+        `shootout: adopt ${contender.contenderId} (${contender.diff.patchDigestSha256.slice(0, 12)})`,
+      ],
+      adoptedWorktreeDir,
+    );
+    adoptedCommitSha = gitExec(['rev-parse', 'HEAD'], adoptedWorktreeDir).toLowerCase();
+
+    adoption = {
+      contenderId: contender.contenderId,
+      patchDigestSha256: contender.diff.patchDigestSha256,
+      targetRepoDir: targetDir,
+      targetBranch,
+      baseRepoSha: run.repoSha,
+      adoptedCommitSha,
+      adoptedWorktreeDir,
+      reviewerId,
+      adoptedAt: new Date((input.nowMs ?? (() => Date.now()))()).toISOString(),
+      appliedFiles: appliedFiles.sort(),
+      deletedFiles: deletedFiles.sort(),
+      backupDir,
+    };
+
+    // Persist adoption inside rollback boundary so store conflicts/failures cleanly roll back Git worktree, branch & backup!
+    input.store.markAdopted(run.runId, adoption);
+  } catch (err) {
+    // Atomic rollback: remove review worktree, branch, and backup so zero partial state remains!
+    if (worktreeCreated) {
+      try {
+        gitExec(['worktree', 'remove', '--force', adoptedWorktreeDir]);
+      } catch {
+        try {
+          rmSync(adoptedWorktreeDir, { recursive: true, force: true });
+          gitExec(['worktree', 'prune']);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        gitExec(['branch', '-D', targetBranch]);
+      } catch {
+        // ignore
+      }
+    }
     try {
-      input.pool.cleanup(restored.forkId);
+      rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    // Preserve the contender's suspended fork on rollback so the reviewer can fix target & retry!
+    if (wasSuspended) {
+      try {
+        input.pool.suspend(restored.forkId);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
+
+  // Cleanup adopted fork AND any remaining non-adopted suspended forks for this run
+  for (const c of run.contenders) {
+    try {
+      const f = input.pool.getFork(c.forkId);
+      if (f && f.state !== 'cleaned') input.pool.cleanup(c.forkId);
     } catch {
       // ignore
     }
   }
 
-  const adoption: ShootoutAdoptionRecord = {
-    contenderId: contender.contenderId,
-    patchDigestSha256: contender.diff.patchDigestSha256,
-    targetRepoDir: targetDir,
-    targetBranch,
-    reviewerId,
-    adoptedAt: new Date((input.nowMs ?? (() => Date.now()))()).toISOString(),
-    appliedFiles: appliedFiles.sort(),
-    deletedFiles: deletedFiles.sort(),
-    backupDir,
-  };
-
-  input.store.markAdopted(run.runId, adoption);
-  return adoption;
+  return adoption!;
 }
 
 interface PersistedShootoutState {

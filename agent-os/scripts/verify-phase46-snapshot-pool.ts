@@ -69,31 +69,73 @@ async function main(): Promise<void> {
     const repoDir = join(tmpRoot, 'repo');
     const headSha = createSampleGitRepo(repoDir);
 
-    await test('[CI-FIXTURE] Immutable golden snapshot binds repoSha/lockfile/toolchain, excludes secret files & deduplicates', () => {
+    await test('[CI-FIXTURE] Exact Git revision materialization excludes dirty/untracked files, distinguishes dirty-worktree & refuses unknown pins', () => {
       const pool = new GoldenSnapshotPool({ poolDir: join(tmpRoot, 'pool-1') });
+
+      // Dirty the working tree + add untracked file WITHOUT committing!
+      writeFileSync(join(repoDir, 'src', 'math.ts'), 'export function add() { return 999999; } // DIRTY UNCOMMITTED\n');
+      writeFileSync(join(repoDir, 'src', 'untracked.ts'), 'export const dirty = true;\n');
+
+      // 1. Default git-revision build materializes EXACT committed HEAD (zero dirty/untracked bleed!)
       const snap = pool.build({ sourceDir: repoDir, expectedRepoSha: headSha, profileTag: 'node22' });
+      assert.equal(snap.sourceMode, 'git-revision');
       assert.equal(snap.repoSha, headSha);
-      assert.equal(snap.repoShaSource, 'git-head');
+      assert.equal(snap.repoShaSource, 'git-revision');
       assert.ok(snap.lockfilesIncluded.includes('package-lock.json'));
       assert.notEqual(snap.lockfileDigest, 'none');
       assert.equal(snap.hardlinksUsed, false);
       assert.equal(snap.secretScanPassed, true);
+      assert.equal(snap.files['src/untracked.ts'], undefined, 'untracked file must NOT leak into git-revision snapshot');
+      const stagedMath = readFileSync(join(tmpRoot, 'pool-1', 'snapshots', snap.snapshotId, 'tree', 'src', 'math.ts'), 'utf8');
+      assert.equal(stagedMath, 'export function add(a: number, b: number) { return a + b; }\n', 'dirty edit must NOT leak into git-revision snapshot');
 
-      // Sensitive files must be excluded from snapshot files & recorded in excludedSensitivePaths
-      assert.equal(snap.files['.env'], undefined);
-      assert.equal(snap.files['payer.aos-vault.json'], undefined);
-      assert.equal(snap.files['.ssh/id_ed25519'], undefined);
-      assert.ok(snap.excludedSensitivePaths.includes('.env'));
-      assert.ok(snap.excludedSensitivePaths.includes('payer.aos-vault.json'));
+      // 2. Explicit allowDirtyWorktree=true produces distinct dirty-worktree snapshot with its own digest & excludes sensitive files
+      const dirtySnap = pool.build({ sourceDir: repoDir, allowDirtyWorktree: true, profileTag: 'node22' });
+      assert.equal(dirtySnap.sourceMode, 'dirty-worktree');
+      assert.equal(dirtySnap.repoShaSource, 'dirty-worktree-digest');
+      assert.equal(dirtySnap.baseGitHead, headSha);
+      assert.notEqual(dirtySnap.repoSha, headSha, 'dirty tree must NEVER be mislabeled with HEAD SHA');
+      assert.notEqual(dirtySnap.snapshotId, snap.snapshotId);
+      assert.ok(dirtySnap.files['src/untracked.ts']);
+      assert.equal(dirtySnap.files['.env'], undefined);
+      assert.equal(dirtySnap.files['payer.aos-vault.json'], undefined);
+      assert.equal(dirtySnap.files['.ssh/id_ed25519'], undefined);
+      assert.ok(dirtySnap.excludedSensitivePaths.includes('.env'));
+      assert.ok(dirtySnap.excludedSensitivePaths.includes('payer.aos-vault.json'));
 
-      // Deterministic deduplication returns identical snapshotId
+      // Restore clean fixture repo for subsequent tests
+      writeFileSync(join(repoDir, 'src', 'math.ts'), 'export function add(a: number, b: number) { return a + b; }\n');
+      rmSync(join(repoDir, 'src', 'untracked.ts'), { force: true });
+
+      // 3. Deterministic deduplication returns identical snapshotId
       const snap2 = pool.build({ sourceDir: repoDir, expectedRepoSha: headSha, profileTag: 'node22' });
       assert.equal(snap2.snapshotId, snap.snapshotId);
 
-      // Wrong expectedRepoSha fails closed 409
+      // 4. Unknown expectedRepoSha pin fails closed 404 SNAPSHOT_UNKNOWN_REVISION
       assert.throws(
         () => pool.build({ sourceDir: repoDir, expectedRepoSha: 'a'.repeat(40) }),
-        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_INTEGRITY_MISMATCH' && err.status === 409,
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_UNKNOWN_REVISION' && err.status === 404,
+      );
+
+      // 5. Pinning a Git revision on a non-Git workspace also refuses fail-closed!
+      const nonGit = join(tmpRoot, 'non-git-pin');
+      mkdirSync(nonGit, { recursive: true });
+      writeFileSync(join(nonGit, 'index.ts'), 'export const x = 1;\n');
+      assert.throws(
+        () => pool.build({ sourceDir: nonGit, expectedRepoSha: headSha }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_UNKNOWN_REVISION' && err.status === 409,
+      );
+
+      // 6. Concurrent source mutation during live-tree snapshot aborts & cleans staging cleanly!
+      assert.throws(
+        () =>
+          pool.build({
+            sourceDir: nonGit,
+            beforeCopyHook: () => {
+              writeFileSync(join(nonGit, 'index.ts'), 'export const x = 2; // CONCURRENT RACE\n');
+            },
+          }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_CONCURRENT_SOURCE_MUTATION' && err.status === 409,
       );
     });
 
@@ -126,6 +168,51 @@ async function main(): Promise<void> {
           (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SYMLINK_ESCAPE' && err.status === 403,
         );
       }
+
+      // Specialist regressions:
+      // a) UTF-16LE & NUL-prefixed binary secrets MUST be caught fail-closed
+      const utf16Repo = join(tmpRoot, 'utf16-secret-repo');
+      mkdirSync(utf16Repo, { recursive: true });
+      writeFileSync(join(utf16Repo, 'utf16.bin'), Buffer.from('token=ghp_1234567890abcdefghij1234567890\n', 'utf16le'));
+      assert.throws(
+        () => pool.build({ sourceDir: utf16Repo }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SECRET_DETECTED' && err.status === 403,
+      );
+      const nulBinRepo = join(tmpRoot, 'nul-secret-repo');
+      mkdirSync(nulBinRepo, { recursive: true });
+      writeFileSync(
+        join(nulBinRepo, 'blob.bin'),
+        Buffer.concat([Buffer.from([0, 0, 1, 2, 0]), Buffer.from('sk-proj-secret123456789012345678901234')]),
+      );
+      assert.throws(
+        () => pool.build({ sourceDir: nulBinRepo }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SECRET_DETECTED' && err.status === 403,
+      );
+
+      // b) failOnInlineSecret=false cannot poison dedup cache AND cannot be forked!
+      const unscanned = pool.build({ sourceDir: leakyRepo, failOnInlineSecret: false });
+      assert.equal(unscanned.secretScanPassed, false);
+      assert.throws(
+        () => pool.build({ sourceDir: leakyRepo, failOnInlineSecret: true }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SECRET_DETECTED' && err.status === 403,
+      );
+      assert.throws(
+        () => pool.fork(unscanned.snapshotId, { ownerTag: 'must-block' }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SECRET_DETECTED' && err.status === 403,
+      );
+
+      // c) allowDirtyWorktree=true + sourceRevision refused 400
+      assert.throws(
+        () => pool.build({ sourceDir: repoDir, allowDirtyWorktree: true, sourceRevision: headSha }),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_INVALID_INPUT' && err.status === 400,
+      );
+
+      // d) Subdirectory build() inside a Git repo does NOT leak sibling root files!
+      const subPool = new GoldenSnapshotPool({ poolDir: join(tmpRoot, 'pool-subdir') });
+      const subSnap = subPool.build({ sourceDir: join(repoDir, 'src') });
+      assert.equal(subSnap.sourceMode, 'git-revision');
+      assert.ok(subSnap.files['math.ts'], 'subdirectory file must be present relative to subdir');
+      assert.equal(subSnap.files['package.json'], undefined, 'parent repo file must NOT leak into subdirectory snapshot');
     });
 
     await test('[NATIVE-CANDIDATE] Concurrent forks guarantee true write isolation & zero mutable hardlinks (nlink=1, distinct inodes)', () => {
@@ -228,16 +315,41 @@ async function main(): Promise<void> {
       assert.equal(readFileSync(join(restored.forkDir, 'src', 'added.ts'), 'utf8'), 'export const ok = true;\n');
       assert.equal(lstatSync(join(restored.forkDir, 'src', 'math.ts')).nlink, 1);
 
-      // Simulate crash/expiry + stray untracked fork dir -> reconcileOrphanedForks cleans both!
+      // Simulate crash/expiry + stray untracked fork dir + crashed .staging-* snapshot dir -> reconcileOrphanedForks cleans all!
       const strayDir = join(poolDir, 'forks', 'stray-crashed-fork');
       mkdirSync(strayDir, { recursive: true });
       writeFileSync(join(strayDir, 'orphan.txt'), 'orphan\n');
+      const crashedStaging = join(poolDir, 'snapshots', '.staging-crashed-99999');
+      mkdirSync(crashedStaging, { recursive: true });
+      writeFileSync(join(crashedStaging, 'partial.tmp'), 'partial\n');
       clockMs += 10_000; // expire restored fork TTL
       const reaped = pool.reconcileOrphanedForks();
       assert.ok(reaped.cleanedForkIds.includes(f1.forkId));
       assert.ok(reaped.removedUntrackedDirs.includes('stray-crashed-fork'));
+      assert.ok(reaped.removedUntrackedDirs.includes('snapshots/.staging-crashed-99999'));
       assert.equal(existsSync(restored.forkDir), false);
       assert.equal(existsSync(strayDir), false);
+      assert.equal(existsSync(crashedStaging), false);
+
+      // Secret-bearing delta in an active fork -> flagged by diffFork (with redacted diff body) & REFUSED by suspend()!
+      const fSec = pool.fork(snap.snapshotId, { ownerTag: 'secret-delta-test', ttlMs: 10_000 });
+      writeFileSync(join(fSec.forkDir, 'src', 'leak.ts'), 'export const k = "sk-ant-api03-LEAKEDSECRET1234567890";\n');
+      writeFileSync(join(fSec.forkDir, '.env'), 'SECRET=123\n');
+      mkdirSync(join(fSec.forkDir, '.agent-os', 'vault'), { recursive: true });
+      writeFileSync(join(fSec.forkDir, '.agent-os', 'vault', 'keys.json'), '{"k":"v"}\n');
+      const secDiff = pool.diffFork(fSec.forkId);
+      assert.equal(secDiff.secretHygienePassed, false);
+      assert.ok(secDiff.secretViolations.length >= 3);
+      assert.ok(secDiff.secretViolations.some((v) => v.relPath.includes('.agent-os/vault')));
+      assert.ok(
+        secDiff.changes.every((c) => !(c.diff ?? '').includes('SECRET=123')),
+        'sensitive .env contents must be redacted from diffFork hunks',
+      );
+      assert.throws(
+        () => pool.suspend(fSec.forkId),
+        (err: unknown) => err instanceof SnapshotPoolError && err.code === 'SNAPSHOT_SECRET_DETECTED' && err.status === 403,
+      );
+      pool.cleanup(fSec.forkId);
 
       // Snapshot can now be deleted cleanly
       assert.equal(pool.deleteSnapshot(snap.snapshotId).deleted, true);

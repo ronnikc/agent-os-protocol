@@ -2,16 +2,13 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 46 Sprints 46.0.1 & 46.0.2 — Golden Snapshot Pool & Multi-Model / Agent Shootout Arena UI.
+ * Phase 46 Sprints 46.0.1 + 46.0.2 + 46.0.5 — Golden Snapshot Pool & Multi-Model Shootout Arena UI.
  *
- * Displays:
- * - Honest Golden Snapshot Pool backend (`apfs-clonefile`, `linux-reflink`, `refs-block-clone`, or
- *   `isolated-copy`, ALWAYS `hardlinksUsed: false`) + build/benchmark/reconcile controls.
- * - 2–6 contender Shootout Arena with explicit `model-only` vs `full-harness` badges, authorized
- *   providers (Antigravity `agy`/ACP, Meta Muse Standard, xAI/Grok, Claude, OpenAI/Codex, legacy
- *   Gemini CLI/API, and Local models), explicit pre-run consent toggles (paid usage, external code
- *   sharing, local-only), side-by-side scorecard (test pass rate, diff, Security Lab, elapsed ms,
- *   honest metered/estimated/unavailable cost), and deliberate Review & Adopt (never auto-merge).
+ * - Supports 2–6 contenders with per-contender provider, model, and executionMode (`model-only` vs `full-harness`).
+ * - Defaults safe & Browse-Only `$0` (`localOnly: true`, local contenders, unchecked paid & external-code consent).
+ * - Respects server-enforced `workspaceVisibility` (`private` cannot be downgraded).
+ * - Shows honest `unavailable` / `blocked` / `budget-blocked` / `completed` status with symbols,
+ *   collapsible diff previews, per-contender explicit approval checkbox, and deliberate Review & Adopt.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -20,6 +17,7 @@ import { extractErrorMessage, fetchJson } from '../api';
 interface SnapshotSummary {
   snapshotId: string;
   repoSha: string;
+  sourceMode?: string;
   lockfileDigest: string;
   fileCount: number;
   totalBytes: number;
@@ -27,94 +25,148 @@ interface SnapshotSummary {
   createdAt: string;
 }
 
-interface ShootoutContenderRow {
+interface SnapshotPoolOverview {
+  isolationBackend: string;
+  hardlinksUsed: false;
+  snapshots: SnapshotSummary[];
+  forks: Array<{ forkId: string; snapshotId: string; state: string; ownerTag?: string; leaseExpiresAt: string }>;
+}
+
+interface ContenderDiffChange {
+  relPath: string;
+  kind: 'added' | 'modified' | 'deleted';
+  diff?: string;
+}
+
+interface ContenderScorecard {
   contenderId: string;
   label: string;
   provider: string;
   model: string;
   executionMode: 'model-only' | 'full-harness';
   billingMode: 'local-free' | 'subscription-entitled' | 'metered-api';
-  status: string;
-  passRate: number;
+  status: 'completed' | 'failed' | 'unavailable' | 'blocked' | 'budget-blocked';
+  adoptable: boolean;
   elapsedMs: number;
-  acceptance: { passedCount: number; totalCount: number; summary: string };
+  passRate: number;
+  acceptance: { passedCount: number; totalCount: number; exitCode: number; summary: string };
   securityLab: { status: string; failedCases: number; totalCases: number; note: string };
-  cost: { status: 'metered' | 'estimated' | 'unavailable'; amountUsd: number | null; note: string };
+  cost: { status: string; amountUsd: number | null; note: string };
   diff: {
     addedCount: number;
     modifiedCount: number;
     deletedCount: number;
     linesAdded: number;
     linesRemoved: number;
-    patchDigestSha256: string;
+    patchDigestSha256: string | null;
+    changes?: ContenderDiffChange[];
   };
   summary: string;
   error?: string;
 }
 
-interface ShootoutRunRow {
+interface ShootoutRun {
   runId: string;
+  runStatus?: 'completed' | 'partial' | 'unavailable' | 'blocked';
   title: string;
+  prompt: string;
   repoSha: string;
-  repositoryVisibility: string;
+  repositoryVisibility: 'public' | 'private' | 'synthetic';
   isolationBackend: string;
   hardlinksUsed: false;
   executionModesPresent: string[];
   mixedExecutionModesWarning: boolean;
+  contenders: ContenderScorecard[];
   recommendedContenderId: string | null;
   autoMerged: false;
-  adopted: { contenderId: string; targetBranch: string; reviewerId: string; adoptedAt: string } | null;
-  contenders: ShootoutContenderRow[];
+  adopted: { contenderId: string; targetBranch: string; adoptedCommitSha?: string; adoptedAt: string; reviewerId: string } | null;
   totalElapsedMs: number;
   totalMeasuredCostUsd: number;
   hasUnavailableCosts: boolean;
+  startedAt: string;
+}
+
+interface ContenderDraft {
+  id: string;
+  provider: string;
+  model: string;
+  executionMode: 'model-only' | 'full-harness';
+}
+
+const PROVIDER_OPTIONS: ReadonlyArray<{ id: string; label: string; defaultModel: string; billing: 'local-free' | 'subscription-entitled' | 'metered-api' }> = [
+  { id: 'local-ollama', label: 'Local Ollama ($0)', defaultModel: 'qwen2.5-coder:7b', billing: 'local-free' },
+  { id: 'local-lmstudio', label: 'Local LM Studio ($0)', defaultModel: 'qwen2.5-coder-7b-instruct', billing: 'local-free' },
+  { id: 'local-llama-cpp', label: 'Local llama.cpp ($0)', defaultModel: 'local-gguf', billing: 'local-free' },
+  { id: 'antigravity-agy', label: 'Antigravity agy/ACP (Gemini 4 Neon · Desktop Entitlement)', defaultModel: 'gemini-4-neon', billing: 'subscription-entitled' },
+  { id: 'claude-cli', label: 'Claude Code CLI (Desktop Entitlement)', defaultModel: 'claude-sonnet-4-5', billing: 'subscription-entitled' },
+  { id: 'codex-cli', label: 'Codex CLI (Desktop Entitlement)', defaultModel: 'gpt-5-codex', billing: 'subscription-entitled' },
+  { id: 'gemini-cli', label: 'Gemini CLI (Desktop Entitlement)', defaultModel: 'gemini-2.5-pro', billing: 'subscription-entitled' },
+  { id: 'meta-muse-compatible', label: 'Meta Muse Standard (Metered API)', defaultModel: 'muse-spark-1.3', billing: 'metered-api' },
+  { id: 'xai-compatible', label: 'xAI Grok (Metered API)', defaultModel: 'grok-4', billing: 'metered-api' },
+  { id: 'anthropic', label: 'Anthropic Claude API (Metered)', defaultModel: 'claude-sonnet-4-5', billing: 'metered-api' },
+  { id: 'openai', label: 'OpenAI API (Metered)', defaultModel: 'gpt-5.4', billing: 'metered-api' },
+  { id: 'google-gemini', label: 'Google Gemini API (Metered)', defaultModel: 'gemini-2.5-pro', billing: 'metered-api' },
+];
+
+const LOCAL_IDS = new Set(['local-ollama', 'local-lmstudio', 'local-llama-cpp', 'local-custom']);
+const SUBSCRIPTION_IDS = new Set(['antigravity-agy', 'claude-cli', 'codex-cli', 'gemini-cli']);
+
+function billingForProvider(provider: string): 'local-free' | 'subscription-entitled' | 'metered-api' {
+  if (LOCAL_IDS.has(provider)) return 'local-free';
+  if (SUBSCRIPTION_IDS.has(provider)) return 'subscription-entitled';
+  return 'metered-api';
+}
+
+function statusSymbol(status: string): string {
+  if (status === 'completed' || status === 'passed') return '✓';
+  if (status === 'failed') return '✕';
+  if (status === 'blocked' || status === 'budget-blocked') return '⊘';
+  return '⚠';
 }
 
 export function ShootoutArenaView() {
-  const [backend, setBackend] = useState<string>('probing…');
-  const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([]);
-  const [runs, setRuns] = useState<ShootoutRunRow[]>([]);
-  const [providers, setProviders] = useState<string[]>([]);
+  const [poolOverview, setPoolOverview] = useState<SnapshotPoolOverview | null>(null);
+  const [runs, setRuns] = useState<ShootoutRun[]>([]);
+  const [serverVisibility, setServerVisibility] = useState<'public' | 'private' | 'synthetic'>('private');
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [adoptBranch, setAdoptBranch] = useState('shootout/review-adopt');
-  const [benchmark, setBenchmark] = useState<{
-    platform: string;
-    arch: string;
-    isolationBackend: string;
-    coldBuildP50Ms: number;
-    coldBuildP95Ms: number;
-    warmForkP50Ms: number;
-    warmForkP95Ms: number;
-    fileCount: number;
-  } | null>(null);
-  const [runTitle, setRunTitle] = useState('Compare models on pinned HEAD');
-  const [runPrompt, setRunPrompt] = useState('Implement the scoped fix and pass workspace acceptance tests.');
-  const [repoVis, setRepoVis] = useState<'private' | 'public' | 'synthetic'>('private');
+
+  // Shootout creation form — defaults safe ($0 localOnly with 2 local contenders!)
+  const [title, setTitle] = useState('Fix workspace unit test on pinned commit');
+  const [prompt, setPrompt] = useState('Implement the fix cleanly inside the isolated fork without introducing secrets.');
+  const [visibility, setVisibility] = useState<'private' | 'public' | 'synthetic'>('private');
   const [localOnly, setLocalOnly] = useState(true);
   const [paidConsent, setPaidConsent] = useState(false);
   const [externalCodeConsent, setExternalCodeConsent] = useState(false);
   const [maxBudgetUsd, setMaxBudgetUsd] = useState('0.00');
-  const [contenderAProvider, setContenderAProvider] = useState('local-ollama');
-  const [contenderAModel, setContenderAModel] = useState('qwen2.5-coder:7b');
-  const [contenderAMode, setContenderAMode] = useState<'model-only' | 'full-harness'>('full-harness');
-  const [contenderBProvider, setContenderBProvider] = useState('antigravity-agy');
-  const [contenderBModel, setContenderBModel] = useState('gemini-neon');
-  const [contenderBMode, setContenderBMode] = useState<'model-only' | 'full-harness'>('full-harness');
+  const [contenders, setContenders] = useState<ContenderDraft[]>([
+    { id: 'c1', provider: 'local-ollama', model: 'qwen2.5-coder:7b', executionMode: 'full-harness' },
+    { id: 'c2', provider: 'local-lmstudio', model: 'qwen2.5-coder-7b-instruct', executionMode: 'model-only' },
+  ]);
+
+  const [adoptBranchByKey, setAdoptBranchByKey] = useState<Record<string, string>>({});
+  const [adoptApprovedByKey, setAdoptApprovedByKey] = useState<Record<string, boolean>>({});
 
   const refresh = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
     try {
-      const [pj, rj] = await Promise.all([
-        fetchJson<{ isolationBackend?: string; snapshots?: SnapshotSummary[] }>('/api/snapshot-pool/overview'),
-        fetchJson<{ runs?: ShootoutRunRow[]; authorizedProviders?: string[] }>('/api/shootout/runs'),
+      const [ov, rj] = await Promise.all([
+        fetchJson<SnapshotPoolOverview>('/api/snapshot-pool/overview'),
+        fetchJson<{ runs: ShootoutRun[]; workspaceVisibility?: 'public' | 'private' | 'synthetic' }>('/api/shootout/runs'),
       ]);
-      setBackend(String(pj.isolationBackend ?? 'isolated-copy'));
-      setSnapshots(Array.isArray(pj.snapshots) ? pj.snapshots : []);
+      setPoolOverview(ov);
       setRuns(Array.isArray(rj.runs) ? rj.runs : []);
-      setProviders(Array.isArray(rj.authorizedProviders) ? rj.authorizedProviders : []);
+      if (rj.workspaceVisibility) {
+        setServerVisibility(rj.workspaceVisibility);
+        if (rj.workspaceVisibility === 'private') setVisibility('private');
+      }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -122,16 +174,49 @@ export function ShootoutArenaView() {
     void refresh();
   }, [refresh]);
 
+  const updateContender = (idx: number, patch: Partial<ContenderDraft>) => {
+    setContenders((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+  };
+
+  const addContender = () => {
+    if (contenders.length >= 6) return;
+    const nextIdx = contenders.length + 1;
+    const fallback = localOnly ? PROVIDER_OPTIONS[0]! : PROVIDER_OPTIONS[Math.min(nextIdx + 2, PROVIDER_OPTIONS.length - 1)]!;
+    setContenders((prev) => [
+      ...prev,
+      { id: `c${nextIdx}`, provider: fallback.id, model: fallback.defaultModel, executionMode: 'model-only' },
+    ]);
+  };
+
+  const removeContender = (idx: number) => {
+    if (contenders.length <= 2) return;
+    setContenders((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const hasExternalSelected = contenders.some((c) => !LOCAL_IDS.has(c.provider));
+  const hasMeteredSelected = contenders.some((c) => billingForProvider(c.provider) === 'metered-api');
+  const preflightWarning =
+    localOnly && hasExternalSelected
+      ? 'Local-only ($0) mode is enabled while an external provider is selected. Uncheck Local-only or pick local providers.'
+      : serverVisibility === 'private' && hasExternalSelected && !externalCodeConsent
+        ? 'Private workspace requires explicit external code sharing consent before sending prompts to external providers.'
+        : hasMeteredSelected && !paidConsent
+          ? 'Metered API contenders require explicit paid usage approval and a non-zero USD ceiling.'
+          : null;
+
   const handleBuildSnapshot = async () => {
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const json = await fetchJson<{ snapshot: SnapshotSummary }>('/api/snapshot-pool/build', {
+      const res = await fetchJson<{ snapshot: SnapshotSummary }>('/api/snapshot-pool/build', {
         method: 'POST',
-        body: JSON.stringify({ profileTag: 'workbench-manual' }),
+        body: JSON.stringify({ profileTag: 'shootout-arena' }),
       });
-      setStatusMsg(`Built immutable golden snapshot ${json.snapshot.snapshotId} (${json.snapshot.fileCount} files in ${json.snapshot.buildDurationMs} ms, hardlinksUsed=false).`);
+      setStatusMsg({
+        kind: 'success',
+        text: `✓ Golden snapshot ${res.snapshot.snapshotId} built (${res.snapshot.fileCount} files, ${res.snapshot.buildDurationMs} ms, hardlinksUsed=false).`,
+      });
       await refresh();
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
@@ -140,30 +225,20 @@ export function ShootoutArenaView() {
     }
   };
 
-  const handleBenchmarkPool = async () => {
+  const handleReconcile = async () => {
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const json = await fetchJson<{
-        benchmark: {
-          platform: string;
-          arch: string;
-          isolationBackend: string;
-          coldBuildP50Ms: number;
-          coldBuildP95Ms: number;
-          warmForkP50Ms: number;
-          warmForkP95Ms: number;
-          fileCount: number;
-        };
-      }>('/api/snapshot-pool/benchmark', {
+      const res = await fetchJson<{ cleanedForkIds: string[]; removedUntrackedDirs: string[] }>('/api/snapshot-pool/reconcile', {
         method: 'POST',
-        body: JSON.stringify({ iterations: 3 }),
+        body: JSON.stringify({}),
       });
-      setBenchmark(json.benchmark);
-      setStatusMsg(
-        `Measured ${json.benchmark.isolationBackend} (${json.benchmark.platform}/${json.benchmark.arch}): cold p50=${json.benchmark.coldBuildP50Ms}ms, warm fork p50=${json.benchmark.warmForkP50Ms}ms.`,
-      );
+      setStatusMsg({
+        kind: 'success',
+        text: `✓ Reconciled snapshot pool: ${res.cleanedForkIds.length} orphaned fork(s) cleaned, ${res.removedUntrackedDirs.length} stray staging dir(s) removed.`,
+      });
+      await refresh();
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
     } finally {
@@ -171,48 +246,47 @@ export function ShootoutArenaView() {
     }
   };
 
-  const handleLaunchShootout = async () => {
+  const handleRunShootout = async () => {
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const isLocal = (p: string) => p.startsWith('local-');
-      const billing = (p: string) =>
-        isLocal(p) ? 'local-free' : p === 'antigravity-agy' ? 'subscription-entitled' : 'metered-api';
-      const json = await fetchJson<{ run: ShootoutRunRow }>('/api/shootout/runs', {
+      const res = await fetchJson<{ run: ShootoutRun }>('/api/shootout/runs', {
         method: 'POST',
         body: JSON.stringify({
-          title: runTitle.trim() || 'Shootout Run',
-          prompt: runPrompt.trim() || 'Evaluate contenders on pinned workspace snapshot.',
-          repositoryVisibility: repoVis,
+          title,
+          prompt,
+          repositoryVisibility: serverVisibility === 'private' ? 'private' : visibility,
+          contenders: contenders.map((c, idx) => ({
+            contenderId: `contender-${idx + 1}`,
+            label: `${c.provider} / ${c.model}`,
+            provider: c.provider,
+            model: c.model,
+            executionMode: c.executionMode,
+            billingMode: billingForProvider(c.provider),
+            estimatedMaxCostUsd: billingForProvider(c.provider) === 'metered-api' ? 0.05 : 0,
+          })),
           consent: {
-            localOnly,
             paidUsageApproved: paidConsent,
+            maxTotalBudgetUsd: Math.max(0, Number(maxBudgetUsd) || 0),
             externalCodeSharingApproved: externalCodeConsent,
-            maxTotalBudgetUsd: Number.parseFloat(maxBudgetUsd) || 0,
+            localOnly,
             publishAsPublicBenchmark: false,
           },
-          contenders: [
-            {
-              contenderId: 'contender-a',
-              label: `${contenderAProvider} (${contenderAModel})`,
-              provider: contenderAProvider,
-              model: contenderAModel,
-              executionMode: contenderAMode,
-              billingMode: billing(contenderAProvider),
-            },
-            {
-              contenderId: 'contender-b',
-              label: `${contenderBProvider} (${contenderBModel})`,
-              provider: contenderBProvider,
-              model: contenderBModel,
-              executionMode: contenderBMode,
-              billingMode: billing(contenderBProvider),
-            },
-          ],
         }),
       });
-      setStatusMsg(`Shootout run ${json.run.runId} finished on pinned SHA ${json.run.repoSha.slice(0, 12)} (autoMerged=false).`);
+      const r = res.run;
+      if (r.runStatus === 'completed') {
+        setStatusMsg({
+          kind: 'success',
+          text: `✓ Shootout ${r.runId} completed (${r.contenders.length} contenders on ${r.repoSha.slice(0, 12)}, autoMerged=false). Review diffs before adopting.`,
+        });
+      } else {
+        setStatusMsg({
+          kind: 'warn',
+          text: `⚠ Shootout ${r.runId} finished with status "${r.runStatus ?? 'partial'}" (configure local/BYOK runtimes or review blocked contender errors below; zero placeholder patches created).`,
+        });
+      }
       await refresh();
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
@@ -221,21 +295,32 @@ export function ShootoutArenaView() {
     }
   };
 
-  const handleAdopt = async (runId: string, contender: ShootoutContenderRow) => {
+  const handleAdopt = async (run: ShootoutRun, contender: ContenderScorecard) => {
+    const key = `${run.runId}:${contender.contenderId}`;
+    const approved = Boolean(adoptApprovedByKey[key]);
+    const branch = (adoptBranchByKey[key] ?? `shootout/${contender.contenderId}-review`).trim();
+    if (!contender.adoptable || !contender.diff.patchDigestSha256 || !approved) return;
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await fetchJson(`/api/shootout/runs/${encodeURIComponent(runId)}/adopt`, {
-        method: 'POST',
-        body: JSON.stringify({
-          contenderId: contender.contenderId,
-          expectedPatchDigestSha256: contender.diff.patchDigestSha256,
-          targetBranch: adoptBranch,
-          reviewerId: 'desktop-operator',
-        }),
+      const res = await fetchJson<{ adoption: { targetBranch: string; adoptedCommitSha?: string } }>(
+        `/api/shootout/runs/${encodeURIComponent(run.runId)}/adopt`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            contenderId: contender.contenderId,
+            expectedPatchDigestSha256: contender.diff.patchDigestSha256,
+            explicitHumanApproval: true,
+            targetBranch: branch,
+            reviewerId: 'desktop-operator',
+          }),
+        },
+      );
+      setStatusMsg({
+        kind: 'success',
+        text: `✓ Adopted ${contender.contenderId} onto isolated review branch "${res.adoption.targetBranch}" (commit ${res.adoption.adoptedCommitSha?.slice(0, 10) ?? 'staged'}, main untouched).`,
       });
-      setStatusMsg(`Adopted ${contender.label} onto review branch "${adoptBranch}" with pre-apply backup (never auto-merged).`);
       await refresh();
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
@@ -245,212 +330,313 @@ export function ShootoutArenaView() {
   };
 
   return (
-    <div className="space-y-4" data-testid="shootout-arena-view">
-      <section className="wb-panel rounded-xl border p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="space-y-6" data-testid="shootout-arena-view">
+      <div className="wb-panel rounded-xl border p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold">Golden Snapshot Pool &amp; Multi-Model Shootout Arena</h3>
+            <h2 className="text-lg font-semibold">Multi-Model &amp; Agent Shootout Arena</h2>
             <p className="wb-muted mt-1 text-xs">
-              Compare 2–6 authorized models or full agent harnesses on the exact same pinned commit inside isolated CoW/copy forks (zero mutable hardlinks), with explicit pre-run consent and side-by-side Review &amp; Adopt (never auto-merged).
+              Compare 2–6 contenders on the exact same pinned commit SHA using isolated Golden Snapshot Pool forks (zero mutable hardlinks), Security Lab before acceptance tests, honest cost reporting, and deliberate digest-bound Review &amp; Adopt.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="wb-btn wb-btn-accent text-xs" disabled={busy} onClick={handleBuildSnapshot}>
-              {busy ? 'Working…' : 'Build Golden Snapshot'}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleBuildSnapshot()}>
+              Build Golden Snapshot
             </button>
-            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={handleBenchmarkPool}>
-              Measure Cold/Warm Timings
+            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleReconcile()}>
+              Reconcile Orphans
             </button>
-            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void refresh()}>
+            <button type="button" className="wb-btn text-xs" disabled={loading || busy} onClick={() => void refresh()}>
               Refresh
             </button>
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
           <div className="wb-panel-alt rounded-lg border p-3">
             <div className="wb-muted">Isolation Backend</div>
-            <div className="mt-1 font-mono font-semibold">{backend}</div>
-            <div className="wb-muted mt-0.5">Mutable hardlinks strictly forbidden</div>
+            <div className="mt-1 font-mono font-semibold">{poolOverview?.isolationBackend ?? 'probing…'}</div>
+            <div className="wb-muted mt-0.5">hardlinksUsed=false</div>
           </div>
           <div className="wb-panel-alt rounded-lg border p-3">
             <div className="wb-muted">Golden Snapshots</div>
-            <div className="mt-1 font-mono font-semibold">{snapshots.length}</div>
-            <div className="wb-muted mt-0.5">Secret-free &amp; SHA-pinned</div>
+            <div className="mt-1 font-mono font-semibold">{poolOverview?.snapshots.length ?? 0}</div>
+            <div className="wb-muted mt-0.5">Secret-free, exact Git tree</div>
           </div>
           <div className="wb-panel-alt rounded-lg border p-3">
-            <div className="wb-muted">Authorized Providers</div>
-            <div className="mt-1 font-mono font-semibold">{providers.length}</div>
-            <div className="wb-muted mt-0.5">Antigravity ACP, Muse, Grok, Claude, Codex, Gemini &amp; Local</div>
+            <div className="wb-muted">Active / Retained Forks</div>
+            <div className="mt-1 font-mono font-semibold">
+              {poolOverview ? poolOverview.forks.filter((f) => f.state !== 'cleaned').length : 0}
+            </div>
+            <div className="wb-muted mt-0.5">Isolated per contender</div>
+          </div>
+          <div className="wb-panel-alt rounded-lg border p-3">
+            <div className="wb-muted">Recorded Shootouts</div>
+            <div className="mt-1 font-mono font-semibold">{runs.length}</div>
+            <div className="wb-muted mt-0.5">Zero auto-merge</div>
           </div>
         </div>
+      </div>
 
-        {benchmark && (
-          <div className="mt-3 wb-panel-alt rounded-lg border p-3 text-xs font-mono">
-            Measured [{benchmark.platform}/{benchmark.arch} · {benchmark.isolationBackend} · {benchmark.fileCount} files]:
-            {' '}cold build p50={benchmark.coldBuildP50Ms}ms / p95={benchmark.coldBuildP95Ms}ms · warm fork p50={benchmark.warmForkP50Ms}ms / p95={benchmark.warmForkP95Ms}ms
-          </div>
-        )}
+      {statusMsg && (
+        <div role="status" className={`wb-alert ${statusMsg.kind === 'warn' ? 'wb-alert-warn' : 'wb-alert-success'}`}>
+          {statusMsg.text}
+        </div>
+      )}
+      {errorMsg && (
+        <div role="alert" className="wb-alert wb-alert-danger">
+          ✕ {errorMsg}
+        </div>
+      )}
 
-        {statusMsg && (
-          <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300" role="status">
-            {statusMsg}
-          </div>
-        )}
-        {errorMsg && (
-          <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300" role="alert">
-            {errorMsg}
-          </div>
-        )}
-      </section>
+      <div className="wb-panel rounded-xl border p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Launch 2–6 Contender Shootout (Explicit Consent &amp; Mode Separation)</h3>
+          <button
+            type="button"
+            className="wb-btn text-xs"
+            disabled={busy || contenders.length >= 6}
+            onClick={addContender}
+          >
+            + Add Contender ({contenders.length}/6)
+          </button>
+        </div>
 
-      <section className="wb-panel rounded-xl border p-5 space-y-3" data-testid="shootout-launch-form">
-        <h4 className="text-sm font-semibold">Launch New Shootout Run (Explicit Consent Required)</h4>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
-          <label className="flex flex-col gap-1">
-            <span className="wb-muted">Run Title</span>
-            <input className="wb-input text-xs" value={runTitle} onChange={(e) => setRunTitle(e.target.value)} />
+          <label className="space-y-1">
+            <span className="wb-muted">Shootout Title</span>
+            <input className="wb-input w-full" value={title} onChange={(e) => setTitle(e.target.value)} />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="wb-muted">Repository Visibility</span>
-            <select className="wb-input text-xs" value={repoVis} onChange={(e) => setRepoVis(e.target.value as 'private' | 'public' | 'synthetic')}>
-              <option value="private">Private (blocks external code sharing unless approved)</option>
-              <option value="public">Public</option>
-              <option value="synthetic">Synthetic fixture</option>
+          <label className="space-y-1">
+            <span className="wb-muted">
+              Repository Visibility {serverVisibility === 'private' ? '(Server-enforced Private)' : ''}
+            </span>
+            <select
+              className="wb-input w-full"
+              value={serverVisibility === 'private' ? 'private' : visibility}
+              disabled={serverVisibility === 'private'}
+              onChange={(e) => setVisibility(e.target.value as 'private' | 'public' | 'synthetic')}
+            >
+              <option value="private">Private (no public benchmark; external sharing requires consent)</option>
+              <option value="public">Public repository</option>
+              <option value="synthetic">Synthetic benchmark fixture</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 md:col-span-2">
-            <span className="wb-muted">Prompt / Task</span>
-            <input className="wb-input text-xs" value={runPrompt} onChange={(e) => setRunPrompt(e.target.value)} />
-          </label>
-          <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
-            <div className="font-semibold">Contender A</div>
-            <select className="wb-input text-xs w-full" aria-label="Contender A provider" value={contenderAProvider} onChange={(e) => setContenderAProvider(e.target.value)}>
-              {(providers.length ? providers : ['local-ollama', 'antigravity-agy', 'meta-muse-compatible', 'xai-compatible', 'anthropic', 'openai', 'codex-cli', 'claude-cli', 'gemini-cli', 'google-gemini']).map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            <input className="wb-input text-xs w-full" aria-label="Contender A model" value={contenderAModel} onChange={(e) => setContenderAModel(e.target.value)} />
-            <select className="wb-input text-xs w-full" aria-label="Contender A execution mode" value={contenderAMode} onChange={(e) => setContenderAMode(e.target.value as 'model-only' | 'full-harness')}>
-              <option value="full-harness">full-harness</option>
-              <option value="model-only">model-only</option>
-            </select>
-          </div>
-          <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
-            <div className="font-semibold">Contender B</div>
-            <select className="wb-input text-xs w-full" aria-label="Contender B provider" value={contenderBProvider} onChange={(e) => setContenderBProvider(e.target.value)}>
-              {(providers.length ? providers : ['local-ollama', 'antigravity-agy', 'meta-muse-compatible', 'xai-compatible', 'anthropic', 'openai', 'codex-cli', 'claude-cli', 'gemini-cli', 'google-gemini']).map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            <input className="wb-input text-xs w-full" aria-label="Contender B model" value={contenderBModel} onChange={(e) => setContenderBModel(e.target.value)} />
-            <select className="wb-input text-xs w-full" aria-label="Contender B execution mode" value={contenderBMode} onChange={(e) => setContenderBMode(e.target.value as 'model-only' | 'full-harness')}>
-              <option value="full-harness">full-harness</option>
-              <option value="model-only">model-only</option>
-            </select>
-          </div>
         </div>
+
+        <label className="block space-y-1 text-xs">
+          <span className="wb-muted">Task Prompt (dispatched identically to all contenders on the same pinned commit)</span>
+          <textarea className="wb-input w-full" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        </label>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+          {contenders.map((c, idx) => (
+            <div key={c.id} className="wb-panel-alt rounded-lg border p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Contender {idx + 1}</span>
+                {contenders.length > 2 && (
+                  <button type="button" className="wb-btn text-xs" onClick={() => removeContender(idx)}>
+                    Remove
+                  </button>
+                )}
+              </div>
+              <label className="block space-y-1">
+                <span className="wb-muted">Provider</span>
+                <select
+                  className="wb-input w-full"
+                  value={c.provider}
+                  onChange={(e) => {
+                    const p = PROVIDER_OPTIONS.find((opt) => opt.id === e.target.value);
+                    updateContender(idx, { provider: e.target.value, ...(p ? { model: p.defaultModel } : {}) });
+                  }}
+                >
+                  {PROVIDER_OPTIONS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="wb-muted">Model ID</span>
+                <input
+                  className="wb-input w-full"
+                  value={c.model}
+                  onChange={(e) => updateContender(idx, { model: e.target.value })}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="wb-muted">Execution Mode</span>
+                <select
+                  className="wb-input w-full"
+                  value={c.executionMode}
+                  onChange={(e) => updateContender(idx, { executionMode: e.target.value as 'model-only' | 'full-harness' })}
+                >
+                  <option value="full-harness">full-harness (tools + workspace edits)</option>
+                  <option value="model-only">model-only (patch blocks only)</option>
+                </select>
+              </label>
+            </div>
+          ))}
+        </div>
+
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={localOnly} onChange={(e) => setLocalOnly(e.target.checked)} />
-            Local-only ($0 strict)
+            Local-only ($0, blocks all external providers)
           </label>
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={paidConsent} onChange={(e) => setPaidConsent(e.target.checked)} />
-            Approve paid/metered usage
+            Explicitly approve paid/metered provider usage
           </label>
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={externalCodeConsent} onChange={(e) => setExternalCodeConsent(e.target.checked)} />
-            Approve external private-code sharing
+            Explicitly approve sending private code to external providers
           </label>
           <label className="flex items-center gap-1.5">
-            <span className="wb-muted">Max Budget (USD):</span>
-            <input className="wb-input text-xs w-20 font-mono" value={maxBudgetUsd} onChange={(e) => setMaxBudgetUsd(e.target.value)} />
-          </label>
-          <button type="button" className="wb-btn wb-btn-accent text-xs" disabled={busy} onClick={() => void handleLaunchShootout()}>
-            Run Shootout (No Auto-Merge)
-          </button>
-        </div>
-      </section>
-
-      <section className="wb-panel rounded-xl border p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-sm font-semibold">Shootout Runs &amp; Side-by-Side Review</h4>
-          <label className="flex items-center gap-2 text-xs">
-            <span className="wb-muted">Adopt Branch:</span>
+            <span>Max Budget USD</span>
             <input
-              type="text"
-              value={adoptBranch}
-              onChange={(e) => setAdoptBranch(e.target.value)}
-              className="wb-input text-xs font-mono"
-              aria-label="Target adoption branch"
+              type="number"
+              min="0"
+              step="0.01"
+              className="wb-input w-24"
+              value={maxBudgetUsd}
+              onChange={(e) => setMaxBudgetUsd(e.target.value)}
             />
           </label>
         </div>
 
+        {preflightWarning && (
+          <div role="note" className="wb-alert wb-alert-warn">
+            ⚠ {preflightWarning}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="wb-btn wb-btn-accent text-xs"
+            disabled={busy || Boolean(preflightWarning)}
+            onClick={() => void handleRunShootout()}
+          >
+            {busy ? 'Executing Shootout…' : `Run ${contenders.length}-Contender Shootout`}
+          </button>
+          <span className="wb-muted text-[11px]">Unconfigured providers report honest unavailable status (zero fake patches).</span>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        <h3 className="text-sm font-semibold">Side-by-Side Comparison Scorecards &amp; Deliberate Review &amp; Adopt</h3>
         {runs.length === 0 ? (
-          <p className="wb-muted text-xs">
-            No shootout runs recorded yet. Launch a 2–6 contender shootout via the API or CLI against a pinned commit with explicit paid/external-code consent.
-          </p>
+          <div className="wb-panel rounded-xl border p-5 text-xs wb-muted">
+            No Shootout Arena runs recorded yet. Launch a 2–6 contender shootout above to compare diffs, acceptance pass rates, Security Lab status, latency, and cost.
+          </div>
         ) : (
           runs.map((run) => (
-            <article key={run.runId} className="wb-panel-alt rounded-lg border p-4 space-y-3">
+            <div key={run.runId} className="wb-panel rounded-xl border p-5 space-y-3" data-testid="shootout-run-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-semibold">{run.title}</div>
-                  <div className="wb-muted font-mono text-[11px]">
-                    {run.runId} · SHA {run.repoSha.slice(0, 12)} · {run.isolationBackend} · {run.repositoryVisibility} · autoMerged=false
+                  <div className="font-semibold text-sm">{run.title}</div>
+                  <div className="wb-muted text-xs font-mono">
+                    {run.runId} · {statusSymbol(run.runStatus ?? 'completed')} {run.runStatus ?? 'completed'} · SHA {run.repoSha.slice(0, 12)} · {run.isolationBackend} · autoMerged=false
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
                   {run.mixedExecutionModesWarning && (
-                    <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-300">
-                      Mixed modes (model-only + full-harness)
-                    </span>
+                    <span className="wb-badge wb-text-warn">⚠ Mixed Modes ({run.executionModesPresent.join(' vs ')})</span>
                   )}
-                  {run.adopted && (
-                    <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-                      Adopted: {run.adopted.contenderId} → {run.adopted.targetBranch}
+                  {run.adopted ? (
+                    <span className="wb-badge wb-text-success">
+                      ✓ Adopted {run.adopted.contenderId} → {run.adopted.targetBranch}
+                      {run.adopted.adoptedCommitSha ? ` (${run.adopted.adoptedCommitSha.slice(0, 8)})` : ''}
                     </span>
+                  ) : (
+                    <span className="wb-badge">Pending Human Review</span>
                   )}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                {run.contenders.map((c) => (
-                  <div key={c.contenderId} className="rounded-lg border p-3 text-xs space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">{c.label}</span>
-                      <span className="font-mono text-[10px] opacity-80">
-                        {c.executionMode} · {c.provider}/{c.model}
-                      </span>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {run.contenders.map((c) => {
+                  const key = `${run.runId}:${c.contenderId}`;
+                  const branchVal = adoptBranchByKey[key] ?? `shootout/${c.contenderId}-review`;
+                  const approvedVal = Boolean(adoptApprovedByKey[key]);
+                  const isRecommended = run.recommendedContenderId === c.contenderId;
+                  return (
+                    <div key={c.contenderId} className="wb-panel-alt rounded-lg border p-3.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          {c.label} {isRecommended ? '★ Recommended' : ''}
+                        </span>
+                        <span className="wb-badge">
+                          {statusSymbol(c.status)} {c.status} · {c.executionMode}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                        <div>Tests: {c.acceptance.passedCount}/{c.acceptance.totalCount} ({c.passRate}%)</div>
+                        <div>Time: {c.elapsedMs} ms</div>
+                        <div>Security Lab: {statusSymbol(c.securityLab.status)} {c.securityLab.status}</div>
+                        <div>
+                          Cost: {c.cost.status === 'unavailable' || c.cost.amountUsd === null
+                            ? 'unavailable'
+                            : `$${c.cost.amountUsd.toFixed(4)} (${c.cost.status})`}
+                        </div>
+                        <div>Diff: +{c.diff.linesAdded}/-{c.diff.linesRemoved} ({c.diff.addedCount}A/{c.diff.modifiedCount}M/{c.diff.deletedCount}D)</div>
+                        <div>Digest: {c.diff.patchDigestSha256 ? c.diff.patchDigestSha256.slice(0, 12) : 'none'}</div>
+                      </div>
+                      {c.error && <div className="wb-alert wb-alert-warn font-mono text-[11px]">⚠ {c.error}</div>}
+                      {c.summary && !c.error && <p className="wb-muted text-[11px]">{c.summary.slice(0, 260)}</p>}
+
+                      {c.diff.changes && c.diff.changes.length > 0 && (
+                        <details className="rounded border p-2">
+                          <summary className="cursor-pointer font-mono text-[11px]">
+                            Inspect Diff Preview ({c.diff.changes.length} file change(s))
+                          </summary>
+                          <div className="mt-2 max-h-48 overflow-auto space-y-2 font-mono text-[10px]">
+                            {c.diff.changes.map((ch) => (
+                              <div key={ch.relPath}>
+                                <div className="font-semibold">[{ch.kind}] {ch.relPath}</div>
+                                {ch.diff && <pre className="whitespace-pre-wrap opacity-85">{ch.diff.slice(0, 1200)}</pre>}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+
+                      {!run.adopted && c.adoptable && c.securityLab.status === 'passed' && c.diff.patchDigestSha256 && (
+                        <div className="space-y-2 border-t pt-2">
+                          <label className="block space-y-1">
+                            <span className="wb-muted">Target Review Branch (non-protected)</span>
+                            <input
+                              className="wb-input w-full"
+                              value={branchVal}
+                              onChange={(e) => setAdoptBranchByKey((prev) => ({ ...prev, [key]: e.target.value }))}
+                            />
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={approvedVal}
+                              onChange={(e) => setAdoptApprovedByKey((prev) => ({ ...prev, [key]: e.target.checked }))}
+                            />
+                            I reviewed this diff and explicitly approve creating review branch commit (digest {c.diff.patchDigestSha256.slice(0, 10)})
+                          </label>
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-accent text-xs"
+                            disabled={busy || !approvedVal || !branchVal.trim()}
+                            onClick={() => void handleAdopt(run, c)}
+                          >
+                            Review &amp; Adopt Patch
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex flex-wrap gap-2 font-mono text-[11px]">
-                      <span>Tests: {c.acceptance.passedCount}/{c.acceptance.totalCount} ({c.passRate}%)</span>
-                      <span>Diff: +{c.diff.linesAdded}/-{c.diff.linesRemoved}</span>
-                      <span>Security: {c.securityLab.status}</span>
-                      <span>Time: {c.elapsedMs}ms</span>
-                      <span>
-                        Cost: {c.cost.amountUsd !== null ? `$${c.cost.amountUsd.toFixed(4)} (${c.cost.status})` : c.cost.status}
-                      </span>
-                    </div>
-                    {!run.adopted && c.status === 'completed' && c.securityLab.status !== 'failed' && (
-                      <button
-                        type="button"
-                        className="wb-btn text-[11px]"
-                        disabled={busy}
-                        onClick={() => void handleAdopt(run.runId, c)}
-                      >
-                        Review &amp; Adopt Patch
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
-            </article>
+            </div>
           ))
         )}
-      </section>
+      </div>
     </div>
   );
 }

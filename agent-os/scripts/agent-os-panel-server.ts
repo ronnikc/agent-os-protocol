@@ -95,6 +95,9 @@ import {
   type TerminalExecutorFn,
 } from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
+import { GoldenSnapshotPool } from '@agent-os/local-sandbox';
+import { GrpoGymStore } from '@agent-os/forge';
+import { ShootoutArenaStore } from '../../packages/relay/src/shootout-arena.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
 import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime, handleJobServicesRoutes } from '@agent-os/lobby-server';
@@ -425,6 +428,11 @@ const forgeService = new ForgeService({
   ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
 });
+// Phase 46 singleton snapshot pool & stores (probed once at startup instead of per-request)
+const desktopShootoutSnapshotPool = new GoldenSnapshotPool({ poolDir: join(USER_DATA_DIR, 'shootout-arena', 'snapshot-pool') });
+const desktopShootoutStore = new ShootoutArenaStore(join(USER_DATA_DIR, 'shootout-arena', 'shootout-arena.json'));
+const desktopGrpoSnapshotPool = new GoldenSnapshotPool({ poolDir: join(USER_DATA_DIR, 'grpo-gym', 'snapshot-pool') });
+const desktopGrpoGymStore = new GrpoGymStore(join(USER_DATA_DIR, 'grpo-gym', 'grpo-gym.json'));
 // Reap managed model servers a previous Panel left running (SIGKILL / crash): only processes whose
 // recorded start time and executable still match are killed, and only when their owner is gone.
 void forgeService.reapOrphanedModelServers().then((report) => {
@@ -3807,7 +3815,10 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (
     await handleDesktopShootoutRoutes(wave2RouteCtx, {
       stateDir: join(USER_DATA_DIR, 'shootout-arena'),
+      pool: desktopShootoutSnapshotPool,
+      store: desktopShootoutStore,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      resolveRuntimeAdapter: (id) => runtimeRegistry.get(id as RuntimeId),
       operator: operatorAuthority,
       enforceSreGate: (gateIn) =>
         desktopAgentSreController.authorizeExecution({
@@ -3830,8 +3841,11 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (
     await handleDesktopGrpoGymRoutes(wave2RouteCtx, {
       stateDir: join(USER_DATA_DIR, 'grpo-gym'),
+      pool: desktopGrpoSnapshotPool,
+      store: desktopGrpoGymStore,
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      forgeService,
       operator: operatorAuthority,
       enforceSreGate: (gateIn) =>
         desktopAgentSreController.authorizeExecution({

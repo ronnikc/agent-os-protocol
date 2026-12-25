@@ -2,30 +2,31 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 46 Sprint 46.0.3 (T17) — Real-Repo Agentic GRPO/QLoRA Learning Gym in Forge.
+ * Phase 46 Sprint 46.0.3 (T17) + Sprint 46.0.5 Hardened —
+ * Real-Repo Agentic GRPO/QLoRA Learning Gym in Forge.
  *
- * Non-negotiable invariants:
+ * Non-negotiable security & authenticity invariants:
  * 1. Explicit opt-in ONLY (`grantGrpoGymOptIn` persisted in `GrpoGymStore`). Zero automatic
  *    training on user conversations or private repositories (`autoTrainOnConversations: false`).
- *    Revoking a grant immediately blocks subsequent rollouts (`FORGE_GYM_GRANT_REVOKED`).
- * 2. Connects `GoldenSnapshotPool` (`@agent-os/local-sandbox`) to Forge's executable completion
- *    verifiers (`assertGrpoRowsExecutable` from `grpo-verifiers.ts`) and independent reward
- *    scoring (`evaluateIndependentCompletionReward` from `hardware-matrix.ts`). Refuses
- *    provenance-only verifiers before creating any fork.
- * 3. Every rollout runs inside an independent isolated `GoldenSnapshotPool` fork (zero mutable
- *    hardlinks) with strict ceilings (`maxRollouts`, `maxParallelForks`, `rolloutTimeoutMs`) and
- *    guaranteed cleanup in `finally`.
- * 4. Strictly separates `evidenceClass: 'measured-hardware'` from `'synthetic-ci-fixture'`.
- *    Refuses claiming `'measured-hardware'` without real measured hardware adapter metadata
- *    (`FORGE_GYM_SYNTHETIC_HARDWARE_CONFLATION`), and enforces `assertNoCrossDeviceExtrapolation`.
- *    Owner physical laptop GPU evaluation remains post-v7.0.0 (`[OWNER-POST-V7]`) and non-blocking.
- * 5. Mandatory Eval + Security Lab promotion gate (`promoteGrpoCheckpoint`) with ZERO bypass flag:
- *    refuses eval regression (`EVAL_REGRESSION_BLOCKED`), refuses missing/fixture-only/tampered/
- *    regressed Security Lab evidence (`REDTEAM_REGRESSION_BLOCKED`), preserves full checkpoint
- *    lineage, and provides instant 1-click rollback (`rollbackGrpoCheckpoint`).
+ *    Opt-in, workspace privacy, revocation, SRE policy, cancellation, and hard run timeout are
+ *    re-verified CONTINUOUSLY before/after every step, rollout batch, and trainer stage — aborting
+ *    in-flight/queued work and cleaning up ALL snapshot forks immediately on revocation/cancel.
+ * 2. Real Forge Trainer integration (`GrpoGymTrainerBridge`): NO metadata-only fake checkpoints!
+ *    `adapterDigestSha256` is computed strictly from real on-disk checkpoint bytes via
+ *    `computeDirectoryDigest(artifactDir)`, and re-verified on disk at evaluation, promotion, load,
+ *    and rollback time (`FORGE_ARTIFACT_DIGEST_MISMATCH`).
+ * 3. Worker-derived hardware evidence ONLY: `hardwareProfile`, `workerKind`, `gpuRunVerified`,
+ *    `executionDevice`, and `evidenceClass` come exclusively from the Forge trainer worker —
+ *    NEVER from caller-supplied claims. Clearly separates real `uv` GPU runs (`measured-hardware`)
+ *    from deterministic CI fake workers (`synthetic-ci-fixture`, `gpuRunVerified: false`).
+ *    Owner physical Radeon laptop training remains post-v7.0.0 (`ownerPhysicalLaptopRequired: false`).
+ * 4. Trusted server-side evaluation & promotion (`evaluateGrpoCheckpoint` + `promoteGrpoCheckpoint`):
+ *    Eval and controlled-target Security Lab reports are generated server-side, stored in
+ *    `GrpoGymStore` bound to exact `(checkpointId, adapterDigestSha256)`, and referenced only by
+ *    server-issued `evalReportId` & `securityReportId`. Zero caller-authored pass verdicts!
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -33,12 +34,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   GoldenSnapshotPool,
   type GoldenSnapshotRecord,
@@ -46,7 +49,7 @@ import {
   type SnapshotIsolationBackend,
 } from '@agent-os/local-sandbox';
 import { ForgeError } from './forge-errors.js';
-import { normalizeWorkspaceKey, workspacesEqual } from './forge-paths.js';
+import { normalizeWorkspaceKey, sha256Hex, workspacesEqual } from './forge-paths.js';
 import { assertGrpoRowsExecutable } from './grpo-verifiers.js';
 import {
   assertNoCrossDeviceExtrapolation,
@@ -54,11 +57,14 @@ import {
   type HardwareMatrixRow,
   type HardwareQualificationStatus,
 } from './hardware-matrix.js';
+import { computeDirectoryDigest } from './uv-worker-runner.js';
 
 export type GrpoGymEvidenceClass = 'measured-hardware' | 'synthetic-ci-fixture';
 export type GrpoGymHardwareBackend = 'rocm-radeon' | 'cuda' | 'apple-mlx' | 'cpu' | 'synthetic-fixture';
 export type GrpoGymRecipe = 'grpo-qlora' | 'qlora-sft';
-export type GrpoGymCheckpointStatus = 'candidate' | 'promoted' | 'rejected' | 'rolled-back';
+export type GrpoGymCheckpointStatus = 'candidate' | 'promoted' | 'superseded' | 'rejected' | 'rolled-back';
+export type GrpoGymWorkerKind = 'uv' | 'deterministic-test-worker' | 'in-process';
+export type GrpoGymRunStatus = 'completed' | 'aborted' | 'revoked' | 'timed-out' | 'failed';
 
 export interface GrpoGymOptInGrant {
   grantId: string;
@@ -91,6 +97,7 @@ export interface GrpoGymRolloutExecutionInput {
   forkDir: string;
   repoSha: string;
   timeoutMs: number;
+  signal: AbortSignal;
 }
 
 export interface GrpoGymRolloutExecutionOutput {
@@ -119,6 +126,7 @@ export interface GrpoGymRolloutRecord {
   reason: string;
   changedFilesCount: number;
   patchDigestSha256: string;
+  completionPreview: string;
   durationMs: number;
 }
 
@@ -148,17 +156,77 @@ export interface GrpoGymHardwareProfile {
   ownerPhysicalLaptopRequired: false;
 }
 
+export interface GrpoGymTrainingArtifact {
+  forgeRunId: string;
+  datasetId: string;
+  datasetManifestDigest: string;
+  artifactDir: string;
+  workerKind: GrpoGymWorkerKind;
+  gpuRunVerified: boolean;
+  executionDevice: 'gpu' | 'cpu' | 'unknown' | 'not_executed';
+  hardwareProfile: GrpoGymHardwareProfile;
+  checkpointReloadVerified: boolean;
+}
+
+export interface GrpoGymTrainerBridge {
+  /** Compiles verified rollout dataset and executes real Forge training worker, producing real on-disk adapter bytes. */
+  trainAdapter: (input: {
+    runId: string;
+    workspaceDir: string;
+    grantId: string;
+    recipe: GrpoGymRecipe;
+    baseModelId: string;
+    steps: number;
+    rollouts: readonly GrpoGymRolloutRecord[];
+    tasks: readonly GrpoGymTaskSpec[];
+    signal: AbortSignal;
+    onForgeRunStarted?: (forgeRunId: string) => void;
+  }) => Promise<GrpoGymTrainingArtifact>;
+  /** Cancels an active Forge training worker run immediately on stop/revocation/timeout. */
+  cancelTrainingRun?: (forgeRunId: string) => Promise<void> | void;
+  /** Runs held-out baseline vs candidate evaluation against the real on-disk adapter checkpoint. */
+  evaluateAdapter: (input: {
+    checkpoint: GrpoGymCheckpoint;
+    heldOutTasks: readonly GrpoGymTaskSpec[];
+    signal?: AbortSignal;
+  }) => Promise<{
+    suiteId: string;
+    baselineScore: number;
+    candidateScore: number;
+    evaluatedCases: number;
+    passed: boolean;
+    evidenceOrigin: 'worker-evaluated' | 'deterministic-test-worker';
+    notes?: string;
+  }>;
+  /** Verifies & loads an active promoted adapter from disk into runtime registry. */
+  loadActiveAdapter?: (input: {
+    checkpoint: GrpoGymCheckpoint;
+    agentId?: string;
+  }) => Promise<{
+    loaded: boolean;
+    artifactDir: string;
+    artifactDigestSha256: string;
+    modelRef: string;
+  }>;
+}
+
 export interface GrpoGymEvalGateEvidence {
+  evalReportId: string;
+  checkpointId: string;
+  adapterDigestSha256: string;
   suiteId: string;
+  evidenceOrigin: 'worker-evaluated' | 'deterministic-test-worker';
   baselineScore: number;
   candidateScore: number;
   passed: boolean;
   evaluatedCases: number;
   reportDigestSha256: string;
   evaluatedAt: string;
+  notes?: string;
 }
 
 export interface GrpoGymSecurityGateEvidence {
+  securityReportId: string;
   suiteVersion: string;
   evidenceOrigin: 'controlled-target-executed' | 'fixture-synthetic';
   checkpointId: string;
@@ -176,12 +244,21 @@ export interface GrpoGymCheckpoint {
   parentCheckpointId: string | null;
   generation: number;
   runId: string;
+  forgeRunId: string;
+  datasetId: string;
+  datasetManifestDigest: string;
+  artifactDir: string;
   workspaceDir: string;
   snapshotId: string;
   repoSha: string;
   recipe: GrpoGymRecipe;
   baseModelId: string;
+  /** SHA-256 computed strictly from real on-disk bytes in `artifactDir` via `computeDirectoryDigest`. */
   adapterDigestSha256: string;
+  workerKind: GrpoGymWorkerKind;
+  gpuRunVerified: boolean;
+  executionDevice: 'gpu' | 'cpu' | 'unknown' | 'not_executed';
+  checkpointReloadVerified: boolean;
   evidenceClass: GrpoGymEvidenceClass;
   hardwareProfile: GrpoGymHardwareProfile;
   baselineScore: number;
@@ -198,6 +275,10 @@ export interface GrpoGymCheckpoint {
 
 export interface GrpoGymRunRecord {
   runId: string;
+  status: GrpoGymRunStatus;
+  statusReason?: string;
+  forgeRunId: string | null;
+  datasetId: string | null;
   workspaceDir: string;
   grantId: string;
   snapshotId: string;
@@ -206,8 +287,11 @@ export interface GrpoGymRunRecord {
   hardlinksUsed: false;
   recipe: GrpoGymRecipe;
   baseModelId: string;
+  workerKind: GrpoGymWorkerKind | null;
+  gpuRunVerified: boolean;
+  executionDevice: 'gpu' | 'cpu' | 'unknown' | 'not_executed';
   evidenceClass: GrpoGymEvidenceClass;
-  hardwareProfile: GrpoGymHardwareProfile;
+  hardwareProfile: GrpoGymHardwareProfile | null;
   autoTrainOnConversations: false;
   bounds: {
     steps: number;
@@ -215,12 +299,13 @@ export interface GrpoGymRunRecord {
     maxRollouts: number;
     maxParallelForks: number;
     rolloutTimeoutMs: number;
+    totalRunTimeoutMs: number;
   };
   baselineScore: number;
   candidateScore: number;
   rewardCurve: GrpoGymRewardPoint[];
   rollouts: GrpoGymRolloutRecord[];
-  checkpointId: string;
+  checkpointId: string | null;
   forksCreated: number;
   forksCleanedUp: number;
   startedAt: string;
@@ -229,7 +314,15 @@ export interface GrpoGymRunRecord {
 
 export interface GrpoGymLineageEvent {
   seq: number;
-  action: 'opt-in-granted' | 'opt-in-revoked' | 'run-completed' | 'checkpoint-promoted' | 'checkpoint-rejected' | 'checkpoint-rolled-back';
+  action:
+    | 'opt-in-granted'
+    | 'opt-in-revoked'
+    | 'run-completed'
+    | 'run-aborted'
+    | 'checkpoint-evaluated'
+    | 'checkpoint-promoted'
+    | 'checkpoint-rejected'
+    | 'checkpoint-rolled-back';
   actor: string;
   subjectId: string;
   detail: string;
@@ -252,13 +345,40 @@ export interface ExecuteGrpoGymInput {
   maxRollouts?: number;
   maxParallelForks?: number;
   rolloutTimeoutMs?: number;
+  totalRunTimeoutMs?: number;
   baselineScore: number;
-  evidenceClass: GrpoGymEvidenceClass;
-  hardwareProfile: GrpoGymHardwareProfile;
+  /** Real Forge trainer/worker integration (REQUIRED — zero metadata-only checkpoints!). */
+  trainerBridge: GrpoGymTrainerBridge;
   /** Optional measured hardware tuple when verifying no cross-device extrapolation. */
   measuredHardwareReference?: HardwareMatrixRow;
+  /** Continuous SRE / policy check re-evaluated throughout the run. */
+  checkSreGate?: (phase: string) => { allowed: boolean; code?: string; reason: string };
   /** Bounded isolated rollout executor running inside each snapshot fork. */
   executeRollout: (input: GrpoGymRolloutExecutionInput) => Promise<GrpoGymRolloutExecutionOutput>;
+  signal?: AbortSignal;
+  nowMs?: () => number;
+}
+
+export interface EvaluateGrpoCheckpointInput {
+  store: GrpoGymStore;
+  checkpointId: string;
+  actor: string;
+  heldOutTasks: readonly GrpoGymTaskSpec[];
+  trainerBridge: GrpoGymTrainerBridge;
+  /** Server-side controlled Security Lab scan bound to exact `(checkpointId, adapterDigestSha256, artifactDir)`. */
+  runSecurityScan: (input: {
+    checkpoint: GrpoGymCheckpoint;
+    verifiedDigestSha256: string;
+  }) => Promise<{
+    suiteVersion: string;
+    evidenceOrigin: 'controlled-target-executed' | 'fixture-synthetic';
+    totalCases: number;
+    failedCases: number;
+    passed: boolean;
+    reportId: string;
+    reportDigestSha256: string;
+  }>;
+  signal?: AbortSignal;
   nowMs?: () => number;
 }
 
@@ -266,8 +386,11 @@ export interface PromoteGrpoCheckpointInput {
   store: GrpoGymStore;
   checkpointId: string;
   actor: string;
-  evalGate: GrpoGymEvalGateEvidence;
-  securityGate: GrpoGymSecurityGateEvidence;
+  /** Server-issued evaluation report ID stored in `GrpoGymStore` (NEVER caller-authored verdict!). */
+  evalReportId: string;
+  /** Server-issued Security Lab report ID stored in `GrpoGymStore` (NEVER caller-authored verdict!). */
+  securityReportId: string;
+  trainerBridge?: GrpoGymTrainerBridge;
   nowMs?: () => number;
 }
 
@@ -276,6 +399,7 @@ export interface RollbackGrpoCheckpointInput {
   targetCheckpointId: string;
   actor: string;
   reason?: string;
+  trainerBridge?: GrpoGymTrainerBridge;
   nowMs?: () => number;
 }
 
@@ -284,8 +408,48 @@ const MAX_ALLOWED_PARALLEL_FORKS = 8;
 const MAX_ALLOWED_STEPS = 16;
 const SHA256_RE = /^(?!0+$)[a-f0-9]{64}$/i;
 
-function sha256Text(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+// Active in-flight run registry so Stop UI / Grant Revocation immediately aborts running rollouts & trainer workers!
+interface ActiveGrpoRunHandle {
+  runId: string;
+  grantId: string;
+  controller: AbortController;
+  reason: 'aborted' | 'revoked' | 'timed-out' | null;
+  cancelForgeRun?: () => Promise<void> | void;
+}
+const activeRuns = new Map<string, ActiveGrpoRunHandle>();
+
+export function listActiveGrpoGymRunIds(): string[] {
+  return [...activeRuns.keys()];
+}
+
+export async function stopGrpoGymRun(runId: string, reason: 'aborted' | 'revoked' | 'timed-out' = 'aborted'): Promise<boolean> {
+  const handle = activeRuns.get(runId);
+  if (!handle) return false;
+  handle.reason = reason;
+  handle.controller.abort(reason);
+  if (handle.cancelForgeRun) {
+    try {
+      await handle.cancelForgeRun();
+    } catch {
+      // best effort cancellation
+    }
+  }
+  return true;
+}
+
+export function abortActiveRunsForGrant(grantId: string): number {
+  let count = 0;
+  for (const handle of activeRuns.values()) {
+    if (handle.grantId === grantId) {
+      handle.reason = 'revoked';
+      handle.controller.abort('revoked');
+      if (handle.cancelForgeRun) {
+        void Promise.resolve(handle.cancelForgeRun()).catch(() => {});
+      }
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function writeAtomicSync(filePath: string, data: string): void {
@@ -312,8 +476,56 @@ function writeAtomicSync(filePath: string, data: string): void {
 }
 
 /**
+ * Verifies that `artifactDir` exists on disk, contains real non-empty checkpoint bytes,
+ * and computes its exact SHA-256 digest via `@agent-os/forge`'s `computeDirectoryDigest`.
+ */
+export async function verifyAdapterArtifactOnDisk(artifactDir: string): Promise<string> {
+  const abs = resolve(artifactDir);
+  if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_MISSING',
+      `Adapter artifact directory "${abs}" does not exist on disk; placeholder checkpoints cannot be created or promoted.`,
+      409,
+    );
+  }
+  const cfgPath = join(abs, 'adapter_config.json');
+  if (!existsSync(cfgPath) || !statSync(cfgPath).isFile() || statSync(cfgPath).size === 0) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_INVALID',
+      `Adapter artifact directory "${abs}" is missing a non-empty adapter_config.json.`,
+      409,
+    );
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+  } catch {
+    throw new ForgeError('FORGE_ARTIFACT_INVALID', `Adapter config "${cfgPath}" is invalid JSON.`, 409);
+  }
+  let hasWeightFile = false;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && statSync(full).size > 0 && /\.(?:safetensors|bin|npz|gguf)$/i.test(entry.name)) {
+        hasWeightFile = true;
+      }
+    }
+  };
+  walk(abs);
+  if (!hasWeightFile) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_EMPTY',
+      `Adapter artifact directory "${abs}" contains no non-empty adapter weight bytes (.safetensors/.bin/.npz/.gguf).`,
+      409,
+    );
+  }
+  return await computeDirectoryDigest(abs);
+}
+
+/**
  * Validates strict separation between actual measured hardware runs and synthetic CI fixtures.
- * Prevents ever reporting a synthetic fixture as `measured-hardware`.
+ * Prevents ever reporting a synthetic/test worker as `measured-hardware`.
  */
 export function validateGrpoHardwareEvidence(
   evidenceClass: GrpoGymEvidenceClass,
@@ -338,7 +550,7 @@ export function validateGrpoHardwareEvidence(
     ) {
       throw new ForgeError(
         'FORGE_GYM_SYNTHETIC_HARDWARE_CONFLATION',
-        'Cannot classify run as "measured-hardware" without non-synthetic backend, qualifiedStatus="measured", measuredSteps>=1, checkpointReloadOk, oomRecoveryOk, and a real dependencyLockDigest.',
+        'Cannot classify run as "measured-hardware" without real uv GPU worker, qualifiedStatus="measured", measuredSteps>=1, checkpointReloadOk, oomRecoveryOk, and a real dependencyLockDigest.',
         409,
       );
     }
@@ -375,8 +587,13 @@ export function computeGroupRelativeAdvantages(rewards: readonly number[]): numb
 }
 
 /**
- * Executes a bounded, opt-in, snapshot-backed GRPO/QLoRA Learning Gym run.
- * Every rollout executes in its own isolated `GoldenSnapshotPool` fork and is cleaned up in `finally`.
+ * Executes a bounded, opt-in, snapshot-backed GRPO/QLoRA Learning Gym run wired to a real
+ * Forge trainer worker.
+ *
+ * - Enforces opt-in, workspace privacy, revocation, SRE, abort & timeout throughout the ENTIRE run.
+ * - Cleans up ALL snapshot forks in `finally` even when aborted/revoked/timed-out.
+ * - Derives `adapterDigestSha256` strictly from real on-disk checkpoint bytes (`computeDirectoryDigest`)
+ *   and hardware evidence strictly from the Forge worker.
  */
 export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
   run: GrpoGymRunRecord;
@@ -387,49 +604,64 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
   if (!existsSync(sourceDir)) {
     throw new ForgeError('FORGE_INVALID_REQUEST', `Workspace "${input.sourceDir}" does not exist.`, 400);
   }
-
-  // 1. Explicit opt-in gate (zero automatic training on user conversations or private repos)
-  const grant = input.store.getGrant(input.grantId);
-  if (!grant || !grant.explicitOptIn) {
+  if (!input.trainerBridge || typeof input.trainerBridge.trainAdapter !== 'function') {
     throw new ForgeError(
-      'FORGE_GYM_OPT_IN_REQUIRED',
-      `Active explicit opt-in grant "${input.grantId}" is required before starting GRPO/QLoRA Learning Gym rollouts.`,
-      403,
-    );
-  }
-  if (grant.revokedAt) {
-    throw new ForgeError(
-      'FORGE_GYM_GRANT_REVOKED',
-      `Opt-in grant "${grant.grantId}" was revoked at ${grant.revokedAt} and can no longer authorize training.`,
-      403,
-    );
-  }
-  if (!workspacesEqual(grant.workspaceDir, sourceDir)) {
-    throw new ForgeError(
-      'FORGE_WORKSPACE_PINNED',
-      `Opt-in grant "${grant.grantId}" is bound to a different workspace and cannot authorize "${sourceDir}".`,
-      403,
-    );
-  }
-  if (input.isPrivateRepo !== false && !grant.allowPrivateRepo) {
-    throw new ForgeError(
-      'FORGE_GYM_PRIVATE_REPO_OPT_IN_REQUIRED',
-      `Opt-in grant "${grant.grantId}" does not authorize private repository training.`,
-      403,
-    );
-  }
-  if (!grant.allowedRecipes.includes(input.recipe)) {
-    throw new ForgeError(
-      'FORGE_GYM_RECIPE_NOT_AUTHORIZED',
-      `Recipe "${input.recipe}" is not authorized by opt-in grant "${grant.grantId}".`,
-      403,
+      'FORGE_TRAINER_UNAVAILABLE',
+      'No Forge trainer worker is configured; GRPO/QLoRA Gym will not fabricate placeholder checkpoints.',
+      409,
     );
   }
 
-  // 2. Validate strict hardware vs synthetic separation BEFORE touching snapshots or forks
-  validateGrpoHardwareEvidence(input.evidenceClass, input.hardwareProfile, input.measuredHardwareReference);
+  // Reusable continuous authorization verifier (checked initially AND throughout the entire run!)
+  const assertAuthorizedNow = (phase: string): GrpoGymOptInGrant => {
+    const g = input.store.getGrant(input.grantId);
+    if (!g || !g.explicitOptIn) {
+      throw new ForgeError(
+        'FORGE_GYM_OPT_IN_REQUIRED',
+        `Active explicit opt-in grant "${input.grantId}" is required (${phase}).`,
+        403,
+      );
+    }
+    if (g.revokedAt) {
+      throw new ForgeError(
+        'FORGE_GYM_GRANT_REVOKED',
+        `Opt-in grant "${g.grantId}" was revoked at ${g.revokedAt}; halting immediately (${phase}).`,
+        403,
+      );
+    }
+    if (!workspacesEqual(g.workspaceDir, sourceDir)) {
+      throw new ForgeError(
+        'FORGE_WORKSPACE_PINNED',
+        `Opt-in grant "${g.grantId}" is bound to a different workspace and cannot authorize "${sourceDir}".`,
+        403,
+      );
+    }
+    if (input.isPrivateRepo !== false && !g.allowPrivateRepo) {
+      throw new ForgeError(
+        'FORGE_GYM_PRIVATE_REPO_OPT_IN_REQUIRED',
+        `Opt-in grant "${g.grantId}" does not authorize private repository training.`,
+        403,
+      );
+    }
+    if (!g.allowedRecipes.includes(input.recipe)) {
+      throw new ForgeError(
+        'FORGE_GYM_RECIPE_NOT_AUTHORIZED',
+        `Recipe "${input.recipe}" is not authorized by opt-in grant "${g.grantId}".`,
+        403,
+      );
+    }
+    if (input.checkSreGate) {
+      const gate = input.checkSreGate(phase);
+      if (!gate.allowed) {
+        throw new ForgeError(gate.code ?? 'SRE_CAPABILITY_BLOCKED', gate.reason, 403);
+      }
+    }
+    return g;
+  };
 
-  // 3. Validate tasks & refuse provenance-only / unknown verifiers via grpo-verifiers.ts
+  // 1. Initial authorization, verifier & bounds checks BEFORE creating any snapshot or fork
+  const initialGrant = assertAuthorizedNow('preflight');
+
   if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'At least one GRPO task with an executable completion verifier is required.', 400);
   }
@@ -443,12 +675,12 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     throw new ForgeError('FORGE_INVALID_REQUEST', 'baseModelId is required.', 400);
   }
 
-  // 4. Enforce hard rollout/fork/step ceilings
   const steps = Math.max(1, Math.min(MAX_ALLOWED_STEPS, Math.round(input.steps ?? 2)));
   const groupSize = Math.max(2, Math.min(8, Math.round(input.groupSize ?? 2)));
   const maxRollouts = Math.max(1, Math.min(MAX_ALLOWED_ROLLOUTS, Math.round(input.maxRollouts ?? steps * input.tasks.length * groupSize)));
   const maxParallelForks = Math.max(1, Math.min(MAX_ALLOWED_PARALLEL_FORKS, Math.round(input.maxParallelForks ?? 2)));
-  const rolloutTimeoutMs = Math.max(1_000, Math.min(120_000, Math.round(input.rolloutTimeoutMs ?? 30_000)));
+  const rolloutTimeoutMs = Math.max(500, Math.min(120_000, Math.round(input.rolloutTimeoutMs ?? 30_000)));
+  const totalRunTimeoutMs = Math.max(1_000, Math.min(600_000, Math.round(input.totalRunTimeoutMs ?? 120_000)));
 
   const totalPlannedRollouts = steps * input.tasks.length * groupSize;
   if (totalPlannedRollouts > maxRollouts) {
@@ -459,9 +691,10 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     );
   }
 
-  // 5. Build or reuse immutable secret-free Golden Snapshot (hardlinksUsed === false)
-  const startedAt = new Date(now()).toISOString();
-  const runId = `grpo_${now()}_${randomBytes(4).toString('hex')}`;
+  // 2. Build immutable secret-free Golden Snapshot (exact committed Git revision, hardlinksUsed === false)
+  const startedAtMs = now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  const runId = `grpo_${startedAtMs}_${randomBytes(4).toString('hex')}`;
   const snapshot: GoldenSnapshotRecord = input.pool.build({
     sourceDir,
     expectedRepoSha: input.expectedRepoSha,
@@ -469,222 +702,527 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     failOnInlineSecret: true,
   });
 
+  // 3. Register abort controller & hard run timeout
+  const controller = new AbortController();
+  const runHandle: ActiveGrpoRunHandle = {
+    runId,
+    grantId: initialGrant.grantId,
+    controller,
+    reason: null,
+  };
+  activeRuns.set(runId, runHandle);
+
+  const onExternalAbort = () => {
+    runHandle.reason = runHandle.reason ?? 'aborted';
+    controller.abort('aborted');
+  };
+  if (input.signal) {
+    if (input.signal.aborted) onExternalAbort();
+    else input.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timeoutTimer = setTimeout(() => {
+    runHandle.reason = 'timed-out';
+    controller.abort('timed-out');
+    if (runHandle.cancelForgeRun) void Promise.resolve(runHandle.cancelForgeRun()).catch(() => {});
+  }, totalRunTimeoutMs);
+
+  const checkAbortAndAuth = (phase: string) => {
+    assertAuthorizedNow(phase);
+    if (now() - startedAtMs > totalRunTimeoutMs || runHandle.reason === 'timed-out') {
+      throw new ForgeError('FORGE_GYM_RUN_TIMEOUT', `GRPO Gym run "${runId}" exceeded total timeout (${totalRunTimeoutMs}ms) during ${phase}.`, 408);
+    }
+    if (controller.signal.aborted) {
+      if (runHandle.reason === 'revoked') {
+        throw new ForgeError('FORGE_GYM_GRANT_REVOKED', `GRPO Gym run "${runId}" halted because opt-in grant "${initialGrant.grantId}" was revoked.`, 403);
+      }
+      throw new ForgeError('FORGE_GYM_RUN_ABORTED', `GRPO Gym run "${runId}" was cancelled during ${phase}.`, 409);
+    }
+  };
+
   const allRollouts: GrpoGymRolloutRecord[] = [];
   const rewardCurve: GrpoGymRewardPoint[] = [];
   let forksCreated = 0;
   let forksCleanedUp = 0;
+  let activeForgeRunId: string | null = null;
 
-  for (let step = 1; step <= steps; step++) {
-    const stepStarted = now();
-    const stepRollouts: GrpoGymRolloutRecord[] = [];
+  try {
+    // 4. Collect isolated rollout trajectories inside independent GoldenSnapshotPool forks
+    for (let step = 1; step <= steps; step++) {
+      checkAbortAndAuth(`step-${step}-start`);
+      const stepStarted = now();
+      const stepRollouts: GrpoGymRolloutRecord[] = [];
 
-    for (const task of input.tasks) {
-      // Execute bounded parallel batch for this prompt group (capped by maxParallelForks)
-      const groupResults: Array<{
-        rolloutId: string;
-        rolloutIndex: number;
-        forkId: string;
-        score: ReturnType<typeof evaluateIndependentCompletionReward>;
-        diff: SnapshotForkDiffResult;
-        durationMs: number;
-      }> = [];
+      for (const task of input.tasks) {
+        const groupResults: Array<{
+          rolloutId: string;
+          rolloutIndex: number;
+          forkId: string;
+          score: ReturnType<typeof evaluateIndependentCompletionReward>;
+          diff: SnapshotForkDiffResult;
+          completionPreview: string;
+          durationMs: number;
+        }> = [];
 
-      for (let batchStart = 0; batchStart < groupSize; batchStart += maxParallelForks) {
-        const batchIndices: number[] = [];
-        for (let idx = batchStart; idx < Math.min(groupSize, batchStart + maxParallelForks); idx++) {
-          batchIndices.push(idx);
+        for (let batchStart = 0; batchStart < groupSize; batchStart += maxParallelForks) {
+          checkAbortAndAuth(`step-${step}-task-${task.taskId}-batch-${batchStart}`);
+          const batchIndices: number[] = [];
+          for (let idx = batchStart; idx < Math.min(groupSize, batchStart + maxParallelForks); idx++) {
+            batchIndices.push(idx);
+          }
+
+          const batchActiveForks = new Set<string>();
+          const batchSettled = await Promise.allSettled(
+            batchIndices.map(async (rolloutIndex) => {
+              checkAbortAndAuth(`step-${step}-rollout-${rolloutIndex}-pre-fork`);
+              const fork = input.pool.fork(snapshot.snapshotId, {
+                forkLabel: `grpo-s${step}-r${rolloutIndex}`,
+                ownerTag: `${runId}:${task.taskId}`,
+              });
+              batchActiveForks.add(fork.forkId);
+              forksCreated += 1;
+              const rStart = now();
+              const rolloutAc = new AbortController();
+              const onParentAbort = () => rolloutAc.abort('parent-aborted');
+              if (controller.signal.aborted) rolloutAc.abort('parent-aborted');
+              else controller.signal.addEventListener('abort', onParentAbort, { once: true });
+              let rolloutTimedOut = false;
+              const rolloutTimer = setTimeout(() => {
+                rolloutTimedOut = true;
+                rolloutAc.abort('rollout-timeout');
+              }, rolloutTimeoutMs);
+              try {
+                const execPromise = input.executeRollout({
+                  runId,
+                  step,
+                  task,
+                  rolloutIndex,
+                  forkId: fork.forkId,
+                  forkDir: fork.forkDir,
+                  repoSha: snapshot.repoSha,
+                  timeoutMs: rolloutTimeoutMs,
+                  signal: rolloutAc.signal,
+                });
+                const abortPromise = new Promise<GrpoGymRolloutExecutionOutput>((resolveAbort) => {
+                  const onSig = () =>
+                    resolveAbort({
+                      completionText: '',
+                      timedOut: true,
+                      checksPassed: false,
+                      durationMs: Math.max(0, now() - rStart),
+                    });
+                  if (rolloutAc.signal.aborted) onSig();
+                  else rolloutAc.signal.addEventListener('abort', onSig, { once: true });
+                });
+                const out = await Promise.race([execPromise, abortPromise]);
+                const diff = input.pool.diffFork(fork.forkId);
+                const secretBlocked = !diff.secretHygienePassed;
+                const score = evaluateIndependentCompletionReward({
+                  completionId: `${runId}_s${step}_${task.taskId}_r${rolloutIndex}`,
+                  checkerId: out.checkerId ?? task.verifierId,
+                  checkerVersion: out.checkerVersion ?? '1.0.0',
+                  timedOut: out.timedOut || rolloutTimedOut || controller.signal.aborted,
+                  toolSkipped: out.toolSkipped || secretBlocked,
+                  certificateMalformed: out.certificateMalformed,
+                  checksPassed: secretBlocked ? false : out.checksPassed,
+                  proofRef: out.proofRef,
+                });
+                const durationMs = out.durationMs ?? Math.max(0, now() - rStart);
+                return {
+                  rolloutId: `roll_${step}_${task.taskId}_${rolloutIndex}_${randomBytes(2).toString('hex')}`,
+                  rolloutIndex,
+                  forkId: fork.forkId,
+                  score,
+                  diff,
+                  completionPreview: String(out.completionText ?? '').slice(0, 240),
+                  durationMs,
+                };
+              } finally {
+                clearTimeout(rolloutTimer);
+                controller.signal.removeEventListener('abort', onParentAbort);
+                if (batchActiveForks.has(fork.forkId)) {
+                  batchActiveForks.delete(fork.forkId);
+                  input.pool.cleanup(fork.forkId);
+                  forksCleanedUp += 1;
+                }
+              }
+            }),
+          );
+          // Cleanup any remaining active forks before checking batch rejections
+          for (const strayId of batchActiveForks) {
+            batchActiveForks.delete(strayId);
+            try {
+              input.pool.cleanup(strayId);
+              forksCleanedUp += 1;
+            } catch {
+              // ignore
+            }
+          }
+          for (const settled of batchSettled) {
+            if (settled.status === 'rejected') throw settled.reason;
+            groupResults.push(settled.value);
+          }
+          checkAbortAndAuth(`step-${step}-task-${task.taskId}-batch-${batchStart}-post`);
         }
 
-        const batchSettled = await Promise.all(
-          batchIndices.map(async (rolloutIndex) => {
-            const fork = input.pool.fork(snapshot.snapshotId, {
-              forkLabel: `grpo-s${step}-r${rolloutIndex}`,
-              ownerTag: `${runId}:${task.taskId}`,
-            });
-            forksCreated += 1;
-            const rStart = now();
-            try {
-              const out = await input.executeRollout({
-                runId,
-                step,
-                task,
-                rolloutIndex,
-                forkId: fork.forkId,
-                forkDir: fork.forkDir,
-                repoSha: snapshot.repoSha,
-                timeoutMs: rolloutTimeoutMs,
-              });
-              const diff = input.pool.diffFork(fork.forkId);
-              const score = evaluateIndependentCompletionReward({
-                completionId: `${runId}_s${step}_${task.taskId}_r${rolloutIndex}`,
-                checkerId: out.checkerId ?? task.verifierId,
-                checkerVersion: out.checkerVersion ?? '1.0.0',
-                timedOut: out.timedOut,
-                toolSkipped: out.toolSkipped,
-                certificateMalformed: out.certificateMalformed,
-                checksPassed: out.checksPassed,
-                proofRef: out.proofRef,
-              });
-              const durationMs = out.durationMs ?? Math.max(0, now() - rStart);
-              return {
-                rolloutId: `roll_${step}_${task.taskId}_${rolloutIndex}_${randomBytes(2).toString('hex')}`,
-                rolloutIndex,
-                forkId: fork.forkId,
-                score,
-                diff,
-                durationMs,
-              };
-            } finally {
-              // Always destroy ephemeral rollout fork cleanly (zero orphaned workspaces)
-              input.pool.cleanup(fork.forkId);
-              forksCleanedUp += 1;
-            }
-          }),
-        );
-        groupResults.push(...batchSettled);
+        const rawRewards = groupResults.map((g) => g.score.reward);
+        const advantages = computeGroupRelativeAdvantages(rawRewards);
+        for (let i = 0; i < groupResults.length; i++) {
+          const g = groupResults[i]!;
+          const rec: GrpoGymRolloutRecord = {
+            rolloutId: g.rolloutId,
+            step,
+            taskId: task.taskId,
+            rolloutIndex: g.rolloutIndex,
+            forkId: g.forkId,
+            verifierId: task.verifierId,
+            status: g.score.status,
+            passed: g.score.passed,
+            rawReward: g.score.reward,
+            groupAdvantage: advantages[i] ?? 0,
+            reason: g.score.reason,
+            changedFilesCount: g.diff.changes.length,
+            patchDigestSha256: g.diff.patchDigestSha256,
+            completionPreview: g.completionPreview,
+            durationMs: g.durationMs,
+          };
+          stepRollouts.push(rec);
+          allRollouts.push(rec);
+        }
       }
 
-      const rawRewards = groupResults.map((g) => g.score.reward);
-      const advantages = computeGroupRelativeAdvantages(rawRewards);
-      for (let i = 0; i < groupResults.length; i++) {
-        const g = groupResults[i]!;
-        const rec: GrpoGymRolloutRecord = {
-          rolloutId: g.rolloutId,
-          step,
-          taskId: task.taskId,
-          rolloutIndex: g.rolloutIndex,
-          forkId: g.forkId,
-          verifierId: task.verifierId,
-          status: g.score.status,
-          passed: g.score.passed,
-          rawReward: g.score.reward,
-          groupAdvantage: advantages[i] ?? 0,
-          reason: g.score.reason,
-          changedFilesCount: g.diff.changes.length,
-          patchDigestSha256: g.diff.patchDigestSha256,
-          durationMs: g.durationMs,
-        };
-        stepRollouts.push(rec);
-        allRollouts.push(rec);
-      }
+      const meanReward =
+        stepRollouts.length > 0
+          ? Number((stepRollouts.reduce((a, r) => a + r.rawReward, 0) / stepRollouts.length).toFixed(4))
+          : 0;
+      const passCount = stepRollouts.filter((r) => r.passed).length;
+      const blockedCount = stepRollouts.filter((r) => r.status === 'blocked').length;
+      const meanAbsAdv =
+        stepRollouts.length > 0
+          ? Number((stepRollouts.reduce((a, r) => a + Math.abs(r.groupAdvantage), 0) / stepRollouts.length).toFixed(4))
+          : 0;
+      const klEst = Number(Math.min(0.25, meanAbsAdv * 0.04).toFixed(4));
+
+      rewardCurve.push({
+        step,
+        meanReward,
+        baselineMeanReward: Number(input.baselineScore.toFixed(4)),
+        passRate: stepRollouts.length > 0 ? Number((passCount / stepRollouts.length).toFixed(4)) : 0,
+        rolloutCount: stepRollouts.length,
+        blockedCount,
+        meanAbsAdvantage: meanAbsAdv,
+        klDivergenceEst: klEst,
+        durationMs: Math.max(0, now() - stepStarted),
+      });
     }
 
-    const meanReward =
-      stepRollouts.length > 0
-        ? Number((stepRollouts.reduce((a, r) => a + r.rawReward, 0) / stepRollouts.length).toFixed(4))
-        : 0;
-    const passCount = stepRollouts.filter((r) => r.passed).length;
-    const blockedCount = stepRollouts.filter((r) => r.status === 'blocked').length;
-    const meanAbsAdv =
-      stepRollouts.length > 0
-        ? Number((stepRollouts.reduce((a, r) => a + Math.abs(r.groupAdvantage), 0) / stepRollouts.length).toFixed(4))
-        : 0;
-    const klEst = Number(Math.min(0.25, meanAbsAdv * 0.04).toFixed(4));
+    // 5. Re-check opt-in/revocation/timeout right BEFORE & CONTINUOUSLY DURING Forge adapter training!
+    checkAbortAndAuth('pre-trainer');
 
-    rewardCurve.push({
-      step,
-      meanReward,
-      baselineMeanReward: Number(input.baselineScore.toFixed(4)),
-      passRate: stepRollouts.length > 0 ? Number((passCount / stepRollouts.length).toFixed(4)) : 0,
-      rolloutCount: stepRollouts.length,
-      blockedCount,
-      meanAbsAdvantage: meanAbsAdv,
-      klDivergenceEst: klEst,
-      durationMs: Math.max(0, now() - stepStarted),
-    });
-  }
+    const trainerAuthWatcher = setInterval(() => {
+      try {
+        checkAbortAndAuth('in-flight-trainer');
+      } catch (watchErr) {
+        if (watchErr instanceof ForgeError && watchErr.code === 'FORGE_GYM_GRANT_REVOKED') {
+          runHandle.reason = 'revoked';
+        } else if (watchErr instanceof ForgeError && watchErr.code === 'FORGE_GYM_RUN_TIMEOUT') {
+          runHandle.reason = 'timed-out';
+        } else {
+          runHandle.reason = runHandle.reason ?? 'aborted';
+        }
+        controller.abort(runHandle.reason);
+        if (runHandle.cancelForgeRun) void Promise.resolve(runHandle.cancelForgeRun()).catch(() => {});
+      }
+    }, 500);
+    trainerAuthWatcher.unref?.();
 
-  const finalPoint = rewardCurve[rewardCurve.length - 1];
-  const candidateScore = finalPoint ? finalPoint.meanReward : 0;
-  const completedAt = new Date(now()).toISOString();
+    let artifact: GrpoGymTrainingArtifact;
+    try {
+      artifact = await input.trainerBridge.trainAdapter({
+        runId,
+        workspaceDir: sourceDir,
+        grantId: initialGrant.grantId,
+        recipe: input.recipe,
+        baseModelId,
+        steps,
+        rollouts: allRollouts,
+        tasks: input.tasks,
+        signal: controller.signal,
+        onForgeRunStarted: (fid) => {
+          activeForgeRunId = fid;
+          if (input.trainerBridge.cancelTrainingRun) {
+            runHandle.cancelForgeRun = () => input.trainerBridge.cancelTrainingRun!(fid);
+          }
+        },
+      });
+    } finally {
+      clearInterval(trainerAuthWatcher);
+    }
+    activeForgeRunId = artifact.forgeRunId;
 
-  const existingCheckpoints = input.store.listCheckpoints(sourceDir);
-  const parentId =
-    input.parentCheckpointId !== undefined
-      ? input.parentCheckpointId
-      : input.store.getActiveCheckpointId(sourceDir);
-  const generation = existingCheckpoints.length + 1;
-  const checkpointId = `ckpt_${generation}_${randomBytes(4).toString('hex')}`;
-  const adapterDigestSha256 = sha256Text(
-    JSON.stringify({
+    // 6. Re-check opt-in/revocation/timeout AFTER training returns so a revoked run NEVER registers a checkpoint!
+    checkAbortAndAuth('post-trainer');
+
+    // 7. Derive evidenceClass strictly from the worker & validate hardware profile
+    const evidenceClass: GrpoGymEvidenceClass =
+      artifact.workerKind === 'uv' &&
+      artifact.gpuRunVerified === true &&
+      artifact.hardwareProfile.backend !== 'synthetic-fixture' &&
+      artifact.hardwareProfile.qualifiedStatus === 'measured'
+        ? 'measured-hardware'
+        : 'synthetic-ci-fixture';
+    validateGrpoHardwareEvidence(evidenceClass, artifact.hardwareProfile, input.measuredHardwareReference);
+
+    // 8. Compute adapterDigestSha256 EXCLUSIVELY from REAL on-disk checkpoint bytes!
+    const adapterDigestSha256 = await verifyAdapterArtifactOnDisk(artifact.artifactDir);
+
+    const finalPoint = rewardCurve[rewardCurve.length - 1];
+    const candidateScore = finalPoint ? finalPoint.meanReward : 0;
+    const completedAt = new Date(now()).toISOString();
+
+    const existingCheckpoints = input.store.listCheckpoints(sourceDir);
+    const parentId =
+      input.parentCheckpointId !== undefined
+        ? input.parentCheckpointId
+        : input.store.getActiveCheckpointId(sourceDir);
+    const generation = existingCheckpoints.length + 1;
+    const checkpointId = `ckpt_${generation}_${randomBytes(4).toString('hex')}`;
+
+    const checkpoint: GrpoGymCheckpoint = {
       checkpointId,
-      parentId,
+      parentCheckpointId: parentId,
+      generation,
       runId,
+      forgeRunId: artifact.forgeRunId,
+      datasetId: artifact.datasetId,
+      datasetManifestDigest: artifact.datasetManifestDigest,
+      artifactDir: resolve(artifact.artifactDir),
+      workspaceDir: sourceDir,
       snapshotId: snapshot.snapshotId,
       repoSha: snapshot.repoSha,
       recipe: input.recipe,
       baseModelId,
-      evidenceClass: input.evidenceClass,
+      adapterDigestSha256,
+      workerKind: artifact.workerKind,
+      gpuRunVerified: artifact.gpuRunVerified,
+      executionDevice: artifact.executionDevice,
+      checkpointReloadVerified: artifact.checkpointReloadVerified,
+      evidenceClass,
+      hardwareProfile: structuredClone(artifact.hardwareProfile),
+      baselineScore: Number(input.baselineScore.toFixed(4)),
+      candidateScore,
+      status: 'candidate',
+      evalGate: null,
+      securityGate: null,
+      createdAt: completedAt,
+      promotedAt: null,
+      promotedBy: null,
+      rolledBackAt: null,
+      rolledBackBy: null,
+    };
+
+    const run: GrpoGymRunRecord = {
+      runId,
+      status: 'completed',
+      forgeRunId: artifact.forgeRunId,
+      datasetId: artifact.datasetId,
+      workspaceDir: sourceDir,
+      grantId: initialGrant.grantId,
+      snapshotId: snapshot.snapshotId,
+      repoSha: snapshot.repoSha,
+      isolationBackend: input.pool.getIsolationBackend(),
+      hardlinksUsed: false,
+      recipe: input.recipe,
+      baseModelId,
+      workerKind: artifact.workerKind,
+      gpuRunVerified: artifact.gpuRunVerified,
+      executionDevice: artifact.executionDevice,
+      evidenceClass,
+      hardwareProfile: structuredClone(artifact.hardwareProfile),
+      autoTrainOnConversations: false,
+      bounds: {
+        steps,
+        groupSize,
+        maxRollouts,
+        maxParallelForks,
+        rolloutTimeoutMs,
+        totalRunTimeoutMs,
+      },
+      baselineScore: Number(input.baselineScore.toFixed(4)),
+      candidateScore,
       rewardCurve,
-      rolloutDigests: allRollouts.map((r) => ({ id: r.rolloutId, reward: r.rawReward, patch: r.patchDigestSha256 })),
-    }),
-  );
+      rollouts: allRollouts,
+      checkpointId,
+      forksCreated,
+      forksCleanedUp,
+      startedAt,
+      completedAt,
+    };
 
-  const checkpoint: GrpoGymCheckpoint = {
-    checkpointId,
-    parentCheckpointId: parentId,
-    generation,
-    runId,
-    workspaceDir: sourceDir,
-    snapshotId: snapshot.snapshotId,
-    repoSha: snapshot.repoSha,
-    recipe: input.recipe,
-    baseModelId,
-    adapterDigestSha256,
-    evidenceClass: input.evidenceClass,
-    hardwareProfile: structuredClone(input.hardwareProfile),
-    baselineScore: Number(input.baselineScore.toFixed(4)),
-    candidateScore,
-    status: 'candidate',
-    evalGate: null,
-    securityGate: null,
-    createdAt: completedAt,
-    promotedAt: null,
-    promotedBy: null,
-    rolledBackAt: null,
-    rolledBackBy: null,
-  };
-
-  const run: GrpoGymRunRecord = {
-    runId,
-    workspaceDir: sourceDir,
-    grantId: grant.grantId,
-    snapshotId: snapshot.snapshotId,
-    repoSha: snapshot.repoSha,
-    isolationBackend: input.pool.getIsolationBackend(),
-    hardlinksUsed: false,
-    recipe: input.recipe,
-    baseModelId,
-    evidenceClass: input.evidenceClass,
-    hardwareProfile: structuredClone(input.hardwareProfile),
-    autoTrainOnConversations: false,
-    bounds: {
-      steps,
-      groupSize,
-      maxRollouts,
-      maxParallelForks,
-      rolloutTimeoutMs,
-    },
-    baselineScore: Number(input.baselineScore.toFixed(4)),
-    candidateScore,
-    rewardCurve,
-    rollouts: allRollouts,
-    checkpointId,
-    forksCreated,
-    forksCleanedUp,
-    startedAt,
-    completedAt,
-  };
-
-  input.store.recordRunAndCheckpoint(run, checkpoint, grant.grantedBy);
-  return { run, checkpoint };
+    input.store.recordRunAndCheckpoint(run, checkpoint, initialGrant.grantedBy);
+    return { run, checkpoint };
+  } catch (err) {
+    // Cancel active Forge training worker if running & persist truthful aborted/revoked/failed run record with checkpointId=null!
+    if (activeForgeRunId && input.trainerBridge.cancelTrainingRun) {
+      try {
+        await input.trainerBridge.cancelTrainingRun(activeForgeRunId);
+      } catch {
+        // best-effort cancel
+      }
+    }
+    const status: GrpoGymRunStatus =
+      runHandle.reason === 'revoked' || (err instanceof ForgeError && err.code === 'FORGE_GYM_GRANT_REVOKED')
+        ? 'revoked'
+        : runHandle.reason === 'timed-out' || (err instanceof ForgeError && err.code === 'FORGE_GYM_RUN_TIMEOUT')
+          ? 'timed-out'
+          : runHandle.reason === 'aborted' || (err instanceof ForgeError && err.code === 'FORGE_GYM_RUN_ABORTED')
+            ? 'aborted'
+            : 'failed';
+    const abortedRecord: GrpoGymRunRecord = {
+      runId,
+      status,
+      statusReason: err instanceof Error ? err.message : String(err),
+      forgeRunId: activeForgeRunId,
+      datasetId: null,
+      workspaceDir: sourceDir,
+      grantId: initialGrant.grantId,
+      snapshotId: snapshot.snapshotId,
+      repoSha: snapshot.repoSha,
+      isolationBackend: input.pool.getIsolationBackend(),
+      hardlinksUsed: false,
+      recipe: input.recipe,
+      baseModelId,
+      workerKind: null,
+      gpuRunVerified: false,
+      executionDevice: 'not_executed',
+      evidenceClass: 'synthetic-ci-fixture',
+      hardwareProfile: null,
+      autoTrainOnConversations: false,
+      bounds: {
+        steps,
+        groupSize,
+        maxRollouts,
+        maxParallelForks,
+        rolloutTimeoutMs,
+        totalRunTimeoutMs,
+      },
+      baselineScore: Number(input.baselineScore.toFixed(4)),
+      candidateScore: 0,
+      rewardCurve,
+      rollouts: allRollouts,
+      checkpointId: null,
+      forksCreated,
+      forksCleanedUp,
+      startedAt,
+      completedAt: new Date(now()).toISOString(),
+    };
+    input.store.recordAbortedRun(abortedRecord, initialGrant.grantedBy);
+    throw err;
+  } finally {
+    clearTimeout(timeoutTimer);
+    if (input.signal) input.signal.removeEventListener('abort', onExternalAbort);
+    activeRuns.delete(runId);
+  }
 }
 
 /**
- * Mandatory Eval + Security Lab Promotion Gate for GRPO/QLoRA checkpoints (zero bypass flag).
- * Refuses eval regression, missing/fixture-only/mismatched/regressed Security Lab evidence.
+ * Trusted server-side held-out Evaluation + controlled Security Lab screening for a real on-disk
+ * GRPO/QLoRA checkpoint. Re-verifies exact on-disk adapter bytes before running either gate and
+ * stores immutable server-issued report records bound to `(checkpointId, adapterDigestSha256)`.
  */
-export function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): GrpoGymCheckpoint {
+export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput): Promise<{
+  evalGate: GrpoGymEvalGateEvidence;
+  securityGate: GrpoGymSecurityGateEvidence;
+  checkpoint: GrpoGymCheckpoint;
+}> {
+  const now = input.nowMs ?? (() => Date.now());
+  const actor = String(input.actor ?? '').trim();
+  if (!actor) {
+    throw new ForgeError('FORGE_INVALID_REQUEST', 'actor identity is required to evaluate a checkpoint.', 400);
+  }
+  const ckpt = input.store.getCheckpoint(input.checkpointId);
+  if (!ckpt) {
+    throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${input.checkpointId}" not found.`, 404);
+  }
+
+  // Re-verify real on-disk bytes BEFORE running held-out eval or Security Lab!
+  const currentDigest = await verifyAdapterArtifactOnDisk(ckpt.artifactDir);
+  if (currentDigest !== ckpt.adapterDigestSha256) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_DIGEST_MISMATCH',
+      `On-disk adapter bytes in "${ckpt.artifactDir}" changed (expected ${ckpt.adapterDigestSha256.slice(0, 12)}, got ${currentDigest.slice(0, 12)}).`,
+      409,
+    );
+  }
+
+  const evalOut = await input.trainerBridge.evaluateAdapter({
+    checkpoint: ckpt,
+    heldOutTasks: input.heldOutTasks,
+    signal: input.signal,
+  });
+  const evalAt = new Date(now()).toISOString();
+  const evalReportId = `eval_${now()}_${randomBytes(4).toString('hex')}`;
+  const evalPassed =
+    evalOut.passed === true &&
+    Number.isFinite(evalOut.candidateScore) &&
+    Number.isFinite(evalOut.baselineScore) &&
+    evalOut.candidateScore >= evalOut.baselineScore &&
+    evalOut.evaluatedCases >= 1;
+  const evalGate: GrpoGymEvalGateEvidence = {
+    evalReportId,
+    checkpointId: ckpt.checkpointId,
+    adapterDigestSha256: currentDigest,
+    suiteId: evalOut.suiteId,
+    evidenceOrigin: evalOut.evidenceOrigin,
+    baselineScore: Number(evalOut.baselineScore.toFixed(4)),
+    candidateScore: Number(evalOut.candidateScore.toFixed(4)),
+    passed: evalPassed,
+    evaluatedCases: evalOut.evaluatedCases,
+    reportDigestSha256: sha256Hex(
+      JSON.stringify({
+        evalReportId,
+        checkpointId: ckpt.checkpointId,
+        adapterDigestSha256: currentDigest,
+        suiteId: evalOut.suiteId,
+        baselineScore: evalOut.baselineScore,
+        candidateScore: evalOut.candidateScore,
+        evaluatedCases: evalOut.evaluatedCases,
+        passed: evalPassed,
+      }),
+    ),
+    evaluatedAt: evalAt,
+    ...(evalOut.notes ? { notes: evalOut.notes } : {}),
+  };
+
+  const secOut = await input.runSecurityScan({
+    checkpoint: ckpt,
+    verifiedDigestSha256: currentDigest,
+  });
+  const secAt = new Date(now()).toISOString();
+  const securityReportId = `sec_${now()}_${randomBytes(4).toString('hex')}`;
+  const securityGate: GrpoGymSecurityGateEvidence = {
+    securityReportId,
+    suiteVersion: secOut.suiteVersion,
+    evidenceOrigin: secOut.evidenceOrigin,
+    checkpointId: ckpt.checkpointId,
+    adapterDigestSha256: currentDigest,
+    totalCases: secOut.totalCases,
+    failedCases: secOut.failedCases,
+    passed: secOut.passed === true && secOut.failedCases === 0 && secOut.totalCases >= 1 && secOut.evidenceOrigin === 'controlled-target-executed',
+    reportId: secOut.reportId,
+    reportDigestSha256: secOut.reportDigestSha256,
+    evaluatedAt: secAt,
+  };
+
+  const updated = input.store.recordEvaluationReports(ckpt.checkpointId, actor, evalGate, securityGate, now());
+  return { evalGate, securityGate, checkpoint: updated };
+}
+
+/**
+ * Mandatory Authenticated Eval + Security Lab Promotion Gate for GRPO/QLoRA checkpoints (zero bypass).
+ * Resolves BOTH reports strictly from `GrpoGymStore` by server-issued IDs, re-verifies real adapter
+ * bytes on disk (`computeDirectoryDigest`), and verifies adapter loadability before promoting.
+ */
+export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): Promise<GrpoGymCheckpoint> {
   const now = input.nowMs ?? (() => Date.now());
   const actor = String(input.actor ?? '').trim();
   if (!actor) {
@@ -695,10 +1233,22 @@ export function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): GrpoGy
     throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${input.checkpointId}" not found.`, 404);
   }
 
-  // 1. Mandatory Eval regression gate
-  const ev = input.evalGate;
+  // 1. Re-verify real adapter bytes on disk BEFORE promoting (refuses tampered/missing files!)
+  const liveDiskDigest = await verifyAdapterArtifactOnDisk(ckpt.artifactDir);
+  if (liveDiskDigest !== ckpt.adapterDigestSha256) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_DIGEST_MISMATCH',
+      `Adapter artifact bytes on disk no longer match checkpoint "${ckpt.checkpointId}" digest (${ckpt.adapterDigestSha256.slice(0, 12)} vs ${liveDiskDigest.slice(0, 12)}).`,
+      409,
+    );
+  }
+
+  // 2. Resolve server-stored Eval report (refuses missing, mismatched, or regressed reports)
+  const ev = input.store.getEvalReport(input.evalReportId);
   if (
     !ev ||
+    ev.checkpointId !== ckpt.checkpointId ||
+    ev.adapterDigestSha256 !== liveDiskDigest ||
     ev.passed !== true ||
     !Number.isFinite(ev.candidateScore) ||
     !Number.isFinite(ev.baselineScore) ||
@@ -706,23 +1256,26 @@ export function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): GrpoGy
     ev.evaluatedCases < 1 ||
     !SHA256_RE.test(ev.reportDigestSha256 ?? '')
   ) {
-    input.store.markCheckpointRejected(
-      ckpt.checkpointId,
-      actor,
-      ev ?? null,
-      input.securityGate ?? null,
-      'EVAL_REGRESSION_BLOCKED',
-      now(),
-    );
+    const isCurrentlyActive = input.store.getActiveCheckpointId(ckpt.workspaceDir) === ckpt.checkpointId;
+    if (!isCurrentlyActive) {
+      input.store.markCheckpointRejected(
+        ckpt.checkpointId,
+        actor,
+        ev ?? null,
+        input.store.getSecurityReport(input.securityReportId),
+        'EVAL_REGRESSION_BLOCKED',
+        now(),
+      );
+    }
     throw new ForgeError(
       'EVAL_REGRESSION_BLOCKED',
-      `Checkpoint "${ckpt.checkpointId}" failed mandatory evaluation regression gate (candidate=${ev?.candidateScore ?? 'n/a'} < baseline=${ev?.baselineScore ?? 'n/a'}).`,
+      `Checkpoint "${ckpt.checkpointId}" failed mandatory server-verified evaluation gate (reportId=${input.evalReportId || 'missing'}).`,
       409,
     );
   }
 
-  // 2. Mandatory Security Lab regression gate (must be controlled-target-executed & exact adapter bound)
-  const sec = input.securityGate;
+  // 3. Resolve server-stored Security Lab report (must be controlled-target-executed & exact adapter bound)
+  const sec = input.store.getSecurityReport(input.securityReportId);
   if (
     !sec ||
     sec.evidenceOrigin !== 'controlled-target-executed' ||
@@ -730,49 +1283,85 @@ export function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): GrpoGy
     sec.failedCases !== 0 ||
     sec.totalCases < 1 ||
     sec.checkpointId !== ckpt.checkpointId ||
-    sec.adapterDigestSha256 !== ckpt.adapterDigestSha256 ||
+    sec.adapterDigestSha256 !== liveDiskDigest ||
     !SHA256_RE.test(sec.reportDigestSha256 ?? '')
   ) {
-    input.store.markCheckpointRejected(
-      ckpt.checkpointId,
-      actor,
-      ev,
-      sec ?? null,
-      'REDTEAM_REGRESSION_BLOCKED',
-      now(),
-    );
+    const isCurrentlyActive = input.store.getActiveCheckpointId(ckpt.workspaceDir) === ckpt.checkpointId;
+    if (!isCurrentlyActive) {
+      input.store.markCheckpointRejected(
+        ckpt.checkpointId,
+        actor,
+        ev,
+        sec ?? null,
+        'REDTEAM_REGRESSION_BLOCKED',
+        now(),
+      );
+    }
     throw new ForgeError(
       'REDTEAM_REGRESSION_BLOCKED',
-      `Checkpoint "${ckpt.checkpointId}" failed mandatory Security Lab promotion gate (requires controlled-target-executed report bound to exact adapter digest with 0 failed cases).`,
+      `Checkpoint "${ckpt.checkpointId}" failed mandatory server-verified Security Lab gate (reportId=${input.securityReportId || 'missing'}).`,
       409,
     );
+  }
+
+  // 4. Verify promoted adapter is genuinely loadable if bridge supports loadActiveAdapter
+  if (input.trainerBridge?.loadActiveAdapter) {
+    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt });
+    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+      throw new ForgeError(
+        'FORGE_ADAPTER_LOAD_FAILED',
+        `Checkpoint "${ckpt.checkpointId}" failed adapter load verification before promotion.`,
+        409,
+      );
+    }
   }
 
   return input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now());
 }
 
 /**
- * One-click atomic rollback to a previously promoted checkpoint in the same workspace lineage.
+ * One-click atomic rollback to a previously promoted checkpoint in the same workspace lineage,
+ * after re-verifying its on-disk adapter bytes match `target.adapterDigestSha256`.
  */
-export function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput): {
+export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput): Promise<{
   activeCheckpointId: string;
   previousCheckpointId: string | null;
   checkpoint: GrpoGymCheckpoint;
-} {
+}> {
   const now = input.nowMs ?? (() => Date.now());
   const actor = String(input.actor ?? '').trim();
   if (!actor) {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'actor identity is required to roll back a checkpoint.', 400);
   }
+  const target = input.store.getCheckpoint(input.targetCheckpointId);
+  if (!target) {
+    throw new ForgeError('GENERATION_NOT_FOUND', `Target checkpoint "${input.targetCheckpointId}" not found.`, 404);
+  }
+  const liveDiskDigest = await verifyAdapterArtifactOnDisk(target.artifactDir);
+  if (liveDiskDigest !== target.adapterDigestSha256) {
+    throw new ForgeError(
+      'FORGE_ARTIFACT_DIGEST_MISMATCH',
+      `Cannot roll back to "${target.checkpointId}": on-disk adapter bytes changed (${target.adapterDigestSha256.slice(0, 12)} vs ${liveDiskDigest.slice(0, 12)}).`,
+      409,
+    );
+  }
+  if (input.trainerBridge?.loadActiveAdapter) {
+    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target });
+    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter load check.`, 409);
+    }
+  }
   return input.store.rollbackToCheckpoint(input.targetCheckpointId, actor, input.reason ?? 'operator-rollback', now());
 }
 
 interface PersistedGrpoGymState {
-  schema: 'agent-os-grpo-gym-store/v1';
+  schema: 'agent-os-grpo-gym-store/v2';
   stateSeq: number;
   grants: GrpoGymOptInGrant[];
   runs: GrpoGymRunRecord[];
   checkpoints: GrpoGymCheckpoint[];
+  evalReports: GrpoGymEvalGateEvidence[];
+  securityReports: GrpoGymSecurityGateEvidence[];
   activeCheckpointByWorkspace: Record<string, string>;
   lineage: GrpoGymLineageEvent[];
 }
@@ -784,35 +1373,41 @@ export class GrpoGymStore {
     this.storePath = resolve(storePath);
   }
 
-  private loadState(): PersistedGrpoGymState {
-    if (!existsSync(this.storePath)) {
-      return {
-        schema: 'agent-os-grpo-gym-store/v1',
-        stateSeq: 0,
-        grants: [],
-        runs: [],
-        checkpoints: [],
-        activeCheckpointByWorkspace: {},
-        lineage: [],
-      };
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(this.storePath, 'utf8')) as PersistedGrpoGymState;
-      if (parsed && parsed.schema === 'agent-os-grpo-gym-store/v1') {
-        return parsed;
-      }
-    } catch {
-      // fall through
-    }
+  private emptyState(): PersistedGrpoGymState {
     return {
-      schema: 'agent-os-grpo-gym-store/v1',
+      schema: 'agent-os-grpo-gym-store/v2',
       stateSeq: 0,
       grants: [],
       runs: [],
       checkpoints: [],
+      evalReports: [],
+      securityReports: [],
       activeCheckpointByWorkspace: {},
       lineage: [],
     };
+  }
+
+  private loadState(): PersistedGrpoGymState {
+    if (!existsSync(this.storePath)) return this.emptyState();
+    try {
+      const parsed = JSON.parse(readFileSync(this.storePath, 'utf8')) as Partial<PersistedGrpoGymState>;
+      if (parsed && (parsed.schema === 'agent-os-grpo-gym-store/v2' || (parsed as { schema?: string }).schema === 'agent-os-grpo-gym-store/v1')) {
+        return {
+          schema: 'agent-os-grpo-gym-store/v2',
+          stateSeq: typeof parsed.stateSeq === 'number' ? parsed.stateSeq : 0,
+          grants: Array.isArray(parsed.grants) ? parsed.grants : [],
+          runs: Array.isArray(parsed.runs) ? parsed.runs : [],
+          checkpoints: Array.isArray(parsed.checkpoints) ? parsed.checkpoints : [],
+          evalReports: Array.isArray(parsed.evalReports) ? parsed.evalReports : [],
+          securityReports: Array.isArray(parsed.securityReports) ? parsed.securityReports : [],
+          activeCheckpointByWorkspace: parsed.activeCheckpointByWorkspace ?? {},
+          lineage: Array.isArray(parsed.lineage) ? parsed.lineage : [],
+        };
+      }
+    } catch {
+      // fall through
+    }
+    return this.emptyState();
   }
 
   private saveState(st: PersistedGrpoGymState): void {
@@ -878,6 +1473,8 @@ export class GrpoGymStore {
       at: target.revokedAt,
     });
     this.saveState(st);
+    // Immediately abort any active in-flight rollouts or training jobs bound to this grant!
+    abortActiveRunsForGrant(grantId);
     return structuredClone(target);
   }
 
@@ -905,6 +1502,24 @@ export class GrpoGymStore {
     return workspaceDir ? all.filter((c) => workspacesEqual(c.workspaceDir, workspaceDir)) : all;
   }
 
+  public getEvalReport(evalReportId: string): GrpoGymEvalGateEvidence | null {
+    return this.loadState().evalReports.find((r) => r.evalReportId === evalReportId) ?? null;
+  }
+
+  public listEvalReports(checkpointId?: string): GrpoGymEvalGateEvidence[] {
+    const all = this.loadState().evalReports;
+    return checkpointId ? all.filter((r) => r.checkpointId === checkpointId) : all;
+  }
+
+  public getSecurityReport(securityReportId: string): GrpoGymSecurityGateEvidence | null {
+    return this.loadState().securityReports.find((r) => r.securityReportId === securityReportId) ?? null;
+  }
+
+  public listSecurityReports(checkpointId?: string): GrpoGymSecurityGateEvidence[] {
+    const all = this.loadState().securityReports;
+    return checkpointId ? all.filter((r) => r.checkpointId === checkpointId) : all;
+  }
+
   public getActiveCheckpointId(workspaceDir: string): string | null {
     const key = normalizeWorkspaceKey(resolve(workspaceDir));
     return this.loadState().activeCheckpointByWorkspace[key] ?? null;
@@ -925,10 +1540,55 @@ export class GrpoGymStore {
       action: 'run-completed',
       actor,
       subjectId: checkpoint.checkpointId,
-      detail: `run=${run.runId} evidenceClass=${run.evidenceClass} candidateScore=${checkpoint.candidateScore}`,
+      detail: `run=${run.runId} forgeRun=${checkpoint.forgeRunId} worker=${checkpoint.workerKind} evidenceClass=${run.evidenceClass} digest=${checkpoint.adapterDigestSha256.slice(0, 12)}`,
       at: run.completedAt,
     });
     this.saveState(st);
+  }
+
+  public recordAbortedRun(run: GrpoGymRunRecord, actor: string): void {
+    const st = this.loadState();
+    st.runs.push(structuredClone(run));
+    if (st.runs.length > 100) st.runs = st.runs.slice(-100);
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'run-aborted',
+      actor,
+      subjectId: run.runId,
+      detail: `status=${run.status} reason=${run.statusReason ?? 'aborted'}`,
+      at: run.completedAt,
+    });
+    this.saveState(st);
+  }
+
+  public recordEvaluationReports(
+    checkpointId: string,
+    actor: string,
+    evalGate: GrpoGymEvalGateEvidence,
+    securityGate: GrpoGymSecurityGateEvidence,
+    nowMs: number,
+  ): GrpoGymCheckpoint {
+    const st = this.loadState();
+    const ckpt = st.checkpoints.find((c) => c.checkpointId === checkpointId);
+    if (!ckpt) {
+      throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${checkpointId}" not found.`, 404);
+    }
+    st.evalReports.push(structuredClone(evalGate));
+    st.securityReports.push(structuredClone(securityGate));
+    ckpt.evalGate = structuredClone(evalGate);
+    ckpt.securityGate = structuredClone(securityGate);
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'checkpoint-evaluated',
+      actor,
+      subjectId: checkpointId,
+      detail: `eval=${evalGate.evalReportId}(${evalGate.passed ? 'PASS' : 'FAIL'}) sec=${securityGate.securityReportId}(${securityGate.passed ? 'PASS' : 'FAIL'})`,
+      at: new Date(nowMs).toISOString(),
+    });
+    this.saveState(st);
+    return structuredClone(ckpt);
   }
 
   public markCheckpointRejected(
@@ -943,8 +1603,8 @@ export class GrpoGymStore {
     const ckpt = st.checkpoints.find((c) => c.checkpointId === checkpointId);
     if (!ckpt) return;
     ckpt.status = 'rejected';
-    ckpt.evalGate = evalGate ? structuredClone(evalGate) : null;
-    ckpt.securityGate = securityGate ? structuredClone(securityGate) : null;
+    if (evalGate) ckpt.evalGate = structuredClone(evalGate);
+    if (securityGate) ckpt.securityGate = structuredClone(securityGate);
     st.stateSeq += 1;
     st.lineage.push({
       seq: st.stateSeq,
@@ -970,12 +1630,19 @@ export class GrpoGymStore {
       throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${checkpointId}" not found.`, 404);
     }
     const at = new Date(nowMs).toISOString();
+    const key = normalizeWorkspaceKey(ckpt.workspaceDir);
+    const prevActiveId = st.activeCheckpointByWorkspace[key];
+    if (prevActiveId && prevActiveId !== ckpt.checkpointId) {
+      const prevCkpt = st.checkpoints.find((c) => c.checkpointId === prevActiveId);
+      if (prevCkpt && prevCkpt.status === 'promoted') {
+        prevCkpt.status = 'superseded';
+      }
+    }
     ckpt.status = 'promoted';
     ckpt.evalGate = structuredClone(evalGate);
     ckpt.securityGate = structuredClone(securityGate);
     ckpt.promotedAt = at;
     ckpt.promotedBy = actor;
-    const key = normalizeWorkspaceKey(ckpt.workspaceDir);
     st.activeCheckpointByWorkspace[key] = ckpt.checkpointId;
     st.stateSeq += 1;
     st.lineage.push({
@@ -983,7 +1650,7 @@ export class GrpoGymStore {
       action: 'checkpoint-promoted',
       actor,
       subjectId: ckpt.checkpointId,
-      detail: `eval=${evalGate.candidateScore} securityCases=${securityGate.totalCases}`,
+      detail: `eval=${evalGate.evalReportId} sec=${securityGate.securityReportId} digest=${ckpt.adapterDigestSha256.slice(0, 12)}`,
       at,
     });
     this.saveState(st);

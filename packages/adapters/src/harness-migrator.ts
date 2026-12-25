@@ -2,7 +2,8 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 46 Sprint 46.0.4 (T18) — One-Click Harness Migration (`agent-os migrate` & Onboarding Importer).
+ * Phase 46 Sprint 46.0.4 (T18) + Sprint 46.0.5 Hardened —
+ * One-Click Harness Migration (`agent-os migrate` & Onboarding Importer).
  *
  * Supported input formats (Desktop local scan & Hosted authorized repo-snapshot scan):
  * - `CLAUDE.md`
@@ -14,18 +15,22 @@
  * - MCP server JSON manifests (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`)
  * - Custom skills, commands & agent definitions (`.agents/**`, `skills/**`)
  *
- * Non-negotiable safety exclusions:
- * 1. NEVER imports API keys, bearer tokens, env secrets, or session cookies — every secret value is
- *    scrubbed fail-closed before preview/storage and reported ONLY as redacted location metadata in
- *    `excludedSecrets[]`.
- * 2. NEVER auto-executes imported shell commands, hooks, or MCP servers (`autoExecuted: false`,
- *    every imported MCP server is written with `enabled: false, autoStart: false, reviewRequired: true`).
- * 3. NEVER assumes third-party subscriptions are transferable entitlements (`entitlementsTransferred: false`
- *    with explicit `entitlementNotices[]`).
- * 4. Full diff preview bound to `previewDigestSha256`, explicit human approval gate, transactional
- *    pre-import backup & rollback, idempotent rerun (0 writes when unchanged), safe conflict policies
- *    (`skip` | `backup-and-overwrite` | `fail-on-conflict`), and explicit reporting of unsupported or
- *    malformed formats without crashing.
+ * Wired directly into REAL Agent OS workflows (not an orphaned archive):
+ * - Skills -> `agent-os/training/skills/<slug>/SKILL.md` + `metadata.json` (`status: 'draft'`, visible in `/api/skills` for ordinary review & activation)
+ * - Agents -> `agent-os/training/agents/<slug>.md` (`status: draft`)
+ * - Instructions & rules -> `.agent-os/instructions/imported-instructions.md` & `.agent-os/instructions/rules/<slug>.md`
+ * - Commands -> `.agent-os/commands/imported-<slug>.md` (`reviewRequired: true, autoExecuted: false`)
+ * - MCP servers -> `.agent-os/mcp-servers.pending.json` (`enabled: false, autoStart: false, reviewRequired: true`)
+ * - Settings -> `.agent-os/settings.pending-review.json` (sanitized, hooks/commands disabled & review-only)
+ *
+ * Non-negotiable safety invariants:
+ * 1. Airtight secret scrubbing: strips env/header fields, inline flags, separated credential arguments
+ *    (`--token val`, `-k val`, `-H ...`), URL userinfo (`https://user:pass@host`), URL query credential
+ *    params (`?api_key=...`), cookies, and raw secret files — failing closed / omitting unsafe args or URLs.
+ * 2. NEVER auto-executes imported shell commands, hooks, or MCP servers (`autoExecuted: false`).
+ * 3. NEVER transfers third-party subscriptions as entitlements (`entitlementsTransferred: false`).
+ * 4. Confidential backups (`0o700`/`0o600`), digest-pinned approval, intervening-edit-protected
+ *    rollback (`409 MIGRATE_ROLLBACK_INTERVENING_EDIT`), and atomic partial-failure recovery.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -38,6 +43,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -53,6 +59,7 @@ export type HarnessMigrationErrorCode =
   | 'MIGRATE_CONFLICT'
   | 'MIGRATE_BACKUP_NOT_FOUND'
   | 'MIGRATE_ALREADY_ROLLED_BACK'
+  | 'MIGRATE_ROLLBACK_INTERVENING_EDIT'
   | 'MIGRATE_PATH_TRAVERSAL';
 
 export class HarnessMigrationError extends Error {
@@ -117,6 +124,10 @@ export interface MigratedArtifactItem {
   sourcePath: string;
   targetRelPath: string;
   title: string;
+  /** Optional workflow slug (for skills, agents, and commands). */
+  slug?: string;
+  /** Scrubbed markdown/text body for direct workflow registration (Hosted skills/drafts/memories). */
+  scrubbedBody?: string;
   autoExecuted: false;
   reviewRequired: boolean;
 }
@@ -157,6 +168,8 @@ export interface HarnessMigrationBackupRecord {
   conflictPolicy: HarnessConflictPolicy;
   createdFiles: string[];
   overwrittenFiles: Array<{ targetRelPath: string; backupRelPath: string; previousSha256: string }>;
+  /** Exact SHA-256 of every file written by this migration — verified before rollback to protect intervening edits! */
+  appliedDigests: Record<string, string>;
   skippedFiles: string[];
   rolledBackAt: string | null;
   rolledBackBy: string | null;
@@ -185,23 +198,56 @@ export interface HarnessMigrationRollbackResult {
 }
 
 const SECRET_KEY_RE =
-  /(api[_-]?key|token|secret|password|passwd|cookie|authorization|bearer|session[_-]?id|private[_-]?key|credential|auth[_-]?header|x-api-key|access[_-]?key)/i;
+  /(api[_-]?key|token|secret|password|passwd|cookie|authorization|bearer|session[_-]?id|private[_-]?key|credential|auth[_-]?header|x-api-key|access[_-]?key|client[_-]?secret)/i;
+
+const SEPARATED_CREDENTIAL_FLAG_RE =
+  /^(?:--[a-z0-9_-]*(?:token|key|secret|pass|pwd|auth|bearer|cookie|session|cred|header|jwt|pat|user)[a-z0-9_-]*|-k|-t|-p|-u|-b|-H)$/i;
+
+const ATTACHED_SHORT_CREDENTIAL_FLAG_RE = /^-(?:H|u|p|k|t|b).+/;
+
+const INLINE_CREDENTIAL_FLAG_RE =
+  /^--?(?:[a-z0-9_-]*(?:token|key|secret|pass|pwd|auth|bearer|cookie|session|cred|header|jwt|pat|user)[a-z0-9_-]*)=/i;
+
+const URL_CREDENTIAL_QUERY_RE =
+  /(token|key|api[_-]?key|apikey|secret|auth|pass|passwd|pwd|cookie|session|sig|signature|credential|bearer|jwt|access_token)/i;
+
+const SENSITIVE_RAW_BASENAME_RE =
+  /^(?:\.env(?:\..+)?|credentials|secrets|token|tokens|auth-token|session-token|wallet-vault(?:\..+)?|\.npmrc|\.pypirc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?)(?:\.(?:json|yaml|yml|txt|env))?$/i;
+
+const SENSITIVE_RAW_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
+
+const MULTILINE_PEM_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+
 const INLINE_COOKIE_OR_KEY_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: 'cookie-header', re: /\b(?:Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi },
   { name: 'session-cookie-value', re: /\b(?:session_id|sessionid|connect\.sid|__Secure-[\w-]+)\s*=\s*[^\s;,'"]+/gi },
-  { name: 'bearer-header', re: /\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi },
-  { name: 'env-secret-assignment', re: /\b([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|COOKIE|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*([^\s'"`#]{4,}|'[^']{4,}'|"[^"]{4,}")/g },
+  { name: 'authorization-header', re: /\bAuthorization\s*:\s*(?:Bearer|Token|ApiKey|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi },
+  { name: 'x-api-key-header', re: /\bX-(?:API-Key|Auth-Token)\s*:\s*[^\s,'"]{6,}/gi },
+  { name: 'url-userinfo', re: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@[^\s'"]+/gi },
+  { name: 'env-secret-assignment', re: /\b([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|COOKIE|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*([^\s'"`#]{4,}|'[^']{4,}'|"[^"]{4,}")/gi },
   { name: 'provider-token-prefix', re: /\b(?:sk-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g },
 ];
 
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
-const MIGRATED_SUBDIR = '.agent-os/migrated';
 const BACKUP_SUBDIR = '.agent-os/migration-backups';
+const DETERMINISTIC_IMPORT_TIMESTAMP = '2026-01-01T00:00:00.000Z';
+
+/** Real Agent OS target roots populated by Desktop/CLI migration. */
+const REAL_TARGET_ROOTS = Object.freeze([
+  'agent-os/training/skills',
+  'agent-os/training/agents',
+  '.agent-os/instructions',
+  '.agent-os/commands',
+  '.agent-os/mcp-servers.pending.json',
+  '.agent-os/settings.pending-review.json',
+  '.agent-os/migration-manifest.json',
+]);
 
 const ENTITLEMENT_NOTICES: readonly string[] = Object.freeze([
   'Third-party subscriptions (Claude, Cursor, GitHub Copilot, Gemini, Antigravity, Meta Muse, xAI/Grok) are NEVER transferred as entitlements; connect each official runtime or BYOK credential explicitly in Agent OS Settings.',
-  'Imported MCP servers and custom commands are registered disabled (reviewRequired=true, autoStart=false, autoExecuted=false) until explicitly reviewed and enabled by a human operator.',
-  'API keys, bearer tokens, environment secrets, and session cookies are strictly excluded from migration and never copied into Agent OS files.',
+  'Imported skills & agents land as reviewable drafts (`status: draft`) inside Agent OS skill/agent workflows; imported MCP servers and custom commands remain disabled (`reviewRequired=true, autoStart=false, autoExecuted=false`) until explicitly reviewed and enabled.',
+  'API keys, bearer tokens, separated CLI credential arguments, URL credentials, environment secrets, and session cookies are strictly excluded/omitted fail-closed and never copied into Agent OS files.',
 ]);
 
 function sha256Text(text: string): string {
@@ -215,26 +261,58 @@ function toPosix(p: string): string {
 function slugifyPath(p: string): string {
   return toPosix(p)
     .toLowerCase()
+    .replace(/\.[^/.]+$/, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 72) || 'item';
+    .slice(0, 60) || 'item';
+}
+
+function makeSkillSlug(relPath: string): string {
+  const base = slugifyPath(relPath);
+  const prefixed = base.startsWith('migrated-') ? base : `migrated-${base}`;
+  return prefixed.slice(0, 64).replace(/-+$/, '');
 }
 
 function assertSafeTarget(rootDir: string, relPath: string): string {
   const norm = toPosix(relPath);
-  if (!norm || norm.startsWith('/') || isAbsolute(relPath) || norm.split('/').includes('..')) {
+  if (!norm || norm.startsWith('/') || isAbsolute(relPath) || norm.includes('\0') || norm.split('/').includes('..')) {
     throw new HarnessMigrationError('MIGRATE_PATH_TRAVERSAL', `Unsafe relative path "${relPath}".`, 400);
   }
   const absRoot = resolve(rootDir);
   const abs = resolve(absRoot, norm);
-  if (abs !== absRoot && !abs.startsWith(absRoot + sep)) {
+  const rel = relative(absRoot, abs);
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../')) {
     throw new HarnessMigrationError('MIGRATE_PATH_TRAVERSAL', `Resolved path escapes workspace root: "${relPath}".`, 400);
+  }
+  // Walk every existing prefix component to defeat ancestor POSIX symlinks and Windows NTFS junctions!
+  const realRoot = existsSync(absRoot) ? realpathSync(absRoot) : absRoot;
+  let cur = absRoot;
+  for (const seg of norm.split('/')) {
+    cur = join(cur, seg);
+    if (!existsSync(cur)) break;
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink()) {
+      throw new HarnessMigrationError(
+        'MIGRATE_PATH_TRAVERSAL',
+        `Symlink or junction encountered along path "${relPath}" (refused fail-closed).`,
+        403,
+      );
+    }
+    const curReal = realpathSync(cur);
+    const realRel = relative(realRoot, curReal);
+    if (realRel && (isAbsolute(realRel) || realRel === '..' || realRel.startsWith(`..${sep}`) || realRel.startsWith('../'))) {
+      throw new HarnessMigrationError(
+        'MIGRATE_PATH_TRAVERSAL',
+        `Directory junction or reparse point escapes workspace root along "${relPath}".`,
+        403,
+      );
+    }
   }
   return abs;
 }
 
-function writeAtomicSync(filePath: string, data: string): void {
-  mkdirSync(dirname(filePath), { recursive: true });
+function writeAtomicSync(filePath: string, data: string, dirMode = 0o755): void {
+  mkdirSync(dirname(filePath), { recursive: true, mode: dirMode });
   const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   const fd = openSync(tmp, 'w', 0o600);
   try {
@@ -261,6 +339,24 @@ function scrubTextAndRecordSecrets(
   excludedSecrets: ExcludedSecretNotice[],
 ): string {
   let text = rawText.replace(/\r\n/g, '\n');
+
+  // 1. Multi-line PEM private key blocks MUST be redacted BEFORE splitting by newline!
+  MULTILINE_PEM_BLOCK_RE.lastIndex = 0;
+  if (MULTILINE_PEM_BLOCK_RE.test(text)) {
+    MULTILINE_PEM_BLOCK_RE.lastIndex = 0;
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: 'multiline-pem-private-key',
+      reason: 'Multi-line PEM private key block excluded completely.',
+    });
+    text = text.replace(MULTILINE_PEM_BLOCK_RE, '[EXCLUDED_PRIVATE_KEY_NOT_MIGRATED]');
+  }
+
+  // 2. Scrub any embedded URLs carrying userinfo or query/fragment credentials
+  text = text.replace(/\b(?:https?|wss?):\/\/[^\s'"`<>()[\]]+/gi, (match) => {
+    const cleaned = scrubUrlFailClosed(sourcePath, 'embedded-url', match, excludedSecrets);
+    return cleaned ?? '[OMITTED_UNSAFE_URL]';
+  });
 
   const lines = text.split('\n');
   const scrubbedLines = lines.map((line, idx) => {
@@ -292,6 +388,151 @@ function scrubTextAndRecordSecrets(
   return scrubbedLines.join('\n');
 }
 
+/**
+ * Strictly parses and scrubs URLs in MCP manifests/args/settings:
+ * - Strips URL userinfo (`username:password@`)
+ * - Strips credential query parameters (`token`, `api_key`, `key`, `secret`, `auth`, `sig`, etc.)
+ * - Fails closed (omits URL -> `undefined`) if unparseable, non-http(s)/ws(s), or still matches secret patterns.
+ */
+function scrubUrlFailClosed(
+  sourcePath: string,
+  fieldPath: string,
+  rawUrl: string,
+  excludedSecrets: ExcludedSecretNotice[],
+): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: 'Unparseable URL omitted fail-closed during migration.',
+    });
+    return undefined;
+  }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: `Unsupported URL protocol "${parsed.protocol}" omitted fail-closed.`,
+    });
+    return undefined;
+  }
+  if (parsed.username || parsed.password) {
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: 'URL userinfo credentials stripped fail-closed.',
+    });
+    parsed.username = '';
+    parsed.password = '';
+  }
+  const toDelete: string[] = [];
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const valRedacted = redactSensitiveText(v).redacted;
+    if (URL_CREDENTIAL_QUERY_RE.test(k) || valRedacted) {
+      toDelete.push(k);
+    }
+  }
+  if (toDelete.length > 0) {
+    for (const k of toDelete) parsed.searchParams.delete(k);
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: `URL credential query parameter(s) (${[...new Set(toDelete)].join(', ')}) stripped fail-closed.`,
+    });
+  }
+  if (parsed.hash && (URL_CREDENTIAL_QUERY_RE.test(parsed.hash) || redactSensitiveText(parsed.hash).redacted)) {
+    parsed.hash = '';
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: 'URL fragment containing credential stripped fail-closed.',
+    });
+  }
+  const finalUrl = parsed.toString();
+  const inlineHit =
+    redactSensitiveText(finalUrl).redacted ||
+    INLINE_COOKIE_OR_KEY_PATTERNS.some((p) => {
+      p.re.lastIndex = 0;
+      return p.re.test(finalUrl);
+    });
+  if (inlineHit) {
+    excludedSecrets.push({
+      sourcePath,
+      fieldOrLine: fieldPath,
+      reason: 'URL still contained sensitive token in path; omitted fail-closed.',
+    });
+    return undefined;
+  }
+  return finalUrl;
+}
+
+/**
+ * Fail-closed scrubber for CLI `args` arrays in MCP manifests and settings:
+ * - Omits separated credential flags AND their following arbitrary value (`--github-token val`, `--token val`, `-k val`, `-H ...`, `-b cookie`)
+ * - Omits attached short credential flags (`-ksecret`, `-H"..."`, `-uuser:pass`, `-psecret`)
+ * - Omits inline credential flags (`--token=val`, `--openai-api-key=val`)
+ * - Scrubs or omits URL arguments (standalone or inside `--flag=https://...`)
+ * - Omits any element that still matches inline credential patterns.
+ */
+function sanitizeCommandArgsFailClosed(
+  sourcePath: string,
+  fieldPrefix: string,
+  rawArgs: readonly unknown[],
+  excludedSecrets: ExcludedSecretNotice[],
+): unknown[] {
+  const safeArgs: unknown[] = [];
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const raw = rawArgs[i];
+    if (typeof raw !== 'string') {
+      safeArgs.push(sanitizeJsonValue(sourcePath, `${fieldPrefix}[${i}]`, raw, excludedSecrets));
+      continue;
+    }
+    const s = raw;
+    const trimmed = s.trim();
+    if (SEPARATED_CREDENTIAL_FLAG_RE.test(trimmed)) {
+      const hasNext = i + 1 < rawArgs.length;
+      excludedSecrets.push({
+        sourcePath,
+        fieldOrLine: `${fieldPrefix}[${i}]${hasNext ? `..[${i + 1}]` : ''}`,
+        reason: 'Separated CLI credential/header flag and its value omitted fail-closed.',
+      });
+      if (hasNext) i += 1;
+      continue;
+    }
+    if (ATTACHED_SHORT_CREDENTIAL_FLAG_RE.test(trimmed)) {
+      excludedSecrets.push({
+        sourcePath,
+        fieldOrLine: `${fieldPrefix}[${i}]`,
+        reason: 'Attached short CLI credential flag omitted fail-closed.',
+      });
+      continue;
+    }
+    if (INLINE_CREDENTIAL_FLAG_RE.test(trimmed)) {
+      excludedSecrets.push({
+        sourcePath,
+        fieldOrLine: `${fieldPrefix}[${i}]`,
+        reason: 'Inline CLI credential flag omitted fail-closed.',
+      });
+      continue;
+    }
+    if (/^(?:https?|wss?):\/\//i.test(trimmed)) {
+      const safeUrl = scrubUrlFailClosed(sourcePath, `${fieldPrefix}[${i}]`, trimmed, excludedSecrets);
+      if (safeUrl) safeArgs.push(safeUrl);
+      continue;
+    }
+    const beforeCount = excludedSecrets.length;
+    const cleaned = scrubTextAndRecordSecrets(sourcePath, s, excludedSecrets);
+    if (excludedSecrets.length > beforeCount) {
+      continue;
+    }
+    safeArgs.push(cleaned);
+  }
+  return safeArgs;
+}
+
 function sanitizeJsonValue(
   sourcePath: string,
   keyPath: string,
@@ -308,20 +549,23 @@ function sanitizeJsonValue(
       });
       return '[EXCLUDED_SECRET_NOT_MIGRATED]';
     }
+    if (/^(?:https?|wss?):\/\//i.test(value.trim())) {
+      return scrubUrlFailClosed(sourcePath, keyPath, value.trim(), excludedSecrets) ?? '[OMITTED_UNSAFE_URL]';
+    }
     return scrubTextAndRecordSecrets(sourcePath, value, excludedSecrets);
   }
   if (Array.isArray(value)) {
-    return value.map((item, idx) => sanitizeJsonValue(sourcePath, `${keyPath}[${idx}]`, item, excludedSecrets));
+    return sanitizeCommandArgsFailClosed(sourcePath, keyPath, value, excludedSecrets);
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nextPath = keyPath ? `${keyPath}.${k}` : k;
-      if (SECRET_KEY_RE.test(k)) {
+      if (SECRET_KEY_RE.test(k) || /(?:^|[_-])(?:env|environment|headers?)$/i.test(k)) {
         excludedSecrets.push({
           sourcePath,
           fieldOrLine: nextPath,
-          reason: `Secret field "${k}" excluded from migration.`,
+          reason: `Secret/env/header field "${k}" excluded from migration.`,
         });
         continue;
       }
@@ -377,14 +621,12 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
     const base = basename(rel);
     const ext = extname(base).toLowerCase();
 
-    // Refuse raw secret files outright (never read or migrate .env, credentials, cookies, private keys)
+    // Refuse raw secret files outright (aligned with snapshot-pool credential exclusions!)
     if (
-      base === '.env' ||
-      base.startsWith('.env.') ||
+      SENSITIVE_RAW_BASENAME_RE.test(base) ||
+      SENSITIVE_RAW_EXT_RE.test(base) ||
       lower.includes('cookies') ||
-      ext === '.pem' ||
-      ext === '.key' ||
-      ext === '.p12'
+      /(?:^|\/)\.(?:ssh|aws|gnupg)(?:\/|$)/i.test(lower)
     ) {
       excludedSecrets.push({
         sourcePath: rel,
@@ -394,7 +636,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       continue;
     }
 
-    // 1. Primary instruction markdown files
+    // 1. Primary instruction markdown files -> real `.agent-os/instructions/imported-instructions.md`
     if (base === 'CLAUDE.md' || base === 'AGENTS.md' || base === 'GEMINI.md' || rel === '.github/copilot-instructions.md' || base === '.cursorrules') {
       const format: HarnessSourceFormat =
         base === 'CLAUDE.md'
@@ -413,15 +655,16 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
         id: `art_${slugifyPath(rel)}`,
         format,
         sourcePath: rel,
-        targetRelPath: `${MIGRATED_SUBDIR}/instructions.md`,
+        targetRelPath: '.agent-os/instructions/imported-instructions.md',
         title: `Imported instructions from ${rel}`,
+        scrubbedBody: scrubbed,
         autoExecuted: false,
         reviewRequired: false,
       });
       continue;
     }
 
-    // 2. Cursor rules (.cursor/rules/**)
+    // 2. Cursor rules (.cursor/rules/**) -> `.agent-os/instructions/rules/<slug>.md`
     if (lower.startsWith('.cursor/rules/')) {
       if (ext !== '.mdc' && ext !== '.md' && ext !== '.txt') {
         unsupportedItems.push({ sourcePath: rel, reason: `Unsupported rule extension "${ext || '(none)'}" under .cursor/rules/.` });
@@ -429,7 +672,8 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       }
       detectedFormatsSet.add('cursor-rule');
       const scrubbed = scrubTextAndRecordSecrets(rel, vf.content, excludedSecrets).trim();
-      const targetRelPath = `${MIGRATED_SUBDIR}/rules/${slugifyPath(rel.slice('.cursor/rules/'.length))}.md`;
+      const ruleSlug = slugifyPath(rel.slice('.cursor/rules/'.length));
+      const targetRelPath = `.agent-os/instructions/rules/${ruleSlug}.md`;
       plannedMap.set(
         targetRelPath,
         `<!-- Migrated from ${rel} (autoExecuted=false, secrets excluded) -->\n\n${scrubbed}\n`,
@@ -440,6 +684,8 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
         sourcePath: rel,
         targetRelPath,
         title: `Cursor rule: ${base}`,
+        slug: ruleSlug,
+        scrubbedBody: scrubbed,
         autoExecuted: false,
         reviewRequired: false,
       });
@@ -501,23 +747,17 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
             });
           }
         }
-        const command = typeof cfg.command === 'string' ? scrubTextAndRecordSecrets(rel, cfg.command, excludedSecrets) : undefined;
+        const command =
+          typeof cfg.command === 'string'
+            ? scrubTextAndRecordSecrets(rel, cfg.command, excludedSecrets)
+            : undefined;
         const args = Array.isArray(cfg.args)
-          ? cfg.args.map((a, idx) => {
-              const s = String(a);
-              const cleaned = scrubTextAndRecordSecrets(rel, s, excludedSecrets);
-              if (/--?(token|key|secret|password|auth)/i.test(s) && s.includes('=')) {
-                excludedSecrets.push({
-                  sourcePath: rel,
-                  fieldOrLine: `mcpServers.${serverName}.args[${idx}]`,
-                  reason: 'CLI flag containing inline credential excluded.',
-                });
-                return `${s.split('=')[0]}=[EXCLUDED_SECRET_NOT_MIGRATED]`;
-              }
-              return cleaned;
-            })
+          ? sanitizeCommandArgsFailClosed(rel, `mcpServers.${serverName}.args`, cfg.args, excludedSecrets).map(String)
           : undefined;
-        const url = typeof cfg.url === 'string' ? scrubTextAndRecordSecrets(rel, cfg.url, excludedSecrets) : undefined;
+        const url =
+          typeof cfg.url === 'string'
+            ? scrubUrlFailClosed(rel, `mcpServers.${serverName}.url`, cfg.url, excludedSecrets)
+            : undefined;
         const transport: MigratedMcpServerEntry['transport'] = command ? 'stdio' : url ? 'http' : 'unknown';
 
         mcpServers.push({
@@ -538,7 +778,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
         id: `art_${slugifyPath(rel)}`,
         format: 'mcp-manifest',
         sourcePath: rel,
-        targetRelPath: `${MIGRATED_SUBDIR}/mcp-servers.json`,
+        targetRelPath: '.agent-os/mcp-servers.pending.json',
         title: `MCP manifest (${rel}) — imported disabled pending review`,
         autoExecuted: false,
         reviewRequired: true,
@@ -546,7 +786,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       continue;
     }
 
-    // 4. .claude/settings.json & settings.local.json
+    // 4. .claude/settings.json & settings.local.json -> `.agent-os/settings.pending-review.json`
     if (rel === '.claude/settings.json' || rel === '.claude/settings.local.json') {
       let parsed: unknown;
       try {
@@ -565,7 +805,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
         id: `art_${slugifyPath(rel)}`,
         format: 'claude-settings',
         sourcePath: rel,
-        targetRelPath: `${MIGRATED_SUBDIR}/imported-settings.json`,
+        targetRelPath: '.agent-os/settings.pending-review.json',
         title: `Sanitized settings (${rel}) — hooks/commands review-only`,
         autoExecuted: false,
         reviewRequired: true,
@@ -573,7 +813,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       continue;
     }
 
-    // 5. .claude/commands/**, .claude/agents/**, .claude/skills/**, .agents/**, skills/**
+    // 5. Skills, Agents, Commands -> REAL Agent OS workflow destinations!
     if (
       lower.startsWith('.claude/commands/') ||
       lower.startsWith('.claude/agents/') ||
@@ -599,26 +839,110 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
                 ? 'custom-agent'
                 : 'custom-skill';
       detectedFormatsSet.add(format);
-      const bucket = isCmd ? 'commands' : isAgent ? 'agents' : 'skills';
-      const targetRelPath = `${MIGRATED_SUBDIR}/${bucket}/${slugifyPath(rel)}.md`;
       const scrubbed = scrubTextAndRecordSecrets(rel, vf.content, excludedSecrets).trim();
+      const firstHeading = scrubbed.match(/^#\s+(.+)$/m)?.[1]?.trim();
+
+      if (!isCmd && !isAgent) {
+        // REAL Agent OS local custom skill workflow (`agent-os/training/skills/<slug>/SKILL.md` + `metadata.json`, status='draft')!
+        const skillSlug = makeSkillSlug(rel);
+        const title = (firstHeading || `Imported Skill: ${basename(rel, ext)}`).slice(0, 120);
+        const skillMdRel = `agent-os/training/skills/${skillSlug}/SKILL.md`;
+        const metaRel = `agent-os/training/skills/${skillSlug}/metadata.json`;
+        const skillMd = [
+          '---',
+          `slug: ${skillSlug}`,
+          `title: ${JSON.stringify(title)}`,
+          'keywords: [migrated, imported-draft]',
+          `when_to_use: ${JSON.stringify(`Imported from ${rel}; review before activating.`)}`,
+          '---',
+          '',
+          `<!-- Migrated from ${rel} (format=${format}, status=draft, autoExecuted=false) -->`,
+          '',
+          scrubbed,
+          '',
+        ].join('\n');
+        const skillHash = sha256Text(skillMd);
+        const metadataJson = `${JSON.stringify(
+          {
+            id: `skill_${skillSlug}`,
+            slug: skillSlug,
+            title,
+            version: 1,
+            keywords: ['migrated', 'imported-draft'],
+            whenToUse: `Imported from ${rel}; review before activating.`,
+            scope: `Imported draft skill from ${rel}`,
+            agents: [],
+            rooms: [],
+            origin: 'imported',
+            source: `migrate:${rel}`,
+            status: 'draft',
+            revisions: [{ version: 1, at: DETERMINISTIC_IMPORT_TIMESTAMP, actor: 'harness-migrator', note: `Imported from ${rel}`, sha256: skillHash }],
+            createdAt: DETERMINISTIC_IMPORT_TIMESTAMP,
+            updatedAt: DETERMINISTIC_IMPORT_TIMESTAMP,
+          },
+          null,
+          2,
+        )}\n`;
+        plannedMap.set(skillMdRel, skillMd);
+        plannedMap.set(metaRel, metadataJson);
+        artifacts.push({
+          id: `art_${slugifyPath(rel)}`,
+          format,
+          sourcePath: rel,
+          targetRelPath: skillMdRel,
+          title,
+          slug: skillSlug,
+          scrubbedBody: scrubbed,
+          autoExecuted: false,
+          reviewRequired: true,
+        });
+        continue;
+      }
+
+      if (isAgent) {
+        // REAL Agent OS custom agent draft (`agent-os/training/agents/<slug>.md`, status: draft)
+        const agentSlug = makeSkillSlug(rel);
+        const title = (firstHeading || `Imported Agent: ${basename(rel, ext)}`).slice(0, 120);
+        const targetRelPath = `agent-os/training/agents/${agentSlug}.md`;
+        plannedMap.set(
+          targetRelPath,
+          `---\nslug: ${agentSlug}\ntitle: ${JSON.stringify(title)}\nstatus: draft\norigin: imported\nsource: ${JSON.stringify(rel)}\nreview_required: true\nauto_executed: false\n---\n\n${scrubbed}\n`,
+        );
+        artifacts.push({
+          id: `art_${slugifyPath(rel)}`,
+          format,
+          sourcePath: rel,
+          targetRelPath,
+          title,
+          slug: agentSlug,
+          scrubbedBody: scrubbed,
+          autoExecuted: false,
+          reviewRequired: true,
+        });
+        continue;
+      }
+
+      // Custom command -> `.agent-os/commands/imported-<slug>.md` (disabled until explicitly reviewed!)
+      const cmdSlug = slugifyPath(rel);
+      const targetRelPath = `.agent-os/commands/imported-${cmdSlug}.md`;
       plannedMap.set(
         targetRelPath,
-        `<!-- Migrated from ${rel} (format=${format}, autoExecuted=false, reviewRequired=${isCmd}) -->\n\n${scrubbed}\n`,
+        `---\ncommand_id: ${cmdSlug}\nsource: ${JSON.stringify(rel)}\nenabled: false\nauto_executed: false\nreview_required: true\n---\n\n${scrubbed}\n`,
       );
       artifacts.push({
         id: `art_${slugifyPath(rel)}`,
         format,
         sourcePath: rel,
         targetRelPath,
-        title: `${bucket.slice(0, -1)}: ${rel}`,
+        title: firstHeading || `Imported Command (disabled): ${rel}`,
+        slug: cmdSlug,
+        scrubbedBody: scrubbed,
         autoExecuted: false,
-        reviewRequired: isCmd,
+        reviewRequired: true,
       });
       continue;
     }
 
-    // Anything explicitly passed in that doesn't match a documented format
     unsupportedItems.push({
       sourcePath: rel,
       reason: 'Format is outside the supported harness migration set (CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP JSON manifests, custom skills/commands/agents).',
@@ -634,13 +958,13 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       '',
       ...instructionSections.flatMap((s) => [`## Source: ${s.heading}`, '', s.body, '']),
     ].join('\n');
-    plannedMap.set(`${MIGRATED_SUBDIR}/instructions.md`, `${body.trimEnd()}\n`);
+    plannedMap.set('.agent-os/instructions/imported-instructions.md', `${body.trimEnd()}\n`);
   }
 
   if (mcpServers.length > 0) {
     const deduped = [...mcpServers].sort((a, b) => `${a.name}:${a.sourcePath}`.localeCompare(`${b.name}:${b.sourcePath}`));
     plannedMap.set(
-      `${MIGRATED_SUBDIR}/mcp-servers.json`,
+      '.agent-os/mcp-servers.pending.json',
       `${JSON.stringify(
         {
           schema: 'agent-os-migrated-mcp/v1',
@@ -656,7 +980,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
 
   if (claudeSettingsEntries.length > 0) {
     plannedMap.set(
-      `${MIGRATED_SUBDIR}/imported-settings.json`,
+      '.agent-os/settings.pending-review.json',
       `${JSON.stringify(
         {
           schema: 'agent-os-migrated-settings/v1',
@@ -670,10 +994,9 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
     );
   }
 
-  // Always include migration summary manifest when anything was detected
   if (artifacts.length > 0) {
     plannedMap.set(
-      `${MIGRATED_SUBDIR}/migration-manifest.json`,
+      '.agent-os/migration-manifest.json',
       `${JSON.stringify(
         {
           schema: 'agent-os-harness-migration-manifest/v1',
@@ -769,7 +1092,13 @@ function collectCandidateHarnessFilesFromDisk(rootDir: string): {
   const unsupported: UnsupportedHarnessItem[] = [];
 
   const tryReadFile = (relPath: string): void => {
-    const abs = assertSafeTarget(absRoot, relPath);
+    let abs: string;
+    try {
+      abs = assertSafeTarget(absRoot, relPath);
+    } catch {
+      unsupported.push({ sourcePath: toPosix(relPath), reason: 'Symlink/junction or path escape skipped for safety.' });
+      return;
+    }
     if (!existsSync(abs)) return;
     const st = lstatSync(abs);
     if (st.isSymbolicLink()) {
@@ -791,7 +1120,13 @@ function collectCandidateHarnessFilesFromDisk(rootDir: string): {
 
   const walkSubdir = (relSubdir: string, depth = 0): void => {
     if (depth > 5) return;
-    const abs = assertSafeTarget(absRoot, relSubdir);
+    let abs: string;
+    try {
+      abs = assertSafeTarget(absRoot, relSubdir);
+    } catch {
+      unsupported.push({ sourcePath: toPosix(relSubdir), reason: 'Symlink/junction directory skipped for safety.' });
+      return;
+    }
     if (!existsSync(abs)) return;
     const st = lstatSync(abs);
     if (st.isSymbolicLink() || !st.isDirectory()) return;
@@ -809,7 +1144,6 @@ function collectCandidateHarnessFilesFromDisk(rootDir: string): {
     }
   };
 
-  // Exact top-level documented config files
   for (const rel of [
     'CLAUDE.md',
     'AGENTS.md',
@@ -826,12 +1160,37 @@ function collectCandidateHarnessFilesFromDisk(rootDir: string): {
     tryReadFile(rel);
   }
 
-  // Documented subdirectories
   for (const dir of ['.cursor/rules', '.claude/commands', '.claude/agents', '.claude/skills', '.agents', 'skills']) {
     walkSubdir(dir);
   }
 
   return { files, unsupported };
+}
+
+function readExistingWorkflowTargets(absRoot: string): Map<string, string> {
+  const existingTargets = new Map<string, string>();
+  const walkIfPresent = (relRoot: string): void => {
+    let full: string;
+    try {
+      full = assertSafeTarget(absRoot, relRoot);
+    } catch {
+      return;
+    }
+    if (!existsSync(full)) return;
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) return;
+    if (st.isFile()) {
+      existingTargets.set(toPosix(relative(absRoot, full)), readFileSync(full, 'utf8'));
+      return;
+    }
+    if (st.isDirectory()) {
+      for (const ent of readdirSync(full, { withFileTypes: true })) {
+        walkIfPresent(toPosix(join(relRoot, ent.name)));
+      }
+    }
+  };
+  for (const r of REAL_TARGET_ROOTS) walkIfPresent(r);
+  return existingTargets;
 }
 
 /**
@@ -847,21 +1206,7 @@ export function previewHarnessMigration(
   }
 
   const collected = collectCandidateHarnessFilesFromDisk(absRoot);
-  const existingTargets = new Map<string, string>();
-  const migratedAbs = join(absRoot, MIGRATED_SUBDIR);
-  if (existsSync(migratedAbs)) {
-    const walkMigrated = (dir: string): void => {
-      for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, ent.name);
-        if (ent.isDirectory()) walkMigrated(full);
-        else if (ent.isFile()) {
-          const rel = toPosix(relative(absRoot, full));
-          existingTargets.set(rel, readFileSync(full, 'utf8'));
-        }
-      }
-    };
-    walkMigrated(migratedAbs);
-  }
+  const existingTargets = readExistingWorkflowTargets(absRoot);
 
   const preview = buildHarnessMigrationPreviewFromFiles({
     sourceLabel: absRoot,
@@ -877,8 +1222,9 @@ export function previewHarnessMigration(
 }
 
 /**
- * Applies a previously previewed harness migration transactionally with human approval,
- * digest pinning, safe conflict handling, idempotent rerun, and atomic backup for rollback.
+ * Applies a previously previewed harness migration transactionally into REAL Agent OS
+ * skill/agent/instruction/command/pending-MCP workflows with confidential backups (`0o700`/`0o600`),
+ * exact applied-digest recording for intervening-edit rollback protection, and atomic failure undo.
  */
 export function applyHarnessMigration(input: {
   sourceDir: string;
@@ -926,7 +1272,6 @@ export function applyHarnessMigration(input: {
     .filter((f) => f.kind === 'conflict' && conflictPolicy === 'skip')
     .map((f) => f.targetRelPath);
 
-  // Idempotent no-op when everything is already up to date
   if (filesToWrite.length === 0) {
     return {
       ok: true,
@@ -945,21 +1290,25 @@ export function applyHarnessMigration(input: {
 
   const now = (input.nowMs ?? (() => Date.now()))();
   const backupId = `migbak_${now}_${randomBytes(4).toString('hex')}`;
+  mkdirSync(join(absRoot, BACKUP_SUBDIR), { recursive: true, mode: 0o700 });
   const backupDir = assertSafeTarget(absRoot, `${BACKUP_SUBDIR}/${backupId}`);
-  mkdirSync(backupDir, { recursive: true });
+  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
 
   const createdFiles: string[] = [];
   const overwrittenFiles: HarnessMigrationBackupRecord['overwrittenFiles'] = [];
+  const appliedDigests: Record<string, string> = {};
+  const writtenSoFar: string[] = [];
 
   try {
-    // Phase 1: Backup any existing files that will be overwritten
+    // Phase 1: Confidentially backup any existing files that will be overwritten (`0o700`/`0o600`)
     for (const f of filesToWrite) {
       const targetAbs = assertSafeTarget(absRoot, f.targetRelPath);
+      appliedDigests[f.targetRelPath] = sha256Text(f.content);
       if (existsSync(targetAbs)) {
         const prevContent = readFileSync(targetAbs, 'utf8');
         const backupRelPath = `files/${f.targetRelPath}`;
         const backupAbs = assertSafeTarget(backupDir, backupRelPath);
-        writeAtomicSync(backupAbs, prevContent);
+        writeAtomicSync(backupAbs, prevContent, 0o700);
         overwrittenFiles.push({
           targetRelPath: f.targetRelPath,
           backupRelPath,
@@ -970,7 +1319,7 @@ export function applyHarnessMigration(input: {
       }
     }
 
-    // Phase 2: Persist backup manifest BEFORE writing target files so crash recovery always has it
+    // Phase 2: Persist confidential backup manifest BEFORE writing target files
     const backupRecord: HarnessMigrationBackupRecord = {
       schema: 'agent-os-harness-migration-backup/v1',
       backupId,
@@ -980,16 +1329,18 @@ export function applyHarnessMigration(input: {
       conflictPolicy,
       createdFiles,
       overwrittenFiles,
+      appliedDigests,
       skippedFiles,
       rolledBackAt: null,
       rolledBackBy: null,
     };
-    writeAtomicSync(join(backupDir, 'backup.json'), `${JSON.stringify(backupRecord, null, 2)}\n`);
+    writeAtomicSync(join(backupDir, 'backup.json'), `${JSON.stringify(backupRecord, null, 2)}\n`, 0o700);
 
     // Phase 3: Write all target files atomically
     for (const f of filesToWrite) {
       const targetAbs = assertSafeTarget(absRoot, f.targetRelPath);
       writeAtomicSync(targetAbs, f.content);
+      writtenSoFar.push(f.targetRelPath);
     }
 
     return {
@@ -1006,23 +1357,25 @@ export function applyHarnessMigration(input: {
       entitlementNotices: livePreview.entitlementNotices,
     };
   } catch (err) {
-    // Best-effort transactional rollback on write error
-    for (const rel of createdFiles) {
+    // Atomic rollback of partial failure + remove phantom backup dir
+    for (const rel of writtenSoFar) {
       try {
-        const abs = assertSafeTarget(absRoot, rel);
-        if (existsSync(abs)) unlinkSync(abs);
+        const ov = overwrittenFiles.find((o) => o.targetRelPath === rel);
+        const tAbs = assertSafeTarget(absRoot, rel);
+        if (ov) {
+          const bAbs = assertSafeTarget(backupDir, ov.backupRelPath);
+          if (existsSync(bAbs)) writeAtomicSync(tAbs, readFileSync(bAbs, 'utf8'));
+        } else if (existsSync(tAbs)) {
+          unlinkSync(tAbs);
+        }
       } catch {
-        // ignore
+        // ignore secondary cleanup error
       }
     }
-    for (const ov of overwrittenFiles) {
-      try {
-        const bAbs = assertSafeTarget(backupDir, ov.backupRelPath);
-        const tAbs = assertSafeTarget(absRoot, ov.targetRelPath);
-        if (existsSync(bAbs)) writeAtomicSync(tAbs, readFileSync(bAbs, 'utf8'));
-      } catch {
-        // ignore
-      }
+    try {
+      rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // ignore
     }
     throw err;
   }
@@ -1051,8 +1404,10 @@ export function listHarnessMigrationBackups(sourceDir: string): HarnessMigration
 }
 
 /**
- * Transactionally rolls back a previously applied harness migration:
- * restores overwritten files byte-for-byte from backup and deletes newly created migrated files.
+ * Transactionally rolls back a previously applied harness migration with INTERVENING-EDIT PROTECTION:
+ * 1. Verifies EVERY created & overwritten file still matches its recorded `appliedDigests` SHA-256
+ *    and that every backup snapshot matches `previousSha256` BEFORE mutating anything (`409 MIGRATE_ROLLBACK_INTERVENING_EDIT`).
+ * 2. Applies restorations & removals atomically with full in-memory undo on partial failure.
  */
 export function rollbackHarnessMigration(input: {
   sourceDir: string;
@@ -1083,44 +1438,113 @@ export function rollbackHarnessMigration(input: {
     );
   }
 
-  const restoredFiles: string[] = [];
-  const removedFiles: string[] = [];
+  // Phase 1: Pre-flight validation — ZERO files modified until EVERY digest passes!
+  const modifiedPaths: string[] = [];
+  const appliedDigests = rec.appliedDigests ?? {};
+  const preRollbackBytes = new Map<string, string | null>();
+  const restorePayloads = new Map<string, string>();
 
   for (const ov of rec.overwrittenFiles) {
     const backupAbs = assertSafeTarget(backupDir, ov.backupRelPath);
     const targetAbs = assertSafeTarget(absRoot, ov.targetRelPath);
-    writeAtomicSync(targetAbs, readFileSync(backupAbs, 'utf8'));
-    restoredFiles.push(ov.targetRelPath);
+    if (!existsSync(backupAbs)) {
+      throw new HarnessMigrationError('MIGRATE_BACKUP_NOT_FOUND', `Backup file "${ov.backupRelPath}" missing.`, 409);
+    }
+    const backupContent = readFileSync(backupAbs, 'utf8');
+    if (sha256Text(backupContent) !== ov.previousSha256) {
+      throw new HarnessMigrationError('MIGRATE_BACKUP_NOT_FOUND', `Backup integrity mismatch for "${ov.targetRelPath}".`, 409);
+    }
+    restorePayloads.set(ov.targetRelPath, backupContent);
+
+    const expectedApplied = appliedDigests[ov.targetRelPath];
+    if (!expectedApplied || !/^[a-f0-9]{64}$/i.test(expectedApplied) || !existsSync(targetAbs)) {
+      modifiedPaths.push(ov.targetRelPath);
+    } else {
+      const liveContent = readFileSync(targetAbs, 'utf8');
+      preRollbackBytes.set(ov.targetRelPath, liveContent);
+      if (sha256Text(liveContent) !== expectedApplied) {
+        modifiedPaths.push(ov.targetRelPath);
+      }
+    }
   }
 
   for (const created of rec.createdFiles) {
     const targetAbs = assertSafeTarget(absRoot, created);
-    if (existsSync(targetAbs)) {
-      unlinkSync(targetAbs);
-      removedFiles.push(created);
+    const expectedApplied = appliedDigests[created];
+    if (!expectedApplied || !/^[a-f0-9]{64}$/i.test(expectedApplied)) {
+      modifiedPaths.push(created);
+    } else if (existsSync(targetAbs)) {
+      const liveContent = readFileSync(targetAbs, 'utf8');
+      preRollbackBytes.set(created, liveContent);
+      if (sha256Text(liveContent) !== expectedApplied) {
+        modifiedPaths.push(created);
+      }
+    } else {
+      modifiedPaths.push(created);
     }
   }
 
-  const rolledBackAt = new Date((input.nowMs ?? (() => Date.now()))()).toISOString();
-  rec.rolledBackAt = rolledBackAt;
-  rec.rolledBackBy = actor;
-  writeAtomicSync(manifestPath, `${JSON.stringify(rec, null, 2)}\n`);
+  if (modifiedPaths.length > 0) {
+    throw new HarnessMigrationError(
+      'MIGRATE_ROLLBACK_INTERVENING_EDIT',
+      `Refused rollback of "${backupId}": ${modifiedPaths.length} migrated file(s) were edited or removed after migration (${modifiedPaths.join(', ')}). Resolve manually to protect intervening edits.`,
+      409,
+      { modifiedPaths },
+    );
+  }
 
-  // Clean up empty migrated dir cleanly if nothing remains
-  const migratedAbs = join(absRoot, MIGRATED_SUBDIR);
+  // Phase 2: Atomic staged rollback with undo on partial failure
+  const restoredFiles: string[] = [];
+  const removedFiles: string[] = [];
+  const mutatedPaths: string[] = [];
+
   try {
-    if (existsSync(migratedAbs) && readdirSync(migratedAbs).length === 0) {
-      rmSync(migratedAbs, { recursive: true, force: true });
+    for (const ov of rec.overwrittenFiles) {
+      const targetAbs = assertSafeTarget(absRoot, ov.targetRelPath);
+      writeAtomicSync(targetAbs, restorePayloads.get(ov.targetRelPath)!);
+      restoredFiles.push(ov.targetRelPath);
+      mutatedPaths.push(ov.targetRelPath);
     }
-  } catch {
-    // ignore
-  }
 
-  return {
-    ok: true,
-    backupId,
-    restoredFiles: restoredFiles.sort(),
-    removedFiles: removedFiles.sort(),
-    rolledBackAt,
-  };
+    for (const created of rec.createdFiles) {
+      const targetAbs = assertSafeTarget(absRoot, created);
+      if (existsSync(targetAbs)) {
+        unlinkSync(targetAbs);
+        removedFiles.push(created);
+        mutatedPaths.push(created);
+        // Clean empty parent directories under agent-os/training/skills/<slug> if empty
+        try {
+          const parent = dirname(targetAbs);
+          if (existsSync(parent) && readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const rolledBackAt = new Date((input.nowMs ?? (() => Date.now()))()).toISOString();
+    rec.rolledBackAt = rolledBackAt;
+    rec.rolledBackBy = actor;
+    writeAtomicSync(manifestPath, `${JSON.stringify(rec, null, 2)}\n`, 0o700);
+
+    return {
+      ok: true,
+      backupId,
+      restoredFiles: restoredFiles.sort(),
+      removedFiles: removedFiles.sort(),
+      rolledBackAt,
+    };
+  } catch (err) {
+    // Undo any partial rollback writes before rethrowing
+    for (const rel of mutatedPaths) {
+      try {
+        const prev = preRollbackBytes.get(rel);
+        const abs = assertSafeTarget(absRoot, rel);
+        if (typeof prev === 'string') writeAtomicSync(abs, prev);
+      } catch {
+        // ignore secondary undo error
+      }
+    }
+    throw err;
+  }
 }

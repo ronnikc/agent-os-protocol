@@ -2,12 +2,13 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 46 Sprint 46.0.4 (T18) — One-Click Harness Migration UI (`agent-os migrate`).
+ * Phase 46 Sprint 46.0.4 (T18) + Sprint 46.0.5 Hardened — One-Click Harness Migration UI (`agent-os migrate`).
  *
  * Scans CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md,
- * GEMINI.md, MCP manifests, and custom skills/commands/agents.
- * Shows full diff preview, excluded secrets, disabled MCP servers pending review, explicit
- * human approval gate pinned to `previewDigestSha256`, safe conflict handling, and 1-click rollback.
+ * GEMINI.md, MCP manifests, and custom skills/commands/agents directly into real Agent OS workflows
+ * (draft skills, draft agents, workspace instructions, disabled review-only commands & MCP configs).
+ * Renders full collapsible diff previews, excluded secrets, disabled MCP server specs, explicit
+ * human approval gate pinned to `previewDigestSha256`, safe conflict handling, and intervening-edit-protected rollback.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -67,8 +68,8 @@ export function HarnessMigratePanel() {
   }, [conflictPolicy]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(conflictPolicy);
+  }, [conflictPolicy, load]);
 
   const handleApply = async () => {
     if (!preview || !approved) return;
@@ -93,8 +94,8 @@ export function HarnessMigratePanel() {
       });
       setStatusMsg(
         res.idempotentNoOp
-          ? 'Already up to date (idempotent no-op, 0 files written).'
-          : `Migrated ${res.writtenFiles.length} file(s) with backup ${res.backupId} (${res.excludedSecretsCount} secrets excluded, autoExecuted=false).`,
+          ? '✓ Already up to date (idempotent no-op, 0 files written).'
+          : `✓ Migrated ${res.writtenFiles.length} file(s) into Agent OS workflows with confidential backup ${res.backupId} (${res.excludedSecretsCount} secrets excluded, autoExecuted=false).`,
       );
       await load(conflictPolicy);
     } catch (err) {
@@ -113,7 +114,7 @@ export function HarnessMigratePanel() {
         method: 'POST',
         body: JSON.stringify({ backupId, actor: 'desktop-operator' }),
       });
-      setStatusMsg(`Rolled back ${backupId}: restored ${res.restoredFiles.length} file(s), removed ${res.removedFiles.length} migrated file(s).`);
+      setStatusMsg(`✓ Rolled back ${backupId}: restored ${res.restoredFiles.length} file(s), removed ${res.removedFiles.length} migrated file(s).`);
       await load(conflictPolicy);
     } catch (err) {
       setErrorMsg(extractErrorMessage(err));
@@ -126,9 +127,11 @@ export function HarnessMigratePanel() {
     <section className="wb-panel rounded-xl border p-5 space-y-4" data-testid="harness-migrate-panel">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold">One-Click Harness Migration (`agent-os migrate`)</h3>
+          <h3 className="text-base font-semibold">
+            One-Click Harness Migration (<code>agent-os migrate</code>)
+          </h3>
           <p className="wb-muted mt-1 text-xs">
-            Import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP JSON manifests, and custom skills/commands with diff preview and transactional rollback. Secrets are never imported, commands/MCP servers are never auto-executed, and third-party subscriptions do not transfer.
+            Import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP manifests, and custom skills/commands directly into Agent OS draft skills, draft agents, instructions, and disabled pending-review MCP configs. Secrets, separated CLI creds, and URL creds are excluded fail-closed; third-party subscriptions never transfer.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -136,11 +139,7 @@ export function HarnessMigratePanel() {
             className="wb-input text-xs"
             aria-label="Conflict policy"
             value={conflictPolicy}
-            onChange={(e) => {
-              const next = e.target.value as 'skip' | 'backup-and-overwrite' | 'fail-on-conflict';
-              setConflictPolicy(next);
-              void load(next);
-            }}
+            onChange={(e) => setConflictPolicy(e.target.value as 'skip' | 'backup-and-overwrite' | 'fail-on-conflict')}
           >
             <option value="skip">Conflict: skip existing</option>
             <option value="backup-and-overwrite">Conflict: backup &amp; overwrite</option>
@@ -153,13 +152,13 @@ export function HarnessMigratePanel() {
       </div>
 
       {statusMsg && (
-        <div role="status" className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+        <div role="status" className="wb-alert wb-alert-success">
           {statusMsg}
         </div>
       )}
       {errorMsg && (
-        <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-          {errorMsg}
+        <div role="alert" className="wb-alert wb-alert-danger">
+          ✕ {errorMsg}
         </div>
       )}
 
@@ -184,16 +183,46 @@ export function HarnessMigratePanel() {
             </div>
           </div>
 
-          <div className="wb-panel-alt rounded-lg border p-3 space-y-1 font-mono text-[11px]">
+          <div className="wb-panel-alt rounded-lg border p-3 space-y-2 font-mono text-[11px]">
             <div>Preview Digest: {preview.previewDigestSha256.slice(0, 16)}… · autoExecuted=false · entitlementsTransferred=false</div>
-            {preview.plannedFiles.map((f) => (
-              <div key={f.targetRelPath} className="wb-muted">
-                [{f.kind}] {f.targetRelPath}
-              </div>
-            ))}
+            {preview.plannedFiles.length > 0 && (
+              <details open>
+                <summary className="cursor-pointer font-semibold">Planned File Diffs ({preview.plannedFiles.length})</summary>
+                <div className="mt-2 max-h-56 overflow-auto space-y-2 text-[10px]">
+                  {preview.plannedFiles.map((f) => (
+                    <div key={f.targetRelPath} className="rounded border p-2">
+                      <div className="font-semibold">[{f.kind}] {f.targetRelPath}</div>
+                      {f.diffPreview && <pre className="mt-1 whitespace-pre-wrap opacity-85">{f.diffPreview}</pre>}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+            {preview.excludedSecrets.length > 0 && (
+              <details>
+                <summary className="cursor-pointer wb-text-warn">⚠ Excluded Secrets &amp; Redacted Locations ({preview.excludedSecrets.length})</summary>
+                <ul className="mt-1 list-disc pl-5 text-[10px]">
+                  {preview.excludedSecrets.map((s, i) => (
+                    <li key={`${s.sourcePath}:${s.fieldOrLine}:${i}`}>{s.sourcePath} ({s.fieldOrLine}): {s.reason}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {preview.mcpServers.length > 0 && (
+              <details>
+                <summary className="cursor-pointer">Disabled Pending-Review MCP Servers ({preview.mcpServers.length})</summary>
+                <ul className="mt-1 list-disc pl-5 text-[10px]">
+                  {preview.mcpServers.map((m) => (
+                    <li key={`${m.name}:${m.sourcePath}`}>
+                      {m.name} ({m.transport}) · enabled=false · reviewRequired=true · env vars: {m.requiredEnvVarNames.join(', ') || 'none'}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {preview.unsupportedItems.length > 0 && (
-              <div className="text-amber-300">
-                Unsupported/skipped items: {preview.unsupportedItems.map((u) => `${u.sourcePath} (${u.reason})`).join('; ')}
+              <div className="wb-text-warn">
+                ⚠ Unsupported/skipped items: {preview.unsupportedItems.map((u) => `${u.sourcePath} (${u.reason})`).join('; ')}
               </div>
             )}
           </div>
@@ -201,7 +230,7 @@ export function HarnessMigratePanel() {
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5">
               <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
-              I reviewed this diff preview and approve writing migrated files (secrets excluded, zero auto-execution)
+              I reviewed the diff preview above and approve importing into Agent OS workflows (secrets excluded, zero auto-execution)
             </label>
             <button
               type="button"
@@ -211,20 +240,21 @@ export function HarnessMigratePanel() {
             >
               Apply Approved Migration
             </button>
+            {preview.changesCount === 0 && <span className="wb-muted text-[11px]">Workspace is already up to date (0 planned changes).</span>}
           </div>
         </div>
       )}
 
       {backups.length > 0 && (
         <div className="wb-panel-alt rounded-lg border p-3 space-y-2 text-xs">
-          <div className="font-semibold">Transactional Migration Backups &amp; Rollback</div>
+          <h4 className="font-semibold">Confidential Migration Backups &amp; Intervening-Edit-Protected Rollback</h4>
           {backups.map((b) => (
             <div key={b.backupId} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[11px]">
               <span>
                 {b.backupId} · created {b.createdFiles.length} / overwritten {b.overwrittenFiles.length} · {b.rolledBackAt ? `rolled back ${b.rolledBackAt}` : 'active'}
               </span>
               {!b.rolledBackAt && (
-                <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void handleRollback(b.backupId)}>
+                <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRollback(b.backupId)}>
                   Rollback Migration
                 </button>
               )}

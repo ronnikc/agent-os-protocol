@@ -19,7 +19,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { computeSimpleDiff, redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
 export const DEFAULT_IGNORED_DIRS = new Set([
@@ -121,7 +121,7 @@ export function assertInsideRoot(rootDir: string, relPath: string): string {
   const absRoot = resolve(rootDir);
   const absTarget = resolve(absRoot, normalized);
   const rel = relative(absRoot, absTarget);
-  if (!rel || rel.startsWith('..') || rel.includes(`..${sep}`)) {
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../')) {
     throw new Error(`Resolved path escapes root: ${relPath}`);
   }
   return absTarget;
