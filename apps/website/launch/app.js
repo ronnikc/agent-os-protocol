@@ -21,6 +21,8 @@ import {
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
+  subscribeLiveWalletChanges,
+  syncLiveWalletAccounts,
   unlockGlobalDevicePasskey,
 } from '/shared/wallet-session.js?v=6.0.0-wc3';
 
@@ -1773,9 +1775,18 @@ async function runLiveOrderComposer({ dryRun = false } = {}) {
   if (execBtn) execBtn.disabled = true;
 
   try {
+    await syncLiveWalletAccounts();
+    const liveSaved = readGlobalWalletSession();
     const linkedWalletForRail = launcherState.wallets.find(
       (w) => String(w.chain || '').toLowerCase() === String(rail.chain || '').toLowerCase(),
     );
+    const preferredPayerForRail = String(rail.chain || '').startsWith('ccd:')
+      ? liveSaved.concordiumAddress || linkedWalletForRail?.address || launcherState.ownerAddress || ''
+      : String(rail.chain || '').startsWith('eip155:')
+        ? liveSaved.evmAddress || linkedWalletForRail?.address || ''
+        : String(rail.chain || '').startsWith('solana:')
+          ? liveSaved.solanaAddress || linkedWalletForRail?.address || ''
+          : linkedWalletForRail?.address || '';
     const outcome = await executeLivePaidX402Service({
       lobbyOrigin: LOBBY_API_BASE,
       slug: svc.serviceSlug,
@@ -1783,7 +1794,7 @@ async function runLiveOrderComposer({ dryRun = false } = {}) {
       selectedAsset: rail.asset,
       expectedAmountDisplay: rail.amountDisplay,
       expectedPayTo: rail.payTo,
-      expectedPayer: linkedWalletForRail?.address || (String(rail.chain || '').startsWith('ccd:') ? launcherState.ownerAddress || undefined : undefined),
+      preferredAccount: preferredPayerForRail,
       input,
       onStatus: (msg) => {
         if (statusEl) statusEl.textContent = msg;
@@ -2435,52 +2446,77 @@ function initLauncher() {
   setTimeout(() => detectConcordiumExtension(true), 500);
   setTimeout(() => detectConcordiumExtension(true), 1500);
 
-  // Helper to hydrate launcherState from silent auto-reconnect or WebAuthn Passkey unlock
+  // Helper to hydrate or live-update launcherState from auto-reconnect, Passkey unlock, or wallet account switch
   function applyRestoredGlobalWallets(session, sourceLabel) {
-    let added = 0;
-    if (session.concordiumAddress && !launcherState.wallets.some((w) => w.family === 'concordium')) {
-      launcherState.ownerAddress = session.concordiumAddress;
-      launcherState.ownerDid = session.concordiumDid || `did:ccd:mainnet:${session.concordiumAddress}`;
-      launcherState.network = 'mainnet';
-      launcherState.wallets.unshift({
-        family: 'concordium',
-        chain: 'ccd:mainnet',
-        networkName: 'Concordium Mainnet',
-        walletName: 'Concordium Wallet',
-        label: 'Concordium Mainnet',
-        address: session.concordiumAddress,
-        primary: true,
-        proofSigned: false,
-      });
-      added++;
+    let changed = 0;
+    if (session.concordiumAddress) {
+      const existingCcd = launcherState.wallets.find((w) => w.family === 'concordium');
+      if (!existingCcd) {
+        launcherState.ownerAddress = session.concordiumAddress;
+        launcherState.ownerDid = session.concordiumDid || `did:ccd:mainnet:${session.concordiumAddress}`;
+        launcherState.network = 'mainnet';
+        launcherState.isDemoIdentity = false;
+        launcherState.wallets.unshift({
+          family: 'concordium',
+          chain: 'ccd:mainnet',
+          networkName: 'Concordium Mainnet',
+          walletName: 'Concordium Wallet',
+          label: 'Concordium Mainnet',
+          address: session.concordiumAddress,
+          primary: true,
+          proofSigned: false,
+        });
+        changed++;
+      } else if (existingCcd.address !== session.concordiumAddress) {
+        existingCcd.address = session.concordiumAddress;
+        existingCcd.proofSigned = false;
+        launcherState.ownerAddress = session.concordiumAddress;
+        launcherState.ownerDid = session.concordiumDid || `did:ccd:mainnet:${session.concordiumAddress}`;
+        launcherState.isDemoIdentity = false;
+        changed++;
+      }
     }
-    if (session.evmAddress && !launcherState.wallets.some((w) => w.family === 'evm')) {
+    if (session.evmAddress) {
       const chainNum = session.evmChainId ? parseInt(session.evmChainId, 16) || 1 : 1;
       const caip = `eip155:${chainNum}`;
-      launcherState.wallets.push({
-        family: 'evm',
-        chain: caip,
-        networkName: getNetworkDisplayName(caip),
-        walletName: 'EVM Wallet',
-        label: getNetworkDisplayName(caip),
-        address: session.evmAddress,
-        primary: false,
-      });
-      added++;
+      const existingEvm = launcherState.wallets.find((w) => w.family === 'evm');
+      if (!existingEvm) {
+        launcherState.wallets.push({
+          family: 'evm',
+          chain: caip,
+          networkName: getNetworkDisplayName(caip),
+          walletName: 'EVM Wallet',
+          label: getNetworkDisplayName(caip),
+          address: session.evmAddress,
+          primary: false,
+        });
+        changed++;
+      } else if (String(existingEvm.address || '').toLowerCase() !== session.evmAddress.toLowerCase()) {
+        existingEvm.address = session.evmAddress;
+        existingEvm.chain = caip;
+        existingEvm.networkName = getNetworkDisplayName(caip);
+        changed++;
+      }
     }
-    if (session.solanaAddress && !launcherState.wallets.some((w) => w.family === 'solana')) {
-      launcherState.wallets.push({
-        family: 'solana',
-        chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
-        networkName: 'Solana Mainnet',
-        walletName: 'Solana Wallet',
-        label: 'Solana Mainnet',
-        address: session.solanaAddress,
-        primary: false,
-      });
-      added++;
+    if (session.solanaAddress) {
+      const existingSol = launcherState.wallets.find((w) => w.family === 'solana');
+      if (!existingSol) {
+        launcherState.wallets.push({
+          family: 'solana',
+          chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+          networkName: 'Solana Mainnet',
+          walletName: 'Solana Wallet',
+          label: 'Solana Mainnet',
+          address: session.solanaAddress,
+          primary: false,
+        });
+        changed++;
+      } else if (existingSol.address !== session.solanaAddress) {
+        existingSol.address = session.solanaAddress;
+        changed++;
+      }
     }
-    if (added > 0) {
+    if (changed > 0) {
       renderWallets();
       renderMintPanel();
       updateBudgetAndStepperUi();
@@ -2491,6 +2527,22 @@ function initLauncher() {
       }
     }
   }
+
+  // React immediately when the user switches active accounts in Concordium / EVM / Solana Wallet
+  subscribeLiveWalletChanges((ev) => {
+    const session = ev?.session || readGlobalWalletSession();
+    if (ev?.family === 'concordium' && !session.concordiumAddress && !launcherState.isDemoIdentity) {
+      launcherState.wallets = launcherState.wallets.filter((w) => w.family !== 'concordium');
+      launcherState.ownerAddress = '';
+      launcherState.ownerDid = '';
+      renderWallets();
+      renderMintPanel();
+      updateBudgetAndStepperUi();
+      setStep1Feedback('Concordium wallet disconnected. Select or reconnect an account in your wallet.');
+      return;
+    }
+    applyRestoredGlobalWallets(session, 'Synced switched wallet account');
+  });
 
   // Silently auto-reconnect already-authorized wallets (shared with /marketplace/, zero popups!)
   void silentReconnectWallets().then((session) => {

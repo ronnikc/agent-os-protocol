@@ -2358,6 +2358,84 @@ function init() {
   }
   window.connectConcordiumWallet = connectConcordiumWallet;
 
+  // React immediately when the user switches or disconnects the active account in Concordium Browser Wallet
+  let _lobbyCcdProviderBound = null;
+  function bindLobbyConcordiumAccountEvents() {
+    const provider = window.concordium;
+    if (!provider || provider === _lobbyCcdProviderBound || typeof provider.on !== 'function') return;
+    _lobbyCcdProviderBound = provider;
+    const normalizeAddr = (raw) => {
+      const s = typeof raw === 'string' ? raw.trim() : String(raw?.address || '').trim();
+      return s.includes(':') ? s.split(':').pop().trim() : s;
+    };
+    const applySwitchedAccount = async (rawAcc) => {
+      const nextAddr = normalizeAddr(rawAcc);
+      if (!nextAddr) {
+        if (!state.wallet.connected) return;
+        state.wallet.connected = false;
+        state.wallet.address = null;
+        state.wallet.balance = null;
+        state.session = { token: null, identityRef: null, lobbyId: null };
+        persistSession();
+        const statusEl = document.getElementById('hosted-signin-status');
+        if (statusEl) statusEl.textContent = 'Concordium wallet disconnected.';
+        updateWalletUI();
+        return;
+      }
+      if (state.wallet.connected && state.wallet.address === nextAddr) return;
+      state.wallet.connected = true;
+      state.wallet.address = nextAddr;
+      state.wallet.balance = null;
+      if (state.session.identityRef !== `did:ccd:${CCD_NETWORK}:${nextAddr}`) {
+        state.session = { token: null, identityRef: null, lobbyId: null };
+        persistSession();
+      }
+      const statusEl = document.getElementById('hosted-signin-status');
+      if (statusEl) {
+        statusEl.textContent = `Switched wallet to ${nextAddr.slice(0, 6)}…${nextAddr.slice(-4)} — sign in if owner controls are needed.`;
+      }
+      updateWalletUI();
+      try {
+        const balanceCcd = await fetchWalletBalance(provider, nextAddr);
+        if (state.wallet.address === nextAddr) {
+          state.wallet.balance = balanceCcd;
+          updateWalletUI();
+        }
+      } catch {}
+    };
+    try {
+      provider.on('accountChanged', (acc) => { void applySwitchedAccount(acc); });
+      provider.on('accountDisconnected', () => { void applySwitchedAccount(''); });
+    } catch {}
+  }
+  bindLobbyConcordiumAccountEvents();
+  window.addEventListener('concordium#initialized', bindLobbyConcordiumAccountEvents);
+  window.addEventListener('focus', () => {
+    bindLobbyConcordiumAccountEvents();
+    const provider = window.concordium;
+    if (!state.wallet.connected || !provider || typeof provider.getMostRecentlySelectedAccount !== 'function') return;
+    void provider.getMostRecentlySelectedAccount().then(async (rawAcc) => {
+      const s = typeof rawAcc === 'string' ? rawAcc.trim() : String(rawAcc?.address || '').trim();
+      const nextAddr = s.includes(':') ? s.split(':').pop().trim() : s;
+      if (nextAddr && nextAddr !== state.wallet.address) {
+        state.wallet.address = nextAddr;
+        state.wallet.balance = null;
+        if (state.session.identityRef !== `did:ccd:${CCD_NETWORK}:${nextAddr}`) {
+          state.session = { token: null, identityRef: null, lobbyId: null };
+          persistSession();
+        }
+        updateWalletUI();
+        try {
+          const bal = await fetchWalletBalance(provider, nextAddr);
+          if (state.wallet.address === nextAddr) {
+            state.wallet.balance = bal;
+            updateWalletUI();
+          }
+        } catch {}
+      }
+    }).catch(() => {});
+  });
+
   const btnConnectWallet = document.getElementById('btn-connect-wallet');
   if (btnConnectWallet) {
     btnConnectWallet.addEventListener('click', connectConcordiumWallet);

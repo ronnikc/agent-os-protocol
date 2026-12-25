@@ -89,13 +89,16 @@ export async function signInWithConcordiumWallet(lobbyId, onStatus) {
     throw new Error('Concordium Browser Wallet extension was not detected. Install it or sign in with a registered Passkey.');
   }
   onStatus('Connecting Concordium Wallet…');
-  let address = '';
-  if (typeof provider.getMostRecentlySelectedAccount === 'function') {
-    address = (await provider.getMostRecentlySelectedAccount().catch(() => '')) || '';
+  let rawAddress = null;
+  if (typeof provider.connect === 'function') {
+    rawAddress = await provider.connect().catch(() => null);
   }
-  if (!address && typeof provider.connect === 'function') {
-    address = (await provider.connect()) || '';
+  if (!rawAddress && typeof provider.getMostRecentlySelectedAccount === 'function') {
+    rawAddress = await provider.getMostRecentlySelectedAccount().catch(() => null);
   }
+  const address = typeof rawAddress === 'string'
+    ? rawAddress.trim()
+    : String(rawAddress?.address || '').trim();
   if (!address) {
     throw new Error('Wallet connection was cancelled or returned no account.');
   }

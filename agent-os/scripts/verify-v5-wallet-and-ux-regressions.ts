@@ -1845,6 +1845,156 @@ function testMobileCssRegressions(): void {
   console.log('  [PASS] V5-P1-04 & P2: Lobby mobile + intermediate-width CSS, Launch download/pack init safety & enlarged mobile stepper touch targets verified');
 }
 
+// ---------------------------------------------------------------------------
+// 4. Live Wallet Account-Switch Sync Regression (Concordium / EVM / Solana / Lobby)
+// ---------------------------------------------------------------------------
+async function testLiveWalletAccountSwitchSync(tempDir: string): Promise<void> {
+  const acctA = '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
+  const acctB = '3rXL5NGNzTcHAKNesUJMgXDuawV3YEQ2gevXaHLwAPTFhb7Krq';
+  const acctC = '3kBxW111111111111111111111111111111111111111111111';
+  const evmA = '0x1111111111111111111111111111111111111111';
+  const evmB = '0x2222222222222222222222222222222222222222';
+
+  const ccdHandlers: Record<string, Array<(arg?: any) => void>> = {};
+  const ethHandlers: Record<string, Array<(arg?: any) => void>> = {};
+  const winListeners: Record<string, Array<(ev: any) => void>> = {};
+  let activeCcd = acctA;
+  let activeEvm = evmA;
+
+  const localStore = new Map<string, string>();
+  const sessStore = new Map<string, string>();
+  const makeStore = (m: Map<string, string>) => ({
+    getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+    setItem: (k: string, v: string) => { m.set(k, String(v)); },
+    removeItem: (k: string) => { m.delete(k); },
+    clear: () => { m.clear(); },
+  });
+
+  const prevWin = (globalThis as any).window;
+  const prevDoc = (globalThis as any).document;
+  const prevLS = (globalThis as any).localStorage;
+  const prevSS = (globalThis as any).sessionStorage;
+  const prevCustomEvent = (globalThis as any).CustomEvent;
+
+  (globalThis as any).localStorage = makeStore(localStore);
+  (globalThis as any).sessionStorage = makeStore(sessStore);
+  if (typeof (globalThis as any).CustomEvent !== 'function') {
+    (globalThis as any).CustomEvent = class FakeCustomEvent {
+      type: string;
+      detail: any;
+      constructor(type: string, opts?: { detail?: any }) {
+        this.type = type;
+        this.detail = opts?.detail;
+      }
+    };
+  }
+  (globalThis as any).document = {
+    visibilityState: 'visible',
+    addEventListener: () => {},
+  };
+  (globalThis as any).window = {
+    location: { origin: 'https://agent-os-protocol.com', hostname: 'agent-os-protocol.com' },
+    concordium: {
+      getMostRecentlySelectedAccount: async () => activeCcd,
+      on: (ev: string, fn: (arg?: any) => void) => {
+        (ccdHandlers[ev] ??= []).push(fn);
+      },
+    },
+    ethereum: {
+      request: async ({ method }: { method: string }) =>
+        method === 'eth_accounts' ? (activeEvm ? [activeEvm] : []) : '0x1',
+      on: (ev: string, fn: (arg?: any) => void) => {
+        (ethHandlers[ev] ??= []).push(fn);
+      },
+    },
+    addEventListener: (type: string, fn: (ev: any) => void) => {
+      (winListeners[type] ??= []).push(fn);
+    },
+    removeEventListener: (type: string, fn: (ev: any) => void) => {
+      winListeners[type] = (winListeners[type] ?? []).filter((f) => f !== fn);
+    },
+    dispatchEvent: (ev: any) => {
+      for (const fn of winListeners[ev.type] ?? []) fn(ev);
+      return true;
+    },
+  };
+
+  try {
+    // Copy wallet-session.js + stub concordium-mobile-wc.js into tempDir so dynamic import runs fresh
+    const wsSrc = readFileSync(join(ROOT, 'apps/website/shared/wallet-session.js'), 'utf8')
+      .replace('./concordium-mobile-wc.js?v=6.0.0-wc3', './concordium-mobile-wc.stub.mjs');
+    writeFileSync(
+      join(tempDir, 'concordium-mobile-wc.stub.mjs'),
+      'export const concordiumChainId = (n) => n; export const getActiveConcordiumMobileConnector = () => null; export const restoreConcordiumMobileSession = async () => null;\n',
+      'utf8',
+    );
+    const modPath = join(tempDir, 'wallet-session-live-test.mjs');
+    writeFileSync(modPath, wsSrc, 'utf8');
+    const mod = await import(`${pathToFileURL(modPath).href}?t=${Date.now()}`);
+
+    const events: any[] = [];
+    const unsub = mod.subscribeLiveWalletChanges((detail: any) => events.push(detail));
+
+    // 1. Initial reconnect picks up Account A & save seller token for Account A
+    const init = await mod.silentReconnectWallets();
+    assert.equal(init.concordiumAddress, acctA);
+    assert.equal(init.evmAddress, evmA);
+    mod.saveSellerSessionToken({ account: acctA, token: 'tok-acct-a', identityRef: `did:ccd:mainnet:${acctA}` });
+    assert.equal(mod.readSellerSessionToken(acctA), 'tok-acct-a');
+
+    // 2. User switches active account in Concordium Wallet to Account B -> immediate event + token eviction!
+    activeCcd = acctB;
+    for (const fn of ccdHandlers.accountChanged ?? []) fn(acctB);
+    assert.equal(mod.readGlobalWalletSession().concordiumAddress, acctB);
+    assert.equal(mod.readGlobalWalletSession().concordiumDid, `did:ccd:mainnet:${acctB}`);
+    assert.equal(mod.readSellerSessionToken(acctA), '', 'Stale seller session token for previous account must be evicted');
+    assert.ok(events.some((e) => e.family === 'concordium' && e.previousAddress === acctA && e.address === acctB));
+
+    // 3. Out-of-band switch (no event emitted, e.g. extension switched while popup/tab unfocused) -> syncLiveWalletAccounts catches it!
+    activeCcd = acctC;
+    const synced = await mod.syncLiveWalletAccounts();
+    assert.equal(synced.session.concordiumAddress, acctC);
+    assert.equal(mod.readGlobalWalletSession().concordiumAddress, acctC);
+
+    // 4. EVM account switch immediately registers
+    activeEvm = evmB;
+    for (const fn of ethHandlers.accountsChanged ?? []) fn([evmB]);
+    assert.equal(mod.readGlobalWalletSession().evmAddress, evmB);
+
+    // 5. Concordium disconnect clears stale account cleanly
+    for (const fn of ccdHandlers.accountDisconnected ?? []) fn();
+    assert.equal(mod.readGlobalWalletSession().concordiumAddress, '');
+    assert.equal(mod.readGlobalWalletSession().concordiumDid, '');
+    unsub();
+  } finally {
+    (globalThis as any).window = prevWin;
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).localStorage = prevLS;
+    (globalThis as any).sessionStorage = prevSS;
+    (globalThis as any).CustomEvent = prevCustomEvent;
+  }
+
+  // Static contract checks across all surfaces
+  const servicesJs = readFileSync(join(ROOT, 'apps/website/services/app.js'), 'utf8');
+  const marketJs = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
+  const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+  const wcJs = readFileSync(join(ROOT, 'apps/website/shared/concordium-mobile-wc.js'), 'utf8');
+  const lobbyJs = readFileSync(join(ROOT, 'apps/lobby-web/app.js'), 'utf8');
+  const hostedAuthJs = readFileSync(join(ROOT, 'apps/lobby-web/panel/hosted-auth.js'), 'utf8');
+
+  assert.ok(servicesJs.includes('subscribeLiveWalletChanges') && servicesJs.includes('syncLiveWalletAccounts'), 'services/app.js must sync live wallet accounts');
+  assert.ok(!servicesJs.includes('expectedPayer: expectedPayerForRail'), 'services/app.js must not lock checkout to a stale localStorage expectedPayer');
+  assert.ok(marketJs.includes('subscribeLiveWalletChanges'), 'marketplace/app.js must subscribe to live wallet changes');
+  assert.ok(launchJs.includes('subscribeLiveWalletChanges') && launchJs.includes('syncLiveWalletAccounts'), 'launch/app.js must sync live wallet changes');
+  assert.ok(wcJs.includes("['session_delete', 'session_expire']") && wcJs.includes("['session_update', 'session_event']"), 'WalletConnect must not permanently retire topic on account switch');
+  assert.ok(lobbyJs.includes("provider.on('accountChanged'") && lobbyJs.includes("provider.on('accountDisconnected'"), 'Lobby must react to Concordium accountChanged / accountDisconnected');
+  const connectPos = hostedAuthJs.indexOf("typeof provider.connect === 'function'");
+  const recentPos = hostedAuthJs.indexOf("typeof provider.getMostRecentlySelectedAccount === 'function'");
+  assert.ok(connectPos > 0 && recentPos > connectPos, 'Hosted Panel sign-in must call provider.connect() before getMostRecentlySelectedAccount()');
+
+  console.log('  [PASS] Live Wallet Account-Switch Sync: Concordium/EVM accountChanged, out-of-band focus sync, stale token eviction, WalletConnect update & cross-surface hooks verified');
+}
+
 async function main(): Promise<void> {
   console.log('\n=== PR #653 Release-Review Regression Suite (P0 Wallet Lock/Staging + P1 UX) ===');
   const tempDir = mkdtempSync(join(tmpdir(), 'aos-v5-reg-'));
@@ -1852,6 +2002,7 @@ async function main(): Promise<void> {
     await testWalletSignerP0AndP1(tempDir);
     await testMarketplaceP1Regressions(tempDir);
     testMobileCssRegressions();
+    await testLiveWalletAccountSwitchSync(tempDir);
     assert.deepEqual(reviewFailures, [], 'PR #654 behavioral regressions');
     console.log('\nAll PR #653 P0 & P1 release-review regression checks passed cleanly.\n');
   } finally {
