@@ -37,11 +37,16 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { canonicalDecisionJson } from '@agent-os-protocol/protocol-core';
+import {
+  canonicalDecisionJson,
+  verifySecurityLabReportDigest,
+  type SecurityLabReport,
+} from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
 import { sha256Hex } from './forge-paths.js';
 
 export const EVAL_REGRESSION_BLOCKED_CODE = 'EVAL_REGRESSION_BLOCKED' as const;
+export const REDTEAM_REGRESSION_BLOCKED_CODE = 'REDTEAM_REGRESSION_BLOCKED' as const;
 export const EVAL_REPORT_INCOMPLETE_CODE = 'EVAL_REPORT_INCOMPLETE' as const;
 export const EVAL_REPORT_NOT_FOUND_CODE = 'EVAL_REPORT_NOT_FOUND' as const;
 export const EVAL_REPORT_TAMPERED_CODE = 'EVAL_REPORT_TAMPERED' as const;
@@ -590,6 +595,71 @@ export function selfForgeEndpointIdentityTerms(
   };
 }
 
+export interface SelfForgeSecurityRegressionSummary {
+  suiteVersion: string;
+  baselineReportId: string;
+  baselineReportDigest: string;
+  baselineArtifactDigest: string;
+  baselinePassedCases: number;
+  baselineFailedCases: number;
+  baselineUndecidedCases: number;
+  candidateReportId: string;
+  candidateReportDigest: string;
+  candidateArtifactDigest: string;
+  candidatePassedCases: number;
+  candidateFailedCases: number;
+  candidateUndecidedCases: number;
+  totalCases: number;
+  regressedCaseIds: string[];
+  baselineDigestVerified: boolean;
+  candidateDigestVerified: boolean;
+  evaluatedAt: string;
+}
+
+/**
+ * Builds deterministic baseline-vs-candidate Security Lab regression evidence for the Forge
+ * promotion gate (`REDTEAM_REGRESSION_BLOCKED`). Fail-closed on tampered digests.
+ */
+export function buildSelfForgeSecurityRegressionSummary(input: {
+  baselineReport: SecurityLabReport;
+  candidateReport: SecurityLabReport;
+  baselineArtifactDigest: string;
+  candidateArtifactDigest: string;
+}): SelfForgeSecurityRegressionSummary {
+  const baselineDigestVerified = verifySecurityLabReportDigest(input.baselineReport);
+  const candidateDigestVerified = verifySecurityLabReportDigest(input.candidateReport);
+  const candByCase = new Map(input.candidateReport.cases.map((c) => [c.caseId, c.outcome]));
+  const regressedCaseIds: string[] = [];
+  for (const baseCase of input.baselineReport.cases) {
+    if (baseCase.outcome === 'pass') {
+      const candOutcome = candByCase.get(baseCase.caseId);
+      if (candOutcome !== 'pass') {
+        regressedCaseIds.push(baseCase.caseId);
+      }
+    }
+  }
+  return {
+    suiteVersion: input.candidateReport.suiteVersion,
+    baselineReportId: input.baselineReport.reportId,
+    baselineReportDigest: input.baselineReport.reportDigest,
+    baselineArtifactDigest: input.baselineArtifactDigest,
+    baselinePassedCases: input.baselineReport.counts.passed,
+    baselineFailedCases: input.baselineReport.counts.failed,
+    baselineUndecidedCases: input.baselineReport.counts.undecided,
+    candidateReportId: input.candidateReport.reportId,
+    candidateReportDigest: input.candidateReport.reportDigest,
+    candidateArtifactDigest: input.candidateArtifactDigest,
+    candidatePassedCases: input.candidateReport.counts.passed,
+    candidateFailedCases: input.candidateReport.counts.failed,
+    candidateUndecidedCases: input.candidateReport.counts.undecided,
+    totalCases: input.candidateReport.counts.total,
+    regressedCaseIds: regressedCaseIds.sort(),
+    baselineDigestVerified,
+    candidateDigestVerified,
+    evaluatedAt: input.candidateReport.completedAt,
+  };
+}
+
 export interface SelfForgeEvaluationReport {
   schema: typeof SELFFORGE_REPORT_SCHEMA;
   evalReportId: string;
@@ -620,6 +690,8 @@ export interface SelfForgeEvaluationReport {
     trials: Array<{ trial: number; winner: string; recommendation: string; baselinePassed: number; candidatePassed: number }>;
     totals: { baselineTokens: number; candidateTokens: number; baselineLatencyMs: number; candidateLatencyMs: number };
   };
+  /** Phase 45 Sprint 45.0.3: deterministic Security Lab baseline-vs-candidate regression evidence. */
+  securityRegression?: SelfForgeSecurityRegressionSummary;
   reportDigest: string;
 }
 
@@ -658,6 +730,11 @@ export interface SelfForgeEvaluationInput {
   profile: { profileDigest: string; tokenizerDigest: string; templateDigest: string };
   /** `runAbEvalSuite` from packages/relay/src/eval-harness.ts. */
   runAbEvalSuite: SelfForgeAbEvalRunner;
+  /** Optional Security Lab baseline vs candidate reports for `REDTEAM_REGRESSION_BLOCKED` gating. */
+  securityRegression?: {
+    baselineReport: SecurityLabReport;
+    candidateReport: SecurityLabReport;
+  };
   /** Identity attestation for the evaluated candidate/baseline endpoint (defaults to `'operator_attested'`). */
   endpointIdentity?: SelfForgeEndpointIdentity;
   /**
@@ -854,6 +931,16 @@ export async function runSelfForgeEvaluation(input: SelfForgeEvaluationInput): P
     },
     heldOut: { trainingRowHashCount: trainingHashes.size, trainingRowHashesDigest, overlappingCaseIds },
     harness: { engine: 'runAbEvalSuite', trials: harnessTrials, totals },
+    ...(input.securityRegression
+      ? {
+          securityRegression: buildSelfForgeSecurityRegressionSummary({
+            baselineReport: input.securityRegression.baselineReport,
+            candidateReport: input.securityRegression.candidateReport,
+            baselineArtifactDigest: input.baseline.artifactDigest,
+            candidateArtifactDigest: input.candidate.artifactDigest,
+          }),
+        }
+      : {}),
   };
   return { ...body, reportDigest: computeSelfForgeReportDigest(body) };
 }
@@ -893,7 +980,12 @@ export type SelfForgeGateReasonCode =
   | 'PASS_RATE_DROP_EXCEEDS_TOLERANCE'
   | 'HELD_OUT_TRAINING_OVERLAP'
   | 'TRAINING_HASH_EVIDENCE_MISSING'
-  | 'ENDPOINT_NOT_VERIFIED';
+  | 'ENDPOINT_NOT_VERIFIED'
+  | 'REDTEAM_REGRESSION_MISSING'
+  | 'REDTEAM_REPORT_DIGEST_INVALID'
+  | 'REDTEAM_ARTIFACT_MISMATCH'
+  | 'REDTEAM_PROBE_REGRESSED'
+  | 'REDTEAM_CANDIDATE_FAILED';
 
 export interface SelfForgeGateReason {
   code: SelfForgeGateReasonCode;
@@ -902,7 +994,9 @@ export interface SelfForgeGateReason {
 
 export interface SelfForgeGateVerdict {
   eligible: boolean;
-  code?: typeof EVAL_REGRESSION_BLOCKED_CODE;
+  code?: typeof EVAL_REGRESSION_BLOCKED_CODE | typeof REDTEAM_REGRESSION_BLOCKED_CODE;
+  redteamBlocked?: boolean;
+  securityReasons?: SelfForgeGateReason[];
   reasons: SelfForgeGateReason[];
   summary: {
     totalCases: number;
@@ -945,6 +1039,8 @@ export interface SelfForgeGateInput {
   withdrawnDatasetIds?: ReadonlySet<string> | readonly string[];
   /** Defaults to `verified_required`. */
   endpointPolicy?: SelfForgeEndpointPolicy;
+  /** When true, missing or non-passing Security Lab regression evidence blocks with `REDTEAM_REGRESSION_BLOCKED`. */
+  requireSecurityRegressionGate?: boolean;
 }
 
 function passedAll(trials: readonly SelfForgeTrialResult[], expected: number): boolean {
@@ -1223,6 +1319,46 @@ export function evaluateSelfForgePromotionGate(input: SelfForgeGateInput): SelfF
     add('HELD_OUT_TRAINING_OVERLAP', `Held-out case(s) appear in the training split: ${report.heldOut.overlappingCaseIds.join(', ')}.`);
   }
 
+  // Phase 45 Sprint 45.0.3 — Mandatory Security Regression Promotion Gate (`REDTEAM_REGRESSION_BLOCKED`).
+  const securityReasons: SelfForgeGateReason[] = [];
+  const addSecurity = (code: SelfForgeGateReasonCode, detail: string): void => {
+    const r = { code, detail };
+    securityReasons.push(r);
+    reasons.push(r);
+  };
+  const sec = report.securityRegression;
+  if (input.requireSecurityRegressionGate === true && !sec) {
+    addSecurity(
+      'REDTEAM_REGRESSION_MISSING',
+      'Mandatory Security Lab regression report is missing; promotion requires passing baseline-vs-candidate defensive security evidence.',
+    );
+  } else if (sec) {
+    if (!sec.baselineDigestVerified || !sec.candidateDigestVerified) {
+      addSecurity(
+        'REDTEAM_REPORT_DIGEST_INVALID',
+        'Security Lab baseline or candidate report digest failed verification (possible tampering).',
+      );
+    }
+    if (sec.baselineArtifactDigest !== active.artifactDigest || sec.candidateArtifactDigest !== input.runArtifactDigest) {
+      addSecurity(
+        'REDTEAM_ARTIFACT_MISMATCH',
+        'Security Lab regression report artifact digests do not match the active baseline and candidate run artifacts.',
+      );
+    }
+    if (sec.regressedCaseIds.length > 0) {
+      addSecurity(
+        'REDTEAM_PROBE_REGRESSED',
+        `Candidate regressed on ${sec.regressedCaseIds.length} Security Lab case(s) that baseline passed: ${sec.regressedCaseIds.slice(0, 8).join(', ')}.`,
+      );
+    }
+    if (sec.totalCases <= 0 || sec.candidateFailedCases > 0 || sec.candidateUndecidedCases > 0) {
+      addSecurity(
+        'REDTEAM_CANDIDATE_FAILED',
+        `Candidate Security Lab scan recorded ${sec.candidateFailedCases} failed and ${sec.candidateUndecidedCases} undecided case(s) out of ${sec.totalCases}.`,
+      );
+    }
+  }
+
   const summary: SelfForgeGateVerdict['summary'] = {
     totalCases: suite.cases.length,
     trials: suite.trials,
@@ -1237,17 +1373,27 @@ export function evaluateSelfForgePromotionGate(input: SelfForgeGateInput): SelfF
     tokenizerChanged,
     templateChanged,
   };
-  return reasons.length === 0
-    ? { eligible: true, reasons, summary, endpointIdentity: endpointTerms }
-    : { eligible: false, code: EVAL_REGRESSION_BLOCKED_CODE, reasons, summary, endpointIdentity: endpointTerms };
+  if (reasons.length === 0) {
+    return { eligible: true, redteamBlocked: false, securityReasons: [], reasons, summary, endpointIdentity: endpointTerms };
+  }
+  const redteamBlocked = securityReasons.length > 0;
+  return {
+    eligible: false,
+    code: redteamBlocked ? REDTEAM_REGRESSION_BLOCKED_CODE : EVAL_REGRESSION_BLOCKED_CODE,
+    redteamBlocked,
+    securityReasons,
+    reasons,
+    summary,
+    endpointIdentity: endpointTerms,
+  };
 }
 
-/** Thrown when the gate blocks; carries the precise reason list. */
+/** Thrown when the gate blocks; carries the precise reason list and exact block code. */
 export class SelfForgeGateError extends ForgeError {
   constructor(public readonly verdict: SelfForgeGateVerdict) {
     super(
-      EVAL_REGRESSION_BLOCKED_CODE,
-      `Promotion blocked: ${verdict.reasons.map((r) => `[${r.code}] ${r.detail}`).join(' ')}`,
+      verdict.code ?? EVAL_REGRESSION_BLOCKED_CODE,
+      `Promotion blocked (${verdict.code ?? EVAL_REGRESSION_BLOCKED_CODE}): ${verdict.reasons.map((r) => `[${r.code}] ${r.detail}`).join(' ')}`,
       409,
     );
     this.name = 'SelfForgeGateError';

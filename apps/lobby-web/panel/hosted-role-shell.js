@@ -514,16 +514,18 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'activity': {
       const activitySubTab = threadCtx.activitySubTab || 'events';
-      const [rows, secCatalog, secRuns] = await Promise.all([
+      const [rows, secCatalog, secRuns, sreOverview] = await Promise.all([
         load('events?limit=100', 'events').then((r) => r.slice().reverse()),
         activitySubTab === 'security-lab' ? softGet(get, base + 'security-lab/catalog', null) : null,
         activitySubTab === 'security-lab' && canReadAuth ? softGet(get, base + 'security-lab/runs', { runs: [] }) : { runs: [] },
+        activitySubTab === 'agent-sre' && canReadAuth ? softGet(get, base + 'sre/overview', null) : null,
       ]);
       return {
         rows,
         activitySubTab,
         securityLabCatalog: secCatalog,
         securityLabRuns: Array.isArray(secRuns?.runs) ? secRuns.runs : [],
+        sreOverview,
       };
     }
     case 'approvals': {
@@ -724,7 +726,9 @@ function renderSection(m) {
       const actSub = m.activitySubTab || 'events';
       const actTabs = [
         ['events', 'Team Activity'],
-        ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited' ? [['security-lab', 'Security Lab']] : []),
+        ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited'
+          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP']]
+          : []),
       ]
         .map(
           ([id, lbl]) =>
@@ -767,6 +771,42 @@ function renderSection(m) {
                 )
                 .join('')
             : '<p class="p39-empty">No Security Lab scans recorded for this workspace yet.</p>'}
+        `;
+      }
+      if (actSub === 'agent-sre') {
+        const sre = m.sreOverview;
+        const owasp = sre?.owasp;
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-agent-sre">
+            <div>
+              <h2>Agent SRE Safety Budgets &amp; OWASP Agentic Top 10</h2>
+              <p>Monotonic capability narrowing, 3-tier policy hierarchy, simulated chaos presets, and honest gap-disclosed OWASP coverage.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canManage ? button('run-sre-chaos', 'Simulate Provider Outage', false, 'data-preset="provider-outage"') : ''}
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Honest coverage disclosure:</strong> ${esc(owasp?.honestyDisclosure || 'Coverage maps actual implemented controls and tests while disclosing known gaps and uncertainties — never 10/10 certification.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Effective Capability</span><span class="p39-kpi-value" style="font-size:18px;">${esc(sre?.state?.effectiveCapability || 'policy-auto')}</span><span class="p39-kpi-sub">Ratchets to read-only on burn</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Spend Ceiling</span><span class="p39-kpi-value" style="font-size:18px;">$${esc(Number(sre?.effectivePolicy?.maxSpendUsd ?? 0).toFixed(2))}</span><span class="p39-kpi-sub">Org ∩ Workspace ∩ Thread</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Audit Chain</span><span class="p39-kpi-value" style="font-size:18px;">${sre?.state?.auditChainValid !== false ? 'Verified' : 'Broken'}</span><span class="p39-kpi-sub">${esc(String(sre?.state?.auditLog?.length ?? 0))} event(s)</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">OWASP Coverage</span><span class="p39-kpi-value" style="font-size:18px;">${esc(String(owasp?.summary?.evidencedCount ?? 0))} evid / ${esc(String(owasp?.summary?.partialCount ?? 0))} part</span><span class="p39-kpi-sub">Not a certification</span></div>
+          </div>
+          ${Array.isArray(owasp?.categories)
+            ? owasp.categories
+                .map(
+                  (c) => `<article class="p39-card">
+                    <div class="p39-hosted-banner"><h3>${esc(c.id)} · ${esc(c.name)}</h3>${badge(c.status, c.status === 'evidenced' ? 'p39-pill-ok' : 'p39-pill-warn')}</div>
+                    <p><strong>Controls:</strong> ${esc((c.actualControls || []).join('; '))}</p>
+                    <p><strong>Known gaps:</strong> ${esc((c.knownGaps || []).join('; '))}</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">Sign in as a workspace member to inspect live Agent SRE metrics.</p>'}
         `;
       }
       return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
@@ -1366,6 +1406,20 @@ export async function initHostedRolePanelShell(readSession) {
       )
         .then((res) => refresh(`Security Lab scan ${res?.report?.reportId || ''} completed (${res?.report?.counts?.passed ?? 0}/${res?.report?.counts?.total ?? 0} passed).`))
         .catch((err) => refresh(err.serverError || 'Security Lab run failed.'));
+      return;
+    }
+    if (model && action === 'run-sre-chaos') {
+      const presetId = btn.getAttribute('data-preset') || 'provider-outage';
+      btn.disabled = true;
+      void request(
+        model.base + 'sre/chaos',
+        model.session,
+        AbortSignal.timeout(12000),
+        { presetId },
+        'POST',
+      )
+        .then((res) => refresh(`Chaos preset "${presetId}" verified truthful state: ${res?.result?.observedState || 'ok'}.`))
+        .catch((err) => refresh(err.serverError || 'Could not execute chaos preset.'));
       return;
     }
     if (model && action === 'new-phase') {

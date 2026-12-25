@@ -79,3 +79,6 @@ export * from './journey-correlation.js';
 export * from './delivery-workflow.js';
 export * from './swarm-blackboard.js';
 export * from './security-lab/index.js';
+export * from './service-eval-receipts.js';
+export * from './policy-hierarchy.js';
+export * from './agent-sre.js';

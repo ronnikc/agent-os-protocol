@@ -31,6 +31,7 @@ import {
   computeDecisionReceiptPayloadDigest,
   verifyDecisionReceipt,
   type DecisionReceipt,
+  type SecurityLabReport,
 } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
 import { normalizeWorkspaceKey, sha256Hex, workspacesEqual } from './forge-paths.js';
@@ -139,6 +140,14 @@ export interface ForgeModelGeneration {
   gainReview?: { terms: ModelGainTerms; receiptPayloadDigest: string; reviewer: string };
   /** Endpoint identity the promotion was evaluated and approved under (promotions only). */
   endpointIdentity?: SelfForgeEndpointIdentityTerms;
+  /** Phase 45 Sprint 45.0.3: Security Lab regression lineage digest (when evaluated with security gate). */
+  securityRegressionDigest?: {
+    suiteVersion: string;
+    baselineReportId: string;
+    baselineReportDigest: string;
+    candidateReportId: string;
+    candidateReportDigest: string;
+  };
 }
 
 export interface SelfForgeActivationEvent {
@@ -235,6 +244,8 @@ export interface SelfForgeApprovalTerms {
    * baseline freeze; a rollback carries the target generation's recorded identity.
    */
   endpointIdentity: SelfForgeEndpointIdentityTerms | null;
+  /** Optional Security Lab candidate report digest bound into approval terms when security regression ran. */
+  securityReportDigest?: string;
 }
 
 export function computeSelfForgeTermsDigest(terms: SelfForgeApprovalTerms): string {
@@ -279,6 +290,11 @@ export interface SelfForgeEvaluateCandidateInput {
   endpointIdentity?: import('./selfforge-evaluator.js').SelfForgeEndpointIdentity;
   /** Re-proves verified endpoint identities after the suite, before the report is sealed. */
   reverifyEndpointIdentity?: () => Promise<void>;
+  /** Optional Security Lab baseline vs candidate reports for `REDTEAM_REGRESSION_BLOCKED` gating. */
+  securityRegression?: {
+    baselineReport: SecurityLabReport;
+    candidateReport: SecurityLabReport;
+  };
   caseTimeoutMs?: number;
 }
 
@@ -294,6 +310,8 @@ export interface SelfForgePromotionRequest {
   profileDigest: string;
   approveTokenizerChange?: boolean;
   approveTemplateChange?: boolean;
+  /** When true, requires passing Security Lab baseline-vs-candidate evidence (`REDTEAM_REGRESSION_BLOCKED` if missing/failing). */
+  requireSecurityRegressionGate?: boolean;
 }
 
 export interface SelfForgePromoteInput extends SelfForgePromotionRequest {
@@ -319,6 +337,8 @@ export interface SelfForgePromoterOptions {
    * and baseline endpoints were verified Panel-managed servers can be promoted.
    */
   endpointPolicy?: SelfForgeEndpointPolicy;
+  /** When true, enforces mandatory Security Lab regression gate (`REDTEAM_REGRESSION_BLOCKED`) on every promotion. */
+  requireSecurityRegressionGate?: boolean;
   now?: () => Date;
   logger?: (message: string) => void;
   /** Atomic writer (injectable for fault tests). Defaults to temp + fsync + rename, mode 0600. */
@@ -421,7 +441,14 @@ function isGeneration(g: unknown): g is ForgeModelGeneration {
     (g.source === 'baseline' || (isStr(g.runId) && g.evalReportId !== null && g.reportDigest !== null)) &&
     (g.gainReview === undefined || (isRecord(g.gainReview) && isGainTerms(g.gainReview.terms) &&
       isSha256Hex(g.gainReview.receiptPayloadDigest) && isStr(g.gainReview.reviewer) && g.source === 'promotion')) &&
-    (g.endpointIdentity === undefined || isEndpointIdentityTerms(g.endpointIdentity))
+    (g.endpointIdentity === undefined || isEndpointIdentityTerms(g.endpointIdentity)) &&
+    (g.securityRegressionDigest === undefined ||
+      (isRecord(g.securityRegressionDigest) &&
+        isStr(g.securityRegressionDigest.suiteVersion) &&
+        isStr(g.securityRegressionDigest.baselineReportId) &&
+        isSha256Hex(g.securityRegressionDigest.baselineReportDigest) &&
+        isStr(g.securityRegressionDigest.candidateReportId) &&
+        isSha256Hex(g.securityRegressionDigest.candidateReportDigest)))
   );
 }
 
@@ -775,6 +802,7 @@ export class SelfForgePromoter {
       runAbEvalSuite: input.runAbEvalSuite,
       ...(input.endpointIdentity ? { endpointIdentity: input.endpointIdentity } : {}),
       ...(input.reverifyEndpointIdentity ? { reverifyEndpointIdentity: input.reverifyEndpointIdentity } : {}),
+      ...(input.securityRegression ? { securityRegression: input.securityRegression } : {}),
       caseTimeoutMs: input.caseTimeoutMs,
       now: this.now,
     });
@@ -823,6 +851,8 @@ export class SelfForgePromoter {
       approveTemplateChange: request.approveTemplateChange === true,
       withdrawnDatasetIds: this.state.withdrawnDatasets.map((w) => w.datasetId),
       endpointPolicy: this.endpointPolicy,
+      requireSecurityRegressionGate:
+        request.requireSecurityRegressionGate === true || this.options.requireSecurityRegressionGate === true,
     });
     const terms: SelfForgeApprovalTerms = {
       domain: SELFFORGE_TERMS_DOMAIN,
@@ -842,6 +872,7 @@ export class SelfForgePromoter {
       approveTokenizerChange: request.approveTokenizerChange === true,
       approveTemplateChange: request.approveTemplateChange === true,
       endpointIdentity: selfForgeEndpointIdentityTerms(report.endpointIdentity, this.endpointPolicy),
+      ...(report.securityRegression ? { securityReportDigest: report.securityRegression.candidateReportDigest } : {}),
     };
     return { verdict, report, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
   }
@@ -900,6 +931,17 @@ export class SelfForgePromoter {
       reviewReasons: [],
       ...(gainReview && { gainReview }),
       ...(terms.endpointIdentity ? { endpointIdentity: terms.endpointIdentity } : {}),
+      ...(report.securityRegression
+        ? {
+            securityRegressionDigest: {
+              suiteVersion: report.securityRegression.suiteVersion,
+              baselineReportId: report.securityRegression.baselineReportId,
+              baselineReportDigest: report.securityRegression.baselineReportDigest,
+              candidateReportId: report.securityRegression.candidateReportId,
+              candidateReportDigest: report.securityRegression.candidateReportDigest,
+            },
+          }
+        : {}),
     };
     next.generations.push(gen);
     this.activate(next, gen, 'promote', approval.receiptPayloadDigest);

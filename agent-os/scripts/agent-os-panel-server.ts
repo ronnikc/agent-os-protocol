@@ -37,6 +37,7 @@ import { handleVoiceRoutes } from './panel-routes/voice-routes.js';
 import { handleMarketplaceRoutes } from './panel-routes/marketplace-routes.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
+import { handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
   handlePanelEventsAndCompanionRoutes,
@@ -3581,6 +3582,21 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (
     await handleDesktopSecurityLabRoutes(wave2RouteCtx, {
       stateDir: join(USER_DATA_DIR, 'security-lab'),
+      operator: operatorAuthority,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Phase 45 Sprint 45.0.4 — Agent SRE Safety Budgets, Monotonic Policy, Chaos Presets & OWASP Coverage
+  if (
+    await handleDesktopAgentSreRoutes(wave2RouteCtx, {
+      stateDir: join(USER_DATA_DIR, 'agent-sre'),
+      securityLabDir: join(USER_DATA_DIR, 'security-lab'),
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       operator: operatorAuthority,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
