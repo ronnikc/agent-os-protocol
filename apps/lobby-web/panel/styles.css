@@ -1191,9 +1191,32 @@ body.p39-role-panel {
 
 .p43-files-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
   gap: 14px;
   align-items: start;
+}
+
+.p43-code-viewer-pane {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+}
+
+.p43-file-row.is-selected {
+  background: rgba(76, 228, 205, 0.14);
+}
+
+.p43-file-row.is-selected td:first-child {
+  color: var(--p41-mint);
+  font-weight: 700;
+}
+
+.p43-layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .p43-kb-query-form {

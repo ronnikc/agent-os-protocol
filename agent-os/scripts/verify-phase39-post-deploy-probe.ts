@@ -118,14 +118,16 @@ async function runProbeAgainstOrigin(baseUrl: string): Promise<{ ok: boolean; he
     assert.ok(body.includes('id="lobby-observation-grid"'), 'Missing 2x2 observation grid');
     assert.ok(body.includes('id="lobby-recovery-banner"'), 'Missing recovery banner');
     assert.ok(body.includes('id="lobby-network-telemetry"'), 'Missing separated telemetry strip');
-    assert.ok(body.includes('id="p39-presenter-overlay"'), 'Missing presenter overlay');
-    return '200 text/html with zero-CDN observation grid & presenter overlay';
+    assert.equal(body.includes('id="p39-presenter-overlay"'), false, 'Presenter overlay must remain removed');
+    assert.equal(body.includes('id="p41-whatif-exercise"'), false, 'What-If exercise must remain removed from Lobby');
+    return '200 text/html with zero-CDN observation grid';
   });
 
   for (const [label, assetPath] of [
     ['Lobby state engine JS', '/lobby-state.js'],
     ['Lobby observation JS', '/lobby-observation.js'],
-    ['Lobby presenter JS', '/presenter-mode.js'],
+    ['Panel plan view JS', '/panel/hosted-plan-view.js'],
+    ['Panel views JS', '/panel/hosted-views.js'],
   ] as const) {
     await probe(label, assetPath, {}, (res, body) => {
       assert.equal(res.status, 200);

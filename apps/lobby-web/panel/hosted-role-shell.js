@@ -59,26 +59,26 @@ export const HOSTED_ROLE_TABS = Object.freeze({
   visitor: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   guest: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   invited: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   member: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
@@ -86,7 +86,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
     { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
@@ -98,7 +98,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
     { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
@@ -478,6 +478,8 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         github: ghRes || {},
         planSubTab: threadCtx.planSubTab || 'kanban',
         planFilter: threadCtx.planFilter || '',
+        tasksLayout: threadCtx.tasksLayout || 'board',
+        tasksStatusFilter: threadCtx.tasksStatusFilter || 'all',
       };
     }
     case 'files': {
@@ -559,12 +561,12 @@ function taskRow(task, model, expanded = false) {
     (task.assigned_to ? 'Assigned specialist' : 'Unassigned');
   const result = [task.result_summary, task.result, task.deliverable].find((v) => typeof v === 'string' && v.trim());
   const tone = task.status === 'completed' ? 'p39-pill-ok' : task.status === 'failed' ? 'p39-pill-danger' : 'p39-pill-info';
-  return `<article>
+  return `<article class="${expanded ? 'p39-card' : ''}">
     <div class="p39-hosted-banner"><h3>${
-      expanded || !idOf(task) ? esc(task.title) : model.link('tasks', task.title || 'Task details', idOf(task))
-    }</h3>${badge(label(task.status), tone)}</div>
+      expanded || !idOf(task) ? esc(task.title) : model.link('plan', task.title || 'Task details', idOf(task))
+    }</h3><div class="p39-hosted-actions">${task.thread_id ? badge(`Thread: ${task.thread_id}`, 'p39-hosted-status') : ''}${badge(label(task.status), tone)}</div></div>
     <p>${esc(who)} ${hostedTime(task.updated_at || task.created_at)}</p>
-    ${expanded ? `<p>${esc(task.description)}</p><h3>Result</h3><p class="p39-output">${esc(result || 'No result available.')}</p>` : ''}
+    ${expanded ? `<p>${esc(task.description || 'No description provided.')}</p><h3>Deliverable / Result</h3><pre class="p39-output p39-code-view">${esc(result || 'No result recorded yet.')}</pre>` : ''}
   </article>`;
 }
 
@@ -575,7 +577,7 @@ function canChange(member) {
 function renderSection(m) {
   const { tab, route, link, permissions: grants, agents = [], tasks = [], rows = [], room } = m;
   const empty = (text) => `<p class="p39-empty">${text}</p>`;
-  const back = link('plan', 'Back to Plan & Sprints');
+  const back = link('plan', '← Back to Tasks & Sprints');
   if (!tab) {
     const normalized = normalizePanelSection(route.section);
     const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === normalized);
@@ -863,9 +865,12 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
         : integ
           ? 'Configure hosted integrations'
           : 'New message';
+  const taskThreads = task && Array.isArray(model.threads) ? model.threads.filter((t) => t.status !== 'archived') : [];
+  const defaultThreadId = model.activeThreadId || taskThreads[0]?.thread_id || '';
   const bodyFields = task
     ? `<label>Task title<input name="title" required maxlength="160"></label>
       ${field('assigned_to', 'Assign to', roster.map((a) => [a.agent_id, agentName(a)]))}
+      ${taskThreads.length ? `<label>Thread scope (optional)<select name="thread_id"><option value="">Workspace-level task</option>${taskThreads.map((t) => `<option value="${esc(t.thread_id)}" ${t.thread_id === defaultThreadId ? 'selected' : ''}>${esc(t.thread_id === 'general' ? '#general' : (t.title || t.thread_id))}</option>`).join('')}</select></label>` : ''}
       ${roster.length ? '' : '<p>No assignable agents are running yet. Start a cloud agent in the Agents tab first, then refresh.</p>'}
       <label>Brief<textarea name="description" required rows="4"></textarea></label>
       <p>This sends work to the selected agent. Provider usage may incur costs under your workspace settings.</p>`
@@ -951,7 +956,7 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const input = Object.fromEntries(new FormData(form));
-    if (!integ && Object.values(input).some((value) => !String(value).trim())) {
+    if (!integ && Object.entries(input).some(([k, value]) => k !== 'thread_id' && !String(value).trim())) {
       notice.textContent = 'Fill in each field before continuing.';
       return;
     }
@@ -968,7 +973,13 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
             ? 'integrations'
             : 'messages';
     const body = task
-      ? { ...input, output_mode: 'text' }
+      ? {
+          title: input.title,
+          assigned_to: input.assigned_to,
+          description: input.description,
+          ...(input.thread_id ? { thread_id: input.thread_id } : {}),
+          output_mode: 'text',
+        }
       : access
         ? { status: member.status === 'active' ? 'revoked' : 'active' }
         : invite
@@ -1059,6 +1070,8 @@ export async function initHostedRolePanelShell(readSession) {
   let threadSubViewState = 'messages';
   let planSubTabState = 'kanban';
   let planFilterState = '';
+  let tasksLayoutState = 'board';
+  let tasksStatusFilterState = 'all';
   let memorySubTabState = 'living';
   let memorySearchState = '';
   let kbQueryState = '';
@@ -1219,6 +1232,20 @@ export async function initHostedRolePanelShell(readSession) {
     if (model && action === 'plan-subtab') {
       planSubTabState = btn.getAttribute('data-subtab') || 'kanban';
       void refresh();
+      return;
+    }
+    if (model && action === 'tasks-layout') {
+      tasksLayoutState = btn.getAttribute('data-layout') === 'list' ? 'list' : 'board';
+      model.tasksLayout = tasksLayoutState;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
+    if (model && action === 'tasks-status-filter') {
+      tasksStatusFilterState = btn.getAttribute('data-status') || 'all';
+      model.tasksStatusFilter = tasksStatusFilterState;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
       return;
     }
     if (model && action === 'memory-subtab') {
@@ -1601,11 +1628,23 @@ export async function initHostedRolePanelShell(readSession) {
       if (box) void renderRepoBrowserInto(box, model, request, btn.getAttribute('data-repo-path') || '');
     }
     if (model && action === 'repo-file') {
+      const filePath = btn.getAttribute('data-repo-path') || '';
+      root.querySelectorAll('.p43-file-row.is-selected').forEach((r) => r.classList.remove('is-selected'));
+      btn.closest('.p43-file-row')?.classList.add('is-selected');
       const box = root.querySelector('[data-repo-file-preview]');
-      if (box) void renderRepoFileInto(box, model, request, btn.getAttribute('data-repo-path') || '');
+      if (box) void renderRepoFileInto(box, model, request, filePath);
+    }
+    if (model && action === 'repo-copy-file') {
+      const codeEl = root.querySelector('[data-repo-code-body]');
+      if (codeEl && navigator.clipboard) {
+        void navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
+          btn.textContent = 'Copied!';
+          setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1800);
+        }).catch(() => { /* ignore clipboard denial */ });
+      }
     }
     if (model && action === 'repo-checks') {
-      const box = root.querySelector('[data-repo-explorer]');
+      const box = root.querySelector('[data-repo-checks-panel]') || root.querySelector('[data-repo-explorer]');
       if (box) void renderRepoChecksInto(box, model, request);
     }
     if (model && action === 'revoke-wallet-lock') {
@@ -1763,6 +1802,8 @@ export async function initHostedRolePanelShell(readSession) {
           subView: threadSubViewState,
           planSubTab: planSubTabState,
           planFilter: planFilterState,
+          tasksLayout: tasksLayoutState,
+          tasksStatusFilter: tasksStatusFilterState,
           memorySubTab: memorySubTabState,
           memorySearch: memorySearchState,
           kbQuery: kbQueryState,
@@ -1911,7 +1952,10 @@ export async function initHostedRolePanelShell(readSession) {
       });
       if (tab === 'agents' && !route.entityId && agentsSubTabState === 'roster') {
         installAgentsTable(root, model);
-      } else if (!['threads', 'memory', 'plan'].includes(tab)) {
+      } else if (tab === 'files' && model.github?.connected) {
+        const explorerBox = root.querySelector('[data-repo-explorer]');
+        if (explorerBox) void renderRepoBrowserInto(explorerBox, model, request, '');
+      } else if (!['threads', 'memory', 'plan', 'files'].includes(tab)) {
         installList(root, model);
       }
       const search = restoreSearch && root.querySelector(restoreSearch);

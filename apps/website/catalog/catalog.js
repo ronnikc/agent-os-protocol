@@ -126,10 +126,43 @@ function populateGroups(selectEl, tab, items) {
   if (selectEl.value !== state.group) state.group = 'all';
 }
 
+function toggleTagFilter(tagValue) {
+  const clean = String(tagValue || '').trim();
+  if (!clean) return;
+  const active = state.q.trim().toLowerCase() === clean.toLowerCase();
+  state = { ...state, q: active ? '' : clean, page: 1 };
+  void render(true);
+}
+
+function toggleGroupFilter(groupVal) {
+  if (!groupVal || state.tab === 'teams') return;
+  const active = state.group === groupVal;
+  state = { ...state, group: active ? 'all' : groupVal, page: 1 };
+  void render(true);
+}
+
+function makeTagButton(labelText, tagValue, extraClass, isActive, onClick) {
+  const btn = makeEl('button', 'p41-tag-btn' + (extraClass ? ' ' + extraClass : '') + (isActive ? ' is-active' : ''), labelText);
+  btn.type = 'button';
+  btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  btn.setAttribute('title', isActive ? 'Clear filter "' + tagValue + '"' : 'Filter by "' + tagValue + '"');
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
 function renderCard(tab, item) {
   const card = makeEl('article', 'p41-card');
   const meta = makeEl('div', 'p41-meta-row');
-  meta.appendChild(makeEl('span', tab === 'skills' ? 'p41-tag purple' : 'p41-tag mint', groupLabel(tab, item)));
+  const grpVal = groupValue(tab, item);
+  const grpLbl = groupLabel(tab, item);
+  if (tab === 'teams') {
+    meta.appendChild(makeEl('span', 'p41-tag mint', grpLbl));
+  } else {
+    const grpTone = tab === 'skills' ? 'is-group purple' : 'is-group mint';
+    meta.appendChild(
+      makeTagButton(grpLbl, grpLbl, grpTone, state.group === grpVal, () => toggleGroupFilter(grpVal)),
+    );
+  }
   if (tab === 'skills' && (!item.assignedAgents || item.assignedAgents.length === 0)) {
     meta.appendChild(makeEl('span', 'p41-tag amber', 'Explicit invocation'));
   }
@@ -141,11 +174,48 @@ function renderCard(tab, item) {
   h.appendChild(a);
   card.appendChild(h);
 
-  const desc = item.scope || item.summary || item.description || '';
-  card.appendChild(makeEl('p', '', desc));
+  const desc = item.cardSummary || item.scope || item.summary || item.description || '';
+  card.appendChild(makeEl('p', 'p41-card-desc', desc));
 
-  const foot = makeEl('p', 'p38-muted', 'Slug: ' + item.slug);
-  card.appendChild(foot);
+  const tagsRow = makeEl('div', 'p41-card-tags');
+  const activeQ = state.q.trim().toLowerCase();
+  if (item.slug) {
+    tagsRow.appendChild(
+      makeTagButton(
+        item.slug,
+        item.slug,
+        'is-slug',
+        activeQ === item.slug.toLowerCase(),
+        () => toggleTagFilter(item.slug),
+      ),
+    );
+  }
+
+  let relatedTags = [];
+  if (tab === 'agents') {
+    relatedTags = (item.assignedSkills || []).slice(0, 4);
+  } else if (tab === 'skills') {
+    relatedTags = [
+      ...(item.assignedAgents || []),
+      ...(item.relatedAgentRoles || []),
+      ...(item.descriptiveRoleTags || []),
+    ].slice(0, 4);
+  } else if (tab === 'teams') {
+    relatedTags = (item.members || []).map((m) => m.slug).slice(0, 5);
+  }
+
+  const seen = new Set(item.slug ? [item.slug.toLowerCase()] : []);
+  for (const tag of relatedTags) {
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tagsRow.appendChild(
+      makeTagButton(tag, tag, '', activeQ === key, () => toggleTagFilter(tag)),
+    );
+  }
+
+  card.appendChild(tagsRow);
   return card;
 }
 

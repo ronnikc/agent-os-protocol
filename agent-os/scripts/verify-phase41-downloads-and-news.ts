@@ -104,7 +104,7 @@ async function main() {
   assert.ok(downloadHtml.includes('SHA256SUMS.txt'), 'Download page must reference SHA256SUMS.txt');
   console.log(`  [PASS] /download/ manifest verified (${assetCount} SHA-256 assets for v${manifest.version}) + fail-closed withhold checks (W64-10)`);
 
-  // 2. /quickstart/ Node 22.19.0+, npm ci, 4 tracks, pinned Docker tag & zero stale Node 20+ copy
+  // 2. /quickstart/ Node 22.19.0+, npm ci, 3 operational tracks, pinned Docker tag & zero stale Node 20+ copy
   const quickstartHtml = readFileSync(join(ROOT, 'apps/website/quickstart/index.html'), 'utf8');
   for (const required of [
     'Node.js 22.19.0 or later',
@@ -114,11 +114,14 @@ async function main() {
     'bin/agent-os.mjs doctor',
     '127.0.0.1:4730/health',
     '127.0.0.1:4810:4810',
-    `agent-os-lobby:v${manifest.version}`,
-    '127.0.0.1:4802/health',
   ]) {
     assert.ok(quickstartHtml.includes(required), `/quickstart/index.html missing required guidance: ${required}`);
   }
+  assert.ok(
+    quickstartHtml.includes(`agent-os-lobby:v${pkg.version}`) || quickstartHtml.includes(`agent-os-lobby:v${manifest.version}`),
+    `/quickstart/index.html must pin Docker tag to v${pkg.version} or v${manifest.version}`,
+  );
+  assert.equal(quickstartHtml.includes('id="track-website-preview"'), false, 'Guide 4 local website preview removed per owner decision');
   assert.ok(!quickstartHtml.includes(':latest'), '/quickstart/ must pin Docker tag and never use :latest');
   for (const page of [
     'apps/website/index.html',
@@ -130,7 +133,7 @@ async function main() {
     const content = readFileSync(join(ROOT, page), 'utf8');
     assert.ok(!/Node(?:\.js)?\s+20\+/i.test(content), `Stale Node 20+ copy found in ${page}`);
   }
-  console.log('  [PASS] /quickstart/ 4 tracks, Node 22.19.0+, npm ci, pinned Docker tag & zero stale Node 20+ copy verified (W64-16, W64-17)');
+  console.log('  [PASS] /quickstart/ 3 tracks, Node 22.19.0+, npm ci, pinned Docker tag & zero stale Node 20+ copy verified (W64-16, W64-17)');
 
   // 3. /resources/ 40+ items & misspelling-tolerant search (W64-11)
   assert.ok(RESOURCE_ITEMS.length >= 40, `Expected >= 40 resources, got ${RESOURCE_ITEMS.length}`);

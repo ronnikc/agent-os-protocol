@@ -606,7 +606,16 @@ export function renderIntegrationsWorkspace(m) {
               ${smBtn('repo-scaffold-ci', 'Scaffold GitHub CI')}
               ${smBtn('github-disconnect', 'Disconnect GitHub', 'danger')}
             </div>
-            <div data-repo-explorer></div>
+            <div data-repo-checks-panel></div>
+            <div class="p43-files-split">
+              <section class="p39-card" data-repo-explorer>
+                <p class="p39-empty">Click <strong>Browse Repo Files</strong> above to inspect <code class="p39-mono">${esc(github.repo || 'repository')}</code>.</p>
+              </section>
+              <section class="p39-card p43-code-viewer-pane" data-repo-file-preview>
+                <h3>Code Viewer</h3>
+                <p class="p39-empty">Select any file from the tree on the left to inspect its contents here.</p>
+              </section>
+            </div>
           `
           : ''
       }
@@ -1124,10 +1133,14 @@ export async function renderRepoBrowserInto(container, m, requestFn, currentPath
       AbortSignal.timeout(15000),
     );
     const entries = Array.isArray(res?.entries) ? res.entries : [];
+    const sorted = [...entries].sort((a, b) => {
+      if ((a.type === 'dir') !== (b.type === 'dir')) return a.type === 'dir' ? -1 : 1;
+      return String(a.name || a.path).localeCompare(String(b.name || b.path));
+    });
     const parentPath = currentPath.includes('/') ? currentPath.slice(0, currentPath.lastIndexOf('/')) : '';
     container.innerHTML = `
-      <div class="p39-hosted-banner" style="margin-top:8px;">
-        <p class="p39-mono">/${esc(currentPath)}</p>
+      <div class="p39-hosted-banner" style="margin-bottom:8px;">
+        <p class="p39-mono"><strong>/${esc(currentPath)}</strong></p>
         ${currentPath ? smBtn('repo-nav', '← Up', 'secondary', `data-repo-path="${esc(parentPath)}"`) : ''}
       </div>
       <div class="p39-table-wrap">
@@ -1135,11 +1148,11 @@ export async function renderRepoBrowserInto(container, m, requestFn, currentPath
           <thead><tr><th>Name</th><th>Type</th><th>Action</th></tr></thead>
           <tbody>
             ${
-              entries.length
-                ? entries
+              sorted.length
+                ? sorted
                     .map(
                       (e) =>
-                        `<tr><td class="p39-mono">${esc(e.name || e.path)}</td><td>${esc(e.type || 'file')}</td><td>${
+                        `<tr class="p43-file-row" data-file-row="${esc(e.path)}"><td class="p39-mono">${esc(e.name || e.path)}</td><td>${esc(e.type || 'file')}</td><td>${
                           e.type === 'dir'
                             ? smBtn('repo-nav', 'Open folder', 'secondary', `data-repo-path="${esc(e.path)}"`)
                             : smBtn('repo-file', 'Read file', 'secondary', `data-repo-path="${esc(e.path)}"`)
@@ -1151,7 +1164,6 @@ export async function renderRepoBrowserInto(container, m, requestFn, currentPath
           </tbody>
         </table>
       </div>
-      <div data-repo-file-preview></div>
     `;
   } catch (err) {
     container.innerHTML = `<p role="alert">${esc(err.serverError || err.message || 'Could not load repository files.')}</p>`;
@@ -1159,7 +1171,13 @@ export async function renderRepoBrowserInto(container, m, requestFn, currentPath
 }
 
 export async function renderRepoFileInto(container, m, requestFn, filePath) {
-  container.innerHTML = '<p role="status">Reading file…</p>';
+  container.innerHTML = `
+    <div class="p39-hosted-banner">
+      <h3>Code Viewer</h3>
+      ${pill(filePath, 'p39-pill-info')}
+    </div>
+    <p role="status">Reading file…</p>
+  `;
   try {
     const res = await requestFn(
       `${m.base}repo/file?path=${encodeURIComponent(filePath)}`,
@@ -1167,12 +1185,25 @@ export async function renderRepoFileInto(container, m, requestFn, filePath) {
       AbortSignal.timeout(15000),
     );
     const content = typeof res?.content === 'string' ? res.content : JSON.stringify(res, null, 2);
+    const linesCount = content ? content.split(/\r?\n/).length : 0;
+    const clipped = content.slice(0, 60000);
     container.innerHTML = `
-      <h4 class="p39-mono" style="margin:10px 0 6px;">${esc(filePath)}</h4>
-      <pre class="p39-code-view">${esc(content.slice(0, 60000))}</pre>
+      <div class="p39-hosted-banner" style="margin-bottom:8px;">
+        <div>
+          <h3>Code Viewer</h3>
+          <p class="p39-mono">${esc(filePath)} · ${linesCount} line${linesCount === 1 ? '' : 's'}</p>
+        </div>
+        <div class="p39-hosted-actions">
+          ${smBtn('repo-copy-file', 'Copy', 'secondary')}
+        </div>
+      </div>
+      <pre class="p39-code-view" data-repo-code-body>${esc(clipped)}</pre>
     `;
   } catch (err) {
-    container.innerHTML = `<p role="alert">${esc(err.serverError || err.message || 'Could not read file.')}</p>`;
+    container.innerHTML = `
+      <div class="p39-hosted-banner"><h3>Code Viewer</h3></div>
+      <p role="alert">${esc(err.serverError || err.message || 'Could not read file.')}</p>
+    `;
   }
 }
 
