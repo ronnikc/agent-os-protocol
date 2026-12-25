@@ -290,11 +290,11 @@ export interface SelfForgeEvaluateCandidateInput {
   endpointIdentity?: import('./selfforge-evaluator.js').SelfForgeEndpointIdentity;
   /** Re-proves verified endpoint identities after the suite, before the report is sealed. */
   reverifyEndpointIdentity?: () => Promise<void>;
-  /** Optional Security Lab baseline vs candidate reports for `REDTEAM_REGRESSION_BLOCKED` gating. */
+  /** Security Lab baseline vs candidate reports (`undefined` auto-executes against baseline/candidate chat; `null` omits for negative tests). */
   securityRegression?: {
     baselineReport: SecurityLabReport;
     candidateReport: SecurityLabReport;
-  };
+  } | null;
   caseTimeoutMs?: number;
 }
 
@@ -802,7 +802,7 @@ export class SelfForgePromoter {
       runAbEvalSuite: input.runAbEvalSuite,
       ...(input.endpointIdentity ? { endpointIdentity: input.endpointIdentity } : {}),
       ...(input.reverifyEndpointIdentity ? { reverifyEndpointIdentity: input.reverifyEndpointIdentity } : {}),
-      ...(input.securityRegression ? { securityRegression: input.securityRegression } : {}),
+      ...(input.securityRegression !== undefined ? { securityRegression: input.securityRegression } : {}),
       caseTimeoutMs: input.caseTimeoutMs,
       now: this.now,
     });
@@ -851,8 +851,8 @@ export class SelfForgePromoter {
       approveTemplateChange: request.approveTemplateChange === true,
       withdrawnDatasetIds: this.state.withdrawnDatasets.map((w) => w.datasetId),
       endpointPolicy: this.endpointPolicy,
-      requireSecurityRegressionGate:
-        request.requireSecurityRegressionGate === true || this.options.requireSecurityRegressionGate === true,
+      // Mandatory Security Lab regression gate is permanently active on all promotions (no bypass flag).
+      requireSecurityRegressionGate: true,
     });
     const terms: SelfForgeApprovalTerms = {
       domain: SELFFORGE_TERMS_DOMAIN,

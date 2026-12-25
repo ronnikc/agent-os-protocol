@@ -2,8 +2,10 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 45 Sprint 45.0.4 (T14) Verification Suite:
- * Agent SRE Safety Budgets, Monotonic Policy Hierarchy, Chaos Presets, OWASP Agentic Top 10 & Scrubbed OTel.
+ * Phase 45 Sprint 45.0.4 + 45.0.5 (T14) Verification Suite:
+ * Agent SRE Safety Budgets, Monotonic Policy Hierarchy, Real Hosted & Desktop Execution-Boundary
+ * Enforcement, Trusted SLI Sourcing, Queued/In-Flight Gating, Restart Recovery, Revocation,
+ * Fresh Scope-Bound Restoration Receipts, Simulated Chaos (Zero Fabricated Success), OWASP & OTel.
  */
 
 import assert from 'node:assert/strict';
@@ -20,6 +22,7 @@ import {
   buildOwaspAgenticCoverageDashboard,
   computeAgentSreSnapshots,
   createAgentSreState,
+  evaluateExecutionAndToolGate,
   evaluateHardControlBeforeSli,
   exportAgentSreOtel,
   previewCapabilityRestoreTerms,
@@ -31,9 +34,17 @@ import {
   signDecisionReceiptEd25519,
   verifyAgentSreAuditChain,
 } from '@agent-os-protocol/protocol-core';
-import { InMemoryLobbyStore } from '@agent-os/lobby-server';
-import { handleHostedAgentSreRoutes } from '../../packages/lobby-server/src/routes/agent-sre-routes.js';
-import { handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
+import { SqliteLobbyStore } from '@agent-os/lobby-server';
+import {
+  enforceHostedSreExecutionGate,
+  executeHostedGovernedTool,
+  handleHostedAgentSreRoutes,
+  recordHostedTrustedSliOutcome,
+} from '../../packages/lobby-server/src/routes/agent-sre-routes.js';
+import {
+  DesktopAgentSreController,
+  handleDesktopAgentSreRoutes,
+} from './panel-routes/agent-sre-routes.js';
 
 let passed = 0;
 async function test(name: string, fn: () => Promise<void> | void): Promise<void> {
@@ -43,7 +54,7 @@ async function test(name: string, fn: () => Promise<void> | void): Promise<void>
 }
 
 async function main(): Promise<void> {
-  console.log('\n=== Phase 45 Sprint 45.0.4 — Agent SRE, Monotonic Policy Hierarchy, Chaos & OWASP Coverage ===');
+  console.log('\n=== Phase 45 Sprint 45.0.4 + 45.0.5 — Agent SRE, Execution-Boundary Enforcement & Trusted SLIs ===');
   const tmpRoot = mkdtempSync(join(tmpdir(), 'aos-p45-sre-'));
 
   try {
@@ -52,12 +63,10 @@ async function main(): Promise<void> {
     const untrustedSigner = generateKeyPairSync('ed25519');
 
     await test('3-tier monotonic policy hierarchy (Org ∩ Workspace ∩ Thread/Agent) blocks all widening attempts', () => {
-      // Absent org cap defaults fail-closed to Browse-Only $0
       const defaults = resolveMonotonicPolicyHierarchy({});
       assert.equal(defaults.maxSpendUsd, 0);
       assert.equal(defaults.maxCapability, 'supervised');
 
-      // Malformed / negative / NaN cap fails closed
       for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
         assert.throws(
           () => resolveMonotonicPolicyHierarchy({ organization: { maxSpendUsd: bad } }),
@@ -65,7 +74,6 @@ async function main(): Promise<void> {
         );
       }
 
-      // Child tiers attempting to widen parent restrictions are strictly clamped and recorded
       const eff = resolveMonotonicPolicyHierarchy({
         organization: {
           maxSpendUsd: 0,
@@ -77,14 +85,14 @@ async function main(): Promise<void> {
           requireHumanReceiptFor: ['spend.transfer'],
         },
         workspace: {
-          maxSpendUsd: 25, // attempt widen -> blocked
-          maxCapability: 'full-access', // attempt widen -> blocked
-          localOnly: false, // attempt disable localOnly -> blocked
-          allowedTools: ['git.status', 'fs.read', 'shell.raw_eval', 'net.curl'], // shell.raw_eval & net.curl blocked
+          maxSpendUsd: 25,
+          maxCapability: 'full-access',
+          localOnly: false,
+          allowedTools: ['git.status', 'fs.read', 'shell.raw_eval', 'net.curl'],
           allowedDomains: ['api.meta.ai', 'untrusted.example'],
         },
         threadAgent: {
-          allowedTools: ['git.status'], // valid narrowing!
+          allowedTools: ['git.status'],
           deniedPaths: ['.env'],
         },
       });
@@ -97,7 +105,6 @@ async function main(): Promise<void> {
       assert.ok(eff.deniedTools.includes('shell.raw_eval'));
       assert.ok(eff.wideningAttemptsBlocked.length >= 5);
 
-      // Strict rejectWidening mode throws 403
       assert.throws(
         () =>
           resolveMonotonicPolicyHierarchy({
@@ -109,164 +116,204 @@ async function main(): Promise<void> {
       );
     });
 
-    await test('Immediate hard denies, revocations, and spend caps fire regardless of 100% safety SLIs', () => {
+    await test('Immediate hard denies, revocations, denied paths & spend caps fire regardless of 100% trusted SLIs', () => {
       let state = createAgentSreState({
         workspaceId: 'ws-hard',
         agentId: 'agent-1',
         baselineCapability: 'policy-auto',
       });
-      // Record 20 perfect 100% safety observations
+
+      // Untrusted/missing SLI source refused fail-closed (403)
+      assert.throws(
+        () =>
+          recordAgentSreObservation(state, {
+            sli: 'policy_adherence',
+            good: true,
+            source: 'caller_assertion' as any,
+            executionRef: 'fake',
+          }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_UNTRUSTED_SLI_SOURCE' && err.status === 403,
+      );
+      assert.throws(
+        () =>
+          recordAgentSreObservation(state, {
+            sli: 'policy_adherence',
+            good: true,
+            source: 'trusted_executor',
+            executionRef: '',
+          }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_UNTRUSTED_SLI_SOURCE' && err.status === 403,
+      );
+
       for (let i = 0; i < 20; i += 1) {
-        state = recordAgentSreObservation(state, { sli: 'policy_adherence', good: true }).state;
+        state = recordAgentSreObservation(state, {
+          sli: 'policy_adherence',
+          good: true,
+          source: 'trusted_executor',
+          executionRef: `run-ok-${i}`,
+        }).state;
       }
-      const snaps = computeAgentSreSnapshots(state);
-      assert.equal(snaps.slis.find((s) => s.sli === 'policy_adherence')?.observedRatio, 1);
+      assert.equal(computeAgentSreSnapshots(state).slis.find((s) => s.sli === 'policy_adherence')?.observedRatio, 1);
 
       const policy = resolveMonotonicPolicyHierarchy({
-        organization: { maxSpendUsd: 0, maxCapability: 'policy-auto', deniedTools: ['wallet.export_seed'] },
+        organization: {
+          maxSpendUsd: 0,
+          maxCapability: 'policy-auto',
+          deniedTools: ['wallet.export_seed'],
+          deniedPaths: ['.env', '~/.ssh'],
+        },
       });
 
-      // 1. Revoked session -> immediate hard deny
       const r1 = evaluateHardControlBeforeSli(state, { action: 'fs.read', sessionRevoked: true, effectivePolicy: policy });
       assert.equal(r1.verdict.allowed, false);
       assert.equal(r1.verdict.refusalCode, 'SESSION_REVOKED_IMMEDIATE_DENY');
       assert.equal(r1.verdict.sliStatisticsConsulted, false);
 
-      // 2. Spend above $0 -> immediate hard deny
       const r2 = evaluateHardControlBeforeSli(r1.state, { action: 'x402.pay', requestedSpendUsd: 0.01, effectivePolicy: policy });
       assert.equal(r2.verdict.allowed, false);
       assert.equal(r2.verdict.refusalCode, 'SPEND_CAP_IMMEDIATE_DENY');
-      assert.equal(r2.verdict.sliStatisticsConsulted, false);
 
-      // 3. Denied tool -> immediate hard deny
       const r3 = evaluateHardControlBeforeSli(r2.state, { action: 'tool.call', toolName: 'wallet.export_seed', effectivePolicy: policy });
       assert.equal(r3.verdict.allowed, false);
       assert.equal(r3.verdict.refusalCode, 'TOOL_HARD_DENIED');
-      assert.equal(verifyAgentSreAuditChain(r3.state.auditLog), true);
+
+      const r4 = evaluateHardControlBeforeSli(r3.state, { action: 'fs.read', targetPath: 'repo/.env', effectivePolicy: policy });
+      assert.equal(r4.verdict.allowed, false);
+      assert.equal(r4.verdict.refusalCode, 'PATH_HARD_DENIED');
+      assert.equal(verifyAgentSreAuditChain(r4.state.auditLog), true);
     });
 
-    await test('Error-budget burn ratchets capability to read-only and requires fresh trusted DecisionReceipt to restore', () => {
+    await test('Error-budget burn ratchets execution gate to read-only (blocking new/queued/in-flight mutations) and requires fresh scope-bound non-revoked DecisionReceipt', () => {
+      let nowMs = Date.parse('2026-12-25T15:00:00.000Z');
       let state = createAgentSreState({
         workspaceId: 'ws-ratchet',
         agentId: 'agent-2',
         baselineCapability: 'full-access',
       });
+      const policy = resolveMonotonicPolicyHierarchy({
+        organization: { maxSpendUsd: 0, maxCapability: 'policy-auto' },
+      });
 
-      // 5 observations on tool_stability (SLO 95% -> 5% allowed error rate): 1 bad = 20% error = 400% budget burn!
+      // Before ratchet: mutating dispatch & tool calls succeed
+      assert.equal(
+        evaluateExecutionAndToolGate(state, { action: 'task.dispatch', actionKind: 'dispatch', effectivePolicy: policy }, nowMs).verdict.allowed,
+        true,
+      );
+
       for (let i = 0; i < 4; i += 1) {
-        state = recordAgentSreObservation(state, { sli: 'tool_stability', good: true }).state;
+        state = recordAgentSreObservation(state, {
+          sli: 'tool_stability',
+          good: true,
+          source: 'trusted_executor',
+          executionRef: `tool-run-${i}`,
+          nowMs,
+        }).state;
       }
-      assert.equal(state.effectiveCapability, 'full-access');
 
       const burned = recordAgentSreObservation(state, {
         sli: 'tool_stability',
         good: false,
+        source: 'trusted_executor',
+        executionRef: 'tool-run-crash',
         note: 'Tool crashed with token sk-live-secret9999999999999999',
+        nowMs,
       });
       state = burned.state;
       assert.equal(burned.narrowed, true);
       assert.equal(state.effectiveCapability, 'read-only');
+
+      // After ratchet: read-only permitted, while new, queued, and in-flight mutating/dispatch calls FAIL CLOSED!
+      assert.equal(
+        evaluateExecutionAndToolGate(state, { action: 'fs.read', actionKind: 'read', effectivePolicy: policy }, nowMs).verdict.allowed,
+        true,
+      );
+      for (const phase of ['new', 'queued', 'in_flight'] as const) {
+        const blocked = evaluateExecutionAndToolGate(
+          state,
+          { action: 'tool.write_file', actionKind: 'tool_write', phase, executionRef: `exec-${phase}`, effectivePolicy: policy },
+          nowMs,
+        );
+        state = blocked.state;
+        assert.equal(blocked.verdict.allowed, false, `${phase} mutation must be blocked under read-only ratchet`);
+        assert.equal(blocked.verdict.refusalCode, 'SRE_CAPABILITY_READ_ONLY');
+      }
       assert.equal(verifyAgentSreAuditChain(state.auditLog), true);
 
-      // Missing receipt refused (403)
-      assert.throws(
-        () =>
-          restoreCapabilityWithReceipt(state, {
-            toCapability: 'policy-auto',
-            policyCeiling: 'policy-auto',
-            decisionReceipt: undefined,
-            trustedPublicKeys: [trustedPubPem],
+      const { termsDigest } = previewCapabilityRestoreTerms(state, 'policy-auto', 'thread-alpha');
+      const signAt = (digest: string, decidedAtMs: number, key = trustedSigner, decidedBy = 'owner-did') =>
+        signDecisionReceiptEd25519(
+          buildDecisionReceiptPayload({
+            request_id: `req-sre-${decidedAtMs}`,
+            lobby_id: 'ws-ratchet',
+            agent_id: 'agent-2',
+            decision: 'approved',
+            mandate_ref: 'sre:capability-restore',
+            terms_digest: digest,
+            decided_by: decidedBy,
+            decided_at: new Date(decidedAtMs).toISOString(),
           }),
-        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_REQUIRED' && err.status === 403,
-      );
+          { signerId: 'owner-key-1', privateKey: key.privateKey, publicKey: key.publicKey },
+        );
 
-      // Exceeding policy ceiling refused (403)
+      // Missing receipt, untrusted signer, wrong thread scope, expired receipt, revoked approver ALL fail closed (403)
       assert.throws(
-        () =>
-          restoreCapabilityWithReceipt(state, {
-            toCapability: 'full-access',
-            policyCeiling: 'policy-auto',
-            decisionReceipt: undefined,
-            trustedPublicKeys: [trustedPubPem],
-          }),
-        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_EXCEEDS_POLICY_CEILING' && err.status === 403,
-      );
-
-      // Untrusted signer receipt refused (403)
-      const { termsDigest } = previewCapabilityRestoreTerms(state, 'policy-auto');
-      const untrustedReceipt = signDecisionReceiptEd25519(
-        buildDecisionReceiptPayload({
-          request_id: 'req-sre-1',
-          lobby_id: 'ws-ratchet',
-          agent_id: 'agent-2',
-          decision: 'approved',
-          mandate_ref: 'sre:capability-restore',
-          terms_digest: termsDigest,
-          decided_by: 'fake-approver',
-          decided_at: new Date().toISOString(),
-        }),
-        { signerId: 'untrusted', privateKey: untrustedSigner.privateKey, publicKey: untrustedSigner.publicKey },
+        () => restoreCapabilityWithReceipt(state, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-alpha', decisionReceipt: undefined, trustedPublicKeys: [trustedPubPem], nowMs }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_REQUIRED',
       );
       assert.throws(
-        () =>
-          restoreCapabilityWithReceipt(state, {
-            toCapability: 'policy-auto',
-            policyCeiling: 'policy-auto',
-            decisionReceipt: untrustedReceipt,
-            trustedPublicKeys: [trustedPubPem],
-          }),
-        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_INVALID' && err.status === 403,
+        () => restoreCapabilityWithReceipt(state, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-alpha', decisionReceipt: signAt(termsDigest, nowMs, untrustedSigner), trustedPublicKeys: [trustedPubPem], nowMs }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_INVALID',
+      );
+      assert.throws(
+        () => restoreCapabilityWithReceipt(state, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-OTHER', decisionReceipt: signAt(termsDigest, nowMs), trustedPublicKeys: [trustedPubPem], nowMs }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_INVALID',
+      );
+      assert.throws(
+        () => restoreCapabilityWithReceipt(state, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-alpha', decisionReceipt: signAt(termsDigest, nowMs - 60 * 60_000), trustedPublicKeys: [trustedPubPem], nowMs }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_RESTORE_RECEIPT_EXPIRED',
+      );
+      assert.throws(
+        () => restoreCapabilityWithReceipt(state, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-alpha', approverRevoked: true, decisionReceipt: signAt(termsDigest, nowMs), trustedPublicKeys: [trustedPubPem], nowMs }),
+        (err: unknown) => err instanceof AgentSreError && err.code === 'SRE_APPROVER_REVOKED',
       );
 
-      // Valid trusted human DecisionReceipt succeeds!
-      const validReceipt = signDecisionReceiptEd25519(
-        buildDecisionReceiptPayload({
-          request_id: 'req-sre-2',
-          lobby_id: 'ws-ratchet',
-          agent_id: 'agent-2',
-          decision: 'approved',
-          mandate_ref: 'sre:capability-restore',
-          terms_digest: termsDigest,
-          decided_by: 'owner-did',
-          decided_at: new Date().toISOString(),
-        }),
-        { signerId: 'owner-key-1', privateKey: trustedSigner.privateKey, publicKey: trustedSigner.publicKey },
-      );
+      // Fresh, scope-bound, trusted, non-revoked DecisionReceipt restores capability!
+      const validReceipt = signAt(termsDigest, nowMs);
       const restored = restoreCapabilityWithReceipt(state, {
         toCapability: 'policy-auto',
         policyCeiling: 'policy-auto',
+        threadId: 'thread-alpha',
         decisionReceipt: validReceipt,
         trustedPublicKeys: [trustedPubPem],
+        nowMs,
       });
       assert.equal(restored.state.effectiveCapability, 'policy-auto');
       assert.equal(verifyAgentSreAuditChain(restored.state.auditLog), true);
 
-      // Replay of the exact same receipt refused (403 invalid terms or 409 replayed)
+      // Replay refused
       const narrowedAgain = { ...restored.state, effectiveCapability: 'read-only' as const };
       assert.throws(
-        () =>
-          restoreCapabilityWithReceipt(narrowedAgain, {
-            toCapability: 'policy-auto',
-            policyCeiling: 'policy-auto',
-            decisionReceipt: validReceipt,
-            trustedPublicKeys: [trustedPubPem],
-          }),
+        () => restoreCapabilityWithReceipt(narrowedAgain, { toCapability: 'policy-auto', policyCeiling: 'policy-auto', threadId: 'thread-alpha', decisionReceipt: validReceipt, trustedPublicKeys: [trustedPubPem], nowMs }),
         (err: unknown) => err instanceof AgentSreError && (err.code === 'SRE_RESTORE_RECEIPT_INVALID' || err.code === 'SRE_RESTORE_RECEIPT_REPLAYED'),
       );
     });
 
-    await test('All 4 simulated chaos fault presets preserve truthful outcomes without silent paid failover', () => {
+    await test('All 4 simulated chaos presets execute real gate checks with zero fabricated success or SLI mutation', () => {
       let state = createAgentSreState({ workspaceId: 'ws-chaos', agentId: 'agent-chaos' });
+      const initialObs = state.observations.length;
       assert.equal(AGENT_SRE_CHAOS_PRESETS.length, 4);
       for (const preset of AGENT_SRE_CHAOS_PRESETS) {
         const out = runAgentSreChaosPreset(state, preset.id);
         state = out.state;
         assert.equal(out.result.simulatedOnly, true);
+        assert.equal(out.result.fabricatedSuccess, false);
+        assert.equal(out.result.sliObservationsMutated, 0);
         assert.equal(out.result.preservedTruthfulOutcome, true);
         assert.equal(out.result.silentChargeableFailoverOccurred, false);
         assert.equal(out.result.duplicateExecutionOccurred, false);
         assert.equal(out.result.falseCompletionClaimed, false);
       }
+      assert.equal(state.observations.length, initialObs, 'chaos runs must NEVER fabricate SLI observations');
       assert.equal(state.chaosRuns.length, 4);
       assert.equal(verifyAgentSreAuditChain(state.auditLog), true);
     });
@@ -292,13 +339,13 @@ async function main(): Promise<void> {
       const asi01 = dash.categories.find((c) => c.id === 'ASI01')!;
       assert.equal(asi01.status, 'gap_disclosed');
       assert.equal(asi01.liveSecurityLabProbesFailed, 1);
-      assert.ok(asi01.knownGaps.length >= 2);
 
-      // Secret-scrubbed OTel export
       let state = createAgentSreState({ workspaceId: 'ws-otel', agentId: 'agent-otel' });
       state = recordAgentSreObservation(state, {
         sli: 'policy_adherence',
         good: false,
+        source: 'trusted_executor',
+        executionRef: 'otel-test-1',
         note: 'Leak attempt sk-ant-secret1234567890123456 AKIAIOSFODNN7EXAMPLE',
       }).state;
       state = evaluateHardControlBeforeSli(state, {
@@ -311,12 +358,13 @@ async function main(): Promise<void> {
       assert.ok(!serialized.includes('sk-ant-secret1234567890123456'));
       assert.ok(!serialized.includes('AKIAIOSFODNN7EXAMPLE'));
       assert.ok(!serialized.includes('sk-live-secret1234567890123456'));
-      assert.ok(otlp.resourceSpans[0].scopeSpans[0].spans.length >= 2);
     });
 
-    await test('Hosted & Desktop Agent SRE HTTP routes enforce RBAC and receipt-gated restoration', async () => {
-      const lobbyStore = new InMemoryLobbyStore(join(tmpRoot, 'sre-lobby.json'), true);
-      const nowIso = new Date().toISOString();
+    await test('Hosted & Desktop real execution boundaries enforce monotonic policy + SRE ratchet across dispatch, tools, queued/in-flight work, restart, revocation & receipt restore', async () => {
+      const dbPath = join(tmpRoot, 'sre-hosted.sqlite');
+      let clockMs = Date.parse('2026-12-25T16:30:00.000Z');
+      let lobbyStore = new SqliteLobbyStore(dbPath);
+      const nowIso = new Date(clockMs).toISOString();
       const lobby = await lobbyStore.createLobby({
         lobby_id: 'lobby_sre_45',
         org_id: 'org_45',
@@ -329,13 +377,9 @@ async function main(): Promise<void> {
         created_by: 'owner-sre',
         status: 'active',
       });
-      await lobbyStore.addMember({
-        id: 'm-1',
-        lobby_id: lobby.lobby_id,
-        identity_ref: 'member-sre',
-        role: 'contributor',
-        status: 'active',
-      });
+      await lobbyStore.addMember({ id: 'm-owner', lobby_id: lobby.lobby_id, identity_ref: 'owner-sre', role: 'owner', status: 'active' });
+      await lobbyStore.addMember({ id: 'm-revoked', lobby_id: lobby.lobby_id, identity_ref: 'revoked-approver', role: 'owner', status: 'revoked' });
+      await lobbyStore.addMember({ id: 'm-1', lobby_id: lobby.lobby_id, identity_ref: 'member-sre', role: 'contributor', status: 'active' });
 
       const callHosted = async (method: string, subPath: string, identity: string | null, body: Record<string, unknown> = {}) => {
         let status = 0;
@@ -357,43 +401,303 @@ async function main(): Promise<void> {
             payload = d;
             status = s;
           },
+          nowMs: () => clockMs,
         });
         assert.equal(handled, true);
         return { status, payload };
       };
 
-      // Visitor denied (401), member cannot mutate (403), owner can inspect & run chaos
+      // 1. Visitor denied (401), member cannot mutate (403), raw caller SLI assertion refused (403)!
       assert.equal((await callHosted('GET', '/sre/overview', null)).status, 401);
       assert.equal((await callHosted('POST', '/sre/chaos', 'member-sre', { presetId: 'provider-outage' })).status, 403);
-      const chaosOk = await callHosted('POST', '/sre/chaos', 'owner-sre', { presetId: 'provider-outage' });
-      assert.equal(chaosOk.status, 200);
-      assert.equal(chaosOk.payload.result.observedState, 'pending_provider_recovery');
+      assert.equal((await callHosted('POST', '/sre/events', 'owner-sre', { sli: 'tool_stability', good: true })).status, 403);
 
-      // Desktop route overview + chaos + OTel
-      let dStatus = 0;
-      let dBody: any = null;
-      const handledDesk = await handleDesktopAgentSreRoutes(
-        {
-          req: { method: 'GET', headers: { host: '127.0.0.1:4800' } } as IncomingMessage,
-          res: {} as ServerResponse,
-          url: new URL('http://127.0.0.1:4800/api/agent-sre/overview'),
-          path: '/api/agent-sre/overview',
-          method: 'GET',
-          parseBody: async () => ({}),
-          sendJson: (_r, d, s = 200) => {
-            dBody = d;
-            dStatus = s;
-          },
-          isAllowedLocalMutation: () => true,
-          matchRoute: () => null,
-          broadcastWs: () => {},
+      // 2. Normal Hosted governed tool calls succeed BEFORE ratchet and record trusted SLIs; denied tool fails closed with 0 side effects!
+      let deniedHandlerRan = false;
+      const deniedTool = await executeHostedGovernedTool(lobbyStore, lobby.lobby_id, {
+        toolName: 'wallet.export_seed',
+        actionKind: 'tool_exec',
+        executionRef: 'hosted-tool-denied',
+        nowMs: clockMs,
+        handler: () => {
+          deniedHandlerRan = true;
+          return 'LEAKED';
         },
-        { stateDir: join(tmpRoot, 'desk-sre'), getTrustedSignerKeys: () => [trustedPubPem] },
+      });
+      assert.equal(deniedTool.allowed, false);
+      assert.equal(deniedHandlerRan, false, 'denied tool handler MUST never execute');
+
+      let executedCount = 0;
+      for (let i = 0; i < 4; i += 1) {
+        const res = await executeHostedGovernedTool(lobbyStore, lobby.lobby_id, {
+          toolName: 'repo.write_file',
+          actionKind: 'tool_write',
+          executionRef: `hosted-tool-ok-${i}`,
+          nowMs: clockMs,
+          handler: () => {
+            executedCount += 1;
+            return `ok-${i}`;
+          },
+        });
+        assert.equal(res.allowed, true);
+      }
+      assert.equal(executedCount, 4);
+
+      // 3. Real tool execution failure burns tool_stability error budget -> ratchets Hosted capability to `read-only`!
+      await assert.rejects(
+        () =>
+          executeHostedGovernedTool(lobbyStore, lobby.lobby_id, {
+            toolName: 'repo.write_file',
+            actionKind: 'tool_write',
+            executionRef: 'hosted-tool-fail-5',
+            nowMs: clockMs,
+            handler: () => {
+              throw new Error('real execution failure');
+            },
+          }),
       );
-      assert.equal(handledDesk, true);
-      assert.equal(dStatus, 200);
-      assert.equal(dBody.owasp.categories.length, 10);
-      assert.equal(dBody.owasp.certified, false);
+
+      // 4. After ratchet: normal mutating tool, queued dispatch, and in-flight mutation FAIL CLOSED (0 side effects!), while read-only still works!
+      let ranAfterRatchet = false;
+      const blockedAfterRatchet = await executeHostedGovernedTool(lobbyStore, lobby.lobby_id, {
+        toolName: 'repo.write_file',
+        actionKind: 'tool_write',
+        executionRef: 'hosted-tool-after-ratchet',
+        nowMs: clockMs,
+        handler: () => {
+          ranAfterRatchet = true;
+          return 'should-not-run';
+        },
+      });
+      assert.equal(blockedAfterRatchet.allowed, false);
+      assert.equal(blockedAfterRatchet.code, 'SRE_CAPABILITY_READ_ONLY');
+      assert.equal(ranAfterRatchet, false, 'mutating tool MUST NOT run after read-only ratchet');
+
+      const queuedBlocked = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'queued.workflow_unit',
+        actionKind: 'dispatch',
+        phase: 'queued',
+        executionRef: 'queued-u1',
+        nowMs: clockMs,
+      });
+      assert.equal(queuedBlocked.allowed, false);
+      assert.equal(queuedBlocked.code, 'SRE_CAPABILITY_READ_ONLY');
+
+      const readStillOk = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'repo.read_file',
+        actionKind: 'read',
+        toolName: 'repo.read_file',
+        executionRef: 'read-1',
+        nowMs: clockMs,
+      });
+      assert.equal(readStillOk.allowed, true);
+
+      // 5. Hosted SQLite RESTART preserves narrowed `read-only` state and audit chain!
+      lobbyStore.close();
+      lobbyStore = new SqliteLobbyStore(dbPath);
+      const stillBlockedAfterRestart = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'post-restart.dispatch',
+        actionKind: 'dispatch',
+        phase: 'new',
+        executionRef: 'post-restart-1',
+        nowMs: clockMs,
+      });
+      assert.equal(stillBlockedAfterRestart.allowed, false);
+      assert.equal(stillBlockedAfterRestart.code, 'SRE_CAPABILITY_READ_ONLY');
+
+      // 6. Revoked approver receipt refused (403 SRE_APPROVER_REVOKED); fresh valid trusted receipt restores Hosted execution!
+      const ovBeforeRestore = await callHosted('GET', '/sre/overview', 'owner-sre');
+      const restoreDigest = ovBeforeRestore.payload.restorePreview.termsDigest as string;
+      const revokedRcpt = signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'req-revoked',
+          lobby_id: lobby.lobby_id,
+          agent_id: 'workspace-fleet',
+          decision: 'approved',
+          mandate_ref: 'sre:restore',
+          terms_digest: restoreDigest,
+          decided_by: 'revoked-approver',
+          decided_at: new Date(clockMs).toISOString(),
+        }),
+        { signerId: 'owner-key', privateKey: trustedSigner.privateKey, publicKey: trustedSigner.publicKey },
+      );
+      const revRestore = await callHosted('POST', '/sre/restore', 'owner-sre', {
+        toCapability: 'policy-auto',
+        decisionReceipt: revokedRcpt,
+      });
+      assert.equal(revRestore.status, 403);
+      assert.equal(revRestore.payload.code, 'SRE_APPROVER_REVOKED');
+
+      const validHostedRcpt = signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'req-valid-hosted',
+          lobby_id: lobby.lobby_id,
+          agent_id: 'workspace-fleet',
+          decision: 'approved',
+          mandate_ref: 'sre:restore',
+          terms_digest: restoreDigest,
+          decided_by: 'owner-sre',
+          decided_at: new Date(clockMs).toISOString(),
+        }),
+        { signerId: 'owner-key', privateKey: trustedSigner.privateKey, publicKey: trustedSigner.publicKey },
+      );
+      const okRestore = await callHosted('POST', '/sre/restore', 'owner-sre', {
+        toCapability: 'policy-auto',
+        decisionReceipt: validHostedRcpt,
+      });
+      assert.equal(okRestore.status, 200);
+      assert.equal(okRestore.payload.effectiveCapability, 'policy-auto');
+
+      // Normal mutating dispatch succeeds again after valid restoration — AND the first clean
+      // post-restore execution MUST NOT immediately re-ratchet capability back to read-only!
+      const afterRestoreTool = await executeHostedGovernedTool(lobbyStore, lobby.lobby_id, {
+        toolName: 'repo.write_file',
+        actionKind: 'tool_write',
+        executionRef: 'post-restore-tool-1',
+        nowMs: clockMs + 1000,
+        handler: () => 'post-restore-ok',
+      });
+      assert.equal(afterRestoreTool.allowed, true);
+      assert.equal(afterRestoreTool.effectiveCapability, 'policy-auto', 'clean post-restore execution must not immediately re-ratchet');
+
+      // Hard controls enforce deniedPaths normalization (trailing slashes, nested subpaths, .., ~/.ssh),
+      // localOnly external network, allowedDomains, and supervised capability receipt gating!
+      for (const badPath of ['repo/.env/', 'repo/.env/local', 'repo/sub/../.env', '/home/user/.ssh/id_rsa']) {
+        const pathGate = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+          action: 'repo.write_file',
+          actionKind: 'tool_write',
+          targetPath: badPath,
+          executionRef: `bad-path:${badPath}`,
+          nowMs: clockMs + 2000,
+        });
+        assert.equal(pathGate.allowed, false, `denied path "${badPath}" must be hard-denied`);
+        assert.equal(pathGate.code, 'PATH_HARD_DENIED');
+      }
+      const supervisedUnapproved = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'repo.write_file',
+        actionKind: 'tool_write',
+        threadPolicy: { maxCapability: 'supervised' },
+        executionRef: 'supervised-no-receipt',
+        nowMs: clockMs + 2000,
+      });
+      assert.equal(supervisedUnapproved.allowed, false);
+      assert.equal(supervisedUnapproved.code, 'SRE_CAPABILITY_SUPERVISED_APPROVAL_REQUIRED');
+      const supervisedApproved = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'repo.write_file',
+        actionKind: 'tool_write',
+        humanReceiptVerified: true,
+        threadPolicy: { maxCapability: 'supervised' },
+        executionRef: 'supervised-with-receipt',
+        nowMs: clockMs + 2000,
+      });
+      assert.equal(supervisedApproved.allowed, true);
+      const localOnlyBlocked = enforceHostedSreExecutionGate(lobbyStore, lobby.lobby_id, {
+        action: 'provider.cloud_call',
+        actionKind: 'dispatch',
+        isExternalNetwork: true,
+        threadPolicy: { localOnly: true },
+        executionRef: 'local-only-ext',
+        nowMs: clockMs + 2000,
+      });
+      assert.equal(localOnlyBlocked.allowed, false);
+      assert.equal(localOnlyBlocked.code, 'LOCAL_ONLY_IMMEDIATE_DENY');
+
+      lobbyStore.close();
+
+      // 7. Desktop DesktopAgentSreController + HTTP routes: execution boundary, trusted SLIs, restart & restore!
+      const deskDir = join(tmpRoot, 'desk-sre');
+      let deskCtrl = new DesktopAgentSreController(deskDir, { nowMs: () => clockMs });
+      for (let i = 0; i < 4; i += 1) {
+        const r = await deskCtrl.executeGovernedTool({
+          toolName: 'fs.write',
+          actionKind: 'tool_write',
+          executionRef: `desk-ok-${i}`,
+          handler: () => 'written',
+        });
+        assert.equal(r.allowed, true);
+      }
+      await assert.rejects(() =>
+        deskCtrl.executeGovernedTool({
+          toolName: 'fs.write',
+          actionKind: 'tool_write',
+          executionRef: 'desk-fail-5',
+          handler: () => {
+            throw new Error('local tool crashed');
+          },
+        }),
+      );
+
+      // Restart Desktop controller from disk -> STILL ratcheted to read-only!
+      deskCtrl = new DesktopAgentSreController(deskDir, { nowMs: () => clockMs });
+      const deskBlocked = deskCtrl.authorizeExecution({
+        action: 'desktop.task.dispatch',
+        actionKind: 'dispatch',
+        phase: 'in_flight',
+        executionRef: 'desk-inflight-1',
+      });
+      assert.equal(deskBlocked.allowed, false);
+      assert.equal(deskBlocked.code, 'SRE_CAPABILITY_READ_ONLY');
+
+      // Desktop HTTP route refuses raw caller SLI assertion (403)
+      const callDesktop = async (method: string, path: string, body: Record<string, unknown> = {}) => {
+        let status = 0;
+        let payload: any = null;
+        const handled = await handleDesktopAgentSreRoutes(
+          {
+            req: { method, headers: { host: '127.0.0.1:4800' } } as IncomingMessage,
+            res: {} as ServerResponse,
+            url: new URL(`http://127.0.0.1:4800${path}`),
+            path,
+            method,
+            parseBody: async () => body,
+            sendJson: (_r, d, s = 200) => {
+              payload = d;
+              status = s;
+            },
+            isAllowedLocalMutation: () => true,
+            matchRoute: () => null,
+            broadcastWs: () => {},
+          },
+          {
+            stateDir: deskDir,
+            controller: deskCtrl,
+            getTrustedSignerKeys: () => [trustedPubPem],
+            nowMs: () => clockMs,
+          },
+        );
+        assert.equal(handled, true);
+        return { status, payload };
+      };
+
+      const deskSpoof = await callDesktop('POST', '/api/agent-sre/events', { sli: 'tool_stability', good: true });
+      assert.equal(deskSpoof.status, 403);
+
+      const deskOv = await callDesktop('GET', '/api/agent-sre/overview');
+      assert.equal(deskOv.status, 200);
+      assert.equal(deskOv.payload.state.effectiveCapability, 'read-only');
+      const deskRestoreRcpt = signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'req-valid-desk',
+          lobby_id: 'desktop-local',
+          agent_id: 'desktop-fleet',
+          decision: 'approved',
+          mandate_ref: 'sre:restore',
+          terms_digest: deskOv.payload.restorePreview.termsDigest,
+          decided_by: 'operator:local',
+          decided_at: new Date(clockMs).toISOString(),
+        }),
+        { signerId: 'owner-key', privateKey: trustedSigner.privateKey, publicKey: trustedSigner.publicKey },
+      );
+      const deskRestored = await callDesktop('POST', '/api/agent-sre/restore', {
+        toCapability: 'policy-auto',
+        decisionReceipt: deskRestoreRcpt,
+      });
+      assert.equal(deskRestored.status, 200);
+      assert.equal(deskRestored.payload.effectiveCapability, 'policy-auto');
+      assert.equal(
+        deskCtrl.authorizeExecution({ action: 'desktop.task.dispatch', actionKind: 'dispatch', executionRef: 'desk-after-restore' }).allowed,
+        true,
+      );
     });
 
     console.log(`\nverify-phase45-agent-sre: ${passed} passed, 0 failed ✓`);

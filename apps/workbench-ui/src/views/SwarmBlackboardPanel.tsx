@@ -9,9 +9,13 @@ interface SwarmClaimItem {
   unitId: string;
   title: string;
   ownerAgentId: string;
+  ownerActorId?: string;
   workerProfile: string;
   workspaceScope: string;
   branchName: string;
+  linkedTaskId?: string | null;
+  linkedRunId?: string | null;
+  fencingToken?: number;
   expiresAt: string;
   revision: number;
   status: 'active' | 'completed' | 'released' | 'expired';
@@ -21,6 +25,8 @@ interface SwarmLeaseItem {
   leaseId: string;
   claimId: string | null;
   agentId: string;
+  holderActorId?: string;
+  fencingToken?: number;
   paths: string[];
   expiresAt: string;
   status: 'active' | 'released' | 'expired';
@@ -205,8 +211,12 @@ export function SwarmBlackboardPanel({ threadId = 'general' }: { threadId?: stri
                   </div>
                   <div className="wb-muted">
                     Unit <code>{c.unitId}</code> · Branch <code>{c.branchName}</code> · Profile <code>{c.workerProfile}</code>
+                    {c.linkedTaskId ? <> · Task <code>{c.linkedTaskId}</code></> : null}
                   </div>
-                  <div className="wb-muted">TTL expires: {new Date(c.expiresAt).toLocaleTimeString()} · rev {c.revision}</div>
+                  <div className="wb-muted">
+                    TTL expires: {new Date(c.expiresAt).toLocaleTimeString()} · rev {c.revision}
+                    {typeof c.fencingToken === 'number' ? <> · fence #{c.fencingToken}</> : null}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -223,7 +233,9 @@ export function SwarmBlackboardPanel({ threadId = 'general' }: { threadId?: stri
                 <li key={l.leaseId} className="rounded-lg border p-2.5 space-y-1">
                   <div className="flex items-center justify-between">
                     <strong>{l.agentId}</strong>
-                    <span className="wb-muted">Expires {new Date(l.expiresAt).toLocaleTimeString()}</span>
+                    <span className="wb-muted">
+                      {typeof l.fencingToken === 'number' ? `fence #${l.fencingToken} · ` : ''}Expires {new Date(l.expiresAt).toLocaleTimeString()}
+                    </span>
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {l.paths.map((p) => (

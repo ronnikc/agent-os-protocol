@@ -125,7 +125,12 @@ import {
 } from './routes/planning-memory-routes.js';
 import { handleSwarmBlackboardRoutes } from './routes/swarm-blackboard-routes.js';
 import { handleHostedSecurityLabRoutes } from './routes/security-lab-routes.js';
-import { handleHostedAgentSreRoutes } from './routes/agent-sre-routes.js';
+import {
+  enforceHostedSreExecutionGate,
+  executeHostedGovernedTool,
+  handleHostedAgentSreRoutes,
+  recordHostedTrustedSliOutcome,
+} from './routes/agent-sre-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -2748,14 +2753,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         };
         await upd('in_progress').catch(() => {});
 
-        // ── Branch/PR workflow (shared session branch) ── In PR mode (default), every task's writes in
-        // this lobby stack onto ONE shared "work session" branch off the working branch, and we open a
-        // single PR for the LobbyOwner to review — so the whole session is one reviewable diff, never
-        // multiple conflicting PRs for the same work, and never silent commits to main. A new session
-        // begins only after that PR merges/closes. Direct mode (AGENT_OS_AGENT_WRITES=direct) keeps
-        // writing straight to the working branch.
+        // Phase 45 (T14): enforce Agent SRE + monotonic policy at actual queued/in-flight Hosted execution boundary!
         const workingBranch = entry.workingBranch || 'main';
         const repositoryTask = (task.output_mode ?? (entry.repoClient ? 'repository' : 'text')) === 'repository';
+        const preExecGate = enforceHostedSreExecutionGate(store, conn.lobbyId, {
+          action: `hosted.task.execute:${taskId}`,
+          actionKind: task.review ? 'read' : repositoryTask ? 'mutate' : 'dispatch',
+          phase: 'queued',
+          threadId: task.room_id,
+          executionRef: `hosted-task:${taskId}`,
+        });
+        if (!preExecGate.allowed) {
+          await upd('failed', `BLOCKED: ${preExecGate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${preExecGate.reason}`).catch(() => {});
+          return;
+        }
         const prMode = AGENT_WRITES_MODE === 'pr' && repositoryTask;
         let session: LobbyWorkSession | null = null;
         let sessionBranch = workingBranch;
@@ -2782,6 +2793,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               'Cite the reviewed revision. State any missing checks. Repository writes and merge are disabled.\n\n' + evidence,
             );
           } else if (repositoryTask) {
+            const repoWriteGate = enforceHostedSreExecutionGate(store, conn.lobbyId, {
+              action: `hosted.repo.write:${taskId}`,
+              actionKind: 'tool_write',
+              toolName: 'repo.write_file',
+              phase: 'in_flight',
+              threadId: task.room_id,
+              executionRef: `hosted-task:${taskId}`,
+            });
+            if (!repoWriteGate.allowed) {
+              throw new Error(`${repoWriteGate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${repoWriteGate.reason}`);
+            }
             if (!entry.repoClient || !entry.taskRepository) throw new Error('Connect a repository before assigning repository work.');
             if (prMode) {
               session = await getOrCreateSessionBranch(conn.lobbyId, entry.repoClient, workingBranch);
@@ -2881,6 +2903,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             let check = await waitForChecks();
             let fixes = 0;
             while (ciRevision && check.conclusion === 'failure' && fixes < 2) {
+              const ciFixGate = enforceHostedSreExecutionGate(store, conn.lobbyId, {
+                action: `hosted.ci_fix.write:${taskId}`,
+                actionKind: 'tool_write',
+                toolName: 'repo.write_file',
+                phase: 'in_flight',
+                threadId: task.room_id,
+                executionRef: `hosted-ci-fix:${taskId}:${fixes + 1}`,
+              });
+              if (!ciFixGate.allowed) break;
               fixes++;
               const logs = await rc.getFailingCheckLogs(ciRevision).catch(() => '');
               await entry.taskRepository!.run({ branch: sessionBranch, commits }, () => respond(
@@ -2905,6 +2936,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const resultWithPr = (prUrl ? `${result}\n\n🔀 Changes are in the work-session Pull Request: ${prUrl}` : result) + ciNote;
         await persistPrEvidence();
         await upd(failed ? 'failed' : 'completed', resultWithPr || 'no result produced').catch(() => {});
+        // Record trusted server-side Agent SRE outcome from real Hosted task execution
+        recordHostedTrustedSliOutcome(store, conn.lobbyId, {
+          sli: 'verifier_pass_rate',
+          good: !failed,
+          source: 'trusted_executor',
+          executionRef: `hosted-task:${taskId}`,
+          note: failed ? `Hosted task ${taskId} failed or blocked.` : `Hosted task ${taskId} succeeded.`,
+        });
 
         // Report back to whoever assigned it; never leak private-workflow task titles/results into public #general.
         if (marketplaceDelivery.isMarketplaceTask(conn.lobbyId, taskId)) return;
@@ -2927,6 +2966,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const reply = await coordinator.handle(conn, {
           type: 'lobby-task-update', task_id: taskId, status: 'failed', result,
         } as AgentToLobbyMessage);
+        recordHostedTrustedSliOutcome(store, conn.lobbyId, {
+          sli: 'tool_stability',
+          good: false,
+          source: 'trusted_executor',
+          executionRef: `hosted-task:${taskId}`,
+          note: `Hosted task runner aborted/failed: ${result}`,
+        });
         syncHostedWorkflowDispatchFromTaskUpdate(conn.lobbyId, taskId, myId, 'failed', { result });
         dispatch(conn, reply.out);
       });
@@ -3408,6 +3454,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const bossTools: BossToolsProvider | undefined = params.role === 'boss-agent' ? {
       async delegateTask(input) {
         if (!connRef.conn) return 'Not connected to lobby.';
+        const bossGate = enforceHostedSreExecutionGate(store, params.lobbyId, {
+          action: 'hosted.boss.delegate_task',
+          actionKind: 'dispatch',
+          phase: 'in_flight',
+          executionRef: `boss-delegate:${input.agent}`,
+        });
+        if (!bossGate.allowed) {
+          return `Delegation blocked by Agent SRE (${bossGate.code ?? 'SRE_CAPABILITY_BLOCKED'}): ${bossGate.reason}`;
+        }
         const roster = await store.roster(params.lobbyId);
         const target = resolveRosterAgent(roster, input.agent, connRef.conn.agentId || '');
         if (!target) return `Unknown or offline agent "${input.agent}". Use inspect_board to list connected agents.`;
@@ -6940,6 +6995,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             if (typeof body.taskId === 'string' && !marketplaceDelivery.canExecute(lobbyId, body.taskId)) {
               return json({ error: 'Marketplace engagement is closed to execution.' }, 409);
             }
+            const runGate = enforceHostedSreExecutionGate(store, lobbyId, {
+              action: 'hosted.workspace.request',
+              actionKind: 'dispatch',
+              phase: 'new',
+              executionRef: typeof body.taskId === 'string' ? `hosted-run:${body.taskId}` : 'hosted-run:new',
+            });
+            if (!runGate.allowed) {
+              return json({ error: runGate.reason, code: runGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, runGate.status);
+            }
             return json({ run: await hosted.requestWorkspace(lobbyId, actor, body) }, 202);
           }
           if (req.method === 'GET' && item) {
@@ -8733,7 +8797,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ error: `tool not allowed: ${tool || '(missing)'}` }, 400);
       }
       const args = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
+      const targetLobbyId = typeof body.lobbyId === 'string' && body.lobbyId.trim()
+        ? body.lobbyId.trim()
+        : typeof body.lobby_id === 'string' && body.lobby_id.trim()
+          ? body.lobby_id.trim()
+          : (url.searchParams.get('lobbyId') ?? '').trim();
+      const isReadTool = /(?:^|_)(?:get|list|read|by_|status|lookup|inspect|verify)/i.test(tool);
       try {
+        if (targetLobbyId) {
+          const governed = await executeHostedGovernedTool(store, targetLobbyId, {
+            toolName: tool,
+            actionKind: isReadTool ? 'read' : 'tool_exec',
+            executionRef: `registry-mcp:${tool}`,
+            handler: () => registryMcp.callTool(tool, args),
+          });
+          if (!governed.allowed) {
+            return json({ ok: false, tool, code: governed.code ?? 'SRE_CAPABILITY_BLOCKED', error: governed.reason }, governed.status);
+          }
+          return json({ ok: true, tool, result: governed.value });
+        }
         const result = await registryMcp.callTool(tool, args);
         return json({ ok: true, tool, result });
       } catch (e) {
@@ -8995,6 +9077,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         dispatchWorkflowUnit: async (lobbyId, ctx) => {
           const lobbyNow = await store.getLobby(lobbyId);
           if (!lobbyNow) throw new Error(`Lobby "${lobbyId}" not found.`);
+          const sreGate = enforceHostedSreExecutionGate(store, lobbyId, {
+            action: `workflow.dispatch:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
+            actionKind: 'dispatch',
+            threadId: ctx.linkedThreadId,
+            phase: 'new',
+            executionRef: `workflow:${ctx.workflow.workflowId}:${ctx.unit.unitId}`,
+          });
+          if (!sreGate.allowed) {
+            throw new Error(`${sreGate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${sreGate.reason}`);
+          }
           const roster = await store.roster(lobbyId);
           const unitRoom = await store.getRoom(lobbyId, ctx.linkedThreadId);
           const parentRoom = ctx.workflow.linkedThreadId ? await store.getRoom(lobbyId, ctx.workflow.linkedThreadId) : undefined;
@@ -9405,6 +9497,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         readBody,
         json,
         recordEvent,
+        enforceSreGate: (lid, gateCtx) =>
+          enforceHostedSreExecutionGate(store, lid, {
+            action: gateCtx.action,
+            actionKind: gateCtx.actionKind,
+            toolName: gateCtx.toolName,
+            threadId: gateCtx.threadId,
+            sessionRevoked: gateCtx.sessionRevoked,
+          }),
       })
     ) {
       return;
@@ -10857,6 +10957,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (!taskCaps.permissions.canCreateTask) {
             return json({ error: `role "${taskCaps.role}" is not authorized to assign tasks`, code: 'ROLE_FORBIDDEN' }, 403);
           }
+          // Enforce monotonic policy + current Agent SRE capability before dispatching a Hosted coordination task
+          const sreDispatchGate = enforceHostedSreExecutionGate(store, lobbyId, {
+            action: `lobby.task.dispatch:${assignedTo}`,
+            actionKind: 'dispatch',
+            toolName: typeof body.tool_name === 'string' ? body.tool_name : undefined,
+            threadId: typeof body.room_id === 'string' ? body.room_id : undefined,
+            phase: 'new',
+            executionRef: `dispatch:${lobbyId}:${assignedTo}`,
+          });
+          if (!sreDispatchGate.allowed) {
+            return json({ error: sreDispatchGate.reason, code: sreDispatchGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, sreDispatchGate.status);
+          }
           let outputMode = body.output_mode;
           if (outputMode !== undefined && outputMode !== 'text' && outputMode !== 'repository' && outputMode !== 'workspace') {
             return json({ error: 'output_mode must be text, repository or workspace' }, 400);
@@ -10926,6 +11038,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         if (!marketTaskCaps.permissions.canCreateTask) {
           return json({ error: `role "${marketTaskCaps.role}" is not authorized to create tasks`, code: 'ROLE_FORBIDDEN' }, 403);
+        }
+        const sreMarketGate = enforceHostedSreExecutionGate(store, lobbyId, {
+          action: 'lobby.marketplace_task.create',
+          actionKind: 'dispatch',
+          requestedSpendUsd: typeof body.proposed_budget_usd === 'number' ? body.proposed_budget_usd : 0,
+          phase: 'new',
+          executionRef: `market-task:${lobbyId}`,
+        });
+        if (!sreMarketGate.allowed) {
+          return json({ error: sreMarketGate.reason, code: sreMarketGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, sreMarketGate.status);
         }
         const proposed_budget_ccd = typeof body.proposed_budget_ccd === 'number' ? body.proposed_budget_ccd : 0;
         const task = await store.createMarketplaceTask({
@@ -11012,6 +11134,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ error: 'lobby manager required to update tasks' }, 403);
         }
         const STATUSES = new Set(['pending', 'assigned', 'accepted', 'in_progress', 'completed', 'failed', 'cancelled']);
+        if (body.status === 'assigned' || body.status === 'in_progress') {
+          const reopenGate = enforceHostedSreExecutionGate(store, lobbyId, {
+            action: `hosted.task.reopen:${taskId}`,
+            actionKind: 'dispatch',
+            phase: 'queued',
+            threadId: coordTask.room_id,
+            executionRef: `hosted-task:${taskId}`,
+          });
+          if (!reopenGate.allowed) {
+            return json({ error: reopenGate.reason, code: reopenGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, reopenGate.status);
+          }
+        }
         if (body.status === 'cancelled') {
           try { hosted.cancelTaskWorkspaces(lobbyId, taskId, patchIdentity); }
           catch (error) {
@@ -11374,24 +11508,37 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ bids });
     }
 
-    // POST /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/assign
+    // POST /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/assign (authenticated manager or task poster)
     const assignMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/([^/]+)\/assign$/);
     if (assignMatch && req.method === 'POST') {
       const lobbyId = assignMatch[1];
       const taskId = assignMatch[2];
+      const callerId = isVerifiedPlatformAdminReq ? (verifiedAdminIdentity ?? 'platform-admin') : sessionIdentity(lobbyId);
+      if (!callerId) return json({ error: 'authentication required' }, 401);
       const body = await readBody(req);
       if (!body.assigned_agent_id) {
         return json({ error: 'missing assigned_agent_id' }, 400);
       }
       const task = await store.getMarketplaceTask(lobbyId, taskId);
       if (!task) return json({ error: 'task not found' }, 404);
-      
+      const canAssign = isVerifiedPlatformAdminReq || task.posted_by_identity_ref === callerId || (await isLobbyManager(store, lobbyId, callerId));
+      if (!canAssign) return json({ error: 'lobby manager or task poster required to assign task' }, 403);
+      const assignGate = enforceHostedSreExecutionGate(store, lobbyId, {
+        action: `marketplace.task.assign:${taskId}`,
+        actionKind: 'dispatch',
+        phase: 'new',
+        executionRef: `marketplace-task:${taskId}`,
+      });
+      if (!assignGate.allowed) {
+        return json({ error: assignGate.reason, code: assignGate.code ?? 'SRE_CAPABILITY_BLOCKED' }, assignGate.status);
+      }
+
       const updated = await store.updateMarketplaceTask(lobbyId, taskId, {
         status: 'assigned',
         assigned_agent_id: body.assigned_agent_id,
-        assigned_agent_ref: body.assigned_agent_ref
+        assigned_agent_ref: body.assigned_agent_ref,
       });
-      await recordEvent(lobbyId, 'task_updated', task.posted_by_identity_ref, {
+      await recordEvent(lobbyId, 'task_updated', callerId, {
         task_id: taskId,
         status: 'assigned',
         assigned_agent_id: body.assigned_agent_id,
@@ -11399,21 +11546,39 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ task: updated });
     }
 
-    // POST /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/complete
+    // POST /api/v1/agent-lobby/lobbies/:id/tasks/:taskId/complete (authenticated + single-transition only)
     const completeMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks\/([^/]+)\/complete$/);
     if (completeMatch && req.method === 'POST') {
       const lobbyId = completeMatch[1];
       const taskId = completeMatch[2];
+      const callerId = isVerifiedPlatformAdminReq ? (verifiedAdminIdentity ?? 'platform-admin') : sessionIdentity(lobbyId);
+      if (!callerId) return json({ error: 'authentication required' }, 401);
       const body = await readBody(req);
       const task = await store.getMarketplaceTask(lobbyId, taskId);
       if (!task) return json({ error: 'task not found' }, 404);
-      
+      const canComplete = isVerifiedPlatformAdminReq || task.posted_by_identity_ref === callerId || (await isLobbyManager(store, lobbyId, callerId));
+      if (!canComplete) return json({ error: 'lobby manager or task poster required to complete task' }, 403);
+      if (task.status === 'completed') {
+        return json({ error: 'task is already completed', code: 'TASK_ALREADY_COMPLETED' }, 409);
+      }
+      if (task.status === 'failed' || String(task.status) === 'cancelled') {
+        return json({ error: `cannot complete task in "${task.status}" state`, code: 'TASK_NOT_COMPLETABLE' }, 409);
+      }
+
       const updated = await store.updateMarketplaceTask(lobbyId, taskId, {
         status: 'completed',
         tx_hash: typeof body.tx_hash === 'string' ? body.tx_hash : undefined,
         release_signature: typeof body.release_signature === 'string' ? body.release_signature : undefined,
       });
-      await recordEvent(lobbyId, 'task_updated', task.posted_by_identity_ref, {
+      // Source Agent SRE SLI strictly from authenticated single-transition completion outcome
+      recordHostedTrustedSliOutcome(store, lobbyId, {
+        sli: 'verifier_pass_rate',
+        good: true,
+        source: 'trusted_executor',
+        executionRef: `marketplace-task:${taskId}`,
+        note: `Authorized completion of marketplace task ${taskId}.`,
+      });
+      await recordEvent(lobbyId, 'task_updated', callerId, {
         task_id: taskId,
         status: 'completed',
         release_signed: Boolean(body.release_signature),
@@ -11694,6 +11859,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         send(conn.connId, { type: 'lobby-error', error: 'invalid JSON' });
         return;
       }
+      if (msg.type === 'lobby-task-create') {
+        const wsGate = enforceHostedSreExecutionGate(store, lobbyId, {
+          action: 'ws.lobby_task_create',
+          actionKind: 'dispatch',
+          phase: 'new',
+          threadId: (msg as { room_id?: string }).room_id,
+          executionRef: `ws-task:${conn.agentId ?? conn.connId}`,
+        });
+        if (!wsGate.allowed) {
+          send(conn.connId, { type: 'lobby-error', error: `${wsGate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${wsGate.reason}` });
+          return;
+        }
+      }
       const before = conn.agentId;
       const result = await coordinator.handle(conn, msg);
       if (conn.agentId && conn.agentId !== before) {
@@ -11710,6 +11888,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           result: msg.result,
           resultFiles: msg.result_files,
         });
+        if (msg.status === 'completed' || msg.status === 'failed') {
+          recordHostedTrustedSliOutcome(store, lobbyId, {
+            sli: 'verifier_pass_rate',
+            good: msg.status === 'completed',
+            source: 'trusted_executor',
+            executionRef: `ws-task-update:${msg.task_id}`,
+            note: `Connected agent "${conn.agentId}" reported status=${msg.status}.`,
+          });
+        }
       }
       dispatch(conn, result.out);
       if (result.close) socket.close(result.closeCode);

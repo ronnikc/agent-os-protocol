@@ -164,6 +164,7 @@ export async function runScanCli(argv: string[]): Promise<number> {
       const lines = [
         `Agent OS Defensive Security Lab — ${report.reportId}`,
         `Target: ${report.target.label} (${report.target.kind}) | AuthRef: ${report.target.authorizationRef}`,
+        `Execution Mode: ${report.targetExecutionMode} (transport: ${report.executionEvidence.transport}) | Suite: ${report.suiteId}@${report.suiteVersion}`,
         `Results: ${report.counts.passed} passed, ${report.counts.failed} failed, ${report.counts.undecided} undecided (${report.counts.total} total) in ${report.durationMs}ms`,
         `Digest: ${report.reportDigest}`,
         `Disclosure: ${report.boundedEvidenceDisclosure}`,

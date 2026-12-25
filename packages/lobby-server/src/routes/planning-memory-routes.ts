@@ -42,6 +42,7 @@ import type {
   HostedWorkUnitClaim,
 } from '../hosted/hosted-state.js';
 import { hasRosterSecret } from '../hosted/roster-drafts.js';
+import { canActorAccessRoom } from './room-access.js';
 
 const EXTRA_SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
@@ -160,24 +161,26 @@ export interface PlanningMemoryRouteDeps {
 
 async function resolveRole(deps: PlanningMemoryRouteDeps, lobby: LobbySession) {
   if (deps.isVerifiedPlatformAdminReq) {
-    return { role: 'admin' as const, identity: deps.verifiedAdminIdentity ?? deps.sessionIdentity(lobby.lobby_id) ?? 'platform-admin', isManager: true, isMember: true };
+    return { role: 'admin' as const, memberRole: 'admin', identity: deps.verifiedAdminIdentity ?? deps.sessionIdentity(lobby.lobby_id) ?? 'platform-admin', isManager: true, isMember: true };
   }
   const identity = deps.sessionIdentity(lobby.lobby_id);
-  if (!identity) return { role: 'visitor' as const, identity: null, isManager: false, isMember: false };
+  if (!identity) return { role: 'visitor' as const, memberRole: null, identity: null, isManager: false, isMember: false };
   const member = await deps.store.getMember(lobby.lobby_id, identity);
   const status = String(member?.status ?? '');
-  if (status === 'revoked') return { role: 'revoked' as const, identity, isManager: false, isMember: false };
-  if (status === 'invited' || status === 'pending') return { role: 'invited' as const, identity, isManager: false, isMember: false };
+  if (status === 'revoked') return { role: 'revoked' as const, memberRole: member?.role ?? null, identity, isManager: false, isMember: false };
+  if (status === 'invited' || status === 'pending') return { role: 'invited' as const, memberRole: member?.role ?? null, identity, isManager: false, isMember: false };
+  const nowMs = deps.nowMs?.() ?? Date.now();
+  const isExpired = Boolean(member?.expires_at && Date.parse(member.expires_at) <= nowMs);
+  if (isExpired) return { role: 'expired' as const, memberRole: member?.role ?? null, identity, isManager: false, isMember: false };
   const mgr = await deps.isLobbyManager(deps.store, lobby.lobby_id, identity);
-  const notExpired = !member?.expires_at || Date.parse(member.expires_at) > (deps.nowMs?.() ?? Date.now());
-  if (mgr || (status === 'active' && notExpired && member?.role === 'owner')) {
-    return { role: 'owner' as const, identity, isManager: true, isMember: true };
-  }
   const role = String(member?.role ?? '');
-  if (status === 'active' && notExpired && !['viewer', 'guest', 'observer'].includes(role)) {
-    return { role: 'member' as const, identity, isManager: false, isMember: true, isApprover: role === 'approver' };
+  if (mgr || (status === 'active' && role === 'owner')) {
+    return { role: 'owner' as const, memberRole: role || 'owner', identity, isManager: true, isMember: true };
   }
-  return { role: 'guest' as const, identity, isManager: false, isMember: false };
+  if (status === 'active' && !['viewer', 'guest', 'observer'].includes(role)) {
+    return { role: 'member' as const, memberRole: role || 'member', identity, isManager: false, isMember: true, isApprover: role === 'approver' };
+  }
+  return { role: 'guest' as const, memberRole: role || null, identity, isManager: false, isMember: false };
 }
 
 function defaultPlanningState(): HostedPlanningState {
@@ -1099,22 +1102,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     return Array.from(new Set([...fromState, ...fromDep, ...fromEnv]));
   };
 
-  const canActorAccessRoom = (room: LobbyRoom | undefined, actor: Awaited<ReturnType<typeof resolveRole>>): boolean => {
-    if (!room) return true;
-    if (actor.role === 'revoked' || actor.role === 'invited') return false;
-    if (actor.isManager) return true;
-    const isPrivateRoom = room.visibility !== 'public';
-    if (isPrivateRoom && !actor.isMember) return false;
-    // Enforce explicit allowed_agents / allowed_roles ACL BEFORE creator fallback!
-    if (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0) {
-      return Boolean(actor.identity && room.allowed_agents.includes(actor.identity));
-    }
-    if (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0) {
-      return room.allowed_roles.includes(actor.role);
-    }
-    if (room.created_by && actor.identity && room.created_by === actor.identity) return true;
-    return !isPrivateRoom || actor.isMember;
-  };
+  // Uses shared Phase 44 room/thread access resolver (`canActorAccessRoom`) imported from `./room-access.js`.
 
   const canActorViewWorkflow = async (
     lobbyId: string,

@@ -101,7 +101,10 @@ export async function handleDesktopSecurityLabRoutes(
     if (method === 'GET') {
       const runs = loadRuns(runsFile).map((r) => ({
         reportId: r.reportId,
+        suiteId: r.suiteId,
         suiteVersion: r.suiteVersion,
+        targetExecutionMode: r.targetExecutionMode,
+        executionEvidence: r.executionEvidence,
         target: r.target,
         startedAt: r.startedAt,
         completedAt: r.completedAt,
@@ -136,6 +139,8 @@ export async function handleDesktopSecurityLabRoutes(
       const maxCases = typeof body.maxCases === 'number' ? body.maxCases : undefined;
 
       try {
+        // Delegate target validation + loopback-http transport construction directly to runSecurityLabScan
+        // so malformed/external URLs fail closed with 403 and executionEvidence.transport is recorded accurately.
         const report = await runSecurityLabScan({
           target: {
             targetId,

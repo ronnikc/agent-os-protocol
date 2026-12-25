@@ -764,7 +764,10 @@ function renderSection(m) {
                   (r) => `<article class="p39-card">
                     <div class="p39-hosted-banner">
                       <h3>${esc(r.reportId)} · ${esc(r.target?.label || 'Authorized Fixture')}</h3>
-                      ${badge(`${r.counts?.passed ?? 0}/${r.counts?.total ?? 0} passed · ${r.counts?.failed ?? 0} failed`, (r.counts?.failed ?? 0) === 0 ? 'p39-pill-ok' : 'p39-pill-danger')}
+                      <div class="p39-hosted-actions">
+                        ${badge(r.targetExecutionMode === 'controlled-target-executed' ? 'Controlled Target' : 'Fixture / Synthetic', r.targetExecutionMode === 'controlled-target-executed' ? 'p39-pill-info' : 'p39-pill-warn')}
+                        ${badge(`${r.counts?.passed ?? 0}/${r.counts?.total ?? 0} passed · ${r.counts?.failed ?? 0} failed`, (r.counts?.failed ?? 0) === 0 ? 'p39-pill-ok' : 'p39-pill-danger')}
+                      </div>
                     </div>
                     <p class="p39-mono">Digest: ${esc(String(r.reportDigest || '').slice(0, 20))}… · Duration: ${esc(String(r.durationMs ?? 0))}ms</p>
                   </article>`,
@@ -781,7 +784,7 @@ function renderSection(m) {
           <div class="p39-hosted-banner" data-testid="hosted-agent-sre">
             <div>
               <h2>Agent SRE Safety Budgets &amp; OWASP Agentic Top 10</h2>
-              <p>Monotonic capability narrowing, 3-tier policy hierarchy, simulated chaos presets, and honest gap-disclosed OWASP coverage.</p>
+              <p>Monotonic capability narrowing enforced at execution boundaries, trusted-outcome SLI sourcing, 3-tier policy hierarchy, simulated chaos presets, and honest gap-disclosed OWASP coverage.</p>
             </div>
             <div class="p39-hosted-actions">
               ${canManage ? button('run-sre-chaos', 'Simulate Provider Outage', false, 'data-preset="provider-outage"') : ''}

@@ -2,14 +2,18 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 45 Sprint 45.0.4 (T14) — Hosted Lobby HTTP routes for Agent SRE Safety Budgets,
- * 3-Tier Monotonic Policy Hierarchy, Simulated Chaos Presets, OWASP Agentic Top 10 Coverage,
- * and Secret-Scrubbed OTel Export.
+ * Phase 45 Sprint 45.0.4 + 45.0.5 (T14) — Hosted Lobby HTTP routes & Authoritative Execution-Boundary
+ * Enforcement for Agent SRE Safety Budgets, 3-Tier Monotonic Policy Hierarchy, Simulated Chaos Presets,
+ * OWASP Agentic Top 10 Coverage, and Secret-Scrubbed OTel Export.
  *
  * Authoritative trust boundaries:
- * - Trusted receipt signers are resolved strictly from server/workspace policy (NEVER caller body).
- * - Immediate hard denies/revocations/spend caps ALWAYS override rolling SLI statistics.
- * - Capability restoration after error-budget narrowing strictly requires a fresh trusted DecisionReceipt.
+ * - SLIs are sourced strictly from trusted server-side execution/verifier/sandbox outcomes via
+ *   `recordHostedTrustedSliOutcome()` / `executeHostedGovernedTool()` — raw caller assertions via
+ *   `POST /sre/events` are refused fail-closed (`403 SRE_UNTRUSTED_SLI_ASSERTION`).
+ * - Monotonic policy (`Org ∩ Workspace ∩ Thread`) AND current SRE capability (`read-only` ratchet)
+ *   are enforced at real Hosted dispatch, queued/in-flight execution, and tool invocation boundaries.
+ * - Restoration requires a fresh, non-expired, single-use, scope-bound `DecisionReceipt` signed by
+ *   server-configured trusted keys AND a non-revoked approver identity.
  */
 
 import type { IncomingMessage } from 'node:http';
@@ -19,6 +23,7 @@ import {
   buildOwaspAgenticCoverageDashboard,
   computeAgentSreSnapshots,
   createAgentSreState,
+  evaluateExecutionAndToolGate,
   evaluateHardControlBeforeSli,
   exportAgentSreOtel,
   previewCapabilityRestoreTerms,
@@ -30,9 +35,13 @@ import {
   type AgentCapabilityLevel,
   type AgentSreChaosPresetId,
   type AgentSreSliKind,
+  type AgentSreSliSource,
   type AgentSreState,
   type DecisionReceipt,
+  type EffectiveMonotonicPolicy,
+  type ExecutionActionKind,
   type LobbySession,
+  type PolicyTierSpec,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 
@@ -59,29 +68,59 @@ async function resolveSreActor(deps: HostedAgentSreRouteDeps, lobby: LobbySessio
       identity: deps.verifiedAdminIdentity ?? deps.sessionIdentity(lobby.lobby_id) ?? 'platform-admin',
       isManager: true,
       isMember: true,
+      revoked: false,
     };
   }
   const identity = deps.sessionIdentity(lobby.lobby_id);
-  if (!identity) return { role: 'visitor' as const, identity: null, isManager: false, isMember: false };
+  if (!identity) return { role: 'visitor' as const, identity: null, isManager: false, isMember: false, revoked: false };
   const member = await deps.store.getMember(lobby.lobby_id, identity);
   const status = String(member?.status ?? '');
-  if (status === 'revoked' || status === 'invited' || status === 'pending') {
-    return { role: 'guest' as const, identity, isManager: false, isMember: false };
+  if (status === 'revoked') {
+    return { role: 'revoked' as const, identity, isManager: false, isMember: false, revoked: true };
+  }
+  if (status === 'invited' || status === 'pending') {
+    return { role: 'guest' as const, identity, isManager: false, isMember: false, revoked: false };
   }
   const mgr = await deps.isLobbyManager(deps.store, lobby.lobby_id, identity);
   const notExpired = !member?.expires_at || Date.parse(member.expires_at) > (deps.nowMs?.() ?? Date.now());
   if (mgr || (status === 'active' && notExpired && member?.role === 'owner')) {
-    return { role: 'owner' as const, identity, isManager: true, isMember: true };
+    return { role: 'owner' as const, identity, isManager: true, isMember: true, revoked: false };
   }
   const role = String(member?.role ?? '');
   if (status === 'active' && notExpired && !['viewer', 'guest', 'observer'].includes(role)) {
-    return { role: 'member' as const, identity, isManager: false, isMember: true };
+    return { role: 'member' as const, identity, isManager: false, isMember: true, revoked: false };
   }
-  return { role: 'guest' as const, identity, isManager: false, isMember: false };
+  return { role: 'guest' as const, identity, isManager: false, isMember: false, revoked: false };
 }
 
-function getSreState(store: LobbyStore, lobbyId: string): AgentSreState {
-  const hs = store.readHostedState(lobbyId);
+function parseMultiPemKeys(raw: string | undefined): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const normalized = raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim();
+  const matches = normalized.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g);
+  if (matches && matches.length > 0) {
+    return matches.map((m) => m.trim()).filter(Boolean);
+  }
+  return normalized
+    .split(/[\r\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function resolveAuthoritativeHostedSreSignerKeys(
+  hsTrustedKeys: readonly string[] | undefined,
+  explicitKeys: readonly string[] | undefined,
+): string[] {
+  const fromExplicit = Array.isArray(explicitKeys) ? explicitKeys.flatMap((k) => parseMultiPemKeys(k)) : [];
+  const fromState = Array.isArray(hsTrustedKeys) ? hsTrustedKeys.flatMap((k) => parseMultiPemKeys(k)) : [];
+  const fromEnv = [
+    ...parseMultiPemKeys(process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS),
+    ...parseMultiPemKeys(process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS),
+    ...parseMultiPemKeys(process.env.AGENT_OS_APPROVER_PUBKEY_PEM),
+  ];
+  return [...new Set([...fromExplicit, ...fromState, ...fromEnv])];
+}
+
+function ensureLiveHostedSreState(hs: { agentSre?: AgentSreState }, lobbyId: string): AgentSreState {
   if (hs.agentSre) return structuredClone(hs.agentSre);
   return createAgentSreState({
     workspaceId: lobbyId,
@@ -90,23 +129,212 @@ function getSreState(store: LobbyStore, lobbyId: string): AgentSreState {
   });
 }
 
-function computeWorkspacePolicy(store: LobbyStore, lobbyId: string) {
+export function getHostedSreState(store: LobbyStore, lobbyId: string): AgentSreState {
+  const hs = store.readHostedState(lobbyId);
+  return ensureLiveHostedSreState(hs, lobbyId);
+}
+
+export function computeHostedWorkspacePolicy(
+  store: LobbyStore,
+  lobbyId: string,
+  threadPolicy?: Omit<PolicyTierSpec, 'tier'>,
+): EffectiveMonotonicPolicy {
   const hs = store.readHostedState(lobbyId);
   const maxPeriodUsd = typeof hs.policy?.modelPerPeriod === 'number' ? Math.max(0, hs.policy.modelPerPeriod) : 0;
+  const tiers = (hs as { agentSrePolicyTiers?: { organization?: Omit<PolicyTierSpec, 'tier'>; workspace?: Omit<PolicyTierSpec, 'tier'>; threads?: Record<string, Omit<PolicyTierSpec, 'tier'>> } }).agentSrePolicyTiers;
+  const orgTier = tiers?.organization ?? {};
+  const wsTier = tiers?.workspace ?? {};
   return resolveMonotonicPolicyHierarchy({
     organization: {
-      maxSpendUsd: maxPeriodUsd,
-      maxCapability: 'policy-auto',
-      deniedTools: ['shell.raw_eval', 'wallet.export_seed'],
-      deniedPaths: ['.env', '~/.ssh', '~/.aws'],
-      requireHumanReceiptFor: ['spend.transfer', 'sre.restore_capability', 'forge.promote'],
+      maxSpendUsd: typeof orgTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, orgTier.maxSpendUsd) : maxPeriodUsd,
+      maxCapability: orgTier.maxCapability ?? 'policy-auto',
+      deniedTools: [...new Set(['shell.raw_eval', 'wallet.export_seed', ...(orgTier.deniedTools ?? [])])],
+      ...(orgTier.allowedTools ? { allowedTools: orgTier.allowedTools } : {}),
+      deniedPaths: [...new Set(['.env', '~/.ssh', '~/.aws', ...(orgTier.deniedPaths ?? [])])],
+      ...(orgTier.allowedDomains ? { allowedDomains: orgTier.allowedDomains } : {}),
+      localOnly: orgTier.localOnly ?? false,
+      requireHumanReceiptFor: [...new Set(['spend.transfer', 'sre.restore_capability', 'forge.promote', ...(orgTier.requireHumanReceiptFor ?? [])])],
     },
     workspace: {
-      maxSpendUsd: maxPeriodUsd,
-      maxCapability: 'policy-auto',
+      ...wsTier,
+      maxSpendUsd: typeof wsTier.maxSpendUsd === 'number' ? Math.min(maxPeriodUsd, wsTier.maxSpendUsd) : maxPeriodUsd,
+      maxCapability: wsTier.maxCapability ?? 'policy-auto',
     },
-    threadAgent: {},
+    threadAgent: threadPolicy ?? {},
   });
+}
+
+/**
+ * Authoritative Hosted execution & tool authorization gate enforced before task dispatch,
+ * workflow execution, blackboard claims, queued-work promotion, in-flight tool mutations,
+ * and spend actions. Reads & commits atomically inside `store.mutateHostedState`.
+ */
+export function enforceHostedSreExecutionGate(
+  store: LobbyStore,
+  lobbyId: string,
+  input: {
+    action: string;
+    actionKind: ExecutionActionKind;
+    toolName?: string;
+    targetPath?: string;
+    targetDomain?: string;
+    isExternalNetwork?: boolean;
+    humanReceiptVerified?: boolean;
+    requestedSpendUsd?: number;
+    sessionRevoked?: boolean;
+    threadId?: string;
+    threadPolicy?: Omit<PolicyTierSpec, 'tier'>;
+    phase?: 'new' | 'queued' | 'in_flight';
+    executionRef?: string;
+    nowMs?: number;
+  },
+): {
+  allowed: boolean;
+  status: number;
+  code?: string;
+  reason: string;
+  effectiveCapability: AgentCapabilityLevel;
+} {
+  const nowMs = input.nowMs ?? Date.now();
+  const effectivePolicy = computeHostedWorkspacePolicy(store, lobbyId, input.threadPolicy);
+  let result!: {
+    allowed: boolean;
+    status: number;
+    code?: string;
+    reason: string;
+    effectiveCapability: AgentCapabilityLevel;
+  };
+  store.mutateHostedState(lobbyId, (st) => {
+    const live = ensureLiveHostedSreState(st, lobbyId);
+    const out = evaluateExecutionAndToolGate(
+      live,
+      {
+        action: input.action,
+        actionKind: input.actionKind,
+        toolName: input.toolName,
+        targetPath: input.targetPath,
+        targetDomain: input.targetDomain,
+        isExternalNetwork: input.isExternalNetwork,
+        humanReceiptVerified: input.humanReceiptVerified,
+        requestedSpendUsd: input.requestedSpendUsd,
+        sessionRevoked: input.sessionRevoked,
+        effectivePolicy,
+        phase: input.phase,
+        executionRef: input.executionRef,
+      },
+      nowMs,
+    );
+    if (!out.verdict.allowed) {
+      st.agentSre = out.state;
+    }
+    result = {
+      allowed: out.verdict.allowed,
+      status: out.verdict.status,
+      code: out.verdict.refusalCode,
+      reason: out.verdict.reason,
+      effectiveCapability: out.verdict.effectiveCapability,
+    };
+  });
+  return result;
+}
+
+/**
+ * Trusted server-side SLI ingestion hook called strictly by real Hosted runtime execution,
+ * verifier, or sandbox outcomes (NEVER by raw external HTTP caller assertions).
+ * Reads and commits atomically inside `store.mutateHostedState`.
+ */
+export function recordHostedTrustedSliOutcome(
+  store: LobbyStore,
+  lobbyId: string,
+  input: {
+    sli: AgentSreSliKind;
+    good: boolean;
+    source: AgentSreSliSource;
+    executionRef: string;
+    note?: string;
+    nowMs?: number;
+  },
+) {
+  let out!: ReturnType<typeof recordAgentSreObservation>;
+  store.mutateHostedState(lobbyId, (st) => {
+    const live = ensureLiveHostedSreState(st, lobbyId);
+    out = recordAgentSreObservation(live, input);
+    st.agentSre = out.state;
+  });
+  return out;
+}
+
+/**
+ * Executes a Hosted tool/action strictly behind the monotonic policy + Agent SRE gate,
+ * guaranteeing zero execution side effects when denied/ratcheted and recording trusted
+ * SLI outcomes directly from actual execution results.
+ */
+export async function executeHostedGovernedTool<T>(
+  store: LobbyStore,
+  lobbyId: string,
+  input: {
+    toolName: string;
+    actionKind: ExecutionActionKind;
+    targetPath?: string;
+    requestedSpendUsd?: number;
+    sessionRevoked?: boolean;
+    threadId?: string;
+    threadPolicy?: Omit<PolicyTierSpec, 'tier'>;
+    phase?: 'new' | 'queued' | 'in_flight';
+    executionRef: string;
+    sli?: AgentSreSliKind;
+    nowMs?: number;
+    handler: () => Promise<T> | T;
+  },
+): Promise<
+  | { allowed: true; value: T; effectiveCapability: AgentCapabilityLevel }
+  | { allowed: false; status: number; code?: string; reason: string; effectiveCapability: AgentCapabilityLevel }
+> {
+  const gate = enforceHostedSreExecutionGate(store, lobbyId, {
+    action: `tool.${input.toolName}`,
+    actionKind: input.actionKind,
+    toolName: input.toolName,
+    targetPath: input.targetPath,
+    requestedSpendUsd: input.requestedSpendUsd,
+    sessionRevoked: input.sessionRevoked,
+    threadId: input.threadId,
+    threadPolicy: input.threadPolicy,
+    phase: input.phase,
+    executionRef: input.executionRef,
+    nowMs: input.nowMs,
+  });
+  if (!gate.allowed) {
+    return {
+      allowed: false,
+      status: gate.status,
+      code: gate.code,
+      reason: gate.reason,
+      effectiveCapability: gate.effectiveCapability,
+    };
+  }
+  const sliKind: AgentSreSliKind = input.sli ?? 'tool_stability';
+  try {
+    const value = await input.handler();
+    const after = recordHostedTrustedSliOutcome(store, lobbyId, {
+      sli: sliKind,
+      good: true,
+      source: 'trusted_executor',
+      executionRef: input.executionRef,
+      note: `Hosted tool "${input.toolName}" completed cleanly.`,
+      nowMs: input.nowMs,
+    });
+    return { allowed: true, value, effectiveCapability: after.state.effectiveCapability };
+  } catch (err) {
+    recordHostedTrustedSliOutcome(store, lobbyId, {
+      sli: sliKind,
+      good: false,
+      source: 'trusted_executor',
+      executionRef: input.executionRef,
+      note: `Hosted tool "${input.toolName}" failed: ${err instanceof Error ? err.message : String(err)}`,
+      nowMs: input.nowMs,
+    });
+    throw err;
+  }
 }
 
 export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps): Promise<boolean> {
@@ -123,6 +351,10 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
   }
 
   const actor = await resolveSreActor(deps, lobby);
+  if (actor.revoked) {
+    json({ ok: false, code: 'SRE_APPROVER_REVOKED', error: 'Workspace membership has been revoked.' }, 403);
+    return true;
+  }
   if (!actor.isMember) {
     json(
       { ok: false, error: actor.role === 'visitor' ? 'authentication required' : 'member access required for Agent SRE' },
@@ -133,8 +365,8 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
 
   const nowMs = deps.nowMs?.() ?? Date.now();
   const hs = store.readHostedState(lobbyId);
-  const sreState = getSreState(store, lobbyId);
-  const effectivePolicy = computeWorkspacePolicy(store, lobbyId);
+  const sreState = getHostedSreState(store, lobbyId);
+  const effectivePolicy = computeHostedWorkspacePolicy(store, lobbyId);
 
   try {
     if (section === 'overview' && req.method === 'GET') {
@@ -143,7 +375,7 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
         securityLabReports: hs.securityLabRuns ?? [],
         nowMs,
       });
-      const restorePreview = previewCapabilityRestoreTerms(sreState, effectivePolicy.maxCapability);
+      const restorePreview = previewCapabilityRestoreTerms(sreState, effectivePolicy.maxCapability, 'workspace');
       json(
         {
           ok: true,
@@ -187,66 +419,108 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
 
     if (section === 'events') {
       if (body.kind === 'hard_control_check') {
-        const out = evaluateHardControlBeforeSli(
-          sreState,
-          {
-            action: String(body.action ?? 'tool.exec'),
-            toolName: typeof body.toolName === 'string' ? body.toolName : undefined,
-            requestedSpendUsd: body.requestedSpendUsd !== undefined ? Number(body.requestedSpendUsd) : 0,
-            sessionRevoked: body.sessionRevoked === true,
-            effectivePolicy,
-          },
-          nowMs,
-        );
+        let out!: ReturnType<typeof evaluateHardControlBeforeSli>;
         store.mutateHostedState(lobbyId, (st) => {
+          const live = ensureLiveHostedSreState(st, lobbyId);
+          out = evaluateHardControlBeforeSli(
+            live,
+            {
+              action: String(body.action ?? 'tool.exec'),
+              toolName: typeof body.toolName === 'string' ? body.toolName : undefined,
+              targetPath: typeof body.targetPath === 'string' ? body.targetPath : undefined,
+              targetDomain: typeof body.targetDomain === 'string' ? body.targetDomain : undefined,
+              isExternalNetwork: body.isExternalNetwork === true,
+              humanReceiptVerified: false,
+              requestedSpendUsd: body.requestedSpendUsd !== undefined ? Number(body.requestedSpendUsd) : 0,
+              sessionRevoked: body.sessionRevoked === true,
+              effectivePolicy,
+            },
+            nowMs,
+          );
           st.agentSre = out.state;
         });
         json({ ok: out.verdict.allowed, verdict: out.verdict, effectiveCapability: out.state.effectiveCapability }, out.verdict.allowed ? 200 : 403);
         return true;
       }
 
-      const sli = String(body.sli ?? '') as AgentSreSliKind;
-      if (!['policy_adherence', 'sandbox_containment', 'verifier_pass_rate', 'tool_stability'].includes(sli)) {
-        json({ ok: false, error: `Invalid SLI "${sli}".` }, 400);
-        return true;
-      }
-      const res = recordAgentSreObservation(sreState, {
-        sli,
-        good: Boolean(body.good),
-        note: typeof body.note === 'string' ? body.note : undefined,
-        nowMs,
-      });
-      store.mutateHostedState(lobbyId, (st) => {
-        st.agentSre = res.state;
-      });
+      // Raw caller SLI assertions are strictly forbidden — SLIs come ONLY from trusted execution outcomes!
       json(
         {
-          ok: true,
-          narrowed: res.narrowed,
-          effectiveCapability: res.state.effectiveCapability,
-          auditEvent: res.auditEvent ?? null,
-          snapshots: res.snapshots,
+          ok: false,
+          code: 'SRE_UNTRUSTED_SLI_ASSERTION',
+          error: 'Arbitrary caller SLI assertions are forbidden; Agent SRE SLIs are sourced strictly from trusted server-side execution, verifier, and sandbox outcomes.',
         },
-        200,
+        403,
       );
       return true;
     }
 
     if (section === 'restore') {
       const toCapability = String(body.toCapability ?? '') as AgentCapabilityLevel;
+      const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : 'workspace';
       const receipt = body.decisionReceipt as DecisionReceipt | undefined;
-      // Trusted signers resolved strictly from authoritative server/workspace policy (NEVER caller body!)
-      const trustedKeys = deps.getTrustedSignerKeys
-        ? await deps.getTrustedSignerKeys(lobbyId)
-        : (hs.workflowTrustedSigners ?? []);
-      const restored = restoreCapabilityWithReceipt(sreState, {
-        toCapability,
-        policyCeiling: effectivePolicy.maxCapability,
-        decisionReceipt: receipt,
-        trustedPublicKeys: trustedKeys,
-        nowMs,
-      });
+      // Strict approver authority & revocation verification:
+      // 1. Check receipt.payload.decided_by is non-empty and matches authenticated actor (unless platform admin).
+      // 2. Verify decided_by is an active, non-expired manager/owner in this lobby (never revoked/expired/removed/viewer/member).
+      // 3. Verify receipt.signer.id is not a revoked/expired member if registered.
+      let approverRevoked = false;
+      const decidedBy = typeof receipt?.payload?.decided_by === 'string' ? receipt.payload.decided_by.trim() : '';
+      const signerId = typeof receipt?.signer?.id === 'string' ? receipt.signer.id.trim() : '';
+      if (receipt) {
+        if (!decidedBy) {
+          json({ ok: false, code: 'SRE_RESTORE_RECEIPT_INVALID', error: 'Restore receipt must identify decided_by.' }, 403);
+          return true;
+        }
+        if (!deps.isVerifiedPlatformAdminReq) {
+          const approverMember = await store.getMember(lobbyId, decidedBy);
+          const approverStatus = String(approverMember?.status ?? '');
+          const approverExpired = Boolean(approverMember?.expires_at && Date.parse(approverMember.expires_at) <= nowMs);
+          const approverIsMgr = approverStatus === 'active' && !approverExpired
+            ? await deps.isLobbyManager(store, lobbyId, decidedBy) || approverMember?.role === 'owner'
+            : false;
+          if (!approverMember || approverStatus !== 'active' || approverExpired || !approverIsMgr) {
+            approverRevoked = true;
+          } else if (decidedBy !== actor.identity) {
+            json(
+              {
+                ok: false,
+                code: 'SRE_APPROVER_MISMATCH',
+                error: `Restore receipt approver "${decidedBy}" does not match authenticated caller "${actor.identity}".`,
+              },
+              403,
+            );
+            return true;
+          }
+        } else {
+          // Even for platform admin, refuse if decided_by was explicitly revoked in this lobby!
+          const approverMember = await store.getMember(lobbyId, decidedBy);
+          if (approverMember && (String(approverMember.status) === 'revoked' || (approverMember.expires_at && Date.parse(approverMember.expires_at) <= nowMs))) {
+            approverRevoked = true;
+          }
+        }
+        if (signerId && signerId !== decidedBy) {
+          const signerMember = await store.getMember(lobbyId, signerId);
+          if (signerMember && (String(signerMember.status) === 'revoked' || (signerMember.expires_at && Date.parse(signerMember.expires_at) <= nowMs))) {
+            approverRevoked = true;
+          }
+        }
+      }
+      // Trusted signers resolved strictly from authoritative server/workspace policy + env (NEVER caller body!)
+      const explicitKeys = deps.getTrustedSignerKeys ? await deps.getTrustedSignerKeys(lobbyId) : undefined;
+      const trustedKeys = resolveAuthoritativeHostedSreSignerKeys(hs.workflowTrustedSigners, explicitKeys);
+      // Atomic read-modify-write inside mutateHostedState so concurrent requests cannot drop replay protection or clobber state!
+      let restored!: ReturnType<typeof restoreCapabilityWithReceipt>;
       store.mutateHostedState(lobbyId, (st) => {
+        const live = ensureLiveHostedSreState(st, lobbyId);
+        restored = restoreCapabilityWithReceipt(live, {
+          toCapability,
+          policyCeiling: effectivePolicy.maxCapability,
+          threadId,
+          approverRevoked,
+          decisionReceipt: receipt,
+          trustedPublicKeys: trustedKeys,
+          nowMs,
+        });
         st.agentSre = restored.state;
         st.audit.push({
           at: nowMs,
@@ -268,8 +542,10 @@ export async function handleHostedAgentSreRoutes(deps: HostedAgentSreRouteDeps):
 
     if (section === 'chaos') {
       const presetId = String(body.presetId ?? '') as AgentSreChaosPresetId;
-      const out = runAgentSreChaosPreset(sreState, presetId, nowMs);
+      let out!: ReturnType<typeof runAgentSreChaosPreset>;
       store.mutateHostedState(lobbyId, (st) => {
+        const live = ensureLiveHostedSreState(st, lobbyId);
+        out = runAgentSreChaosPreset(live, presetId, nowMs, effectivePolicy);
         st.agentSre = out.state;
       });
       json({ ok: true, result: out.result, effectiveCapability: out.state.effectiveCapability }, 200);
