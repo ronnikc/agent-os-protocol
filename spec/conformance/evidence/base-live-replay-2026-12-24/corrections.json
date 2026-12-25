@@ -1,0 +1,40 @@
+{
+  "schema": "agent-os-x402-base-live-replay-corrections/v1",
+  "recordedAtUtc": "2026-12-25T05:05:00Z",
+  "sealedObservationsFile": "observations.json",
+  "sealedObservationsSha256Lf": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
+  "sealedObservationsPreservedUnchanged": true,
+  "supersedesFieldsInObservationsJson": [
+    "fizzlReportedApplicationBehaviors.unpaidProbeReportedCounts",
+    "qualifications[3]"
+  ],
+  "unpaidRetentionExpiredProbes": {
+    "presentInPublishedPaidReplayRun51668237938": false,
+    "mcpCallsPresentInPublishedPaidReplayRun51668237938": false,
+    "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
+    "evidenceClassification": "reported_transport_coverage_uncounted",
+    "reportedTransports": [
+      "http",
+      "mcp"
+    ],
+    "measuredObservationCount": null,
+    "observedAtUtc": null,
+    "correctionNote": "Frits qualitatively reported live unpaid retention_expired checks over HTTP and MCP in #8055134914. Published paid replay job 51668237938 (scripts/live-payments.js --pay) contains no retention_expired probe records and no MCP calls. The 1+1 probe counts in sealed observations.json are superseded by measuredObservationCount=null and observedAtUtc=null so reported transport coverage is never conflated with measured probe observations or attributed to run 51668237938."
+  },
+  "publishedPaidReplayRunTiming": {
+    "publishedRunUrl": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+    "workflowRunCreatedUtc": "2026-12-24T21:15:03Z",
+    "jobRunnerStartUtc": "2026-12-24T21:15:12Z",
+    "livePaymentsScriptStartUtc": "2026-12-24T21:15:46Z",
+    "perVerdictFirstObservedUtc": {
+      "stored_answer_same_id_replay": "2026-12-24T21:16:00Z",
+      "request_mismatch": "2026-12-24T21:16:01Z",
+      "payment_already_used": "2026-12-24T21:16:01Z",
+      "buyer_disconnect_recovery": "2026-12-24T21:16:08Z"
+    },
+    "onChainWindowCheckCompletedUtc": "2026-12-24T21:22:27Z",
+    "workflowRunCompletedUtc": "2026-12-24T21:22:30Z",
+    "timingNote": "Workflow creation (21:15:03Z) and runner start (21:15:12Z) precede live payment execution and MUST NOT be used as per-verdict observation timestamps. Buyer disconnect recovery was signed at 21:16:01Z and logged as recovered at 21:16:08Z."
+  },
+  "correctedQualification4": "HTTP status codes, response headers, response body equality, and 409 request_mismatch / payment_already_used refusal payloads are Fizzl-reported application behaviors from published run 51668237938 and were not directly intercepted on the wire by Agent OS. Unpaid retention_expired checks over HTTP and MCP were qualitatively reported in #8055134914 only; published run 51668237938 contains no retention_expired probe records, no MCP calls, and no published probe counts or timestamps."
+}

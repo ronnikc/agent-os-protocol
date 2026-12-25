@@ -162,6 +162,7 @@ interface V6Pack {
       executionMode: string;
       evidenceSource: string;
       observationsSha256Lf: string;
+      correctionsSha256Lf: string;
       countedAsAgentOsResult: boolean;
       countsTowardIndependentRecoveryRuns: boolean;
       additionalLiveRecoveryCases: number;
@@ -286,12 +287,12 @@ assert.equal(pack.v605AuthorizationReuse.cases.length, 16, 'Expected 16 V6-05 au
 assert.equal(pack.durableRecoveryLifecycle.provisionalRecheckCases.length, 12, 'Expected 12 provisional recheck lifecycle cases');
 assert.equal(pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length, 4, 'Expected 4 expired_unknown tombstone cases');
 assert.equal(pack.durableRecoveryLifecycle.dualRetentionCases.length, 6, 'Expected 6 dual retention window cases');
-assert.equal(pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length, 10, 'Expected 10 Fizzl declared retention profile cases');
-assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 22, 'Expected 22 per-verdict evidence grading cases');
+assert.equal(pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length, 14, 'Expected 14 Fizzl declared retention profile cases');
+assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 29, 'Expected 29 per-verdict evidence grading cases');
 assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 10, 'Expected 10 verdict definition change reset cases');
 assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
-assert.equal(pack.transportParityScenarios.cases.length, 27, 'Expected 27 transport parity cases (HTTP/MCP/MPP/A2A)');
-assert.equal(pack.concordiumPreFinality402Exception.cases.length, 8, 'Expected 8 Concordium pre-finality 402 exception cases');
+assert.equal(pack.transportParityScenarios.cases.length, 31, 'Expected 31 transport parity cases (HTTP/MCP/MPP/A2A)');
+assert.equal(pack.concordiumPreFinality402Exception.cases.length, 16, 'Expected 16 Concordium pre-finality 402 exception cases');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -3513,7 +3514,10 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       );
       const e = sc.expect;
       const hasId = Boolean(sc.given.hasPaymentIdentifier);
+      const wantChron = e.chronologyValid !== undefined ? Boolean(e.chronologyValid) : true;
       if (
+        res.chronologyValid !== wantChron ||
+        (res.chronologyValid ? res.errors.length !== 0 : res.errors.length === 0) ||
         res.newChallengeIssued !== false ||
         res.bodyRetention.usedPayment !== 604800 ||
         res.bodyRetention.paymentId !== (hasId ? 604800 : 0) ||
@@ -3624,7 +3628,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.durable-recheck-tombstone-and-dual-retention',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6-fizzl-10',
+        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6-fizzl-14',
         responseSequence: ['200', '202', '409', '409'],
         typedErrors: ['artifact_cache_expired', 'payment_already_used', 'payment_retention_expired_unknown'],
         retryDelays: [],
@@ -3674,7 +3678,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.per-verdict-evidence-grading-and-reset',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-per-verdict-grading-22-and-reset-10',
+        fixtureId: 'v6-per-verdict-grading-29-and-reset-10',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
@@ -3713,7 +3717,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.transport-parity-http-mcp-mpp-a2a',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-transport-parity-27-cases',
+        fixtureId: 'v6-transport-parity-31-cases',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
@@ -4166,7 +4170,7 @@ async function runV6_18(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-18.concordium-pre-finality-402-exception',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-concordium-pre-finality-402-8-cases',
+        fixtureId: 'v6-concordium-pre-finality-402-16-cases',
         responseSequence: [String(rPreFinality402?.status), String(rAfterFinality?.status)],
         typedErrors: body402.error ? [String(body402.error)] : [],
         retryDelays: [],
@@ -4887,6 +4891,10 @@ try {
     liveReplayObsCat.observationsSha256Lf,
     'ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1',
   );
+  assert.equal(
+    liveReplayObsCat.correctionsSha256Lf,
+    'dfe5875842f77e941fd952653948762622fe7087a31c6ffabb585a086329c1f5',
+  );
   assert.equal(liveReplayObsCat.observed.purchasesVerified, 5);
   assert.equal(liveReplayObsCat.observed.consumedOriginalAuthorizations, 5);
   assert.equal(liveReplayObsCat.observed.unusedReplacementAuthorizationsAfterExpiry, 4);
@@ -4895,6 +4903,7 @@ try {
   assert.equal(liveReplayObsCat.observed.receiptRpcNodesAgreed, 2);
   assert.equal(liveReplayObsCat.observed.walletAddressesAndRawNoncesRedacted, true);
   assert.equal(liveReplayObsCat.observed.fizzlReportedApplicationBehaviorsObservedOnWireByAgentOs, false);
+  assert.equal(liveReplayObsCat.observed.unpaidRetentionExpiredProbesPresentInRun51668237938, false);
   assert.equal(liveReplayObsCat.observed.liveRecoveryCasesAdded, 0);
 
   // Verify staged unsubmitted tests-only upstream V6-01..V6-06 draft consistency against v6 pack

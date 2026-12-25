@@ -9,8 +9,9 @@ This directory preserves the independent read-only Base Mainnet (`eip155:8453`, 
 
 | File | Bytes (LF) | SHA-256 | Role |
 | --- | ---: | --- | --- |
-| `observations.json` | `14403` | `ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1` | Redacted read-only chain verification: 5 receipts, matching USDC `AuthorizationUsed` + `Transfer` logs (`34000` micro-USDC = `0.034 USDC`), 5 consumed original authorizations, 4 unused replacement authorizations past `validBefore`, `74782857`–`74784858` outgoing-transfer scan (`0` extra transfers), two-node `balanceOf` delta, separate Fizzl-reported application summary, and 6 qualifications |
-| `manifest.json` | — | — | Pinned checksums, expected values, strict `claimSeparation` flags, and preserved qualifications |
+| `observations.json` | `14403` | `ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1` | Preserved immutable redacted read-only chain verification: 5 receipts, matching USDC `AuthorizationUsed` + `Transfer` logs (`34000` micro-USDC = `0.034 USDC`), 5 consumed original authorizations, 4 unused replacement authorizations past `validBefore`, `74782857`–`74784858` outgoing-transfer scan (`0` extra transfers), two-node `balanceOf` delta, separate Fizzl-reported application summary, and 6 qualifications |
+| `corrections.json` | `2847` | `dfe5875842f77e941fd952653948762622fe7087a31c6ffabb585a086329c1f5` | Explicit superseding metadata preserving `observations.json` byte-for-byte while correcting two attribution details: (1) unpaid `retention_expired` checks over HTTP and MCP were qualitatively reported in `#8055134914` only (`measuredObservationCount: null`, `observedAtUtc: null`) and do NOT appear in paid replay run `51668237938`; (2) exact log-derived per-verdict first observation times (`21:16:00Z`, `21:16:01Z`, `21:16:08Z`, completion `21:22:27Z`) are separated from workflow creation/start (`21:15:03Z` / `21:15:12Z`) |
+| `manifest.json` | — | — | Pinned checksums (`observations.json` + `corrections.json`), expected values, strict `claimSeparation` flags, and preserved qualifications |
 
 ## Independently Verified Base Mainnet Chain Facts
 
@@ -33,7 +34,8 @@ This directory preserves the independent read-only Base Mainnet (`eip155:8453`, 
 | 5 Base Mainnet receipts (`status=0x1`), single USDC `AuthorizationUsed` + matching `Transfer` logs, total `0.034 USDC` | **Independently verified read-only on 2 RPC nodes (`true`)** |
 | 5 consumed original authorizations (`false -> true -> true`) & 4 unused replacement authorizations past `validBefore` at `74784858` | **Independently verified read-only on 2 RPC nodes (`true`)** |
 | Zero additional outgoing USDC transfers during blocks `74782857`–`74784858` + matching `34000` micro-USDC `balanceOf` delta | **Independently verified read-only (`true`)** |
-| HTTP `409 payment_already_used` (5×), `409 request_mismatch` (4×), concurrent/replay `200` (4×), hangup recovery (1×), unpaid `retention_expired` probes (HTTP + MCP) | **Fizzl-reported application behavior in run `51668237938`; NOT directly intercepted on the wire by Agent OS (`false`)** |
+| HTTP `409 payment_already_used` (5×, first logged `21:16:01Z`), `409 request_mismatch` (4×, first logged `21:16:01Z`), concurrent/replay `200` (4×, first logged `21:16:00Z`), hangup recovery (1×, logged `21:16:08Z`) | **Fizzl-reported application behavior in run `51668237938`; NOT directly intercepted on the wire by Agent OS (`false`)** |
+| Unpaid `retention_expired` checks over HTTP and MCP | **Qualitatively reported in `#8055134914` only (`reported_transport_coverage_uncounted`, `measuredObservationCount: null`, `observedAtUtc: null`); NOT present in published paid replay run `51668237938` (`unpaidRetentionExpiredProbesPresentInRun51668237938: false`, see `corrections.json`)** |
 | Additional Agent OS live recovery runs | **`0` (`countsTowardIndependentRecoveryRuns: false`)** |
 | `payment_in_use`, `used_on_chain`, `settlement_unclear`, provisional recheck, `settlement_vanished`, MPP refusals | **Remain `test_only` (`liveCount: 0`)** |
 

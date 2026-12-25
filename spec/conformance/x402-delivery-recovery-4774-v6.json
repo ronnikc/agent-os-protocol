@@ -34,8 +34,10 @@
       "manifestFile": "evidence/base-live-replay-2026-12-24/manifest.json",
       "observationsFile": "evidence/base-live-replay-2026-12-24/observations.json",
       "observationsSha256Lf": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
-      "manifestSha256Lf": "3ec44dce85f3f78e0b3a4d01d8dbbd72800c5d3eb58896c6f0a7dd2de7f3815d",
-      "note": "Independent read-only Base Mainnet corroboration of Fizzl #8055134914 / run 51668237938 (5 receipts, 0.034 USDC total, 5 consumed original auths, 4 unused replacement auths after expiry, 0 additional outgoing transfers in blocks 74782857..74784858); redacted wallet addresses & raw nonces; Fizzl-reported application behaviors separated; zero additional Agent OS live recovery runs."
+      "correctionsFile": "evidence/base-live-replay-2026-12-24/corrections.json",
+      "correctionsSha256Lf": "dfe5875842f77e941fd952653948762622fe7087a31c6ffabb585a086329c1f5",
+      "manifestSha256Lf": "d6eaed6b506c8527da8a00c2bd8785da975d315016d2b63144eaca28df55b393",
+      "note": "Independent read-only Base Mainnet corroboration of Fizzl #8055134914 / run 51668237938 (5 receipts, 0.034 USDC total, 5 consumed original auths, 4 unused replacement auths after expiry, 0 additional outgoing transfers in blocks 74782857..74784858); redacted wallet addresses & raw nonces; Fizzl-reported application behaviors separated; explicit corrections.json clarifies unpaid retention_expired probes are absent from run 51668237938 (reported transport coverage only) and separates workflow start from per-verdict log observation times; zero additional Agent OS live recovery runs."
     }
   },
   "layerBoundaries": {
@@ -2244,6 +2246,8 @@
       "artifactPath": "spec/conformance/evidence/base-live-replay-2026-12-24/manifest.json",
       "observationsPath": "spec/conformance/evidence/base-live-replay-2026-12-24/observations.json",
       "observationsSha256Lf": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
+      "correctionsPath": "spec/conformance/evidence/base-live-replay-2026-12-24/corrections.json",
+      "correctionsSha256Lf": "dfe5875842f77e941fd952653948762622fe7087a31c6ffabb585a086329c1f5",
       "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
       "publishedRunUrl": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
       "preparedAtUtc": "2026-12-25T04:15:47.743Z",
@@ -2264,9 +2268,10 @@
         "receiptRpcNodesAgreed": 2,
         "walletAddressesAndRawNoncesRedacted": true,
         "fizzlReportedApplicationBehaviorsObservedOnWireByAgentOs": false,
+        "unpaidRetentionExpiredProbesPresentInRun51668237938": false,
         "liveRecoveryCasesAdded": 0
       },
-      "limits": "Independent read-only Base Mainnet chain corroboration of Fizzl's five-purchase replay run; separates verified chain facts from Fizzl-reported HTTP/MCP application behaviors and adds zero Agent OS live recovery runs."
+      "limits": "Independent read-only Base Mainnet chain corroboration of Fizzl's five-purchase replay run; separates verified chain facts from Fizzl-reported HTTP behaviors, confirms run 51668237938 contains no unpaid retention_expired probes or MCP calls (see corrections.json), and adds zero Agent OS live recovery runs."
     },
     "selliksssClearanceComparison": {
       "executionMode": "synthetic-model",
@@ -4614,10 +4619,95 @@
           "paymentState": "in_use"
         },
         "expect": {
+          "chronologyValid": true,
           "retentionExpired": false,
           "status": 409,
           "code": "payment_in_use",
           "reason": "payment_in_use",
+          "claimedUsed": false,
+          "newChallengeIssued": false
+        }
+      },
+      {
+        "id": "fizzl-ret-nc-used-at-after-observed-at-rejected",
+        "given": {
+          "networkFamily": "evm",
+          "hasPaymentIdentifier": true,
+          "usedAtSec": 1798147900,
+          "validBeforeSec": 1798147247,
+          "observedAtSec": 1798147500,
+          "paymentState": "used_locally"
+        },
+        "expect": {
+          "chronologyValid": false,
+          "retentionExpired": false,
+          "status": 409,
+          "code": "payment_unknown",
+          "reason": "invalid_retention_chronology",
+          "knownNotUsedHere": false,
+          "claimedUsed": false,
+          "newChallengeIssued": false
+        }
+      },
+      {
+        "id": "fizzl-ret-nc-in-use-used-at-after-observed-at-rejected",
+        "given": {
+          "networkFamily": "evm",
+          "hasPaymentIdentifier": true,
+          "usedAtSec": 1798147900,
+          "validBeforeSec": 1798147247,
+          "observedAtSec": 1798147500,
+          "paymentState": "in_use"
+        },
+        "expect": {
+          "chronologyValid": false,
+          "retentionExpired": false,
+          "status": 409,
+          "code": "payment_unknown",
+          "reason": "invalid_retention_chronology",
+          "knownNotUsedHere": false,
+          "claimedUsed": false,
+          "newChallengeIssued": false
+        }
+      },
+      {
+        "id": "fizzl-ret-nc-not-used-locally-with-used-at-contradiction-rejected",
+        "given": {
+          "networkFamily": "evm",
+          "hasPaymentIdentifier": true,
+          "usedAtSec": 1798146959,
+          "validBeforeSec": 1798147247,
+          "observedAtSec": 1798147500,
+          "paymentState": "not_used_locally"
+        },
+        "expect": {
+          "chronologyValid": false,
+          "retentionExpired": false,
+          "status": 409,
+          "code": "payment_unknown",
+          "reason": "invalid_retention_chronology",
+          "knownNotUsedHere": false,
+          "claimedUsed": false,
+          "newChallengeIssued": false
+        }
+      },
+      {
+        "id": "fizzl-ret-nc-used-locally-missing-used-at-rejected",
+        "given": {
+          "networkFamily": "evm",
+          "hasPaymentIdentifier": true,
+          "usedAtSec": null,
+          "validBeforeSec": 1798147247,
+          "observedAtSec": 1798147500,
+          "paymentState": "used_locally"
+        },
+        "expect": {
+          "chronologyValid": false,
+          "retentionExpired": false,
+          "status": 409,
+          "code": "payment_unknown",
+          "reason": "invalid_retention_chronology",
+          "knownNotUsedHere": false,
           "claimedUsed": false,
           "newChallengeIssued": false
         }
@@ -4852,15 +4942,18 @@
           "grade": "live_observed",
           "liveCount": 5,
           "liveObservationKind": "paid_mainnet_replay",
-          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:16:01Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
           "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
           "requirePaidReplayEvidence": true,
+          "requireProvenanceAndLiveSince": true,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
           "profileId": "fizzl-409-dual-timing-v6",
           "profileVersion": 2,
           "scope": "verdict:eip155:8453:fizzl-4-services:http:payment_already_used",
-          "asOfUtc": "2026-12-24T21:22:30Z"
+          "asOfUtc": "2026-12-24T21:22:27Z"
         },
         "expect": {
           "valid": true,
@@ -4876,15 +4969,18 @@
           "grade": "live_observed",
           "liveCount": 4,
           "liveObservationKind": "paid_mainnet_replay",
-          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:16:01Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
           "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
           "requirePaidReplayEvidence": true,
+          "requireProvenanceAndLiveSince": true,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
           "profileId": "fizzl-409-dual-timing-v6",
           "profileVersion": 2,
           "scope": "verdict:eip155:8453:fizzl-4-services:http:request_mismatch",
-          "asOfUtc": "2026-12-24T21:22:30Z"
+          "asOfUtc": "2026-12-24T21:22:27Z"
         },
         "expect": {
           "valid": true,
@@ -4900,15 +4996,18 @@
           "grade": "live_observed",
           "liveCount": 4,
           "liveObservationKind": "paid_mainnet_replay",
-          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:16:00Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
           "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
           "requirePaidReplayEvidence": true,
+          "requireProvenanceAndLiveSince": true,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
           "profileId": "profile-stored-answer-v6",
           "profileVersion": 2,
           "scope": "verdict:eip155:8453:fizzl-4-services:http:stored_answer_same_id_replay",
-          "asOfUtc": "2026-12-24T21:22:30Z"
+          "asOfUtc": "2026-12-24T21:22:27Z"
         },
         "expect": {
           "valid": true,
@@ -4924,15 +5023,18 @@
           "grade": "live_observed",
           "liveCount": 1,
           "liveObservationKind": "paid_mainnet_replay",
-          "liveSinceUtc": "2026-12-24T21:16:01Z",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:16:08Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
           "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
           "requirePaidReplayEvidence": true,
+          "requireProvenanceAndLiveSince": true,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "x402-doctor@2026-12-24T21:15Z",
           "profileId": "profile-stored-answer-v6",
           "profileVersion": 2,
           "scope": "verdict:eip155:8453:x402-doctor:http:buyer_disconnect_recovery",
-          "asOfUtc": "2026-12-24T21:22:30Z"
+          "asOfUtc": "2026-12-24T21:22:27Z"
         },
         "expect": {
           "valid": true,
@@ -4942,15 +5044,18 @@
         }
       },
       {
-        "id": "grade-fizzl-retention-expired-unpaid-probe-http-mcp",
+        "id": "grade-fizzl-retention-expired-reported-coverage-uncounted",
         "given": {
           "verdict": "retention_expired",
-          "grade": "live_observed",
-          "liveCount": 2,
-          "liveObservationKind": "live_probe_without_payment",
-          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "grade": "unknown",
+          "liveCount": null,
+          "liveObservationKind": "reported_transport_coverage_uncounted",
+          "reportedTransports": [
+            "http",
+            "mcp"
+          ],
+          "liveSinceUtc": null,
           "provenanceRef": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
-          "requirePaidReplayEvidence": false,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
           "profileId": "fizzl-409-dual-timing-v6",
@@ -4960,8 +5065,34 @@
         },
         "expect": {
           "valid": true,
+          "effectiveGrade": "unknown",
+          "effectiveLiveCount": null,
+          "effectiveObservationKind": "reported_transport_coverage_uncounted"
+        }
+      },
+      {
+        "id": "grade-synthetic-unpaid-probe-measured-example",
+        "given": {
+          "verdict": "retention_expired",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "liveObservationKind": "live_probe_without_payment",
+          "liveSinceUtc": "2026-12-25T00:10:00Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
+          "provenanceRef": "https://example.invalid/probes/synthetic-retention-expired-log",
+          "requirePaidReplayEvidence": false,
+          "requireProvenanceAndLiveSince": true,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "synthetic-fixture@2026-12-25",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:synthetic-fixture:http:retention_expired",
+          "asOfUtc": "2026-12-25T00:11:00Z"
+        },
+        "expect": {
+          "valid": true,
           "effectiveGrade": "live_observed",
-          "effectiveLiveCount": 2,
+          "effectiveLiveCount": 1,
           "effectiveObservationKind": "live_probe_without_payment"
         }
       },
@@ -5033,16 +5164,18 @@
         "given": {
           "verdict": "retention_expired",
           "grade": "live_observed",
-          "liveCount": 2,
+          "liveCount": 1,
           "liveObservationKind": "live_probe_without_payment",
-          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-25T00:10:00Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
+          "provenanceRef": "https://example.invalid/probes/synthetic-retention-expired-log",
           "requirePaidReplayEvidence": true,
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
-          "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
+          "serviceVersion": "synthetic-fixture@2026-12-25",
           "profileId": "fizzl-409-dual-timing-v6",
           "profileVersion": 2,
-          "scope": "verdict:eip155:8453:fizzl-services:http-mcp:retention_expired",
-          "asOfUtc": "2026-12-25T03:50:55Z"
+          "scope": "verdict:eip155:8453:synthetic-fixture:http:retention_expired",
+          "asOfUtc": "2026-12-25T00:11:00Z"
         },
         "expect": {
           "valid": false,
@@ -5056,6 +5189,8 @@
           "grade": "live_observed",
           "liveCount": 1,
           "liveObservationKind": "paid_mainnet_replay",
+          "liveSinceUtc": "2026-12-24T21:16:01Z",
+          "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
           "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
           "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
           "profileId": "fizzl-409-dual-timing-v6",
@@ -5063,6 +5198,142 @@
           "scope": "verdict:eip155:8453:fizzl-services:used_on_chain",
           "asOfUtc": "2026-12-25T03:50:55Z",
           "independentLiveEvidenceRef": null
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-paid-live-missing-provenance-ref-rejected",
+        "given": {
+          "verdict": "payment_already_used",
+          "grade": "live_observed",
+          "liveCount": 5,
+          "liveObservationKind": "paid_mainnet_replay",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:16:01Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
+          "requirePaidReplayEvidence": true,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-4-services:http:payment_already_used",
+          "asOfUtc": "2026-12-24T21:22:27Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-paid-live-missing-live-since-utc-rejected",
+        "given": {
+          "verdict": "payment_already_used",
+          "grade": "live_observed",
+          "liveCount": 5,
+          "liveObservationKind": "paid_mainnet_replay",
+          "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+          "requirePaidReplayEvidence": true,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-4-services:http:payment_already_used",
+          "asOfUtc": "2026-12-24T21:22:27Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-paid-live-workflow-start-time-basis-rejected",
+        "given": {
+          "verdict": "payment_already_used",
+          "grade": "live_observed",
+          "liveCount": 5,
+          "liveObservationKind": "paid_mainnet_replay",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "observationTimeBasis": "workflow_start_time",
+          "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+          "requirePaidReplayEvidence": true,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-4-services:http:payment_already_used",
+          "asOfUtc": "2026-12-24T21:22:27Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-paid-live-since-equal-workflow-start-rejected",
+        "given": {
+          "verdict": "request_mismatch",
+          "grade": "live_observed",
+          "liveCount": 4,
+          "liveObservationKind": "paid_mainnet_replay",
+          "workflowStartUtc": "2026-12-24T21:15:03Z",
+          "liveSinceUtc": "2026-12-24T21:15:03Z",
+          "observationTimeBasis": "per_verdict_log_timestamp",
+          "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+          "requirePaidReplayEvidence": true,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-4-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-4-services:http:request_mismatch",
+          "asOfUtc": "2026-12-24T21:22:27Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-reported-transport-coverage-promoted-to-live-observed-rejected",
+        "given": {
+          "verdict": "retention_expired",
+          "grade": "live_observed",
+          "liveCount": 2,
+          "liveObservationKind": "reported_transport_coverage_uncounted",
+          "reportedTransports": [
+            "http",
+            "mcp"
+          ],
+          "provenanceRef": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-services:http-mcp:retention_expired",
+          "asOfUtc": "2026-12-25T03:50:55Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-unpaid-probe-missing-provenance-and-timestamp-rejected",
+        "given": {
+          "verdict": "retention_expired",
+          "grade": "live_observed",
+          "liveCount": 2,
+          "liveObservationKind": "live_probe_without_payment",
+          "requirePaidReplayEvidence": false,
+          "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
+          "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
+          "profileId": "fizzl-409-dual-timing-v6",
+          "profileVersion": 2,
+          "scope": "verdict:eip155:8453:fizzl-services:http-mcp:retention_expired",
+          "asOfUtc": "2026-12-25T03:50:55Z"
         },
         "expect": {
           "valid": false,
@@ -5368,26 +5639,30 @@
           "prior": {
             "verdict": "retention_expired",
             "grade": "live_observed",
-            "liveCount": 2,
+            "liveCount": 1,
             "liveObservationKind": "live_probe_without_payment",
+            "liveSinceUtc": "2026-12-25T00:10:00Z",
+            "provenanceRef": "https://example.invalid/probes/synthetic-retention-expired-log",
             "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
-            "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
+            "serviceVersion": "synthetic-fixture@2026-12-25",
             "profileId": "fizzl-409-dual-timing-v6",
             "profileVersion": 2,
-            "scope": "verdict:eip155:8453:fizzl-services:http-mcp:retention_expired",
-            "asOfUtc": "2026-12-25T03:50:55Z"
+            "scope": "verdict:eip155:8453:synthetic-fixture:http:retention_expired",
+            "asOfUtc": "2026-12-25T00:11:00Z"
           },
           "next": {
             "verdict": "retention_expired",
             "grade": "live_observed",
-            "liveCount": 2,
+            "liveCount": 1,
             "liveObservationKind": "paid_mainnet_replay",
+            "liveSinceUtc": "2026-12-25T00:10:00Z",
+            "provenanceRef": "https://example.invalid/probes/synthetic-retention-expired-log",
             "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
-            "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
+            "serviceVersion": "synthetic-fixture@2026-12-25",
             "profileId": "fizzl-409-dual-timing-v6",
             "profileVersion": 2,
-            "scope": "verdict:eip155:8453:fizzl-services:http-mcp:retention_expired",
-            "asOfUtc": "2026-12-25T04:00:00Z"
+            "scope": "verdict:eip155:8453:synthetic-fixture:http:retention_expired",
+            "asOfUtc": "2026-12-25T00:12:00Z"
           },
           "carriedPriorCount": false,
           "newLiveSightingsUnderNewDefinition": 0
@@ -5422,12 +5697,13 @@
             "liveCount": 5,
             "liveObservationKind": "paid_mainnet_replay",
             "liveSinceUtc": "2026-12-25T05:00:00Z",
+            "provenanceRef": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
             "verdictDefinitionVersion": "v6.2-fizzl-409-retention-headers",
             "serviceVersion": "fizzl-services@2026-12-24T21:15Z",
             "profileId": "fizzl-409-dual-timing-v6",
             "profileVersion": 2,
             "scope": "verdict:eip155:8453:fizzl-services:http:payment_already_used",
-            "asOfUtc": "2026-12-24T21:22:30Z"
+            "asOfUtc": "2026-12-24T21:22:27Z"
           },
           "carriedPriorCount": false,
           "newLiveSightingsUnderNewDefinition": 5
@@ -6016,6 +6292,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": true,
           "retentionHeader": "used-payment=604800, payment-id=604800, answer=86400",
           "bodyRetention": { "usedPayment": 604800, "paymentId": 604800, "answer": 86400 },
@@ -6049,6 +6326,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": false,
           "retentionHeader": "used-payment=604800, payment-id=0, answer=0",
           "bodyRetention": { "usedPayment": 604800, "paymentId": 0, "answer": 0 },
@@ -6082,6 +6360,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": false,
           "retentionHeader": "used-payment=604800, payment-id=604800, answer=86400",
           "bodyRetention": { "usedPayment": 604800, "paymentId": 604800, "answer": 86400 },
@@ -6111,6 +6390,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": false,
           "bodyRetention": { "usedPayment": 604800, "paymentId": 0, "answer": 0 },
           "mcpAcceptsPresent": false,
@@ -6172,6 +6452,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": true,
           "bodyRetention": { "usedPayment": 604800, "paymentId": 604800, "answer": 86400 },
           "mcpAcceptsPresent": false,
@@ -6235,6 +6516,7 @@
           "additionalSettlements": 0,
           "additionalHandlerRuns": 0,
           "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
           "hasPaymentIdentifier": true,
           "bodyRetention": { "usedPayment": 604800, "paymentId": 604800, "answer": 86400 },
           "contentType": "application/problem+json",
@@ -6308,6 +6590,126 @@
         "expect": {
           "transportStatusValid": true,
           "transportGuardValid": false,
+          "passed": false
+        }
+      },
+      {
+        "id": "http-nc-fizzl-refusal-missing-both-retention-fields-rejected",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": 409,
+          "machineReason": "payment_already_used",
+          "plainMessage": "Payment already used; nothing was charged for this request.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
+          "hasPaymentIdentifier": true,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "transportGuardValid": true,
+          "retentionHeaderValid": false,
+          "passed": false
+        }
+      },
+      {
+        "id": "http-nc-fizzl-refusal-missing-body-retention-rejected",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "retention_expired_refusal",
+          "httpStatus": 409,
+          "machineReason": "retention_expired",
+          "plainMessage": "Payment status unknown because retention window expired; do not re-sign.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
+          "hasPaymentIdentifier": false,
+          "retentionHeader": "used-payment=604800, payment-id=0, answer=0",
+          "settlementEvidence": "unknown",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "transportGuardValid": true,
+          "retentionHeaderValid": false,
+          "passed": false
+        }
+      },
+      {
+        "id": "mcp-nc-fizzl-refusal-missing-body-retention-rejected",
+        "given": {
+          "transport": "mcp",
+          "scenarioKind": "retention_expired_refusal",
+          "httpStatus": null,
+          "machineReason": "retention_expired",
+          "plainMessage": "Payment unknown because retention window expired; no accepts offered.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
+          "hasPaymentIdentifier": false,
+          "mcpAcceptsPresent": false,
+          "settlementEvidence": "unknown",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "transportGuardValid": true,
+          "retentionHeaderValid": false,
+          "passed": false
+        }
+      },
+      {
+        "id": "mpp-nc-fizzl-refusal-missing-body-retention-rejected",
+        "given": {
+          "transport": "mpp",
+          "scenarioKind": "settlement_unclear_refusal",
+          "httpStatus": 409,
+          "machineReason": "settlement_unclear",
+          "plainMessage": "Payment was sent and settlement outcome is unclear; do not re-sign.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "retentionProfile": "fizzl-declared-v1",
+          "hasPaymentIdentifier": true,
+          "contentType": "application/problem+json",
+          "wwwAuthenticatePresent": false,
+          "settlementEvidence": "unknown",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "transportStatusValid": true,
+          "transportGuardValid": true,
+          "retentionHeaderValid": false,
           "passed": false
         }
       }
@@ -6482,6 +6884,177 @@
           "observedStatus": 402,
           "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
           "txFinalizedOnChain": false,
+          "txRejectedOnChain": true,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-testnet-tx-under-mainnet-rejected",
+        "given": {
+          "network": "ccd:mainnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": false,
+          "txRejectedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-invalid-tx-reference-question-mark-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "?",
+          "txFinalizedOnChain": false,
+          "txRejectedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-missing-finality-flag-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txRejectedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-missing-rejection-flag-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-missing-fresh-signing-flag-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": false,
+          "txRejectedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": false,
+          "freshSigningViolation": true
+        }
+      },
+      {
+        "id": "ccd-nc-missing-changed-terms-flag-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": false,
+          "txRejectedOnChain": false,
+          "retryCarriesIdenticalPayment": true,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": true,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-missing-identical-retry-flag-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": false,
+          "txRejectedOnChain": false,
+          "freshSignatureCreated": false,
+          "newAuthorizationCreated": false,
+          "additionalBuyerDebits": 0,
+          "challengeRequiresNewPaymentOrDifferentTerms": false
+        },
+        "expect": {
+          "exceptionPermitted": false,
+          "allowIdenticalSubmittedRetry": false,
+          "ambiguousChallengeBlocked": false,
+          "freshSigningViolation": false
+        }
+      },
+      {
+        "id": "ccd-nc-contradictory-finalized-and-rejected-tx-rejected",
+        "given": {
+          "network": "ccd:testnet",
+          "paymentFlow": "transfer-first-pre-settled",
+          "observedStatus": 402,
+          "walletSubmittedTxHash": "tx:ccd:testnet:1111111111111111111111111111111111111111111111111111111111111111#0",
+          "txFinalizedOnChain": true,
           "txRejectedOnChain": true,
           "retryCarriesIdenticalPayment": true,
           "freshSignatureCreated": false,

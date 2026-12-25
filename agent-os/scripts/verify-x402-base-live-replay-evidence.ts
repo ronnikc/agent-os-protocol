@@ -147,6 +147,69 @@ interface BaseLiveReplayObservations {
   qualifications: string[];
 }
 
+interface BaseLiveReplayCorrections {
+  schema: string;
+  recordedAtUtc: string;
+  sealedObservationsFile: string;
+  sealedObservationsSha256Lf: string;
+  sealedObservationsPreservedUnchanged: boolean;
+  supersedesFieldsInObservationsJson: string[];
+  unpaidRetentionExpiredProbes: {
+    presentInPublishedPaidReplayRun51668237938: boolean;
+    mcpCallsPresentInPublishedPaidReplayRun51668237938: boolean;
+    sourceComment: string;
+    evidenceClassification: string;
+    reportedTransports: string[];
+    measuredObservationCount: number | null;
+    observedAtUtc: string | null;
+  };
+  publishedPaidReplayRunTiming: {
+    publishedRunUrl: string;
+    workflowRunCreatedUtc: string;
+    jobRunnerStartUtc: string;
+    livePaymentsScriptStartUtc: string;
+    perVerdictFirstObservedUtc: Record<string, string>;
+    onChainWindowCheckCompletedUtc: string;
+    workflowRunCompletedUtc: string;
+  };
+  correctedQualification4: string;
+}
+
+export function validateBaseLiveReplayCorrections(
+  corrections: BaseLiveReplayCorrections,
+  manifest: BaseLiveReplayManifest,
+): void {
+  assert.equal(corrections.schema, 'agent-os-x402-base-live-replay-corrections/v1');
+  assert.equal(corrections.sealedObservationsFile, 'observations.json');
+  assert.equal(corrections.sealedObservationsSha256Lf, manifest.files['observations.json']?.sha256);
+  assert.strictEqual(corrections.sealedObservationsPreservedUnchanged, true);
+
+  const probes = corrections.unpaidRetentionExpiredProbes;
+  assert.strictEqual(probes.presentInPublishedPaidReplayRun51668237938, false);
+  assert.strictEqual(probes.mcpCallsPresentInPublishedPaidReplayRun51668237938, false);
+  assert.equal(probes.sourceComment, manifest.source.referenceComment);
+  assert.equal(probes.evidenceClassification, 'reported_transport_coverage_uncounted');
+  assert.deepEqual(probes.reportedTransports, ['http', 'mcp']);
+  assert.strictEqual(probes.measuredObservationCount, null);
+  assert.strictEqual(probes.observedAtUtc, null);
+
+  const timing = corrections.publishedPaidReplayRunTiming;
+  assert.equal(timing.publishedRunUrl, manifest.source.publishedRunUrl);
+  const wfCreated = Date.parse(timing.workflowRunCreatedUtc);
+  const jobStart = Date.parse(timing.jobRunnerStartUtc);
+  const scriptStart = Date.parse(timing.livePaymentsScriptStartUtc);
+  const onChainDone = Date.parse(timing.onChainWindowCheckCompletedUtc);
+  const wfDone = Date.parse(timing.workflowRunCompletedUtc);
+  assert.ok(wfCreated < jobStart && jobStart < scriptStart && scriptStart < onChainDone && onChainDone <= wfDone);
+  for (const [verdict, ts] of Object.entries(timing.perVerdictFirstObservedUtc)) {
+    const parsed = Date.parse(ts);
+    assert.ok(
+      Number.isFinite(parsed) && parsed > scriptStart && parsed <= onChainDone,
+      `Per-verdict timestamp for ${verdict} must follow script start and not conflate workflow start`,
+    );
+  }
+}
+
 export function validateBaseLiveReplayRecords(
   obsRaw: string,
   obs: BaseLiveReplayObservations,
@@ -262,6 +325,7 @@ export function validateBaseLiveReplayRecords(
   }
   for (const k of [
     'fizzlReportedApplicationBehaviorsIndependentlyObservedByAgentOs',
+    'unpaidRetentionExpiredProbesPresentInRun51668237938',
     'agentOsLiveRecoveryRunsAdded',
     'protocolFinalityEstablished',
     'buyerReceiptOrBodyFidelityIndependentlyVerified',
@@ -307,13 +371,16 @@ export function verifyBaseLiveReplayEvidenceFixture(): {
 
   const obsRaw = readUtf8Lf(new URL('observations.json', EVIDENCE_DIR));
   const obs = JSON.parse(obsRaw) as BaseLiveReplayObservations;
+  const corrections = JSON.parse(readUtf8Lf(new URL('corrections.json', EVIDENCE_DIR))) as BaseLiveReplayCorrections;
   validateBaseLiveReplayRecords(obsRaw, obs, manifest);
+  validateBaseLiveReplayCorrections(corrections, manifest);
   verifiedChecks.push('redaction-no-raw-addresses-or-nonces');
   verifiedChecks.push('all-5-receipts-and-0034-usdc-sum-verified');
   verifiedChecks.push('all-5-consumed-original-authorizations-verified');
   verifiedChecks.push('all-4-unused-replacement-authorizations-past-validBefore');
   verifiedChecks.push('zero-additional-outgoing-transfers-and-balance-delta');
   verifiedChecks.push('claim-separation-and-6-qualifications-preserved');
+  verifiedChecks.push('superseding-corrections-unpaid-probes-and-per-verdict-timing-verified');
 
   // Negative Control 1: Tampered purchase transfer value breaks 0.034 USDC total
   {
@@ -356,6 +423,22 @@ export function verifyBaseLiveReplayEvidenceFixture(): {
     tamperedManifest.claimSeparation.fizzlReportedApplicationBehaviorsIndependentlyObservedByAgentOs = true;
     assert.throws(() => validateBaseLiveReplayRecords(obsRaw, obs, tamperedManifest));
     negativeControlsPassed.push('nc-conflated-application-behavior-claim-rejected');
+  }
+  // Negative Control 7: Attributing unpaid retention_expired probes to paid replay run 51668237938 rejected
+  {
+    const tamperedCorr = structuredClone(corrections);
+    tamperedCorr.unpaidRetentionExpiredProbes.presentInPublishedPaidReplayRun51668237938 = true;
+    tamperedCorr.unpaidRetentionExpiredProbes.measuredObservationCount = 2;
+    assert.throws(() => validateBaseLiveReplayCorrections(tamperedCorr, manifest));
+    negativeControlsPassed.push('nc-unpaid-probes-attributed-to-paid-run-rejected');
+  }
+  // Negative Control 8: Conflating workflow start time (21:15:03Z) as per-verdict observation time rejected
+  {
+    const tamperedCorr = structuredClone(corrections);
+    tamperedCorr.publishedPaidReplayRunTiming.perVerdictFirstObservedUtc.payment_already_used =
+      tamperedCorr.publishedPaidReplayRunTiming.workflowRunCreatedUtc;
+    assert.throws(() => validateBaseLiveReplayCorrections(tamperedCorr, manifest));
+    negativeControlsPassed.push('nc-workflow-start-conflated-as-verdict-time-rejected');
   }
 
   return {

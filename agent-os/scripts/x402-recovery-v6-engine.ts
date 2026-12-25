@@ -3263,10 +3263,20 @@ export interface VerdictEvidenceRecord {
   verdict: string;
   grade?: 'test_only' | 'live_observed' | 'unknown' | string | null;
   liveCount?: number | null;
-  liveObservationKind?: 'paid_mainnet_replay' | 'live_probe_without_payment' | 'none' | string | null;
+  liveObservationKind?:
+    | 'paid_mainnet_replay'
+    | 'live_probe_without_payment'
+    | 'reported_transport_coverage_uncounted'
+    | 'none'
+    | string
+    | null;
+  reportedTransports?: string[] | null;
   liveSinceUtc?: string | null;
+  workflowStartUtc?: string | null;
+  observationTimeBasis?: 'per_verdict_log_timestamp' | 'workflow_start_time' | 'unverified' | string | null;
   provenanceRef?: string | null;
   requirePaidReplayEvidence?: boolean;
+  requireProvenanceAndLiveSince?: boolean;
   verdictDefinitionVersion?: string | null;
   serviceVersion?: string | null;
   profileId?: string | null;
@@ -3278,6 +3288,7 @@ export interface VerdictEvidenceRecord {
 }
 
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const PROVENANCE_REF_RE = /^(?:https:\/\/\S+|spec\/conformance\/evidence\/[A-Za-z0-9._/-]+)$/;
 const TEST_ONLY_GUARDED_VERDICTS = new Set([
   'settlement_vanished',
   'payment_in_use',
@@ -3292,7 +3303,12 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
   verdict: string;
   effectiveGrade: 'test_only' | 'live_observed' | 'unknown';
   effectiveLiveCount: number | null;
-  effectiveObservationKind: 'paid_mainnet_replay' | 'live_probe_without_payment' | 'none' | null;
+  effectiveObservationKind:
+    | 'paid_mainnet_replay'
+    | 'live_probe_without_payment'
+    | 'reported_transport_coverage_uncounted'
+    | 'none'
+    | null;
   errors: string[];
 } {
   const errors: string[] = [];
@@ -3304,11 +3320,17 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
   }
 
   const rawObsKind = record.liveObservationKind;
-  let effectiveObservationKind: 'paid_mainnet_replay' | 'live_probe_without_payment' | 'none' | null = null;
+  let effectiveObservationKind:
+    | 'paid_mainnet_replay'
+    | 'live_probe_without_payment'
+    | 'reported_transport_coverage_uncounted'
+    | 'none'
+    | null = null;
   if (rawObsKind !== undefined && rawObsKind !== null && rawObsKind !== '') {
     if (
       rawObsKind === 'paid_mainnet_replay' ||
       rawObsKind === 'live_probe_without_payment' ||
+      rawObsKind === 'reported_transport_coverage_uncounted' ||
       rawObsKind === 'none'
     ) {
       effectiveObservationKind = rawObsKind;
@@ -3317,11 +3339,28 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
     }
   }
 
+  const hasValidProvenance =
+    typeof record.provenanceRef === 'string' && PROVENANCE_REF_RE.test(record.provenanceRef.trim());
   const rawGrade = record.grade;
   const isUnprinted = rawGrade === undefined || rawGrade === null || rawGrade === '';
   if (isUnprinted || rawGrade === 'unknown') {
     if (record.liveCount !== undefined && record.liveCount !== null) {
       errors.push('unknown_grade_must_not_carry_numeric_live_count');
+    }
+    if (effectiveObservationKind === 'reported_transport_coverage_uncounted') {
+      if (!hasValidProvenance) {
+        errors.push('reported_transport_coverage_requires_valid_provenance_ref');
+      }
+      if (record.liveSinceUtc !== undefined && record.liveSinceUtc !== null && record.liveSinceUtc !== '') {
+        errors.push('reported_transport_coverage_must_not_invent_live_since_utc');
+      }
+      if (
+        !Array.isArray(record.reportedTransports) ||
+        record.reportedTransports.length === 0 ||
+        !record.reportedTransports.every((t) => typeof t === 'string' && t.trim().length > 0)
+      ) {
+        errors.push('reported_transport_coverage_requires_non_empty_reported_transports');
+      }
     }
     return {
       valid: errors.length === 0,
@@ -3374,11 +3413,26 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
   if (!validAsOf) {
     errors.push('missing_or_invalid_as_of_utc');
   }
+  let validLiveSince = false;
   if (record.liveSinceUtc !== undefined && record.liveSinceUtc !== null && record.liveSinceUtc !== '') {
     if (typeof record.liveSinceUtc !== 'string' || !ISO_UTC_RE.test(record.liveSinceUtc)) {
       errors.push('invalid_live_since_utc');
-    } else if (validAsOf && Date.parse(record.liveSinceUtc) > Date.parse(record.asOfUtc as string)) {
-      errors.push('live_since_utc_after_as_of_utc');
+    } else {
+      validLiveSince = true;
+      if (validAsOf && Date.parse(record.liveSinceUtc) > Date.parse(record.asOfUtc as string)) {
+        errors.push('live_since_utc_after_as_of_utc');
+      }
+    }
+  }
+  let validWorkflowStart = false;
+  if (record.workflowStartUtc !== undefined && record.workflowStartUtc !== null && record.workflowStartUtc !== '') {
+    if (typeof record.workflowStartUtc !== 'string' || !ISO_UTC_RE.test(record.workflowStartUtc)) {
+      errors.push('invalid_workflow_start_utc');
+    } else {
+      validWorkflowStart = true;
+      if (validLiveSince && Date.parse(record.liveSinceUtc as string) <= Date.parse(record.workflowStartUtc)) {
+        errors.push('live_since_utc_must_follow_workflow_start_utc');
+      }
     }
   }
 
@@ -3390,7 +3444,8 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
     }
     if (
       effectiveObservationKind === 'paid_mainnet_replay' ||
-      effectiveObservationKind === 'live_probe_without_payment'
+      effectiveObservationKind === 'live_probe_without_payment' ||
+      effectiveObservationKind === 'reported_transport_coverage_uncounted'
     ) {
       errors.push('test_only_must_not_claim_live_observation_kind');
     }
@@ -3412,6 +3467,36 @@ export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
   }
   if (effectiveObservationKind === 'none') {
     errors.push('live_observed_cannot_declare_none_observation_kind');
+  }
+  if (effectiveObservationKind === 'reported_transport_coverage_uncounted') {
+    errors.push('reported_transport_coverage_cannot_be_graded_live_observed');
+  }
+  if (record.observationTimeBasis === 'workflow_start_time' || record.observationTimeBasis === 'unverified') {
+    errors.push('workflow_start_time_not_valid_per_verdict_observation_time');
+  }
+  const requiresStrictProvenance =
+    record.requireProvenanceAndLiveSince === true ||
+    effectiveObservationKind === 'paid_mainnet_replay' ||
+    effectiveObservationKind === 'live_probe_without_payment' ||
+    (typeof record.verdictDefinitionVersion === 'string' &&
+      record.verdictDefinitionVersion.startsWith('v6.2-fizzl-'));
+  if (requiresStrictProvenance) {
+    if (!hasValidProvenance) {
+      errors.push('missing_or_invalid_provenance_ref');
+    }
+    if (!validLiveSince) {
+      errors.push('missing_live_since_utc_for_live_observation');
+    }
+  } else if (
+    record.provenanceRef !== undefined &&
+    record.provenanceRef !== null &&
+    record.provenanceRef !== '' &&
+    !hasValidProvenance
+  ) {
+    errors.push('invalid_provenance_ref');
+  }
+  if (validWorkflowStart && !validLiveSince) {
+    errors.push('workflow_start_supplied_without_per_verdict_live_since_utc');
   }
   if (record.requirePaidReplayEvidence === true && effectiveObservationKind !== 'paid_mainnet_replay') {
     errors.push('unpaid_probe_cannot_satisfy_paid_replay_evidence');
@@ -3532,11 +3617,11 @@ export function evaluateVerdictDefinitionChangeReset(given: {
  *  - Covers used_on_chain (409 payment_already_used) and settlement_unclear (409 payment_unknown)
  */
 export function evaluateFizzlRetentionProfile(given: {
-  networkFamily: 'evm' | 'concordium';
-  hasPaymentIdentifier: boolean;
-  usedAtSec: number | null;
-  validBeforeSec: number | null;
-  observedAtSec: number;
+  networkFamily: 'evm' | 'concordium' | string;
+  hasPaymentIdentifier?: boolean;
+  usedAtSec?: number | null;
+  validBeforeSec?: number | null;
+  observedAtSec?: number;
   paymentState:
     | 'used_locally'
     | 'in_use'
@@ -3544,6 +3629,8 @@ export function evaluateFizzlRetentionProfile(given: {
     | 'not_used_locally_facilitator_says_used_on_chain'
     | 'sent_outcome_unknown';
 }): {
+  chronologyValid: boolean;
+  errors: string[];
   retentionHeader: string;
   bodyRetention: { usedPayment: number; paymentId: number; answer: number };
   retentionStartSec: number | null;
@@ -3556,16 +3643,72 @@ export function evaluateFizzlRetentionProfile(given: {
   claimedUsed: boolean;
   newChallengeIssued: false;
 } {
+  const errors: string[] = [];
   const usedPayment = 604800;
-  const paymentId = given.hasPaymentIdentifier ? 604800 : 0;
-  const answer = given.hasPaymentIdentifier ? 86400 : 0;
+  const hasIdBool = typeof given.hasPaymentIdentifier === 'boolean';
+  const paymentId = hasIdBool && given.hasPaymentIdentifier ? 604800 : 0;
+  const answer = hasIdBool && given.hasPaymentIdentifier ? 86400 : 0;
   const retentionHeader = `used-payment=${usedPayment}, payment-id=${paymentId}, answer=${answer}`;
   const bodyRetention = { usedPayment, paymentId, answer };
 
-  const validUsed = typeof given.usedAtSec === 'number' && Number.isInteger(given.usedAtSec) && given.usedAtSec > 0;
+  if (given.networkFamily !== 'evm' && given.networkFamily !== 'concordium') {
+    errors.push('invalid_network_family');
+  }
+  if (!hasIdBool) {
+    errors.push('missing_has_payment_identifier');
+  }
+  const hasUsedRaw = given.usedAtSec !== undefined && given.usedAtSec !== null;
+  const validUsed =
+    hasUsedRaw && typeof given.usedAtSec === 'number' && Number.isInteger(given.usedAtSec) && given.usedAtSec > 0;
+  const hasValidBeforeRaw = given.validBeforeSec !== undefined && given.validBeforeSec !== null;
   const validBefore =
-    typeof given.validBeforeSec === 'number' && Number.isInteger(given.validBeforeSec) && given.validBeforeSec > 0;
-  const validObs = Number.isInteger(given.observedAtSec) && given.observedAtSec > 0;
+    hasValidBeforeRaw &&
+    typeof given.validBeforeSec === 'number' &&
+    Number.isInteger(given.validBeforeSec) &&
+    given.validBeforeSec > 0;
+  const validObs =
+    typeof given.observedAtSec === 'number' && Number.isInteger(given.observedAtSec) && given.observedAtSec > 0;
+
+  if (!validObs) {
+    errors.push('invalid_observed_at_sec');
+  }
+  if (hasUsedRaw && !validUsed) {
+    errors.push('invalid_used_at_sec');
+  }
+  if (hasValidBeforeRaw && !validBefore) {
+    errors.push('invalid_valid_before_sec');
+  }
+  if (validUsed && validObs && (given.usedAtSec as number) > (given.observedAtSec as number)) {
+    errors.push('used_at_after_observed_at');
+  }
+  if (given.paymentState === 'used_locally' && !validUsed) {
+    errors.push('used_locally_requires_used_at_sec');
+  }
+  if (
+    (given.paymentState === 'not_used_locally' ||
+      given.paymentState === 'not_used_locally_facilitator_says_used_on_chain') &&
+    hasUsedRaw
+  ) {
+    errors.push('not_used_locally_contradicts_used_at_sec');
+  }
+
+  if (errors.length > 0) {
+    return {
+      chronologyValid: false,
+      errors,
+      retentionHeader,
+      bodyRetention,
+      retentionStartSec: null,
+      retentionExpiresAtSec: null,
+      retentionExpired: false,
+      status: 409,
+      code: 'payment_unknown',
+      reason: 'invalid_retention_chronology',
+      knownNotUsedHere: false,
+      claimedUsed: false,
+      newChallengeIssued: false,
+    };
+  }
 
   let retentionStartSec: number | null = null;
   if (given.networkFamily === 'evm') {
@@ -3581,11 +3724,13 @@ export function evaluateFizzlRetentionProfile(given: {
     else if (validBefore) retentionStartSec = given.validBeforeSec as number;
   }
 
-  if (retentionStartSec === null || !validObs) {
+  if (retentionStartSec === null) {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
-      retentionStartSec,
+      retentionStartSec: null,
       retentionExpiresAtSec: null,
       retentionExpired: true,
       status: 409,
@@ -3598,10 +3743,12 @@ export function evaluateFizzlRetentionProfile(given: {
   }
 
   const retentionExpiresAtSec = retentionStartSec + usedPayment;
-  const retentionExpired = given.observedAtSec > retentionExpiresAtSec;
+  const retentionExpired = (given.observedAtSec as number) > retentionExpiresAtSec;
 
   if (given.paymentState === 'sent_outcome_unknown' && !retentionExpired) {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
       retentionStartSec,
@@ -3617,6 +3764,8 @@ export function evaluateFizzlRetentionProfile(given: {
   }
   if (retentionExpired) {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
       retentionStartSec,
@@ -3632,6 +3781,8 @@ export function evaluateFizzlRetentionProfile(given: {
   }
   if (given.paymentState === 'in_use') {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
       retentionStartSec,
@@ -3647,6 +3798,8 @@ export function evaluateFizzlRetentionProfile(given: {
   }
   if (given.paymentState === 'used_locally') {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
       retentionStartSec,
@@ -3662,6 +3815,8 @@ export function evaluateFizzlRetentionProfile(given: {
   }
   if (given.paymentState === 'not_used_locally_facilitator_says_used_on_chain') {
     return {
+      chronologyValid: true,
+      errors: [],
       retentionHeader,
       bodyRetention,
       retentionStartSec,
@@ -3676,6 +3831,8 @@ export function evaluateFizzlRetentionProfile(given: {
     };
   }
   return {
+    chronologyValid: true,
+    errors: [],
     retentionHeader,
     bodyRetention,
     retentionStartSec,
@@ -3690,24 +3847,27 @@ export function evaluateFizzlRetentionProfile(given: {
   };
 }
 
+const CCD_TX_REF_RE = /^tx:(ccd:(?:testnet|mainnet)):[0-9a-f]{64}#0$/;
+
 /**
  * Narrow Concordium transfer-first pre-finality 402 exception (#8055134914):
  * Permits retrying the identical already-submitted Concordium payment until finality
  * with zero fresh signing, zero new authorization, and zero additional buyer debit,
- * while preserving fail-closed blocking for ambiguous challenges or non-exempt flows.
+ * while failing closed on invalid tx format, network mismatch, missing safety flags,
+ * contradictory on-chain states, ambiguous challenges, or non-exempt flows.
  */
 export function evaluateConcordiumPreFinality402Exception(given: {
-  network: string;
-  paymentFlow: 'transfer-first-pre-settled' | 'facilitator-submitted' | string;
-  observedStatus: number;
-  walletSubmittedTxHash: string | null;
-  txFinalizedOnChain: boolean;
-  txRejectedOnChain: boolean;
-  retryCarriesIdenticalPayment: boolean;
-  freshSignatureCreated: boolean;
-  newAuthorizationCreated: boolean;
-  additionalBuyerDebits: number;
-  challengeRequiresNewPaymentOrDifferentTerms: boolean;
+  network?: string | null;
+  paymentFlow?: 'transfer-first-pre-settled' | 'facilitator-submitted' | string | null;
+  observedStatus?: number | null;
+  walletSubmittedTxHash?: string | null;
+  txFinalizedOnChain?: boolean | null;
+  txRejectedOnChain?: boolean | null;
+  retryCarriesIdenticalPayment?: boolean | null;
+  freshSignatureCreated?: boolean | null;
+  newAuthorizationCreated?: boolean | null;
+  additionalBuyerDebits?: number | null;
+  challengeRequiresNewPaymentOrDifferentTerms?: boolean | null;
 }): {
   exceptionPermitted: boolean;
   allowIdenticalSubmittedRetry: boolean;
@@ -3716,38 +3876,69 @@ export function evaluateConcordiumPreFinality402Exception(given: {
   findings: string[];
 } {
   const findings: string[] = [];
-  const isCcd = typeof given.network === 'string' && given.network.startsWith('ccd:');
+  const isCcd = given.network === 'ccd:testnet' || given.network === 'ccd:mainnet';
   const isTransferFirst = given.paymentFlow === 'transfer-first-pre-settled';
-  const hasSubmittedTx =
-    typeof given.walletSubmittedTxHash === 'string' && given.walletSubmittedTxHash.trim().length > 0;
+  const hasValidStatus =
+    typeof given.observedStatus === 'number' &&
+    Number.isInteger(given.observedStatus) &&
+    given.observedStatus === 402;
+  const txMatch =
+    typeof given.walletSubmittedTxHash === 'string' ? CCD_TX_REF_RE.exec(given.walletSubmittedTxHash) : null;
+  const hasValidTxFormat = txMatch !== null;
+  const txNetworkMatches = txMatch !== null && isCcd && txMatch[1] === given.network;
+
+  const hasTxFin = typeof given.txFinalizedOnChain === 'boolean';
+  const hasTxRej = typeof given.txRejectedOnChain === 'boolean';
+  const hasIdentRetry = typeof given.retryCarriesIdenticalPayment === 'boolean';
+  const hasFreshSig = typeof given.freshSignatureCreated === 'boolean';
+  const hasNewAuth = typeof given.newAuthorizationCreated === 'boolean';
+  const hasAddDebits =
+    typeof given.additionalBuyerDebits === 'number' && Number.isInteger(given.additionalBuyerDebits);
+  const hasNewTerms = typeof given.challengeRequiresNewPaymentOrDifferentTerms === 'boolean';
+
   const freshSigningViolation =
+    !hasFreshSig ||
+    !hasNewAuth ||
+    !hasAddDebits ||
     given.freshSignatureCreated === true ||
     given.newAuthorizationCreated === true ||
-    !Number.isInteger(given.additionalBuyerDebits) ||
     given.additionalBuyerDebits !== 0;
 
   if (!isCcd || !isTransferFirst) {
     findings.push('pre_finality_402_exception_restricted_to_concordium_transfer_first');
   }
-  if (given.observedStatus !== 402) {
+  if (!hasValidStatus) {
     findings.push('expected_plain_402_for_concordium_pre_finality_exception');
   }
-  if (!hasSubmittedTx) {
-    findings.push('missing_wallet_submitted_tx_hash');
+  if (!hasValidTxFormat) {
+    findings.push('invalid_or_missing_concordium_tx_reference');
+  } else if (isCcd && !txNetworkMatches) {
+    findings.push('concordium_tx_reference_network_mismatch');
   }
-  if (given.txFinalizedOnChain) {
+  if (!hasTxFin) {
+    findings.push('missing_explicit_tx_finality_evidence');
+  } else if (given.txFinalizedOnChain === true) {
     findings.push('post_finality_402_is_not_exempt_and_remains_ambiguous');
   }
-  if (given.txRejectedOnChain) {
+  if (!hasTxRej) {
+    findings.push('missing_explicit_tx_rejection_evidence');
+  } else if (given.txRejectedOnChain === true) {
     findings.push('rejected_on_chain_tx_cannot_retry_under_pre_finality_exception');
   }
-  if (!given.retryCarriesIdenticalPayment) {
+  if (hasTxFin && hasTxRej && given.txFinalizedOnChain === true && given.txRejectedOnChain === true) {
+    findings.push('contradictory_on_chain_finality_and_rejection_state');
+  }
+  if (!hasIdentRetry) {
+    findings.push('missing_explicit_identical_retry_evidence');
+  } else if (given.retryCarriesIdenticalPayment !== true) {
     findings.push('retry_must_present_identical_already_submitted_payment');
   }
   if (freshSigningViolation) {
-    findings.push('fresh_signing_authorization_or_debit_forbidden_under_pre_finality_402_exception');
+    findings.push('fresh_signing_authorization_or_debit_forbidden_or_unproven_under_pre_finality_402_exception');
   }
-  if (given.challengeRequiresNewPaymentOrDifferentTerms) {
+  if (!hasNewTerms) {
+    findings.push('missing_explicit_changed_terms_evidence');
+  } else if (given.challengeRequiresNewPaymentOrDifferentTerms === true) {
     findings.push('ambiguous_challenge_requesting_new_payment_or_changed_terms_blocked');
   }
 
@@ -3756,10 +3947,14 @@ export function evaluateConcordiumPreFinality402Exception(given: {
     !exceptionPermitted &&
     (!isCcd ||
       !isTransferFirst ||
-      given.txFinalizedOnChain ||
-      given.txRejectedOnChain ||
-      given.challengeRequiresNewPaymentOrDifferentTerms ||
-      !hasSubmittedTx);
+      !hasValidTxFormat ||
+      !txNetworkMatches ||
+      !hasTxFin ||
+      given.txFinalizedOnChain === true ||
+      !hasTxRej ||
+      given.txRejectedOnChain === true ||
+      !hasNewTerms ||
+      given.challengeRequiresNewPaymentOrDifferentTerms === true);
 
   return {
     exceptionPermitted,
@@ -3792,6 +3987,7 @@ export interface TransportParityInput {
   additionalSettlements: number;
   additionalHandlerRuns: number;
   autoRepayTriggered: boolean;
+  retentionProfile?: 'fizzl-declared-v1' | 'generic' | null;
   hasPaymentIdentifier?: boolean;
   retentionHeader?: string | null;
   bodyRetention?: { usedPayment: number; paymentId: number; answer: number } | null;
@@ -3827,6 +4023,13 @@ const EXPECTED_HTTP_STATUS_BY_SCENARIO: Record<TransportParityInput['scenarioKin
 const REFUSAL_SCENARIO_KINDS = new Set<TransportParityInput['scenarioKind']>([
   'in_use_reuse',
   'already_used_reuse',
+  'retention_expired_refusal',
+  'used_on_chain_refusal',
+  'settlement_unclear_refusal',
+  'facilitator_refusal_propagation',
+]);
+
+const FIZZL_RETENTION_SCENARIO_KINDS = new Set<TransportParityInput['scenarioKind']>([
   'retention_expired_refusal',
   'used_on_chain_refusal',
   'settlement_unclear_refusal',
@@ -3930,13 +4133,34 @@ export function evaluateTransportParityCase(
     }
   }
 
-  // 1c. Retention header & body retention validation when declared
+  // 1c. Retention header & body retention validation (required when Fizzl declared retention profile applies; optional for generic profiles)
   let retentionHeaderValid = true;
+  const fizzlRetentionApplies =
+    given.retentionProfile === 'fizzl-declared-v1' ||
+    (given.retentionProfile !== 'generic' && FIZZL_RETENTION_SCENARIO_KINDS.has(given.scenarioKind));
+  const hasExplicitIdBool = typeof given.hasPaymentIdentifier === 'boolean';
   const expectedIdWin = given.hasPaymentIdentifier === false ? 0 : 604800;
   const expectedAnsWin = given.hasPaymentIdentifier === false ? 0 : 86400;
+  const hasRetentionHeader = typeof given.retentionHeader === 'string' && given.retentionHeader.trim() !== '';
+  const hasBodyRetention = given.bodyRetention !== undefined && given.bodyRetention !== null;
+
+  if (fizzlRetentionApplies) {
+    if (!hasExplicitIdBool) {
+      retentionHeaderValid = false;
+      findings.push(`${given.transport}_fizzl_retention_requires_has_payment_identifier`);
+    }
+    if (given.transport === 'http' && !hasRetentionHeader) {
+      retentionHeaderValid = false;
+      findings.push(`${given.transport}_fizzl_retention_header_required`);
+    }
+    if (isRefusal && (given.transport === 'http' || given.transport === 'mcp' || given.transport === 'mpp') && !hasBodyRetention) {
+      retentionHeaderValid = false;
+      findings.push(`${given.transport}_fizzl_refusal_body_retention_required`);
+    }
+  }
   if (given.retentionHeader !== undefined && given.retentionHeader !== null) {
     const expectedHdr = `used-payment=604800, payment-id=${expectedIdWin}, answer=${expectedAnsWin}`;
-    if (given.retentionHeader.trim() !== expectedHdr) {
+    if (typeof given.retentionHeader !== 'string' || given.retentionHeader.trim() !== expectedHdr) {
       retentionHeaderValid = false;
       findings.push(`${given.transport}_retention_header_mismatch`);
     }

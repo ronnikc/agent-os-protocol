@@ -58,6 +58,7 @@
     "zeroAdditionalOutgoingTransfersInBlocks74782857To74784858Verified": true,
     "walletAddressesAndRawNoncesRedacted": true,
     "fizzlReportedApplicationBehaviorsIndependentlyObservedByAgentOs": false,
+    "unpaidRetentionExpiredProbesPresentInRun51668237938": false,
     "agentOsLiveRecoveryRunsAdded": false,
     "protocolFinalityEstablished": false,
     "buyerReceiptOrBodyFidelityIndependentlyVerified": false,
@@ -77,6 +78,10 @@
     "observations.json": {
       "sha256": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
       "bytes": 14403
+    },
+    "corrections.json": {
+      "sha256": "dfe5875842f77e941fd952653948762622fe7087a31c6ffabb585a086329c1f5",
+      "bytes": 2847
     }
   }
 }
