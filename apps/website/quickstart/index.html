@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol</title>
-  <meta name="description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby and website preview.">
+  <meta name="description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby.">
   <link rel="canonical" href="https://agent-os-protocol.com/quickstart/">
   <meta property="og:site_name" content="Agent OS Protocol">
   <meta property="og:locale" content="en_US">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/quickstart/">
   <meta property="og:title" content="Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol">
-  <meta property="og:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby and website preview.">
+  <meta property="og:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-quickstart.png">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-quickstart.png">
   <meta property="og:image:type" content="image/png">
@@ -23,7 +23,7 @@
   <meta name="twitter:site" content="@VikingTechGuy">
   <meta name="twitter:creator" content="@VikingTechGuy">
   <meta name="twitter:title" content="Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol">
-  <meta name="twitter:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby and website preview.">
+  <meta name="twitter:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-quickstart.png">
   <meta name="twitter:image:alt" content="Agent OS Protocol Quickstart & Polyglot SDKs — Node.js 22+, Docker, TS, Python, Go & Rust">
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -38,7 +38,7 @@
     "@type": "TechArticle",
     "headline": "Developer Quickstart & Self-Hosted Deployment",
     "url": "https://agent-os-protocol.com/quickstart/",
-    "description": "Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby and website preview.",
+    "description": "Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.6.0 Docker Swarm Lobby.",
     "image": "https://agent-os-protocol.com/images/og-quickstart.png"
   }
   </script>
@@ -134,7 +134,7 @@
         <span class="p41-tag">Browse only · $0 Default</span>
       </div>
       <h1 class="p38-h1">Developer Quickstart &amp; Self-Hosted Deployment</h1>
-      <p>Four clearly separated operational paths — from a zero-spend local preview on port <code>4800</code> to a pinned self-hosted Docker Lobby on <code>127.0.0.1:4810</code>. Every fresh clone runs <code>npm ci</code> so installed packages match the exact audited <code>package-lock.json</code>.</p>
+      <p>Three clearly separated operational paths — from a zero-spend local preview on port <code>4800</code> to a pinned self-hosted Docker Lobby on <code>127.0.0.1:4810</code>. Every fresh clone runs <code>npm ci</code> so installed packages match the exact audited <code>package-lock.json</code>.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-secondary" href="/download/">No Terminal? Download Desktop App</a>
         <a class="p41-btn-secondary" href="/resources/">Browse SDKs &amp; Docs</a>
@@ -204,15 +204,15 @@ npm run agent-os-panel</code></pre>
     </section>
 
     <!-- Track 3: Self-hosted Lobby (Node 4730 & Pinned Docker 4810) -->
-    <section id="track-self-hosted-lobby" class="p41-card p41-section-gap" aria-labelledby="t3-heading">
+    <section id="track-self-hosted-lobby" class="p41-card" aria-labelledby="t3-heading">
       <div class="p41-meta-row">
         <span class="p41-tag mint">Guide 3 · Self-Hosted Swarm Lobby</span>
         <span class="p41-tag">Node 4730 · Docker 127.0.0.1:4810</span>
-        <span class="p41-tag amber">Always Pin Exact Release Tag (:v6.6.0 — Never Unpinned Mutable Tags)</span>
+        <span class="p41-tag amber">Pinned Release Image (:v6.6.0)</span>
       </div>
       <h2 id="t3-heading" class="p38-h2">3. Self-Host Swarm Lobby (Node 4730 or Pinned Docker 127.0.0.1:4810)</h2>
       <ul class="p41-meta-list">
-        <li><strong>Prerequisites:</strong> Node.js 22.19.0+ for Node host, or Docker Engine / Desktop for the all-in-one container (`deploy/Dockerfile.lobby-all-in-one`).</li>
+        <li><strong>Prerequisites:</strong> Node.js 22.19.0+ for Node host, or Docker Engine / Desktop for the all-in-one container (<code>deploy/Dockerfile.lobby-all-in-one</code>).</li>
         <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
         <li><strong>Expected result:</strong> <code>GET /health</code> returns HTTP 200 JSON (<code>{"ok":true}</code>). Docker binds strictly to loopback <code>127.0.0.1:4810</code> and preserves state across container restarts via a named volume.</li>
         <li><strong>Stop &amp; recovery:</strong> Stop Node with <code>Ctrl+C</code> or Docker with <code>docker stop agent-os-lobby</code>. Inspect <code>docs/lobby-hosting.md</code> before placing a TLS reverse proxy in front of a production host.</li>
@@ -238,31 +238,6 @@ curl http://127.0.0.1:4810/health
 docker restart agent-os-lobby
 curl http://127.0.0.1:4810/health
 docker stop agent-os-lobby &amp;&amp; docker rm agent-os-lobby</code></pre>
-      </div>
-    </section>
-
-    <!-- Track 4: Local Website Preview -->
-    <section id="track-website-preview" class="p41-card" aria-labelledby="t4-heading">
-      <div class="p41-meta-row">
-        <span class="p41-tag amber">Guide 4 · Local Website Preview Only</span>
-        <span class="p41-tag">Port 4802</span>
-        <span class="p41-tag">Not a Production Public Server</span>
-      </div>
-      <h2 id="t4-heading" class="p38-h2">4. Preview the Public Website Locally (Port 4802)</h2>
-      <ul class="p41-meta-list">
-        <li><strong>Prerequisites:</strong> Node.js 22.19.0+ and <code>npm ci</code>.</li>
-        <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
-        <li><strong>Expected result:</strong> Local static site server responds at <code>http://localhost:4802</code> and <code>http://localhost:4802/health</code>.</li>
-        <li><strong>Boundary &amp; stop:</strong> Intended strictly for local authoring and review — never mistake <code>npm run website</code> for public production hosting. Press <code>Ctrl+C</code> to stop.</li>
-      </ul>
-      <div>
-        <div class="p41-code-bar">
-          <span>Start local website preview (port 4802)</span>
-          <button type="button" class="p41-copy-btn" data-copy-target="cmd-website-preview">Copy</button>
-        </div>
-        <pre id="cmd-website-preview" class="p41-pre" tabindex="0"><code>npm run website
-# In a second terminal:
-curl http://127.0.0.1:4802/health</code></pre>
       </div>
     </section>
   </main>

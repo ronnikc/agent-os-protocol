@@ -104,9 +104,9 @@ async function main(): Promise<void> {
 
   const lobbyHtml = readFileSync(join(ROOT, 'apps/lobby-web/index.html'), 'utf8');
   assert.ok(lobbyHtml.includes('https://agent-os-protocol.com/'), 'Public Lobby must expose explicit Back to Home link');
-  assert.ok(lobbyHtml.includes('id="p41-whatif-exercise"'), 'Public Lobby must mount What-If quote exercise');
-  assert.ok(lobbyHtml.includes('whatif-calculator.js'), 'Public Lobby must load whatif-calculator.js');
-  console.log('  [PASS] W64-05: Presenter privacy, tab-hide pause, and Lobby HTML continuity verified');
+  assert.equal(lobbyHtml.includes('id="p41-whatif-exercise"'), false, 'What-If quote exercise removed from Public Lobby per owner decision');
+  assert.equal(lobbyHtml.includes('whatif-calculator.js'), false, 'whatif-calculator.js unmounted from Public Lobby per owner decision');
+  console.log('  [PASS] W64-05: Presenter/What-If library invariants & Lobby HTML continuity verified');
 
   console.log('\nverify-phase41-whatif-calculator: all checks passed ✓\n');
 }

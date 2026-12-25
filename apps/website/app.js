@@ -303,17 +303,52 @@ document.addEventListener('DOMContentLoaded', () => {
     const sectionEl = document.getElementById(sectionId);
 
     let activeFilter = 'all';
+    let activeTag = '';
     let isExpanded = false;
+
+    const tagChip = document.createElement('button');
+    tagChip.type = 'button';
+    tagChip.className = 'catalog-active-tag-chip';
+    tagChip.hidden = true;
+    tagChip.setAttribute('aria-label', 'Clear active tag filter');
+    if (countLabel && countLabel.parentNode) {
+      countLabel.parentNode.insertBefore(tagChip, countLabel);
+    }
+
+    const allTagButtons = sectionEl
+      ? Array.from(sectionEl.querySelectorAll('.skills-tags .catalog-tag-btn, .skills-tags span'))
+      : [];
+
+    function syncTagHighlights(currentTag) {
+      for (const el of allTagButtons) {
+        const val = (el.getAttribute('data-tag') || el.textContent || '').trim().toLowerCase();
+        const isMatch = Boolean(currentTag) && val === currentTag;
+        el.classList.toggle('is-active', isMatch);
+        if (el.tagName === 'BUTTON') {
+          el.setAttribute('aria-pressed', String(isMatch));
+        }
+      }
+      if (currentTag) {
+        tagChip.textContent = `Tag: ${currentTag} ×`;
+        tagChip.hidden = false;
+      } else {
+        tagChip.hidden = true;
+      }
+    }
 
     function applyState() {
       const query = (searchInput?.value || '').trim().toLowerCase();
+      if (activeTag && query !== activeTag) {
+        activeTag = '';
+      }
+      syncTagHighlights(activeTag);
       const matching = [];
 
       for (const card of cards) {
         const group = card.getAttribute(filterAttr);
         const hay = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
         const matchGroup = activeFilter === 'all' || group === activeFilter;
-        const matchQuery = !query || hay.includes(query);
+        const matchQuery = !query || query.split(/\s+/).every((tok) => hay.includes(tok));
         if (matchGroup && matchQuery) {
           matching.push(card);
         } else {
@@ -362,6 +397,36 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    function applyTagFilter(rawTag) {
+      const normalized = String(rawTag || '').trim().toLowerCase();
+      if (!normalized) return;
+      if (activeTag === normalized) {
+        activeTag = '';
+        if (searchInput) searchInput.value = '';
+      } else {
+        activeTag = normalized;
+        if (searchInput) searchInput.value = normalized;
+      }
+      applyState();
+      if (sectionEl) {
+        sectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    tagChip.addEventListener('click', () => {
+      activeTag = '';
+      if (searchInput) searchInput.value = '';
+      applyState();
+    });
+
+    if (sectionEl) {
+      sectionEl.addEventListener('click', (event) => {
+        const tagBtn = event.target.closest('.catalog-tag-btn');
+        if (!tagBtn) return;
+        applyTagFilter(tagBtn.getAttribute('data-tag') || tagBtn.textContent);
+      });
+    }
+
     filterButtons.forEach(btn => {
       btn.addEventListener('click', () => {
         activeFilter = btn.getAttribute(filterAttr) || 'all';
@@ -403,7 +468,7 @@ document.addEventListener('DOMContentLoaded', () => {
     gridWrapId: 'roster-grid-wrap',
     expandWrapId: 'roster-expand-wrap',
     expandBtnId: 'roster-expand-btn',
-    visibleDisplay: 'block',
+    visibleDisplay: 'flex',
     nounPlural: 'agents',
     nounTitle: 'Agents',
   });
@@ -469,8 +534,8 @@ document.addEventListener('DOMContentLoaded', () => {
       badge: 'Step 04 · Independent Audit & Sign-Off',
       spend: 'Spend: $0 (Review complete)',
       heading: 'Proof verifies arithmetic, constraints, and zero unauthorized spend',
-      body: 'Cross-checks every subtotal and policy constraint, confirms zero external payments were initiated, and attaches a verifiable summary ready for human sign-off or what-if testing in the Public Lobby.',
-      outcome: 'Outcome: Auditable recommendation delivered — try changing limits in the Lobby What-If exercise.',
+      body: 'Cross-checks every subtotal and policy constraint, confirms zero external payments were initiated, and attaches a verifiable DecisionReceipt summary ready for human sign-off or offline verification.',
+      outcome: 'Outcome: Auditable recommendation delivered — inspect proofs offline in /verify/ or observe live rooms in the Public Lobby.',
     },
   };
 

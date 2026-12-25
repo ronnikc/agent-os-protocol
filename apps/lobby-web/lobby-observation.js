@@ -174,7 +174,7 @@ function initObservationShell() {
     const lobbies = Array.isArray(window.state?.lobbies) ? window.state.lobbies : [];
     const activeId = window.state?.activeLobbyId || null;
     if (!lobbies.length) {
-      listEl.innerHTML = '<p class="p39-muted">No rooms loaded yet. Try reconnecting or watching a sample replay.</p>';
+      listEl.innerHTML = '<p class="p39-muted">No rooms loaded yet. Try reconnecting or refreshing the lobby list.</p>';
       return;
     }
     listEl.innerHTML = lobbies
@@ -317,8 +317,6 @@ function initObservationShell() {
             } else if (action === 'switch_room') {
               renderLobbyDirectory(directoryDialog);
               directoryDialog.open(btn);
-            } else if (action === 'sample_replay') {
-              window.dispatchEvent(new CustomEvent('agentos:open-presenter', { detail: { mode: 'sample_replay' } }));
             } else if (action === 'back_lobby') {
               window.location.href = '/';
             } else if (action === 'reload') {
@@ -352,7 +350,7 @@ function initObservationShell() {
         lastFeaturedTask = selectFeaturedTask(tasks, st.agents);
         if (!lastFeaturedTask) {
           featuredBody.innerHTML =
-            '<p class="p39-muted">No completed task in this room yet. Switch rooms or open a clearly labeled sample replay to walk through a 5-step team deliverable.</p>';
+            '<p class="p39-muted">No completed task in this room yet. Switch rooms or open the Hosted Panel to assign and track tasks.</p>';
           if (viewResultBtn) viewResultBtn.disabled = true;
           if (followTaskBtn) followTaskBtn.disabled = true;
         } else {
@@ -408,22 +406,50 @@ function initObservationShell() {
       } else if (!tasks.length) {
         tasksBody.innerHTML = '<p class="p39-muted">No tasks recorded in this room yet.</p>';
       } else {
-        tasksBody.innerHTML = tasks
-          .slice(0, 5)
-          .map((raw) => {
-            const t = sanitizePublicRoomPayload(raw);
+        const visibleTasks = tasks.slice(0, 6).map((raw) => sanitizePublicRoomPayload(raw));
+        tasksBody.innerHTML = visibleTasks
+          .map((t, idx) => {
+            const owner = t.assignee_display_name || st.agents.find((a) => a.agent_id === t.assigned_to)?.display_name || 'Team';
             return `
-              <div class="p39-task-row">
+              <button type="button" class="p39-task-row p39-task-row-btn" data-obs-task-idx="${idx}">
                 <div>
                   <strong>${esc(t.title || t.task_id || 'Task')}</strong>
-                  <span class="p39-dir-sub">${esc(t.assignee_display_name || st.agents.find(a => a.agent_id === t.assigned_to)?.display_name || 'Team')}</span>
+                  <span class="p39-dir-sub">${esc(owner)}</span>
                   ${showTime(t.updated_at || t.created_at)}
                 </div>
                 <span class="p39-pill">${esc(t.status || 'open')}</span>
-              </div>
+              </button>
             `;
           })
           .join('');
+        tasksBody.querySelectorAll('[data-obs-task-idx]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            const t = visibleTasks[Number(btn.getAttribute('data-obs-task-idx'))];
+            if (!t) return;
+            const bodyEl = document.getElementById('task-detail-body');
+            const owner = t.assignee_display_name || st.agents.find((a) => a.agent_id === t.assigned_to)?.display_name || 'Team';
+            const taskId = t.task_id || t.id;
+            const detailHref = taskId
+              ? `/panel/plan/${encodeURIComponent(taskId)}?${query.toString()}`
+              : `${panelPath}#tasks`;
+            const resultText = [t.result_summary, t.result, t.deliverable].find((v) => typeof v === 'string' && v.trim());
+            if (taskTitle) taskTitle.textContent = t.title || taskId || 'Task details';
+            if (bodyEl) {
+              bodyEl.innerHTML = `
+                <div class="p39-modal-meta">
+                  <span class="p39-pill p39-pill-ok">${esc(t.status || 'open')}</span>
+                  <span>Owner: <strong>${esc(owner)}</strong></span>
+                </div>
+                ${t.description ? `<p class="p39-modal-summary">${esc(t.description)}</p>` : ''}
+                <p class="p39-modal-summary"><strong>Result:</strong> ${esc(resultText || 'No result recorded yet.')}</p>
+                <div class="p39-card-actions" style="margin-top:12px;">
+                  <a class="p39-btn-primary" href="${esc(detailHref)}">Open in Hosted Panel →</a>
+                </div>
+              `;
+            }
+            taskDialog.open(ev.currentTarget);
+          });
+        });
       }
     }
 

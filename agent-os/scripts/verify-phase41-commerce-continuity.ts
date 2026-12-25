@@ -30,11 +30,11 @@ async function main(): Promise<void> {
   assert.ok(launchHtml.includes('href="/catalog/"'), '/launch/ must link to canonical /catalog/');
   console.log('  [PASS] W64-07: /launch/ blank custom job & private draft continuity verified');
 
-  // 2. W64-08: /services/ & /marketplace/ discovery vs purchase, free preview & What-If link
+  // 2. W64-08: /services/ & /marketplace/ discovery vs purchase, free preview & Lobby link
   const servicesHtml = read('apps/website/services/index.html');
   const marketHtml = read('apps/website/marketplace/index.html');
   assert.ok(servicesHtml.includes('id="p38-free-preview-panel"'), '/services/ missing wallet-free sample preview');
-  assert.ok(servicesHtml.includes('https://lobby.agent-os-protocol.com/#p41-whatif-exercise'), '/services/ should link to Lobby What-If exercise');
+  assert.ok(servicesHtml.includes('https://lobby.agent-os-protocol.com/'), '/services/ should link to Public Swarm Lobby');
   assert.ok(servicesHtml.includes('href="/wallet/"'), '/services/ must link to /wallet/ guide');
   assert.ok(marketHtml.includes('href="/catalog/"'), '/marketplace/ must link to canonical /catalog/');
   assert.ok(marketHtml.includes('href="/wallet/"'), '/marketplace/ must link to /wallet/ guide');
