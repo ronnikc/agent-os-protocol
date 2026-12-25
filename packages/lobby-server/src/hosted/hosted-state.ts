@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { DeliveryWorkflowRecord, SecurityLabReport, SkillRecord, SwarmBlackboardRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
+import type { AgentSreState, DeliveryWorkflowRecord, SecurityLabReport, SkillRecord, SwarmBlackboardRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
 import type { IntegrationSecret, LobbyIntegration } from '../models.js';
 import type { AgentWalletRecord } from './agent-wallets.js';
 
@@ -193,6 +193,7 @@ export interface HostedState {
   workUnitClaims?: Record<string, HostedWorkUnitClaim>;
   swarmBlackboards?: Record<string, SwarmBlackboardRecord>;
   securityLabRuns?: SecurityLabReport[];
+  agentSre?: AgentSreState;
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

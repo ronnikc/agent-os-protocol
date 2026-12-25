@@ -125,6 +125,7 @@ import {
 } from './routes/planning-memory-routes.js';
 import { handleSwarmBlackboardRoutes } from './routes/swarm-blackboard-routes.js';
 import { handleHostedSecurityLabRoutes } from './routes/security-lab-routes.js';
+import { handleHostedAgentSreRoutes } from './routes/agent-sre-routes.js';
 import { OrgRbacManager } from './org-rbac.js';
 import {
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -9416,6 +9417,25 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         url,
         req,
         res,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+      })
+    ) {
+      return;
+    }
+
+    // Phase 45 / Sprint 45.0.4 — Agent SRE Safety Budgets, Monotonic Policy, Chaos & OWASP Coverage
+    if (
+      await handleHostedAgentSreRoutes({
+        path,
+        url,
+        req,
         store,
         scopedLobby,
         isVerifiedPlatformAdminReq,

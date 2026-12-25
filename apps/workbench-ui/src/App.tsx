@@ -118,6 +118,7 @@ import { WorkView } from './views/WorkView';
 import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
 import { SwarmBlackboardPanel } from './views/SwarmBlackboardPanel';
 import { SecurityLabView } from './views/SecurityLabView';
+import { AgentSreView } from './views/AgentSreView';
 import { LearningStudioView } from './views/LearningStudioView';
 import { MyServicesView } from './views/MyServicesView';
 import { ApprovalsView, WalletView } from './views/WalletAndApprovalsView';
@@ -130,7 +131,7 @@ import {
   useIsolationControl,
 } from './isolation/IsolationControl';
 
-type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'diagnostics';
+type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'agent-sre' | 'diagnostics';
 type ServicesSubTab = 'drafts' | 'console' | 'trials';
 
 const NAV_GROUPS: ReadonlyArray<{
@@ -1153,6 +1154,7 @@ function WorkbenchApp() {
                     { id: 'pty', label: 'Terminal & companion', icon: <Smartphone size={13} aria-hidden="true" /> },
                     { id: 'uiassist', label: 'UI Assist', icon: <MousePointerClick size={13} aria-hidden="true" /> },
                     { id: 'security-lab', label: 'Security Lab', icon: <Lock size={13} aria-hidden="true" /> },
+                    { id: 'agent-sre', label: 'Agent SRE & OWASP', icon: <Activity size={13} aria-hidden="true" /> },
                     { id: 'diagnostics', label: 'Ops Cockpit & Diagnostics', icon: <Activity size={13} aria-hidden="true" /> },
                   ] as const).map((tab) => (
                     <button
@@ -1301,6 +1303,8 @@ function WorkbenchApp() {
                 {advancedTab === 'uiassist' && <UiAssistAndOpsView mode="uiassist" />}
 
                 {advancedTab === 'security-lab' && <SecurityLabView />}
+
+                {advancedTab === 'agent-sre' && <AgentSreView />}
 
                 {advancedTab === 'diagnostics' && (
                   <div className="space-y-4">

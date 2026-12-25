@@ -20,7 +20,15 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { validateServiceInputAgainstContract, type JobTrialFieldSchema, type LobbyMessage, type LobbySession, type LobbyTask } from '@agent-os-protocol/protocol-core';
+import {
+  validateServiceInputAgainstContract,
+  verifyServiceEvaluationReceipt,
+  type JobTrialFieldSchema,
+  type LobbyMessage,
+  type LobbySession,
+  type LobbyTask,
+  type SignedServiceEvaluationReceipt,
+} from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
@@ -180,6 +188,10 @@ export interface X402ServicesRouteContext {
   alertsStore?: PublicationAlertsStore;
   /** Optional `v5.6.0` Reusable Agent Services runtime for additive `jobServiceRef` readiness metadata. */
   jobServicesRuntime?: JobServicesRuntime;
+  /** Optional authoritative trusted public keys (PEM) for scoped Service Evaluation Receipts (Sprint 45.0.3). */
+  evalReceiptTrustedPublicKeys?: ReadonlyArray<string>;
+  /** Optional clock seam for deterministic evaluation-window expiry checks. */
+  nowMs?: () => number;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -211,6 +223,32 @@ function getInFlightPendingRecoveries(x402Store: X402ServiceMarketplaceStore): S
     X402_IN_FLIGHT_BY_STORE.set(x402Store, set);
   }
   return set;
+}
+
+const SERVICE_EVAL_RECEIPTS_BY_STORE = new WeakMap<X402ServiceMarketplaceStore, Map<string, SignedServiceEvaluationReceipt>>();
+function getServiceEvalReceiptMap(x402Store: X402ServiceMarketplaceStore): Map<string, SignedServiceEvaluationReceipt> {
+  let map = SERVICE_EVAL_RECEIPTS_BY_STORE.get(x402Store);
+  if (!map) {
+    map = new Map<string, SignedServiceEvaluationReceipt>();
+    SERVICE_EVAL_RECEIPTS_BY_STORE.set(x402Store, map);
+  }
+  return map;
+}
+
+function resolveServiceEvalStatus(
+  x402Store: X402ServiceMarketplaceStore,
+  svc: { slug: string; modelId?: string },
+  ctx: Pick<X402ServicesRouteContext, 'evalReceiptTrustedPublicKeys' | 'nowMs'>,
+) {
+  const receipt = getServiceEvalReceiptMap(x402Store).get(svc.slug.trim().toLowerCase()) ?? null;
+  return verifyServiceEvaluationReceipt(receipt, {
+    serviceSlug: svc.slug,
+    ...(svc.modelId ? { expectedModelId: svc.modelId } : {}),
+    ...(ctx.evalReceiptTrustedPublicKeys?.length
+      ? { trustedPublicKeys: ctx.evalReceiptTrustedPublicKeys, requireTrustedSigner: true }
+      : {}),
+    ...(ctx.nowMs ? { nowMs: ctx.nowMs() } : {}),
+  });
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
@@ -1482,6 +1520,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       directoryUrl: `${publicOrigin}/x402/directory.json`,
       services: enrichedServices.map((s) => ({
         ...(allowQuarantined ? s : publicListing(s)),
+        evaluationStatus: resolveServiceEvalStatus(x402Store, s, ctx),
         quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
         invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}/invoke`,
       })),
@@ -2232,6 +2271,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         ok: true,
         service: {
           ...publicListing(svc),
+          evaluationStatus: resolveServiceEvalStatus(x402Store, svc, ctx),
           quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}`,
           invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}/invoke`,
         },
@@ -2239,6 +2279,71 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       },
       200,
     );
+    return true;
+  }
+
+  // 4.4. Phase 45 Sprint 45.0.3 — Signed, time-bound scoped Security Lab evaluation receipts
+  const evalRcptMatch = path.match(/^\/api\/v1\/marketplace\/services\/([^/]+)\/evaluation-receipt$/);
+  if (evalRcptMatch) {
+    const slug = decodeURIComponent(evalRcptMatch[1]).trim().toLowerCase();
+    const svc = x402Store.getService(slug);
+    if (!svc) {
+      json({ ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` }, 404);
+      return true;
+    }
+    if (req.method === 'GET') {
+      const receipt = getServiceEvalReceiptMap(x402Store).get(slug) ?? null;
+      const evaluationStatus = resolveServiceEvalStatus(x402Store, svc, ctx);
+      json({ ok: true, evaluationStatus, receipt }, 200);
+      return true;
+    }
+    if (req.method === 'POST') {
+      const auth = requireVerifiedSellerPrincipal(req);
+      if (!auth.ok) {
+        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+        return true;
+      }
+      const isOwnerOrAdmin =
+        auth.principal.isPlatformAdmin ||
+        doesClaimedDidMatchPrincipal(svc.publisherDid, auth.principal);
+      if (!isOwnerOrAdmin) {
+        json(
+          {
+            ok: false,
+            code: 'EVAL_RECEIPT_PUBLISHER_MISMATCH',
+            error: 'Only the verified service publisher or Platform Admin may attach an evaluation receipt.',
+          },
+          403,
+        );
+        return true;
+      }
+      const body = await readBody(req);
+      const rawReceipt = (body.receipt ?? body) as SignedServiceEvaluationReceipt;
+      const check = verifyServiceEvaluationReceipt(rawReceipt, {
+        serviceSlug: svc.slug,
+        ...(svc.modelId ? { expectedModelId: svc.modelId } : {}),
+        ...(ctx.evalReceiptTrustedPublicKeys?.length
+          ? { trustedPublicKeys: ctx.evalReceiptTrustedPublicKeys, requireTrustedSigner: true }
+          : {}),
+        ...(ctx.nowMs ? { nowMs: ctx.nowMs() } : {}),
+      });
+      if (check.status !== 'verified_in_window') {
+        json(
+          {
+            ok: false,
+            code: check.status === 'expired' ? 'EVAL_RECEIPT_EXPIRED' : 'EVAL_RECEIPT_INVALID',
+            error: check.reason || 'Evaluation receipt failed cryptographic, scope, or validity-window verification.',
+            evaluationStatus: check,
+          },
+          check.status === 'expired' ? 409 : 400,
+        );
+        return true;
+      }
+      getServiceEvalReceiptMap(x402Store).set(slug, structuredClone(rawReceipt));
+      json({ ok: true, evaluationStatus: check, receipt: rawReceipt }, 201);
+      return true;
+    }
+    json({ ok: false, error: 'Method not allowed.' }, 405);
     return true;
   }
 
