@@ -19,6 +19,7 @@ import type {
   RuntimeMessage,
   StartAgentConfig,
 } from '@agent-os-protocol/protocol-core';
+import { isMetaMuseProviderId, isXaiProviderId } from '@agent-os-protocol/protocol-core';
 import {
   discoverLocalModels,
   loadProviderConfigsFromEnv,
@@ -49,6 +50,8 @@ export interface LocalApiRuntimeOptions {
   probeLocalDaemons?: boolean;
   /** Optional unified ExecutionGovernancePipeline wired into attached LocalWorkspaceToolExecutor instances. */
   governancePipeline?: ExecutionGovernancePipeline;
+  /** When true, strictly refuses falling back to any metered cloud API even when cloud env keys exist. */
+  localOnly?: boolean;
   /** When true and `governancePipeline` is set, mutating workspace tools require verified DecisionReceipts. */
   mutatingToolsRequireApproval?: boolean;
 }
@@ -65,22 +68,29 @@ const LOCAL_PROVIDER_PRIORITY = [
   'openai-compatible',
   'gemini-compatible',
   'xai-compatible',
+  'meta-muse-compatible',
   'ollama-local',
   'lmstudio-local',
 ] as const;
 
-/**
- * Resolves the active local/cloud API provider from environment variables (without
- * persisting or logging any secret value). Returns `undefined` when no provider is
- * explicitly configured via env.
- */
+const LOCAL_ONLY_PROVIDER_IDS = new Set(['unsloth-local', 'ollama-local', 'lmstudio-local']);
+
 export function resolveLocalApiProviderFromEnv(
   env: NodeJS.ProcessEnv = process.env,
+  options: { localOnly?: boolean } = {},
 ): ResolvedLocalApiProvider | undefined {
   const configs = loadProviderConfigsFromEnv(env);
-  const explicitProvider = env.AGENT_OS_PROVIDER?.trim();
+  const rawExplicit = env.AGENT_OS_PROVIDER?.trim();
+  const explicitProvider = rawExplicit
+    ? isMetaMuseProviderId(rawExplicit)
+      ? 'meta-muse-compatible'
+      : isXaiProviderId(rawExplicit)
+        ? 'xai-compatible'
+        : rawExplicit
+    : undefined;
 
   const tryBuild = (id: string): ResolvedLocalApiProvider | undefined => {
+    if (options.localOnly && !LOCAL_ONLY_PROVIDER_IDS.has(id)) return undefined;
     const cfg = configs[id];
     if (!cfg) return undefined;
     if (id === 'unsloth-local') {
@@ -128,6 +138,12 @@ export function resolveLocalApiProviderFromEnv(
       if (!key) return undefined;
       return { provider: cfg, apiKey: key, source: 'env' };
     }
+    if (id === 'meta-muse-compatible') {
+      // META_API_KEY (or MODEL_API_KEY compatibility fallback) behind fail-closed https://api.meta.ai guard.
+      const key = env.META_API_KEY || env.MODEL_API_KEY || '';
+      if (!key) return undefined;
+      return { provider: cfg, apiKey: key, source: 'env' };
+    }
     return undefined;
   };
 
@@ -163,7 +179,7 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
 
   async resolveActiveProvider(modelOverride?: string): Promise<ResolvedLocalApiProvider | undefined> {
     const env = this.getEnv();
-    const fromEnv = resolveLocalApiProviderFromEnv(env);
+    const fromEnv = resolveLocalApiProviderFromEnv(env, { localOnly: this.opts.localOnly });
     if (fromEnv) {
       return modelOverride
         ? { ...fromEnv, provider: { ...fromEnv.provider, model: modelOverride } }
@@ -235,6 +251,11 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
   async startAgent(config: StartAgentConfig): Promise<AgentProcessHandle> {
     const resolved = await this.resolveActiveProvider(config.model);
     if (!resolved) {
+      if (this.opts.localOnly) {
+        throw new Error(
+          'LOCAL_ONLY_CLOUD_FALLBACK_REFUSED: local-only mode is active and no local LLM daemon (Unsloth/Ollama/LM Studio) is reachable; refusing silent cloud API fallback.',
+        );
+      }
       throw new Error(
         'Local API runtime cannot start: no local LLM server detected and no API provider env var configured.',
       );

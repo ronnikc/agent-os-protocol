@@ -27,6 +27,7 @@ import {
   DEFAULT_UNSLOTH_BASE_URL,
   GeminiCompatibleProvider,
   LocalOfflineProvider,
+  MetaMuseCompatibleProvider,
   OpenAICompatibleProvider,
   XaiCompatibleProvider,
 } from '@agent-os/providers';
@@ -112,6 +113,13 @@ export interface ApiRuntimeConfig {
   bossTools?: BossToolsProvider;
   /** Optional ordered fallback providers tried automatically on transient 429/5xx/network failures. */
   fallbackProviders?: Array<{ provider: ProviderConfig; apiKey: string }>;
+  /**
+   * When true, strictly refuses falling back from a `$0` local-offline provider onto any metered
+   * cloud provider (also enforced by default unless `allowCrossBillingFailover` is explicitly true).
+   */
+  localOnly?: boolean;
+  /** Explicit operator opt-in required to cross billing boundaries (e.g. `$0` local -> metered cloud). Default false. */
+  allowCrossBillingFailover?: boolean;
   /** Operator-configured proof exchange. The model supplies neither a URL nor key material. */
   accessAgentIdResource?: () => Promise<string>;
   readCiEvidence?: () => Promise<string>;
@@ -136,6 +144,10 @@ function providerFor(provider: ProviderConfig, apiKey: string, cfg: Pick<ApiRunt
   // xAI / Grok: OpenAI wire (Bearer, /chat/completions, function tools) behind the api.x.ai guard.
   if (provider.id === 'xai-compatible') {
     return new XaiCompatibleProvider({ ...opts, ...(cfg.providerEnv ? { env: cfg.providerEnv } : {}) });
+  }
+  // Meta Muse Standard: OpenAI wire + /v1/responses behind the fail-closed api.meta.ai guard.
+  if (provider.id === 'meta-muse-compatible') {
+    return new MetaMuseCompatibleProvider({ ...opts, ...(cfg.providerEnv ? { env: cfg.providerEnv } : {}) });
   }
   if (provider.id === 'gemini-compatible') return new GeminiCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
   if (provider.id === 'ollama-local') {
@@ -334,6 +346,7 @@ async function buildToolsForProvider(
   if (
     providerId === 'openai-compatible' ||
     providerId === 'xai-compatible' ||
+    providerId === 'meta-muse-compatible' ||
     providerId === 'ollama-local' ||
     providerId === 'lmstudio-local'
   ) {
@@ -633,13 +646,51 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
         }
         if (streamFailed && !assistant) {
           s.messages.length = priorMessageCount;
+          if (this.fallbacks.length > 0) {
+            const primaryIsLocal =
+              this.cfg.provider.id === 'ollama-local' ||
+              this.cfg.provider.id === 'lmstudio-local' ||
+              this.cfg.provider.id === 'unsloth-local';
+            for (const fb of this.fallbacks) {
+              const fbIsLocal =
+                fb.config.id === 'ollama-local' ||
+                fb.config.id === 'lmstudio-local' ||
+                fb.config.id === 'unsloth-local';
+              if ((this.cfg.localOnly || primaryIsLocal) && !fbIsLocal && !this.cfg.allowCrossBillingFailover) {
+                yield {
+                  type: 'error',
+                  content: `SILENT_BILLING_SWITCH_REFUSED: refusing silent failover from $0 local provider "${this.cfg.provider.id}" to metered cloud provider "${fb.config.id}".`,
+                };
+                break;
+              }
+            }
+          }
         } else if (assistant) {
           s.messages.push({ role: 'assistant', content: assistant });
         }
         yield { type: 'done', content: assistant };
       } catch (err) {
         s.messages.length = priorMessageCount;
-        yield { type: 'error', content: err instanceof Error ? err.message : 'API runtime error' };
+        const msg = err instanceof Error ? err.message : 'API runtime error';
+        const primaryIsLocal =
+          this.cfg.provider.id === 'ollama-local' ||
+          this.cfg.provider.id === 'lmstudio-local' ||
+          this.cfg.provider.id === 'unsloth-local';
+        const blockedCloudFb =
+          this.fallbacks.some(
+            (fb) =>
+              (this.cfg.localOnly || primaryIsLocal) &&
+              fb.config.id !== 'ollama-local' &&
+              fb.config.id !== 'lmstudio-local' &&
+              fb.config.id !== 'unsloth-local' &&
+              !this.cfg.allowCrossBillingFailover,
+          );
+        yield {
+          type: 'error',
+          content: blockedCloudFb
+            ? `SILENT_BILLING_SWITCH_REFUSED: ${msg} (refusing silent failover from $0 local provider to metered cloud provider)`
+            : msg,
+        };
         yield { type: 'done' };
       } finally {
         finishActiveTurn();
@@ -685,7 +736,20 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
           if (!this.fallbacks.length || !isRetryableProviderError(primaryErr)) throw primaryErr;
           let recovered = false;
           let lastErr: unknown = primaryErr;
+          const primaryIsLocal =
+            this.cfg.provider.id === 'ollama-local' ||
+            this.cfg.provider.id === 'lmstudio-local' ||
+            this.cfg.provider.id === 'unsloth-local';
           for (const fb of this.fallbacks) {
+            const fbIsLocal =
+              fb.config.id === 'ollama-local' ||
+              fb.config.id === 'lmstudio-local' ||
+              fb.config.id === 'unsloth-local';
+            if ((this.cfg.localOnly || primaryIsLocal) && !fbIsLocal && !this.cfg.allowCrossBillingFailover) {
+              throw new Error(
+                `SILENT_BILLING_SWITCH_REFUSED: refusing silent failover from $0 local provider "${this.cfg.provider.id}" to metered cloud provider "${fb.config.id}".`,
+              );
+            }
             yield { type: 'status', content: `Provider failover: ${this.cfg.provider.id} → ${fb.config.id} (${fb.config.model})` };
             const fbProfile = this.getResolvedHarnessProfile(fb.config.id);
             const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id, fbProfile, ctxMgr) : undefined;

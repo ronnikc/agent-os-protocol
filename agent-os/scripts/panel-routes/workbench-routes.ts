@@ -54,6 +54,17 @@ import {
   type McpGatewayServerSpec,
 } from '@agent-os/adapters';
 import {
+  buildDefaultSandboxPolicy,
+  enforceMonotonicSandboxPolicy,
+  explainSandboxExecution,
+  isValidSandboxProfile,
+  loadSandboxPolicyFile,
+  SandboxPolicyError,
+  type CliSandboxProfile,
+  type SandboxOperatorException,
+  type SandboxPolicySpec,
+} from '@agent-os/local-sandbox';
+import {
   createTaskWorktree,
   inspectTaskWorktree,
   removeTaskWorktree,
@@ -417,59 +428,192 @@ async function listDesktopRuntimeProfiles() {
     probeBinaryAvailable('claude'),
     probeBinaryAvailable('codex'),
   ]);
+  const hasMetaKey = Boolean(process.env.META_API_KEY?.trim() || process.env.MODEL_API_KEY?.trim());
+  const hasXaiKey = Boolean(process.env.XAI_API_KEY?.trim());
+  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasAnthropicKey = Boolean(process.env.ANTHROPIC_API_KEY?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim());
+  const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY?.trim());
   return [
     {
-      id: 'acp',
-      label: 'ACP (Agent Client Protocol)',
+      id: 'antigravity-agy',
+      provider_id: 'antigravity-agy',
+      label: 'Google Antigravity (agy / ACP · Gemini 4 Neon)',
       runtimeKind: 'local-acp',
+      runtime_kind: 'local-acp',
+      auth_mode: hasAgy ? 'antigravity-account (entitled-plan)' : 'unavailable (not configured)',
+      billingMode: 'antigravity-account (entitled-plan)',
+      billing_mode: 'antigravity-account (entitled-plan · Pro/Ultra/Workspace Team/PAYG/Enterprise)',
+      model_id: 'gemini-4-neon',
+      models: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'orchestrator'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: hasAgy ? 'ready' : 'unavailable',
+      hosted_supported: false,
+      desktop_supported: true,
+      status: hasAgy ? 'connected' : 'unavailable',
+      detail: hasAgy
+        ? 'Official agy / agy acp binary detected on Desktop. Reuses your local Antigravity account entitlement; never silently falls back to legacy gemini-cli or metered GEMINI_API_KEY.'
+        : 'Official agy binary not detected in PATH. Desktop-only (unavailable in Hosted Web Panel); never silently falls back to legacy gemini-cli or GEMINI_API_KEY.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'acp',
+      provider_id: 'acp',
+      label: 'Generic ACP (Agent Client Protocol)',
+      runtimeKind: 'local-acp',
+      runtime_kind: 'local-acp',
+      auth_mode: 'host-managed',
       billingMode: 'host-managed',
-      status: hasAgy ? 'connected' : 'ready',
-      detail: hasAgy ? 'Official agy binary detected (full Antigravity Gemini Neon entitlement integration in Phase 44 / 44.0.1).' : 'JSON-RPC 2.0 stdio ACP adapter ready for local ACP hosts.',
+      billing_mode: 'host-managed',
+      model_id: 'acp-host-default',
+      models: ['acp-host-default'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: 'ready',
+      hosted_supported: false,
+      desktop_supported: true,
+      status: 'ready',
+      detail: 'JSON-RPC 2.0 stdio ACP adapter ready for any local ACP-compliant client or server harness (distinct from specialized antigravity-agy).',
       zeroSilentBillingSwitch: true,
     },
     {
       id: 'claude-cli',
+      provider_id: 'claude-cli',
       label: 'Claude Code CLI',
       runtimeKind: 'local-cli',
+      runtime_kind: 'local-cli',
+      auth_mode: hasClaude ? 'cli-account-session (plan-managed)' : 'unavailable (not configured)',
       billingMode: 'cli-account-session (plan-managed)',
+      billing_mode: 'cli-account-session (plan-managed)',
+      model_id: 'claude-sonnet-4-6',
+      models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: hasClaude ? 'ready' : 'unavailable',
+      hosted_supported: false,
+      desktop_supported: true,
       status: hasClaude ? 'connected' : 'unavailable',
-      detail: hasClaude ? 'Local claude CLI detected; uses your own claude login session.' : 'claude CLI binary not detected in PATH.',
+      detail: hasClaude ? 'Local claude CLI detected; uses your own claude login session (never silently switches to ANTHROPIC_API_KEY).' : 'claude CLI binary not detected in PATH (Desktop-only).',
       zeroSilentBillingSwitch: true,
     },
     {
       id: 'codex-cli',
+      provider_id: 'codex-cli',
       label: 'OpenAI Codex CLI',
       runtimeKind: 'local-cli',
+      runtime_kind: 'local-cli',
+      auth_mode: hasCodex ? 'cli-account-session (plan-managed)' : 'unavailable (not configured)',
       billingMode: 'cli-account-session (plan-managed)',
+      billing_mode: 'cli-account-session (plan-managed)',
+      model_id: 'gpt-5',
+      models: ['gpt-5', 'o3'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: hasCodex ? 'ready' : 'unavailable',
+      hosted_supported: false,
+      desktop_supported: true,
       status: hasCodex ? 'connected' : 'unavailable',
-      detail: hasCodex ? 'Local codex CLI detected; uses your own codex login session.' : 'codex CLI binary not detected in PATH.',
+      detail: hasCodex ? 'Local codex CLI detected; uses your own codex login session (never silently switches to OPENAI_API_KEY).' : 'codex CLI binary not detected in PATH (Desktop-only).',
       zeroSilentBillingSwitch: true,
     },
     {
       id: 'gemini-cli',
+      provider_id: 'gemini-cli',
       label: 'Gemini CLI (Legacy)',
       runtimeKind: 'local-cli-legacy',
+      runtime_kind: 'local-cli-legacy',
+      auth_mode: hasGemini ? 'cli-account-session (plan-managed)' : 'unavailable (not configured)',
       billingMode: 'cli-account-session (plan-managed)',
+      billing_mode: 'cli-account-session (plan-managed)',
+      model_id: 'gemini-2.5-pro',
+      models: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: hasGemini ? 'ready' : 'unavailable',
+      hosted_supported: false,
+      desktop_supported: true,
       status: hasGemini ? 'connected' : 'unavailable',
-      detail: hasGemini ? 'Local legacy gemini CLI detected; kept separate from API billing.' : 'Legacy gemini CLI binary not detected in PATH.',
+      detail: hasGemini ? 'Local legacy gemini CLI detected; kept explicitly separate from Antigravity agy/ACP and metered GEMINI_API_KEY.' : 'Legacy gemini CLI binary not detected in PATH (Desktop-only).',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'meta-muse-compatible',
+      provider_id: 'meta-muse-compatible',
+      label: 'Meta Muse Standard API (api.meta.ai)',
+      runtimeKind: 'api',
+      runtime_kind: 'api',
+      auth_mode: hasMetaKey ? 'byok-api-key (metered)' : 'unavailable (not configured)',
+      billingMode: 'byok-api-key (metered)',
+      billing_mode: 'byok-api-key (metered)',
+      model_id: 'muse-spark-1.3',
+      models: ['muse-wonder-1.0', 'muse-spark-1.3', 'muse-ember-1.1'],
+      discovery_source: 'curated-fallback',
+      data_boundary: 'external-provider-api (api.meta.ai)',
+      quota_status: hasMetaKey ? 'ready' : 'auth-required',
+      hosted_supported: true,
+      desktop_supported: true,
+      status: hasMetaKey ? 'connected' : 'ready',
+      detail: 'Official Meta Model API Standard (META_API_KEY / MODEL_API_KEY). Fail-closed api.meta.ai guard; live /v1/models wins over curated Standard fallback.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'xai-compatible',
+      provider_id: 'xai-compatible',
+      label: 'xAI / Grok API (api.x.ai)',
+      runtimeKind: 'api',
+      runtime_kind: 'api',
+      auth_mode: hasXaiKey ? 'byok-api-key (metered)' : 'unavailable (not configured)',
+      billingMode: 'byok-api-key (metered)',
+      billing_mode: 'byok-api-key (metered)',
+      model_id: 'grok-4',
+      models: ['grok-4', 'grok-3', 'grok-3-mini'],
+      discovery_source: 'curated-fallback',
+      data_boundary: 'external-provider-api (api.x.ai)',
+      quota_status: hasXaiKey ? 'ready' : 'auth-required',
+      hosted_supported: true,
+      desktop_supported: true,
+      status: hasXaiKey ? 'connected' : 'ready',
+      detail: 'Official xAI / Grok API (XAI_API_KEY). Fail-closed api.x.ai guard; live /v1/models wins over verified curated fallback.',
       zeroSilentBillingSwitch: true,
     },
     {
       id: 'api',
-      label: 'BYOK Cloud API (Anthropic / OpenAI / Gemini / Grok)',
+      provider_id: 'api',
+      label: 'BYOK Cloud API (Anthropic / OpenAI / Gemini Developer)',
       runtimeKind: 'api',
+      runtime_kind: 'api',
+      auth_mode: (hasAnthropicKey || hasOpenAiKey || hasGeminiKey) ? 'byok-api-key (metered)' : 'unavailable (not configured)',
       billingMode: 'byok-api-key (metered)',
-      status: 'ready',
-      detail: 'Uses explicitly configured BYOK API keys; never auto-invoked by local or CLI profiles.',
+      billing_mode: 'byok-api-key (metered)',
+      model_id: hasAnthropicKey ? 'claude-sonnet-4-6' : hasOpenAiKey ? 'gpt-4o' : 'gemini-2.5-flash',
+      models: ['claude-sonnet-4-6', 'gpt-4o', 'gemini-2.5-flash'],
+      discovery_source: 'curated-fallback',
+      data_boundary: 'external-provider-api (configured-provider)',
+      quota_status: (hasAnthropicKey || hasOpenAiKey || hasGeminiKey) ? 'ready' : 'auth-required',
+      hosted_supported: true,
+      desktop_supported: true,
+      status: (hasAnthropicKey || hasOpenAiKey || hasGeminiKey) ? 'connected' : 'ready',
+      detail: 'Uses explicitly configured BYOK API keys; never auto-invoked by local ($0) or CLI/Antigravity profiles.',
       zeroSilentBillingSwitch: true,
     },
     {
       id: 'local-offline',
+      provider_id: 'local-offline',
       label: 'Local Offline LLM (Ollama / LM Studio / Unsloth)',
       runtimeKind: 'local-offline',
+      runtime_kind: 'local-offline',
+      auth_mode: 'local-offline ($0)',
       billingMode: 'local-offline ($0)',
+      billing_mode: 'local-offline ($0)',
+      model_id: 'local-model',
+      models: ['local-model'],
+      discovery_source: 'local-probe',
+      data_boundary: 'local-device-only',
+      quota_status: 'ready',
+      hosted_supported: false,
+      desktop_supported: true,
       status: 'ready',
-      detail: '$0 loopback inference on your device; strictly refuses cloud failover.',
+      detail: '$0 loopback inference on your device; strictly refuses cloud failover even when cloud API keys are present.',
       zeroSilentBillingSwitch: true,
     },
   ];
@@ -1413,6 +1557,86 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       }
       sendJson(res, { ok: true, preferences: next }, 200, req);
     } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // Phase 44 Sprint 44.0.2 — Per-Thread Sandbox Policy (GET/PUT /api/workbench/threads/:id/sandbox-policy)
+  const sandboxPolicyMatch = matchRoute('/api/workbench/threads/:id/sandbox-policy', path);
+  if (sandboxPolicyMatch && (method === 'GET' || method === 'PUT')) {
+    const threadId = sandboxPolicyMatch.id;
+    const isShared = threadId === 'active' || threadId === 'active-workspace';
+    const thread = isShared ? null : deps.manager.getThread(threadId);
+    if (!isShared && !thread) {
+      sendJson(res, { ok: false, error: `Unknown thread "${threadId}".`, code: WORKBENCH_ROUTE_ERROR_CODES.THREAD_NOT_FOUND }, 404, req);
+      return true;
+    }
+    const workspaceDir = isShared ? deps.getActiveWorkspaceDir() : (thread?.worktreePath || deps.getActiveWorkspaceDir());
+    const policyStoreFile = deps.mcpGatewayStateDir ? join(deps.mcpGatewayStateDir, 'thread-sandbox-policies.json') : null;
+    const readStoredPolicies = (): Record<string, SandboxPolicySpec> => {
+      if (!policyStoreFile || !existsSync(policyStoreFile)) return {};
+      try {
+        const parsed = JSON.parse(readFileSync(policyStoreFile, 'utf8'));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const parentPolicy = loadSandboxPolicyFile({ workspaceDir, profile: 'workspace' }).policy;
+    if (method === 'GET') {
+      const stored = readStoredPolicies()[threadId];
+      const effectivePolicy = stored ?? buildDefaultSandboxPolicy('strict', workspaceDir);
+      const explain = explainSandboxExecution({
+        workspaceDir,
+        profile: effectivePolicy.profile,
+        parentPolicy,
+      });
+      sendJson(res, { ok: true, threadId, policy: effectivePolicy, parentPolicy, explain }, 200, req);
+      return true;
+    }
+    try {
+      const body = await readStrictBody(ctx, [
+        'profile',
+        'writablePaths',
+        'deniedReadPaths',
+        'allowedNetworkDomains',
+        'networkMode',
+        'credentialProxyEnabled',
+        'operatorExceptions',
+      ]);
+      const profileRaw = optString(body, 'profile', 40);
+      if (profileRaw !== undefined && !isValidSandboxProfile(profileRaw)) {
+        invalid("profile must be 'strict', 'workspace', or 'network-readonly'.");
+      }
+      const baseForProfile = profileRaw ? buildDefaultSandboxPolicy(profileRaw as CliSandboxProfile, workspaceDir) : buildDefaultSandboxPolicy('strict', workspaceDir);
+      const requested: Partial<SandboxPolicySpec> = {
+        ...baseForProfile,
+        ...(Array.isArray(body.writablePaths) ? { writablePaths: optStringArray(body, 'writablePaths', 64) } : {}),
+        ...(Array.isArray(body.deniedReadPaths) ? { deniedReadPaths: optStringArray(body, 'deniedReadPaths', 64) } : {}),
+        ...(Array.isArray(body.allowedNetworkDomains) ? { allowedNetworkDomains: optStringArray(body, 'allowedNetworkDomains', 64) } : {}),
+        ...(typeof body.networkMode === 'string' ? { networkMode: body.networkMode as SandboxPolicySpec['networkMode'] } : {}),
+        ...(typeof body.credentialProxyEnabled === 'boolean' ? { credentialProxyEnabled: body.credentialProxyEnabled } : {}),
+        ...(Array.isArray(body.operatorExceptions) ? { operatorExceptions: body.operatorExceptions as SandboxOperatorException[] } : {}),
+      };
+      // Enforce monotonic narrowing: a thread or operator exception can NEVER widen parent restrictions!
+      const parentForCheck = profileRaw === 'network-readonly'
+        ? buildDefaultSandboxPolicy('network-readonly', workspaceDir)
+        : parentPolicy;
+      const validated = enforceMonotonicSandboxPolicy(parentForCheck, requested, workspaceDir);
+      if (policyStoreFile && deps.mcpGatewayStateDir) {
+        const all = readStoredPolicies();
+        all[threadId] = validated;
+        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+        writeFileSync(policyStoreFile, JSON.stringify(all, null, 2), 'utf8');
+      }
+      const explain = explainSandboxExecution({ workspaceDir, profile: validated.profile, parentPolicy: parentForCheck });
+      sendJson(res, { ok: true, threadId, policy: validated, explain }, 200, req);
+    } catch (err) {
+      if (err instanceof SandboxPolicyError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message }, 403, req);
+        return true;
+      }
       sendRouteError(ctx, err);
     }
     return true;

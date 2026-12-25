@@ -8,6 +8,7 @@
  */
 
 export type RuntimeId =
+  | 'antigravity-agy'
   | 'claude-cli'
   | 'codex-cli'
   | 'gemini-cli'

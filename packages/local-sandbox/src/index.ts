@@ -18,3 +18,5 @@ export * from './credential-proxy.js';
 export * from './noca-adapter.js';
 export * from './noca-backend.js';
 export * from './net-guard.js';
+export * from './windows-appcontainer.js';
+export * from './cli-sandbox.js';

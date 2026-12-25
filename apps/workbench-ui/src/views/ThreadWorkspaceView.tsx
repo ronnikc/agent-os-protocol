@@ -127,6 +127,58 @@ export function ThreadWorkspaceView({
   const [editAgentsCsv, setEditAgentsCsv] = useState('');
   const [editPresetId, setEditPresetId] = useState('');
   const [savingCoord, setSavingCoord] = useState(false);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxData, setSandboxData] = useState<{
+    policy?: {
+      profile: 'strict' | 'workspace' | 'network-readonly';
+      writablePaths: string[];
+      deniedReadPaths: string[];
+      allowedNetworkDomains: string[];
+      networkMode: string;
+    };
+    explain?: {
+      driver: string;
+      enforceable: boolean;
+      maskedSecrets: string[];
+      detail: string;
+    };
+  } | null>(null);
+  const [savingSandbox, setSavingSandbox] = useState(false);
+
+  const loadSandboxPolicy = useCallback(async (tid: string) => {
+    try {
+      const r = await fetchJson<{ policy?: any; explain?: any }>(
+        `/api/workbench/threads/${encodeURIComponent(tid)}/sandbox-policy`,
+      );
+      setSandboxData({ policy: r.policy, explain: r.explain });
+    } catch {
+      setSandboxData(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSandboxPolicy(activeThreadId);
+  }, [activeThreadId, loadSandboxPolicy]);
+
+  const handleUpdateSandboxProfile = async (profile: 'strict' | 'workspace' | 'network-readonly') => {
+    setSavingSandbox(true);
+    try {
+      const r = await fetchJson<{ policy?: any; explain?: any }>(
+        `/api/workbench/threads/${encodeURIComponent(activeThreadId)}/sandbox-policy`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ profile }),
+        },
+      );
+      setSandboxData({ policy: r.policy, explain: r.explain });
+      onStatus(`Updated sandbox policy for thread to "${profile}" (${r.explain?.driver ?? 'os-native'}).`);
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    } finally {
+      setSavingSandbox(false);
+    }
+  };
 
   useEffect(() => {
     void fetchJson<{ profiles?: DesktopRuntimeProfile[] }>('/api/workbench/runtime-profiles')
@@ -296,11 +348,13 @@ export function ThreadWorkspaceView({
                 className="wb-input min-h-[38px]"
                 data-testid="thread-runtime-profile-select"
               >
-                <option value="acp">acp (Agent Client Protocol)</option>
-                <option value="claude-cli">claude-cli (Local CLI)</option>
-                <option value="codex-cli">codex-cli (Local CLI)</option>
-                <option value="gemini-cli">gemini-cli (Legacy CLI)</option>
-                <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
+                <option value="antigravity-agy">antigravity-agy (Google Antigravity · agy/ACP)</option>
+                <option value="meta-muse-compatible">meta-muse-compatible (Meta Muse Standard · BYOK)</option>
+                <option value="xai-compatible">xai-compatible (xAI / Grok · BYOK)</option>
+                <option value="acp">acp (Generic Agent Client Protocol)</option>
+                <option value="claude-cli">claude-cli (Claude Code CLI)</option>
+                <option value="codex-cli">codex-cli (OpenAI Codex CLI)</option>
+                <option value="gemini-cli">gemini-cli (Legacy Gemini CLI)</option>
                 <option value="api">api (BYOK Cloud API)</option>
                 <option value="local-offline">local-offline ($0 Local LLM)</option>
               </select>
@@ -311,11 +365,19 @@ export function ThreadWorkspaceView({
                 value={newThreadModel}
                 onChange={(e) => onNewThreadModelChange(e.target.value)}
                 className="wb-input min-h-[38px]"
+                data-testid="thread-model-select"
               >
+                <option value="gemini-4-neon">gemini-4-neon (Antigravity)</option>
+                <option value="gemini-4-carbon">gemini-4-carbon (Antigravity)</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Antigravity)</option>
+                <option value="muse-wonder-1.0">muse-wonder-1.0 (Meta Muse Standard)</option>
+                <option value="muse-spark-1.3">muse-spark-1.3 (Meta Muse Standard)</option>
+                <option value="muse-ember-1.1">muse-ember-1.1 (Meta Muse Standard)</option>
+                <option value="grok-4">grok-4 (xAI)</option>
+                <option value="grok-3">grok-3 (xAI)</option>
                 <option value="claude-sonnet-4">claude-sonnet-4</option>
                 <option value="gpt-5">gpt-5</option>
                 <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                <option value="grok-4">grok-4</option>
                 <option value="local-model">local-model</option>
               </select>
             </label>
@@ -471,9 +533,16 @@ export function ThreadWorkspaceView({
                   {activeThread && (() => {
                     const prof = runtimeProfiles.find((p) => p.id === activeThread.provider);
                     return prof ? (
-                      <span className="wb-badge" title={prof.detail}>
-                        {prof.billingMode} · {prof.status}
-                      </span>
+                      <>
+                        <span className="wb-badge" title={prof.detail} data-testid="desktop-thread-billing-badge">
+                          {prof.billing_mode ?? prof.billingMode} · {prof.quota_status ?? prof.status}
+                        </span>
+                        {prof.data_boundary && (
+                          <span className="wb-badge" data-testid="desktop-thread-boundary-badge">
+                            {prof.data_boundary}
+                          </span>
+                        )}
+                      </>
                     ) : null;
                   })()}
                 </div>
@@ -523,6 +592,14 @@ export function ThreadWorkspaceView({
                       data-testid="desktop-thread-manage-boss-btn"
                     >
                       Team &amp; Boss
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[34px] text-xs"
+                      onClick={() => setSandboxOpen((v) => !v)}
+                      data-testid="desktop-thread-sandbox-btn"
+                    >
+                      Sandbox: {sandboxData?.policy?.profile ?? 'strict'}
                     </button>
                     <button
                       type="button"
@@ -577,6 +654,50 @@ export function ThreadWorkspaceView({
                   <button type="button" className="wb-btn min-h-[36px] whitespace-nowrap" onClick={() => setCoordOpen(false)}>Cancel</button>
                 </div>
               </form>
+            )}
+
+            {sandboxOpen && sandboxData?.policy && (
+              <div className="mt-3 space-y-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-thread-sandbox-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-xs">Per-Thread OS Sandbox Policy</strong>
+                    <span className="wb-muted ml-2">
+                      Driver: <code>{sandboxData.explain?.driver ?? 'os-native'}</code> · {sandboxData.explain?.enforceable ? 'OS-enforced' : 'Fail-closed (strict unavailable)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(['strict', 'workspace', 'network-readonly'] as const).map((prof) => (
+                      <button
+                        key={prof}
+                        type="button"
+                        disabled={savingSandbox}
+                        className={`wb-btn min-h-[30px] text-[11px] ${sandboxData.policy?.profile === prof ? 'wb-btn-accent' : ''}`}
+                        onClick={() => void handleUpdateSandboxProfile(prof)}
+                        data-testid={`sandbox-profile-${prof}`}
+                      >
+                        {prof}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div>
+                    <span className="wb-muted block text-[11px]">Writable Paths</span>
+                    <span className="font-mono text-[11px]">{sandboxData.policy.writablePaths.length ? sandboxData.policy.writablePaths.join(', ') : '(read-only)'}</span>
+                  </div>
+                  <div>
+                    <span className="wb-muted block text-[11px]">Masked Secrets &amp; Host Stores</span>
+                    <span className="font-mono text-[11px]">{sandboxData.policy.deniedReadPaths.slice(0, 6).join(', ')}</span>
+                  </div>
+                  <div>
+                    <span className="wb-muted block text-[11px]">Allowed Network Domains</span>
+                    <span className="font-mono text-[11px]">{sandboxData.policy.allowedNetworkDomains.length ? sandboxData.policy.allowedNetworkDomains.join(', ') : '(none — egress denied)'}</span>
+                  </div>
+                </div>
+                {sandboxData.explain?.detail && (
+                  <p className="wb-muted text-[11px]">{sandboxData.explain.detail} Operator exceptions can only narrow parent restrictions.</p>
+                )}
+              </div>
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--wb-border)' }} role="tablist" aria-label="Thread detail mode">

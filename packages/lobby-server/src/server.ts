@@ -199,7 +199,7 @@ import { configuredDaytonaWorkspaces } from './hosted/daytona-workspace.js';
 import { configuredModalWorkspaces } from './hosted/modal-workspace.js';
 import { configuredUpstashWorkspaces } from './hosted/upstash-workspace.js';
 import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
-import { isXaiProviderId, workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
+import { isMetaMuseProviderId, isXaiProviderId, workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
 import { handleObservabilityRoutes } from './routes/observability-routes.js';
@@ -2426,6 +2426,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const n = (name || '').trim().toLowerCase();
     // xAI / Grok: exact alias or `xai-` / `grok-` prefix only (no `maxai-…` substring match).
     if (isXaiProviderId(n)) return 'xai-compatible';
+    // Meta Muse Standard: exact alias or `meta-muse-` / `muse-` prefix.
+    if (isMetaMuseProviderId(n)) return 'meta-muse-compatible';
     if (n.includes('gemini') || n.includes('google')) return 'gemini-compatible';
     if (n.includes('openai') || n === 'gpt') return 'openai-compatible';
     return 'anthropic-compatible';
@@ -2436,6 +2438,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (pid === 'gemini-compatible') return 'gemini-2.5-flash';
     if (pid === 'openai-compatible') return 'gpt-4o';
     if (pid === 'xai-compatible') return 'grok-4';
+    if (pid === 'meta-muse-compatible') return 'muse-spark-1.3';
     return 'claude-opus-4-8';
   };
 
@@ -6354,6 +6357,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       // POST .../provider-keys — set/replace a key { provider, api_key, agent_ref?, base_url?, model? }
       if (req.method === 'POST' && !keyId) {
         const body = await readBody(req);
+        const rawProvider = String(body.provider ?? '').trim().toLowerCase();
+        const desktopOnlyRuntimes = new Set(['antigravity-agy', 'agy', 'gemini-cli', 'claude-cli', 'codex-cli', 'local-offline', 'ollama-local', 'lmstudio-local', 'unsloth-local']);
+        if (desktopOnlyRuntimes.has(rawProvider)) {
+          return json({
+            error: `"${rawProvider}" is Desktop-local only and cannot store local CLI/Antigravity sessions in Hosted Web Panel. Use an official BYOK API provider (anthropic, openai, gemini, meta, xai, openrouter, custom) in Hosted mode.`,
+            code: 'HOSTED_DESKTOP_ONLY_RUNTIME',
+          }, 400);
+        }
         try {
           const view = await setProviderKey(store, {
             lobbyId,
