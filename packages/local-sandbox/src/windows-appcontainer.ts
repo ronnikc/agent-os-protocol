@@ -588,6 +588,15 @@ function lockDownOwnerOnlyDirScript(dirVar: string): string {
   ].join('\n');
 }
 
+function cleanWindowsPowerShellEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  // Strip PowerShell 7 PSModulePath so Windows PowerShell 5.1 autoloads its own built-in modules cleanly.
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  }
+  return env;
+}
+
 /**
  * Probes genuine Windows AppContainer + Job Object enforcement on this host by ACTUALLY executing
  * a lightweight child process inside an ephemeral AppContainer + Job Object (cached per process).
@@ -697,7 +706,7 @@ export function probeWindowsSandboxBoundary(options: {
     const out = execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psFile],
-      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 15_000 },
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 15_000, env: cleanWindowsPowerShellEnv() },
     ).trim();
     if (/^VERIFIED:S-1-15-2-/.test(out)) {
       appContainerSupported = true;
@@ -1285,7 +1294,7 @@ export async function runInWindowsAppContainer(
       const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psFile],
-        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: cleanWindowsPowerShellEnv() },
       );
       let psStderr = '';
       child.stderr?.on('data', (d: Buffer) => { psStderr += d.toString('utf8'); });

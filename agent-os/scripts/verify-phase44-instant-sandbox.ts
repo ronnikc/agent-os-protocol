@@ -23,7 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { platform, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -64,17 +64,27 @@ async function runCase(
 }
 
 function readWindowsSddl(targetPath: string): string {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(cleanEnv)) {
+    if (k.toLowerCase() === 'psmodulepath') delete cleanEnv[k];
+  }
+  const escaped = targetPath.replace(/'/g, "''");
   return execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', `(Get-Acl -LiteralPath '${targetPath.replace(/'/g, "''")}').Sddl`],
-    { encoding: 'utf8', windowsHide: true, timeout: 10_000 },
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `([System.IO.File]::GetAccessControl('${escaped}', [System.Security.AccessControl.AccessControlSections]::Access)).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)`,
+    ],
+    { encoding: 'utf8', windowsHide: true, timeout: 10_000, env: cleanEnv },
   ).trim();
 }
 
 async function main(): Promise<void> {
-  const workDir = mkdtempSync(join(tmpdir(), 'aos-p44-sbx-'));
-  const plainWorkDir = mkdtempSync(join(tmpdir(), 'aos-p44-plain-'));
-  const outsideSecretDir = mkdtempSync(join(tmpdir(), 'aos-p44-outside-'));
+  const workDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'aos-p44-sbx-')));
+  const plainWorkDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'aos-p44-plain-')));
+  const outsideSecretDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'aos-p44-outside-')));
   writeFileSync(join(plainWorkDir, 'README.txt'), 'plain fixture workspace\n', 'utf8');
   const outsideSecretFile = join(outsideSecretDir, 'host-secret.txt');
   writeFileSync(outsideSecretFile, 'TOP_SECRET_HOST_CREDENTIAL_4402', 'utf8');
