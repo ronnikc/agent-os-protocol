@@ -49,6 +49,27 @@ export interface LobbyStatusSummary {
 export type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
 export type WorkspaceModeId = 'dedicated' | 'shared';
 
+export type ThreadBossMode = 'inherit' | 'assigned' | 'none';
+
+export interface ThreadTeamPresetProvenance {
+  preset_id: string;
+  preset_name: string;
+  preset_revision: string;
+  expanded_members: string[];
+  applied_at: string;
+  applied_by: string;
+}
+
+export interface DesktopRuntimeProfile {
+  id: string;
+  label: string;
+  runtimeKind: string;
+  billingMode: string;
+  status: 'connected' | 'ready' | 'unavailable';
+  detail: string;
+  zeroSilentBillingSwitch: boolean;
+}
+
 export interface WorkbenchThreadSummary {
   threadId: string;
   title: string;
@@ -64,6 +85,15 @@ export interface WorkbenchThreadSummary {
   /** Whether the thread's worktree (dedicated) or project directory (shared) exists right now. */
   worktreeAvailable?: boolean;
   publicationOperationIds?: string[];
+  assignedAgents?: string[];
+  teamPreset?: ThreadTeamPresetProvenance | null;
+  bossMode?: ThreadBossMode;
+  bossAgentId?: string | null;
+  lobbyRoomId?: string;
+  linkedPhaseId?: string | null;
+  linkedSprintId?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
   status: string;
   updatedAt: string;
 }

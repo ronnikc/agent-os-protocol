@@ -313,7 +313,7 @@ function initObservationShell() {
               await window.continueAsLobbyGuest();
             } else if (action === 'sign_in') {
               try { localStorage.removeItem('agentos.hosted.session'); } catch { /* optional storage */ }
-              window.location.assign('/panel/?legacy=1');
+              window.location.assign('/panel/');
             } else if (action === 'switch_room') {
               renderLobbyDirectory(directoryDialog);
               directoryDialog.open(btn);

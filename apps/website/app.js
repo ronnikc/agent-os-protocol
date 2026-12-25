@@ -85,9 +85,12 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
           galleryImg.setAttribute('src', newImgSrc);
           const screenshotDescriptions = {
-            'tour-tab-agents': 'Agents panel with a 68-role roster and buttons to create, import, train, and manage drafts',
-            'tour-tab-apps': 'Hosted run history and an example training audit event in Apps',
-            'tour-tab-marketplace': 'Marketplace with an escrow pending notice, specialist filters, and listings',
+            'tour-tab-agents': 'My Agents workspace showing scoped local agent creation ($0 Browse-Only) and the 142-role specialist catalog',
+            'tour-tab-apps': 'Local Apps Hub showing zero-secret MCP connectors, CI runner options, and signed capability packs',
+            'tour-tab-tasks': 'Unified Worktree Coding Threads showing Per-Thread Boss assignment, team preset provenance, and isolated worktree history',
+            'tour-tab-identity': 'Concordium Agent ID & Verified DIDs panel showing did:ccd:mainnet derivation, owner anchor, WAG delegation guard, and Browse-Only $0 boundary',
+            'tour-tab-uiassist': 'UI Assist Sessions & Overlay Gate showing Suggest-Only default posture, active Inbound Prompt Firewall, inspected sessions, and embeddable tag',
+            'tour-tab-marketplace': 'Live x402 AI Services & Marketplace showing multi-chain filters (Concordium, Ethereum, BNB, Base, Solana), verified Concordium DID publisher listings, and preview/quote actions',
           };
           galleryImg.setAttribute('alt', screenshotDescriptions[btn.id] ?? btn.textContent.trim());
           galleryImg.classList.remove('fade-out');

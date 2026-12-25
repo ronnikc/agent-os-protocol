@@ -22,7 +22,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -30,10 +31,13 @@ import {
   ExecutionPolicyError,
   ExecutionPolicyStore,
   ThreadWorkbenchManager,
+  isThreadBossMode,
   type CompanionThreadScope,
   type DecisionReceipt,
   type ExecutionAction,
   type ExecutionSurface,
+  type ThreadBossMode,
+  type ThreadTeamPresetProvenance,
   type WorkbenchPermissionMode,
   type WorkbenchThread,
   type WorkbenchWorkspaceMode,
@@ -352,7 +356,124 @@ async function createDedicatedWorktree(
   }
 }
 
-const THREAD_CREATE_FIELDS = ['title', 'projectDir', 'provider', 'model', 'permissionMode', 'workspaceMode', 'createWorktree'] as const;
+const THREAD_CREATE_FIELDS = [
+  'title',
+  'projectDir',
+  'provider',
+  'model',
+  'permissionMode',
+  'workspaceMode',
+  'createWorktree',
+  'assignedAgents',
+  'teamPresetId',
+  'bossMode',
+  'bossAgentId',
+  'lobbyRoomId',
+  'linkedPhaseId',
+  'linkedSprintId',
+] as const;
+
+function resolveLocalPresetProvenance(presetId: string): ThreadTeamPresetProvenance | null {
+  const candidates = [join(process.cwd(), 'agent-os', 'sub-agents', 'presets.json')];
+  const file = candidates.find((p) => existsSync(p));
+  if (!file) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { name?: string; description?: string; agents?: string[] }>;
+    const entry = parsed[presetId];
+    if (!entry) return null;
+    const agents = Array.isArray(entry.agents) ? [...new Set(entry.agents.map((a) => String(a).trim()).filter(Boolean))] : [];
+    const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : presetId;
+    const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+    const revision = createHash('sha256')
+      .update(JSON.stringify({ preset_id: presetId, name, description, agents }))
+      .digest('hex');
+    return {
+      preset_id: presetId,
+      preset_name: name,
+      preset_revision: revision,
+      expanded_members: agents,
+      applied_at: new Date().toISOString(),
+      applied_by: 'local-operator',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function probeBinaryAvailable(bin: string): Promise<boolean> {
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    await execFileAsync(cmd, [bin], { timeout: 2_500, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function listDesktopRuntimeProfiles() {
+  const [hasAgy, hasGemini, hasClaude, hasCodex] = await Promise.all([
+    probeBinaryAvailable('agy'),
+    probeBinaryAvailable('gemini'),
+    probeBinaryAvailable('claude'),
+    probeBinaryAvailable('codex'),
+  ]);
+  return [
+    {
+      id: 'acp',
+      label: 'ACP (Agent Client Protocol)',
+      runtimeKind: 'local-acp',
+      billingMode: 'host-managed',
+      status: hasAgy ? 'connected' : 'ready',
+      detail: hasAgy ? 'Official agy binary detected (full Antigravity Gemini Neon entitlement integration in Phase 44 / 44.0.1).' : 'JSON-RPC 2.0 stdio ACP adapter ready for local ACP hosts.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'claude-cli',
+      label: 'Claude Code CLI',
+      runtimeKind: 'local-cli',
+      billingMode: 'cli-account-session (plan-managed)',
+      status: hasClaude ? 'connected' : 'unavailable',
+      detail: hasClaude ? 'Local claude CLI detected; uses your own claude login session.' : 'claude CLI binary not detected in PATH.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'codex-cli',
+      label: 'OpenAI Codex CLI',
+      runtimeKind: 'local-cli',
+      billingMode: 'cli-account-session (plan-managed)',
+      status: hasCodex ? 'connected' : 'unavailable',
+      detail: hasCodex ? 'Local codex CLI detected; uses your own codex login session.' : 'codex CLI binary not detected in PATH.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'gemini-cli',
+      label: 'Gemini CLI (Legacy)',
+      runtimeKind: 'local-cli-legacy',
+      billingMode: 'cli-account-session (plan-managed)',
+      status: hasGemini ? 'connected' : 'unavailable',
+      detail: hasGemini ? 'Local legacy gemini CLI detected; kept separate from API billing.' : 'Legacy gemini CLI binary not detected in PATH.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'api',
+      label: 'BYOK Cloud API (Anthropic / OpenAI / Gemini / Grok)',
+      runtimeKind: 'api',
+      billingMode: 'byok-api-key (metered)',
+      status: 'ready',
+      detail: 'Uses explicitly configured BYOK API keys; never auto-invoked by local or CLI profiles.',
+      zeroSilentBillingSwitch: true,
+    },
+    {
+      id: 'local-offline',
+      label: 'Local Offline LLM (Ollama / LM Studio / Unsloth)',
+      runtimeKind: 'local-offline',
+      billingMode: 'local-offline ($0)',
+      status: 'ready',
+      detail: '$0 loopback inference on your device; strictly refuses cloud failover.',
+      zeroSilentBillingSwitch: true,
+    },
+  ];
+}
 
 export async function handleWorkbenchRoutes(
   ctx: PanelRouteContext,
@@ -684,6 +805,16 @@ export async function handleWorkbenchRoutes(
   }
 
   // ── Worktree Threads & Exact-Tree PR Publication ──
+  if (path === '/api/workbench/runtime-profiles' && method === 'GET') {
+    try {
+      const profiles = await listDesktopRuntimeProfiles();
+      sendJson(res, { ok: true, profiles }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
   if (path === '/api/workbench/workspace' && method === 'GET') {
     try {
       const workspaceDir = deps.getActiveWorkspaceDir();
@@ -770,6 +901,28 @@ export async function handleWorkbenchRoutes(
         throw new WorkbenchHttpError(400, WORKBENCH_ROUTE_ERROR_CODES.NOT_A_GIT_REPO, 'A dedicated worktree needs the project to be a Git repository. Choose the shared workspace instead.');
       }
 
+      const bossModeRaw = optString(body, 'bossMode', 20);
+      if (bossModeRaw !== undefined && !isThreadBossMode(bossModeRaw)) {
+        invalid("bossMode must be 'inherit', 'assigned', or 'none'.");
+      }
+      const bossMode: ThreadBossMode = (bossModeRaw as ThreadBossMode | undefined) ?? 'inherit';
+      const bossAgentId = bossMode === 'assigned' ? optString(body, 'bossAgentId', 120) ?? null : null;
+      if (bossMode === 'assigned' && !bossAgentId) {
+        invalid("bossAgentId is required when bossMode is 'assigned'.");
+      }
+      const teamPresetId = optString(body, 'teamPresetId', 120);
+      let teamPreset: ThreadTeamPresetProvenance | null = null;
+      const assignedSet = new Set<string>(optStringArray(body, 'assignedAgents', 64));
+      if (teamPresetId) {
+        teamPreset = resolveLocalPresetProvenance(teamPresetId);
+        if (!teamPreset) invalid(`Unknown teamPresetId "${teamPresetId}".`);
+        for (const slug of teamPreset.expanded_members) assignedSet.add(slug);
+      }
+      if (bossAgentId) assignedSet.add(bossAgentId);
+      const lobbyRoomId = optString(body, 'lobbyRoomId', 120);
+      const linkedPhaseId = optString(body, 'linkedPhaseId', 120) ?? null;
+      const linkedSprintId = optString(body, 'linkedSprintId', 120) ?? null;
+
       let thread: WorkbenchThread;
       if (workspaceMode === 'dedicated') {
         // Create the worktree first: if that fails no thread is recorded at all.
@@ -779,13 +932,29 @@ export async function handleWorkbenchRoutes(
           thread = deps.manager.createThread({
             threadId, title, projectDir, provider, model, permissionMode,
             workspaceMode: 'dedicated', branch: wt.branch, worktreePath: wt.worktreePath,
+            assignedAgents: [...assignedSet],
+            teamPreset,
+            bossMode,
+            bossAgentId,
+            ...(lobbyRoomId ? { lobbyRoomId } : {}),
+            linkedPhaseId,
+            linkedSprintId,
           });
         } catch (err) {
           await removeTaskWorktree(projectDir, threadId, { deleteBranch: true }).catch(() => undefined);
           throw err;
         }
       } else {
-        thread = deps.manager.createThread({ title, projectDir, provider, model, permissionMode, workspaceMode: 'shared' });
+        thread = deps.manager.createThread({
+          title, projectDir, provider, model, permissionMode, workspaceMode: 'shared',
+          assignedAgents: [...assignedSet],
+          teamPreset,
+          bossMode,
+          bossAgentId,
+          ...(lobbyRoomId ? { lobbyRoomId } : {}),
+          linkedPhaseId,
+          linkedSprintId,
+        });
       }
       deps.onEvent?.('workbench_thread_created', { threadId: thread.threadId, workspaceMode: thread.workspaceMode });
       sendJson(res, { ok: true, thread: threadView(thread) }, 201, req);
@@ -799,6 +968,73 @@ export async function handleWorkbenchRoutes(
   if (threadMatch && method === 'GET') {
     try {
       sendJson(res, { ok: true, thread: threadView(requireThread(deps.manager, threadMatch.id)) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const coordMatch = matchRoute('/api/workbench/threads/:id/coordination', path);
+  if (coordMatch && method === 'PATCH') {
+    try {
+      const body = await readStrictBody(ctx, [
+        'title',
+        'assignedAgents',
+        'teamPresetId',
+        'bossMode',
+        'bossAgentId',
+        'lobbyRoomId',
+        'linkedPhaseId',
+        'linkedSprintId',
+      ]);
+      const bossModeRaw = optString(body, 'bossMode', 20);
+      if (bossModeRaw !== undefined && !isThreadBossMode(bossModeRaw)) {
+        invalid("bossMode must be 'inherit', 'assigned', or 'none'.");
+      }
+      const bossMode = bossModeRaw as ThreadBossMode | undefined;
+      const bossAgentId = body.bossAgentId === null ? null : optString(body, 'bossAgentId', 120);
+      if (bossMode === 'assigned' && !bossAgentId) {
+        invalid("bossAgentId is required when bossMode is 'assigned'.");
+      }
+      const presetId = body.teamPresetId === null ? undefined : optString(body, 'teamPresetId', 120);
+      let teamPreset: ThreadTeamPresetProvenance | null | undefined;
+      let assignedAgents = body.assignedAgents !== undefined ? optStringArray(body, 'assignedAgents', 64) : undefined;
+      if (presetId) {
+        const resolved = resolveLocalPresetProvenance(presetId);
+        if (!resolved) invalid(`Unknown teamPresetId "${presetId}".`);
+        teamPreset = resolved;
+        assignedAgents = [...new Set([...(assignedAgents ?? []), ...resolved.expanded_members])];
+      } else if (body.teamPresetId === null) {
+        teamPreset = null;
+      }
+      if (bossAgentId && assignedAgents) {
+        assignedAgents = [...new Set([...assignedAgents, bossAgentId])];
+      }
+      const updated = deps.manager.updateThreadCoordination(coordMatch.id, {
+        title: optString(body, 'title', 200),
+        assignedAgents,
+        teamPreset,
+        bossMode,
+        bossAgentId,
+        lobbyRoomId: optString(body, 'lobbyRoomId', 120),
+        linkedPhaseId: body.linkedPhaseId === null ? null : optString(body, 'linkedPhaseId', 120),
+        linkedSprintId: body.linkedSprintId === null ? null : optString(body, 'linkedSprintId', 120),
+      });
+      deps.onEvent?.('workbench_thread_updated', { threadId: updated.threadId, bossMode: updated.bossMode });
+      sendJson(res, { ok: true, thread: threadView(updated) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const archiveMatch = matchRoute('/api/workbench/threads/:id/archive', path);
+  if (archiveMatch && method === 'POST') {
+    try {
+      await readStrictBody(ctx, []);
+      const archived = deps.manager.archiveThread(archiveMatch.id);
+      deps.onEvent?.('workbench_thread_archived', { threadId: archived.threadId, auditPreserved: true });
+      sendJson(res, { ok: true, archived: true, thread: threadView(archived) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -1202,18 +1438,41 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       model?: string;
       createdAt: string;
     };
-    const readTurnsMap = (): Record<string, ThreadTurn[]> => {
-      if (!turnsFile || !existsSync(turnsFile)) return {};
+    const readTurnsMap = (): Record<string, ThreadTurn[]> | null => {
+      if (!turnsFile) return null;
       try {
         const parsed = JSON.parse(readFileSync(turnsFile, 'utf8'));
-        return parsed && typeof parsed === 'object' ? parsed as Record<string, ThreadTurn[]> : {};
-      } catch {
-        return {};
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+            Object.values(parsed).every(Array.isArray)) return parsed;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
       }
+      return null;
+    };
+    const unavailable = () => {
+      sendJson(res, { ok: false, code: 'TURN_HISTORY_UNAVAILABLE', error: 'Cannot read the thread history. Existing notes were left unchanged.' }, 503, req);
+      return true;
+    };
+    const page = (list: ThreadTurn[], end: number, limit: number) => {
+      const start = Math.max(0, end - limit);
+      return { turns: list.slice(start, end), nextBefore: start > 0 ? list[start].id : null };
     };
     if (method === 'GET') {
+      const limit = url.searchParams.get('limit') ?? '100';
+      const before = url.searchParams.get('before');
       const map = readTurnsMap();
-      sendJson(res, { ok: true, threadId, turns: map[threadId] ?? [] }, 200, req);
+      if (!map) return unavailable();
+      const list = map[threadId] ?? [];
+      const end = before === null ? list.length : list.findIndex(turn => turn.id === before);
+      if (!/^(?:[1-9][0-9]?|100)$/.test(limit) || end < 0) {
+        sendJson(res, { ok: false, code: 'INVALID_TURN_PAGE', error: 'Use limit 1–100 and a valid turn cursor.' }, 400, req);
+        return true;
+      }
+      sendJson(res, { ok: true, threadId, ...page(list, end, Number(limit)) }, 200, req);
+      return true;
+    }
+    if (thread?.archived) {
+      sendJson(res, { ok: false, code: 'THREAD_ARCHIVED', error: `Thread "${thread.title}" is archived and read-only.` }, 409, req);
       return true;
     }
     try {
@@ -1222,7 +1481,12 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       if (!text) invalid('prompt is required.');
       if (text.length > 16_000) invalid('prompt exceeds 16,000 characters.');
       const map = readTurnsMap();
-      const existing = Array.isArray(map[threadId]) ? map[threadId] : [];
+      if (!map || !turnsFile || !deps.mcpGatewayStateDir) return unavailable();
+      if (!isShared && deps.manager.getThread(threadId)?.archived) {
+        sendJson(res, { ok: false, code: 'THREAD_ARCHIVED', error: 'Thread is archived and read-only.' }, 409, req);
+        return true;
+      }
+      const existing = map[threadId] ?? [];
       const now = new Date().toISOString();
       const userTurn: ThreadTurn = {
         id: `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1238,13 +1502,18 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         content: 'Note saved to this thread. No model ran. Use Custom Jobs to run an agent or Terminal to execute commands.',
         createdAt: new Date().toISOString(),
       };
-      const nextList = [...existing, userTurn, acknowledgement].slice(-100);
+      // Bound responses, never the archive. Replace the journal atomically.
+      const nextList = [...existing, userTurn, acknowledgement];
       map[threadId] = nextList;
-      if (turnsFile && deps.mcpGatewayStateDir) {
-        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
-        writeFileSync(turnsFile, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+      mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+      const temp = turnsFile + '.' + randomUUID() + '.tmp';
+      try {
+        writeFileSync(temp, JSON.stringify(map), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        renameSync(temp, turnsFile);
+      } finally {
+        rmSync(temp, { force: true });
       }
-      sendJson(res, { ok: true, threadId, turns: nextList, latest: acknowledgement }, 201, req);
+      sendJson(res, { ok: true, threadId, ...page(nextList, nextList.length, 100), latest: acknowledgement }, 201, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }

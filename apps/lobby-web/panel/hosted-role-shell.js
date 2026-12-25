@@ -2,62 +2,121 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Modern Role-Aware Hosted Panel Shell (Phase 41 Sprint 41.0.8 — Final 6.x Legacy Retirement).
+ * Modern Role-Aware Hosted Panel Shell (Full Interactive Cloud Agent OS Workspace).
  *
  * - Strictly zero classic `agent-os-panel/` UI or `?legacy=1` escape links (`DEL-07` / `DEL-08`).
  * - Legacy `?legacy=1` bookmarks render the modern Hosted Panel with an honest, dismissible
  *   migration notice without replaying writes.
- * - Native strict-CSP dialogs for Sign-In, Task Creation, Messages, Approvals Decisions,
- *   Team Access & Invitations, and Hosted Integrations.
+ * - Full desktop workspace layout (`DESIGN.md`) with 4/5/8 server-enforced role destinations,
+ *   direct Concordium Wallet & Passkey sign-in, silent cross-room session exchange,
+ *   cloud agent start/stop/drafts/DIDs, encrypted Provider Keys, GitHub repo/files/CI,
+ *   Knowledge Base, Gantt/Scheduled tasks, Messages + file upload, Approvals, and Team & Wallets.
  */
+
+import {
+  clearHostedSession,
+  exchangeHostedSession,
+  openHostedSignInDialog,
+  saveHostedSession,
+} from './hosted-auth.js';
+import {
+  exportThreadBoundedJson,
+  openArchiveThreadConfirmDialog,
+  openEditThreadTeamBossDialog,
+  openNewThreadDialog,
+  renderThreadsWorkspace,
+} from './hosted-threads-view.js';
+import {
+  openNewMemoryDialog,
+  openNewPhaseDialog,
+  previewBranchSync,
+  openNewSkillDialog,
+  renderFilesAndCodeWorkspace,
+  renderIdentityDidSection,
+  renderMemoryAndKbWorkspace,
+  renderPlanAndSprintsWorkspace,
+  renderSkillsStudioSection,
+} from './hosted-plan-view.js';
+import {
+  installAgentsTable,
+  openCreateLobbyDialog,
+  openDraftDialog,
+  openKbDialog,
+  openProviderKeyDialog,
+  openSetIdentityDialog,
+  openStartAgentDialog,
+  renderAgentsControlCenter,
+  renderIntegrationsWorkspace,
+  renderKnowledgeBaseSection,
+  renderRepoBrowserInto,
+  renderRepoChecksInto,
+  renderRepoFileInto,
+  renderTasksExtensions,
+  renderTeamWalletsSection,
+} from './hosted-views.js';
 
 export const HOSTED_ROLE_TABS = Object.freeze({
   visitor: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   guest: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   invited: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   member: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   owner: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
-    { id: 'approvals', label: 'Approvals', panelTab: 'requests' },
-    { id: 'team', label: 'Team & access', panelTab: 'lobby' },
-    { id: 'integrations', label: 'Integrations', panelTab: 'apps' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
+    { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+    { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+    { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
   ],
   admin: [
-    { id: 'overview', label: 'Overview', panelTab: 'agents' },
-    { id: 'agents', label: 'Agents', panelTab: 'agents' },
-    { id: 'tasks', label: 'Tasks', panelTab: 'tasks' },
-    { id: 'activity', label: 'Activity', panelTab: 'lobby' },
-    { id: 'messages', label: 'Messages', panelTab: 'messages' },
-    { id: 'approvals', label: 'Approvals', panelTab: 'requests' },
-    { id: 'team', label: 'Team & access', panelTab: 'lobby' },
-    { id: 'integrations', label: 'Integrations', panelTab: 'apps' },
+    { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+    { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
+    { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
+    { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
+    { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
+    { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+    { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+    { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
   ],
 });
+
+/** Safe modern bookmark normalization (zero classic agent-os-panel fallback). */
+export function normalizePanelSection(section) {
+  const s = String(section || 'overview').toLowerCase();
+  if (s === 'messages') return 'threads';
+  if (s === 'tasks') return 'plan';
+  if (s === 'requests') return 'approvals';
+  if (s === 'apps') return 'integrations';
+  return s;
+}
 
 export const HOSTED_CAPABILITY_LABELS = Object.freeze({
   hostedModeBanner: 'Hosted workspace · Local files, terminal PTY, and desktop sidecar controls require the Desktop app.',
@@ -192,19 +251,53 @@ const api = '/api/v1/agent-lobby';
 const esc = escHtml;
 const idOf = (task) => task.task_id || task.id;
 const label = (value) => String(value || '').replaceAll('_', ' ');
-const badge = (text) => `<span class="p39-hosted-pill">${esc(text)}</span>`;
+const badge = (text, extra = '') => `<span class="p39-hosted-pill${extra ? ' ' + extra : ''}">${esc(text)}</span>`;
 const button = (action, text, primary = false, extraAttr = '') =>
   `<button type="button" class="p39-btn-${primary ? 'primary' : 'secondary'}" data-action="${action}"${extraAttr ? ' ' + extraAttr : ''}>${esc(text)}</button>`;
 
 export function hostedTabs(caps) {
   const role = caps?.authenticated === true ? caps.role : 'guest';
-  const tabs = [...getRoleTabs(role)];
-  if (role === 'member' && caps.permissions?.canApprove) {
-    tabs.push(HOSTED_ROLE_TABS.owner.find((t) => t.id === 'approvals'));
+  const visible = Array.isArray(caps?.visibleTabs) ? caps.visibleTabs : [];
+  // Backward compatibility when callers supply legacy Phase 39 visibleTabs IDs ('tasks'/'messages')
+  const legacyMode = (visible.includes('tasks') || visible.includes('messages')) && !visible.includes('plan') && !visible.includes('threads');
+  if (legacyMode) {
+    const legacyDefs = [
+      { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
+      { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
+      { id: 'tasks', label: 'Tasks', group: 'Delivery', panelTab: 'tasks' },
+      { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
+      ...(role === 'member' || role === 'owner' || role === 'admin'
+        ? [{ id: 'messages', label: 'Messages', group: 'Workspace', panelTab: 'messages' }]
+        : []),
+      ...(role === 'owner' || role === 'admin' || (role === 'member' && caps?.permissions?.canApprove)
+        ? [{ id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' }]
+        : []),
+      ...(role === 'owner' || role === 'admin'
+        ? [
+            { id: 'team', label: 'Team & access', group: 'Admin', panelTab: 'lobby' },
+            { id: 'integrations', label: 'Integrations', group: 'Admin', panelTab: 'apps' },
+          ]
+        : []),
+    ];
+    const grants = { approvals: 'canApprove', team: 'canManageTeam', integrations: 'canManageIntegrations' };
+    return legacyDefs.filter(
+      (t) => visible.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
+    );
   }
-  const grants = { approvals: 'canApprove', team: 'canManageTeam', integrations: 'canManageIntegrations' };
+  const tabs = [...getRoleTabs(role)];
+  if (role === 'member' && caps.permissions?.canApprove && !tabs.some((t) => t.id === 'approvals')) {
+    const idx = tabs.findIndex((t) => t.id === 'activity');
+    const approvalsTab = HOSTED_ROLE_TABS.owner.find((t) => t.id === 'approvals');
+    if (approvalsTab) tabs.splice(idx >= 0 ? idx : tabs.length, 0, approvalsTab);
+  }
+  const grants = {
+    approvals: 'canApprove',
+    team: 'canManageTeam',
+    integrations: 'canManageIntegrations',
+    memory: 'canManageMemory',
+  };
   return tabs.filter(
-    (t) => caps.visibleTabs?.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
+    (t) => visible.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
   );
 }
 
@@ -236,25 +329,214 @@ async function request(path, session, signal, body, methodOverride) {
     method,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!response.ok) throw Object.assign(new Error('Workspace request failed'), { status: response.status });
+  if (!response.ok) {
+    const errPayload = await response.json().catch(() => null);
+    throw Object.assign(new Error(errPayload?.error || 'Workspace request failed'), {
+      status: response.status,
+      serverError: errPayload?.error || '',
+    });
+  }
   return response.json();
 }
 
-function dataFor(section, load) {
+async function softGet(get, path, fallback = null) {
+  try {
+    return await get(path);
+  } catch (err) {
+    if ([401, 403].includes(err?.status)) return fallback;
+    return fallback;
+  }
+}
+
+export function threadListQuery(threadCtx, cursor) {
+  const params = new URLSearchParams({ limit: '50' });
+  if (threadCtx.statusFilter && threadCtx.statusFilter !== 'all') params.set('status', threadCtx.statusFilter);
+  if (threadCtx.search) params.set('q', threadCtx.search);
+  if (cursor) params.set('cursor', cursor);
+  return params.toString();
+}
+
+export async function loadThreadWorkspace(get, load, base, threadCtx) {
+  const [threadsRes, presetsRes, agents, catalogRes] = await Promise.all([
+    softGet(get, base + 'threads?' + threadListQuery(threadCtx), { threads: [], next_cursor: null }),
+    softGet(get, base + 'presets', { presets: [] }),
+    load('roster', 'agents'),
+    softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
+  ]);
+  const threads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
+  // Resolve a selected later-page thread independently of the first page.
+  const selected = threadCtx.activeThreadId;
+  if (selected && threadsRes?.next_cursor && !threads.some(t => t.thread_id === selected)) {
+    const detail = await softGet(get, base + 'threads/' + encodeURIComponent(selected));
+    const t = detail?.thread;
+    const term = (threadCtx.search || '').trim().toLowerCase();
+    if (t?.thread_id === selected &&
+        (!threadCtx.statusFilter || threadCtx.statusFilter === 'all' || t.status === threadCtx.statusFilter) &&
+        (!term || [t.thread_id, t.title, t.description, t.goal].some(v => v?.toLowerCase().includes(term)))) {
+      threads.push(t);
+    }
+  }
+  const activeThreadId =
+    (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
+      ? threadCtx.activeThreadId
+      : (threads[0]?.thread_id || 'general');
+  const [msgRes, wcRes] = await Promise.all([
+    threads.length
+      ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
+      : { messages: [], next_before_seq: null },
+    threadCtx.subView === 'watercooler'
+      ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
+      : { data: [] },
+  ]);
+  return {
+    threads,
+    threadsNextCursor: threadsRes?.next_cursor ?? null,
+    activeThreadId,
+    threadMessages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
+    threadNextBeforeSeq: msgRes?.next_before_seq ?? null,
+    threadStatusFilter: threadCtx.statusFilter || 'all',
+    threadSearch: threadCtx.search || '',
+    threadSubView: threadCtx.subView || 'messages',
+    watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
+    presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
+    agents,
+    catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
+  };
+}
+
+async function dataFor(section, load, get, base, permissions, role, threadCtx = {}) {
+  const canManage = Boolean(permissions?.canStopAll || permissions?.canManageIntegrations);
+  const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
   switch (section) {
-    case 'overview':
-    case 'tasks':
-      return Promise.all([load('roster', 'agents'), load('tasks')]).then(([agents, tasks]) => ({ agents, tasks }));
-    case 'agents':
-      return load('roster', 'agents').then((agents) => ({ agents }));
+    case 'overview': {
+      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes] = await Promise.all([
+        load('roster', 'agents'),
+        load('tasks'),
+        softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
+        canManage ? softGet(get, base + 'hosted-agents', { hosted_agents: [] }) : { hosted_agents: [] },
+        canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
+        softGet(get, base + 'threads?limit=20', { threads: [] }),
+      ]);
+      return {
+        agents,
+        tasks,
+        threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
+        catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
+        hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
+        providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
+        github: ghRes || {},
+      };
+    }
+    case 'threads':
+    case 'messages': {
+      return loadThreadWorkspace(get, load, base, threadCtx);
+    }
+    case 'agents': {
+      const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes] = await Promise.all([
+        load('roster', 'agents'),
+        softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
+        canManage ? softGet(get, base + 'hosted-agents', { hosted_agents: [] }) : { hosted_agents: [] },
+        canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
+        canManage ? softGet(get, base + 'roster-drafts', { drafts: [] }) : { drafts: [] },
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
+        canManage ? softGet(get, base + 'skills', { skills: [], bundled: [] }) : { skills: [], bundled: [] },
+      ]);
+      return {
+        agents,
+        catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
+        hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
+        providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
+        drafts: Array.isArray(draftsRes?.drafts) ? draftsRes.drafts : [],
+        github: ghRes || {},
+        skills: skillsRes || { skills: [], bundled: [] },
+        agentsSubTab: threadCtx.agentsSubTab || 'roster',
+      };
+    }
+    case 'plan':
+    case 'tasks': {
+      const [agents, tasks, gantt, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
+        load('roster', 'agents'),
+        load('tasks'),
+        softGet(get, base + 'gantt/phases', { phases: [], revision: 0 }),
+        canManage ? softGet(get, base + 'scheduled', null) : null,
+        softGet(get, base + 'threads?limit=50', { threads: [] }),
+        canManage ? softGet(get, base + 'hosted-runs?limit=25', { runs: [] }) : { runs: [] },
+        canManage ? softGet(get, base + 'hosted-controls', null) : null,
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
+      ]);
+      return {
+        agents,
+        tasks,
+        gantt,
+        scheduled,
+        threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
+        hostedRuns: runsRes || { runs: [] },
+        hostedControls: controlsRes || null,
+        github: ghRes || {},
+        planSubTab: threadCtx.planSubTab || 'kanban',
+        planFilter: threadCtx.planFilter || '',
+      };
+    }
+    case 'files': {
+      const ghRes = canReadAuth ? await softGet(get, base + 'integrations/github', {}) : {};
+      return { github: ghRes || {} };
+    }
+    case 'memory': {
+      const memParams = new URLSearchParams({ limit: '50' });
+      if (threadCtx.memorySearch) memParams.set('q', threadCtx.memorySearch);
+      const [memRes, kbRes, jobsRes, ghRes] = await Promise.all([
+        canManage ? softGet(get, base + 'memory?' + memParams.toString(), { memories: [] }) : { memories: [] },
+        canManage ? softGet(get, base + 'kb', { kb: null }) : { kb: null },
+        canManage ? softGet(get, base + 'kb/jobs', { jobs: [] }) : { jobs: [] },
+        canManage ? softGet(get, base + 'integrations/github', {}) : {},
+      ]);
+      return {
+        memories: Array.isArray(memRes?.memories) ? memRes.memories : [],
+        repoLessonsPreview: memRes?.repo_lessons_preview || null,
+        kb: kbRes?.kb || null,
+        kbJobs: Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : [],
+        github: ghRes || {},
+        memorySubTab: threadCtx.memorySubTab || 'living',
+        memorySearch: threadCtx.memorySearch || '',
+        kbQuery: threadCtx.kbQuery || '',
+        kbQueryResults: threadCtx.kbQueryResults ?? null,
+      };
+    }
     case 'activity':
-      return load('events').then((rows) => ({ rows: rows.slice().reverse() }));
-    case 'messages':
-      return load('messages').then((rows) => ({ rows: rows.slice().reverse() }));
-    case 'approvals':
-      return load('requests/pending', 'requests').then((rows) => ({ rows }));
-    case 'team':
-      return load('members').then((rows) => ({ rows }));
+      return load('events?limit=100', 'events').then((rows) => ({ rows: rows.slice().reverse() }));
+    case 'approvals': {
+      const [rows, policyRes, budgetRes] = await Promise.all([
+        load('requests/pending', 'requests'),
+        softGet(get, base + 'org/quorum-policy', null),
+        softGet(get, base + 'org/budget', null),
+      ]);
+      return { rows, orgPolicy: policyRes?.policy || null, orgBudget: budgetRes?.budget || null };
+    }
+    case 'team': {
+      const [rows, lwRes, locksRes] = await Promise.all([
+        load('members'),
+        canManage ? softGet(get, base + 'linked-wallets', { wallets: [] }) : { wallets: [] },
+        canManage ? softGet(get, base + 'agent-wallet-locks', { sessions: [] }) : { sessions: [] },
+      ]);
+      return {
+        rows,
+        linkedWallets: Array.isArray(lwRes?.wallets) ? lwRes.wallets : [],
+        walletLocks: Array.isArray(locksRes?.sessions) ? locksRes.sessions : [],
+      };
+    }
+    case 'integrations': {
+      const [ghRes, pkRes, controlsRes] = await Promise.all([
+        softGet(get, base + 'integrations/github', {}),
+        canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
+        canManage ? softGet(get, base + 'hosted-controls', null) : null,
+      ]);
+      return {
+        github: ghRes || {},
+        providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
+        hostedControls: controlsRes || null,
+      };
+    }
     default:
       return {};
   }
@@ -268,16 +550,17 @@ const field = (name, caption, values) =>
     .join('')}</select></label>`;
 
 function taskRow(task, model, expanded = false) {
-  const owner = model.agents.find((a) => a.agent_id === task.assigned_to);
+  const owner = (model.agents || []).find((a) => a.agent_id === task.assigned_to);
   const who =
     task.assignee_display_name ||
     (owner && agentName(owner)) ||
     (task.assigned_to ? 'Assigned specialist' : 'Unassigned');
   const result = [task.result_summary, task.result, task.deliverable].find((v) => typeof v === 'string' && v.trim());
+  const tone = task.status === 'completed' ? 'p39-pill-ok' : task.status === 'failed' ? 'p39-pill-danger' : 'p39-pill-info';
   return `<article>
     <div class="p39-hosted-banner"><h3>${
       expanded || !idOf(task) ? esc(task.title) : model.link('tasks', task.title || 'Task details', idOf(task))
-    }</h3>${badge(label(task.status))}</div>
+    }</h3>${badge(label(task.status), tone)}</div>
     <p>${esc(who)} ${hostedTime(task.updated_at || task.created_at)}</p>
     ${expanded ? `<p>${esc(task.description)}</p><h3>Result</h3><p class="p39-output">${esc(result || 'No result available.')}</p>` : ''}
   </article>`;
@@ -288,66 +571,164 @@ function canChange(member) {
 }
 
 function renderSection(m) {
-  const { tab, route, link, permissions: grants, agents, tasks, rows, room } = m;
+  const { tab, route, link, permissions: grants, agents = [], tasks = [], rows = [], room } = m;
   const empty = (text) => `<p class="p39-empty">${text}</p>`;
-  const back = link('tasks', 'Back to Tasks');
+  const back = link('plan', 'Back to Plan & Sprints');
   if (!tab) {
-    const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === route.section);
+    const normalized = normalizePanelSection(route.section);
+    const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === normalized);
     return `<h2>${restricted ? 'Team access is required for this view.' : 'Page not found'}</h2>
       <p>${restricted ? 'Check your workspace or sign in with an invited account.' : 'This bookmark is unavailable.'}</p>
-      ${restricted && !m.session?.token ? button('guest', 'Continue as guest') : ''}${back}`;
+      ${restricted && !m.session?.token ? button('signin', 'Sign in', true) + button('guest', 'Continue as guest') : ''}${back}`;
   }
   if (route.entityId) {
     const item =
-      tab === 'tasks'
+      (tab === 'plan' || tab === 'tasks')
         ? tasks.find((t) => idOf(t) === route.entityId)
         : tab === 'agents' && agents.find((a) => a.agent_id === route.entityId);
     if (!item) {
-      return `<h2>${tab === 'tasks' ? 'Task' : 'Item'} not found</h2>
+      return `<h2>${(tab === 'plan' || tab === 'tasks') ? 'Task' : 'Item'} not found</h2>
       <p>Check the selected workspace or return to the list.</p>${back}`;
     }
-    return tab === 'tasks'
+    return (tab === 'plan' || tab === 'tasks')
       ? taskRow(item, m, true) + back
-      : `<h2>${esc(agentName(item))}</h2><p>${esc(item.agent_role)} · ${esc(item.status)}</p>${link('agents', 'Back to Agents')}`;
+      : `<article><h2>${esc(agentName(item))}</h2><p>${esc(item.agent_role || 'Specialist')} · ${esc(label(item.status || 'online'))}</p><p class="p39-mono">Runtime: ${esc(item.runtime || '—')} · Model: ${esc(item.model || '—')}</p>${item.identity_ref ? `<p class="p39-mono">Identity: ${esc(item.identity_ref)}</p>` : ''}</article>${link('agents', 'Back to Agents')}`;
   }
   const newTask = grants.canCreateTask ? button('new-task', 'New task', true) : '';
-  const filter = `<label>Filter ${tab}<input name="filter" type="search" autocomplete="off"></label>`;
+  const filter = `<label>Filter ${tab}<input name="filter" type="search" autocomplete="off" placeholder="Search ${tab}…"></label>`;
   const list = '<div data-list></div><p data-count role="status"></p>' + button('more', 'Load more');
+  const canManage = Boolean(grants.canStopAll || grants.canManageIntegrations);
+  const catalogCount = Math.max((m.catalog || []).length, agents.length);
+  const hostedCount = (m.hostedAgents || []).length;
+  const activeTasksCount = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(String(t.status || '').toLowerCase())).length;
+
   switch (tab) {
     case 'overview':
-      return `<div class="p39-hosted-banner"><h2>Workspace overview</h2>${newTask}</div>
+      return `
+        <div class="p39-hosted-banner">
+          <div>
+            <h2>Workspace Command Center</h2>
+            <p>${esc(room.name)} · ${room.visibility === 'public' ? 'Public observable room' : 'Private invite-only workspace'}</p>
+          </div>
+          <div class="p39-hosted-actions">
+            ${canManage ? button('open-agents-launch', 'Launch Cloud Agents', true) : ''}
+            ${newTask}
+            ${!m.session?.token ? button('signin', 'Sign in (Wallet / Passkey)', true) : ''}
+          </div>
+        </div>
         ${
           m.pendingCount > 0
             ? `<aside class="p39-hosted-notice">${link(
                 'approvals',
-                m.pendingCount === 1 ? 'Review 1 pending request' : 'Review ' + m.pendingCount + ' pending requests',
+                m.pendingCount === 1 ? 'Review 1 pending approval request' : 'Review ' + m.pendingCount + ' pending approval requests',
               )}</aside>`
             : ''
         }
-        <div class="p39-metrics">${link('agents', agents.length + ' connected agents')}
-        ${link('tasks', tasks.length + ' tasks')}${link('activity', 'Team activity')}</div>
-        <h2>Recent work</h2>${tasks.slice(0, 3).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}`;
-    case 'agents':
-      return `<h2>Agent team</h2>${list}`;
-    case 'tasks':
-      return `<div class="p39-hosted-banner"><h2>Tasks</h2>${newTask}</div>${filter}${list}`;
-    case 'activity':
-      return '<h2>Team activity</h2>' + list;
+        <div class="p39-kpi-grid">
+          <a data-panel-link class="p39-kpi-card" href="${esc(pathFor(room.lobby_id, 'agents', route.returnTo))}">
+            <span class="p39-kpi-label">Agents Online</span>
+            <span class="p39-kpi-value">${agents.length} / ${catalogCount}</span>
+            <span class="p39-kpi-sub">${hostedCount} hosted server-side</span>
+          </a>
+          <a data-panel-link class="p39-kpi-card" href="${esc(pathFor(room.lobby_id, 'tasks', route.returnTo))}">
+            <span class="p39-kpi-label">Tasks</span>
+            <span class="p39-kpi-value">${tasks.length}</span>
+            <span class="p39-kpi-sub">${activeTasksCount} active in flight</span>
+          </a>
+          <a data-panel-link class="p39-kpi-card" href="${esc(pathFor(room.lobby_id, 'activity', route.returnTo))}">
+            <span class="p39-kpi-label">Team Activity</span>
+            <span class="p39-kpi-value">Live</span>
+            <span class="p39-kpi-sub">Auditable workspace feed</span>
+          </a>
+          ${
+            canManage
+              ? `<a data-panel-link class="p39-kpi-card" href="${esc(pathFor(room.lobby_id, 'integrations', route.returnTo))}">
+                  <span class="p39-kpi-label">Cloud Custody</span>
+                  <span class="p39-kpi-value">${(m.providerKeys || []).length} Keys</span>
+                  <span class="p39-kpi-sub">${esc(m.github?.connected ? (m.github.repo || 'GitHub linked') : 'Connect GitHub →')}</span>
+                </a>`
+              : `<div class="p39-kpi-card">
+                  <span class="p39-kpi-label">Access Mode</span>
+                  <span class="p39-kpi-value" style="font-size:19px;">${esc(m.role === 'member' ? 'Member' : 'Browse $0')}</span>
+                  <span class="p39-kpi-sub">${m.session?.token ? 'Authenticated workspace view' : 'Sign in for cloud controls'}</span>
+                </div>`
+          }
+        </div>
+        ${
+          canManage
+            ? `<div class="p39-toolbar">
+                <div class="p39-toolbar-group">
+                  <strong>Quick cloud actions:</strong>
+                  ${button('add-provider-key', 'Provider Keys')}
+                  ${button('draft-create', 'Create Agent')}
+                  ${button('create-lobby', 'New Workspace')}
+                  ${button('stop-all', 'Stop All Agents')}
+                </div>
+              </div>`
+            : ''
+        }
+        <h2>Recent deliverables &amp; work</h2>
+        ${tasks.slice(0, 5).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}
+      `;
+    case 'threads':
     case 'messages':
-      return `<div class="p39-hosted-banner"><h2>Messages</h2>
-        ${grants.canSendMessage ? button('message', 'New message', true) : ''}</div>${filter}${list}`;
-    case 'approvals':
+      return renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } });
+    case 'agents': {
+      const sub = m.agentsSubTab || 'roster';
+      const tabsHtml = [
+        ['roster', 'Roster & Cloud Controls'],
+        ['skills', 'Skills Studio'],
+        ['identity', 'Identity & DIDs'],
+      ]
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="p43-subtab${sub === id ? ' is-active' : ''}" data-action="agents-subtab" data-subtab="${id}" aria-pressed="${sub === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+        )
+        .join('');
+      const body = sub === 'skills'
+        ? renderSkillsStudioSection(m)
+        : sub === 'identity'
+          ? renderIdentityDidSection(m)
+          : renderAgentsControlCenter(m);
+      return `<div class="p43-subtabs" role="tablist" aria-label="Agents sections">${tabsHtml}</div>${body}`;
+    }
+    case 'plan':
+    case 'tasks':
+      return renderPlanAndSprintsWorkspace(m);
+    case 'files':
+      return renderFilesAndCodeWorkspace(m);
+    case 'memory':
+      return renderMemoryAndKbWorkspace(m);
+    case 'activity':
+      return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
+    case 'approvals': {
+      const qPolicy = m.orgPolicy;
+      const qBudget = m.orgBudget;
+      const govBar = qPolicy || qBudget
+        ? `<div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Quorum Policy</span><span class="p39-kpi-value" style="font-size:19px;">${qPolicy?.enabled && qPolicy.requiredSignatures >= 2 ? `${qPolicy.requiredSignatures}-of-N Active` : '1-of-1 Owner'}</span><span class="p39-kpi-sub">Multi-user approval threshold</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Workspace Budget</span><span class="p39-kpi-value" style="font-size:19px;">${qBudget ? `$${Number(qBudget.spent_usd || 0).toFixed(2)} / $${Number(qBudget.monthly_limit_usd || 0).toFixed(2)}` : 'Browse only · $0'}</span><span class="p39-kpi-sub">Tracked spend cap</span></div>
+          </div>`
+        : '';
       return `<h2>Approvals</h2><p>Review each request and its terms below before approving or rejecting. Wallet signing uses the isolated Agent Wallet origin.</p>
+        ${govBar}
         <div class="p39-hosted-actions">${grants.canStopAll ? button('stop-all', 'Pause workspace agents') : ''}
         <a class="p39-btn-secondary" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Open Isolated Agent Wallet</a></div>${list}`;
+    }
     case 'team':
-      return `<h2>Team &amp; access</h2><div class="p39-hosted-actions">
-        ${grants.canManageTeam ? button('invite', 'Create invitation', true) : ''}
-        ${rows.some(canChange) ? button('access', 'Change access') : ''}</div>${list}`;
+      return `
+        <div class="p39-hosted-banner">
+          <div><h2>Team, Access &amp; Wallets</h2><p>Manage workspace members, issue scoped invitations, create new workspaces, and inspect linked rails.</p></div>
+          <div class="p39-hosted-actions">
+            ${grants.canManageTeam ? button('invite', 'Create invitation', true) : ''}
+            ${rows.some(canChange) ? button('access', 'Change access') : ''}
+          </div>
+        </div>
+        ${list}
+        ${renderTeamWalletsSection(m)}
+      `;
     case 'integrations':
-      return `<h2>Integrations</h2><p>Manage hosted webhook and provider settings for <strong>${esc(room.name)}</strong>. Local files and terminal PTY require the Desktop app.</p>
-        <div class="p39-hosted-actions">${grants.canManageIntegrations ? button('integrations-save', 'Configure hosted integrations', true) : ''}
-        <a class="p39-btn-secondary" href="https://agent-os-protocol.com/download/" target="_blank" rel="noopener noreferrer">Download Desktop App</a></div>`;
+      return renderIntegrationsWorkspace(m);
   }
 }
 
@@ -366,14 +747,20 @@ function rowHtml(row, m) {
     case 'agents':
       return `<article><h3>${m.link('agents', agentName(row), row.agent_id)}</h3>
         <p>${esc(row.agent_role || 'Specialist')} · ${esc(label(row.status || 'connected'))}</p></article>`;
+    case 'plan':
     case 'tasks':
       return taskRow(row, m);
     case 'activity':
       return formatPanelActivityHtml(row);
     case 'messages':
-      return `<article><h3>${esc(row.from_name || row.sender_name || row.from_agent_id || row.from || 'Team')}</h3>
+      return `<article>
+        <div class="p39-hosted-banner">
+          <h3>${esc(row.from_display_name || row.from_name || row.sender_name || row.from_agent_id || row.from || 'Team')}</h3>
+          ${hostedTime(row.created_at || row.timestamp)}
+        </div>
         <p class="p39-output">${esc(row.content)}</p>
-        ${row.attachment?.file_name ? `<p>Shared file · ${esc(row.attachment.file_name)}</p>` : ''}</article>`;
+        ${row.attachment?.file_name ? `<p>${badge('Shared file · ' + row.attachment.file_name, 'p39-pill-info')}</p>` : ''}
+      </article>`;
     case 'approvals': {
       const reqId = esc(row.request_id || row.id || '');
       const termsDigest = esc(row.terms_digest || row.termsDigest || '');
@@ -392,8 +779,13 @@ function rowHtml(row, m) {
         ${badge(label(row.status))}${actions}</article>`;
     }
     case 'team':
-      return `<article><h3>${esc(row.display_name || row.identity_ref)}</h3>
-        <p>${esc(row.role)} · ${esc(row.status)}</p></article>`;
+      return `<article>
+        <div class="p39-hosted-banner">
+          <h3>${esc(row.display_name || row.identity_ref)}</h3>
+          ${badge(`${row.role} · ${row.status}`, row.status === 'active' ? 'p39-pill-ok' : 'p39-pill-warn')}
+        </div>
+        <p class="p39-mono">${esc(row.identity_ref || '')}</p>
+      </article>`;
   }
 }
 
@@ -403,12 +795,12 @@ function installList(root, model) {
   const filter = root.querySelector('[name=filter]');
   const key = 'agentos.hosted.filter/' + keyForDraft(model);
   const more = root.querySelector('[data-action=more]');
-  const data = model.rows || model.tasks || model.agents;
+  const data = model.rows || model.tasks || model.agents || [];
   let limit = 15;
   function show() {
     const term = filter?.value.toLowerCase().trim() || '';
     const rows = term
-      ? data.filter((r) => [r.title, r.description, r.content, r.status].some((s) => typeof s === 'string' && s.toLowerCase().includes(term)))
+      ? data.filter((r) => [r.title, r.description, r.content, r.status, r.display_name, r.identity_ref].some((s) => typeof s === 'string' && s.toLowerCase().includes(term)))
       : data;
     list.innerHTML = rows.slice(0, limit).map((row) => rowHtml(row, model)).join('');
     root.querySelector('[data-count]').textContent = rows.length
@@ -422,58 +814,23 @@ function installList(root, model) {
     try {
       filter.value = sessionStorage.getItem(key) || '';
     } catch { /* tab storage is optional */ }
-    filter.oninput = () => {
+    filter.addEventListener('input', () => {
       try {
         sessionStorage.setItem(key, filter.value);
       } catch { /* keep filtering */ }
       limit = 15;
       show();
-    };
+    });
   }
-  more.onclick = () => {
+  more.addEventListener('click', () => {
     limit += 15;
     show();
-  };
+  });
   show();
 }
 
-function openSignInDialog(root, roomId, reload) {
-  const dialog = document.createElement('dialog');
-  dialog.setAttribute('aria-labelledby', 'signin-title');
-  dialog.innerHTML = `<form>
-    <h2 id="signin-title">Sign in to Hosted Panel</h2>
-    <p>Paste a workspace session token issued by the Public Lobby wallet sign-in flow, or continue browsing public workspaces as a guest with zero wallet required.</p>
-    <label>Workspace session token<input name="token" type="password" autocomplete="off" required placeholder="Paste Bearer session token..."></label>
-    <p role="alert"></p>
-    <div class="p39-hosted-actions">
-      <button class="p39-btn-primary" type="submit">Apply session</button>
-      <a class="p39-btn-secondary" href="/">Sign in via Public Lobby</a>
-      ${button('cancel', 'Cancel')}
-    </div>
-  </form>`;
-  root.append(dialog);
-  const form = dialog.querySelector('form');
-  const notice = form.querySelector('[role=alert]');
-  form.querySelector('[data-action=cancel]').onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
-  form.onsubmit = (ev) => {
-    ev.preventDefault();
-    const tok = String(new FormData(form).get('token') || '').trim();
-    if (!tok) {
-      notice.textContent = 'Enter a workspace session token or return to Public Lobby.';
-      return;
-    }
-    try {
-      localStorage.setItem('agentos.hosted.session', JSON.stringify({ token: tok, lobbyId: roomId }));
-    } catch { /* ignore storage failure */ }
-    dialog.close();
-    void reload('Session updated.');
-  };
-  dialog.showModal();
-}
-
 function openComposer(root, model, kind, drafts, reload, readSession, accessChanged) {
-  const { room, session, permissions, agents, rows } = model;
+  const { room, session, permissions, agents = [], rows = [] } = model;
   const task = kind === 'new-task';
   const access = kind === 'access';
   const invite = kind === 'invite';
@@ -507,7 +864,7 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
   const bodyFields = task
     ? `<label>Task title<input name="title" required maxlength="160"></label>
       ${field('assigned_to', 'Assign to', roster.map((a) => [a.agent_id, agentName(a)]))}
-      ${roster.length ? '' : '<p>No assignable agents are connected. Close and refresh when one joins.</p>'}
+      ${roster.length ? '' : '<p>No assignable agents are running yet. Start a cloud agent in the Agents tab first, then refresh.</p>'}
       <label>Brief<textarea name="description" required rows="4"></textarea></label>
       <p>This sends work to the selected agent. Provider usage may incur costs under your workspace settings.</p>`
     : access
@@ -553,7 +910,7 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
   if (upload) {
     const preview = form.querySelector('[data-file-preview]');
     remove.hidden = true;
-    upload.onchange = () => {
+    const syncFile = () => {
       const file = upload.files[0];
       notice.textContent = '';
       if (file && (!file.size || file.size > 512 * 1024)) {
@@ -567,27 +924,28 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
         : '';
       submit.textContent = selected ? 'Share file and send message' : submitLabel;
     };
-    remove.onclick = () => {
+    upload.addEventListener('change', syncFile);
+    remove.addEventListener('click', () => {
       upload.value = '';
-      upload.onchange();
+      syncFile();
       upload.focus();
-    };
+    });
   }
   for (const control of form.elements) {
     if (control.name && saved[control.name]) control.value = saved[control.name];
   }
-  form.oninput = () => {
+  form.addEventListener('input', () => {
     if (!access && !invite) drafts.set(key, Object.fromEntries(new FormData(form)));
-  };
-  cancel.onclick = () => {
+  });
+  cancel.addEventListener('click', () => {
     drafts.delete(key);
     dialog.close();
-  };
-  dialog.onclose = () => dialog.remove();
-  dialog.oncancel = (e) => {
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('cancel', (e) => {
     if (cancel.disabled) e.preventDefault();
-  };
-  form.onsubmit = async (event) => {
+  });
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const input = Object.fromEntries(new FormData(form));
@@ -637,7 +995,14 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
         });
         if (!result?.message?.message_id || !result.message.attachment?.kb_job_id) throw new Error('Unconfirmed upload');
       } else {
-        await request(model.base + path, session, AbortSignal.timeout(12000), body, integ ? 'PUT' : 'POST');
+        const res = await request(model.base + path, session, AbortSignal.timeout(12000), body, integ ? 'PUT' : 'POST');
+        if (invite && res?.invite_token) {
+          drafts.delete(key);
+          if (!dialog.isConnected) return;
+          dialog.close();
+          void reload(`Invitation created (${input.role}): ${res.invite_token}`);
+          return;
+        }
       }
       drafts.delete(key);
       if (!dialog.isConnected) return;
@@ -652,15 +1017,24 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
         accessChanged(session);
       } else if (error.status === 400 || error.status === 409) {
         if (upload) upload.disabled = remove.disabled = false;
-        notice.textContent = 'Check your input and the current workspace before submitting.';
+        notice.textContent = error.serverError || 'Check your input and the current workspace before submitting.';
         submit.disabled = false;
       } else {
         notice.textContent = 'Outcome unknown. Refresh and check the workspace before submitting again.';
       }
     }
-  };
+  });
   dialog.showModal();
 }
+
+const BRAND_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+  <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="#9B5CFF"/>
+  <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="#00E5D4"/>
+  <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="#318CFF"/>
+  <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="#C85BFF"/>
+  <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="#318CFF"/>
+  <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="#4CE4CD"/>
+</svg>`;
 
 export async function initHostedRolePanelShell(readSession) {
   if (!window.AGENT_OS_HOSTED) return;
@@ -677,6 +1051,17 @@ export async function initHostedRolePanelShell(readSession) {
   let model;
   let revision = 0;
   let legacyNoticeDismissed = false;
+  let activeThreadIdState = 'general';
+  let threadStatusFilterState = 'all';
+  let threadSearchState = '';
+  let threadSubViewState = 'messages';
+  let planSubTabState = 'kanban';
+  let planFilterState = '';
+  let memorySubTabState = 'living';
+  let memorySearchState = '';
+  let kbQueryState = '';
+  let kbQueryResultsState = null;
+  let agentsSubTabState = 'roster';
 
   function accessChanged(session) {
     drafts.clear();
@@ -693,15 +1078,115 @@ export async function initHostedRolePanelShell(readSession) {
 
   function signInOrOut() {
     const saved = readSession();
-    if (saved?.token) {
+    if (saved?.token && model?.caps?.authenticated) {
       try {
         localStorage.removeItem('agentos.hosted.session');
       } catch { /* ignore */ }
       void refresh('Signed out. Viewing public workspace as guest.');
       return;
     }
-    openSignInDialog(root, model?.room?.lobby_id || '', refresh);
+    openHostedSignInDialog(root, model?.room || null, refresh);
   }
+
+  root.addEventListener('submit', (event) => {
+    const threadForm = event.target.closest('form[data-thread-composer]');
+    if (threadForm && model) {
+      event.preventDefault();
+      const targetThreadId = threadForm.getAttribute('data-thread-id') || activeThreadIdState || 'general';
+      const submitBtn = threadForm.querySelector('[type="submit"]');
+      const errEl = threadForm.querySelector('[data-composer-err]');
+      const fileInput = threadForm.querySelector('[data-thread-file-input]');
+      if (!submitBtn || submitBtn.disabled) return;
+      const fd = new FormData(threadForm);
+      const content = String(fd.get('content') || '').trim();
+      const toAgentId = String(fd.get('to_agent_id') || 'all').trim() || 'all';
+      if (!content) {
+        if (errEl) errEl.textContent = 'Enter a message before sending.';
+        return;
+      }
+      const file = fileInput?.files?.[0];
+      if (file && (!file.size || file.size > 512 * 1024)) {
+        if (errEl) errEl.textContent = 'Choose a non-empty file up to 512 KB.';
+        return;
+      }
+      if (errEl) errEl.textContent = '';
+      submitBtn.disabled = true;
+      const prevLabel = submitBtn.textContent;
+      submitBtn.textContent = 'Sending…';
+      const idemKey = `ui-msg-${targetThreadId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const sendFlow = async () => {
+        if (file) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          await request(
+            model.base + 'messages/upload',
+            model.session,
+            AbortSignal.timeout(15000),
+            {
+              content,
+              thread_id: targetThreadId,
+              room_id: targetThreadId,
+              file_name: file.name,
+              mime_type: file.type || 'application/octet-stream',
+              file_content: btoa(binary),
+            },
+            'POST',
+          );
+          return 'Shared file uploaded and message posted to thread.';
+        }
+        const res = await request(
+          model.base + 'threads/' + encodeURIComponent(targetThreadId) + '/messages',
+          model.session,
+          AbortSignal.timeout(12000),
+          {
+            content,
+            to_agent_id: toAgentId,
+            message_type: 'chat',
+            idempotency_key: idemKey,
+          },
+          'POST',
+        );
+        return res?.dispatch_status === 'unassigned_held'
+          ? 'Note saved in thread (unassigned — assign a team or Boss to dispatch work).'
+          : 'Message posted to thread.';
+      };
+      void sendFlow()
+        .then((msg) => refresh(msg))
+        .catch((err) => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevLabel;
+          if ([401, 403].includes(err.status)) return accessChanged(model.session);
+          if (errEl) errEl.textContent = err.serverError || err.message || 'Could not send thread message.';
+        });
+      return;
+    }
+    const kbForm = event.target.closest('form[data-kb-query-form]');
+    if (kbForm && model) {
+      event.preventDefault();
+      const q = String(new FormData(kbForm).get('q') || '').trim();
+      kbQueryState = q;
+      void request(model.base + 'kb/query?q=' + encodeURIComponent(q), model.session, AbortSignal.timeout(12000))
+        .then((res) => {
+          kbQueryResultsState = Array.isArray(res?.results) ? res.results : [];
+          void refresh(`KB query returned ${kbQueryResultsState.length} match(es).`);
+        })
+        .catch((err) => refresh(err.serverError || 'Could not query Knowledge Base.'));
+      return;
+    }
+    const ghForm = event.target.closest('form[data-github-repo-form]');
+    if (!ghForm || !model) return;
+    event.preventDefault();
+    const fd = new FormData(ghForm);
+    const repo = String(fd.get('repo') || '').trim();
+    const branch = String(fd.get('branch') || 'main').trim();
+    if (!repo) return;
+    const submit = ghForm.querySelector('[type="submit"]');
+    if (submit) submit.disabled = true;
+    void request(model.base + 'integrations/github', model.session, AbortSignal.timeout(12000), { repo, branch }, 'POST')
+      .then(() => refresh(`Connected repository ${repo} (${branch}).`))
+      .catch((err) => refresh(err.serverError || 'Could not update connected repository.'));
+  });
 
   root.addEventListener('click', (event) => {
     const link = event.target.closest('a[data-panel-link]');
@@ -729,8 +1214,358 @@ export async function initHostedRolePanelShell(readSession) {
       } catch { /* ignore */ }
       navigate('/panel/');
     }
+    if (model && action === 'plan-subtab') {
+      planSubTabState = btn.getAttribute('data-subtab') || 'kanban';
+      void refresh();
+      return;
+    }
+    if (model && action === 'memory-subtab') {
+      memorySubTabState = btn.getAttribute('data-subtab') || 'living';
+      void refresh();
+      return;
+    }
+    if (model && action === 'agents-subtab') {
+      agentsSubTabState = btn.getAttribute('data-subtab') || 'roster';
+      void refresh();
+      return;
+    }
+    if (model && action === 'new-phase') {
+      openNewPhaseDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'edit-phase') {
+      const phase = model.gantt.phases.find(p => p.id === btn.dataset.phaseId && p.source === 'hosted_state');
+      if (phase) openNewPhaseDialog(root, model, request, refresh, accessChanged, phase);
+      return;
+    }
+    if (model && ['sync-planning-repo', 'sync-memory-repo'].includes(action)) {
+      const snapshot = model;
+      btn.disabled = true;
+      const kind = action === 'sync-planning-repo' ? 'planning' : 'memory';
+      void previewBranchSync(root, snapshot, kind, request, refresh, () => model === snapshot)
+        .catch(err => { if (model === snapshot) void refresh(err.serverError || 'Could not prepare sync preview.'); })
+        .finally(() => { btn.disabled = false; });
+      return;
+    }
+    if (model && action === 'setup-scheduled') {
+      btn.disabled = true;
+      void request(model.base + 'scheduled/setup', model.session, AbortSignal.timeout(20000), {}, 'POST')
+        .then(() => refresh('Configured repository scheduled workflows.'))
+        .catch((err) => refresh(err.serverError || 'Could not configure scheduled workflows.'));
+      return;
+    }
+    if (model && action === 'cancel-hosted-run') {
+      const runId = btn.getAttribute('data-run-id');
+      if (runId) {
+        btn.disabled = true;
+        void request(model.base + 'hosted-runs/' + encodeURIComponent(runId), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+          .then(() => refresh(`Cancelled hosted run ${runId}.`))
+          .catch((err) => refresh(err.serverError || 'Could not cancel hosted run.'));
+      }
+      return;
+    }
+    if (model && action === 'repo-ui-assist') {
+      btn.disabled = true;
+      void request(model.base + 'repo/ui-assist', model.session, AbortSignal.timeout(20000), {}, 'POST')
+        .then(() => refresh('Installed UI Assist embed into connected repository.'))
+        .catch((err) => refresh(err.serverError || 'Could not install UI Assist embed.'));
+      return;
+    }
+    if (model && action === 'new-memory') {
+      openNewMemoryDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'toggle-pin-memory') {
+      const mid = btn.getAttribute('data-memory-id');
+      const pinned = btn.getAttribute('data-pinned') === '1';
+      const rev = Number(btn.getAttribute('data-rev') || '1');
+      if (mid) {
+        btn.disabled = true;
+        void request(
+          model.base + 'memory/' + encodeURIComponent(mid),
+          model.session,
+          AbortSignal.timeout(12000),
+          { pinned: !pinned, expected_revision: rev },
+          'PATCH',
+        )
+          .then(() => refresh(!pinned ? 'Memory note pinned.' : 'Memory note unpinned.'))
+          .catch((err) => refresh(err.serverError || 'Could not update memory note.'));
+      }
+      return;
+    }
+    if (model && action === 'forget-memory') {
+      const mid = btn.getAttribute('data-memory-id');
+      if (mid) {
+        btn.disabled = true;
+        void request(model.base + 'memory/' + encodeURIComponent(mid), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+          .then((res) => refresh(res?.retention_notice || 'Memory entry removed from active HostedState.'))
+          .catch((err) => refresh(err.serverError || 'Could not forget memory entry.'));
+      }
+      return;
+    }
+    if (model && action === 'new-skill') {
+      openNewSkillDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'open-agents-launch') {
+      navigate(pathFor(model.room.lobby_id, 'agents', model.route.returnTo));
+      return;
+    }
+    if (model && action === 'select-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      if (tid) {
+        activeThreadIdState = tid;
+        threadSubViewState = 'messages';
+        void refresh();
+      }
+      return;
+    }
+    if (model && action === 'thread-filter-status') {
+      threadStatusFilterState = btn.getAttribute('data-status') || 'all';
+      void refresh();
+      return;
+    }
+    if (model && action === 'thread-subview') {
+      threadSubViewState = btn.getAttribute('data-subview') || 'messages';
+      void refresh();
+      return;
+    }
+    if (model && action === 'new-thread') {
+      openNewThreadDialog(
+        root,
+        model,
+        request,
+        (created) => {
+          if (created?.thread_id) activeThreadIdState = created.thread_id;
+          void refresh(created ? `Created thread "${created.title || created.thread_id}".` : 'Thread created.');
+        },
+        accessChanged,
+      );
+      return;
+    }
+    if (model && action === 'edit-thread-team') {
+      const tid = btn.getAttribute('data-thread-id');
+      const target = (model.threads || []).find((t) => t.thread_id === tid);
+      if (target) {
+        openEditThreadTeamBossDialog(
+          root,
+          model,
+          target,
+          request,
+          (updated) => void refresh(`Updated team & Boss for "${updated?.title || tid}".`),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'archive-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      const target = (model.threads || []).find((t) => t.thread_id === tid);
+      if (target) {
+        openArchiveThreadConfirmDialog(
+          root,
+          model,
+          target,
+          request,
+          () => void refresh(`Archived thread "${target.title || tid}" (audit history preserved).`),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'export-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      if (tid) {
+        btn.disabled = true;
+        void exportThreadBoundedJson(model, tid, request)
+          .then((res) => refresh(`Exported ${res?.returned ?? 0} bounded message(s) from "${tid}" (audit logged).`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not export thread.'));
+      }
+      return;
+    }
+    if (model && action === 'load-older-thread-messages') {
+      const tid = btn.getAttribute('data-thread-id');
+      const beforeSeq = btn.getAttribute('data-before-seq');
+      if (tid && beforeSeq) {
+        const requestedModel = model;
+        btn.disabled = true;
+        void request(
+          model.base + 'threads/' + encodeURIComponent(tid) + '/messages?limit=100&before_seq=' + encodeURIComponent(beforeSeq),
+          model.session,
+          AbortSignal.timeout(12000),
+        )
+          .then((res) => {
+            if (model !== requestedModel) return;
+            const older = Array.isArray(res?.messages) ? res.messages : [];
+            model.threadMessages = [...older, ...(model.threadMessages || [])];
+            model.threadNextBeforeSeq = res?.next_before_seq ?? null;
+            const main = root.querySelector('main');
+            if (main) main.innerHTML = renderSection(model);
+          })
+          .catch(() => {
+            btn.disabled = false;
+          });
+      }
+      return;
+    }
+    if (model && action === 'load-more-threads') {
+      const cursor = btn.getAttribute('data-cursor');
+      if (cursor) {
+        const requestedModel = model;
+        btn.disabled = true;
+        void request(
+          model.base + 'threads?' + threadListQuery({ statusFilter: model.threadStatusFilter, search: model.threadSearch }, cursor),
+          model.session,
+          AbortSignal.timeout(12000),
+        )
+          .then((res) => {
+            if (model !== requestedModel) return;
+            const more = Array.isArray(res?.threads) ? res.threads : [];
+            const seen = new Set((model.threads || []).map((t) => t.thread_id));
+            model.threads = [...(model.threads || []), ...more.filter((t) => !seen.has(t.thread_id))];
+            model.threadsNextCursor = res?.next_cursor ?? null;
+            const main = root.querySelector('main');
+            if (main) main.innerHTML = renderSection(model);
+          })
+          .catch(() => {
+            btn.disabled = false;
+          });
+      }
+      return;
+    }
     if (model && ['new-task', 'access', 'message', 'invite', 'integrations-save'].includes(action)) {
       openComposer(root, model, action, drafts, refresh, readSession, accessChanged);
+    }
+    if (model && action === 'start-agent') {
+      const slug = btn.getAttribute('data-agent-slug');
+      const name = btn.getAttribute('data-agent-name') || slug;
+      if (slug) openStartAgentDialog(root, model, [{ slug, name }], request, refresh, accessChanged);
+    }
+    if (model && action === 'start-selected-agents') {
+      const specs = typeof root.__getSelectedAgentSpecs === 'function' ? root.__getSelectedAgentSpecs() : [];
+      if (specs.length) openStartAgentDialog(root, model, specs, request, refresh, accessChanged);
+    }
+    if (model && action === 'stop-agent') {
+      const agentId = btn.getAttribute('data-agent-id');
+      const name = btn.getAttribute('data-agent-name') || agentId;
+      if (!agentId) return;
+      btn.disabled = true;
+      void request(model.base + 'hosted-agents/' + encodeURIComponent(agentId), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+        .then(() => refresh(`Stopped hosted agent ${name}.`))
+        .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || 'Could not stop hosted agent.'));
+    }
+    if (model && action === 'set-boss-agent') {
+      const agentId = btn.getAttribute('data-agent-id');
+      if (!agentId) return;
+      btn.disabled = true;
+      void request(model.base + 'boss-agent', model.session, AbortSignal.timeout(12000), { agent_id: agentId }, 'POST')
+        .then(() => refresh('Appointed workspace Boss Agent.'))
+        .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || 'Could not update Boss Agent.'));
+    }
+    if (model && action === 'set-agent-id') {
+      openSetIdentityDialog(
+        root,
+        model,
+        btn.getAttribute('data-agent-slug') || '',
+        btn.getAttribute('data-agent-name') || '',
+        btn.getAttribute('data-current-id') || '',
+        request,
+        refresh,
+        accessChanged,
+      );
+    }
+    if (model && action === 'add-provider-key') {
+      openProviderKeyDialog(root, model, request, refresh, accessChanged);
+    }
+    if (model && action === 'revoke-provider-key') {
+      const keyId = btn.getAttribute('data-key-id');
+      if (!keyId) return;
+      btn.disabled = true;
+      void request(model.base + 'provider-keys/' + encodeURIComponent(keyId), model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+        .then(() => refresh('Provider key revoked.'))
+        .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || 'Could not revoke provider key.'));
+    }
+    if (model && ['draft-create', 'draft-import', 'draft-train', 'manage-drafts'].includes(action)) {
+      const map = { 'draft-create': 'create', 'draft-import': 'import', 'draft-train': 'train', 'manage-drafts': 'manage' };
+      openDraftDialog(root, model, map[action], request, refresh, accessChanged);
+    }
+    if (model && action === 'create-lobby') {
+      openCreateLobbyDialog(root, model, request, (created) => {
+        if (created?.lobby?.lobby_id) {
+          if (created.token) {
+            saveHostedSession({
+              token: created.token,
+              identityRef: created.lobby.created_by || model.session?.identityRef,
+              lobbyId: created.lobby.lobby_id,
+              isPlatformAdmin: Boolean(model.session?.isPlatformAdmin),
+            });
+          }
+          navigate(pathFor(created.lobby.lobby_id, 'overview', '/?lobby=' + encodeURIComponent(created.lobby.lobby_id)));
+        } else {
+          void refresh('Workspace created.');
+        }
+      });
+    }
+    if (model && action === 'clear-messages') {
+      btn.disabled = true;
+      void request(model.base + 'messages/clear', model.session, AbortSignal.timeout(12000), {}, 'POST')
+        .then(() => refresh('Workspace messages cleared.'))
+        .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh('Could not clear messages.'));
+    }
+    if (model && action === 'kb-config') openKbDialog(root, model, 'config', request, refresh, accessChanged);
+    if (model && action === 'kb-upload') openKbDialog(root, model, 'upload', request, refresh, accessChanged);
+    if (model && action === 'kb-sync') {
+      btn.disabled = true;
+      void request(model.base + 'kb/sync', model.session, AbortSignal.timeout(12000), {}, 'POST')
+        .then(() => refresh('Knowledge Base sync queued.'))
+        .catch((err) => refresh(err.serverError || 'Could not queue KB sync.'));
+    }
+    if (model && action === 'github-connect') {
+      btn.disabled = true;
+      void request(model.base + 'integrations/github/connect', model.session, AbortSignal.timeout(12000), {}, 'POST')
+        .then((res) => {
+          if (res?.install_url) window.open(res.install_url, '_blank', 'noopener,noreferrer');
+          return refresh(res?.install_url ? 'Opened GitHub App install flow in a new tab. Return and click Refresh after authorizing.' : 'GitHub App is not configured on this server.');
+        })
+        .catch((err) => refresh(err.serverError || 'Could not start GitHub connection.'));
+    }
+    if (model && action === 'github-disconnect') {
+      btn.disabled = true;
+      void request(model.base + 'integrations/github', model.session, AbortSignal.timeout(12000), undefined, 'DELETE')
+        .then(() => refresh('GitHub disconnected.'))
+        .catch((err) => refresh(err.serverError || 'Could not disconnect GitHub.'));
+    }
+    if (model && action === 'repo-init') {
+      btn.disabled = true;
+      void request(model.base + 'repo/initialize', model.session, AbortSignal.timeout(25000), {}, 'POST')
+        .then(() => refresh('Initialized Agent OS structure in connected repository.'))
+        .catch((err) => refresh(err.serverError || 'Repository initialization failed.'));
+    }
+    if (model && action === 'repo-scaffold-ci') {
+      btn.disabled = true;
+      void request(model.base + 'repo/scaffold-ci', model.session, AbortSignal.timeout(20000), {}, 'POST')
+        .then(() => refresh('Scaffolded GitHub Actions CI workflow in connected repository.'))
+        .catch((err) => refresh(err.serverError || 'CI scaffold failed.'));
+    }
+    if (model && (action === 'repo-browse' || action === 'repo-nav')) {
+      const box = root.querySelector('[data-repo-explorer]');
+      if (box) void renderRepoBrowserInto(box, model, request, btn.getAttribute('data-repo-path') || '');
+    }
+    if (model && action === 'repo-file') {
+      const box = root.querySelector('[data-repo-file-preview]');
+      if (box) void renderRepoFileInto(box, model, request, btn.getAttribute('data-repo-path') || '');
+    }
+    if (model && action === 'repo-checks') {
+      const box = root.querySelector('[data-repo-explorer]');
+      if (box) void renderRepoChecksInto(box, model, request);
+    }
+    if (model && action === 'revoke-wallet-lock') {
+      const lockId = btn.getAttribute('data-lock-id');
+      if (!lockId) return;
+      btn.disabled = true;
+      void request(model.base + 'agent-wallet-locks/' + encodeURIComponent(lockId) + '/revoke', model.session, AbortSignal.timeout(12000), {}, 'POST')
+        .then(() => refresh('Agent wallet lock revoked.'))
+        .catch((err) => refresh(err.serverError || 'Could not revoke wallet lock.'));
     }
     if (model && action === 'stop-all' && model.permissions?.canStopAll) {
       btn.disabled = true;
@@ -774,16 +1609,43 @@ export async function initHostedRolePanelShell(readSession) {
     }
   });
 
+  let searchTimer;
+  root.addEventListener('input', (event) => {
+    if (!model) return;
+    const el = event.target;
+    if (el.matches('[data-plan-filter]')) {
+      planFilterState = model.planFilter = el.value;
+      // Replace only the result grid so typing preserves focus, caret and listeners.
+      const next = document.createElement('template');
+      next.innerHTML = renderPlanAndSprintsWorkspace(model);
+      const board = next.content.querySelector('[data-kanban-board]');
+      if (board) root.querySelector('[data-kanban-board]')?.replaceWith(board);
+      return;
+    }
+    if (el.matches('[data-thread-search]')) threadSearchState = el.value;
+    else if (el.matches('[data-memory-search]')) memorySearchState = el.value;
+    else return;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (el.isConnected) void refresh();
+    }, 220);
+  });
+
   async function refresh(notice = '') {
+    clearTimeout(searchTimer);
+    const focused = document.activeElement;
+    const restoreSearch = root.contains(focused) &&
+      (focused.matches('[data-thread-search]') ? '[data-thread-search]' :
+       focused.matches('[data-memory-search]') ? '[data-memory-search]' : null);
+    const caret = restoreSearch ? focused.selectionStart : null;
     const seq = ++revision;
     pending?.abort();
     const controller = new AbortController();
     pending = controller;
-    const timeout = setTimeout(() => controller.abort(), 7500);
+    const timeout = setTimeout(() => controller.abort(), 12000);
     const route = parseSafePanelRoute(location);
-    if (route.section === 'apps') route.section = 'integrations';
-    if (route.section === 'requests') route.section = 'approvals';
-    const session = readSession();
+    route.section = normalizePanelSection(route.section);
+    let session = readSession();
     if (session?.token !== draftOwner) drafts.clear();
     draftOwner = session?.token;
     const selected = new URLSearchParams(location.search).get('lobby');
@@ -799,13 +1661,40 @@ export async function initHostedRolePanelShell(readSession) {
         (!selected && (rooms.find((l) => l.visibility === 'public' && l.status === 'active') || rooms[0]));
       if (!room) {
         root.innerHTML = `<h1>${selected ? 'Workspace unavailable' : 'No workspaces available'}</h1>
-          <div class="p39-hosted-actions">${back}${button('refresh', 'Refresh')}${button('signin', 'Sign in')}</div>`;
+          <div class="p39-hosted-actions">${back}${button('refresh', 'Refresh')}${button('signin', 'Sign in', true)}</div>`;
         return;
       }
       const id = encodeURIComponent(room.lobby_id);
       const base = '/lobbies/' + id + '/';
-      const caps = await get('/session/capabilities?lobbyId=' + id);
+      let caps = await get('/session/capabilities?lobbyId=' + id);
       if (seq !== revision) return;
+
+      // Cross-room seamless session exchange OR dead/expired token eviction (never show Sign out + Guest simultaneously!).
+      let sessionNotice = notice;
+      if (session?.token && !caps.authenticated) {
+        if (caps.canExchangeSession) {
+          const exchanged = await exchangeHostedSession(session, room.lobby_id, controller.signal);
+          if (seq !== revision) return;
+          if (exchanged.ok && exchanged.session) {
+            session = exchanged.session;
+            draftOwner = session.token;
+            caps = await request('/session/capabilities?lobbyId=' + id, session, controller.signal);
+            if (seq !== revision) return;
+          } else if (exchanged.status === 401) {
+            clearHostedSession();
+            session = null;
+            draftOwner = undefined;
+            if (!sessionNotice) sessionNotice = 'Your previous session expired. Sign in again to access workspace controls.';
+          }
+        } else {
+          // Token is expired, forged, or from a rotated server secret — evict cleanly so UI shows Sign in.
+          clearHostedSession();
+          session = null;
+          draftOwner = undefined;
+          if (!sessionNotice) sessionNotice = 'Your previous session expired. Sign in with Concordium Wallet or Passkey for owner controls.';
+        }
+      }
+
       if (caps.lobbyId !== room.lobby_id || !Array.isArray(caps.visibleTabs)) throw new Error('Unconfirmed workspace');
       const tabs = hostedTabs(caps);
       const role = caps.authenticated ? caps.role : 'guest';
@@ -815,9 +1704,22 @@ export async function initHostedRolePanelShell(readSession) {
       const tab = tabs.find((t) => t.id === route.section)?.id;
       const link = (section, text, item) =>
         `<a data-panel-link href="${esc(pathFor(room.lobby_id, section, route.returnTo, item))}">${esc(text)}</a>`;
-      const load = async (path, key = path) => hostedCollection(await get(base + path), key);
+      const authedGet = (path) => request(path, session, controller.signal);
+      const load = async (path, key = path) => hostedCollection(await authedGet(base + path), key);
       const [data, pendingRows] = await Promise.all([
-        dataFor(tab, load),
+        dataFor(tab, load, authedGet, base, permissions, role, {
+          activeThreadId: activeThreadIdState,
+          statusFilter: threadStatusFilterState,
+          search: threadSearchState,
+          subView: threadSubViewState,
+          planSubTab: planSubTabState,
+          planFilter: planFilterState,
+          memorySubTab: memorySubTabState,
+          memorySearch: memorySearchState,
+          kbQuery: kbQueryState,
+          kbQueryResults: kbQueryResultsState,
+          agentsSubTab: agentsSubTabState,
+        }),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
           ? load('requests/pending', 'requests').catch((error) => {
               if ([401, 403].includes(error.status)) throw error;
@@ -827,60 +1729,120 @@ export async function initHostedRolePanelShell(readSession) {
       ]);
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
-      model = { ...data, room, route, role, session, permissions, link, tab, base, pendingCount };
+      if (data?.activeThreadId) activeThreadIdState = data.activeThreadId;
+      model = { ...data, caps, room, route, role, session, permissions, link, tab, base, pendingCount };
       const title =
         role === 'invited'
           ? 'Invited · Read-only'
           : reader
             ? 'Guest · Read-only'
-            : role[0].toUpperCase() + role.slice(1);
+            : role === 'admin'
+              ? 'Platform Admin'
+              : role[0].toUpperCase() + role.slice(1);
       document.body.classList.toggle('p39-role-guest', reader);
       const legacyBanner =
         route.legacyRetiredNotice && !legacyNoticeDismissed
           ? `<aside class="p39-hosted-notice" role="status"><span>${esc(HOSTED_CAPABILITY_LABELS.legacyMigrationNotice)}</span>${button('dismiss-legacy-notice', 'Dismiss')}</aside>`
           : '';
+      const isSignedInForRoom = Boolean(session?.token && caps.authenticated);
+      const shortIdentity = caps.identityRef
+        ? String(caps.identityRef).replace(/^did:ccd:(mainnet|testnet):/i, '').slice(0, 10) + '…'
+        : '';
+
+      const navGroups = [];
+      for (const t of tabs) {
+        const gName = t.group || 'Workspace';
+        let g = navGroups.find((x) => x.name === gName);
+        if (!g) {
+          g = { name: gName, items: [] };
+          navGroups.push(g);
+        }
+        g.items.push(t);
+      }
+      const groupedNavHtml = navGroups
+        .map(
+          (g) => `<div class="p43-nav-group" role="group" aria-label="${esc(g.name)}">
+            <span class="p43-nav-group-label">${esc(g.name)}</span>
+            ${g.items
+              .map(
+                (t) => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
+                href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span class="p39-role-tab-left">${esc(t.label)}</span>${
+                  t.id === 'approvals' && pendingCount != null
+                    ? `<span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>`
+                    : ''
+                }</a>`,
+              )
+              .join('')}
+          </div>`,
+        )
+        .join('');
+
       root.innerHTML = `
         <a class="p39-skip" href="#workspace">Skip to content</a>
-        <header class="p39-hosted-banner">
-          <div><p class="p39-brand">Agent OS Protocol</p><h1>Hosted Panel</h1></div>
-          <div class="p39-hosted-actions">${back}${button('refresh', 'Refresh')}
-            ${button('signin', session?.token ? 'Sign out' : 'Sign in', !session?.token)}</div>
+        <header class="p39-topbar">
+          <div class="p39-topbar-brand">
+            <span class="p39-logo-badge">${BRAND_SVG}</span>
+            <div>
+              <p class="p39-brand">Agent OS Protocol</p>
+              <h1>Hosted Panel</h1>
+            </div>
+          </div>
+          <div class="p39-topbar-room">
+            <label class="p39-room-select-label">
+              <span>Workspace</span>
+              <select name="room">${rooms
+                .map(
+                  (l) =>
+                    `<option value="${esc(l.lobby_id)}" ${l === room ? 'selected' : ''}>${esc(l.name)} · ${l.visibility === 'public' ? 'Public' : 'Private'}</option>`,
+                )
+                .join('')}</select>
+            </label>
+            <div class="p39-hosted-actions" role="status">
+              <span class="p39-hosted-pill p39-hosted-status">Connected</span>
+              ${badge(title, !reader ? 'p39-pill-info' : '')}
+              ${shortIdentity ? badge(shortIdentity) : ''}
+              ${reader ? badge(HOSTED_CAPABILITY_LABELS.guestSpendPill) : ''}
+            </div>
+          </div>
+          <div class="p39-hosted-actions">
+            ${back}
+            ${button('refresh', 'Refresh')}
+            ${button('signin', isSignedInForRoom ? 'Sign out' : 'Sign in', !isSignedInForRoom)}
+          </div>
         </header>
         ${legacyBanner}
-        <div class="p39-hosted-banner">
-          <label>Workspace<select name="room">${rooms
-            .map(
-              (l) =>
-                `<option value="${esc(l.lobby_id)}" ${l === room ? 'selected' : ''}>${esc(l.name)} · ${l.visibility === 'public' ? 'Public' : 'Private'}</option>`,
-            )
-            .join('')}</select></label>
-          <div class="p39-hosted-actions" role="status"><span class="p39-hosted-pill p39-hosted-status">Connected</span>
-            ${badge(title)}${reader ? badge(HOSTED_CAPABILITY_LABELS.guestSpendPill) : ''}</div>
+        ${reader && !isSignedInForRoom ? `<aside class="p39-hosted-notice is-info"><span>${esc(HOSTED_CAPABILITY_LABELS.guestBanner)} Sign in with Concordium Wallet or Passkey to launch cloud agents and manage workspaces.</span>${button('signin', 'Sign in', true)}</aside>` : ''}
+        <div class="p39-workspace-frame">
+          <aside class="p39-sidebar">
+            <nav aria-label="Workspace sections" class="p39-role-tablist">
+              ${groupedNavHtml}
+            </nav>
+            <div class="p39-sidebar-card">
+              <h3>Workspace Summary</h3>
+              <div class="p39-sidebar-stat"><span>Visibility</span><strong>${room.visibility === 'public' ? 'Public' : 'Private'}</strong></div>
+              <div class="p39-sidebar-stat"><span>Role</span><strong>${esc(title)}</strong></div>
+              ${data.agents ? `<div class="p39-sidebar-stat"><span>Live agents</span><strong>${data.agents.length}</strong></div>` : ''}
+              ${data.hostedAgents ? `<div class="p39-sidebar-stat"><span>Hosted running</span><strong>${data.hostedAgents.length}</strong></div>` : ''}
+            </div>
+          </aside>
+          <main id="workspace" tabindex="-1">
+            ${sessionNotice ? `<aside class="p39-hosted-notice is-info" role="status"><span>${esc(sessionNotice)}</span></aside>` : ''}
+            ${renderSection(model)}
+          </main>
         </div>
-        ${reader && !session?.token ? `<p>${esc(HOSTED_CAPABILITY_LABELS.guestBanner)}</p>` : ''}
-        ${session?.token && !caps.authenticated ? '<p role="status">Team access is unavailable here. Sign in again for member controls.</p>' : ''}
-        <nav aria-label="Workspace sections" class="p39-role-tablist">
-          ${tabs
-            .map(
-              (t) => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
-            href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span>${esc(t.label)}</span>${
-                t.id === 'approvals' && pendingCount != null
-                  ? ` <span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>`
-                  : ''
-              }</a>`,
-            )
-            .join('')}
-        </nav>
-        <main id="workspace" tabindex="-1">${notice ? `<p role="status">${esc(notice)}</p>` : ''}${renderSection(model)}</main>
-        <footer>${esc(HOSTED_CAPABILITY_LABELS.hostedModeBanner)}</footer>`;
-      root.querySelector('.p39-skip').onclick = (e) => {
+        <footer class="p39-footer">
+          <span>${esc(HOSTED_CAPABILITY_LABELS.hostedModeBanner)}</span>
+          <span>Apache-2.0 · Zero local install for cloud agents</span>
+        </footer>`;
+      root.querySelector('.p39-skip').addEventListener('click', (e) => {
         e.preventDefault();
         root.querySelector('main').focus();
-      };
-      root.querySelector('[name=room]').onchange = (e) =>
-        navigate(pathFor(e.target.value, 'overview', '/?lobby=' + encodeURIComponent(e.target.value)));
+      });
+      root.querySelector('[name=room]').addEventListener('change', (e) =>
+        navigate(pathFor(e.target.value, tab || 'overview', '/?lobby=' + encodeURIComponent(e.target.value))),
+      );
       const nav = root.querySelector('nav');
-      nav.onkeydown = (event) => {
+      nav.addEventListener('keydown', (event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         const links = [...nav.querySelectorAll('a')];
         const i = links.indexOf(document.activeElement);
@@ -889,15 +1851,25 @@ export async function initHostedRolePanelShell(readSession) {
           Home: 0,
           End: links.length - 1,
           ArrowLeft: (i + links.length - 1) % links.length,
+          ArrowUp: (i + links.length - 1) % links.length,
           ArrowRight: (i + 1) % links.length,
+          ArrowDown: (i + 1) % links.length,
         }[event.key];
         if (typeof next === 'number') {
           event.preventDefault();
           links[next].focus();
         }
-      };
-      installList(root, model);
-      if (seq > 1) root.querySelector('main').focus();
+      });
+      if (tab === 'agents' && !route.entityId && agentsSubTabState === 'roster') {
+        installAgentsTable(root, model);
+      } else if (!['threads', 'memory', 'plan'].includes(tab)) {
+        installList(root, model);
+      }
+      const search = restoreSearch && root.querySelector(restoreSearch);
+      if (search) {
+        search.focus();
+        if (caret != null) search.setSelectionRange(caret, caret);
+      } else if (seq > 1) root.querySelector('main').focus();
     } catch (error) {
       if (seq !== revision) return;
       model = null;

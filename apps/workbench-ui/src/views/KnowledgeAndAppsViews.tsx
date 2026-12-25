@@ -468,29 +468,73 @@ export function LocalAppsHubView() {
           </button>
         </div>
 
-        {appsStatus && (
-          <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
-            <div className="font-medium">Local Apps Environment</div>
-            <pre className="wb-muted mt-1 max-h-40 overflow-auto font-mono text-[11px]">
-              {JSON.stringify(appsStatus, null, 2)}
-            </pre>
-          </div>
-        )}
-
-        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
-          {catalog.length === 0 ? (
-            <p className="wb-muted col-span-full py-4 text-center text-xs">No local marketplace packs installed yet.</p>
-          ) : (
-            catalog.slice(0, 24).map((p, idx) => (
-              <div key={p.id ?? idx} className="wb-panel-alt rounded-lg border p-3 text-xs">
+        {appsStatus && (() => {
+          const wsName = String(appsStatus.workspaceName || 'Active Workspace');
+          const jogCi = appsStatus.jogCi as { tiers?: Array<{ id?: string; label?: string; description?: string }> } | undefined;
+          const tiers = Array.isArray(jogCi?.tiers) ? jogCi.tiers : [];
+          const workflows = Array.isArray(appsStatus.workflows) ? appsStatus.workflows : [];
+          const mcpClients = ['Claude Desktop', 'Cursor', 'VS Code', 'Windsurf', 'Antigravity / ACP'];
+          return (
+            <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="wb-panel-alt rounded-lg border p-3.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">{p.name || p.id}</span>
-                  <span className="wb-badge">{p.verified ? 'Signed' : 'Local'}</span>
+                  <span className="font-semibold">Workspace &amp; MCP Connectors</span>
+                  <span className="wb-badge">Secret-Free Config</span>
                 </div>
-                {p.description && <p className="wb-muted mt-1 text-[11px]">{p.description}</p>}
+                <div className="wb-muted mt-1.5 text-[11px]">
+                  Active workspace: <strong className="text-[var(--wb-text)]">{wsName}</strong> · {workflows.length} detected workflow(s)
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {mcpClients.map((client) => (
+                    <span key={client} className="wb-badge">{client}</span>
+                  ))}
+                </div>
+                <p className="wb-muted mt-2.5 text-[11px]">
+                  Zero-secret MCP proxy bridges local editors and cloud apps without exposing API keys or wallet credentials to workspace files.
+                </p>
               </div>
-            ))
-          )}
+              <div className="wb-panel-alt rounded-lg border p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">CI Runners &amp; Compute Integrations</span>
+                  <span className="wb-badge">Optional</span>
+                </div>
+                {tiers.length > 0 ? (
+                  <div className="mt-2 space-y-1.5">
+                    {tiers.slice(0, 3).map((t, idx) => (
+                      <div key={t.id ?? idx} className="wb-panel rounded border p-2">
+                        <div className="font-medium">{t.label || t.id}</div>
+                        {t.description && <div className="wb-muted text-[11px]">{t.description}</div>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="wb-muted mt-2 text-[11px]">Connect optional GitHub, Slack, Discord, Telegram, or CI runner integrations from Settings.</p>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        <div className="mt-3">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-semibold">Signed Capability Packs &amp; Connectors ({catalog.length})</span>
+            <span className="wb-muted text-[11px]">Ed25519 / ML-DSA-65 verified manifests</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {catalog.length === 0 ? (
+              <p className="wb-muted col-span-full py-4 text-center text-xs">No external capability packs installed — bundled 142-specialist core catalog is active locally.</p>
+            ) : (
+              catalog.slice(0, 24).map((p, idx) => (
+                <div key={p.id ?? idx} className="wb-panel-alt rounded-lg border p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">{p.name || p.id}</span>
+                    <span className="wb-badge">{p.verified ? 'Signed' : 'Local'}</span>
+                  </div>
+                  {p.description && <p className="wb-muted mt-1 text-[11px]">{p.description}</p>}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </section>

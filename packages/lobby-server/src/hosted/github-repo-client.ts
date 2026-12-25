@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import { createHash } from 'node:crypto';
+
 /**
  * GitHubRepoClient — lightweight wrapper for the GitHub REST API using the
  * installation token from the lobby's GitHub integration. No external Octokit dependency.
@@ -241,6 +243,38 @@ export class GitHubRepoClient {
       method: 'PATCH',
       body: JSON.stringify({ sha: commit.sha }),
     });
+    return commit.sha;
+  }
+
+  /** Publish a reviewed snapshot as a new ref only. Never update an existing branch.
+   * Read the file and build the tree against the same immutable parent. */
+  async commitSnapshot(path: string, content: string, message: string, base: string, branch: string, expected: string | null) {
+    const ref = await this.request('/git/ref/heads/' + encodeURIComponent(base));
+    const parent = ref.object.sha;
+    let actual: string | null = null;
+    try {
+      const previous = await this.readFile(path, parent);
+      actual = createHash('sha256').update(previous).digest('hex');
+    } catch (err) {
+      if (!(err instanceof Error && err.message.startsWith('GitHub API error (404)'))) throw err;
+    }
+    if (expected !== actual) throw new Error('SYNC_CONFLICT');
+    const baseCommit = await this.request('/git/commits/' + parent);
+    const tree = await this.request('/git/trees', {
+      method: 'POST',
+      body: JSON.stringify({ base_tree: baseCommit.tree.sha, tree: [{ path, mode: '100644', type: 'blob', content }] }),
+    });
+    const commit = await this.request('/git/commits', {
+      method: 'POST', body: JSON.stringify({ message, tree: tree.sha, parents: [parent] }),
+    });
+    try {
+      await this.request('/git/refs', {
+        method: 'POST', body: JSON.stringify({ ref: 'refs/heads/' + branch, sha: commit.sha }),
+      });
+    } catch (err) {
+      if (err instanceof Error && /GitHub API error \((409|422)\)/.test(err.message)) throw new Error('SYNC_CONFLICT');
+      throw err;
+    }
     return commit.sha;
   }
 

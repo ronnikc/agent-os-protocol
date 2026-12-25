@@ -43,6 +43,8 @@ import {
   extractRequestMandateRef,
   extractRequestTerms,
   isRegistryResolved,
+  normalizeLobbyThread,
+  resolveEffectiveThreadBoss,
   isLobbyMessageType,
   LOBBY_MESSAGE_TYPES,
   validateLobbyMessageContent,
@@ -594,12 +596,27 @@ export class LobbyCoordinator {
     return { out: [{ target: { kind: 'lobby' }, message: { type: 'lobby-agent-updated', agent: updated } }] };
   }
 
-  // ── Message (floor control + lobby-scoping) ──
+  // ── Message (floor control + lobby-scoping + per-thread Boss) ──
   private async onMessage(conn: Connection, msg: Extract<AgentToLobbyMessage, { type: 'lobby-message' }>): Promise<HandleResult> {
     if (!conn.agentId) return { out: [] };
     const lobby = await this.store.getLobby(conn.lobbyId);
     const isBroadcast = BROADCAST.has(msg.to_agent_id.toLowerCase());
-    const isBoss = lobby?.boss_agent_id === conn.agentId;
+    const roomId = msg.room_id?.trim() || DEFAULT_ROOM_ID;
+    const rawRoom = await this.store.getRoom(conn.lobbyId, roomId);
+    const thread = rawRoom ? normalizeLobbyThread(rawRoom, lobby?.visibility) : null;
+    const senderAgentForBoss = await this.store.getAgent(conn.lobbyId, conn.agentId);
+    const effectiveBossId = thread
+      ? resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
+      : (lobby?.boss_agent_id ?? null);
+    const isBoss = Boolean(
+      effectiveBossId &&
+      (effectiveBossId === conn.agentId || (senderAgentForBoss?.agent_role && effectiveBossId === senderAgentForBoss.agent_role)),
+    );
+
+    if (thread?.status === 'archived') {
+      await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: 'thread archived', thread_id: thread.thread_id });
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `thread "${thread.thread_id}" is archived and read-only` } }] };
+    }
 
     // Enforce message-level revocation checks on private lobbies
     if (lobby?.visibility === 'private') {
@@ -645,10 +662,9 @@ export class LobbyCoordinator {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: validated.error } }] };
     }
 
-    const roomId = msg.room_id?.trim() || DEFAULT_ROOM_ID;
     const connRooms = conn.rooms ?? new Set([DEFAULT_ROOM_ID]);
     if (roomId !== DEFAULT_ROOM_ID) {
-      const room = await this.store.getRoom(conn.lobbyId, roomId);
+      const room = rawRoom;
       if (!room) {
         await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: `unknown room: ${roomId}` });
         return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${roomId}` } }] };

@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility } from '@agent-os-protocol/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -184,15 +184,27 @@ interface LobbyBucket {
   seq: number;
 }
 
-function defaultGeneralRoom(lobbyId: string, createdAt: string): LobbyRoom {
-  return {
-    room_id: DEFAULT_ROOM_ID,
-    lobby_id: lobbyId,
-    name: 'General',
-    description: 'Default workspace room',
-    created_at: createdAt,
-    created_by: 'system',
-  };
+function defaultGeneralRoom(lobbyId: string, createdAt: string, visibility?: LobbyVisibility): LobbyThread {
+  return normalizeLobbyThread(
+    {
+      room_id: DEFAULT_ROOM_ID,
+      thread_id: DEFAULT_ROOM_ID,
+      lobby_id: lobbyId,
+      name: 'General',
+      title: 'General',
+      description: 'Default workspace thread',
+      visibility: visibility === 'public' ? 'public' : 'workspace',
+      assigned_agents: [],
+      boss_mode: 'inherit',
+      boss_agent_id: null,
+      status: 'active',
+      revision: 1,
+      created_at: createdAt,
+      updated_at: createdAt,
+      created_by: 'system',
+    },
+    visibility,
+  );
 }
 
 /** Process-local store — the default for Local Mode and the standalone Node WS server. */
@@ -323,20 +335,36 @@ export class InMemoryLobbyStore implements LobbyStore {
     };
   }
 
-  protected hydrateSnapshot(data: any): void {
-    if (!data || typeof data !== 'object') return;
+  protected hydrateSnapshot(data: any): boolean {
+    if (!data || typeof data !== 'object') return false;
+    let migratedLegacyThreads = false;
     if (Array.isArray(data.hosted)) this.hosted = new Map(data.hosted);
     if (Array.isArray(data.marketplace)) this.marketplace = new Map(data.marketplace);
     if (Array.isArray(data.lobbies)) {
       for (const item of data.lobbies) {
-        const rooms = new Map<string, LobbyRoom>(item.rooms || []);
-        if (!rooms.has(DEFAULT_ROOM_ID)) {
-          rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString()));
+        const lobbyVis = item.lobby?.visibility as LobbyVisibility | undefined;
+        const rooms = new Map<string, LobbyRoom>();
+        for (const [key, rawRoom] of (item.rooms || []) as Array<[string, LobbyRoom]>) {
+          if (!rawRoom?.thread_id || !rawRoom?.boss_mode || !rawRoom?.status) {
+            migratedLegacyThreads = true;
+          }
+          const normalized = normalizeLobbyThread(rawRoom, lobbyVis);
+          rooms.set(key || normalized.thread_id, normalized);
         }
+        if (!rooms.has(DEFAULT_ROOM_ID)) {
+          rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString(), lobbyVis));
+        }
+        const messages: LobbyMessage[] = Array.isArray(item.messages)
+          ? item.messages.map((m: LobbyMessage) => {
+              const scope = m.thread_id || m.room_id || DEFAULT_ROOM_ID;
+              if (m.thread_id !== scope || m.room_id !== scope) migratedLegacyThreads = true;
+              return { ...m, room_id: scope, thread_id: scope };
+            })
+          : [];
         this.lobbies.set(item.id, {
           lobby: item.lobby,
           agents: new Map(item.agents || []),
-          messages: item.messages || [],
+          messages,
           tasks: new Map(item.tasks || []),
           events: item.events || [],
           rooms,
@@ -366,6 +394,26 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
     if (Array.isArray(data.passkeyCredentials)) this.passkeyCredentials = new Map(data.passkeyCredentials);
+    return migratedLegacyThreads;
+  }
+
+  /** Restore the pre-thread-migration backup snapshot if one exists (atomic rollback). */
+  restorePreMigrationBackup(): boolean {
+    const backup = `${this.storeFile}.pre-thread-migration.bak.json`;
+    if (!existsSync(backup)) return false;
+    const raw = readFileSync(backup, 'utf-8');
+    const temp = `${this.storeFile}.rollback.tmp`;
+    const fd = openSync(temp, 'w', 0o600);
+    try {
+      writeFileSync(fd, raw, 'utf-8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, this.storeFile);
+    this.lobbies.clear();
+    this.hydrateSnapshot(JSON.parse(raw));
+    return true;
   }
 
   protected saveSync(required = false) {
@@ -406,7 +454,24 @@ export class InMemoryLobbyStore implements LobbyStore {
     try {
       const content = readFileSync(source, 'utf-8');
       const data = JSON.parse(content);
-      this.hydrateSnapshot(data);
+      const migrated = this.hydrateSnapshot(data);
+      if (migrated) {
+        const backup = `${this.storeFile}.pre-thread-migration.bak.json`;
+        if (!existsSync(backup)) {
+          try {
+            mkdirSync(dirname(backup), { recursive: true });
+            const fd = openSync(backup, 'w', 0o600);
+            try {
+              writeFileSync(fd, content, 'utf-8');
+              fsyncSync(fd);
+            } finally {
+              closeSync(fd);
+            }
+          } catch (bakErr) {
+            console.warn('[Lobby Store] Pre-migration backup write failed:', bakErr);
+          }
+        }
+      }
       console.log(`[Lobby Store] Successfully loaded ${this.lobbies.size} lobbies from ${source}`);
     } catch (err) {
       throw new Error('Failed to load lobby store', { cause: err });
@@ -421,7 +486,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     const existing = this.bucket(lobby.lobby_id);
     if (existing && !overwrite) return existing.lobby;
     const rooms = new Map<string, LobbyRoom>();
-    rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobby.lobby_id, lobby.created_at || new Date().toISOString()));
+    rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobby.lobby_id, lobby.created_at || new Date().toISOString(), lobby.visibility));
     this.lobbies.set(lobby.lobby_id, {
       lobby,
       agents: new Map(),
@@ -555,20 +620,21 @@ export class InMemoryLobbyStore implements LobbyStore {
   }
 
   async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
-    this.bucket(lobbyId)?.messages.push(message);
+    const scope = message.thread_id || message.room_id || DEFAULT_ROOM_ID;
+    this.bucket(lobbyId)?.messages.push({ ...message, room_id: scope, thread_id: scope });
     this.queueSave();
   }
 
   async listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]> {
     const all = this.bucket(lobbyId)?.messages ?? [];
     if (!roomId) return all;
-    return all.filter((m) => (m.room_id ?? DEFAULT_ROOM_ID) === roomId);
+    return all.filter((m) => (m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID) === roomId);
   }
 
   async clearMessages(lobbyId: string, roomId?: string): Promise<void> {
     const b = this.bucket(lobbyId);
     if (b) {
-      b.messages = roomId ? b.messages.filter((m) => (m.room_id ?? DEFAULT_ROOM_ID) !== roomId) : [];
+      b.messages = roomId ? b.messages.filter((m) => (m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID) !== roomId) : [];
       this.queueSave();
     }
   }
@@ -576,22 +642,27 @@ export class InMemoryLobbyStore implements LobbyStore {
   async upsertRoom(room: LobbyRoom): Promise<LobbyRoom> {
     const b = this.bucket(room.lobby_id);
     if (!b) throw new Error(`unknown lobby: ${room.lobby_id}`);
-    b.rooms.set(room.room_id, room);
+    const normalized = normalizeLobbyThread(room, b.lobby.visibility);
+    b.rooms.set(normalized.thread_id, normalized);
     this.queueSave();
-    return room;
+    return normalized;
   }
 
   async getRoom(lobbyId: string, roomId: string): Promise<LobbyRoom | undefined> {
-    return this.bucket(lobbyId)?.rooms.get(roomId);
+    const b = this.bucket(lobbyId);
+    if (!b) return undefined;
+    const raw = b.rooms.get(roomId);
+    if (!raw) return undefined;
+    return normalizeLobbyThread(raw, b.lobby.visibility);
   }
 
   async listRooms(lobbyId: string): Promise<LobbyRoom[]> {
     const b = this.bucket(lobbyId);
     if (!b) return [];
     if (!b.rooms.has(DEFAULT_ROOM_ID)) {
-      b.rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobbyId, b.lobby.created_at || new Date().toISOString()));
+      b.rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(lobbyId, b.lobby.created_at || new Date().toISOString(), b.lobby.visibility));
     }
-    return [...b.rooms.values()];
+    return [...b.rooms.values()].map((r) => normalizeLobbyThread(r, b.lobby.visibility));
   }
 
   async deleteRoom(lobbyId: string, roomId: string): Promise<boolean> {

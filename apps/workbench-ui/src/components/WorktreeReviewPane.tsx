@@ -176,8 +176,12 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
         onStatus('This thread\'s dedicated worktree is missing. Choose how to recover it.');
       } else {
         const msg = extractErrorMessage(err);
-        onError(`Operation failed: ${msg}`);
-        onStatus(`Could not load worktree review: ${msg}`);
+        if (/not a git repository|git rev-parse failed/i.test(msg)) {
+          onStatus('This workspace is not a Git repository — initialize Git to enable worktree diffs and PR publication.');
+        } else {
+          onError(`Operation failed: ${msg}`);
+          onStatus(`Could not load worktree review: ${msg}`);
+        }
       }
     }
     try {
