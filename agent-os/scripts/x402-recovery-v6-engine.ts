@@ -13,9 +13,10 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
+import { resolve as resolvePath } from 'node:path';
 
 export const REQUEST_BINDING_PREFIX = 'agent-os-x402-request-binding-v6:';
 export const PROFILE_DIGEST_PREFIX = 'agent-os-x402-profile-v6:';
@@ -4938,11 +4939,28 @@ export type ClientBudgetAction =
   | 'keep_locked'
   | 'convert_to_spend_once'
   | 'keep_accounted_spend_once'
-  | 'release_reservation';
+  | 'release_reservation'
+  | 'keep_released_once';
+export type ClientAuthoritativeSource =
+  | 'none'
+  | 'authenticated_resolver'
+  | 'eip3009_chain'
+  | 'resolver_and_eip3009_chain'
+  | 'persisted_receipt'
+  | 'persisted_non_settlement_proof';
 
 const TRUSTED_RESOLVER_ENDPOINT_RE =
   /^(?:https:\/\/[^\s/$.?#]\S+|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/\S*)$/;
 const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+const EQUIVALENT_TX_REF_RE = /^(?:0x[0-9a-fA-F]{64}|tx:ccd:(?:testnet|mainnet):[0-9a-f]{64}#0)$/;
+
+export interface EquivalentPaymentProof {
+  kind?: 'signed_settlement_receipt' | 'finalized_tx_binding' | string | null;
+  paymentIdentifier?: string | null;
+  requestDigest?: string | null;
+  txRef?: string | null;
+  verifiedForCaller?: boolean | null;
+}
 
 export interface ClientLedgerTransitionInput {
   preTransmitPersisted?: boolean | null;
@@ -4953,6 +4971,7 @@ export interface ClientLedgerTransitionInput {
   reservedAmountMicroUnits?: string | null;
   resolverEndpoint?: string | null;
   priorLedgerState?: 'none' | 'pending' | 'settled' | 'proven_not_settled' | 'could_not_check' | string;
+  priorDeliveryState?: 'delivered' | 'delivery_unavailable' | 'reconciliation_required' | 'unknown' | 'none';
   confirmedReceiptPresent?: boolean;
   priorAccountedSpendCount?: number;
   callerEntitled?: boolean;
@@ -4968,6 +4987,7 @@ export interface ClientLedgerTransitionInput {
     paymentIdentifier?: string | null;
     requestDigest?: string | null;
     authorizationDigest?: string | null;
+    equivalentPaymentProof?: EquivalentPaymentProof | null;
   } | null;
   eip3009Fixture?: Eip3009Fixture | null;
 }
@@ -4982,10 +5002,73 @@ export interface ClientLedgerTransitionResult {
   budgetAction: ClientBudgetAction;
   budgetHeadroomReleased: boolean;
   accountedSpendCount: number;
+  authoritativeSource: ClientAuthoritativeSource;
   autoRepayAllowed: false;
   freshAuthorizationAllowed: false;
   duplicateExecutionAllowed: false;
   findings: string[];
+}
+
+function hasAuthenticatedPaymentAssociation(
+  r: NonNullable<ClientLedgerTransitionInput['resolverResponse']>,
+  given: Pick<ClientLedgerTransitionInput, 'paymentIdentifier' | 'requestDigest' | 'authorizationDigest'>,
+): boolean {
+  if (r.paymentIdentifier !== given.paymentIdentifier || r.requestDigest !== given.requestDigest) {
+    return false;
+  }
+  const hasAuthDig = r.authorizationDigest !== undefined && r.authorizationDigest !== null;
+  if (hasAuthDig) {
+    if (
+      typeof r.authorizationDigest !== 'string' ||
+      !SHA256_DIGEST_RE.test(r.authorizationDigest) ||
+      r.authorizationDigest !== given.authorizationDigest
+    ) {
+      return false;
+    }
+    return true;
+  }
+  const proof = r.equivalentPaymentProof;
+  if (!proof || typeof proof !== 'object') {
+    return false;
+  }
+  return (
+    (proof.kind === 'signed_settlement_receipt' || proof.kind === 'finalized_tx_binding') &&
+    proof.verifiedForCaller === true &&
+    proof.paymentIdentifier === given.paymentIdentifier &&
+    proof.requestDigest === given.requestDigest &&
+    typeof proof.txRef === 'string' &&
+    EQUIVALENT_TX_REF_RE.test(proof.txRef)
+  );
+}
+
+function validateClientLedgerPreTransmitFields(params: {
+  recoveryIdentity?: unknown;
+  paymentIdentifier?: unknown;
+  requestDigest?: unknown;
+  authorizationDigest?: unknown;
+  reservedAmountMicroUnits?: unknown;
+  resolverEndpoint?: unknown;
+}): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (typeof params.recoveryIdentity !== 'string' || params.recoveryIdentity.trim().length === 0) {
+    errors.push('missing_or_empty_recovery_identity');
+  }
+  if (typeof params.paymentIdentifier !== 'string' || !isValidPaymentIdentifier(params.paymentIdentifier)) {
+    errors.push('invalid_payment_identifier');
+  }
+  if (typeof params.requestDigest !== 'string' || !SHA256_DIGEST_RE.test(params.requestDigest)) {
+    errors.push('invalid_request_digest');
+  }
+  if (typeof params.authorizationDigest !== 'string' || !SHA256_DIGEST_RE.test(params.authorizationDigest)) {
+    errors.push('invalid_authorization_digest');
+  }
+  if (typeof params.reservedAmountMicroUnits !== 'string' || !/^[1-9]\d*$/.test(params.reservedAmountMicroUnits.trim())) {
+    errors.push('invalid_reserved_amount');
+  }
+  if (typeof params.resolverEndpoint !== 'string' || !TRUSTED_RESOLVER_ENDPOINT_RE.test(params.resolverEndpoint.trim())) {
+    errors.push('untrusted_resolver_endpoint');
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 export function verifyReservationAuthorizationAssociation(
@@ -5016,27 +5099,11 @@ export function evaluateClientRecoveryLedgerTransition(
 ): ClientLedgerTransitionResult {
   const findings: string[] = [];
 
-  const hasValidEndpoint =
-    typeof given.resolverEndpoint === 'string' &&
-    TRUSTED_RESOLVER_ENDPOINT_RE.test(given.resolverEndpoint.trim());
-  const hasValidAmount =
-    typeof given.reservedAmountMicroUnits === 'string' &&
-    /^[1-9]\d*$/.test(given.reservedAmountMicroUnits.trim());
-  const preTransmitComplete =
-    given.preTransmitPersisted === true &&
-    typeof given.recoveryIdentity === 'string' &&
-    given.recoveryIdentity.trim().length > 0 &&
-    typeof given.paymentIdentifier === 'string' &&
-    isValidPaymentIdentifier(given.paymentIdentifier) &&
-    typeof given.requestDigest === 'string' &&
-    SHA256_DIGEST_RE.test(given.requestDigest) &&
-    typeof given.authorizationDigest === 'string' &&
-    SHA256_DIGEST_RE.test(given.authorizationDigest) &&
-    hasValidAmount &&
-    hasValidEndpoint;
+  const fieldCheck = validateClientLedgerPreTransmitFields(given);
+  const preTransmitComplete = given.preTransmitPersisted === true && fieldCheck.ok;
 
   if (!preTransmitComplete) {
-    findings.push('pre_transmit_atomic_persistence_incomplete');
+    findings.push('pre_transmit_atomic_persistence_incomplete', ...fieldCheck.errors);
     return {
       transmissionPermitted: false,
       receiptFirstApplied: false,
@@ -5047,6 +5114,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetAction: 'reject_unpersisted',
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
+      authoritativeSource: 'none',
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5076,6 +5144,35 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetAction: 'keep_locked',
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
+      authoritativeSource: 'none',
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Terminal-record-first reconciliation for authoritative proven_not_settled:
+  // NEVER downgrade back to could_not_check, NEVER re-lock released headroom, NEVER double-release!
+  if (given.priorLedgerState === 'proven_not_settled') {
+    const r = given.resolverResponse;
+    const hasLaterInconclusiveProbe =
+      (r !== undefined && r !== null) ||
+      (given.eip3009Fixture !== undefined && given.eip3009Fixture !== null);
+    if (hasLaterInconclusiveProbe) {
+      findings.push('terminal_proven_not_settled_preserved_without_relock_or_double_release');
+    }
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: true,
+      downgradePrevented: hasLaterInconclusiveProbe,
+      opaque404Preserved: false,
+      settlementVerdict: 'proven_not_settled',
+      deliveryState: 'none',
+      budgetAction: 'keep_released_once',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 0,
+      authoritativeSource: 'persisted_non_settlement_proof',
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5109,11 +5206,7 @@ export function evaluateClientRecoveryLedgerTransition(
       typeof r.queriedEndpoint === 'string' &&
       r.queriedEndpoint.trim() === (given.resolverEndpoint as string).trim() &&
       r.authenticatedForCaller === true &&
-      r.paymentIdentifier === given.paymentIdentifier &&
-      r.requestDigest === given.requestDigest &&
-      (r.authorizationDigest === undefined ||
-        r.authorizationDigest === null ||
-        r.authorizationDigest === given.authorizationDigest) &&
+      hasAuthenticatedPaymentAssociation(r, given) &&
       r.httpStatus === 200 &&
       (r.code === undefined || r.code === null || r.code === '' || r.code === 'stored_answer') &&
       (r.reason === undefined ||
@@ -5121,16 +5214,19 @@ export function evaluateClientRecoveryLedgerTransition(
         r.reason === '' ||
         r.reason === 'stored_answer' ||
         r.reason === 'replayed_stored_artifact');
+    const resolvedDelivery =
+      given.priorDeliveryState === 'delivered' || verifiedDelivered200 ? 'delivered' : 'delivery_unavailable';
     return {
       transmissionPermitted: true,
       receiptFirstApplied: true,
       downgradePrevented: laterLookupFailedOrUncertain,
       opaque404Preserved: false,
       settlementVerdict: 'settled',
-      deliveryState: verifiedDelivered200 ? 'delivered' : 'delivery_unavailable',
+      deliveryState: resolvedDelivery,
       budgetAction: 'keep_accounted_spend_once',
       budgetHeadroomReleased: false,
       accountedSpendCount: 1,
+      authoritativeSource: 'persisted_receipt',
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5147,12 +5243,7 @@ export function evaluateClientRecoveryLedgerTransition(
       typeof r.queriedEndpoint === 'string' &&
       r.queriedEndpoint.trim() === (given.resolverEndpoint as string).trim();
     const isAuthed = r.authenticatedForCaller === true;
-    const bindingsMatch =
-      r.paymentIdentifier === given.paymentIdentifier &&
-      r.requestDigest === given.requestDigest &&
-      (r.authorizationDigest === undefined ||
-        r.authorizationDigest === null ||
-        r.authorizationDigest === given.authorizationDigest);
+    const bindingsMatch = hasAuthenticatedPaymentAssociation(r, given);
 
     if (!endpointMatches) {
       findings.push('untrusted_resolver_endpoint_mismatch');
@@ -5181,7 +5272,7 @@ export function evaluateClientRecoveryLedgerTransition(
       findings.push(`resolver_409_${r.reason ?? r.code}_retains_uncertainty`);
       resolverVerdict = 'could_not_check';
     } else if (!bindingsMatch) {
-      findings.push('resolver_response_binding_mismatch');
+      findings.push('resolver_response_payment_association_missing_or_mismatched');
       resolverVerdict = 'could_not_check';
     } else if (
       r.httpStatus === 200 &&
@@ -5268,6 +5359,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetAction: 'keep_locked',
       budgetHeadroomReleased: false,
       accountedSpendCount: 0,
+      authoritativeSource: 'none',
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5287,6 +5379,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetAction: 'release_reservation',
       budgetHeadroomReleased: true,
       accountedSpendCount: 0,
+      authoritativeSource: 'eip3009_chain',
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5296,6 +5389,12 @@ export function evaluateClientRecoveryLedgerTransition(
 
   // Confirmed settlement (either via authoritative chain AuthorizationUsed matching terms, or authenticated & bound resolver)
   if (chainVerdict === 'settled' || resolverVerdict === 'settled') {
+    const authoritativeSource: ClientAuthoritativeSource =
+      chainVerdict === 'settled' && resolverVerdict === 'settled'
+        ? 'resolver_and_eip3009_chain'
+        : chainVerdict === 'settled'
+          ? 'eip3009_chain'
+          : 'authenticated_resolver';
     return {
       transmissionPermitted: true,
       receiptFirstApplied: false,
@@ -5306,6 +5405,7 @@ export function evaluateClientRecoveryLedgerTransition(
       budgetAction: 'convert_to_spend_once',
       budgetHeadroomReleased: false,
       accountedSpendCount: 1,
+      authoritativeSource,
       autoRepayAllowed: false,
       freshAuthorizationAllowed: false,
       duplicateExecutionAllowed: false,
@@ -5324,6 +5424,7 @@ export function evaluateClientRecoveryLedgerTransition(
     budgetAction: 'keep_locked',
     budgetHeadroomReleased: false,
     accountedSpendCount: 0,
+    authoritativeSource: 'none',
     autoRepayAllowed: false,
     freshAuthorizationAllowed: false,
     duplicateExecutionAllowed: false,
@@ -5344,7 +5445,8 @@ export interface PersistedClientLedgerEntry {
   deliveryState: ClientLedgerTransitionResult['deliveryState'];
   budgetState: 'locked_pending' | 'converted_to_spend' | 'released_proven_not_settled';
   accountedSpendCount: number;
-  confirmedReceipt: { verifiedAtSec: number; source: string } | null;
+  confirmedReceipt: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null;
+  nonSettlementProof?: { verifiedAtSec: number | null; source: ClientAuthoritativeSource } | null;
   reconciliationCount: number;
 }
 
@@ -5354,48 +5456,150 @@ export interface PersistedClientLedgerSnapshot {
   entries: PersistedClientLedgerEntry[];
 }
 
+const CLIENT_LEDGER_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const CLIENT_LEDGER_INFLIGHT_BY_KEY = new Map<string, Promise<ClientLedgerTransitionResult>>();
+let clientLedgerTmpSeq = 0;
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(CLIENT_LEDGER_SLEEP_BUF, 0, 0, ms);
+}
+
+function withLedgerFileLockSync<T>(filePath: string, fn: () => T, timeoutMs = 15000): T {
+  const lockPath = `${resolvePath(filePath)}.lock`;
+  const deadline = Date.now() + timeoutMs;
+  let fd: number | null = null;
+  while (true) {
+    try {
+      fd = openSync(lockPath, 'wx');
+      writeSync(fd, `${process.pid}:${Date.now()}\n`);
+      closeSync(fd);
+      fd = null;
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore close errors
+        }
+        fd = null;
+      }
+      if ((code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY') && Date.now() < deadline) {
+        sleepSyncMs(5);
+        continue;
+      }
+      throw err;
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore if already removed
+    }
+  }
+}
+
 /**
- * Atomic disk-persisted client-side recovery ledger supporting real child-process restarts
- * and concurrent retry serialization (proposed optional conformance profile for #8057948099/#8058118100).
+ * Atomic disk-persisted client-side recovery ledger supporting serialized cross-instance
+ * and cross-process read-modify-write persistence, real child-process restarts, terminal
+ * state preservation, and same-payment concurrent retry coalescing.
  */
 export class DurableClientRecoveryLedger {
   readonly filePath: string;
   snapshot: PersistedClientLedgerSnapshot;
-  private readonly inflightByPaymentId = new Map<string, Promise<ClientLedgerTransitionResult>>();
 
   constructor(filePath: string, budgetTotalMicroUnits = '100000') {
+    assert.ok(/^(?:0|[1-9]\d*)$/.test(budgetTotalMicroUnits), 'Invalid budgetTotalMicroUnits');
     this.filePath = filePath;
-    if (existsSync(filePath)) {
-      this.snapshot = JSON.parse(readFileSync(filePath, 'utf8')) as PersistedClientLedgerSnapshot;
-    } else {
-      this.snapshot = { version: 6, budgetTotalMicroUnits, entries: [] };
-      this.flush();
-    }
+    this.snapshot = withLedgerFileLockSync(this.filePath, () => {
+      if (existsSync(this.filePath)) {
+        return JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+      }
+      const initial: PersistedClientLedgerSnapshot = { version: 6, budgetTotalMicroUnits, entries: [] };
+      this.writeSnapshotLocked(initial);
+      return initial;
+    });
   }
 
-  flush(): void {
-    const tmp = `${this.filePath}.tmp.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(this.snapshot, null, 2) + '\n', 'utf8');
-    renameSync(tmp, this.filePath);
-  }
-
-  reloadFromDisk(): void {
-    this.snapshot = JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
-  }
-
-  getBudgetSummary(): { total: bigint; locked: bigint; spent: bigint; available: bigint } {
-    const total = BigInt(this.snapshot.budgetTotalMicroUnits);
+  private computeBudgetSummary(snap: PersistedClientLedgerSnapshot): {
+    total: bigint;
+    locked: bigint;
+    spent: bigint;
+    available: bigint;
+  } {
+    const total = BigInt(snap.budgetTotalMicroUnits);
     let locked = 0n;
     let spent = 0n;
-    for (const e of this.snapshot.entries) {
-      if (e.budgetState === 'locked_pending') locked += BigInt(e.reservedAmountMicroUnits);
-      else if (e.budgetState === 'converted_to_spend') spent += BigInt(e.reservedAmountMicroUnits) * BigInt(e.accountedSpendCount);
+    for (const e of snap.entries) {
+      if (e.budgetState === 'locked_pending') {
+        locked += BigInt(e.reservedAmountMicroUnits);
+      } else if (e.budgetState === 'converted_to_spend') {
+        spent += BigInt(e.reservedAmountMicroUnits) * BigInt(e.accountedSpendCount);
+      }
     }
     return { total, locked, spent, available: total - locked - spent };
   }
 
+  private assertBudgetInvariant(snap: PersistedClientLedgerSnapshot): void {
+    const { total, locked, spent, available } = this.computeBudgetSummary(snap);
+    assert.ok(
+      total >= 0n && locked >= 0n && spent >= 0n && available >= 0n && locked + spent <= total,
+      `LEDGER_BUDGET_INVARIANT_VIOLATED: total=${total} locked=${locked} spent=${spent} available=${available}`,
+    );
+  }
+
+  private readSnapshotLocked(): PersistedClientLedgerSnapshot {
+    if (!existsSync(this.filePath)) {
+      return this.snapshot;
+    }
+    return JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+  }
+
+  private writeSnapshotLocked(snap: PersistedClientLedgerSnapshot): void {
+    this.assertBudgetInvariant(snap);
+    const tmp = `${this.filePath}.tmp.${process.pid}.${++clientLedgerTmpSeq}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(snap, null, 2) + '\n', 'utf8');
+    for (let attempt = 0; attempt < 15; attempt++) {
+      try {
+        renameSync(tmp, this.filePath);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 14) {
+          sleepSyncMs(5);
+          continue;
+        }
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // ignore cleanup failure
+        }
+        throw err;
+      }
+    }
+  }
+
+  flush(): void {
+    withLedgerFileLockSync(this.filePath, () => {
+      this.writeSnapshotLocked(this.snapshot);
+    });
+  }
+
+  reloadFromDisk(): void {
+    this.snapshot = withLedgerFileLockSync(this.filePath, () => this.readSnapshotLocked());
+  }
+
+  getBudgetSummary(): { total: bigint; locked: bigint; spent: bigint; available: bigint } {
+    return this.computeBudgetSummary(this.snapshot);
+  }
+
   /**
-   * Atomically persists the pending reservation, bindings, budget lock, and trusted resolver_endpoint
+   * Atomically validates and persists the pending reservation, bindings, budget lock,
+   * and trusted resolver_endpoint under a cross-instance/cross-process file lock
    * BEFORE the client is permitted to transmit payment.
    */
   beginPendingPayment(params: {
@@ -5408,33 +5612,43 @@ export class DurableClientRecoveryLedger {
     reservedAmountMicroUnits: string;
     resolverEndpoint: string;
   }): PersistedClientLedgerEntry {
-    assert.ok(isValidPaymentIdentifier(params.paymentIdentifier), 'Invalid paymentIdentifier');
-    assert.ok(TRUSTED_RESOLVER_ENDPOINT_RE.test(params.resolverEndpoint.trim()), 'Untrusted resolverEndpoint');
-    assert.ok(SHA256_DIGEST_RE.test(params.requestDigest), 'Invalid requestDigest');
-    assert.ok(SHA256_DIGEST_RE.test(params.authorizationDigest), 'Invalid authorizationDigest');
-    assert.ok(/^[1-9]\d*$/.test(params.reservedAmountMicroUnits), 'Invalid reservedAmountMicroUnits');
-    const existing = this.snapshot.entries.find(
-      (e) => e.paymentIdentifier === params.paymentIdentifier || e.authorizationDigest === params.authorizationDigest,
-    );
-    if (existing) {
-      throw new Error(`DUPLICATE_OR_INFLIGHT_PAYMENT_BLOCKED:${existing.paymentIdentifier}:${existing.state}`);
-    }
-    const { available } = this.getBudgetSummary();
-    if (available < BigInt(params.reservedAmountMicroUnits)) {
-      throw new Error('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
-    }
-    const entry: PersistedClientLedgerEntry = {
-      ...params,
-      state: 'pending',
-      deliveryState: 'none',
-      budgetState: 'locked_pending',
-      accountedSpendCount: 0,
-      confirmedReceipt: null,
-      reconciliationCount: 0,
-    };
-    this.snapshot.entries.push(entry);
-    this.flush();
-    return entry;
+    const fieldCheck = validateClientLedgerPreTransmitFields(params);
+    assert.ok(fieldCheck.ok, `INVALID_PRE_TRANSMIT_RESERVATION:${fieldCheck.errors.join(',')}`);
+    assert.ok(typeof params.operationId === 'string' && params.operationId.trim().length > 0, 'Invalid operationId');
+
+    return withLedgerFileLockSync(this.filePath, () => {
+      const fresh = this.readSnapshotLocked();
+      const existing = fresh.entries.find(
+        (e) => e.paymentIdentifier === params.paymentIdentifier || e.authorizationDigest === params.authorizationDigest,
+      );
+      if (existing) {
+        this.snapshot = fresh;
+        throw new Error(`DUPLICATE_OR_INFLIGHT_PAYMENT_BLOCKED:${existing.paymentIdentifier}:${existing.state}`);
+      }
+      const { available } = this.computeBudgetSummary(fresh);
+      const reserveAmt = BigInt(params.reservedAmountMicroUnits.trim());
+      if (available < reserveAmt) {
+        this.snapshot = fresh;
+        throw new Error('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
+      }
+      const entry: PersistedClientLedgerEntry = {
+        ...params,
+        recoveryIdentity: params.recoveryIdentity.trim(),
+        reservedAmountMicroUnits: params.reservedAmountMicroUnits.trim(),
+        resolverEndpoint: params.resolverEndpoint.trim(),
+        state: 'pending',
+        deliveryState: 'none',
+        budgetState: 'locked_pending',
+        accountedSpendCount: 0,
+        confirmedReceipt: null,
+        nonSettlementProof: null,
+        reconciliationCount: 0,
+      };
+      fresh.entries.push(entry);
+      this.writeSnapshotLocked(fresh);
+      this.snapshot = fresh;
+      return entry;
+    });
   }
 
   async reconcile(
@@ -5445,75 +5659,214 @@ export class DurableClientRecoveryLedger {
       validBeforeExpiredByClockOnly?: boolean;
       nowSec?: number;
     }>,
+    options: { allowSettledDeliveryProbe?: boolean } = {},
   ): Promise<ClientLedgerTransitionResult> {
-    const existingFlight = this.inflightByPaymentId.get(paymentIdentifier);
+    const flightKey = `${resolvePath(this.filePath)}::${paymentIdentifier}`;
+    const existingFlight = CLIENT_LEDGER_INFLIGHT_BY_KEY.get(flightKey);
     if (existingFlight) {
       return existingFlight;
     }
     const run = (async () => {
-      this.reloadFromDisk();
-      const entry = this.snapshot.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
-      assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
+      // Phase 1: Serialized pre-probe read under cross-process lock.
+      // Apply receipt-first & terminal non-settlement short-circuit BEFORE calling external resolver!
+      const preCheck = withLedgerFileLockSync(this.filePath, () => {
+        const fresh = this.readSnapshotLocked();
+        const entry = fresh.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
+        assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
 
-      // Receipt-first check BEFORE calling external resolver when already settled!
-      const probeResult = await probe();
-      const res = evaluateClientRecoveryLedgerTransition({
-        preTransmitPersisted: true,
-        recoveryIdentity: entry.recoveryIdentity,
-        paymentIdentifier: entry.paymentIdentifier,
-        requestDigest: entry.requestDigest,
-        authorizationDigest: entry.authorizationDigest,
-        reservedAmountMicroUnits: entry.reservedAmountMicroUnits,
-        resolverEndpoint: entry.resolverEndpoint,
-        priorLedgerState: entry.state,
-        confirmedReceiptPresent: entry.confirmedReceipt !== null,
-        priorAccountedSpendCount: entry.accountedSpendCount,
-        callerEntitled: true,
-        validBeforeExpiredByClockOnly: probeResult.validBeforeExpiredByClockOnly,
-        boundAuthorization: entry.boundAuthorization,
-        resolverResponse: probeResult.resolverResponse,
-        eip3009Fixture: probeResult.eip3009Fixture,
+        // Authoritative terminal proven_not_settled: short-circuit without calling probe or re-locking!
+        if (entry.state === 'proven_not_settled' || entry.budgetState === 'released_proven_not_settled') {
+          const res = evaluateClientRecoveryLedgerTransition({
+            preTransmitPersisted: true,
+            recoveryIdentity: entry.recoveryIdentity,
+            paymentIdentifier: entry.paymentIdentifier,
+            requestDigest: entry.requestDigest,
+            authorizationDigest: entry.authorizationDigest,
+            reservedAmountMicroUnits: entry.reservedAmountMicroUnits,
+            resolverEndpoint: entry.resolverEndpoint,
+            priorLedgerState: 'proven_not_settled',
+            priorDeliveryState: 'none',
+            confirmedReceiptPresent: false,
+            priorAccountedSpendCount: 0,
+            callerEntitled: true,
+            boundAuthorization: entry.boundAuthorization,
+          });
+          entry.state = 'proven_not_settled';
+          entry.budgetState = 'released_proven_not_settled';
+          entry.accountedSpendCount = 0;
+          entry.deliveryState = 'none';
+          entry.reconciliationCount += 1;
+          this.writeSnapshotLocked(fresh);
+          this.snapshot = fresh;
+          return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
+        }
+
+        // Receipt-first for previously settled entry: apply confirmed receipt WITHOUT calling resolver
+        // unless caller explicitly opts into an undelivered-artifact fetch!
+        const isAlreadySettled = entry.state === 'settled' || entry.confirmedReceipt !== null;
+        if (isAlreadySettled && (!options.allowSettledDeliveryProbe || entry.deliveryState === 'delivered')) {
+          const res = evaluateClientRecoveryLedgerTransition({
+            preTransmitPersisted: true,
+            recoveryIdentity: entry.recoveryIdentity,
+            paymentIdentifier: entry.paymentIdentifier,
+            requestDigest: entry.requestDigest,
+            authorizationDigest: entry.authorizationDigest,
+            reservedAmountMicroUnits: entry.reservedAmountMicroUnits,
+            resolverEndpoint: entry.resolverEndpoint,
+            priorLedgerState: 'settled',
+            priorDeliveryState: entry.deliveryState,
+            confirmedReceiptPresent: true,
+            priorAccountedSpendCount: entry.accountedSpendCount,
+            callerEntitled: true,
+            boundAuthorization: entry.boundAuthorization,
+          });
+          entry.state = 'settled';
+          entry.budgetState = 'converted_to_spend';
+          entry.accountedSpendCount = 1;
+          entry.reconciliationCount += 1;
+          this.writeSnapshotLocked(fresh);
+          this.snapshot = fresh;
+          return { shortCircuit: res as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
+        }
+
+        this.snapshot = fresh;
+        return { shortCircuit: null as ClientLedgerTransitionResult | null, entrySnapshot: { ...entry } };
       });
 
-      entry.reconciliationCount += 1;
-      if (res.settlementVerdict === 'settled') {
-        entry.state = 'settled';
-        entry.budgetState = 'converted_to_spend';
-        entry.accountedSpendCount = 1;
-        if (!entry.confirmedReceipt) {
-          entry.confirmedReceipt = {
-            verifiedAtSec: probeResult.nowSec ?? 1798150000,
-            source: probeResult.eip3009Fixture ? 'eip3009_chain' : 'authenticated_resolver',
-          };
-        }
-        if (entry.deliveryState !== 'delivered') {
-          entry.deliveryState = res.deliveryState;
-        }
-      } else if (res.settlementVerdict === 'proven_not_settled') {
-        entry.state = 'proven_not_settled';
-        entry.budgetState = 'released_proven_not_settled';
-        entry.accountedSpendCount = 0;
-        entry.deliveryState = 'none';
-      } else {
-        entry.state = 'could_not_check';
-        entry.budgetState = 'locked_pending';
-        entry.accountedSpendCount = 0;
+      if (preCheck.shortCircuit !== null) {
+        return preCheck.shortCircuit;
       }
-      this.flush();
-      return res;
+
+      // Phase 2: External probe outside the file lock so distinct payments can probe concurrently.
+      // Catch thrown network/timeout failures so confirmed settlement or terminal states are NEVER broken!
+      let probeResult: {
+        resolverResponse?: ClientLedgerTransitionInput['resolverResponse'];
+        eip3009Fixture?: Eip3009Fixture | null;
+        validBeforeExpiredByClockOnly?: boolean;
+        nowSec?: number;
+      };
+      try {
+        probeResult = await probe();
+      } catch {
+        probeResult = {
+          resolverResponse: {
+            queriedEndpoint: preCheck.entrySnapshot.resolverEndpoint,
+            authenticatedForCaller: false,
+            httpStatus: 503,
+            transportError: 'timeout',
+          },
+        };
+      }
+
+      // Phase 3: Serialized atomic Read-Modify-Write commit under cross-process lock.
+      // Reload fresh snapshot from disk so concurrent distinct payments/instances NEVER clobber each other!
+      return withLedgerFileLockSync(this.filePath, () => {
+        const fresh = this.readSnapshotLocked();
+        const entry = fresh.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
+        assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
+
+        const res = evaluateClientRecoveryLedgerTransition({
+          preTransmitPersisted: true,
+          recoveryIdentity: entry.recoveryIdentity,
+          paymentIdentifier: entry.paymentIdentifier,
+          requestDigest: entry.requestDigest,
+          authorizationDigest: entry.authorizationDigest,
+          reservedAmountMicroUnits: entry.reservedAmountMicroUnits,
+          resolverEndpoint: entry.resolverEndpoint,
+          priorLedgerState: entry.state,
+          priorDeliveryState: entry.deliveryState,
+          confirmedReceiptPresent: entry.confirmedReceipt !== null,
+          priorAccountedSpendCount: entry.accountedSpendCount,
+          callerEntitled: true,
+          validBeforeExpiredByClockOnly: probeResult.validBeforeExpiredByClockOnly,
+          boundAuthorization: entry.boundAuthorization,
+          resolverResponse: probeResult.resolverResponse,
+          eip3009Fixture: probeResult.eip3009Fixture,
+        });
+
+        const explicitVerifiedAtSec =
+          typeof probeResult.nowSec === 'number' && Number.isInteger(probeResult.nowSec) && probeResult.nowSec > 0
+            ? probeResult.nowSec
+            : null;
+
+        entry.reconciliationCount += 1;
+        if (res.settlementVerdict === 'settled') {
+          entry.state = 'settled';
+          entry.budgetState = 'converted_to_spend';
+          entry.accountedSpendCount = 1;
+          if (!entry.confirmedReceipt) {
+            entry.confirmedReceipt = {
+              verifiedAtSec: explicitVerifiedAtSec,
+              source: res.authoritativeSource,
+            };
+          }
+          if (entry.deliveryState !== 'delivered') {
+            entry.deliveryState = res.deliveryState;
+          }
+        } else if (res.settlementVerdict === 'proven_not_settled') {
+          entry.state = 'proven_not_settled';
+          entry.budgetState = 'released_proven_not_settled';
+          entry.accountedSpendCount = 0;
+          entry.deliveryState = 'none';
+          if (!entry.nonSettlementProof) {
+            entry.nonSettlementProof = {
+              verifiedAtSec: explicitVerifiedAtSec,
+              source: res.authoritativeSource,
+            };
+          }
+        } else if (entry.state !== 'settled' && entry.state !== 'proven_not_settled') {
+          entry.state = 'could_not_check';
+          entry.budgetState = 'locked_pending';
+          entry.accountedSpendCount = 0;
+        }
+        this.writeSnapshotLocked(fresh);
+        this.snapshot = fresh;
+        return res;
+      });
     })();
-    this.inflightByPaymentId.set(paymentIdentifier, run);
+    CLIENT_LEDGER_INFLIGHT_BY_KEY.set(flightKey, run);
     try {
       return await run;
     } finally {
-      this.inflightByPaymentId.delete(paymentIdentifier);
+      CLIENT_LEDGER_INFLIGHT_BY_KEY.delete(flightKey);
     }
   }
 }
 
 // Child-process CLI entry point for real cross-process journal restart verification (V6-11 / V6-13 / V6-14 / V6-15)
 const isDirect = process.argv[1]?.replace(/\\/g, '/').endsWith('x402-recovery-v6-engine.ts');
-if (isDirect && process.argv.includes('--reload-client-ledger')) {
+if (isDirect && process.argv.includes('--begin-pending-client-ledger')) {
+  const ledgerPath = process.argv[process.argv.indexOf('--begin-pending-client-ledger') + 1];
+  const reqJson = process.argv[process.argv.indexOf('--entry-json') + 1];
+  assert.ok(ledgerPath && reqJson, 'Missing required begin-pending client-ledger args');
+  const params = JSON.parse(readFileSync(reqJson, 'utf8')) as Parameters<DurableClientRecoveryLedger['beginPendingPayment']>[0];
+  const ledger = new DurableClientRecoveryLedger(ledgerPath);
+  try {
+    const entry = ledger.beginPendingPayment(params);
+    const budget = ledger.getBudgetSummary();
+    process.stdout.write(
+      JSON.stringify({
+        pid: process.pid,
+        ok: true,
+        entry,
+        budget: {
+          total: budget.total.toString(),
+          locked: budget.locked.toString(),
+          spent: budget.spent.toString(),
+          available: budget.available.toString(),
+        },
+      }),
+    );
+  } catch (err) {
+    process.stdout.write(
+      JSON.stringify({
+        pid: process.pid,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+} else if (isDirect && process.argv.includes('--reload-client-ledger')) {
   const ledgerPath = process.argv[process.argv.indexOf('--reload-client-ledger') + 1];
   const paymentId = process.argv[process.argv.indexOf('--payment-id') + 1];
   const probeJson = process.argv[process.argv.indexOf('--probe-json') + 1];
@@ -5523,14 +5876,33 @@ if (isDirect && process.argv.includes('--reload-client-ledger')) {
     eip3009Fixture?: Eip3009Fixture | null;
     validBeforeExpiredByClockOnly?: boolean;
     nowSec?: number;
+    allowSettledDeliveryProbe?: boolean;
+    throwMessage?: string;
+    delayMs?: number;
   };
   const ledger = new DurableClientRecoveryLedger(ledgerPath);
-  const result = await ledger.reconcile(paymentId, async () => probePayload);
+  let probeCalled = false;
+  const result = await ledger.reconcile(
+    paymentId,
+    async () => {
+      probeCalled = true;
+      if (typeof probePayload.delayMs === 'number' && probePayload.delayMs > 0) {
+        await new Promise((r) => setTimeout(r, probePayload.delayMs));
+      }
+      if (probePayload.throwMessage) {
+        throw new Error(probePayload.throwMessage);
+      }
+      return probePayload;
+    },
+    { allowSettledDeliveryProbe: probePayload.allowSettledDeliveryProbe === true },
+  );
+  ledger.reloadFromDisk();
   const entry = ledger.snapshot.entries.find((e) => e.paymentIdentifier === paymentId)!;
   const budget = ledger.getBudgetSummary();
   process.stdout.write(
     JSON.stringify({
       pid: process.pid,
+      probeCalled,
       result,
       entry,
       budget: {

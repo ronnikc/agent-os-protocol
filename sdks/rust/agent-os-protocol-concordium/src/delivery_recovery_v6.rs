@@ -2768,7 +2768,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         assert_eq!(live_manifest["claimSeparation"][false_flag].as_bool(), Some(false));
     }
 
-    // 6m. Proposed client-side durable recovery ledger profile (34 portable state-transition & negative-control cases) in Rust
+    // 6m. Proposed client-side durable recovery ledger profile (42 portable state-transition & negative-control cases) in Rust
     let is_trusted_resolver_endpoint = |s: &str| -> bool {
         let t = s.trim();
         if let Some(rest) = t.strip_prefix("https://") {
@@ -2798,10 +2798,40 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             && (b'1'..=b'9').contains(&t.as_bytes()[0])
             && t.bytes().all(|b| b.is_ascii_digit())
     };
+    let is_equiv_tx_ref = |s: &str| -> bool { is_hex64_v6(s) || parse_ccd_tx_ref_network(s).is_some() };
+    let has_auth_payment_assoc = |r: &Value, pay_id: &str, req_dig: &str, auth_dig: &str| -> bool {
+        if r.get("paymentIdentifier").and_then(|v| v.as_str()) != Some(pay_id)
+            || r.get("requestDigest").and_then(|v| v.as_str()) != Some(req_dig)
+        {
+            return false;
+        }
+        if let Some(raw_ra) = r.get("authorizationDigest") {
+            if !raw_ra.is_null() {
+                return raw_ra
+                    .as_str()
+                    .map(|s| is_sha_digest(s) && s == auth_dig)
+                    .unwrap_or(false);
+            }
+        }
+        let Some(proof) = r.get("equivalentPaymentProof").filter(|v| v.is_object()) else {
+            return false;
+        };
+        matches!(
+            proof.get("kind").and_then(|v| v.as_str()),
+            Some("signed_settlement_receipt") | Some("finalized_tx_binding")
+        ) && proof.get("verifiedForCaller").and_then(|v| v.as_bool()) == Some(true)
+            && proof.get("paymentIdentifier").and_then(|v| v.as_str()) == Some(pay_id)
+            && proof.get("requestDigest").and_then(|v| v.as_str()) == Some(req_dig)
+            && proof
+                .get("txRef")
+                .and_then(|v| v.as_str())
+                .map(is_equiv_tx_ref)
+                .unwrap_or(false)
+    };
     let cl_prof = &pack["clientRecoveryLedgerProfile"];
     assert_eq!(cl_prof["executionMode"].as_str(), Some("synthetic-model"));
     let cl_cases = cl_prof["cases"].as_array().unwrap();
-    assert_eq!(cl_cases.len(), 34);
+    assert_eq!(cl_cases.len(), 42);
     for sc in cl_cases {
         let id = sc["id"].as_str().unwrap();
         let g = &sc["given"];
@@ -2815,6 +2845,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         let amt_str = g.get("reservedAmountMicroUnits").and_then(|v| v.as_str()).unwrap_or("");
         let res_ep = g.get("resolverEndpoint").and_then(|v| v.as_str()).unwrap_or("");
         let prior_state = g.get("priorLedgerState").and_then(|v| v.as_str()).unwrap_or("");
+        let prior_deliv_state = g.get("priorDeliveryState").and_then(|v| v.as_str()).unwrap_or("");
         let conf_rec = g.get("confirmedReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
         let caller_ent = g.get("callerEntitled").and_then(|v| v.as_bool());
         let res_resp = g.get("resolverResponse").filter(|v| v.is_object());
@@ -2836,6 +2867,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         let mut budget_action = "keep_locked";
         let mut budget_released = false;
         let mut spend_count = 0i64;
+        let mut auth_source = "none";
 
         if !pre_complete {
             tx_permitted = false;
@@ -2849,6 +2881,16 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             }
             deliv_state = "none";
             budget_action = "keep_locked";
+        } else if prior_state == "proven_not_settled" {
+            receipt_first = true;
+            downgrade_prev =
+                res_resp.is_some() || g.get("eip3009Fixture").map(|v| !v.is_null()).unwrap_or(false);
+            verdict = "proven_not_settled";
+            deliv_state = "none";
+            budget_action = "keep_released_once";
+            budget_released = false;
+            spend_count = 0;
+            auth_source = "persisted_non_settlement_proof";
         } else if prior_state == "settled" || conf_rec {
             receipt_first = true;
             let mut later_uncertain = false;
@@ -2867,18 +2909,10 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 }
                 let q_ep = r.get("queriedEndpoint").and_then(|v| v.as_str()).unwrap_or("");
                 let authed = r.get("authenticatedForCaller").and_then(|v| v.as_bool()) == Some(true);
-                let r_pid = r.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
-                let r_req = r.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
-                let r_auth_ok = match r.get("authorizationDigest") {
-                    None | Some(Value::Null) => true,
-                    Some(v) => v.as_str() == Some(auth_dig),
-                };
                 if te.is_empty()
                     && q_ep.trim() == res_ep.trim()
                     && authed
-                    && r_pid == pay_id
-                    && r_req == req_dig
-                    && r_auth_ok
+                    && has_auth_payment_assoc(r, pay_id, req_dig, auth_dig)
                     && st == Some(200)
                     && matches!(cd, "" | "stored_answer")
                     && matches!(rsn, "" | "stored_answer" | "replayed_stored_artifact")
@@ -2888,9 +2922,14 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             }
             downgrade_prev = later_uncertain;
             verdict = "settled";
-            deliv_state = if verified_deliv_200 { "delivered" } else { "delivery_unavailable" };
+            deliv_state = if prior_deliv_state == "delivered" || verified_deliv_200 {
+                "delivered"
+            } else {
+                "delivery_unavailable"
+            };
             budget_action = "keep_accounted_spend_once";
             spend_count = 1;
+            auth_source = "persisted_receipt";
         } else {
             let mut res_verdict: Option<&'static str> = None;
             let mut res_deliv = "unknown";
@@ -2901,14 +2940,8 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 let st = r.get("httpStatus").and_then(|v| v.as_i64());
                 let cd = r.get("code").and_then(|v| v.as_str()).unwrap_or("");
                 let rsn = r.get("reason").and_then(|v| v.as_str()).unwrap_or("");
-                let r_pid = r.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
-                let r_req = r.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
-                let r_auth_ok = match r.get("authorizationDigest") {
-                    None | Some(Value::Null) => true,
-                    Some(v) => v.as_str() == Some(auth_dig),
-                };
                 let ep_match = q_ep.trim() == res_ep.trim();
-                let bind_match = r_pid == pay_id && r_req == req_dig && r_auth_ok;
+                let bind_match = has_auth_payment_assoc(r, pay_id, req_dig, auth_dig);
 
                 if !ep_match || !te.is_empty() || !authed {
                     res_verdict = Some("could_not_check");
@@ -2983,18 +3016,27 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
                 budget_action = "keep_locked";
                 budget_released = false;
                 spend_count = 0;
+                auth_source = "none";
             } else if chain_verdict == Some("proven_not_settled") {
                 verdict = "proven_not_settled";
                 deliv_state = "none";
                 budget_action = "release_reservation";
                 budget_released = true;
                 spend_count = 0;
+                auth_source = "eip3009_chain";
             } else if chain_verdict == Some("settled") || res_verdict == Some("settled") {
                 verdict = "settled";
                 deliv_state = if res_verdict == Some("settled") { res_deliv } else { "delivery_unavailable" };
                 budget_action = "convert_to_spend_once";
                 budget_released = false;
                 spend_count = 1;
+                auth_source = if chain_verdict == Some("settled") && res_verdict == Some("settled") {
+                    "resolver_and_eip3009_chain"
+                } else if chain_verdict == Some("settled") {
+                    "eip3009_chain"
+                } else {
+                    "authenticated_resolver"
+                };
             }
         }
 
@@ -3007,6 +3049,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         if let Some(w) = e.get("budgetAction").and_then(|v| v.as_str()) { assert_eq!(budget_action, w, "clientLedger {}", id); }
         if let Some(w) = e.get("budgetHeadroomReleased").and_then(|v| v.as_bool()) { assert_eq!(budget_released, w, "clientLedger {}", id); }
         if let Some(w) = e.get("accountedSpendCount").and_then(|v| v.as_i64()) { assert_eq!(spend_count, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("authoritativeSource").and_then(|v| v.as_str()) { assert_eq!(auth_source, w, "clientLedger {}", id); }
         if let Some(w) = e.get("autoRepayAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
         if let Some(w) = e.get("freshAuthorizationAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
         if let Some(w) = e.get("duplicateExecutionAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }

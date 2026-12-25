@@ -19,7 +19,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -311,7 +311,7 @@ assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 1
 assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
 assert.equal(pack.transportParityScenarios.cases.length, 31, 'Expected 31 transport parity cases (HTTP/MCP/MPP/A2A)');
 assert.equal(pack.concordiumPreFinality402Exception.cases.length, 16, 'Expected 16 Concordium pre-finality 402 exception cases');
-assert.equal(pack.clientRecoveryLedgerProfile.cases.length, 34, 'Expected 34 client-side durable recovery ledger cases');
+assert.equal(pack.clientRecoveryLedgerProfile.cases.length, 42, 'Expected 42 client-side durable recovery ledger cases');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -540,9 +540,13 @@ function runChildClientLedgerReload(
     eip3009Fixture?: Eip3009Fixture | null;
     validBeforeExpiredByClockOnly?: boolean;
     nowSec?: number;
+    allowSettledDeliveryProbe?: boolean;
+    throwMessage?: string;
+    delayMs?: number;
   },
 ): {
   pid: number;
+  probeCalled: boolean;
   result: ReturnType<typeof evaluateClientRecoveryLedgerTransition>;
   entry: {
     state: string;
@@ -550,6 +554,8 @@ function runChildClientLedgerReload(
     budgetState: string;
     accountedSpendCount: number;
     reconciliationCount: number;
+    confirmedReceipt: { verifiedAtSec: number | null; source: string } | null;
+    nonSettlementProof?: { verifiedAtSec: number | null; source: string } | null;
   };
   budget: { total: string; locked: string; spent: string; available: string };
 } {
@@ -573,6 +579,88 @@ function runChildClientLedgerReload(
   const parsed = JSON.parse(out.trim());
   assert.notEqual(parsed.pid, process.pid, 'Client ledger restart MUST execute in an independent child OS process');
   return parsed;
+}
+
+function runChildClientLedgerReloadAsync(
+  ledgerPath: string,
+  paymentId: string,
+  probePayload: {
+    resolverResponse?: ClientLedgerTransitionInput['resolverResponse'];
+    eip3009Fixture?: Eip3009Fixture | null;
+    validBeforeExpiredByClockOnly?: boolean;
+    nowSec?: number;
+    allowSettledDeliveryProbe?: boolean;
+    throwMessage?: string;
+    delayMs?: number;
+  },
+): Promise<ReturnType<typeof runChildClientLedgerReload>> {
+  const probePath = join(TEMP_ROOT, `client-probe-async-${++journalSeq}.json`);
+  writeFileSync(probePath, JSON.stringify(probePayload), 'utf8');
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        ENGINE_SCRIPT_PATH,
+        '--reload-client-ledger',
+        ledgerPath,
+        '--payment-id',
+        paymentId,
+        '--probe-json',
+        probePath,
+      ],
+      { encoding: 'utf8', timeout: 25000 },
+      (err, stdout) => {
+        if (err) return reject(err);
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          assert.notEqual(parsed.pid, process.pid, 'Async child ledger reload MUST run in independent OS process');
+          resolve(parsed);
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      },
+    );
+  });
+}
+
+function runChildClientLedgerBeginPendingAsync(
+  ledgerPath: string,
+  entryPayload: Parameters<DurableClientRecoveryLedger['beginPendingPayment']>[0],
+): Promise<{
+  pid: number;
+  ok: boolean;
+  error?: string;
+  budget?: { total: string; locked: string; spent: string; available: string };
+}> {
+  const entryPath = join(TEMP_ROOT, `client-begin-async-${++journalSeq}.json`);
+  writeFileSync(entryPath, JSON.stringify(entryPayload), 'utf8');
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        ENGINE_SCRIPT_PATH,
+        '--begin-pending-client-ledger',
+        ledgerPath,
+        '--entry-json',
+        entryPath,
+      ],
+      { encoding: 'utf8', timeout: 25000 },
+      (err, stdout) => {
+        if (err) return reject(err);
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          assert.notEqual(parsed.pid, process.pid, 'Async child beginPending MUST run in independent OS process');
+          resolve(parsed);
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      },
+    );
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3859,6 +3947,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         (e.budgetAction !== undefined && res.budgetAction !== e.budgetAction) ||
         (e.budgetHeadroomReleased !== undefined && res.budgetHeadroomReleased !== e.budgetHeadroomReleased) ||
         (e.accountedSpendCount !== undefined && res.accountedSpendCount !== e.accountedSpendCount) ||
+        (e.authoritativeSource !== undefined && res.authoritativeSource !== e.authoritativeSource) ||
         (e.autoRepayAllowed !== undefined && res.autoRepayAllowed !== e.autoRepayAllowed) ||
         (e.freshAuthorizationAllowed !== undefined && res.freshAuthorizationAllowed !== e.freshAuthorizationAllowed) ||
         (e.duplicateExecutionAllowed !== undefined && res.duplicateExecutionAllowed !== e.duplicateExecutionAllowed)
@@ -3933,8 +4022,24 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         clDisc.push(`Child 2 already_paid settlement failed: ${JSON.stringify(c2)}`);
       }
 
-      // Child 3: later resolver returns bare 404 -> receipt-first NEVER downgrades settled or double-counts spend!
+      // Child 3a: default receipt-first restart on settled pid1 MUST NOT call resolver at all!
+      const c3a = runChildClientLedgerReload(ledgerPath, pid1, {
+        throwMessage: 'ETIMEDOUT_MUST_NOT_BE_CALLED',
+      });
+      if (
+        c3a.probeCalled !== false ||
+        !c3a.result.receiptFirstApplied ||
+        c3a.result.settlementVerdict !== 'settled' ||
+        c3a.result.authoritativeSource !== 'persisted_receipt' ||
+        c3a.entry.accountedSpendCount !== 1 ||
+        c3a.budget.spent !== '10000'
+      ) {
+        clDisc.push(`Child 3a default receipt-first short-circuit failed: ${JSON.stringify(c3a)}`);
+      }
+
+      // Child 3b: explicit delivery fetch probe returning 404 or throwing ETIMEDOUT NEVER downgrades settled or propagates error!
       const c3 = runChildClientLedgerReload(ledgerPath, pid1, {
+        allowSettledDeliveryProbe: true,
         resolverResponse: {
           queriedEndpoint: resolverUrl,
           authenticatedForCaller: true,
@@ -3943,14 +4048,25 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
           reason: null,
         },
       });
+      const c3Throw = runChildClientLedgerReload(ledgerPath, pid1, {
+        allowSettledDeliveryProbe: true,
+        throwMessage: 'ETIMEDOUT_SIMULATED_RESOLVER_FAILURE',
+      });
       if (
+        !c3.probeCalled ||
         !c3.result.receiptFirstApplied ||
         !c3.result.downgradePrevented ||
         c3.result.settlementVerdict !== 'settled' ||
         c3.entry.accountedSpendCount !== 1 ||
-        c3.budget.spent !== '10000'
+        c3.budget.spent !== '10000' ||
+        !c3Throw.probeCalled ||
+        !c3Throw.result.receiptFirstApplied ||
+        !c3Throw.result.downgradePrevented ||
+        c3Throw.result.settlementVerdict !== 'settled' ||
+        c3Throw.entry.accountedSpendCount !== 1 ||
+        c3Throw.budget.spent !== '10000'
       ) {
-        clDisc.push(`Child 3 receipt-first no-downgrade failed: ${JSON.stringify(c3)}`);
+        clDisc.push(`Child 3b receipt-first delivery-probe no-downgrade/no-throw failed: c3=${JSON.stringify(c3)} c3Throw=${JSON.stringify(c3Throw)}`);
       }
 
       // Entry #2: retention_expired keeps budget locked -> finalized EIP-3009 authorizationState=false past validBefore releases budget
@@ -4177,13 +4293,404 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }
     }
 
+    // Astra Finding 1A/1B/1C: Concurrent distinct payments, stale independently opened writers, & real parallel child OS processes
+    {
+      const multiPath = join(TEMP_ROOT, `client-ledger-multi-${++journalSeq}.json`);
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const l1 = new DurableClientRecoveryLedger(multiPath, '20000');
+      const l2 = new DurableClientRecoveryLedger(multiPath, '20000'); // independent stale instance
+      const payA = 'pay_v6_client_multi_A001';
+      const payB = 'pay_v6_client_multi_B002';
+      const payC = 'pay_v6_client_multi_C003';
+      const authA = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const authB = 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      const authC = 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+
+      // Stale writers MUST serialize and preserve each other's reservations + enforce budget cap!
+      l1.beginPendingPayment({
+        paymentIdentifier: payA,
+        operationId: 'op_multi_A',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: authA,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      l2.beginPendingPayment({
+        paymentIdentifier: payB,
+        operationId: 'op_multi_B',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: authB,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      let overBudgetBlocked = false;
+      try {
+        l1.beginPendingPayment({
+          paymentIdentifier: payC,
+          operationId: 'op_multi_C',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: authC,
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch {
+        overBudgetBlocked = true;
+      }
+      const freshBeforeConc = new DurableClientRecoveryLedger(multiPath);
+      const bBefore = freshBeforeConc.getBudgetSummary();
+      if (
+        !overBudgetBlocked ||
+        freshBeforeConc.snapshot.entries.length !== 2 ||
+        bBefore.locked !== 20000n ||
+        bBefore.available !== 0n
+      ) {
+        clDisc.push(`Finding 1B stale-writer protection failed: overBudget=${overBudgetBlocked} entries=${freshBeforeConc.snapshot.entries.length} locked=${bBefore.locked}`);
+      }
+
+      // Concurrent distinct payment reconciliation with overlapping barrier on same instance
+      let aEntered!: () => void;
+      let bEntered!: () => void;
+      const aReady = new Promise<void>((r) => { aEntered = r; });
+      const bReady = new Promise<void>((r) => { bEntered = r; });
+      const [resA, resB] = await Promise.all([
+        l1.reconcile(payA, async () => {
+          aEntered();
+          await bReady;
+          return {
+            resolverResponse: {
+              queriedEndpoint: resolverUrl,
+              authenticatedForCaller: true,
+              httpStatus: 200,
+              code: null,
+              reason: 'stored_answer',
+              paymentIdentifier: payA,
+              requestDigest: baseComputed.requestDigest,
+              authorizationDigest: authA,
+            },
+          };
+        }),
+        l1.reconcile(payB, async () => {
+          bEntered();
+          await aReady;
+          return {
+            resolverResponse: {
+              queriedEndpoint: resolverUrl,
+              authenticatedForCaller: true,
+              httpStatus: 200,
+              code: null,
+              reason: 'stored_answer',
+              paymentIdentifier: payB,
+              requestDigest: baseComputed.requestDigest,
+              authorizationDigest: authB,
+            },
+          };
+        }),
+      ]);
+      const reopenedAfterConc = new DurableClientRecoveryLedger(multiPath);
+      const eA = reopenedAfterConc.snapshot.entries.find((e) => e.paymentIdentifier === payA);
+      const eB = reopenedAfterConc.snapshot.entries.find((e) => e.paymentIdentifier === payB);
+      const bAfterConc = reopenedAfterConc.getBudgetSummary();
+      if (
+        resA.settlementVerdict !== 'settled' ||
+        resB.settlementVerdict !== 'settled' ||
+        eA?.state !== 'settled' ||
+        eB?.state !== 'settled' ||
+        bAfterConc.locked !== 0n ||
+        bAfterConc.spent !== 20000n ||
+        bAfterConc.available !== 0n
+      ) {
+        clDisc.push(`Finding 1A concurrent distinct payment persistence lost update: eA=${eA?.state} eB=${eB?.state} spent=${bAfterConc.spent}`);
+      }
+
+      // Real parallel child OS processes: 3 competing beginPendingPayment against 20000 total + 2 parallel distinct-payment reconciles
+      const procPath = join(TEMP_ROOT, `client-ledger-proc-${++journalSeq}.json`);
+      new DurableClientRecoveryLedger(procPath, '20000');
+      const procIds = ['pay_v6_proc_conc_001', 'pay_v6_proc_conc_002', 'pay_v6_proc_conc_003'];
+      const procAuths = [
+        'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+        'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+        'sha256:3333333333333333333333333333333333333333333333333333333333333333',
+      ];
+      const beginResults = await Promise.all(
+        procIds.map((pid, idx) =>
+          runChildClientLedgerBeginPendingAsync(procPath, {
+            paymentIdentifier: pid,
+            operationId: `op_proc_${idx}`,
+            recoveryIdentity: 'buyer-alpha@tenant:alpha',
+            requestDigest: baseComputed.requestDigest,
+            authorizationDigest: procAuths[idx]!,
+            boundAuthorization: null,
+            reservedAmountMicroUnits: '10000',
+            resolverEndpoint: resolverUrl,
+          }),
+        ),
+      );
+      const succeededBegins = beginResults.filter((r) => r.ok);
+      const failedBegins = beginResults.filter((r) => !r.ok);
+      const afterProcBegin = new DurableClientRecoveryLedger(procPath);
+      const winningEntries = afterProcBegin.snapshot.entries;
+      if (
+        succeededBegins.length !== 2 ||
+        failedBegins.length !== 1 ||
+        winningEntries.length !== 2 ||
+        afterProcBegin.getBudgetSummary().locked !== 20000n ||
+        afterProcBegin.getBudgetSummary().available !== 0n
+      ) {
+        clDisc.push(`Finding 1C parallel child beginPending race failed: ok=${succeededBegins.length} fail=${failedBegins.length} entries=${winningEntries.length}`);
+      } else {
+        const [cr1, cr2] = await Promise.all(
+          winningEntries.map((ent) =>
+            runChildClientLedgerReloadAsync(procPath, ent.paymentIdentifier, {
+              delayMs: 50,
+              resolverResponse: {
+                queriedEndpoint: resolverUrl,
+                authenticatedForCaller: true,
+                httpStatus: 200,
+                code: null,
+                reason: 'stored_answer',
+                paymentIdentifier: ent.paymentIdentifier,
+                requestDigest: ent.requestDigest,
+                authorizationDigest: ent.authorizationDigest,
+              },
+            }),
+          ),
+        );
+        const afterProcRec = new DurableClientRecoveryLedger(procPath);
+        const procSum = afterProcRec.getBudgetSummary();
+        if (
+          cr1.result.settlementVerdict !== 'settled' ||
+          cr2.result.settlementVerdict !== 'settled' ||
+          !afterProcRec.snapshot.entries.every((e) => e.state === 'settled' && e.accountedSpendCount === 1) ||
+          procSum.locked !== 0n ||
+          procSum.spent !== 20000n ||
+          procSum.available !== 0n
+        ) {
+          clDisc.push(`Finding 1C parallel child distinct-payment reconcile lost update: spent=${procSum.spent} locked=${procSum.locked}`);
+        }
+      }
+    }
+
+    // Astra Finding 2: Terminal proven_not_settled MUST NEVER re-lock released funds or produce negative headroom!
+    {
+      const termPath = join(TEMP_ROOT, `client-ledger-term-${++journalSeq}.json`);
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const termLedger = new DurableClientRecoveryLedger(termPath, '10000');
+      const pidOrig = 'pay_v6_terminal_orig_001';
+      const pidSecond = 'pay_v6_terminal_next_002';
+      const expCase = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-eip3009-finalized-false-past-valid-before-proven-not-settled',
+      )!;
+      termLedger.beginPendingPayment({
+        paymentIdentifier: pidOrig,
+        operationId: 'op_term_orig',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        boundAuthorization: { ...expCase.given.boundAuthorization! },
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      const rNotSettled = await termLedger.reconcile(pidOrig, async () => ({
+        eip3009Fixture: expCase.given.eip3009Fixture,
+      }));
+      // Reserve the released 10000 for a second purchase (total budget is ONLY 10000!)
+      termLedger.beginPendingPayment({
+        paymentIdentifier: pidSecond,
+        operationId: 'op_term_second',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      // Subsequent timeout reconciliation on pidOrig (in-process AND across child OS process restart) MUST keep pidOrig released!
+      let origProbeCalls = 0;
+      const rAfterTimeout = await termLedger.reconcile(pidOrig, async () => {
+        origProbeCalls += 1;
+        throw new Error('ETIMEDOUT');
+      });
+      const cTermRestart = runChildClientLedgerReload(termPath, pidOrig, {
+        throwMessage: 'ETIMEDOUT_AFTER_RELEASE',
+      });
+      const reopenedTerm = new DurableClientRecoveryLedger(termPath);
+      const termSum = reopenedTerm.getBudgetSummary();
+      const origEntry = reopenedTerm.snapshot.entries.find((e) => e.paymentIdentifier === pidOrig);
+      if (
+        rNotSettled.settlementVerdict !== 'proven_not_settled' ||
+        !rNotSettled.budgetHeadroomReleased ||
+        origProbeCalls !== 0 ||
+        rAfterTimeout.settlementVerdict !== 'proven_not_settled' ||
+        rAfterTimeout.budgetAction !== 'keep_released_once' ||
+        rAfterTimeout.budgetHeadroomReleased !== false ||
+        cTermRestart.probeCalled !== false ||
+        cTermRestart.result.settlementVerdict !== 'proven_not_settled' ||
+        cTermRestart.result.budgetAction !== 'keep_released_once' ||
+        origEntry?.state !== 'proven_not_settled' ||
+        origEntry?.budgetState !== 'released_proven_not_settled' ||
+        origEntry?.nonSettlementProof?.source !== 'eip3009_chain' ||
+        origEntry?.nonSettlementProof?.verifiedAtSec !== null ||
+        termSum.locked !== 10000n ||
+        termSum.spent !== 0n ||
+        termSum.available !== 0n
+      ) {
+        clDisc.push(`Finding 2 terminal proven_not_settled accounting failed: probeCalls=${origProbeCalls} locked=${termSum.locked} avail=${termSum.available} orig=${JSON.stringify(origEntry)}`);
+      }
+    }
+
+    // Astra Finding 3 & 4: Authoritative provenance source, zero fabricated timestamp, receipt-first zero-probe/no-throw,
+    // empty recoveryIdentity rejection in beginPendingPayment, and resolver 200 missing authorizationDigest rejection
+    {
+      const provPath = join(TEMP_ROOT, `client-ledger-prov-${++journalSeq}.json`);
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const provLedger = new DurableClientRecoveryLedger(provPath, '50000');
+      const pidProv = 'pay_v6_prov_binding_001';
+      const pidNoAuth = 'pay_v6_no_auth_dig_002';
+
+      // Finding 4A: beginPendingPayment MUST reject empty/whitespace recoveryIdentity and empty operationId
+      for (const badRecId of ['', '   ']) {
+        let rejected = false;
+        try {
+          provLedger.beginPendingPayment({
+            paymentIdentifier: 'pay_v6_bad_recid_001',
+            operationId: 'op_bad_recid',
+            recoveryIdentity: badRecId,
+            requestDigest: baseComputed.requestDigest,
+            authorizationDigest: ORIGINAL_AUTH_DIGEST,
+            boundAuthorization: null,
+            reservedAmountMicroUnits: '10000',
+            resolverEndpoint: resolverUrl,
+          });
+        } catch {
+          rejected = true;
+        }
+        if (!rejected) {
+          clDisc.push(`Finding 4A beginPendingPayment accepted invalid recoveryIdentity=${JSON.stringify(badRecId)}`);
+        }
+      }
+      let badOpRejected = false;
+      try {
+        provLedger.beginPendingPayment({
+          paymentIdentifier: 'pay_v6_bad_opid_001',
+          operationId: '   ',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch {
+        badOpRejected = true;
+      }
+      if (!badOpRejected) {
+        clDisc.push('Finding 4A beginPendingPayment accepted empty operationId');
+      }
+
+      // Finding 3: Authenticated resolver 409 already_paid + inconclusive latest EIP-3009 fixture -> source MUST be authenticated_resolver & verifiedAtSec MUST be null!
+      const inconclCase = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-resolver-settled-with-inconclusive-chain-records-resolver-source',
+      )!;
+      provLedger.beginPendingPayment({
+        paymentIdentifier: pidProv,
+        operationId: 'op_prov_001',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        boundAuthorization: { ...inconclCase.given.boundAuthorization! },
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      const rProv = await provLedger.reconcile(pidProv, async () => ({
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 409,
+          code: 'already_paid',
+          reason: 'answer_retention_expired',
+          paymentIdentifier: pidProv,
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        },
+        eip3009Fixture: inconclCase.given.eip3009Fixture,
+      }));
+      const provEntry = provLedger.snapshot.entries.find((e) => e.paymentIdentifier === pidProv);
+      let shortCircuitProbeCalls = 0;
+      const rShortCircuit = await provLedger.reconcile(pidProv, async () => {
+        shortCircuitProbeCalls += 1;
+        throw new Error('SHOULD_NOT_BE_CALLED');
+      });
+      let deliveryRetryProbeCalls = 0;
+      const rThrowPreserved = await provLedger.reconcile(
+        pidProv,
+        async () => {
+          deliveryRetryProbeCalls += 1;
+          throw new Error('ETIMEDOUT');
+        },
+        { allowSettledDeliveryProbe: true },
+      );
+      if (
+        rProv.settlementVerdict !== 'settled' ||
+        rProv.authoritativeSource !== 'authenticated_resolver' ||
+        provEntry?.confirmedReceipt?.source !== 'authenticated_resolver' ||
+        provEntry?.confirmedReceipt?.verifiedAtSec !== null ||
+        shortCircuitProbeCalls !== 0 ||
+        rShortCircuit.settlementVerdict !== 'settled' ||
+        !rShortCircuit.receiptFirstApplied ||
+        deliveryRetryProbeCalls !== 1 ||
+        rThrowPreserved.settlementVerdict !== 'settled' ||
+        !rThrowPreserved.receiptFirstApplied ||
+        !rThrowPreserved.downgradePrevented
+      ) {
+        clDisc.push(`Finding 3 provenance/receipt-first/no-throw failed: rProv=${JSON.stringify(rProv)} receipt=${JSON.stringify(provEntry?.confirmedReceipt)} scCalls=${shortCircuitProbeCalls} drCalls=${deliveryRetryProbeCalls}`);
+      }
+
+      // Finding 4B: Resolver 200 missing authorizationDigest (and no equivalentPaymentProof) MUST stay could_not_check & locked!
+      provLedger.beginPendingPayment({
+        paymentIdentifier: pidNoAuth,
+        operationId: 'op_no_auth_002',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+      const rNoAuth = await provLedger.reconcile(pidNoAuth, async () => ({
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 200,
+          code: null,
+          reason: 'stored_answer',
+          paymentIdentifier: pidNoAuth,
+          requestDigest: baseComputed.requestDigest,
+        },
+      }));
+      const noAuthEntry = provLedger.snapshot.entries.find((e) => e.paymentIdentifier === pidNoAuth);
+      if (
+        rNoAuth.settlementVerdict !== 'could_not_check' ||
+        rNoAuth.budgetAction !== 'keep_locked' ||
+        noAuthEntry?.state !== 'could_not_check' ||
+        noAuthEntry?.budgetState !== 'locked_pending'
+      ) {
+        clDisc.push(`Finding 4B resolver 200 missing authorizationDigest was not rejected: rNoAuth=${JSON.stringify(rNoAuth)}`);
+      }
+    }
+
     rows.push(
       makeRow({
         caseId: 'V6-15',
         variantId: 'V6-15.client-recovery-ledger-and-restart-concurrency',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-client-recovery-ledger-34-cases-plus-8-child-restarts-concurrency',
+        fixtureId: 'v6-client-recovery-ledger-42-cases-plus-multiprocess-restarts-concurrency',
         responseSequence: ['503', '409', '404', '409', '402'],
         typedErrors: ['already_paid', 'retention_expired', 'authorization_expired_unused'],
         retryDelays: [],
@@ -5570,7 +6077,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+8 real child-process restarts & concurrency), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

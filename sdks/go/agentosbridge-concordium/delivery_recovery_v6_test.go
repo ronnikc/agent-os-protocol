@@ -3665,16 +3665,42 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
-	// 6m. Proposed client-side durable recovery ledger profile (34 portable state-transition & negative-control cases) in Go
+	// 6m. Proposed client-side durable recovery ledger profile (42 portable state-transition & negative-control cases) in Go
 	if pack.ClientRecoveryLedgerProfile.ExecutionMode != "synthetic-model" {
 		t.Fatalf("clientRecoveryLedgerProfile executionMode must be synthetic-model, got %q", pack.ClientRecoveryLedgerProfile.ExecutionMode)
 	}
-	if len(pack.ClientRecoveryLedgerProfile.Cases) != 34 {
-		t.Fatalf("expected 34 clientRecoveryLedgerProfile cases, got %d", len(pack.ClientRecoveryLedgerProfile.Cases))
+	if len(pack.ClientRecoveryLedgerProfile.Cases) != 42 {
+		t.Fatalf("expected 42 clientRecoveryLedgerProfile cases, got %d", len(pack.ClientRecoveryLedgerProfile.Cases))
 	}
 	trustedResolverRe := regexp.MustCompile(`^(?:https://[^\s/$.?#]\S+|http://(?:127\.0\.0\.1|localhost)(?::\d+)?/\S*)$`)
 	sha256DigestRe := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	posIntStrRe := regexp.MustCompile(`^[1-9]\d*$`)
+	equivTxRefRe := regexp.MustCompile(`^(?:0x[0-9a-fA-F]{64}|tx:ccd:(?:testnet|mainnet):[0-9a-f]{64}#0)$`)
+	hasAuthPaymentAssocGo := func(rr map[string]any, payID, reqDig, authDig string) bool {
+		rPid, _ := asStrMapGo(rr, "paymentIdentifier")
+		rReq, _ := asStrMapGo(rr, "requestDigest")
+		if rPid != payID || rReq != reqDig {
+			return false
+		}
+		if rawRA, existsRA := rr["authorizationDigest"]; existsRA && rawRA != nil {
+			rAuth, hasRAuth := asStrMapGo(rr, "authorizationDigest")
+			return hasRAuth && sha256DigestRe.MatchString(rAuth) && rAuth == authDig
+		}
+		proof, ok := rr["equivalentPaymentProof"].(map[string]any)
+		if !ok || proof == nil {
+			return false
+		}
+		pk, _ := asStrMapGo(proof, "kind")
+		pv, _ := asBoolMapGo(proof, "verifiedForCaller")
+		pp, _ := asStrMapGo(proof, "paymentIdentifier")
+		pr, _ := asStrMapGo(proof, "requestDigest")
+		pt, _ := asStrMapGo(proof, "txRef")
+		return (pk == "signed_settlement_receipt" || pk == "finalized_tx_binding") &&
+			pv &&
+			pp == payID &&
+			pr == reqDig &&
+			equivTxRefRe.MatchString(pt)
+	}
 	for _, sc := range pack.ClientRecoveryLedgerProfile.Cases {
 		g := sc.Given
 		e := sc.Expect
@@ -3686,6 +3712,7 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		amtStr, hasAmt := asStrMapGo(g, "reservedAmountMicroUnits")
 		resEp, hasResEp := asStrMapGo(g, "resolverEndpoint")
 		priorState, _ := asStrMapGo(g, "priorLedgerState")
+		priorDelivState, _ := asStrMapGo(g, "priorDeliveryState")
 		confRec, _ := asBoolMapGo(g, "confirmedReceiptPresent")
 		callerEnt, hasCallerEnt := asBoolMapGo(g, "callerEntitled")
 
@@ -3711,6 +3738,7 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		budgetAction := "keep_locked"
 		budgetReleased := false
 		spendCount := int64(0)
+		authSource := "none"
 
 		if !preComplete {
 			txPermitted = false
@@ -3724,6 +3752,16 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			}
 			delivState = "none"
 			budgetAction = "keep_locked"
+		} else if priorState == "proven_not_settled" {
+			receiptFirst = true
+			rawFxTerm, hasFxTerm := g["eip3009Fixture"]
+			downgradePrev = resResp != nil || (hasFxTerm && rawFxTerm != nil)
+			verdict = "proven_not_settled"
+			delivState = "none"
+			budgetAction = "keep_released_once"
+			budgetReleased = false
+			spendCount = 0
+			authSource = "persisted_non_settlement_proof"
 		} else if priorState == "settled" || confRec {
 			receiptFirst = true
 			laterUncertain := false
@@ -3740,27 +3778,24 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				}
 				qEp, hasQEp := asStrMapGo(resResp, "queriedEndpoint")
 				authed, _ := asBoolMapGo(resResp, "authenticatedForCaller")
-				rPid, _ := asStrMapGo(resResp, "paymentIdentifier")
-				rReq, _ := asStrMapGo(resResp, "requestDigest")
-				rAuth, hasRAuth := asStrMapGo(resResp, "authorizationDigest")
-				rawRA, existsRA := resResp["authorizationDigest"]
-				authOk := !existsRA || rawRA == nil || (hasRAuth && rAuth == authDig)
 				codeOk := cd == "" || cd == "stored_answer"
 				rsnOk := rsn == "" || rsn == "stored_answer" || rsn == "replayed_stored_artifact"
 				if (!hasTe || te == "") && hasQEp && strings.TrimSpace(qEp) == strings.TrimSpace(resEp) &&
-					authed && rPid == payID && rReq == reqDig && authOk && hasSt && st == 200 && codeOk && rsnOk {
+					authed && hasAuthPaymentAssocGo(resResp, payID, reqDig, authDig) &&
+					hasSt && st == 200 && codeOk && rsnOk {
 					verifiedDeliv200 = true
 				}
 			}
 			downgradePrev = laterUncertain
 			verdict = "settled"
-			if verifiedDeliv200 {
+			if priorDelivState == "delivered" || verifiedDeliv200 {
 				delivState = "delivered"
 			} else {
 				delivState = "delivery_unavailable"
 			}
 			budgetAction = "keep_accounted_spend_once"
 			spendCount = 1
+			authSource = "persisted_receipt"
 		} else {
 			resVerdict := ""
 			resDeliv := "unknown"
@@ -3771,12 +3806,8 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				st, hasSt := asInt64MapGo(resResp, "httpStatus")
 				cd, _ := asStrMapGo(resResp, "code")
 				rsn, _ := asStrMapGo(resResp, "reason")
-				rPid, _ := asStrMapGo(resResp, "paymentIdentifier")
-				rReq, _ := asStrMapGo(resResp, "requestDigest")
-				rAuth, hasRAuth := asStrMapGo(resResp, "authorizationDigest")
-				rawRA, existsRA := resResp["authorizationDigest"]
 				epMatch := hasQEp && strings.TrimSpace(qEp) == strings.TrimSpace(resEp)
-				bindMatch := rPid == payID && rReq == reqDig && (!existsRA || rawRA == nil || (hasRAuth && rAuth == authDig))
+				bindMatch := hasAuthPaymentAssocGo(resResp, payID, reqDig, authDig)
 
 				if !epMatch || (hasTe && te != "") || !authed {
 					resVerdict = "could_not_check"
@@ -3839,11 +3870,18 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			}
 
 			if resVerdict == "settled" && chainVerdict == "proven_not_settled" {
-				verdict, delivState, budgetAction, budgetReleased, spendCount = "could_not_check", "unknown", "keep_locked", false, 0
+				verdict, delivState, budgetAction, budgetReleased, spendCount, authSource = "could_not_check", "unknown", "keep_locked", false, 0, "none"
 			} else if chainVerdict == "proven_not_settled" {
-				verdict, delivState, budgetAction, budgetReleased, spendCount = "proven_not_settled", "none", "release_reservation", true, 0
+				verdict, delivState, budgetAction, budgetReleased, spendCount, authSource = "proven_not_settled", "none", "release_reservation", true, 0, "eip3009_chain"
 			} else if chainVerdict == "settled" || resVerdict == "settled" {
 				verdict, budgetAction, budgetReleased, spendCount = "settled", "convert_to_spend_once", false, 1
+				if chainVerdict == "settled" && resVerdict == "settled" {
+					authSource = "resolver_and_eip3009_chain"
+				} else if chainVerdict == "settled" {
+					authSource = "eip3009_chain"
+				} else {
+					authSource = "authenticated_resolver"
+				}
 				if resVerdict == "settled" {
 					delivState = resDeliv
 				} else {
@@ -3878,6 +3916,9 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 		if w, ok := asInt64MapGo(e, "accountedSpendCount"); ok && spendCount != w {
 			t.Fatalf("clientLedger %s accountedSpendCount: got %d want %d", sc.ID, spendCount, w)
+		}
+		if w, ok := asStrMapGo(e, "authoritativeSource"); ok && authSource != w {
+			t.Fatalf("clientLedger %s authoritativeSource: got %q want %q", sc.ID, authSource, w)
 		}
 		if w, ok := asBoolMapGo(e, "autoRepayAllowed"); ok && w {
 			t.Fatalf("clientLedger %s autoRepayAllowed must always be false", sc.ID)
@@ -4085,5 +4126,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 34 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
 }

@@ -7620,6 +7620,7 @@
           "budgetAction": "convert_to_spend_once",
           "budgetHeadroomReleased": false,
           "accountedSpendCount": 1,
+          "authoritativeSource": "authenticated_resolver",
           "autoRepayAllowed": false
         }
       },
@@ -9298,6 +9299,385 @@
           "budgetAction": "keep_locked",
           "budgetHeadroomReleased": false,
           "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-terminal-proven-not-settled-ignores-later-503-timeout-no-relock",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_035",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "proven_not_settled",
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": false,
+            "httpStatus": 503,
+            "transportError": "timeout"
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "receiptFirstApplied": true,
+          "downgradePrevented": true,
+          "settlementVerdict": "proven_not_settled",
+          "deliveryState": "none",
+          "budgetAction": "keep_released_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "authoritativeSource": "persisted_non_settlement_proof",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-terminal-proven-not-settled-ignores-inconclusive-chain-no-double-release",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_036",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "proven_not_settled",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-inconclusive-after-terminal",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-terminal-monotonicity",
+            "chainClock": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "blockTimeSec": 1766500361,
+              "finalized": false,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "10000",
+              "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500361,
+              "events": [],
+              "finalized": false,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unknown",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "receiptFirstApplied": true,
+          "downgradePrevented": true,
+          "settlementVerdict": "proven_not_settled",
+          "deliveryState": "none",
+          "budgetAction": "keep_released_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "authoritativeSource": "persisted_non_settlement_proof",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-resolver-settled-with-inconclusive-chain-records-resolver-source",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_037",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "pending",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 409,
+            "code": "already_paid",
+            "reason": "answer_retention_expired",
+            "paymentIdentifier": "pay_v6_client_ledger_037",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+            "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe"
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-inconclusive-beside-resolver-settled",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-provenance-source",
+            "chainClock": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001045,
+              "blockHash": "0x1045104510451045104510451045104510451045104510451045104510451045",
+              "blockTimeSec": 1766500315,
+              "finalized": false,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "10000",
+              "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001045,
+              "blockHash": "0x1045104510451045104510451045104510451045104510451045104510451045",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500315,
+              "events": [],
+              "finalized": false,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unknown",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "settled",
+          "deliveryState": "delivery_unavailable",
+          "budgetAction": "convert_to_spend_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 1,
+          "authoritativeSource": "authenticated_resolver",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-resolver-200-missing-authorization-digest-stays-could-not-check",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_038",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "pending",
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 200,
+            "code": null,
+            "reason": "stored_answer",
+            "paymentIdentifier": "pay_v6_client_ledger_038",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6"
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "authoritativeSource": "none",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-resolver-409-already-paid-missing-authorization-digest-stays-could-not-check",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_039",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "pending",
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 409,
+            "code": "already_paid",
+            "reason": "answer_retention_expired",
+            "paymentIdentifier": "pay_v6_client_ledger_039",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+            "authorizationDigest": null
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "authoritativeSource": "none",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-receipt-first-settled-ignores-200-missing-auth-digest-for-delivery",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_040",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "settled",
+          "priorDeliveryState": "delivery_unavailable",
+          "confirmedReceiptPresent": true,
+          "priorAccountedSpendCount": 1,
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 200,
+            "code": null,
+            "reason": "stored_answer",
+            "paymentIdentifier": "pay_v6_client_ledger_040",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6"
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "receiptFirstApplied": true,
+          "settlementVerdict": "settled",
+          "deliveryState": "delivery_unavailable",
+          "budgetAction": "keep_accounted_spend_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 1,
+          "authoritativeSource": "persisted_receipt",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-resolver-200-with-verified-equivalent-payment-proof-settles-once",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_041",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "pending",
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 200,
+            "code": null,
+            "reason": "stored_answer",
+            "paymentIdentifier": "pay_v6_client_ledger_041",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+            "equivalentPaymentProof": {
+              "kind": "signed_settlement_receipt",
+              "paymentIdentifier": "pay_v6_client_ledger_041",
+              "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+              "txRef": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+              "verifiedForCaller": true
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "settled",
+          "deliveryState": "delivered",
+          "budgetAction": "convert_to_spend_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 1,
+          "authoritativeSource": "authenticated_resolver",
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-resolver-200-with-unverified-equivalent-payment-proof-stays-could-not-check",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_042",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "pending",
+          "callerEntitled": true,
+          "resolverResponse": {
+            "queriedEndpoint": "https://resolver.example.test/x402/recover",
+            "authenticatedForCaller": true,
+            "httpStatus": 200,
+            "code": null,
+            "reason": "stored_answer",
+            "paymentIdentifier": "pay_v6_client_ledger_042",
+            "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+            "equivalentPaymentProof": {
+              "kind": "signed_settlement_receipt",
+              "paymentIdentifier": "pay_v6_client_ledger_042",
+              "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+              "txRef": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+              "verifiedForCaller": false
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "authoritativeSource": "none",
           "autoRepayAllowed": false
         }
       }
