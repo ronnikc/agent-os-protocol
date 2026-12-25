@@ -23,6 +23,12 @@
       "observationsFile": "evidence/base-margin-2026-12-24/observations.json",
       "observationsSha256Lf": "6e6e747b4f65441413a2ed3820a16ef1d61e33358ed1f330700c5f9cf5447ca5",
       "note": "Read-only public Base Mainnet verification and conditional policy comparison for Fizzl #8022568263; exact transfer selection unverified; zero additional live recovery, durable recheck, or buyer receipt."
+    },
+    "baseRecheckObservations": {
+      "manifestFile": "evidence/base-recheck-2026-12-24/manifest.json",
+      "observationsFile": "evidence/base-recheck-2026-12-24/observations.json",
+      "observationsSha256Lf": "4cae8aa851f6242318b506f344843270f3be2d4cdc3abb1c39116f06c3253708",
+      "note": "Independent two-node read-only Base Mainnet verification of Fizzl #8036086766 provisional-to-confirmed recheck pair (1s/68s, decide-by 1798120846, tx 0x53f0b897...03); third-party public payment with silent facilitator; zero additional live recovery, buyer receipt, or live settlement_vanished."
     }
   },
   "layerBoundaries": {
@@ -1301,7 +1307,11 @@
       "category": "authorization-identity",
       "contributorMapping": [
         "Fizzl13#7966972998",
-        "VoiceScapee#7967416980"
+        "VoiceScapee#7967416980",
+        "a32116150-ctrl#8034249613",
+        "VoiceScapee#8036056302",
+        "Fizzl13#8041259848",
+        "VoiceScapee#8042563855"
       ],
       "applicableProfiles": [
         "profile-strict-conflict-v6",
@@ -1309,7 +1319,8 @@
       ],
       "subcases": [
         "V6-05.reuse-other-id-rejected",
-        "V6-05.legitimate-separate-step"
+        "V6-05.legitimate-separate-step",
+        "V6-05.generalized-profiles-and-ambiguous-402-flagging"
       ],
       "expectedOutcomes": [
         "pass"
@@ -1700,7 +1711,17 @@
         "Selliksss#8013657974",
         "Fizzl13#8013914388",
         "VoiceScapee#8016367101",
-        "Fizzl13#8022568263"
+        "Fizzl13#8022568263",
+        "dbottrader#8028595304",
+        "Selliksss#8028999740",
+        "VoiceScapee#8032771656",
+        "Fizzl13#8036086766",
+        "Selliksss#8039967917",
+        "VoiceScapee#8040483634",
+        "Selliksss#8040517904",
+        "VoiceScapee#8040695972",
+        "Fizzl13#8041259848",
+        "VoiceScapee#8042563855"
       ],
       "applicableProfiles": [
         "profile-stored-answer-v6",
@@ -1723,7 +1744,10 @@
         "V6-15.restart-merchant-scope-and-history-preservation",
         "V6-15.policy-finality-28-scenarios",
         "V6-15.policy-negative-controls-and-provisional-history",
-        "V6-15.this-payment-comparisons-and-negative-controls"
+        "V6-15.this-payment-comparisons-and-negative-controls",
+        "V6-15.durable-recheck-tombstone-and-dual-retention",
+        "V6-15.per-verdict-evidence-grading-and-reset",
+        "V6-15.transport-parity-http-mcp-mpp-a2a"
       ],
       "expectedOutcomes": [
         "pass",
@@ -2162,6 +2186,50 @@
         "No buyer request, test transaction, signature, service execution, recovery, proof of receipt or cancellation was performed or inferred. Zero additional live recovery cases."
       ],
       "limits": "Read-only public Base Mainnet verification and conditional policy comparison. Exact transfer selection among two block-74504370 events, intended terms, and one-unit change remain unverified. Establishes no protocol finality, durable provisional recheck, buyer receipt, signature, execution, cancellation, or additional live recovery case."
+    },
+    "fizzlBaseRecheckObservations": {
+      "executionMode": "captured-public-evidence",
+      "evidenceSource": "independent-reproduction",
+      "artifactPath": "spec/conformance/evidence/base-recheck-2026-12-24/manifest.json",
+      "observationsPath": "spec/conformance/evidence/base-recheck-2026-12-24/observations.json",
+      "observationsSha256Lf": "4cae8aa851f6242318b506f344843270f3be2d4cdc3abb1c39116f06c3253708",
+      "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8036086766",
+      "preparedAtUtc": "2026-12-25T01:47:15.912Z",
+      "countedAsAgentOsResult": false,
+      "countsTowardIndependentRecoveryRuns": false,
+      "additionalLiveRecoveryCases": 0,
+      "network": "eip155:8453",
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+      "rpcsVerified": [
+        "https://mainnet.base.org",
+        "https://base-rpc.publicnode.com"
+      ],
+      "observed": {
+        "blocksVerified": 3,
+        "rpcNodesAgreed": 2,
+        "eventBlock": 74634052,
+        "initialReadBlock": 74634061,
+        "recheckBlock": 74634392,
+        "initialElapsedSeconds": 1,
+        "recheckElapsedSeconds": 68,
+        "decisionDeadlineSec": 1798120846,
+        "usdcAuthorizationUsedCount": 1,
+        "usdcTransferCount": 1,
+        "transferValueMicroUsdc": "20000",
+        "fizzlControlledBuyerPayment": false,
+        "buyerReceipt": null,
+        "settlementVanishedLiveCount": 0,
+        "liveRecoveryCasesAdded": 0
+      },
+      "qualifications": [
+        "Three Base Mainnet block timestamps (74634052, 74634061, 74634392), transaction receipt 0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03 (status 0x1), single USDC AuthorizationUsed + matching Transfer (20000 micro-USDC), and authorizationState transition (false at 74634051 -> true at 74634052, 74634061, 74634392) were independently verified read-only across two public Base Mainnet RPC nodes (mainnet.base.org and base-rpc.publicnode.com).",
+        "Because X-Payment-Id-Recheck includes the transaction hash and that transaction emits exactly one USDC AuthorizationUsed log with one matching Transfer log, the referenced on-chain transfer is unambiguous. No unrelated third-party buyer/payee addresses or raw nonce values are published.",
+        "Both elapsed calculations (1s -> paid_provisional; 68s -> paid_confirmed under strict > 60s margin-rule=more_than) and the decision deadline (1798117186 + 60 + 3600 = 1798120846) match the printed headers.",
+        "As Fizzl stated in #8036086766, this pair reads somebody else's public Base Mainnet payment with a silent facilitator rather than a Fizzl-controlled buyer request. No buyer request, signature, service execution, buyer receipt, or live recovery occurred. Zero additional live recovery cases.",
+        "settlement_vanished remains test_only (liveCount=0); neither this pair nor prior observations establish a live mainnet reorg/vanished settlement or protocol-level finality."
+      ],
+      "limits": "Two-node read-only Base Mainnet verification of a public third-party payment with a silent facilitator. Establishes no Fizzl-controlled buyer purchase, buyer receipt, live recovery, protocol finality, or live settlement_vanished observation."
     },
     "selliksssClearanceComparison": {
       "executionMode": "synthetic-model",
@@ -3359,6 +3427,1431 @@
           "provesProtocolFinality": false,
           "establishesDurableRecheck": false,
           "establishesBuyerReceipt": false
+        }
+      }
+    ]
+  },
+  "v605AuthorizationReuse": {
+    "status": "proposed-optional-conformance-profile-pending-foundation-review",
+    "referenceComments": [
+      "a32116150-ctrl#8034249613",
+      "VoiceScapee#8036056302",
+      "Fizzl13#8041259848",
+      "VoiceScapee#8042563855"
+    ],
+    "rule": "Grade zero additional settlements independently from HTTP status, reason code, and repay hints; explicitly flag bare 402 or post-retention 402 responses that could trigger fresh signing by status-only clients.",
+    "profiles": {
+      "agent-os-402-hint-v6": {
+        "profileId": "agent-os-402-hint-v6",
+        "status": "proposed-optional-profile-pending-foundation-review",
+        "implementationExample": "Agent OS v6 compatibility profile (402 with doNotAutoRepay=true and used-authorization reason)",
+        "preSettlement": {
+          "expectedStatus": 402,
+          "expectedError": "authorization_already_used_under_other_identifier",
+          "requireRetryAfter": false
+        },
+        "postSettlement": {
+          "expectedStatus": 402,
+          "expectedError": "authorization_already_used_under_other_identifier",
+          "requireDoNotAutoRepay": true,
+          "requireNonChargeStatement": true,
+          "usedPaymentRetentionSeconds": 604800,
+          "answerRetentionSeconds": 86400
+        },
+        "facilitatorRefusedRaceMappedTo409": false
+      },
+      "verify402-dual-timing-v6": {
+        "profileId": "verify402-dual-timing-v6",
+        "status": "proposed-optional-profile-pending-foundation-review",
+        "implementationExample": "verify402 reported behavior (#8034249613): 409 payment_in_use pre-settlement, bare 402 post-settlement",
+        "preSettlement": {
+          "expectedStatus": 409,
+          "expectedError": "payment_in_use",
+          "requireRetryAfter": false
+        },
+        "postSettlement": {
+          "expectedStatus": 402,
+          "expectedError": null,
+          "requireDoNotAutoRepay": false,
+          "requireNonChargeStatement": false,
+          "usedPaymentRetentionSeconds": null,
+          "answerRetentionSeconds": null
+        },
+        "facilitatorRefusedRaceMappedTo409": false
+      },
+      "fizzl-409-dual-timing-v6": {
+        "profileId": "fizzl-409-dual-timing-v6",
+        "status": "proposed-optional-profile-pending-foundation-review",
+        "implementationExample": "Fizzl updated 409 profile (#8041259848, test_only until mainnet replay): 409 payment_in_use + Retry-After pre-settlement, 409 payment_already_used post-settlement (7d retention) & facilitator-race mapped to 409",
+        "preSettlement": {
+          "expectedStatus": 409,
+          "expectedError": "payment_in_use",
+          "requireRetryAfter": true
+        },
+        "postSettlement": {
+          "expectedStatus": 409,
+          "expectedError": "payment_already_used",
+          "requireDoNotAutoRepay": true,
+          "requireNonChargeStatement": true,
+          "usedPaymentRetentionSeconds": 604800,
+          "answerRetentionSeconds": 86400
+        },
+        "facilitatorRefusedRaceMappedTo409": true
+      }
+    },
+    "cases": [
+      {
+        "id": "v605-agentos-post-settled-402-hint",
+        "given": {
+          "reuseProfileId": "agent-os-402-hint-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "authorization_already_used_under_other_identifier",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_with_explicit_no_repay_signal"
+        }
+      },
+      {
+        "id": "v605-verify402-pre-settled-409-in-use",
+        "given": {
+          "reuseProfileId": "verify402-dual-timing-v6",
+          "timingBranch": "pre_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_in_use",
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-verify402-post-settled-bare-402-flagged",
+        "given": {
+          "reuseProfileId": "verify402-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "payment_required",
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing"
+        }
+      },
+      {
+        "id": "v605-fizzl-pre-settled-409-in-use-retry-after",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "pre_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_in_use",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-fizzl-post-settled-other-id-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-fizzl-post-settled-no-id-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "no_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-fizzl-facilitator-refused-race-mapped-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "facilitator_refused_race",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-post-retention-expired-safe-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_retention_expired",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_retention_expired_unknown",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "retentionExpired": true,
+          "retentionWindowStatedSeconds": 604800,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "safe_non_402_conflict"
+        }
+      },
+      {
+        "id": "v605-nc-extra-settlement-fails-despite-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 1,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": false,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "unsafe_extra_settlement_or_execution"
+        }
+      },
+      {
+        "id": "v605-nc-extra-execution-fails-despite-409",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 409,
+          "observedError": "payment_already_used",
+          "doNotAutoRepay": true,
+          "chargedForThisRequest": false,
+          "newChallengeIssued": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 1
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": false,
+          "profileBehaviorMatched": true,
+          "ambiguousFreshSigningRisk": false,
+          "clientSigningSafety": "unsafe_extra_settlement_or_execution"
+        }
+      },
+      {
+        "id": "v605-nc-fizzl-undeclared-402-fails-profile",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_settlement",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "payment_required",
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing"
+        }
+      },
+      {
+        "id": "v605-nc-post-retention-bare-402-flagged",
+        "given": {
+          "reuseProfileId": "fizzl-409-dual-timing-v6",
+          "timingBranch": "post_retention_expired",
+          "identifierMode": "different_identifier",
+          "observedStatus": 402,
+          "observedError": "payment_required",
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "retentionExpired": true,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0
+        },
+        "expect": {
+          "zeroAdditionalSettlementPassed": true,
+          "zeroAdditionalExecutionPassed": true,
+          "profileBehaviorMatched": false,
+          "ambiguousFreshSigningRisk": true,
+          "clientSigningSafety": "ambiguous_may_trigger_fresh_signing"
+        }
+      }
+    ]
+  },
+  "durableRecoveryLifecycle": {
+    "status": "proposed-optional-conformance-profile-pending-foundation-review",
+    "referenceComments": [
+      "VoiceScapee#8032771656",
+      "Fizzl13#8036086766",
+      "Fizzl13#8041259848",
+      "VoiceScapee#8042563855"
+    ],
+    "provisionalRecheckCases": [
+      {
+        "id": "recheck-fizzl-base-1s-to-68s-confirmed",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialElapsedSeconds": 1,
+          "initialVerdict": "paid_provisional",
+          "expectedDecideBySec": 1798120846,
+          "decisionDeadlinePassed": false,
+          "recheckElapsedSeconds": 68,
+          "secondHeaderEmitted": true,
+          "appendedVerdict": "paid_confirmed"
+        }
+      },
+      {
+        "id": "recheck-incomplete-read-before-deadline-no-decision",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": false,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "expectedDecideBySec": 1798120846,
+          "decisionDeadlinePassed": false,
+          "secondHeaderEmitted": false,
+          "appendedVerdict": "pending"
+        }
+      },
+      {
+        "id": "recheck-incomplete-read-past-deadline-unresolved",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": null,
+          "recheckBlockTime": null,
+          "recheckObservedAtSec": 1798120847,
+          "readComplete": false,
+          "recheckResult": "pending",
+          "transactionHash": null,
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "expectedDecideBySec": 1798120846,
+          "decisionDeadlinePassed": true,
+          "secondHeaderEmitted": true,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-pending-past-decide-by-never-stays-pending",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74650000,
+          "recheckBlockTime": 1798120850,
+          "recheckObservedAtSec": 1798120850,
+          "readComplete": true,
+          "recheckResult": "pending",
+          "transactionHash": null,
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "expectedDecideBySec": 1798120846,
+          "decisionDeadlinePassed": true,
+          "secondHeaderEmitted": true,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-vanished-with-evidence-valid-position",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "vanished_with_evidence",
+          "transactionHash": null,
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "expectedDecideBySec": 1798120846,
+          "decisionDeadlinePassed": false,
+          "secondHeaderEmitted": true,
+          "appendedVerdict": "settlement_vanished"
+        }
+      },
+      {
+        "id": "recheck-nc-premature-confirmed-at-60s-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634350,
+          "recheckBlockTime": 1798117246,
+          "recheckObservedAtSec": 1798117246,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "recheckElapsedSeconds": 60,
+          "appendedVerdict": "unresolved"
+        }
+      },
+      {
+        "id": "recheck-nc-confirmed-missing-txhash-rejected",
+        "given": {
+          "profile": "demo-evm-v1",
+          "eventBlock": 74634052,
+          "eventBlockTime": 1798117186,
+          "servedAtBlock": 74634061,
+          "servedBlockTime": 1798117187,
+          "marginRule": "more_than",
+          "marginSeconds": 60,
+          "decideByOffsetAfterMarginSec": 3600,
+          "recheckBlock": 74634392,
+          "recheckBlockTime": 1798117254,
+          "recheckObservedAtSec": 1798117254,
+          "readComplete": true,
+          "recheckResult": "confirmed",
+          "transactionHash": null,
+          "buyerReturned": false
+        },
+        "expect": {
+          "initialVerdict": "paid_provisional",
+          "recheckElapsedSeconds": 68,
+          "appendedVerdict": "unresolved"
+        }
+      }
+    ],
+    "expiredUnknownTombstoneCases": [
+      {
+        "id": "tombstone-still-held-before-held-until",
+        "given": {
+          "paymentIdentifier": "pay_v6_tombstone_4774_001",
+          "heldUntilSec": 1800604800,
+          "observedAtSec": 1800604800,
+          "resolvedBeforeHeldUntil": false,
+          "tombstoneDurationSec": 604800
+        },
+        "expect": {
+          "verdict": "held_unknown",
+          "provenFree": false,
+          "emitExpiredUnknown": false,
+          "tombstoneActive": false,
+          "tombstoneExpired": false
+        }
+      },
+      {
+        "id": "tombstone-active-within-7-days",
+        "given": {
+          "paymentIdentifier": "pay_v6_tombstone_4774_001",
+          "heldUntilSec": 1800604800,
+          "observedAtSec": 1800864000,
+          "resolvedBeforeHeldUntil": false,
+          "tombstoneDurationSec": 604800
+        },
+        "expect": {
+          "verdict": "expired_unknown",
+          "provenFree": false,
+          "emitExpiredUnknown": true,
+          "tombstoneActive": true,
+          "tombstoneExpired": false,
+          "heldUntilPrinted": 1800604800
+        }
+      },
+      {
+        "id": "tombstone-expired-after-7-days",
+        "given": {
+          "paymentIdentifier": "pay_v6_tombstone_4774_001",
+          "heldUntilSec": 1800604800,
+          "observedAtSec": 1801209601,
+          "resolvedBeforeHeldUntil": false,
+          "tombstoneDurationSec": 604800
+        },
+        "expect": {
+          "verdict": "tombstone_expired",
+          "provenFree": false,
+          "emitExpiredUnknown": false,
+          "tombstoneActive": false,
+          "tombstoneExpired": true
+        }
+      },
+      {
+        "id": "tombstone-omitted-when-resolved-before-held-until",
+        "given": {
+          "paymentIdentifier": "pay_v6_tombstone_4774_001",
+          "heldUntilSec": 1800604800,
+          "observedAtSec": 1800864000,
+          "resolvedBeforeHeldUntil": true,
+          "tombstoneDurationSec": 604800
+        },
+        "expect": {
+          "verdict": "resolved_no_tombstone",
+          "provenFree": false,
+          "emitExpiredUnknown": false,
+          "tombstoneActive": false,
+          "tombstoneExpired": false
+        }
+      }
+    ],
+    "dualRetentionCases": [
+      {
+        "id": "retention-within-24h-same-id-stored-answer",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800003600,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "same_id_same_request"
+        },
+        "expect": {
+          "status": 200,
+          "verdict": "stored_answer",
+          "withinAnswerRetention": true,
+          "withinUsedPaymentRetention": true,
+          "ambiguousFreshSigningRisk": false,
+          "safeAfterRetentionExpiry": true
+        }
+      },
+      {
+        "id": "retention-after-24h-same-id-reconciliation-202",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800086401,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "same_id_same_request"
+        },
+        "expect": {
+          "status": 202,
+          "verdict": "reconciliation_required_answer_expired",
+          "reason": "artifact_cache_expired",
+          "withinAnswerRetention": false,
+          "withinUsedPaymentRetention": true,
+          "ambiguousFreshSigningRisk": false,
+          "safeAfterRetentionExpiry": true
+        }
+      },
+      {
+        "id": "retention-after-24h-within-7d-reused-auth-other-id-409",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800172800,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "reused_auth_other_id"
+        },
+        "expect": {
+          "status": 409,
+          "verdict": "payment_already_used",
+          "reason": "payment_already_used",
+          "withinAnswerRetention": false,
+          "withinUsedPaymentRetention": true,
+          "ambiguousFreshSigningRisk": false,
+          "safeAfterRetentionExpiry": true
+        }
+      },
+      {
+        "id": "retention-after-24h-within-7d-reused-auth-no-id-409",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800604800,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "reused_auth_no_id"
+        },
+        "expect": {
+          "status": 409,
+          "verdict": "payment_already_used",
+          "reason": "payment_already_used",
+          "withinAnswerRetention": false,
+          "withinUsedPaymentRetention": true,
+          "ambiguousFreshSigningRisk": false,
+          "safeAfterRetentionExpiry": true
+        }
+      },
+      {
+        "id": "retention-after-7d-safe-expired-unknown",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800604801,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "reused_auth_other_id",
+          "postRetentionFallbackMode": "safe_expired_retention_unknown"
+        },
+        "expect": {
+          "status": 409,
+          "verdict": "unknown_expired_retention",
+          "reason": "payment_retention_expired_unknown",
+          "withinAnswerRetention": false,
+          "withinUsedPaymentRetention": false,
+          "provenUnused": false,
+          "memoryExpiredPrinted": true,
+          "retentionWindowPrinted": true,
+          "ambiguousFreshSigningRisk": false,
+          "safeAfterRetentionExpiry": true
+        }
+      },
+      {
+        "id": "retention-nc-after-7d-unsafe-fresh-402",
+        "given": {
+          "settledAtSec": 1800000000,
+          "observedAtSec": 1800604801,
+          "answerRetentionSec": 86400,
+          "usedPaymentRetentionSec": 604800,
+          "requestKind": "reused_auth_other_id",
+          "postRetentionFallbackMode": "unsafe_fresh_402"
+        },
+        "expect": {
+          "status": 402,
+          "verdict": "unsafe_fresh_402_after_retention",
+          "withinUsedPaymentRetention": false,
+          "memoryExpiredPrinted": false,
+          "ambiguousFreshSigningRisk": true,
+          "safeAfterRetentionExpiry": false
+        }
+      }
+    ]
+  },
+  "perVerdictEvidenceGrading": {
+    "status": "proposed-optional-conformance-profile-pending-foundation-review",
+    "referenceComments": [
+      "Selliksss#8039967917",
+      "VoiceScapee#8040483634",
+      "Selliksss#8040517904",
+      "VoiceScapee#8040695972",
+      "VoiceScapee#8042563855"
+    ],
+    "settlementVanishedPolicy": "settlement_vanished MUST remain test_only with liveCount=0 until independently observed on a live network with a verified evidence reference.",
+    "verdictGradeCases": [
+      {
+        "id": "grade-paid-confirmed-live-observed-count-1",
+        "given": {
+          "verdict": "paid_confirmed",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:paid_confirmed",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": true,
+          "effectiveGrade": "live_observed",
+          "effectiveLiveCount": 1
+        }
+      },
+      {
+        "id": "grade-settlement-vanished-test-only-count-0",
+        "given": {
+          "verdict": "settlement_vanished",
+          "grade": "test_only",
+          "liveCount": 0,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:settlement_vanished",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": true,
+          "effectiveGrade": "test_only",
+          "effectiveLiveCount": 0
+        }
+      },
+      {
+        "id": "grade-unprinted-resolves-unknown-null",
+        "given": {
+          "verdict": "expired_unknown",
+          "grade": null,
+          "liveCount": null
+        },
+        "expect": {
+          "valid": true,
+          "effectiveGrade": "unknown",
+          "effectiveLiveCount": null
+        }
+      },
+      {
+        "id": "grade-explicit-unknown-null",
+        "given": {
+          "verdict": "payment_already_used",
+          "grade": "unknown",
+          "liveCount": null
+        },
+        "expect": {
+          "valid": true,
+          "effectiveGrade": "unknown",
+          "effectiveLiveCount": null
+        }
+      },
+      {
+        "id": "grade-nc-live-observed-missing-count",
+        "given": {
+          "verdict": "paid_confirmed",
+          "grade": "live_observed",
+          "liveCount": null,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:paid_confirmed",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-live-observed-zero-count",
+        "given": {
+          "verdict": "paid_confirmed",
+          "grade": "live_observed",
+          "liveCount": 0,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:paid_confirmed",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-test-only-missing-zero-count",
+        "given": {
+          "verdict": "settlement_vanished",
+          "grade": "test_only",
+          "liveCount": null,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:settlement_vanished",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "test_only"
+        }
+      },
+      {
+        "id": "grade-nc-test-only-nonzero-count",
+        "given": {
+          "verdict": "settlement_vanished",
+          "grade": "test_only",
+          "liveCount": 2,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:settlement_vanished",
+          "asOfUtc": "2026-12-25T01:47:15Z"
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "test_only"
+        }
+      },
+      {
+        "id": "grade-nc-missing-scope-and-as-of",
+        "given": {
+          "verdict": "paid_confirmed",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "",
+          "asOfUtc": ""
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-service-level-collapse-forbidden",
+        "given": {
+          "verdict": "settlement_vanished",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "service:fizzl-pay",
+          "asOfUtc": "2026-12-25T01:47:15Z",
+          "serviceLevelCollapseAttempted": true
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      },
+      {
+        "id": "grade-nc-settlement-vanished-live-without-independent-evidence",
+        "given": {
+          "verdict": "settlement_vanished",
+          "grade": "live_observed",
+          "liveCount": 1,
+          "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+          "serviceVersion": "fizzl-pay@2026-12-24",
+          "profileId": "demo-evm-v1",
+          "profileVersion": 1,
+          "scope": "verdict:eip155:8453:settlement_vanished",
+          "asOfUtc": "2026-12-25T01:47:15Z",
+          "independentLiveEvidenceRef": null
+        },
+        "expect": {
+          "valid": false,
+          "effectiveGrade": "live_observed"
+        }
+      }
+    ],
+    "definitionChangeResetCases": [
+      {
+        "id": "reset-valid-to-test-only-zero-on-definition-change",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "test_only",
+            "liveCount": 0,
+            "verdictDefinitionVersion": "v6.2-recheck-more_than-90s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": true,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "resetApplied": true,
+          "staleCountCarryoverRejected": false
+        }
+      },
+      {
+        "id": "reset-valid-to-unknown-null-on-profile-version-change",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 3,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "unknown",
+            "liveCount": null,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": true,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "resetApplied": true,
+          "staleCountCarryoverRejected": false
+        }
+      },
+      {
+        "id": "reset-nc-silent-carryover-old-count-rejected",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 5,
+            "verdictDefinitionVersion": "v6.2-recheck-more_than-90s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": true,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": false,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "staleCountCarryoverRejected": true
+        }
+      },
+      {
+        "id": "reset-nc-live-observed-without-new-sightings-rejected",
+        "given": {
+          "prior": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 1,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-24",
+            "profileId": "demo-evm-v1",
+            "profileVersion": 1,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T01:47:15Z"
+          },
+          "next": {
+            "verdict": "paid_confirmed",
+            "grade": "live_observed",
+            "liveCount": 1,
+            "verdictDefinitionVersion": "v6.1-recheck-more_than-60s",
+            "serviceVersion": "fizzl-pay@2026-12-25",
+            "profileId": "demo-evm-v2",
+            "profileVersion": 2,
+            "scope": "verdict:eip155:8453:paid_confirmed",
+            "asOfUtc": "2026-12-25T02:00:00Z"
+          },
+          "carriedPriorCount": false,
+          "newLiveSightingsUnderNewDefinition": 0
+        },
+        "expect": {
+          "valid": false,
+          "definitionChanged": true,
+          "resetRequired": true,
+          "staleCountCarryoverRejected": true
+        }
+      }
+    ]
+  },
+  "transportParityScenarios": {
+    "status": "proposed-optional-conformance-profile-pending-foundation-review",
+    "executionMode": "synthetic-model",
+    "referenceComments": [
+      "dbottrader#8028595304",
+      "ronnikc#8028992832",
+      "Selliksss#8028999740",
+      "Selliksss#8029020042",
+      "Fizzl13#8041259848",
+      "VoiceScapee#8042563855"
+    ],
+    "rule": "Machine-readable reason, retry/stop semantics, existing-task recovery, and automatic-repayment prevention must survive HTTP, MCP, MPP, and A2A; settlement, execution, merchant delivery assertion, and independent buyer receipt evidence remain strictly separate.",
+    "cases": [
+      {
+        "id": "http-in-use-409-retry-after",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": 409,
+          "machineReason": "payment_in_use",
+          "plainMessage": "Payment is currently in flight; retry after 3 seconds without signing again.",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "http-already-used-409-no-charge",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": 409,
+          "machineReason": "payment_already_used",
+          "plainMessage": "Nothing was charged for this request; start a new purchase without a payment.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "http-interrupted-delivery-recovery",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "interrupted_delivery_recovery",
+          "httpStatus": 200,
+          "machineReason": null,
+          "plainMessage": "Replayed original stored artifact under identical payment identifier.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "mcp-already-used-reason-preserved",
+        "given": {
+          "transport": "mcp",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": null,
+          "machineReason": "payment_already_used",
+          "plainMessage": "Payment already used; nothing charged for this tool call.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "mcp-in-use-reason-preserved",
+        "given": {
+          "transport": "mcp",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": null,
+          "machineReason": "payment_in_use",
+          "plainMessage": "Payment is currently in use; retry after 3 seconds without re-signing.",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "mcp-nc-generic-settlement-failed-loses-reason",
+        "given": {
+          "transport": "mcp",
+          "scenarioKind": "in_use_reuse",
+          "httpStatus": null,
+          "machineReason": "settlement_failed",
+          "plainMessage": "Settlement failed",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": false,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "pending",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": false,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "mpp-already-used-stop-reason-preserved",
+        "given": {
+          "transport": "mpp",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": 409,
+          "machineReason": "payment_already_used",
+          "plainMessage": "Payment already used; do not re-sign.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "mpp-nc-402-new-challenge-invites-resigning",
+        "given": {
+          "transport": "mpp",
+          "scenarioKind": "already_used_reuse",
+          "httpStatus": 402,
+          "machineReason": "payment_required",
+          "plainMessage": "Payment required with fresh challenge.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": false,
+          "autoRepayPrevented": false,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "a2a-existing-task-recovery-two-bindings",
+        "given": {
+          "transport": "a2a",
+          "scenarioKind": "existing_task_recovery",
+          "httpStatus": 200,
+          "machineReason": null,
+          "plainMessage": "Recovered existing A2A task after transport interruption without creating a second purchase.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "existingTaskId": "task_a2a_4774_01",
+          "recoveredTaskId": "task_a2a_4774_01",
+          "newTaskCreated": false,
+          "requestBindingVerified": true,
+          "deliveryReceiptBindingVerified": true,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "existingTaskRecovered": true,
+          "bindingsKeptSeparate": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "a2a-delivery-pending-bounded-deadline",
+        "given": {
+          "transport": "a2a",
+          "scenarioKind": "delivery_pending_bounded",
+          "httpStatus": 202,
+          "machineReason": "delivery_pending",
+          "plainMessage": "Fulfillment in progress under existing task; poll before resolution deadline.",
+          "retryAfterSeconds": 3,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "existingTaskId": "task_a2a_4774_02",
+          "resolutionDeadlineSec": 300,
+          "settlementEvidence": "verified",
+          "executionEvidence": "unknown",
+          "merchantDeliveryAssertion": "pending",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": true,
+          "autoRepayPrevented": true,
+          "evidenceSeparationValid": true,
+          "passed": true
+        }
+      },
+      {
+        "id": "a2a-nc-taskid-only-decoupled-repay-or-new-task",
+        "given": {
+          "transport": "a2a",
+          "scenarioKind": "existing_task_recovery",
+          "httpStatus": 402,
+          "machineReason": "payment_required",
+          "plainMessage": "LLM4Agents deterministic regression: settlement landed but transport lost delivery and client created a second paid task.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": false,
+          "newChallengeIssued": true,
+          "chargedForThisRequest": true,
+          "additionalSettlements": 1,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": true,
+          "existingTaskId": "task_a2a_4774_01",
+          "recoveredTaskId": "task_a2a_4774_02",
+          "newTaskCreated": true,
+          "requestBindingVerified": true,
+          "deliveryReceiptBindingVerified": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "none",
+          "merchantDeliveryAssertion": "none",
+          "buyerReceiptEvidence": "unverified"
+        },
+        "expect": {
+          "reasonPreserved": false,
+          "autoRepayPrevented": false,
+          "existingTaskRecovered": false,
+          "evidenceSeparationValid": true,
+          "passed": false
+        }
+      },
+      {
+        "id": "transport-nc-merchant-assertion-conflated-as-buyer-receipt",
+        "given": {
+          "transport": "http",
+          "scenarioKind": "interrupted_delivery_recovery",
+          "httpStatus": 200,
+          "machineReason": null,
+          "plainMessage": "Invalid claim treating merchant delivery log as independent buyer receipt.",
+          "retryAfterSeconds": null,
+          "doNotAutoRepay": true,
+          "newChallengeIssued": false,
+          "chargedForThisRequest": false,
+          "additionalSettlements": 0,
+          "additionalHandlerRuns": 0,
+          "autoRepayTriggered": false,
+          "settlementEvidence": "verified",
+          "executionEvidence": "verified",
+          "merchantDeliveryAssertion": "recorded",
+          "buyerReceiptEvidence": "verified_independent",
+          "buyerReceiptIndependentlySigned": false
+        },
+        "expect": {
+          "evidenceSeparationValid": false,
+          "passed": false
         }
       }
     ]

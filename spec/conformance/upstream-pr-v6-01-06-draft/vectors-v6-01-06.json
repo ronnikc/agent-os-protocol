@@ -1,0 +1,72 @@
+{
+  "schema": "x402-delivery-recovery-upstream-v6-01-06-draft/v1",
+  "status": "draft-tests-only-proposal-not-submitted-pending-foundation-agreement",
+  "submittedUpstream": false,
+  "alignedWith": {
+    "settlementRecovery3848": "https://github.com/x402-foundation/x402/pull/3848 (draft 0.11 §5.1(7))",
+    "paymentIdentifierSpec": "https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md#L81-L111",
+    "discussionIssue": "https://github.com/x402-foundation/x402/issues/4774"
+  },
+  "scopeBoundaries": {
+    "testsOnlyProposal": true,
+    "executionModes": [
+      "synthetic-model",
+      "simulated-facilitator"
+    ],
+    "liveConformanceClaimed": false,
+    "agentOsSpecific202ExcludedFromUpstreamCore": true,
+    "settlementRecoveryOwnedBy3848": true,
+    "paymentIdentifierScopingOwnedByExtensionSpec": true,
+    "optionalProfilesPendingFoundationAgreement": true
+  },
+  "pinnedReferences": {
+    "v6PackSchema": "agent-os-x402-delivery-recovery-4774/v6",
+    "baseRequestBindingDigest": "sha256:6037693e7272166ed8d2931966423cad165a9414f094ba194fda5c1590cb93cf",
+    "v4CredentialPairId": "signed-payment-credential-digest-mismatch-409",
+    "originalAuthorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+    "alternateAuthorizationDigest": "sha256:ed212981ef2a51180ed84f9395034680015ec606f76888d460de22ae832fd8d3",
+    "strictConflictProfileDigest": "sha256:ab23367539bab5e267c3f09f7379b959eacd512f47fb12d8e4190def5a64f6bb",
+    "storedAnswerProfileDigest": "sha256:e4832307c78b8ba370efeaf14684490d3a869c4ac5596b3ee86e528a753a74ff"
+  },
+  "declaredProfiles": [
+    "profile-strict-conflict-v6",
+    "profile-stored-answer-v6"
+  ],
+  "v605ReuseProfiles": [
+    "agent-os-402-hint-v6",
+    "verify402-dual-timing-v6",
+    "fizzl-409-dual-timing-v6"
+  ],
+  "cases": [
+    {
+      "id": "V6-01",
+      "title": "Dropped paid response + two exact retries (identical bytes, 1 settlement, 1 execution)",
+      "invariant": "Exact replay under the same payment identifier and authorization returns identical receipt and artifact bytes with 0 additional settlements and 0 additional executions."
+    },
+    {
+      "id": "V6-02",
+      "title": "Same request + freshly signed alternate authorization after completion (declared dual-profile branch)",
+      "invariant": "0 additional settlements across both strict-conflict (409 payment_identifier_conflict) and stored-answer (200 stored original answer ignoring new auth) declared profiles."
+    },
+    {
+      "id": "V6-03",
+      "title": "Same identifier + changed raw request body (including spoofed retry-supplied digest)",
+      "invariant": "Merchant recomputes digest over raw body bytes, refuses with 409 request_mismatch, preserves original binding immutable, and triggers 0 additional settlements."
+    },
+    {
+      "id": "V6-04",
+      "title": "Canonical request-binding equivalence + 10 single-field mutations",
+      "invariant": "Canonical equivalence replays cleanly; mutating any single bound field (method, path, query, amount, asset, payee, network, scheme, operationId, sealingKey) refuses with 409 request_mismatch."
+    },
+    {
+      "id": "V6-05",
+      "title": "Same authorization under another identifier vs legitimate separate settlement step (profile-declared timing & fresh-signing risk)",
+      "invariant": "0 additional settlements graded independently from declared HTTP status, reason code, and repay hints across pre-settlement and post-settlement timing branches (verify402, Fizzl, Agent OS); bare 402 responses lacking explicit no-repay signals are flagged as fresh-signing hazards."
+    },
+    {
+      "id": "V6-06",
+      "title": "Entitlement isolation & opaque 404 parity (sponsor, unrelated buyer, different tenant, absent purchase, txHash-only)",
+      "invariant": "Non-entitled callers receive identical opaque 404 recovery_not_found status, normalized headers, and body without disclosing purchase existence; timing parity intentionally ungraded."
+    }
+  ]
+}

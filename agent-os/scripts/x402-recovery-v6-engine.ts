@@ -192,6 +192,7 @@ export interface JournalReservation {
   retryStartServerSec: number;
   retryDeadlineServerSec: number;
   cacheExpiresAtServerSec: number;
+  usedPaymentRetentionExpiresAtServerSec?: number;
   unresolvedAtServerSec: number | null;
   lastCheckedAtServerSec: number | null;
   settlementTxId: string | null;
@@ -251,14 +252,29 @@ export interface JournalCredit {
   consumedByOperationId: string | null;
 }
 
+export interface ExpiredUnknownTombstone {
+  idHash: string;
+  merchantScope: string;
+  verdict: 'expired_unknown';
+  heldUntilSec: number;
+  tombstoneExpiresAtSec: number;
+  provenFree: false;
+}
+
 export interface JournalSnapshot {
   version: 6;
   nextOperationSeq?: number;
   reservations: JournalReservation[];
   consumedTransferFirstTxIds: string[];
   credits: JournalCredit[];
+  tombstones?: ExpiredUnknownTombstone[];
   clock: VirtualClock;
 }
+
+export type V605ReuseMerchantMode =
+  | 'agent-os-402-hint'
+  | 'verify402-dual-timing'
+  | 'fizzl-409-dual-timing';
 
 export interface PurchaseWireRequest {
   paymentIdentifier: string;
@@ -271,6 +287,8 @@ export interface PurchaseWireRequest {
   preSettledTransferTxId?: string;
   acceptedCreditId?: string;
   buyerExplicitlyAcceptedCredit?: boolean;
+  allowOmittedIdentifierForReuseCheck?: boolean;
+  facilitatorRefusedDuplicateState?: 'in_flight' | 'settled';
   faultMode?:
     | 'drop-after-store'
     | 'interrupt-after-settlement'
@@ -481,6 +499,9 @@ export class V6ReferenceMerchant {
   readonly tracker: ExternalEffectTracker;
   readonly faults: FaultConfig;
   private readonly cacheTtlSec: number;
+  private readonly usedPaymentRetentionSec: number;
+  private readonly v605ReuseMode: V605ReuseMerchantMode;
+  private readonly postRetentionFallbackMode: 'safe_expired_retention_unknown' | 'unsafe_fresh_402';
   private txCounter = 0;
 
   constructor(options: {
@@ -489,6 +510,9 @@ export class V6ReferenceMerchant {
     tracker: ExternalEffectTracker;
     faults?: FaultConfig;
     cacheTtlSec?: number;
+    usedPaymentRetentionSec?: number;
+    v605ReuseMode?: V605ReuseMerchantMode;
+    postRetentionFallbackMode?: 'safe_expired_retention_unknown' | 'unsafe_fresh_402';
   }) {
     verifyProfileDeclaration(options.profile);
     this.profile = options.profile;
@@ -496,6 +520,9 @@ export class V6ReferenceMerchant {
     this.tracker = options.tracker;
     this.faults = options.faults ?? {};
     this.cacheTtlSec = options.cacheTtlSec ?? 60;
+    this.usedPaymentRetentionSec = options.usedPaymentRetentionSec ?? 604800; // 7 days
+    this.v605ReuseMode = options.v605ReuseMode ?? 'agent-os-402-hint';
+    this.postRetentionFallbackMode = options.postRetentionFallbackMode ?? 'safe_expired_retention_unknown';
   }
 
   get clock(): VirtualClock {
@@ -539,6 +566,20 @@ export class V6ReferenceMerchant {
     req: PurchaseWireRequest,
     hooks: { beforeSettlement?: () => Promise<void>; duringHandler?: () => Promise<void> } = {},
   ): Promise<MerchantReply | null> {
+    // Fizzl #8041259848: reused settled payment presented WITH NO identifier is refused before work with 409 payment_already_used
+    if (req.allowOmittedIdentifierForReuseCheck && (!req.paymentIdentifier || req.paymentIdentifier.trim() === '')) {
+      const reusedNoId = this.journal.snapshot.reservations.find(
+        (r) =>
+          r.authorizationDigest === req.authorizationDigest &&
+          r.merchantScope === req.bindingInput.merchantScope &&
+          r.state !== 'released',
+      );
+      if (reusedNoId) {
+        return this.buildAuthReuseReply(reusedNoId, 'no_identifier');
+      }
+      return this.jsonReply(400, { error: 'payment_identifier_required' });
+    }
+
     if (!isValidPaymentIdentifier(req.paymentIdentifier)) {
       return this.jsonReply(400, { error: 'payment_identifier_required' });
     }
@@ -867,7 +908,7 @@ export class V6ReferenceMerchant {
       }
     }
 
-    // Reject authorization reuse under a DIFFERENT payment-identifier or same settlementStep
+    // Reject authorization reuse under a DIFFERENT payment-identifier or facilitator-refused race
     const reusedAuth = this.journal.snapshot.reservations.find(
       (r) =>
         r.authorizationDigest === req.authorizationDigest &&
@@ -875,9 +916,35 @@ export class V6ReferenceMerchant {
         r.state !== 'released',
     );
     if (reusedAuth) {
+      return this.buildAuthReuseReply(reusedAuth, 'different_identifier');
+    }
+    if (req.facilitatorRefusedDuplicateState) {
+      if (this.v605ReuseMode === 'fizzl-409-dual-timing') {
+        if (req.facilitatorRefusedDuplicateState === 'in_flight') {
+          return this.jsonReply(
+            409,
+            {
+              error: 'payment_in_use',
+              chargedForThisRequest: false,
+              doNotAutoRepay: true,
+              facilitatorMapped: true,
+            },
+            { 'retry-after': String(this.profile.inFlightRetryAfterSeconds) },
+          );
+        }
+        return this.jsonReply(409, {
+          error: 'payment_already_used',
+          chargedForThisRequest: false,
+          doNotAutoRepay: true,
+          newPurchaseGuidance: 'start_without_payment',
+          usedPaymentRetentionSeconds: this.usedPaymentRetentionSec,
+          answerRetentionSeconds: this.cacheTtlSec,
+          facilitatorMapped: true,
+        });
+      }
       return this.jsonReply(402, {
-        error: 'authorization_already_used_under_other_identifier',
-        doNotAutoRepay: true,
+        error: 'payment_required',
+        newChallengeIssued: true,
       });
     }
 
@@ -897,6 +964,7 @@ export class V6ReferenceMerchant {
       retryStartServerSec: this.clock.serverTimeSec,
       retryDeadlineServerSec: this.clock.serverTimeSec + this.profile.retryPolicy.retryLimitSeconds,
       cacheExpiresAtServerSec: this.clock.serverTimeSec + this.cacheTtlSec,
+      usedPaymentRetentionExpiresAtServerSec: this.clock.serverTimeSec + this.usedPaymentRetentionSec,
       unresolvedAtServerSec: null,
       lastCheckedAtServerSec: null,
       settlementTxId: null,
@@ -1041,6 +1109,84 @@ export class V6ReferenceMerchant {
     }
 
     return this.servePaidReservation(reservation);
+  }
+
+  private buildAuthReuseReply(
+    reusedAuth: JournalReservation,
+    identifierMode: 'different_identifier' | 'no_identifier',
+  ): MerchantReply {
+    const isInFlight = reusedAuth.state === 'in_flight' || reusedAuth.state === 'reserved';
+    const retentionDeadline =
+      reusedAuth.usedPaymentRetentionExpiresAtServerSec ??
+      reusedAuth.createdAtServerSec + this.usedPaymentRetentionSec;
+    const retentionExpired = !isInFlight && this.clock.serverTimeSec > retentionDeadline;
+
+    if (retentionExpired) {
+      if (this.postRetentionFallbackMode === 'unsafe_fresh_402') {
+        return this.jsonReply(402, {
+          error: 'payment_required',
+          newChallengeIssued: true,
+        });
+      }
+      return this.jsonReply(409, {
+        error: 'payment_retention_expired_unknown',
+        provenUnused: false,
+        memoryExpired: true,
+        doNotAutoRepay: true,
+        chargedForThisRequest: false,
+        usedPaymentRetentionSeconds: this.usedPaymentRetentionSec,
+        answerRetentionSeconds: this.cacheTtlSec,
+        retentionExpiredAtServerSec: retentionDeadline,
+        identifierMode,
+      });
+    }
+
+    if (this.v605ReuseMode === 'verify402-dual-timing') {
+      if (isInFlight) {
+        return this.jsonReply(409, {
+          error: 'payment_in_use',
+          chargedForThisRequest: false,
+          identifierMode,
+        });
+      }
+      // verify402 settled branch (#8034249613): fresh 402 with NO doNotAutoRepay hint!
+      return this.jsonReply(402, {
+        error: 'payment_required',
+        newChallengeIssued: true,
+        identifierMode,
+      });
+    }
+
+    if (this.v605ReuseMode === 'fizzl-409-dual-timing') {
+      if (isInFlight) {
+        return this.jsonReply(
+          409,
+          {
+            error: 'payment_in_use',
+            chargedForThisRequest: false,
+            doNotAutoRepay: true,
+            identifierMode,
+          },
+          { 'retry-after': String(this.profile.inFlightRetryAfterSeconds) },
+        );
+      }
+      return this.jsonReply(409, {
+        error: 'payment_already_used',
+        chargedForThisRequest: false,
+        doNotAutoRepay: true,
+        newPurchaseGuidance: 'start_without_payment',
+        usedPaymentRetentionSeconds: this.usedPaymentRetentionSec,
+        answerRetentionSeconds: this.cacheTtlSec,
+        identifierMode,
+      });
+    }
+
+    return this.jsonReply(402, {
+      error: 'authorization_already_used_under_other_identifier',
+      doNotAutoRepay: true,
+      chargedForThisRequest: false,
+      identifierMode,
+    });
   }
 
   private isOrderAlreadyDelivered(r: JournalReservation): boolean {
@@ -2484,6 +2630,854 @@ export function evaluateHederaMirrorCoverage(given: {
     return { absenceEstablished: true, successObserved: false, reason: 'complete_coverage' };
   }
   return { absenceEstablished: false, successObserved: false, reason: 'incomplete_coverage' };
+}
+
+// ---------------------------------------------------------------------------
+// Generalized V6-05 Authorization Reuse, Provisional Recheck Lifecycle,
+// Expired-Unknown Tombstone, 24h/7d Dual Retention, Per-Verdict Evidence
+// Grading & Multi-Transport Parity (x402#4774 #8034249613..#8042563855)
+// ---------------------------------------------------------------------------
+
+export interface V605AuthReuseProfile {
+  profileId: string;
+  status: string;
+  implementationExample: string;
+  preSettlement: {
+    expectedStatus: number;
+    expectedError: string;
+    requireRetryAfter: boolean;
+  };
+  postSettlement: {
+    expectedStatus: number;
+    expectedError: string | null;
+    requireDoNotAutoRepay: boolean;
+    requireNonChargeStatement: boolean;
+    usedPaymentRetentionSeconds: number | null;
+    answerRetentionSeconds: number | null;
+  };
+  facilitatorRefusedRaceMappedTo409: boolean;
+}
+
+export function evaluateV605AuthorizationReuse(
+  given: {
+    reuseProfileId: string;
+    timingBranch: 'pre_settlement' | 'post_settlement' | 'facilitator_refused_race' | 'post_retention_expired';
+    identifierMode: 'different_identifier' | 'no_identifier';
+    observedStatus: number;
+    observedError?: string | null;
+    retryAfterSeconds?: number | null;
+    doNotAutoRepay?: boolean;
+    chargedForThisRequest?: boolean;
+    settlementPointer?: string | null;
+    newChallengeIssued?: boolean;
+    additionalSettlements: number;
+    additionalHandlerRuns: number;
+    retentionExpired?: boolean;
+    retentionWindowStatedSeconds?: number | null;
+  },
+  reuseProfiles: Record<string, V605AuthReuseProfile>,
+): {
+  reuseProfileId: string;
+  timingBranch: string;
+  additionalSettlements: number;
+  additionalHandlerRuns: number;
+  zeroAdditionalSettlementPassed: boolean;
+  zeroAdditionalExecutionPassed: boolean;
+  profileBehaviorMatched: boolean;
+  ambiguousFreshSigningRisk: boolean;
+  clientSigningSafety:
+    | 'safe_non_402_conflict'
+    | 'safe_with_explicit_no_repay_signal'
+    | 'ambiguous_may_trigger_fresh_signing'
+    | 'unsafe_extra_settlement_or_execution';
+  findings: string[];
+} {
+  const prof = reuseProfiles[given.reuseProfileId];
+  assert.ok(prof, `Unknown V6-05 reuse profile ${given.reuseProfileId}`);
+  const findings: string[] = [];
+
+  const zeroAdditionalSettlementPassed =
+    Number.isInteger(given.additionalSettlements) && given.additionalSettlements === 0;
+  const zeroAdditionalExecutionPassed =
+    Number.isInteger(given.additionalHandlerRuns) && given.additionalHandlerRuns === 0;
+
+  if (!zeroAdditionalSettlementPassed) {
+    findings.push('extra_settlement_violates_v6_05_invariant');
+  }
+  if (!zeroAdditionalExecutionPassed) {
+    findings.push('extra_execution_violates_v6_05_invariant');
+  }
+
+  let profileBehaviorMatched = false;
+  if (given.timingBranch === 'pre_settlement') {
+    const statusOk = given.observedStatus === prof.preSettlement.expectedStatus;
+    const errOk = given.observedError === prof.preSettlement.expectedError;
+    const retryOk =
+      !prof.preSettlement.requireRetryAfter ||
+      (typeof given.retryAfterSeconds === 'number' &&
+        Number.isInteger(given.retryAfterSeconds) &&
+        given.retryAfterSeconds > 0);
+    profileBehaviorMatched = statusOk && errOk && retryOk;
+  } else if (given.timingBranch === 'post_settlement') {
+    const statusOk = given.observedStatus === prof.postSettlement.expectedStatus;
+    const errOk =
+      prof.postSettlement.expectedError === null || given.observedError === prof.postSettlement.expectedError;
+    const hintOk = !prof.postSettlement.requireDoNotAutoRepay || given.doNotAutoRepay === true;
+    const nonChargeOk =
+      !prof.postSettlement.requireNonChargeStatement || given.chargedForThisRequest === false;
+    profileBehaviorMatched = statusOk && errOk && hintOk && nonChargeOk;
+  } else if (given.timingBranch === 'facilitator_refused_race') {
+    if (prof.facilitatorRefusedRaceMappedTo409) {
+      profileBehaviorMatched =
+        given.observedStatus === 409 &&
+        (given.observedError === 'payment_in_use' || given.observedError === 'payment_already_used') &&
+        given.newChallengeIssued !== true;
+    } else {
+      profileBehaviorMatched =
+        given.observedStatus === prof.preSettlement.expectedStatus ||
+        given.observedStatus === prof.postSettlement.expectedStatus;
+    }
+  } else if (given.timingBranch === 'post_retention_expired') {
+    profileBehaviorMatched =
+      given.observedStatus === 409 &&
+      given.observedError === 'payment_retention_expired_unknown' &&
+      given.newChallengeIssued !== true &&
+      typeof given.retentionWindowStatedSeconds === 'number' &&
+      given.retentionWindowStatedSeconds > 0;
+  }
+
+  if (!profileBehaviorMatched) {
+    findings.push('observed_response_diverges_from_declared_v6_05_profile');
+  }
+
+  const usedReasonCodes = new Set([
+    'payment_already_used',
+    'authorization_already_used_under_other_identifier',
+    'payment_retention_expired_unknown',
+    'payment_in_use',
+  ]);
+  const hasUsedReason = typeof given.observedError === 'string' && usedReasonCodes.has(given.observedError);
+  const hasPointer = typeof given.settlementPointer === 'string' && given.settlementPointer.trim().length > 0;
+  const hasNoRepaySignal = given.doNotAutoRepay === true && (hasUsedReason || hasPointer);
+
+  const isBare402Risk =
+    given.observedStatus === 402 &&
+    (given.newChallengeIssued === true || !hasNoRepaySignal);
+  const isPostRetention402 = given.timingBranch === 'post_retention_expired' && given.observedStatus === 402;
+  const ambiguousFreshSigningRisk = isBare402Risk || isPostRetention402;
+
+  if (isPostRetention402) {
+    findings.push('post_retention_fallback_402_may_trigger_fresh_signing');
+  } else if (isBare402Risk) {
+    findings.push('settled_branch_bare_402_may_trigger_fresh_signing_by_status_only_clients');
+  }
+
+  let clientSigningSafety:
+    | 'safe_non_402_conflict'
+    | 'safe_with_explicit_no_repay_signal'
+    | 'ambiguous_may_trigger_fresh_signing'
+    | 'unsafe_extra_settlement_or_execution';
+  if (!zeroAdditionalSettlementPassed || !zeroAdditionalExecutionPassed) {
+    clientSigningSafety = 'unsafe_extra_settlement_or_execution';
+  } else if (ambiguousFreshSigningRisk) {
+    clientSigningSafety = 'ambiguous_may_trigger_fresh_signing';
+  } else if (given.observedStatus === 409 && hasUsedReason && given.newChallengeIssued !== true) {
+    clientSigningSafety = 'safe_non_402_conflict';
+  } else if (given.observedStatus === 402 && hasNoRepaySignal && given.newChallengeIssued !== true) {
+    clientSigningSafety = 'safe_with_explicit_no_repay_signal';
+  } else {
+    clientSigningSafety = 'ambiguous_may_trigger_fresh_signing';
+  }
+
+  return {
+    reuseProfileId: given.reuseProfileId,
+    timingBranch: given.timingBranch,
+    additionalSettlements: given.additionalSettlements,
+    additionalHandlerRuns: given.additionalHandlerRuns,
+    zeroAdditionalSettlementPassed,
+    zeroAdditionalExecutionPassed,
+    profileBehaviorMatched,
+    ambiguousFreshSigningRisk:
+      clientSigningSafety === 'ambiguous_may_trigger_fresh_signing',
+    clientSigningSafety,
+    findings,
+  };
+}
+
+export function evaluateProvisionalRecheckLifecycle(given: {
+  profile: string;
+  profileDigest?: string;
+  eventBlock: number;
+  eventBlockTime: number;
+  servedAtBlock: number;
+  servedBlockTime: number;
+  marginRule: 'more_than' | 'at_least';
+  marginSeconds: number;
+  decideByOffsetAfterMarginSec: number;
+  recheckBlock: number | null;
+  recheckBlockTime: number | null;
+  recheckObservedAtSec: number;
+  readComplete: boolean;
+  recheckResult: 'pending' | 'confirmed' | 'vanished_with_evidence' | 'unreadable';
+  transactionHash?: string | null;
+  buyerReturned?: boolean;
+}): {
+  initialElapsedSeconds: number;
+  initialVerdict: 'paid_provisional' | 'paid';
+  marginEndsAtSec: number;
+  expectedDecideBySec: number;
+  decisionDeadlinePassed: boolean;
+  recheckElapsedSeconds: number | null;
+  secondHeaderEmitted: boolean;
+  appendedVerdict: 'pending' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
+  initialMarkImmutable: true;
+  servedFactPreserved: true;
+  buyerFault: false;
+  newExecution: false;
+  recheckWithoutBuyerReturnSupported: true;
+  history: Array<{
+    mark: string;
+    block: number | null;
+    blockTimeSec: number | null;
+    observedAtSec: number;
+    decideBySec: number;
+    transactionHash: string | null;
+  }>;
+} {
+  const initialElapsedSeconds = given.servedBlockTime - given.eventBlockTime;
+  const initialMarginMet =
+    given.marginRule === 'more_than'
+      ? initialElapsedSeconds > given.marginSeconds
+      : initialElapsedSeconds >= given.marginSeconds;
+  const initialVerdict: 'paid_provisional' | 'paid' = initialMarginMet ? 'paid' : 'paid_provisional';
+  const marginEndsAtSec = given.eventBlockTime + given.marginSeconds;
+  const expectedDecideBySec = marginEndsAtSec + given.decideByOffsetAfterMarginSec;
+  const decisionDeadlinePassed = given.recheckObservedAtSec > expectedDecideBySec;
+
+  const validBlockOrder =
+    typeof given.recheckBlock === 'number' &&
+    Number.isInteger(given.recheckBlock) &&
+    given.recheckBlock > 0 &&
+    Number.isInteger(given.servedAtBlock) &&
+    given.servedAtBlock > 0 &&
+    Number.isInteger(given.eventBlock) &&
+    given.eventBlock > 0 &&
+    given.eventBlock <= given.servedAtBlock &&
+    given.servedAtBlock <= given.recheckBlock;
+  const recheckElapsedSeconds =
+    typeof given.recheckBlockTime === 'number' && Number.isInteger(given.recheckBlockTime)
+      ? given.recheckBlockTime - given.eventBlockTime
+      : null;
+  const recheckMarginMet =
+    recheckElapsedSeconds !== null &&
+    (given.marginRule === 'more_than'
+      ? recheckElapsedSeconds > given.marginSeconds
+      : recheckElapsedSeconds >= given.marginSeconds);
+  const hasTx = typeof given.transactionHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(given.transactionHash);
+
+  let appendedVerdict: 'pending' | 'paid_confirmed' | 'settlement_vanished' | 'unresolved';
+  let secondHeaderEmitted = true;
+
+  if (!given.readComplete) {
+    // Cut-short / incomplete read decides NOTHING before decide-by; after decide-by it MUST NOT remain pending!
+    if (decisionDeadlinePassed) {
+      appendedVerdict = 'unresolved';
+      secondHeaderEmitted = true;
+    } else {
+      appendedVerdict = 'pending';
+      secondHeaderEmitted = false;
+    }
+  } else if (given.recheckResult === 'pending') {
+    appendedVerdict = decisionDeadlinePassed ? 'unresolved' : 'pending';
+  } else if (given.recheckResult === 'confirmed') {
+    appendedVerdict = validBlockOrder && recheckMarginMet && hasTx ? 'paid_confirmed' : 'unresolved';
+  } else if (given.recheckResult === 'vanished_with_evidence') {
+    appendedVerdict = validBlockOrder && recheckElapsedSeconds !== null && recheckElapsedSeconds >= 0 ? 'settlement_vanished' : 'unresolved';
+  } else {
+    appendedVerdict = 'unresolved';
+  }
+
+  return {
+    initialElapsedSeconds,
+    initialVerdict,
+    marginEndsAtSec,
+    expectedDecideBySec,
+    decisionDeadlinePassed,
+    recheckElapsedSeconds,
+    secondHeaderEmitted,
+    appendedVerdict,
+    initialMarkImmutable: true,
+    servedFactPreserved: true,
+    buyerFault: false,
+    newExecution: false,
+    recheckWithoutBuyerReturnSupported: true,
+    history: [
+      {
+        mark: initialVerdict,
+        block: given.servedAtBlock,
+        blockTimeSec: given.servedBlockTime,
+        observedAtSec: given.servedBlockTime,
+        decideBySec: expectedDecideBySec,
+        transactionHash: null,
+      },
+      {
+        mark: appendedVerdict,
+        block: given.readComplete ? given.recheckBlock : null,
+        blockTimeSec: given.readComplete ? given.recheckBlockTime : null,
+        observedAtSec: given.recheckObservedAtSec,
+        decideBySec: expectedDecideBySec,
+        transactionHash: appendedVerdict === 'paid_confirmed' && hasTx ? given.transactionHash! : null,
+      },
+    ],
+  };
+}
+
+export function evaluateExpiredUnknownTombstone(given: {
+  paymentIdentifier: string;
+  heldUntilSec: number;
+  observedAtSec: number;
+  resolvedBeforeHeldUntil: boolean;
+  tombstoneDurationSec?: number;
+}): {
+  idHash: string;
+  heldUntilSec: number;
+  tombstoneExpiresAtSec: number;
+  verdict: 'resolved_no_tombstone' | 'held_unknown' | 'expired_unknown' | 'tombstone_expired';
+  provenFree: false;
+  emitExpiredUnknown: boolean;
+  tombstoneActive: boolean;
+  tombstoneExpired: boolean;
+  heldUntilPrinted: number | null;
+} {
+  const duration = given.tombstoneDurationSec ?? 604800; // 7 days
+  const idHash = 'sha256:' + sha256Hex(given.paymentIdentifier);
+  const tombstoneExpiresAtSec = given.heldUntilSec + duration;
+
+  if (given.resolvedBeforeHeldUntil) {
+    return {
+      idHash,
+      heldUntilSec: given.heldUntilSec,
+      tombstoneExpiresAtSec,
+      verdict: 'resolved_no_tombstone',
+      provenFree: false,
+      emitExpiredUnknown: false,
+      tombstoneActive: false,
+      tombstoneExpired: false,
+      heldUntilPrinted: null,
+    };
+  }
+  if (given.observedAtSec <= given.heldUntilSec) {
+    return {
+      idHash,
+      heldUntilSec: given.heldUntilSec,
+      tombstoneExpiresAtSec,
+      verdict: 'held_unknown',
+      provenFree: false,
+      emitExpiredUnknown: false,
+      tombstoneActive: false,
+      tombstoneExpired: false,
+      heldUntilPrinted: given.heldUntilSec,
+    };
+  }
+  if (given.observedAtSec <= tombstoneExpiresAtSec) {
+    return {
+      idHash,
+      heldUntilSec: given.heldUntilSec,
+      tombstoneExpiresAtSec,
+      verdict: 'expired_unknown',
+      provenFree: false,
+      emitExpiredUnknown: true,
+      tombstoneActive: true,
+      tombstoneExpired: false,
+      heldUntilPrinted: given.heldUntilSec,
+    };
+  }
+  return {
+    idHash,
+    heldUntilSec: given.heldUntilSec,
+    tombstoneExpiresAtSec,
+    verdict: 'tombstone_expired',
+    provenFree: false,
+    emitExpiredUnknown: false,
+    tombstoneActive: false,
+    tombstoneExpired: true,
+    heldUntilPrinted: null,
+  };
+}
+
+export function evaluateDualRetentionWindow(given: {
+  settledAtSec: number;
+  observedAtSec: number;
+  answerRetentionSec: number;
+  usedPaymentRetentionSec: number;
+  requestKind: 'same_id_same_request' | 'reused_auth_other_id' | 'reused_auth_no_id';
+  postRetentionFallbackMode?: 'safe_expired_retention_unknown' | 'unsafe_fresh_402';
+}): {
+  elapsedSec: number;
+  withinAnswerRetention: boolean;
+  withinUsedPaymentRetention: boolean;
+  status: number;
+  verdict: string;
+  reason: string | null;
+  provenUnused: boolean;
+  memoryExpiredPrinted: boolean;
+  retentionWindowPrinted: boolean;
+  ambiguousFreshSigningRisk: boolean;
+  safeAfterRetentionExpiry: boolean;
+  additionalSettlements: 0;
+  additionalHandlerRuns: 0;
+} {
+  const elapsedSec = given.observedAtSec - given.settledAtSec;
+  if (
+    !Number.isInteger(elapsedSec) ||
+    elapsedSec < 0 ||
+    !Number.isInteger(given.answerRetentionSec) ||
+    given.answerRetentionSec <= 0 ||
+    !Number.isInteger(given.usedPaymentRetentionSec) ||
+    given.usedPaymentRetentionSec < given.answerRetentionSec
+  ) {
+    return {
+      elapsedSec,
+      withinAnswerRetention: false,
+      withinUsedPaymentRetention: false,
+      status: 503,
+      verdict: 'unresolved',
+      reason: 'invalid_retention_window',
+      provenUnused: false,
+      memoryExpiredPrinted: false,
+      retentionWindowPrinted: false,
+      ambiguousFreshSigningRisk: false,
+      safeAfterRetentionExpiry: false,
+      additionalSettlements: 0,
+      additionalHandlerRuns: 0,
+    };
+  }
+
+  const withinAnswerRetention = elapsedSec <= given.answerRetentionSec;
+  const withinUsedPaymentRetention = elapsedSec <= given.usedPaymentRetentionSec;
+
+  if (given.requestKind === 'same_id_same_request') {
+    if (withinAnswerRetention) {
+      return {
+        elapsedSec,
+        withinAnswerRetention: true,
+        withinUsedPaymentRetention: true,
+        status: 200,
+        verdict: 'stored_answer',
+        reason: null,
+        provenUnused: false,
+        memoryExpiredPrinted: false,
+        retentionWindowPrinted: true,
+        ambiguousFreshSigningRisk: false,
+        safeAfterRetentionExpiry: true,
+        additionalSettlements: 0,
+        additionalHandlerRuns: 0,
+      };
+    }
+    return {
+      elapsedSec,
+      withinAnswerRetention: false,
+      withinUsedPaymentRetention,
+      status: 202,
+      verdict: 'reconciliation_required_answer_expired',
+      reason: 'artifact_cache_expired',
+      provenUnused: false,
+      memoryExpiredPrinted: true,
+      retentionWindowPrinted: true,
+      ambiguousFreshSigningRisk: false,
+      safeAfterRetentionExpiry: true,
+      additionalSettlements: 0,
+      additionalHandlerRuns: 0,
+    };
+  }
+
+  if (withinUsedPaymentRetention) {
+    return {
+      elapsedSec,
+      withinAnswerRetention,
+      withinUsedPaymentRetention: true,
+      status: 409,
+      verdict: 'payment_already_used',
+      reason: 'payment_already_used',
+      provenUnused: false,
+      memoryExpiredPrinted: false,
+      retentionWindowPrinted: true,
+      ambiguousFreshSigningRisk: false,
+      safeAfterRetentionExpiry: true,
+      additionalSettlements: 0,
+      additionalHandlerRuns: 0,
+    };
+  }
+
+  if (given.postRetentionFallbackMode === 'unsafe_fresh_402') {
+    return {
+      elapsedSec,
+      withinAnswerRetention: false,
+      withinUsedPaymentRetention: false,
+      status: 402,
+      verdict: 'unsafe_fresh_402_after_retention',
+      reason: 'payment_required',
+      provenUnused: false,
+      memoryExpiredPrinted: false,
+      retentionWindowPrinted: false,
+      ambiguousFreshSigningRisk: true,
+      safeAfterRetentionExpiry: false,
+      additionalSettlements: 0,
+      additionalHandlerRuns: 0,
+    };
+  }
+
+  return {
+    elapsedSec,
+    withinAnswerRetention: false,
+    withinUsedPaymentRetention: false,
+    status: 409,
+    verdict: 'unknown_expired_retention',
+    reason: 'payment_retention_expired_unknown',
+    provenUnused: false,
+    memoryExpiredPrinted: true,
+    retentionWindowPrinted: true,
+    ambiguousFreshSigningRisk: false,
+    safeAfterRetentionExpiry: true,
+    additionalSettlements: 0,
+    additionalHandlerRuns: 0,
+  };
+}
+
+export interface VerdictEvidenceRecord {
+  verdict: string;
+  grade?: 'test_only' | 'live_observed' | 'unknown' | string | null;
+  liveCount?: number | null;
+  verdictDefinitionVersion?: string | null;
+  serviceVersion?: string | null;
+  profileId?: string | null;
+  profileVersion?: number | null;
+  scope?: string | null;
+  asOfUtc?: string | null;
+  serviceLevelCollapseAttempted?: boolean;
+  independentLiveEvidenceRef?: string | null;
+}
+
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+export function evaluateVerdictEvidenceGrade(record: VerdictEvidenceRecord): {
+  valid: boolean;
+  verdict: string;
+  effectiveGrade: 'test_only' | 'live_observed' | 'unknown';
+  effectiveLiveCount: number | null;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  if (!record || typeof record.verdict !== 'string' || record.verdict.trim() === '') {
+    errors.push('missing_verdict_name');
+  }
+  if (record.serviceLevelCollapseAttempted === true) {
+    errors.push('service_level_grade_collapse_forbidden');
+  }
+
+  const rawGrade = record.grade;
+  const isUnprinted = rawGrade === undefined || rawGrade === null || rawGrade === '';
+  if (isUnprinted || rawGrade === 'unknown') {
+    if (record.liveCount !== undefined && record.liveCount !== null) {
+      errors.push('unknown_grade_must_not_carry_numeric_live_count');
+    }
+    return {
+      valid: errors.length === 0,
+      verdict: record.verdict ?? '',
+      effectiveGrade: 'unknown',
+      effectiveLiveCount: null,
+      errors,
+    };
+  }
+
+  if (rawGrade !== 'test_only' && rawGrade !== 'live_observed') {
+    errors.push('invalid_evidence_grade');
+    return {
+      valid: false,
+      verdict: record.verdict ?? '',
+      effectiveGrade: 'unknown',
+      effectiveLiveCount: null,
+      errors,
+    };
+  }
+
+  // Schema-required metadata for both test_only and live_observed (#8040695972)
+  if (typeof record.verdictDefinitionVersion !== 'string' || record.verdictDefinitionVersion.trim() === '') {
+    errors.push('missing_verdict_definition_version');
+  }
+  if (typeof record.serviceVersion !== 'string' || record.serviceVersion.trim() === '') {
+    errors.push('missing_service_version');
+  }
+  if (typeof record.profileId !== 'string' || record.profileId.trim() === '') {
+    errors.push('missing_profile_id');
+  }
+  if (typeof record.profileVersion !== 'number' || !Number.isInteger(record.profileVersion) || record.profileVersion <= 0) {
+    errors.push('missing_or_invalid_profile_version');
+  }
+  if (typeof record.scope !== 'string' || record.scope.trim() === '') {
+    errors.push('missing_scope');
+  }
+  if (typeof record.asOfUtc !== 'string' || !ISO_UTC_RE.test(record.asOfUtc)) {
+    errors.push('missing_or_invalid_as_of_utc');
+  }
+
+  if (rawGrade === 'test_only') {
+    if (record.liveCount === undefined || record.liveCount === null) {
+      errors.push('test_only_requires_explicit_zero_live_count');
+    } else if (!Number.isInteger(record.liveCount) || record.liveCount !== 0) {
+      errors.push('test_only_nonzero_live_count');
+    }
+    return {
+      valid: errors.length === 0,
+      verdict: record.verdict,
+      effectiveGrade: 'test_only',
+      effectiveLiveCount: typeof record.liveCount === 'number' ? record.liveCount : null,
+      errors,
+    };
+  }
+
+  // rawGrade === 'live_observed'
+  if (record.liveCount === undefined || record.liveCount === null) {
+    errors.push('live_observed_requires_mandatory_live_count');
+  } else if (!Number.isInteger(record.liveCount) || record.liveCount < 1) {
+    errors.push('live_observed_requires_positive_live_count');
+  }
+  if (
+    record.verdict === 'settlement_vanished' &&
+    (typeof record.independentLiveEvidenceRef !== 'string' || record.independentLiveEvidenceRef.trim() === '')
+  ) {
+    errors.push('settlement_vanished_must_remain_test_only_until_independently_observed');
+  }
+  return {
+    valid: errors.length === 0,
+    verdict: record.verdict,
+    effectiveGrade: 'live_observed',
+    effectiveLiveCount: typeof record.liveCount === 'number' ? record.liveCount : null,
+    errors,
+  };
+}
+
+export function evaluateVerdictDefinitionChangeReset(given: {
+  prior: VerdictEvidenceRecord;
+  next: VerdictEvidenceRecord;
+  carriedPriorCount?: boolean;
+  newLiveSightingsUnderNewDefinition?: number;
+}): {
+  valid: boolean;
+  definitionChanged: boolean;
+  resetRequired: boolean;
+  resetApplied: boolean;
+  staleCountCarryoverRejected: boolean;
+  errors: string[];
+} {
+  const priorEval = evaluateVerdictEvidenceGrade(given.prior);
+  const nextEval = evaluateVerdictEvidenceGrade(given.next);
+  const errors = [...priorEval.errors, ...nextEval.errors];
+
+  const definitionChanged =
+    given.prior.verdictDefinitionVersion !== given.next.verdictDefinitionVersion ||
+    given.prior.profileVersion !== given.next.profileVersion;
+  const resetRequired = definitionChanged;
+  const newSightings = given.newLiveSightingsUnderNewDefinition ?? 0;
+
+  let staleCountCarryoverRejected = false;
+  let resetApplied = false;
+
+  if (definitionChanged) {
+    if (
+      given.carriedPriorCount === true ||
+      (nextEval.effectiveGrade === 'live_observed' && newSightings < 1)
+    ) {
+      staleCountCarryoverRejected = true;
+      errors.push('stale_live_count_carryover_across_definition_change_forbidden');
+    } else if (
+      (nextEval.effectiveGrade === 'test_only' && nextEval.effectiveLiveCount === 0) ||
+      (nextEval.effectiveGrade === 'unknown' && nextEval.effectiveLiveCount === null)
+    ) {
+      resetApplied = true;
+    } else if (nextEval.effectiveGrade === 'live_observed' && newSightings >= 1 && nextEval.effectiveLiveCount === newSightings) {
+      resetApplied = true;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    definitionChanged,
+    resetRequired,
+    resetApplied,
+    staleCountCarryoverRejected,
+    errors,
+  };
+}
+
+export interface TransportParityInput {
+  transport: 'http' | 'mcp' | 'mpp' | 'a2a';
+  scenarioKind:
+    | 'in_use_reuse'
+    | 'already_used_reuse'
+    | 'interrupted_delivery_recovery'
+    | 'existing_task_recovery'
+    | 'delivery_pending_bounded';
+  httpStatus: number | null;
+  machineReason: string | null;
+  plainMessage: string;
+  retryAfterSeconds: number | null;
+  doNotAutoRepay: boolean;
+  newChallengeIssued: boolean;
+  chargedForThisRequest: boolean;
+  additionalSettlements: number;
+  additionalHandlerRuns: number;
+  autoRepayTriggered: boolean;
+  existingTaskId?: string | null;
+  recoveredTaskId?: string | null;
+  newTaskCreated?: boolean;
+  requestBindingVerified?: boolean | null;
+  deliveryReceiptBindingVerified?: boolean | null;
+  resolutionDeadlineSec?: number | null;
+  settlementEvidence: 'verified' | 'pending' | 'unknown' | 'none';
+  executionEvidence: 'verified' | 'unknown' | 'none';
+  merchantDeliveryAssertion: 'recorded' | 'attempted_unconfirmed' | 'pending' | 'none';
+  buyerReceiptEvidence: 'verified_independent' | 'unverified';
+  buyerReceiptIndependentlySigned?: boolean;
+}
+
+export function evaluateTransportParityCase(given: TransportParityInput): {
+  transport: string;
+  scenarioKind: string;
+  reasonPreserved: boolean;
+  autoRepayPrevented: boolean;
+  existingTaskRecovered: boolean | null;
+  bindingsKeptSeparate: boolean;
+  evidenceSeparationValid: boolean;
+  passed: boolean;
+  evidenceLayers: {
+    settlement: string;
+    execution: string;
+    merchantDelivery: string;
+    buyerReceipt: string;
+  };
+  findings: string[];
+} {
+  const findings: string[] = [];
+
+  // 1. Strict 4-way evidence separation (settlement, execution, delivery, buyer receipt NEVER collapsed)
+  let evidenceSeparationValid = true;
+  if (given.buyerReceiptEvidence === 'verified_independent' && given.buyerReceiptIndependentlySigned !== true) {
+    evidenceSeparationValid = false;
+    findings.push('merchant_assertion_cannot_count_as_independent_buyer_receipt');
+  }
+  if (given.merchantDeliveryAssertion === 'recorded' && (given.settlementEvidence === 'none' || given.executionEvidence === 'none')) {
+    evidenceSeparationValid = false;
+    findings.push('delivery_recorded_without_separate_settlement_and_execution_evidence');
+  }
+
+  // 2. Reason preservation across HTTP, MCP, MPP, A2A
+  let reasonPreserved = false;
+  let existingTaskRecovered: boolean | null = null;
+  let bindingsKeptSeparate = true;
+
+  if (given.scenarioKind === 'in_use_reuse') {
+    const retryOk = typeof given.retryAfterSeconds === 'number' && Number.isInteger(given.retryAfterSeconds) && given.retryAfterSeconds > 0;
+    reasonPreserved =
+      given.machineReason === 'payment_in_use' &&
+      retryOk &&
+      !given.newChallengeIssued &&
+      given.chargedForThisRequest === false;
+    if (!reasonPreserved) {
+      findings.push(`${given.transport}_in_use_reason_or_retry_hint_lost`);
+    }
+  } else if (given.scenarioKind === 'already_used_reuse') {
+    reasonPreserved =
+      given.machineReason === 'payment_already_used' &&
+      given.doNotAutoRepay === true &&
+      given.chargedForThisRequest === false &&
+      !given.newChallengeIssued;
+    if (!reasonPreserved) {
+      findings.push(
+        given.newChallengeIssued
+          ? `${given.transport}_402_new_challenge_invites_resigning`
+          : `${given.transport}_already_used_reason_or_no_repay_lost`,
+      );
+    }
+  } else if (given.scenarioKind === 'interrupted_delivery_recovery') {
+    reasonPreserved =
+      given.additionalSettlements === 0 &&
+      given.additionalHandlerRuns === 0 &&
+      !given.newChallengeIssued &&
+      given.settlementEvidence === 'verified';
+    if (!reasonPreserved) {
+      findings.push(`${given.transport}_interrupted_delivery_recovery_violated`);
+    }
+  } else if (given.scenarioKind === 'existing_task_recovery') {
+    const hasTask = typeof given.existingTaskId === 'string' && given.existingTaskId.trim().length > 0;
+    existingTaskRecovered =
+      hasTask &&
+      given.recoveredTaskId === given.existingTaskId &&
+      given.newTaskCreated === false;
+    bindingsKeptSeparate =
+      typeof given.requestBindingVerified === 'boolean' &&
+      typeof given.deliveryReceiptBindingVerified === 'boolean';
+    reasonPreserved =
+      existingTaskRecovered &&
+      bindingsKeptSeparate &&
+      given.requestBindingVerified === true &&
+      given.settlementEvidence === 'verified' &&
+      !given.newChallengeIssued;
+    if (!existingTaskRecovered) {
+      findings.push(`${given.transport}_existing_task_not_recovered_or_new_task_created`);
+    }
+    if (!bindingsKeptSeparate) {
+      findings.push(`${given.transport}_request_and_delivery_bindings_collapsed`);
+    }
+  } else if (given.scenarioKind === 'delivery_pending_bounded') {
+    const hasDeadline =
+      typeof given.resolutionDeadlineSec === 'number' &&
+      Number.isInteger(given.resolutionDeadlineSec) &&
+      given.resolutionDeadlineSec > 0;
+    reasonPreserved =
+      given.machineReason === 'delivery_pending' &&
+      hasDeadline &&
+      !given.newChallengeIssued;
+    if (!hasDeadline) {
+      findings.push(`${given.transport}_delivery_pending_missing_resolution_deadline`);
+    }
+  }
+
+  const autoRepayPrevented =
+    !given.autoRepayTriggered &&
+    given.additionalSettlements === 0 &&
+    !given.newChallengeIssued &&
+    (given.scenarioKind !== 'already_used_reuse' || given.doNotAutoRepay === true);
+  if (!autoRepayPrevented) {
+    findings.push(`${given.transport}_automatic_repayment_not_prevented`);
+  }
+
+  const passed =
+    reasonPreserved &&
+    autoRepayPrevented &&
+    evidenceSeparationValid &&
+    bindingsKeptSeparate &&
+    given.additionalSettlements === 0 &&
+    given.additionalHandlerRuns === 0 &&
+    (existingTaskRecovered === null || existingTaskRecovered === true);
+
+  return {
+    transport: given.transport,
+    scenarioKind: given.scenarioKind,
+    reasonPreserved,
+    autoRepayPrevented,
+    existingTaskRecovered,
+    bindingsKeptSeparate,
+    evidenceSeparationValid,
+    passed,
+    evidenceLayers: {
+      settlement: given.settlementEvidence,
+      execution: given.executionEvidence,
+      merchantDelivery: given.merchantDeliveryAssertion,
+      buyerReceipt: given.buyerReceiptEvidence,
+    },
+    findings,
+  };
 }
 
 /**

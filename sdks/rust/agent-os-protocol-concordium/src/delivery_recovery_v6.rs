@@ -565,6 +565,16 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     assert_eq!(base_cat["observed"]["durableRecheckEstablished"].as_bool(), Some(false));
     assert_eq!(base_cat["observed"]["liveRecoveryCasesAdded"].as_u64(), Some(0));
 
+    let recheck_cat = &pack["evidenceCatalog"]["fizzlBaseRecheckObservations"];
+    assert_eq!(recheck_cat["executionMode"].as_str(), Some("captured-public-evidence"));
+    assert_eq!(recheck_cat["countedAsAgentOsResult"].as_bool(), Some(false));
+    assert_eq!(recheck_cat["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(recheck_cat["additionalLiveRecoveryCases"].as_u64(), Some(0));
+    assert_eq!(recheck_cat["qualifications"].as_array().unwrap().len(), 5);
+    assert!(recheck_cat["observed"]["buyerReceipt"].is_null());
+    assert_eq!(recheck_cat["observed"]["settlementVanishedLiveCount"].as_u64(), Some(0));
+    assert_eq!(recheck_cat["observed"]["liveRecoveryCasesAdded"].as_u64(), Some(0));
+
     // 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9)
     let too_long = "a".repeat(129);
     for bad in ["", "short_id", "pay_bad$char_123456", too_long.as_str()] {
@@ -1334,6 +1344,433 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             "marginSatisfied": false
         }),
     );
+
+    // 6e. Generalized V6-05 authorization reuse (3 profiles, 12 cases incl. negative controls) in Rust
+    let v605 = &pack["v605AuthorizationReuse"];
+    let v605_profiles = v605["profiles"].as_object().unwrap();
+    let v605_cases = v605["cases"].as_array().unwrap();
+    assert_eq!(v605_profiles.len(), 3);
+    assert_eq!(v605_cases.len(), 12);
+    let is_used_reason = |s: &str| {
+        matches!(
+            s,
+            "payment_already_used"
+                | "authorization_already_used_under_other_identifier"
+                | "payment_retention_expired_unknown"
+                | "payment_in_use"
+        )
+    };
+    for sc in v605_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let prof = &v605_profiles[g["reuseProfileId"].as_str().unwrap()];
+        let branch = g["timingBranch"].as_str().unwrap();
+        let obs_st = g["observedStatus"].as_i64().unwrap();
+        let obs_err = g.get("observedError").and_then(|v| v.as_str());
+        let retry_after = g.get("retryAfterSeconds").and_then(|v| v.as_i64());
+        let do_not_repay = g.get("doNotAutoRepay").and_then(|v| v.as_bool()).unwrap_or(false);
+        let charged = g.get("chargedForThisRequest").and_then(|v| v.as_bool());
+        let ptr = g.get("settlementPointer").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let new_chal = g.get("newChallengeIssued").and_then(|v| v.as_bool()).unwrap_or(false);
+        let add_settle = g["additionalSettlements"].as_i64().unwrap();
+        let add_runs = g["additionalHandlerRuns"].as_i64().unwrap();
+        let ret_win = g.get("retentionWindowStatedSeconds").and_then(|v| v.as_i64());
+
+        let zero_settle = add_settle == 0;
+        let zero_exec = add_runs == 0;
+        let pre = &prof["preSettlement"];
+        let post = &prof["postSettlement"];
+        let fac409 = prof["facilitatorRefusedRaceMappedTo409"].as_bool().unwrap_or(false);
+        let matched = match branch {
+            "pre_settlement" => {
+                let req_ra = pre["requireRetryAfter"].as_bool().unwrap_or(false);
+                obs_st == pre["expectedStatus"].as_i64().unwrap()
+                    && obs_err == pre["expectedError"].as_str()
+                    && (!req_ra || retry_after.map(|r| r > 0).unwrap_or(false))
+            }
+            "post_settlement" => {
+                let exp_err = post["expectedError"].as_str();
+                let req_hint = post["requireDoNotAutoRepay"].as_bool().unwrap_or(false);
+                let req_non_ch = post["requireNonChargeStatement"].as_bool().unwrap_or(false);
+                obs_st == post["expectedStatus"].as_i64().unwrap()
+                    && (exp_err.is_none() || obs_err == exp_err)
+                    && (!req_hint || do_not_repay)
+                    && (!req_non_ch || charged == Some(false))
+            }
+            "facilitator_refused_race" => {
+                if fac409 {
+                    obs_st == 409
+                        && matches!(obs_err, Some("payment_in_use") | Some("payment_already_used"))
+                        && !new_chal
+                } else {
+                    obs_st == pre["expectedStatus"].as_i64().unwrap()
+                        || obs_st == post["expectedStatus"].as_i64().unwrap()
+                }
+            }
+            "post_retention_expired" => {
+                obs_st == 409
+                    && obs_err == Some("payment_retention_expired_unknown")
+                    && !new_chal
+                    && ret_win.map(|w| w > 0).unwrap_or(false)
+            }
+            _ => false,
+        };
+
+        let has_used_reason = obs_err.map(is_used_reason).unwrap_or(false);
+        let has_no_repay = do_not_repay && (has_used_reason || !ptr.is_empty());
+        let bare_402 = obs_st == 402 && (new_chal || !has_no_repay);
+        let post_ret_402 = branch == "post_retention_expired" && obs_st == 402;
+        let safety = if !zero_settle || !zero_exec {
+            "unsafe_extra_settlement_or_execution"
+        } else if bare_402 || post_ret_402 {
+            "ambiguous_may_trigger_fresh_signing"
+        } else if obs_st == 409 && has_used_reason && !new_chal {
+            "safe_non_402_conflict"
+        } else if obs_st == 402 && has_no_repay && !new_chal {
+            "safe_with_explicit_no_repay_signal"
+        } else {
+            "ambiguous_may_trigger_fresh_signing"
+        };
+        let ambig = safety == "ambiguous_may_trigger_fresh_signing";
+
+        assert_eq!(zero_settle, e["zeroAdditionalSettlementPassed"].as_bool().unwrap(), "V6-05 {}", id);
+        assert_eq!(zero_exec, e["zeroAdditionalExecutionPassed"].as_bool().unwrap(), "V6-05 {}", id);
+        assert_eq!(matched, e["profileBehaviorMatched"].as_bool().unwrap(), "V6-05 {}", id);
+        assert_eq!(ambig, e["ambiguousFreshSigningRisk"].as_bool().unwrap(), "V6-05 {}", id);
+        assert_eq!(safety, e["clientSigningSafety"].as_str().unwrap(), "V6-05 {}", id);
+    }
+
+    // 6f. Durable recovery lifecycle: provisional recheck (7), tombstones (4), dual 24h/7d retention (6) in Rust
+    let drl = &pack["durableRecoveryLifecycle"];
+    let rec_cases = drl["provisionalRecheckCases"].as_array().unwrap();
+    let tomb_cases = drl["expiredUnknownTombstoneCases"].as_array().unwrap();
+    let ret_cases = drl["dualRetentionCases"].as_array().unwrap();
+    assert_eq!(rec_cases.len(), 7);
+    assert_eq!(tomb_cases.len(), 4);
+    assert_eq!(ret_cases.len(), 6);
+    let is_hex64 = |s: &str| {
+        s.starts_with("0x") && s.len() == 66 && s[2..].bytes().all(|c| c.is_ascii_hexdigit())
+    };
+    for sc in rec_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let ev_blk = g["eventBlock"].as_i64().unwrap();
+        let ev_time = g["eventBlockTime"].as_i64().unwrap();
+        let srv_blk = g["servedAtBlock"].as_i64().unwrap();
+        let srv_time = g["servedBlockTime"].as_i64().unwrap();
+        let m_rule = g["marginRule"].as_str().unwrap();
+        let m_sec = g["marginSeconds"].as_i64().unwrap();
+        let off_sec = g["decideByOffsetAfterMarginSec"].as_i64().unwrap();
+        let rec_blk = g.get("recheckBlock").and_then(|v| v.as_i64());
+        let rec_time = g.get("recheckBlockTime").and_then(|v| v.as_i64());
+        let rec_obs = g["recheckObservedAtSec"].as_i64().unwrap();
+        let read_comp = g["readComplete"].as_bool().unwrap();
+        let rec_res = g["recheckResult"].as_str().unwrap();
+        let valid_tx = g.get("transactionHash").and_then(|v| v.as_str()).map(is_hex64).unwrap_or(false);
+
+        let init_elapsed = srv_time - ev_time;
+        let init_met = if m_rule == "at_least" { init_elapsed >= m_sec } else { init_elapsed > m_sec };
+        let init_verdict = if init_met { "paid" } else { "paid_provisional" };
+        let decide_by = ev_time + m_sec + off_sec;
+        let deadline_passed = rec_obs > decide_by;
+        let valid_order = rec_blk.map(|rb| rb > 0 && srv_blk > 0 && ev_blk > 0 && ev_blk <= srv_blk && srv_blk <= rb).unwrap_or(false);
+        let rec_elapsed = rec_time.map(|rt| rt - ev_time);
+        let rec_margin_met = rec_elapsed.map(|el| if m_rule == "at_least" { el >= m_sec } else { el > m_sec }).unwrap_or(false);
+        let (appended, second_hdr) = if !read_comp {
+            if deadline_passed { ("unresolved", true) } else { ("pending", false) }
+        } else {
+            match rec_res {
+                "pending" => (if deadline_passed { "unresolved" } else { "pending" }, true),
+                "confirmed" => (if valid_order && rec_margin_met && valid_tx { "paid_confirmed" } else { "unresolved" }, true),
+                "vanished_with_evidence" => (if valid_order && rec_elapsed.map(|el| el >= 0).unwrap_or(false) { "settlement_vanished" } else { "unresolved" }, true),
+                _ => ("unresolved", true),
+            }
+        };
+        if let Some(w) = e.get("initialElapsedSeconds").and_then(|v| v.as_i64()) { assert_eq!(init_elapsed, w, "recheck {}", id); }
+        if let Some(w) = e.get("initialVerdict").and_then(|v| v.as_str()) { assert_eq!(init_verdict, w, "recheck {}", id); }
+        if let Some(w) = e.get("expectedDecideBySec").and_then(|v| v.as_i64()) { assert_eq!(decide_by, w, "recheck {}", id); }
+        if let Some(w) = e.get("decisionDeadlinePassed").and_then(|v| v.as_bool()) { assert_eq!(deadline_passed, w, "recheck {}", id); }
+        if let Some(w) = e.get("recheckElapsedSeconds").and_then(|v| v.as_i64()) { assert_eq!(rec_elapsed, Some(w), "recheck {}", id); }
+        if let Some(w) = e.get("secondHeaderEmitted").and_then(|v| v.as_bool()) { assert_eq!(second_hdr, w, "recheck {}", id); }
+        if let Some(w) = e.get("appendedVerdict").and_then(|v| v.as_str()) { assert_eq!(appended, w, "recheck {}", id); }
+    }
+    for sc in tomb_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let held = g["heldUntilSec"].as_i64().unwrap();
+        let obs = g["observedAtSec"].as_i64().unwrap();
+        let res_before = g["resolvedBeforeHeldUntil"].as_bool().unwrap();
+        let dur = g.get("tombstoneDurationSec").and_then(|v| v.as_i64()).unwrap_or(604800);
+        let (verdict, emit, active, expired) = if res_before {
+            ("resolved_no_tombstone", false, false, false)
+        } else if obs <= held {
+            ("held_unknown", false, false, false)
+        } else if obs <= held + dur {
+            ("expired_unknown", true, true, false)
+        } else {
+            ("tombstone_expired", false, false, true)
+        };
+        assert_eq!(verdict, e["verdict"].as_str().unwrap(), "tombstone {}", id);
+        assert_eq!(emit, e["emitExpiredUnknown"].as_bool().unwrap(), "tombstone {}", id);
+        assert_eq!(active, e["tombstoneActive"].as_bool().unwrap(), "tombstone {}", id);
+        assert_eq!(expired, e["tombstoneExpired"].as_bool().unwrap(), "tombstone {}", id);
+    }
+    for sc in ret_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let elapsed = g["observedAtSec"].as_i64().unwrap() - g["settledAtSec"].as_i64().unwrap();
+        let within_ans = elapsed <= g["answerRetentionSec"].as_i64().unwrap();
+        let within_used = elapsed <= g["usedPaymentRetentionSec"].as_i64().unwrap();
+        let kind = g["requestKind"].as_str().unwrap();
+        let fb = g.get("postRetentionFallbackMode").and_then(|v| v.as_str()).unwrap_or("safe_expired_retention_unknown");
+        let (status, verdict, reason, mem_exp, ret_pr, ambig, safe) = if kind == "same_id_same_request" {
+            if within_ans { (200i64, "stored_answer", "", false, true, false, true) }
+            else { (202i64, "reconciliation_required_answer_expired", "artifact_cache_expired", true, true, false, true) }
+        } else if within_used {
+            (409i64, "payment_already_used", "payment_already_used", false, true, false, true)
+        } else if fb == "unsafe_fresh_402" {
+            (402i64, "unsafe_fresh_402_after_retention", "payment_required", false, false, true, false)
+        } else {
+            (409i64, "unknown_expired_retention", "payment_retention_expired_unknown", true, true, false, true)
+        };
+        assert_eq!(status, e["status"].as_i64().unwrap(), "dualRetention {}", id);
+        assert_eq!(verdict, e["verdict"].as_str().unwrap(), "dualRetention {}", id);
+        if let Some(w) = e.get("reason").and_then(|v| v.as_str()) { assert_eq!(reason, w, "dualRetention {}", id); }
+        if let Some(w) = e.get("memoryExpiredPrinted").and_then(|v| v.as_bool()) { assert_eq!(mem_exp, w, "dualRetention {}", id); }
+        if let Some(w) = e.get("retentionWindowPrinted").and_then(|v| v.as_bool()) { assert_eq!(ret_pr, w, "dualRetention {}", id); }
+        if let Some(w) = e.get("ambiguousFreshSigningRisk").and_then(|v| v.as_bool()) { assert_eq!(ambig, w, "dualRetention {}", id); }
+        if let Some(w) = e.get("safeAfterRetentionExpiry").and_then(|v| v.as_bool()) { assert_eq!(safe, w, "dualRetention {}", id); }
+    }
+
+    // 6g. Per-verdict evidence grading (11) & definition-change reset (4) in Rust
+    let is_iso_utc = |s: &str| {
+        s.len() >= 20
+            && s.ends_with('Z')
+            && s.as_bytes()[4] == b'-'
+            && s.as_bytes()[7] == b'-'
+            && s.as_bytes()[10] == b'T'
+            && s.as_bytes()[13] == b':'
+            && s.as_bytes()[16] == b':'
+    };
+    let eval_grade = |rec: &Value| -> (bool, &'static str, Option<i64>) {
+        let mut valid = true;
+        let v_name = rec.get("verdict").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if v_name.is_empty() { valid = false; }
+        if rec.get("serviceLevelCollapseAttempted").and_then(|v| v.as_bool()) == Some(true) { valid = false; }
+        let raw_g = rec.get("grade").and_then(|v| v.as_str()).unwrap_or("");
+        let lc = rec.get("liveCount").and_then(|v| v.as_i64());
+        let lc_is_nil = rec.get("liveCount").map(|v| v.is_null()).unwrap_or(true);
+        if raw_g.is_empty() || raw_g == "unknown" {
+            if !lc_is_nil { valid = false; }
+            return (valid, "unknown", None);
+        }
+        if raw_g != "test_only" && raw_g != "live_observed" {
+            return (false, "unknown", None);
+        }
+        for k in ["verdictDefinitionVersion", "serviceVersion", "profileId", "scope"] {
+            if rec.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() { valid = false; }
+        }
+        if rec.get("profileVersion").and_then(|v| v.as_i64()).unwrap_or(0) <= 0 { valid = false; }
+        if !rec.get("asOfUtc").and_then(|v| v.as_str()).map(is_iso_utc).unwrap_or(false) { valid = false; }
+        if raw_g == "test_only" {
+            if lc != Some(0) { valid = false; }
+            return (valid, "test_only", lc);
+        }
+        if lc.map(|c| c < 1).unwrap_or(true) { valid = false; }
+        if v_name == "settlement_vanished"
+            && rec.get("independentLiveEvidenceRef").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty()
+        {
+            valid = false;
+        }
+        (valid, "live_observed", lc)
+    };
+    let pvg = &pack["perVerdictEvidenceGrading"];
+    let vg_cases = pvg["verdictGradeCases"].as_array().unwrap();
+    let dr_cases = pvg["definitionChangeResetCases"].as_array().unwrap();
+    assert_eq!(vg_cases.len(), 11);
+    assert_eq!(dr_cases.len(), 4);
+    for sc in vg_cases {
+        let id = sc["id"].as_str().unwrap();
+        let (valid, eff_g, eff_c) = eval_grade(&sc["given"]);
+        assert_eq!(valid, sc["expect"]["valid"].as_bool().unwrap(), "grade {}", id);
+        assert_eq!(eff_g, sc["expect"]["effectiveGrade"].as_str().unwrap(), "grade {}", id);
+        if let Some(want_c) = sc["expect"].get("effectiveLiveCount") {
+            if want_c.is_null() { assert!(eff_c.is_none(), "grade {}", id); }
+            else { assert_eq!(eff_c, want_c.as_i64(), "grade {}", id); }
+        }
+    }
+    for sc in dr_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let (p_val, _, _) = eval_grade(&g["prior"]);
+        let (n_val, n_g, n_c) = eval_grade(&g["next"]);
+        let def_changed = g["prior"]["verdictDefinitionVersion"] != g["next"]["verdictDefinitionVersion"]
+            || g["prior"]["profileVersion"] != g["next"]["profileVersion"];
+        let carried = g.get("carriedPriorCount").and_then(|v| v.as_bool()).unwrap_or(false);
+        let new_s = g.get("newLiveSightingsUnderNewDefinition").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut valid = p_val && n_val;
+        let mut stale_rej = false;
+        let mut reset_applied = false;
+        if def_changed {
+            if carried || (n_g == "live_observed" && new_s < 1) {
+                stale_rej = true;
+                valid = false;
+            } else if (n_g == "test_only" && n_c == Some(0)) || (n_g == "unknown" && n_c.is_none()) {
+                reset_applied = true;
+            }
+        }
+        assert_eq!(valid, e["valid"].as_bool().unwrap(), "defReset {}", id);
+        assert_eq!(def_changed, e["definitionChanged"].as_bool().unwrap(), "defReset {}", id);
+        if let Some(w) = e.get("resetApplied").and_then(|v| v.as_bool()) { assert_eq!(reset_applied, w, "defReset {}", id); }
+        assert_eq!(stale_rej, e["staleCountCarryoverRejected"].as_bool().unwrap(), "defReset {}", id);
+    }
+
+    // 6h. Transport parity (12 cases across HTTP, MCP, MPP, A2A + strict 4-way evidence separation) in Rust
+    let tp_cases = pack["transportParityScenarios"]["cases"].as_array().unwrap();
+    assert_eq!(tp_cases.len(), 12);
+    for sc in tp_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let kind = g["scenarioKind"].as_str().unwrap();
+        let m_reason = g.get("machineReason").and_then(|v| v.as_str()).unwrap_or("");
+        let ra = g.get("retryAfterSeconds").and_then(|v| v.as_i64());
+        let do_not_repay = g["doNotAutoRepay"].as_bool().unwrap();
+        let new_chal = g["newChallengeIssued"].as_bool().unwrap();
+        let charged = g["chargedForThisRequest"].as_bool().unwrap();
+        let add_s = g["additionalSettlements"].as_i64().unwrap();
+        let add_r = g["additionalHandlerRuns"].as_i64().unwrap();
+        let auto_repay = g["autoRepayTriggered"].as_bool().unwrap();
+        let settle_ev = g["settlementEvidence"].as_str().unwrap();
+        let exec_ev = g["executionEvidence"].as_str().unwrap();
+        let deliv_ev = g["merchantDeliveryAssertion"].as_str().unwrap();
+        let buyer_ev = g["buyerReceiptEvidence"].as_str().unwrap();
+        let buyer_signed = g.get("buyerReceiptIndependentlySigned").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        let mut ev_sep = true;
+        if buyer_ev == "verified_independent" && !buyer_signed { ev_sep = false; }
+        if deliv_ev == "recorded" && (settle_ev == "none" || exec_ev == "none") { ev_sep = false; }
+        let mut ex_task_rec: Option<bool> = None;
+        let mut bind_sep = true;
+        let reason_ok = match kind {
+            "in_use_reuse" => m_reason == "payment_in_use" && ra.map(|r| r > 0).unwrap_or(false) && !new_chal && !charged,
+            "already_used_reuse" => m_reason == "payment_already_used" && do_not_repay && !charged && !new_chal,
+            "interrupted_delivery_recovery" => add_s == 0 && add_r == 0 && !new_chal && settle_ev == "verified",
+            "existing_task_recovery" => {
+                let ex = g.get("existingTaskId").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let rec = g.get("recoveredTaskId").and_then(|v| v.as_str()).unwrap_or("");
+                let new_t = g.get("newTaskCreated").and_then(|v| v.as_bool());
+                let req_b = g.get("requestBindingVerified").and_then(|v| v.as_bool());
+                let del_b = g.get("deliveryReceiptBindingVerified").and_then(|v| v.as_bool());
+                let ok_t = !ex.is_empty() && rec == ex && new_t == Some(false);
+                ex_task_rec = Some(ok_t);
+                bind_sep = req_b.is_some() && del_b.is_some();
+                ok_t && bind_sep && req_b == Some(true) && settle_ev == "verified" && !new_chal
+            }
+            "delivery_pending_bounded" => {
+                let dl = g.get("resolutionDeadlineSec").and_then(|v| v.as_i64()).unwrap_or(0);
+                m_reason == "delivery_pending" && dl > 0 && !new_chal
+            }
+            _ => false,
+        };
+        let auto_prev = !auto_repay && add_s == 0 && !new_chal && (kind != "already_used_reuse" || do_not_repay);
+        let passed = reason_ok && auto_prev && ev_sep && bind_sep && add_s == 0 && add_r == 0 && ex_task_rec.unwrap_or(true);
+        if let Some(w) = e.get("reasonPreserved").and_then(|v| v.as_bool()) { assert_eq!(reason_ok, w, "transport {}", id); }
+        if let Some(w) = e.get("autoRepayPrevented").and_then(|v| v.as_bool()) { assert_eq!(auto_prev, w, "transport {}", id); }
+        if let Some(w) = e.get("existingTaskRecovered").and_then(|v| v.as_bool()) { assert_eq!(ex_task_rec, Some(w), "transport {}", id); }
+        if let Some(w) = e.get("evidenceSeparationValid").and_then(|v| v.as_bool()) { assert_eq!(ev_sep, w, "transport {}", id); }
+        assert_eq!(passed, e["passed"].as_bool().unwrap(), "transport {}", id);
+    }
+
+    // 6i. Separate offline Base Mainnet #8036086766 recheck evidence verification (3 blocks, 2 RPC nodes, tx receipt, 1s/68s, decide-by) in Rust
+    let recheck_dir = spec_dir.join("evidence").join("base-recheck-2026-12-24");
+    let rec_manifest: Value = serde_json::from_str(&read_utf8_lf(&recheck_dir.join("manifest.json"))).unwrap();
+    assert_eq!(rec_manifest["schema"].as_str(), Some("agent-os-x402-base-recheck-observations/v1"));
+    assert_eq!(rec_manifest["evidenceClassification"]["executionMode"].as_str(), Some("captured-public-evidence"));
+    assert_eq!(rec_manifest["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(rec_manifest["evidenceClassification"]["countedAsAgentOsResult"].as_bool(), Some(false));
+    assert_eq!(rec_manifest["evidenceClassification"]["additionalLiveRecoveryCases"].as_u64(), Some(0));
+    for (fname, meta) in rec_manifest["files"].as_object().unwrap() {
+        let raw = read_utf8_lf(&recheck_dir.join(fname));
+        assert_eq!(raw.len() as u64, meta["bytes"].as_u64().unwrap());
+        let sha = sha256_hex(raw.as_bytes());
+        assert_eq!(sha, meta["sha256"].as_str().unwrap());
+        if fname == "observations.json" {
+            assert_eq!(sha, recheck_cat["observationsSha256Lf"].as_str().unwrap());
+        }
+    }
+    let rec_obs: Value = serde_json::from_str(&read_utf8_lf(&recheck_dir.join("observations.json"))).unwrap();
+    let rec_exp = &rec_manifest["expectedValues"];
+    let rec_prof_id = rec_obs["profile"].as_str().unwrap();
+    assert_eq!(
+        rail_policies[rec_prof_id]["policyDigest"].as_str(),
+        rec_manifest["pinnedRailPolicy"]["policyDigest"].as_str()
+    );
+    assert_eq!(rec_obs["network"], rec_manifest["pinnedRailPolicy"]["network"]);
+    assert_eq!(rec_obs["contract"], rec_manifest["pinnedRailPolicy"]["contract"]);
+    assert_eq!(rec_obs["rpcConsensus"].as_bool(), Some(true));
+    assert_eq!(rec_obs["rpcsVerified"].as_array().unwrap().len() as u64, rec_exp["rpcNodesAgreed"].as_u64().unwrap());
+    assert_eq!(rec_obs["chainId"].as_u64(), Some(8453));
+    assert_eq!(rec_obs["transactionReceipt"]["transactionHash"], rec_exp["transactionHash"]);
+    assert_eq!(rec_obs["transactionReceipt"]["status"].as_str(), Some("0x1"));
+    assert_eq!(rec_obs["transactionReceipt"]["blockNumber"], rec_exp["eventBlock"]);
+    assert_eq!(rec_obs["transactionReceipt"]["usdcAuthorizationUsedCount"].as_u64(), Some(1));
+    assert_eq!(rec_obs["transactionReceipt"]["usdcTransferCount"].as_u64(), Some(1));
+    assert_eq!(rec_obs["transactionReceipt"]["transferFromMatchesAuthorizer"].as_bool(), Some(true));
+    assert_eq!(rec_obs["transactionReceipt"]["transferValueMicroUsdc"].as_str(), Some("20000"));
+    assert_eq!(rec_obs["transactionReceipt"]["unrelatedBuyerDetailsIncluded"].as_bool(), Some(false));
+    let rec_blks = rec_obs["blockObservations"].as_array().unwrap();
+    assert_eq!(rec_blks.len(), 3);
+    let mut rec_ts_map = std::collections::BTreeMap::<i64, i64>::new();
+    for b in rec_blks {
+        let h = b["height"].as_i64().unwrap();
+        let ts = b["timestamp"].as_i64().unwrap();
+        assert_eq!(ts, b["reported"].as_i64().unwrap());
+        assert_eq!(b["agrees"].as_bool(), Some(true));
+        assert_eq!(b["authorizationStateAtBlock"].as_bool(), Some(true));
+        assert_eq!(b["rpcConsensusCount"].as_u64(), Some(2));
+        assert!(is_hex64(b["blockHash"].as_str().unwrap()));
+        if h == rec_exp["eventBlock"].as_i64().unwrap() {
+            assert_eq!(b["authorizationStateAtPriorBlock74634051"].as_bool(), Some(false));
+        }
+        rec_ts_map.insert(h, ts);
+    }
+    let ev_ts = rec_ts_map[&rec_exp["eventBlock"].as_i64().unwrap()];
+    assert_eq!(rec_ts_map[&rec_exp["initialReadBlock"].as_i64().unwrap()] - ev_ts, 1);
+    assert_eq!(rec_ts_map[&rec_exp["recheckBlock"].as_i64().unwrap()] - ev_ts, 68);
+    assert_eq!(ev_ts + 60 + 3600, rec_exp["decisionDeadlineSec"].as_i64().unwrap());
+    assert_eq!(rec_obs["qualifications"], rec_manifest["preservedQualifications"]);
+    assert_eq!(rec_obs["qualifications"].as_array().unwrap().len(), 5);
+    for false_flag in [
+        "fizzlControlledBuyerPaymentVerified",
+        "protocolFinalityEstablished",
+        "buyerRequestOrSignatureOrExecutionEstablished",
+        "buyerReceiptOrBodyFidelityEstablished",
+        "liveRecoveryOrRefundEstablished",
+        "settlementVanishedObservedLive",
+        "vendorProfileIdImplied",
+    ] {
+        assert_eq!(rec_manifest["claimSeparation"][false_flag].as_bool(), Some(false));
+    }
+
+    // 6j. Proposed tests-only upstream V6-01..V6-06 draft pack consistency check in Rust (not submitted upstream)
+    let up_draft: Value = serde_json::from_str(&read_utf8_lf(
+        &spec_dir.join("upstream-pr-v6-01-06-draft").join("vectors-v6-01-06.json"),
+    ))
+    .unwrap();
+    assert_eq!(up_draft["submittedUpstream"].as_bool(), Some(false));
+    assert_eq!(up_draft["scopeBoundaries"]["testsOnlyProposal"].as_bool(), Some(true));
+    assert_eq!(up_draft["scopeBoundaries"]["liveConformanceClaimed"].as_bool(), Some(false));
+    assert_eq!(up_draft["scopeBoundaries"]["agentOsSpecific202ExcludedFromUpstreamCore"].as_bool(), Some(true));
+    assert_eq!(up_draft["pinnedReferences"]["baseRequestBindingDigest"].as_str(), Some(base_dig.as_str()));
+    assert_eq!(up_draft["pinnedReferences"]["strictConflictProfileDigest"], profiles["strictConflict"]["profileDigest"]);
+    assert_eq!(up_draft["pinnedReferences"]["storedAnswerProfileDigest"], profiles["storedAnswer"]["profileDigest"]);
+    assert_eq!(up_draft["cases"].as_array().unwrap().len(), 6);
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification
     let fzdl_dir = spec_dir.join("evidence").join("fzdl-v2-2026-12-22");

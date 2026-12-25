@@ -641,6 +641,16 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Observed                            map[string]any `json:"observed"`
 				Qualifications                      []string       `json:"qualifications"`
 			} `json:"fizzlBaseMarginObservations"`
+			FizzlBaseRecheckObservations struct {
+				ExecutionMode                       string         `json:"executionMode"`
+				EvidenceSource                      string         `json:"evidenceSource"`
+				ObservationsSHA256Lf                string         `json:"observationsSha256Lf"`
+				CountedAsAgentOsResult              bool           `json:"countedAsAgentOsResult"`
+				CountsTowardIndependentRecoveryRuns bool           `json:"countsTowardIndependentRecoveryRuns"`
+				AdditionalLiveRecoveryCases         int            `json:"additionalLiveRecoveryCases"`
+				Observed                            map[string]any `json:"observed"`
+				Qualifications                      []string       `json:"qualifications"`
+			} `json:"fizzlBaseRecheckObservations"`
 			SelliksssClearanceComparison struct {
 				CountedAsAgentOsResult bool `json:"countedAsAgentOsResult"`
 			} `json:"selliksssClearanceComparison"`
@@ -669,6 +679,54 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Expect map[string]any `json:"expect"`
 			} `json:"thisPaymentNegativeControls"`
 		} `json:"policyAndFinalityScenarios"`
+		V605AuthorizationReuse struct {
+			Status   string                    `json:"status"`
+			Profiles map[string]map[string]any `json:"profiles"`
+			Cases    []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"cases"`
+		} `json:"v605AuthorizationReuse"`
+		DurableRecoveryLifecycle struct {
+			Status                  string `json:"status"`
+			ProvisionalRecheckCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"provisionalRecheckCases"`
+			ExpiredUnknownTombstoneCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"expiredUnknownTombstoneCases"`
+			DualRetentionCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"dualRetentionCases"`
+		} `json:"durableRecoveryLifecycle"`
+		PerVerdictEvidenceGrading struct {
+			Status           string `json:"status"`
+			VerdictGradeCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"verdictGradeCases"`
+			DefinitionChangeResetCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"definitionChangeResetCases"`
+		} `json:"perVerdictEvidenceGrading"`
+		TransportParityScenarios struct {
+			Status string `json:"status"`
+			Cases  []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"cases"`
+		} `json:"transportParityScenarios"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
 		t.Fatalf("parse v6 JSON: %v", err)
@@ -780,6 +838,23 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	}
 	if addedLive, ok := asInt64MapGo(baseCat.Observed, "liveRecoveryCasesAdded"); !ok || addedLive != 0 {
 		t.Fatalf("fizzlBaseMarginObservations.observed.liveRecoveryCasesAdded must be 0")
+	}
+	recheckCat := pack.EvidenceCatalog.FizzlBaseRecheckObservations
+	if recheckCat.ExecutionMode != "captured-public-evidence" ||
+		recheckCat.CountedAsAgentOsResult ||
+		recheckCat.CountsTowardIndependentRecoveryRuns ||
+		recheckCat.AdditionalLiveRecoveryCases != 0 ||
+		len(recheckCat.Qualifications) != 5 {
+		t.Fatalf("fizzlBaseRecheckObservations catalog metadata violated: %+v", recheckCat)
+	}
+	if val, present := recheckCat.Observed["buyerReceipt"]; !present || val != nil {
+		t.Fatalf("fizzlBaseRecheckObservations.observed.buyerReceipt must be JSON null, got %#v", val)
+	}
+	if svCnt, ok := asInt64MapGo(recheckCat.Observed, "settlementVanishedLiveCount"); !ok || svCnt != 0 {
+		t.Fatalf("fizzlBaseRecheckObservations.observed.settlementVanishedLiveCount must be 0")
+	}
+	if addedLive, ok := asInt64MapGo(recheckCat.Observed, "liveRecoveryCasesAdded"); !ok || addedLive != 0 {
+		t.Fatalf("fizzlBaseRecheckObservations.observed.liveRecoveryCasesAdded must be 0")
 	}
 
 	// 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9; stop >10)
@@ -1665,6 +1740,653 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		"marginSatisfied": false,
 	})
 
+	// 6e. Generalized V6-05 authorization reuse (3 profiles, 12 cases incl. negative controls) in Go
+	if len(pack.V605AuthorizationReuse.Profiles) != 3 || len(pack.V605AuthorizationReuse.Cases) != 12 {
+		t.Fatalf("expected 3 V6-05 profiles and 12 cases, got %d / %d", len(pack.V605AuthorizationReuse.Profiles), len(pack.V605AuthorizationReuse.Cases))
+	}
+	usedReasonCodesGo := map[string]bool{
+		"payment_already_used":                              true,
+		"authorization_already_used_under_other_identifier": true,
+		"payment_retention_expired_unknown":                 true,
+		"payment_in_use":                                    true,
+	}
+	for _, sc := range pack.V605AuthorizationReuse.Cases {
+		g := sc.Given
+		e := sc.Expect
+		profID, _ := asStrMapGo(g, "reuseProfileId")
+		prof := pack.V605AuthorizationReuse.Profiles[profID]
+		if prof == nil {
+			t.Fatalf("V6-05 case %s unknown profile %s", sc.ID, profID)
+		}
+		branch, _ := asStrMapGo(g, "timingBranch")
+		obsStatus, _ := asInt64MapGo(g, "observedStatus")
+		obsErr, hasErr := asStrMapGo(g, "observedError")
+		retryAfter, hasRetryAfter := asInt64MapGo(g, "retryAfterSeconds")
+		doNotAutoRepay, _ := asBoolMapGo(g, "doNotAutoRepay")
+		charged, hasCharged := asBoolMapGo(g, "chargedForThisRequest")
+		ptr, _ := asStrMapGo(g, "settlementPointer")
+		newChal, _ := asBoolMapGo(g, "newChallengeIssued")
+		addSettle, _ := asInt64MapGo(g, "additionalSettlements")
+		addRuns, _ := asInt64MapGo(g, "additionalHandlerRuns")
+		retWin, hasRetWin := asInt64MapGo(g, "retentionWindowStatedSeconds")
+
+		zeroSettle := addSettle == 0
+		zeroExec := addRuns == 0
+		preMap := prof["preSettlement"].(map[string]any)
+		postMap := prof["postSettlement"].(map[string]any)
+		fac409, _ := asBoolMapGo(prof, "facilitatorRefusedRaceMappedTo409")
+
+		matched := false
+		switch branch {
+		case "pre_settlement":
+			expSt, _ := asInt64MapGo(preMap, "expectedStatus")
+			expErr, _ := asStrMapGo(preMap, "expectedError")
+			reqRA, _ := asBoolMapGo(preMap, "requireRetryAfter")
+			matched = obsStatus == expSt && obsErr == expErr && (!reqRA || (hasRetryAfter && retryAfter > 0))
+		case "post_settlement":
+			expSt, _ := asInt64MapGo(postMap, "expectedStatus")
+			expErr, hasExpErr := asStrMapGo(postMap, "expectedError")
+			reqHint, _ := asBoolMapGo(postMap, "requireDoNotAutoRepay")
+			reqNonCh, _ := asBoolMapGo(postMap, "requireNonChargeStatement")
+			errOk := !hasExpErr || (hasErr && obsErr == expErr)
+			matched = obsStatus == expSt && errOk && (!reqHint || doNotAutoRepay) && (!reqNonCh || (hasCharged && !charged))
+		case "facilitator_refused_race":
+			if fac409 {
+				matched = obsStatus == 409 && (obsErr == "payment_in_use" || obsErr == "payment_already_used") && !newChal
+			} else {
+				preSt, _ := asInt64MapGo(preMap, "expectedStatus")
+				postSt, _ := asInt64MapGo(postMap, "expectedStatus")
+				matched = obsStatus == preSt || obsStatus == postSt
+			}
+		case "post_retention_expired":
+			matched = obsStatus == 409 && obsErr == "payment_retention_expired_unknown" && !newChal && hasRetWin && retWin > 0
+		}
+
+		hasUsedReason := hasErr && usedReasonCodesGo[obsErr]
+		hasNoRepaySig := doNotAutoRepay && (hasUsedReason || strings.TrimSpace(ptr) != "")
+		bare402 := obsStatus == 402 && (newChal || !hasNoRepaySig)
+		postRet402 := branch == "post_retention_expired" && obsStatus == 402
+		ambig := bare402 || postRet402
+
+		safety := "ambiguous_may_trigger_fresh_signing"
+		if !zeroSettle || !zeroExec {
+			safety = "unsafe_extra_settlement_or_execution"
+		} else if ambig {
+			safety = "ambiguous_may_trigger_fresh_signing"
+		} else if obsStatus == 409 && hasUsedReason && !newChal {
+			safety = "safe_non_402_conflict"
+		} else if obsStatus == 402 && hasNoRepaySig && !newChal {
+			safety = "safe_with_explicit_no_repay_signal"
+		}
+		finalAmbig := safety == "ambiguous_may_trigger_fresh_signing"
+
+		if w, ok := asBoolMapGo(e, "zeroAdditionalSettlementPassed"); ok && zeroSettle != w {
+			t.Fatalf("V6-05 %s zeroAdditionalSettlementPassed: got %v want %v", sc.ID, zeroSettle, w)
+		}
+		if w, ok := asBoolMapGo(e, "zeroAdditionalExecutionPassed"); ok && zeroExec != w {
+			t.Fatalf("V6-05 %s zeroAdditionalExecutionPassed: got %v want %v", sc.ID, zeroExec, w)
+		}
+		if w, ok := asBoolMapGo(e, "profileBehaviorMatched"); ok && matched != w {
+			t.Fatalf("V6-05 %s profileBehaviorMatched: got %v want %v", sc.ID, matched, w)
+		}
+		if w, ok := asBoolMapGo(e, "ambiguousFreshSigningRisk"); ok && finalAmbig != w {
+			t.Fatalf("V6-05 %s ambiguousFreshSigningRisk: got %v want %v", sc.ID, finalAmbig, w)
+		}
+		if w, ok := asStrMapGo(e, "clientSigningSafety"); ok && safety != w {
+			t.Fatalf("V6-05 %s clientSigningSafety: got %s want %s", sc.ID, safety, w)
+		}
+	}
+
+	// 6f. Durable recovery lifecycle: provisional recheck (7), tombstones (4), dual 24h/7d retention (6) in Go
+	txHashRe := regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
+	if len(pack.DurableRecoveryLifecycle.ProvisionalRecheckCases) != 7 ||
+		len(pack.DurableRecoveryLifecycle.ExpiredUnknownTombstoneCases) != 4 ||
+		len(pack.DurableRecoveryLifecycle.DualRetentionCases) != 6 {
+		t.Fatalf("unexpected durableRecoveryLifecycle case counts")
+	}
+	evalProvisionalLifecycleGo := func(id string, g map[string]any, e map[string]any) {
+		evBlk, _ := asInt64MapGo(g, "eventBlock")
+		evTime, _ := asInt64MapGo(g, "eventBlockTime")
+		srvBlk, _ := asInt64MapGo(g, "servedAtBlock")
+		srvTime, _ := asInt64MapGo(g, "servedBlockTime")
+		mRule, _ := asStrMapGo(g, "marginRule")
+		mSec, _ := asInt64MapGo(g, "marginSeconds")
+		offSec, _ := asInt64MapGo(g, "decideByOffsetAfterMarginSec")
+		recBlk, hasRecBlk := asInt64MapGo(g, "recheckBlock")
+		recTime, hasRecTime := asInt64MapGo(g, "recheckBlockTime")
+		recObs, _ := asInt64MapGo(g, "recheckObservedAtSec")
+		readComp, _ := asBoolMapGo(g, "readComplete")
+		recRes, _ := asStrMapGo(g, "recheckResult")
+		txh, hasTxh := asStrMapGo(g, "transactionHash")
+
+		initElapsed := srvTime - evTime
+		initMet := initElapsed > mSec
+		if mRule == "at_least" {
+			initMet = initElapsed >= mSec
+		}
+		initVerdict := "paid_provisional"
+		if initMet {
+			initVerdict = "paid"
+		}
+		decideBy := evTime + mSec + offSec
+		deadlinePassed := recObs > decideBy
+		validOrder := hasRecBlk && recBlk > 0 && srvBlk > 0 && evBlk > 0 && evBlk <= srvBlk && srvBlk <= recBlk
+		var recElapsed int64
+		recMarginMet := false
+		if hasRecTime {
+			recElapsed = recTime - evTime
+			if mRule == "at_least" {
+				recMarginMet = recElapsed >= mSec
+			} else {
+				recMarginMet = recElapsed > mSec
+			}
+		}
+		validTx := hasTxh && txHashRe.MatchString(txh)
+
+		appended := "unresolved"
+		secondHeader := true
+		if !readComp {
+			if deadlinePassed {
+				appended = "unresolved"
+				secondHeader = true
+			} else {
+				appended = "pending"
+				secondHeader = false
+			}
+		} else if recRes == "pending" {
+			if deadlinePassed {
+				appended = "unresolved"
+			} else {
+				appended = "pending"
+			}
+		} else if recRes == "confirmed" {
+			if validOrder && recMarginMet && validTx {
+				appended = "paid_confirmed"
+			}
+		} else if recRes == "vanished_with_evidence" {
+			if validOrder && hasRecTime && recElapsed >= 0 {
+				appended = "settlement_vanished"
+			}
+		}
+
+		if w, ok := asInt64MapGo(e, "initialElapsedSeconds"); ok && initElapsed != w {
+			t.Fatalf("recheck %s initialElapsedSeconds: got %d want %d", id, initElapsed, w)
+		}
+		if w, ok := asStrMapGo(e, "initialVerdict"); ok && initVerdict != w {
+			t.Fatalf("recheck %s initialVerdict: got %s want %s", id, initVerdict, w)
+		}
+		if w, ok := asInt64MapGo(e, "expectedDecideBySec"); ok && decideBy != w {
+			t.Fatalf("recheck %s expectedDecideBySec: got %d want %d", id, decideBy, w)
+		}
+		if w, ok := asBoolMapGo(e, "decisionDeadlinePassed"); ok && deadlinePassed != w {
+			t.Fatalf("recheck %s decisionDeadlinePassed: got %v want %v", id, deadlinePassed, w)
+		}
+		if w, ok := asInt64MapGo(e, "recheckElapsedSeconds"); ok && (!hasRecTime || recElapsed != w) {
+			t.Fatalf("recheck %s recheckElapsedSeconds: got %d want %d", id, recElapsed, w)
+		}
+		if w, ok := asBoolMapGo(e, "secondHeaderEmitted"); ok && secondHeader != w {
+			t.Fatalf("recheck %s secondHeaderEmitted: got %v want %v", id, secondHeader, w)
+		}
+		if w, ok := asStrMapGo(e, "appendedVerdict"); ok && appended != w {
+			t.Fatalf("recheck %s appendedVerdict: got %s want %s", id, appended, w)
+		}
+	}
+	for _, sc := range pack.DurableRecoveryLifecycle.ProvisionalRecheckCases {
+		evalProvisionalLifecycleGo(sc.ID, sc.Given, sc.Expect)
+	}
+	for _, sc := range pack.DurableRecoveryLifecycle.ExpiredUnknownTombstoneCases {
+		g := sc.Given
+		e := sc.Expect
+		heldUntil, _ := asInt64MapGo(g, "heldUntilSec")
+		obsAt, _ := asInt64MapGo(g, "observedAtSec")
+		resolvedBefore, _ := asBoolMapGo(g, "resolvedBeforeHeldUntil")
+		dur, hasDur := asInt64MapGo(g, "tombstoneDurationSec")
+		if !hasDur {
+			dur = 604800
+		}
+		verdict := "tombstone_expired"
+		emit, active, expired := false, false, true
+		if resolvedBefore {
+			verdict, emit, active, expired = "resolved_no_tombstone", false, false, false
+		} else if obsAt <= heldUntil {
+			verdict, emit, active, expired = "held_unknown", false, false, false
+		} else if obsAt <= heldUntil+dur {
+			verdict, emit, active, expired = "expired_unknown", true, true, false
+		}
+		if w, ok := asStrMapGo(e, "verdict"); ok && verdict != w {
+			t.Fatalf("tombstone %s verdict: got %s want %s", sc.ID, verdict, w)
+		}
+		if w, ok := asBoolMapGo(e, "emitExpiredUnknown"); ok && emit != w {
+			t.Fatalf("tombstone %s emitExpiredUnknown: got %v want %v", sc.ID, emit, w)
+		}
+		if w, ok := asBoolMapGo(e, "tombstoneActive"); ok && active != w {
+			t.Fatalf("tombstone %s tombstoneActive: got %v want %v", sc.ID, active, w)
+		}
+		if w, ok := asBoolMapGo(e, "tombstoneExpired"); ok && expired != w {
+			t.Fatalf("tombstone %s tombstoneExpired: got %v want %v", sc.ID, expired, w)
+		}
+	}
+	for _, sc := range pack.DurableRecoveryLifecycle.DualRetentionCases {
+		g := sc.Given
+		e := sc.Expect
+		settled, _ := asInt64MapGo(g, "settledAtSec")
+		obsAt, _ := asInt64MapGo(g, "observedAtSec")
+		ansRet, _ := asInt64MapGo(g, "answerRetentionSec")
+		usedRet, _ := asInt64MapGo(g, "usedPaymentRetentionSec")
+		kind, _ := asStrMapGo(g, "requestKind")
+		fbMode, _ := asStrMapGo(g, "postRetentionFallbackMode")
+
+		elapsed := obsAt - settled
+		withinAns := elapsed <= ansRet
+		withinUsed := elapsed <= usedRet
+		status := int64(409)
+		verdict := "unknown_expired_retention"
+		reason := "payment_retention_expired_unknown"
+		memExp, retPrinted, ambig, safe := true, true, false, true
+		if kind == "same_id_same_request" {
+			if withinAns {
+				status, verdict, reason, memExp = 200, "stored_answer", "", false
+			} else {
+				status, verdict, reason, memExp = 202, "reconciliation_required_answer_expired", "artifact_cache_expired", true
+			}
+		} else if withinUsed {
+			status, verdict, reason, memExp = 409, "payment_already_used", "payment_already_used", false
+		} else if fbMode == "unsafe_fresh_402" {
+			status, verdict, reason, memExp, retPrinted, ambig, safe = 402, "unsafe_fresh_402_after_retention", "payment_required", false, false, true, false
+		}
+		if w, ok := asInt64MapGo(e, "status"); ok && status != w {
+			t.Fatalf("dualRetention %s status: got %d want %d", sc.ID, status, w)
+		}
+		if w, ok := asStrMapGo(e, "verdict"); ok && verdict != w {
+			t.Fatalf("dualRetention %s verdict: got %s want %s", sc.ID, verdict, w)
+		}
+		if w, ok := asStrMapGo(e, "reason"); ok && reason != w {
+			t.Fatalf("dualRetention %s reason: got %s want %s", sc.ID, reason, w)
+		}
+		if w, ok := asBoolMapGo(e, "memoryExpiredPrinted"); ok && memExp != w {
+			t.Fatalf("dualRetention %s memoryExpiredPrinted: got %v want %v", sc.ID, memExp, w)
+		}
+		if w, ok := asBoolMapGo(e, "retentionWindowPrinted"); ok && retPrinted != w {
+			t.Fatalf("dualRetention %s retentionWindowPrinted: got %v want %v", sc.ID, retPrinted, w)
+		}
+		if w, ok := asBoolMapGo(e, "ambiguousFreshSigningRisk"); ok && ambig != w {
+			t.Fatalf("dualRetention %s ambiguousFreshSigningRisk: got %v want %v", sc.ID, ambig, w)
+		}
+		if w, ok := asBoolMapGo(e, "safeAfterRetentionExpiry"); ok && safe != w {
+			t.Fatalf("dualRetention %s safeAfterRetentionExpiry: got %v want %v", sc.ID, safe, w)
+		}
+	}
+
+	// 6g. Per-verdict evidence grading (11) & definition-change reset (4) in Go
+	isoUtcRe := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$`)
+	evalEvidenceGradeGo := func(rec map[string]any) (bool, string, *int64) {
+		valid := true
+		vName, _ := asStrMapGo(rec, "verdict")
+		if strings.TrimSpace(vName) == "" {
+			valid = false
+		}
+		if collapsed, ok := asBoolMapGo(rec, "serviceLevelCollapseAttempted"); ok && collapsed {
+			valid = false
+		}
+		rawGrade, hasGrade := asStrMapGo(rec, "grade")
+		lc, hasLc := asInt64MapGo(rec, "liveCount")
+		_, lcPresent := rec["liveCount"]
+		lcIsNil := !lcPresent || rec["liveCount"] == nil
+		if !hasGrade || rawGrade == "" || rawGrade == "unknown" {
+			if !lcIsNil {
+				valid = false
+			}
+			return valid, "unknown", nil
+		}
+		if rawGrade != "test_only" && rawGrade != "live_observed" {
+			return false, "unknown", nil
+		}
+		for _, k := range []string{"verdictDefinitionVersion", "serviceVersion", "profileId", "scope"} {
+			if s, ok := asStrMapGo(rec, k); !ok || strings.TrimSpace(s) == "" {
+				valid = false
+			}
+		}
+		if pv, ok := asInt64MapGo(rec, "profileVersion"); !ok || pv <= 0 {
+			valid = false
+		}
+		if asOf, ok := asStrMapGo(rec, "asOfUtc"); !ok || !isoUtcRe.MatchString(asOf) {
+			valid = false
+		}
+		if rawGrade == "test_only" {
+			if !hasLc || lc != 0 {
+				valid = false
+			}
+			var outCnt *int64
+			if hasLc {
+				c := lc
+				outCnt = &c
+			}
+			return valid, "test_only", outCnt
+		}
+		if !hasLc || lc < 1 {
+			valid = false
+		}
+		if vName == "settlement_vanished" {
+			if ref, ok := asStrMapGo(rec, "independentLiveEvidenceRef"); !ok || strings.TrimSpace(ref) == "" {
+				valid = false
+			}
+		}
+		var outCnt *int64
+		if hasLc {
+			c := lc
+			outCnt = &c
+		}
+		return valid, "live_observed", outCnt
+	}
+	if len(pack.PerVerdictEvidenceGrading.VerdictGradeCases) != 11 ||
+		len(pack.PerVerdictEvidenceGrading.DefinitionChangeResetCases) != 4 {
+		t.Fatalf("unexpected perVerdictEvidenceGrading case counts")
+	}
+	for _, sc := range pack.PerVerdictEvidenceGrading.VerdictGradeCases {
+		valid, effGrade, effCnt := evalEvidenceGradeGo(sc.Given)
+		if w, ok := asBoolMapGo(sc.Expect, "valid"); ok && valid != w {
+			t.Fatalf("evidenceGrade %s valid: got %v want %v", sc.ID, valid, w)
+		}
+		if w, ok := asStrMapGo(sc.Expect, "effectiveGrade"); ok && effGrade != w {
+			t.Fatalf("evidenceGrade %s effectiveGrade: got %s want %s", sc.ID, effGrade, w)
+		}
+		if rawWantCnt, exists := sc.Expect["effectiveLiveCount"]; exists {
+			if rawWantCnt == nil {
+				if effCnt != nil {
+					t.Fatalf("evidenceGrade %s expected nil count, got %d", sc.ID, *effCnt)
+				}
+			} else if w, ok := asInt64MapGo(sc.Expect, "effectiveLiveCount"); ok && (effCnt == nil || *effCnt != w) {
+				t.Fatalf("evidenceGrade %s effectiveLiveCount mismatch", sc.ID)
+			}
+		}
+	}
+	for _, sc := range pack.PerVerdictEvidenceGrading.DefinitionChangeResetCases {
+		prior := sc.Given["prior"].(map[string]any)
+		next := sc.Given["next"].(map[string]any)
+		pValid, _, _ := evalEvidenceGradeGo(prior)
+		nValid, nGrade, nCnt := evalEvidenceGradeGo(next)
+		pDef, _ := asStrMapGo(prior, "verdictDefinitionVersion")
+		nDef, _ := asStrMapGo(next, "verdictDefinitionVersion")
+		pPV, _ := asInt64MapGo(prior, "profileVersion")
+		nPV, _ := asInt64MapGo(next, "profileVersion")
+		defChanged := pDef != nDef || pPV != nPV
+		carried, _ := asBoolMapGo(sc.Given, "carriedPriorCount")
+		newSightings, _ := asInt64MapGo(sc.Given, "newLiveSightingsUnderNewDefinition")
+		staleRej := false
+		resetApplied := false
+		valid := pValid && nValid
+		if defChanged {
+			if carried || (nGrade == "live_observed" && newSightings < 1) {
+				staleRej = true
+				valid = false
+			} else if (nGrade == "test_only" && nCnt != nil && *nCnt == 0) || (nGrade == "unknown" && nCnt == nil) {
+				resetApplied = true
+			}
+		}
+		if w, ok := asBoolMapGo(sc.Expect, "valid"); ok && valid != w {
+			t.Fatalf("defReset %s valid: got %v want %v", sc.ID, valid, w)
+		}
+		if w, ok := asBoolMapGo(sc.Expect, "definitionChanged"); ok && defChanged != w {
+			t.Fatalf("defReset %s definitionChanged: got %v want %v", sc.ID, defChanged, w)
+		}
+		if w, ok := asBoolMapGo(sc.Expect, "resetApplied"); ok && resetApplied != w {
+			t.Fatalf("defReset %s resetApplied: got %v want %v", sc.ID, resetApplied, w)
+		}
+		if w, ok := asBoolMapGo(sc.Expect, "staleCountCarryoverRejected"); ok && staleRej != w {
+			t.Fatalf("defReset %s staleCountCarryoverRejected: got %v want %v", sc.ID, staleRej, w)
+		}
+	}
+
+	// 6h. Transport parity (12 cases across HTTP, MCP, MPP, A2A + strict 4-way evidence separation) in Go
+	if len(pack.TransportParityScenarios.Cases) != 12 {
+		t.Fatalf("expected 12 transportParityScenarios cases, got %d", len(pack.TransportParityScenarios.Cases))
+	}
+	for _, sc := range pack.TransportParityScenarios.Cases {
+		g := sc.Given
+		e := sc.Expect
+		kind, _ := asStrMapGo(g, "scenarioKind")
+		mReason, _ := asStrMapGo(g, "machineReason")
+		ra, hasRA := asInt64MapGo(g, "retryAfterSeconds")
+		doNotRepay, _ := asBoolMapGo(g, "doNotAutoRepay")
+		newChal, _ := asBoolMapGo(g, "newChallengeIssued")
+		charged, _ := asBoolMapGo(g, "chargedForThisRequest")
+		addSettle, _ := asInt64MapGo(g, "additionalSettlements")
+		addRuns, _ := asInt64MapGo(g, "additionalHandlerRuns")
+		autoRepay, _ := asBoolMapGo(g, "autoRepayTriggered")
+		settleEv, _ := asStrMapGo(g, "settlementEvidence")
+		execEv, _ := asStrMapGo(g, "executionEvidence")
+		delivEv, _ := asStrMapGo(g, "merchantDeliveryAssertion")
+		buyerEv, _ := asStrMapGo(g, "buyerReceiptEvidence")
+		buyerSigned, _ := asBoolMapGo(g, "buyerReceiptIndependentlySigned")
+
+		evSepValid := true
+		if buyerEv == "verified_independent" && !buyerSigned {
+			evSepValid = false
+		}
+		if delivEv == "recorded" && (settleEv == "none" || execEv == "none") {
+			evSepValid = false
+		}
+		reasonPreserved := false
+		hasExistingTaskResult := false
+		existingTaskRecovered := false
+		bindingsSeparate := true
+		switch kind {
+		case "in_use_reuse":
+			reasonPreserved = mReason == "payment_in_use" && hasRA && ra > 0 && !newChal && !charged
+		case "already_used_reuse":
+			reasonPreserved = mReason == "payment_already_used" && doNotRepay && !charged && !newChal
+		case "interrupted_delivery_recovery":
+			reasonPreserved = addSettle == 0 && addRuns == 0 && !newChal && settleEv == "verified"
+		case "existing_task_recovery":
+			hasExistingTaskResult = true
+			exTask, hasEx := asStrMapGo(g, "existingTaskId")
+			recTask, _ := asStrMapGo(g, "recoveredTaskId")
+			newTask, hasNewTask := asBoolMapGo(g, "newTaskCreated")
+			reqBind, hasReqBind := asBoolMapGo(g, "requestBindingVerified")
+			_, hasDelBind := asBoolMapGo(g, "deliveryReceiptBindingVerified")
+			existingTaskRecovered = hasEx && strings.TrimSpace(exTask) != "" && recTask == exTask && hasNewTask && !newTask
+			bindingsSeparate = hasReqBind && hasDelBind
+			reasonPreserved = existingTaskRecovered && bindingsSeparate && reqBind && settleEv == "verified" && !newChal
+		case "delivery_pending_bounded":
+			dl, hasDL := asInt64MapGo(g, "resolutionDeadlineSec")
+			reasonPreserved = mReason == "delivery_pending" && hasDL && dl > 0 && !newChal
+		}
+		autoPrevented := !autoRepay && addSettle == 0 && !newChal && (kind != "already_used_reuse" || doNotRepay)
+		passed := reasonPreserved && autoPrevented && evSepValid && bindingsSeparate && addSettle == 0 && addRuns == 0 && (!hasExistingTaskResult || existingTaskRecovered)
+		if w, ok := asBoolMapGo(e, "reasonPreserved"); ok && reasonPreserved != w {
+			t.Fatalf("transport %s reasonPreserved: got %v want %v", sc.ID, reasonPreserved, w)
+		}
+		if w, ok := asBoolMapGo(e, "autoRepayPrevented"); ok && autoPrevented != w {
+			t.Fatalf("transport %s autoRepayPrevented: got %v want %v", sc.ID, autoPrevented, w)
+		}
+		if w, ok := asBoolMapGo(e, "existingTaskRecovered"); ok && (!hasExistingTaskResult || existingTaskRecovered != w) {
+			t.Fatalf("transport %s existingTaskRecovered mismatch", sc.ID)
+		}
+		if w, ok := asBoolMapGo(e, "evidenceSeparationValid"); ok && evSepValid != w {
+			t.Fatalf("transport %s evidenceSeparationValid: got %v want %v", sc.ID, evSepValid, w)
+		}
+		if w, ok := asBoolMapGo(e, "passed"); ok && passed != w {
+			t.Fatalf("transport %s passed: got %v want %v", sc.ID, passed, w)
+		}
+	}
+
+	// 6i. Separate offline Base Mainnet #8036086766 recheck evidence verification (3 blocks, 2 RPC nodes, tx receipt, 1s/68s, decide-by) in Go
+	recheckDir := filepath.Join(specDir, "evidence", "base-recheck-2026-12-24")
+	var recManifest struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                       string `json:"executionMode"`
+			CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+			CountedAsAgentOsResult              bool   `json:"countedAsAgentOsResult"`
+			AdditionalLiveRecoveryCases         int    `json:"additionalLiveRecoveryCases"`
+		} `json:"evidenceClassification"`
+		PinnedRailPolicy struct {
+			PolicyDigest string `json:"policyDigest"`
+			Network      string `json:"network"`
+			Contract     string `json:"contract"`
+		} `json:"pinnedRailPolicy"`
+		ExpectedValues struct {
+			TransactionHash       string `json:"transactionHash"`
+			EventBlock            int64  `json:"eventBlock"`
+			EventBlockTimestamp   int64  `json:"eventBlockTimestamp"`
+			InitialReadBlock      int64  `json:"initialReadBlock"`
+			InitialReadTimestamp  int64  `json:"initialReadTimestamp"`
+			InitialElapsedSeconds int64  `json:"initialElapsedSeconds"`
+			RecheckBlock          int64  `json:"recheckBlock"`
+			RecheckTimestamp      int64  `json:"recheckTimestamp"`
+			RecheckElapsedSeconds int64  `json:"recheckElapsedSeconds"`
+			DecisionDeadlineSec   int64  `json:"decisionDeadlineSec"`
+			RpcNodesAgreed        int    `json:"rpcNodesAgreed"`
+		} `json:"expectedValues"`
+		ClaimSeparation         map[string]bool `json:"claimSeparation"`
+		PreservedQualifications []string        `json:"preservedQualifications"`
+		Files                   map[string]struct {
+			SHA256 string `json:"sha256"`
+			Bytes  int    `json:"bytes"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, recheckDir, "manifest.json")), &recManifest); err != nil {
+		t.Fatalf("parse base-recheck manifest: %v", err)
+	}
+	if recManifest.Schema != "agent-os-x402-base-recheck-observations/v1" ||
+		recManifest.EvidenceClassification.ExecutionMode != "captured-public-evidence" ||
+		recManifest.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		recManifest.EvidenceClassification.CountedAsAgentOsResult ||
+		recManifest.EvidenceClassification.AdditionalLiveRecoveryCases != 0 {
+		t.Fatalf("base-recheck classification violated")
+	}
+	for fname, meta := range recManifest.Files {
+		raw := []byte(readUtf8LfGo(t, recheckDir, fname))
+		if len(raw) != meta.Bytes || sha256HexBytesGo(raw) != meta.SHA256 {
+			t.Fatalf("base-recheck file %s integrity mismatch", fname)
+		}
+		if fname == "observations.json" && meta.SHA256 != recheckCat.ObservationsSHA256Lf {
+			t.Fatalf("base-recheck observations.json SHA-256 differs from v6 catalog")
+		}
+	}
+	var recObs struct {
+		Network            string   `json:"network"`
+		ChainID            int      `json:"chainId"`
+		RpcsVerified       []string `json:"rpcsVerified"`
+		RpcConsensus       bool     `json:"rpcConsensus"`
+		Contract           string   `json:"contract"`
+		Profile            string   `json:"profile"`
+		TransactionReceipt struct {
+			TransactionHash               string `json:"transactionHash"`
+			Status                        string `json:"status"`
+			BlockNumber                   int64  `json:"blockNumber"`
+			BlockHash                     string `json:"blockHash"`
+			TransactionIndex              int    `json:"transactionIndex"`
+			UsdcAuthorizationUsedCount    int    `json:"usdcAuthorizationUsedCount"`
+			UsdcTransferCount             int    `json:"usdcTransferCount"`
+			TransferFromMatchesAuthorizer bool   `json:"transferFromMatchesAuthorizer"`
+			TransferValueMicroUsdc        string `json:"transferValueMicroUsdc"`
+			UnrelatedBuyerDetailsIncluded bool   `json:"unrelatedBuyerDetailsIncluded"`
+		} `json:"transactionReceipt"`
+		BlockObservations []struct {
+			Height                                int64  `json:"height"`
+			Timestamp                             int64  `json:"timestamp"`
+			Reported                              int64  `json:"reported"`
+			Agrees                                bool   `json:"agrees"`
+			BlockHash                             string `json:"blockHash"`
+			AuthorizationStateAtBlock             bool   `json:"authorizationStateAtBlock"`
+			AuthorizationStateAtPriorBlock74634051 *bool `json:"authorizationStateAtPriorBlock74634051"`
+			RpcConsensusCount                     int    `json:"rpcConsensusCount"`
+		} `json:"blockObservations"`
+		Qualifications []string `json:"qualifications"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, recheckDir, "observations.json")), &recObs); err != nil {
+		t.Fatalf("parse base-recheck observations.json: %v", err)
+	}
+	ev := recManifest.ExpectedValues
+	recPolDigest, _ := asStrMapGo(pack.PolicyAndFinalityScenarios.Policies[recObs.Profile], "policyDigest")
+	if recPolDigest != recManifest.PinnedRailPolicy.PolicyDigest ||
+		recObs.Network != recManifest.PinnedRailPolicy.Network ||
+		recObs.Contract != recManifest.PinnedRailPolicy.Contract ||
+		!recObs.RpcConsensus || len(recObs.RpcsVerified) != ev.RpcNodesAgreed ||
+		recObs.ChainID != 8453 ||
+		recObs.TransactionReceipt.TransactionHash != ev.TransactionHash ||
+		recObs.TransactionReceipt.Status != "0x1" ||
+		recObs.TransactionReceipt.BlockNumber != ev.EventBlock ||
+		recObs.TransactionReceipt.UsdcAuthorizationUsedCount != 1 ||
+		recObs.TransactionReceipt.UsdcTransferCount != 1 ||
+		!recObs.TransactionReceipt.TransferFromMatchesAuthorizer ||
+		recObs.TransactionReceipt.TransferValueMicroUsdc != "20000" ||
+		recObs.TransactionReceipt.UnrelatedBuyerDetailsIncluded {
+		t.Fatalf("base-recheck tx receipt verification failed")
+	}
+	if len(recObs.BlockObservations) != 3 {
+		t.Fatalf("expected 3 base-recheck block observations, got %d", len(recObs.BlockObservations))
+	}
+	rBlkMap := map[int64]int64{}
+	for _, b := range recObs.BlockObservations {
+		if !blockHashRe.MatchString(b.BlockHash) || b.Timestamp != b.Reported || !b.Agrees || !b.AuthorizationStateAtBlock || b.RpcConsensusCount != 2 {
+			t.Fatalf("invalid base-recheck block observation at %d", b.Height)
+		}
+		if b.Height == ev.EventBlock && (b.AuthorizationStateAtPriorBlock74634051 == nil || *b.AuthorizationStateAtPriorBlock74634051) {
+			t.Fatalf("expected authorizationState=false at prior block 74634051")
+		}
+		rBlkMap[b.Height] = b.Timestamp
+	}
+	if rBlkMap[ev.InitialReadBlock]-rBlkMap[ev.EventBlock] != 1 ||
+		rBlkMap[ev.RecheckBlock]-rBlkMap[ev.EventBlock] != 68 ||
+		rBlkMap[ev.EventBlock]+60+3600 != ev.DecisionDeadlineSec {
+		t.Fatalf("base-recheck elapsed or decide-by arithmetic mismatch")
+	}
+	if len(recObs.Qualifications) != 5 || len(recManifest.PreservedQualifications) != 5 {
+		t.Fatalf("base-recheck qualifications count mismatch")
+	}
+	for i := range recObs.Qualifications {
+		if recObs.Qualifications[i] != recManifest.PreservedQualifications[i] {
+			t.Fatalf("base-recheck qualification[%d] drifted", i)
+		}
+	}
+	for _, falseFlag := range []string{
+		"fizzlControlledBuyerPaymentVerified",
+		"protocolFinalityEstablished",
+		"buyerRequestOrSignatureOrExecutionEstablished",
+		"buyerReceiptOrBodyFidelityEstablished",
+		"liveRecoveryOrRefundEstablished",
+		"settlementVanishedObservedLive",
+		"vendorProfileIdImplied",
+	} {
+		if recManifest.ClaimSeparation[falseFlag] {
+			t.Fatalf("base-recheck claimSeparation.%s must remain false", falseFlag)
+		}
+	}
+
+	// 6j. Proposed tests-only upstream V6-01..V6-06 draft pack consistency check in Go (not submitted upstream)
+	var upDraft struct {
+		Schema            string `json:"schema"`
+		SubmittedUpstream bool   `json:"submittedUpstream"`
+		ScopeBoundaries   struct {
+			TestsOnlyProposal                        bool `json:"testsOnlyProposal"`
+			LiveConformanceClaimed                   bool `json:"liveConformanceClaimed"`
+			AgentOsSpecific202ExcludedFromUpstreamCore bool `json:"agentOsSpecific202ExcludedFromUpstreamCore"`
+		} `json:"scopeBoundaries"`
+		PinnedReferences struct {
+			BaseRequestBindingDigest    string `json:"baseRequestBindingDigest"`
+			StrictConflictProfileDigest string `json:"strictConflictProfileDigest"`
+			StoredAnswerProfileDigest   string `json:"storedAnswerProfileDigest"`
+		} `json:"pinnedReferences"`
+		Cases []struct {
+			ID string `json:"id"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, specDir, "upstream-pr-v6-01-06-draft", "vectors-v6-01-06.json")), &upDraft); err != nil {
+		t.Fatalf("parse upstream V6-01..V6-06 draft: %v", err)
+	}
+	if upDraft.SubmittedUpstream ||
+		!upDraft.ScopeBoundaries.TestsOnlyProposal ||
+		upDraft.ScopeBoundaries.LiveConformanceClaimed ||
+		!upDraft.ScopeBoundaries.AgentOsSpecific202ExcludedFromUpstreamCore ||
+		upDraft.PinnedReferences.BaseRequestBindingDigest != baseDig ||
+		upDraft.PinnedReferences.StrictConflictProfileDigest != pack.Profiles["strictConflict"]["profileDigest"] ||
+		upDraft.PinnedReferences.StoredAnswerProfileDigest != pack.Profiles["storedAnswer"]["profileDigest"] ||
+		len(upDraft.Cases) != 6 {
+		t.Fatalf("upstream V6-01..V6-06 draft consistency check failed")
+	}
+
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
 	fzdlDir := filepath.Join(specDir, "evidence", "fzdl-v2-2026-12-22")
 	var manifest struct {
@@ -1860,5 +2582,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 uncertainty & regression fixtures, 3 sealed illustrative rail policies, 28 proposed #4774 policy/finality/recheck/mirror scenarios + 10 shared policy negative controls + 10 this_payment comparisons + 8 this_payment negative controls, separate Base Mainnet margin evidence (8/8 blocks, 3/3 authState=false, 7/7 margins, 5/5 qualifications), and separate FZDL v2 offline structural/commitment checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 12 V6-05 reuse cases, 17 durable recheck/tombstone/retention cases, 15 per-verdict evidence grading/reset cases, 12 HTTP/MCP/MPP/A2A transport parity cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), and FZDL v2 offline evidence checks.")
 }

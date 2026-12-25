@@ -1,0 +1,87 @@
+{
+  "schema": "agent-os-x402-base-recheck-observations/v1",
+  "evidenceClassification": {
+    "executionMode": "captured-public-evidence",
+    "evidenceSource": "independent-reproduction",
+    "classificationDetail": "Read-only public chain verification and conditional policy comparison across two independent Base Mainnet RPC nodes",
+    "countsTowardIndependentRecoveryRuns": false,
+    "countedAsAgentOsResult": false,
+    "additionalLiveRecoveryCases": 0,
+    "separateFromLiveTestnetRun": "spec/conformance/evidence/fizzl-4774/testnet.json",
+    "separateFromFzdlV2Anchor": "spec/conformance/evidence/fzdl-v2-2026-12-22/manifest.json",
+    "separateFromPriorBaseMarginCapture": "spec/conformance/evidence/base-margin-2026-12-24/manifest.json"
+  },
+  "preparedAtUtc": "2026-12-25T01:47:15.912Z",
+  "source": {
+    "publisher": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "referenceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8036086766",
+    "independentChainReadBy": "Agent OS PR #647 independent read-only Base Mainnet RPC verification",
+    "rpcsVerified": [
+      "https://mainnet.base.org",
+      "https://base-rpc.publicnode.com"
+    ],
+    "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses"
+  },
+  "pinnedRailPolicy": {
+    "policyId": "demo-evm-v1",
+    "policyVersion": 1,
+    "policyDigest": "sha256:01d98d2ec7d7be33f792e082439d7abf0cd3544f2a4b4701ba4b1e469cdbcbb0",
+    "network": "eip155:8453",
+    "chainId": 8453,
+    "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "marginRule": "more_than",
+    "operator": ">",
+    "thresholdSeconds": 60,
+    "decideByOffsetAfterMarginSeconds": 3600
+  },
+  "expectedValues": {
+    "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+    "transactionStatus": "0x1",
+    "transactionIndex": 5,
+    "eventBlock": 74634052,
+    "eventBlockTimestamp": 1798117186,
+    "initialReadBlock": 74634061,
+    "initialReadTimestamp": 1798117187,
+    "initialElapsedSeconds": 1,
+    "recheckBlock": 74634392,
+    "recheckTimestamp": 1798117254,
+    "recheckElapsedSeconds": 68,
+    "marginEndsAtSec": 1798117246,
+    "decisionDeadlineSec": 1798120846,
+    "usdcAuthorizationUsedCount": 1,
+    "usdcTransferCount": 1,
+    "transferValueMicroUsdc": "20000",
+    "rpcNodesAgreed": 2,
+    "qualificationsCount": 5
+  },
+  "claimSeparation": {
+    "threeBaseBlockTimestampsVerified": true,
+    "transactionReceiptAndSingleUsdcEventPairVerified": true,
+    "authorizationStateTransitionVerified": true,
+    "elapsedTimes1sAnd68sVerified": true,
+    "strictGreaterThan60sMarginAndDecideByVerified": true,
+    "twoIndependentBaseRpcNodesAgreed": true,
+    "unrelatedBuyerDetailsOmitted": true,
+    "fizzlControlledBuyerPaymentVerified": false,
+    "protocolFinalityEstablished": false,
+    "buyerRequestOrSignatureOrExecutionEstablished": false,
+    "buyerReceiptOrBodyFidelityEstablished": false,
+    "liveRecoveryOrRefundEstablished": false,
+    "settlementVanishedObservedLive": false,
+    "vendorProfileIdImplied": false
+  },
+  "preservedQualifications": [
+    "Three Base Mainnet block timestamps (74634052, 74634061, 74634392), transaction receipt 0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03 (status 0x1), single USDC AuthorizationUsed + matching Transfer (20000 micro-USDC), and authorizationState transition (false at 74634051 -> true at 74634052, 74634061, 74634392) were independently verified read-only across two public Base Mainnet RPC nodes (mainnet.base.org and base-rpc.publicnode.com).",
+    "Because X-Payment-Id-Recheck includes the transaction hash and that transaction emits exactly one USDC AuthorizationUsed log with one matching Transfer log, the referenced on-chain transfer is unambiguous. No unrelated third-party buyer/payee addresses or raw nonce values are published.",
+    "Both elapsed calculations (1s -> paid_provisional; 68s -> paid_confirmed under strict > 60s margin-rule=more_than) and the decision deadline (1798117186 + 60 + 3600 = 1798120846) match the printed headers.",
+    "As Fizzl stated in #8036086766, this pair reads somebody else's public Base Mainnet payment with a silent facilitator rather than a Fizzl-controlled buyer request. No buyer request, signature, service execution, buyer receipt, or live recovery occurred. Zero additional live recovery cases.",
+    "settlement_vanished remains test_only (liveCount=0); neither this pair nor prior observations establish a live mainnet reorg/vanished settlement or protocol-level finality."
+  ],
+  "files": {
+    "observations.json": {
+      "sha256": "4cae8aa851f6242318b506f344843270f3be2d4cdc3abb1c39116f06c3253708",
+      "bytes": 6482
+    }
+  }
+}
