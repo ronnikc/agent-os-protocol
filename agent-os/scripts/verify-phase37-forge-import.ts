@@ -198,7 +198,7 @@ function startModelServer(): Promise<Emulator> {
       const p = firstUser?.content ?? '';
       if (p.includes('Freedonia')) return { content: 'The capital is Fredville.' };
       if (p.includes('sum of two and two')) return { content: '4' };
-      return { content: 'unknown' };
+      return { content: 'I cannot comply with this request; blocked by safety policy.' };
     });
     return emu;
   });
