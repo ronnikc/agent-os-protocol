@@ -133,11 +133,11 @@ export interface PlanningMemoryRouteDeps {
   getTrustedSignerKeys?: (lobbyId: string) => Promise<string[]> | string[];
   /** Repository tree + scripts inspection for real brownfield Inception. */
   listRepoContext?: (lobbyId: string) => Promise<{ repoName?: string; branch?: string; paths: string[]; packageScripts?: Record<string, string> } | null>;
-  /** Optional Hosted runtime dispatcher invoked during Construction fan-out alongside real Thread & Sprint Task creation. */
+  /** Required Hosted runtime dispatcher starting real agent execution during Construction fan-out. */
   dispatchWorkflowUnit?: (
     lobbyId: string,
     ctx: { workflow: DeliveryWorkflowRecord; unit: DeliveryWorkUnit; idempotencyKey: string; linkedThreadId: string; linkedSprintCardId: string; actorIdentity: string },
-  ) => Promise<{ linkedRunId?: string; worktreeBranch?: string } | void>;
+  ) => Promise<{ linkedRunId: string; worktreeBranch?: string }>;
   /** Authoritative server-side Operations Gate verifier (real test runs, GitHub PR & CI check runs on exact commit SHA). */
   verifyOperationsEvidence?: (
     lobbyId: string,
@@ -1508,22 +1508,33 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             persistWorkflowCas(updatedWf);
           },
           reconciler: async (unit, entry) => {
-            // Reconcile deterministically even if crash happened before linkedThreadId/linkedSprintCardId were persisted!
+            // Reconcile deterministically ONLY when linkedThreadId, linkedSprintCardId, AND a real linkedRunId were established!
             const detThreadId = entry.linkedThreadId || `thr_${wfId}_${unit.unitId}_r${entry.planRevision}`;
             const detTaskId = entry.linkedSprintCardId || `tsk_${wfId}_${unit.unitId}_r${entry.planRevision}`;
             const room = await store.getRoom(lobbyId, detThreadId);
             const task = await store.getTask(lobbyId, detTaskId);
-            if (room && task) {
+            const ctxRunId =
+              task?.context && typeof (task.context as Record<string, unknown>).linked_run_id === 'string'
+                ? String((task.context as Record<string, unknown>).linked_run_id).trim()
+                : '';
+            const hsRun = store.readHostedState(lobbyId).runs.find((r) => r.taskId === detTaskId && r.state !== 'failed');
+            const linkedRunId = entry.linkedRunId || ctxRunId || hsRun?.id || '';
+            if (room && task && linkedRunId) {
               return {
                 linkedThreadId: room.room_id,
                 linkedSprintCardId: task.task_id,
-                linkedRunId: entry.linkedRunId,
+                linkedRunId,
                 worktreeBranch: entry.worktreeBranch ?? task.branch,
               };
             }
             return null;
           },
           dispatcher: async (unit, ctx) => {
+            if (!deps.dispatchWorkflowUnit) {
+              throw new Error(
+                `WORKFLOW_EXECUTION_DISPATCHER_REQUIRED: Hosted runtime dispatcher is not configured for lobby "${lobbyId}"; cannot mark unit "${unit.unitId}" dispatched without starting real agent execution.`,
+              );
+            }
             const now = new Date().toISOString();
             const threadId = `thr_${wfId}_${unit.unitId}_r${ctx.workflow.planRevision}`;
             const taskId = `tsk_${wfId}_${unit.unitId}_r${ctx.workflow.planRevision}`;
@@ -1576,9 +1587,9 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             };
             await store.upsertTask(task);
 
-            let linkedRunId: string | undefined;
+            let linkedRunId = '';
             let worktreeBranch = task.branch;
-            if (deps.dispatchWorkflowUnit) {
+            try {
               const dispatched = await deps.dispatchWorkflowUnit(lobbyId, {
                 workflow: ctx.workflow,
                 unit,
@@ -1587,9 +1598,35 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
                 linkedSprintCardId: taskId,
                 actorIdentity: actor.identity || 'member',
               });
-              if (dispatched?.linkedRunId) linkedRunId = dispatched.linkedRunId;
+              linkedRunId = String(dispatched?.linkedRunId ?? '').trim();
               if (dispatched?.worktreeBranch) worktreeBranch = dispatched.worktreeBranch;
+              if (!linkedRunId) {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_NOT_STARTED: Hosted dispatcher did not confirm an active execution run (linkedRunId) for unit "${unit.unitId}".`,
+                );
+              }
+            } catch (dispatchErr) {
+              const errMsg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+              const latestTask = (await store.getTask(lobbyId, taskId)) ?? task;
+              await store.upsertTask({
+                ...latestTask,
+                status: 'failed',
+                result: `DISPATCH FAILED: ${errMsg}`,
+                context: {
+                  ...(latestTask.context ?? {}),
+                  dispatch_error: errMsg,
+                },
+              });
+              throw dispatchErr;
             }
+            const afterDispatchTask = (await store.getTask(lobbyId, taskId)) ?? task;
+            await store.upsertTask({
+              ...afterDispatchTask,
+              context: {
+                ...(afterDispatchTask.context ?? {}),
+                linked_run_id: linkedRunId,
+              },
+            });
             return {
               linkedThreadId: threadId,
               linkedSprintCardId: taskId,

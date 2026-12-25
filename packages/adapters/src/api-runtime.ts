@@ -170,6 +170,28 @@ function combineAbortSignals(a: AbortSignal, b?: AbortSignal): { signal: AbortSi
   };
 }
 
+const MIN_FAILOVER_OUTPUT_TOKENS = 16;
+const DEFAULT_FAILOVER_MAX_OUTPUT_TOKENS = 1024;
+
+function estimateConservativeInputTokens(
+  messages: readonly CompletionMessage[],
+  tools?: unknown,
+): number {
+  let chars = 0;
+  for (const m of messages) {
+    if (typeof m.content === 'string') chars += m.content.length;
+    if (Array.isArray(m.tool_calls)) chars += JSON.stringify(m.tool_calls).length;
+  }
+  if (tools) {
+    try {
+      chars += JSON.stringify(tools).length;
+    } catch {
+      // ignore non-serializable tool hints
+    }
+  }
+  return Math.max(1, Math.ceil(chars / 3.5) + messages.length * 8);
+}
+
 function estimateTokenUsageFromChars(
   messages: readonly CompletionMessage[],
   outputText: string,
@@ -523,6 +545,8 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
   private readonly fallbacks: Array<{ adapter: ModelProviderAdapter; config: ProviderConfig }> = [];
   private readonly sessions = new Map<string, Session>();
   private readonly contextManager = new WorkingContextManager();
+  private adapterFailoverSpendUsd = 0;
+  private adapterFailoverReservedUsd = 0;
 
   private isContextManageEnabled(): boolean {
     return this.cfg.enableContextManage ?? Boolean(this.cfg.localTools || this.cfg.harnessProfile !== undefined);
@@ -612,13 +636,108 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     return meter;
   }
 
+  getCrossBillingBudgetSnapshot(): {
+    capUsd?: number;
+    spentUsd: number;
+    reservedUsd: number;
+    remainingUsd?: number;
+  } {
+    const cap = this.cfg.crossBillingAuthorization?.maxFailoverUsd;
+    const remainingUsd =
+      typeof cap === 'number' && Number.isFinite(cap)
+        ? Math.max(0, cap - (this.adapterFailoverSpendUsd + this.adapterFailoverReservedUsd))
+        : undefined;
+    return {
+      capUsd: cap,
+      spentUsd: this.adapterFailoverSpendUsd,
+      reservedUsd: this.adapterFailoverReservedUsd,
+      remainingUsd,
+    };
+  }
+
+  private reserveCrossBillingFailoverBudget(
+    s: Session,
+    fbConfig: ProviderConfig,
+    messages: readonly CompletionMessage[],
+    tools?: unknown,
+  ):
+    | {
+        allowed: true;
+        reservedUsd: number;
+        enforcedMaxOutputTokens: number;
+        estimatedInputTokens: number;
+        remainingBeforeCallUsd: number;
+        meter: ResourceMeter;
+      }
+    | { allowed: false; reason: string } {
+    const cap = this.cfg.crossBillingAuthorization?.maxFailoverUsd;
+    if (cap === undefined || !Number.isFinite(cap) || cap <= 0) {
+      return {
+        allowed: false,
+        reason: 'FAILOVER_BUDGET_EXCEEDED: crossBillingAuthorization.maxFailoverUsd must be a positive finite USD amount.',
+      };
+    }
+    const committed = this.adapterFailoverSpendUsd + this.adapterFailoverReservedUsd;
+    const remainingUsd = cap - committed;
+    if (!Number.isFinite(remainingUsd) || remainingUsd <= 1e-12) {
+      return {
+        allowed: false,
+        reason: `FAILOVER_BUDGET_EXCEEDED: Authorized cross-billing failover cap ($${cap.toFixed(4)}) exhausted ($${this.adapterFailoverSpendUsd.toFixed(4)} spent, $${this.adapterFailoverReservedUsd.toFixed(4)} reserved).`,
+      };
+    }
+
+    const fbMeter = this.getOrCreateFailoverMeter(s, fbConfig);
+    const estimatedInputTokens = estimateConservativeInputTokens(messages, tools);
+    const inputCostUsd = fbMeter.estimateCostUsd({ inputTokens: estimatedInputTokens, outputTokens: 0 });
+    const minCallCostUsd = fbMeter.estimateCostUsd({
+      inputTokens: estimatedInputTokens,
+      outputTokens: MIN_FAILOVER_OUTPUT_TOKENS,
+    });
+    const maxAffordableOutput = fbMeter.maxAffordableOutputTokens(remainingUsd, estimatedInputTokens);
+
+    if (inputCostUsd >= remainingUsd || maxAffordableOutput < MIN_FAILOVER_OUTPUT_TOKENS) {
+      return {
+        allowed: false,
+        reason: `FAILOVER_BUDGET_EXCEEDED: Estimated minimum call cost ($${minCallCostUsd.toFixed(5)} for ~${estimatedInputTokens} input + ${MIN_FAILOVER_OUTPUT_TOKENS} min output tokens) exceeds remaining authorized failover budget ($${remainingUsd.toFixed(5)} / $${cap.toFixed(4)} cap).`,
+      };
+    }
+
+    const desiredMaxOutput =
+      typeof this.cfg.maxTokens === 'number' && Number.isFinite(this.cfg.maxTokens) && this.cfg.maxTokens > 0
+        ? Math.floor(this.cfg.maxTokens)
+        : DEFAULT_FAILOVER_MAX_OUTPUT_TOKENS;
+    const enforcedMaxOutputTokens = Math.max(
+      MIN_FAILOVER_OUTPUT_TOKENS,
+      Math.min(desiredMaxOutput, maxAffordableOutput),
+    );
+    const worstCaseUsd = fbMeter.estimateCostUsd({
+      inputTokens: estimatedInputTokens,
+      outputTokens: enforcedMaxOutputTokens,
+    });
+    const reservedUsd = Math.min(remainingUsd, worstCaseUsd);
+    this.adapterFailoverReservedUsd += reservedUsd;
+
+    return {
+      allowed: true,
+      reservedUsd,
+      enforcedMaxOutputTokens,
+      estimatedInputTokens,
+      remainingBeforeCallUsd: remainingUsd,
+      meter: fbMeter,
+    };
+  }
+
+  private releaseCrossBillingReservation(reservedUsd: number): void {
+    this.adapterFailoverReservedUsd = Math.max(0, this.adapterFailoverReservedUsd - Math.max(0, reservedUsd));
+  }
+
   private recordFailoverTurnSpend(
     s: Session,
     fbConfig: ProviderConfig,
     usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | undefined,
     messages: readonly CompletionMessage[],
     outputText: string,
-  ): { meter: ResourceMeter; exceeded: boolean; reason?: string } {
+  ): { meter: ResourceMeter; exceeded: boolean; strictlyOverCap: boolean; reason?: string } {
     const fbMeter = this.getOrCreateFailoverMeter(s, fbConfig);
     const effectiveUsage =
       usage && (Number(usage.inputTokens ?? 0) > 0 || Number(usage.outputTokens ?? 0) > 0)
@@ -628,16 +747,18 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
     fbMeter.recordTurn(effectiveUsage);
     const delta = Math.max(0, fbMeter.snapshot().spendUsd - prevSpend);
     s.failoverSpendUsd += delta;
+    this.adapterFailoverSpendUsd += delta;
     const cap = this.cfg.crossBillingAuthorization?.maxFailoverUsd;
-    if (cap !== undefined && s.failoverSpendUsd >= cap) {
+    if (cap !== undefined && this.adapterFailoverSpendUsd >= cap - 1e-12) {
       return {
         meter: fbMeter,
         exceeded: true,
-        reason: `FAILOVER_BUDGET_EXCEEDED: Authorized cross-billing failover cap ($${cap.toFixed(2)}) reached ($${s.failoverSpendUsd.toFixed(4)} spent).`,
+        strictlyOverCap: this.adapterFailoverSpendUsd > cap + 1e-9,
+        reason: `FAILOVER_BUDGET_EXCEEDED: Authorized cross-billing failover cap ($${cap.toFixed(4)}) reached ($${this.adapterFailoverSpendUsd.toFixed(4)} spent).`,
       };
     }
     const over = fbMeter.isOverBudget();
-    return { meter: fbMeter, exceeded: over.exceeded, reason: over.reason };
+    return { meter: fbMeter, exceeded: over.exceeded, strictlyOverCap: false, reason: over.reason };
   }
 
   async stopAgent(handle: AgentProcessHandle): Promise<void> {
@@ -848,30 +969,60 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
             return { recovered: false, aborted: false };
           }
           const isCrossBilling = primaryIsLocal && !isZeroCostLocalProviderId(fb.config.id);
-          if (isCrossBilling && self.cfg.crossBillingAuthorization) {
-            const cap = self.cfg.crossBillingAuthorization.maxFailoverUsd;
-            if (s.failoverSpendUsd >= cap) {
-              yield {
-                type: 'error',
-                content: `FAILOVER_BUDGET_EXCEEDED: Authorized cross-billing failover cap ($${cap.toFixed(2)}) reached ($${s.failoverSpendUsd.toFixed(4)} spent).`,
-              };
+          let reservation:
+            | {
+                reservedUsd: number;
+                enforcedMaxOutputTokens: number;
+                estimatedInputTokens: number;
+                remainingBeforeCallUsd: number;
+                meter: ResourceMeter;
+              }
+            | null = null;
+          if (isCrossBilling) {
+            const res = self.reserveCrossBillingFailoverBudget(s, fb.config, messages);
+            if (!res.allowed) {
+              yield { type: 'error', content: res.reason };
               return { recovered: false, aborted: false };
             }
+            reservation = res;
           }
           if (gate.visibleNotice) {
             yield { type: 'status', content: gate.visibleNotice };
           }
           let fbAssistant = '';
           let fbFailed = false;
+          let budgetCutoffErr = '';
           let fbUsage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | undefined;
+          let spendCheck: { meter: ResourceMeter; exceeded: boolean; strictlyOverCap: boolean; reason?: string } | null = null;
+          const budgetCtrl = reservation ? new AbortController() : undefined;
+          const combinedFbSignal = budgetCtrl ? combineAbortSignals(turnSignal, budgetCtrl.signal) : { signal: turnSignal, cleanup: () => {} };
           try {
-            for await (const ev of fb.adapter.stream({ messages, stream: true, signal: turnSignal })) {
+            for await (const ev of fb.adapter.stream({
+              messages,
+              stream: true,
+              ...(reservation ? { maxOutputTokens: reservation.enforcedMaxOutputTokens } : {}),
+              signal: combinedFbSignal.signal,
+            })) {
               if (isTurnAborted()) {
                 yield { type: 'error', content: 'aborted' };
                 return { recovered: false, aborted: true };
               }
               if (ev.type === 'text' && ev.content) {
                 fbAssistant += ev.content;
+                if (reservation) {
+                  const liveOutTokens = Math.ceil(fbAssistant.length / 4);
+                  const liveEstCost = reservation.meter.estimateCostUsd({
+                    inputTokens: reservation.estimatedInputTokens,
+                    outputTokens: liveOutTokens,
+                  });
+                  if (liveEstCost > reservation.remainingBeforeCallUsd + 1e-9) {
+                    budgetCutoffErr = `FAILOVER_BUDGET_EXCEEDED: Live failover stream cost ($${liveEstCost.toFixed(5)}) exceeded remaining authorized budget ($${reservation.remainingBeforeCallUsd.toFixed(5)}); stream aborted.`;
+                    fbFailed = true;
+                    budgetCtrl?.abort();
+                    yield { type: 'error', content: budgetCutoffErr };
+                    break;
+                  }
+                }
                 yield { type: 'output', content: ev.content };
               } else if (ev.type === 'error') {
                 fbFailed = true;
@@ -881,18 +1032,26 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
               }
             }
           } catch (fbErr) {
-            if (isTurnAborted() || isAbortLikeError(fbErr)) {
+            if (!budgetCutoffErr && (isTurnAborted() || isAbortLikeError(fbErr))) {
               yield { type: 'error', content: 'aborted' };
               return { recovered: false, aborted: true };
             }
-            fbFailed = true;
-            yield { type: 'error', content: fbErr instanceof Error ? fbErr.message : String(fbErr) };
-          }
-          if (isCrossBilling && (fbAssistant || fbUsage)) {
-            const spendCheck = self.recordFailoverTurnSpend(s, fb.config, fbUsage, messages, fbAssistant);
-            if (spendCheck.exceeded && spendCheck.reason) {
-              yield { type: 'error', content: spendCheck.reason };
+            if (!budgetCutoffErr) {
+              fbFailed = true;
+              yield { type: 'error', content: fbErr instanceof Error ? fbErr.message : String(fbErr) };
             }
+          } finally {
+            combinedFbSignal.cleanup();
+            if (isCrossBilling && (fbAssistant || fbUsage)) {
+              spendCheck = self.recordFailoverTurnSpend(s, fb.config, fbUsage, messages, fbAssistant);
+            }
+            if (reservation) {
+              self.releaseCrossBillingReservation(reservation.reservedUsd);
+            }
+          }
+          if (spendCheck && !budgetCutoffErr && spendCheck.strictlyOverCap && spendCheck.reason) {
+            fbFailed = true;
+            yield { type: 'error', content: spendCheck.reason };
           }
           if (!fbFailed && fbAssistant) {
             assistant = fbAssistant;
@@ -992,6 +1151,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
 
       let result: any;
       let activeFailoverConfig: ProviderConfig | null = null;
+      let preRecordedFailoverSpend: { meter: ResourceMeter; exceeded: boolean; strictlyOverCap: boolean; reason?: string } | null = null;
       try {
         const request: AgentCompletionRequest = { messages, tools, signal: turnSignal };
         const runPrimary = () => this.cfg.guardedCompletion
@@ -1012,31 +1172,57 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
               throw new Error(gate.message);
             }
             const isCrossBilling = primaryIsLocal && !isZeroCostLocalProviderId(fb.config.id);
-            if (isCrossBilling && this.cfg.crossBillingAuthorization) {
-              const cap = this.cfg.crossBillingAuthorization.maxFailoverUsd;
-              if (s.failoverSpendUsd >= cap) {
-                throw new Error(
-                  `FAILOVER_BUDGET_EXCEEDED: Authorized cross-billing failover cap ($${cap.toFixed(2)}) reached ($${s.failoverSpendUsd.toFixed(4)} spent).`,
-                );
+            const fbProfile = this.getResolvedHarnessProfile(fb.config.id);
+            const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id, fbProfile, ctxMgr) : undefined;
+            let reservation:
+              | {
+                  reservedUsd: number;
+                  enforcedMaxOutputTokens: number;
+                  estimatedInputTokens: number;
+                  remainingBeforeCallUsd: number;
+                  meter: ResourceMeter;
+                }
+              | null = null;
+            if (isCrossBilling) {
+              const res = this.reserveCrossBillingFailoverBudget(s, fb.config, messages, fbTools);
+              if (!res.allowed) {
+                throw new Error(res.reason);
               }
+              reservation = res;
             }
             yield {
               type: 'status',
               content: gate.visibleNotice ?? `Provider failover: ${this.cfg.provider.id} → ${fb.config.id} (${fb.config.model})`,
             };
-            const fbProfile = this.getResolvedHarnessProfile(fb.config.id);
-            const fbTools = hasTools ? await buildToolsForProvider(this.cfg, fb.config.id, fbProfile, ctxMgr) : undefined;
-            const fbReq: AgentCompletionRequest = { messages, tools: fbTools, signal: turnSignal };
+            const fbReq: AgentCompletionRequest = {
+              messages,
+              tools: fbTools,
+              ...(reservation ? { maxOutputTokens: reservation.enforcedMaxOutputTokens } : {}),
+              signal: turnSignal,
+            };
             try {
               result = this.cfg.guardedCompletion
                 ? await this.cfg.guardedCompletion(fbReq, input => fb.adapter.complete(input))
                 : await fb.adapter.complete(fbReq);
               activeFailoverConfig = fb.config;
+              if (isCrossBilling) {
+                preRecordedFailoverSpend = this.recordFailoverTurnSpend(
+                  s,
+                  fb.config,
+                  result?.usage,
+                  messages,
+                  String(result?.content ?? ''),
+                );
+              }
               recovered = true;
               break;
             } catch (fbErr) {
               if (isTurnAborted() || isAbortLikeError(fbErr)) throw fbErr;
               lastErr = fbErr;
+            } finally {
+              if (reservation) {
+                this.releaseCrossBillingReservation(reservation.reservedUsd);
+              }
             }
           }
           if (!recovered) throw lastErr;
@@ -1061,13 +1247,15 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       let meterLine: string;
       let budgetCheck: { exceeded: boolean; reason?: string };
       if (activeFailoverConfig && primaryIsLocal && !isZeroCostLocalProviderId(activeFailoverConfig.id)) {
-        const spendRes = this.recordFailoverTurnSpend(
-          s,
-          activeFailoverConfig,
-          result?.usage,
-          messages,
-          String(result?.content ?? ''),
-        );
+        const spendRes =
+          preRecordedFailoverSpend ??
+          this.recordFailoverTurnSpend(
+            s,
+            activeFailoverConfig,
+            result?.usage,
+            messages,
+            String(result?.content ?? ''),
+          );
         meterLine = spendRes.meter.formatLine();
         budgetCheck = { exceeded: spendRes.exceeded, reason: spendRes.reason };
       } else {

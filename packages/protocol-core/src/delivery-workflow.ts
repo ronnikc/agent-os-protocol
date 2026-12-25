@@ -235,6 +235,18 @@ export interface VerifiedTestRunEvidence {
   verifiedBy: 'desktop-runner' | 'hosted-run' | 'ci-check-run';
   outputDigest: string;
   durationMs?: number;
+  /** Authoritative mapping source proving the exact command actually executed (mandatory for `ci-check-run`). */
+  mappingSource?: 'desktop-runner-direct' | 'hosted-run-direct' | 'github-actions-workflow-at-sha';
+  /** Repository workflow file path at `commitSha` proving this check executed `command`. */
+  workflowPath?: string;
+  /** SHA-256 hex digest of the workflow file content at `commitSha`. */
+  workflowDigest?: string;
+  /** Workflow job ID whose active step executes `command`. */
+  jobId?: string;
+  /** Exact GitHub check-run name matched to `jobId`. */
+  checkRunName?: string;
+  /** Numeric GitHub check-run ID when reported by GitHub API. */
+  checkRunId?: number;
 }
 
 export interface VerifiedCiCheckEvidence {
@@ -643,7 +655,8 @@ export interface ApprovePlanOptions {
 export interface ConstructionUnitDispatchResult {
   linkedThreadId: string;
   linkedSprintCardId: string;
-  linkedRunId?: string;
+  /** Authoritative execution run ID proving an actual agent/runtime started work on this unit. */
+  linkedRunId: string;
   worktreeBranch?: string;
   worktreePath?: string;
 }
@@ -1378,7 +1391,8 @@ export class DeliveryWorkflowStore {
         unitSnap.idempotencyKey === key &&
         unitSnap.dispatchCount > 0 &&
         unitSnap.linkedThreadId &&
-        unitSnap.linkedSprintCardId
+        unitSnap.linkedSprintCardId &&
+        unitSnap.linkedRunId
       ) {
         skippedIdempotentUnits.push(unitSnap.unitId);
         continue;
@@ -1392,7 +1406,7 @@ export class DeliveryWorkflowStore {
       // Crash recovery: if a prior run crashed after recording `pending_dispatch`, reconcile actual execution state first
       if (existingEntry?.state === 'pending_dispatch' && options.reconciler) {
         const reconciled = await options.reconciler(unitSnap, existingEntry, initialSnap);
-        if (reconciled && reconciled.linkedThreadId && reconciled.linkedSprintCardId) {
+        if (reconciled && reconciled.linkedThreadId && reconciled.linkedSprintCardId && reconciled.linkedRunId) {
           this.runTransaction(undefined, () => {
             const wf = this.require(workflowId, options.workspaceScope);
             this.assertPlanApproved(wf);
@@ -1493,8 +1507,15 @@ export class DeliveryWorkflowStore {
           workflow: reservedWf,
           idempotencyKey: key,
         });
-        if (!created || !String(created.linkedThreadId ?? '').trim() || !String(created.linkedSprintCardId ?? '').trim()) {
-          throw new Error('Dispatcher did not return verified linkedThreadId and linkedSprintCardId.');
+        if (
+          !created ||
+          !String(created.linkedThreadId ?? '').trim() ||
+          !String(created.linkedSprintCardId ?? '').trim() ||
+          !String(created.linkedRunId ?? '').trim()
+        ) {
+          throw new Error(
+            'Dispatcher did not return verified linkedThreadId, linkedSprintCardId, and linkedRunId proving an agent execution started.',
+          );
         }
         this.runTransaction(undefined, () => {
           const wf = this.require(workflowId, options.workspaceScope);
@@ -1627,10 +1648,10 @@ export class DeliveryWorkflowStore {
           `Unit "${unitId}" is in status "${unit.status}" and cannot be completed without an active dispatch.`,
         );
       }
-      if (!unit.linkedThreadId || !unit.linkedSprintCardId) {
+      if (!unit.linkedThreadId || !unit.linkedSprintCardId || !unit.linkedRunId) {
         throw new DeliveryWorkflowError(
           WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
-          `Unit "${unitId}" has no verified linked Thread or Sprint card.`,
+          `Unit "${unitId}" has no verified linked Thread, Sprint card, and started execution run (linkedRunId).`,
         );
       }
       if (evidence.linkedThreadId && evidence.linkedThreadId !== unit.linkedThreadId) {
@@ -1645,6 +1666,12 @@ export class DeliveryWorkflowStore {
           `Evidence linkedSprintCardId "${evidence.linkedSprintCardId}" does not match unit card "${unit.linkedSprintCardId}".`,
         );
       }
+      if (evidence.linkedRunId && evidence.linkedRunId !== unit.linkedRunId) {
+        throw new DeliveryWorkflowError(
+          WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
+          `Evidence linkedRunId "${evidence.linkedRunId}" does not match unit run "${unit.linkedRunId}".`,
+        );
+      }
       if (evidence.commitSha && !GIT_SHA_RE.test(evidence.commitSha)) {
         throw new DeliveryWorkflowError(
           WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
@@ -1657,6 +1684,7 @@ export class DeliveryWorkflowStore {
         ...evidence,
         linkedThreadId: unit.linkedThreadId,
         linkedSprintCardId: unit.linkedSprintCardId,
+        linkedRunId: unit.linkedRunId,
       };
       unit.updatedAt = now;
       if (wf.units.every((u) => u.status === 'completed') && wf.stage === 'construction') {
@@ -1732,17 +1760,40 @@ export class DeliveryWorkflowStore {
         );
       }
 
-      // Verify real test runs on exact targetCommitSha covering mandatory verificationCommands
+      // Verify real test runs on exact targetCommitSha covering mandatory verificationCommands.
+      // For `ci-check-run` entries, REQUIRE authoritative workflow-YAML-at-SHA command-to-check provenance
+      // (raw GitHub check-run names without workflow mapping are NEVER treated as proof a command ran!).
       const runs = Array.isArray(input.testRuns) ? input.testRuns : [];
-      const matchingPassingRuns = runs.filter(
-        (r) =>
-          r &&
-          r.exitCode === 0 &&
-          String(r.commitSha ?? '').trim().toLowerCase() === targetSha &&
-          typeof r.outputDigest === 'string' &&
-          r.outputDigest.trim().length >= 8 &&
-          Number.isFinite(Date.parse(String(r.executedAt ?? ''))),
+      const isAuthoritativeTestRun = (r: VerifiedTestRunEvidence): boolean => {
+        if (!r || typeof r !== 'object') return false;
+        if (r.exitCode !== 0) return false;
+        if (String(r.commitSha ?? '').trim().toLowerCase() !== targetSha) return false;
+        if (typeof r.outputDigest !== 'string' || r.outputDigest.trim().length < 8) return false;
+        if (!Number.isFinite(Date.parse(String(r.executedAt ?? '')))) return false;
+        if (r.verifiedBy === 'ci-check-run') {
+          return (
+            r.mappingSource === 'github-actions-workflow-at-sha' &&
+            typeof r.workflowPath === 'string' &&
+            r.workflowPath.trim().startsWith('.github/workflows/') &&
+            typeof r.workflowDigest === 'string' &&
+            /^[0-9a-f]{64}$/i.test(r.workflowDigest.trim()) &&
+            typeof r.jobId === 'string' &&
+            r.jobId.trim().length > 0 &&
+            typeof r.checkRunName === 'string' &&
+            r.checkRunName.trim().length > 0
+          );
+        }
+        return r.verifiedBy === 'desktop-runner' || r.verifiedBy === 'hosted-run';
+      };
+      const matchingPassingRuns = runs.filter(isAuthoritativeTestRun);
+      const unmappedCiRuns = runs.filter(
+        (r) => r && r.verifiedBy === 'ci-check-run' && r.exitCode === 0 && !isAuthoritativeTestRun(r),
       );
+      if (unmappedCiRuns.length > 0) {
+        blockers.push(
+          `${unmappedCiRuns.length} CI check-run entry(ies) lack authoritative workflow-at-SHA command mapping provenance and cannot prove mandatory commands executed.`,
+        );
+      }
       const failedOrStaleRuns = runs.filter(
         (r) => r.exitCode !== 0 || String(r.commitSha ?? '').trim().toLowerCase() !== targetSha,
       );

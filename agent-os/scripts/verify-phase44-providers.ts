@@ -711,23 +711,66 @@ rl.on('line', (line) => {
     assert.equal(swappedCloudCalls, 0, 'sessionConfigFactory MUST NOT swap localOnly primary to cloud');
     assert.ok(swapOut.includes('stayed-local'));
 
-    // Case F (Wave C): crossBillingAuthorization.maxFailoverUsd enforces failover cap (FAILOVER_BUDGET_EXCEEDED)!
-    let capFallbackCalls = 0;
-    const cappedFailoverApi = new ApiRuntimeAdapter({
+    // Case F (Wave C + Astra spot-check fix): crossBillingAuthorization.maxFailoverUsd enforces
+    // ATOMIC PRE-CALL BUDGET RESERVATION, wire `max_completion_tokens` clamping, concurrent refusal,
+    // and refusal of expensive single calls BEFORE hitting the cloud provider!
+
+    // Case F1: Single call whose minimum cost exceeds tiny maxFailoverUsd MUST be refused BEFORE calling api.x.ai!
+    let tinyCapCalls = 0;
+    const tinyCapApi = new ApiRuntimeAdapter({
       provider: { id: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b', allowKeylessLocal: true },
       apiKey: '',
       crossBillingAuthorization: {
         approvedBy: 'owner-44',
-        reason: 'tiny failover cap test',
+        reason: 'tiny failover cap pre-call refusal test',
         maxFailoverUsd: 0.00001,
         allowedTargetProviders: ['xai-compatible'],
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
       fetchFn: async (input) => {
         if (String(input).includes('api.x.ai')) {
-          capFallbackCalls += 1;
+          tinyCapCalls += 1;
+          return new Response('data: {"choices":[{"delta":{"content":"should never run"}}]}\n\ndata: [DONE]\n\n', {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }
+        throw new Error('ECONNREFUSED 127.0.0.1:11434 timeout');
+      },
+      fallbackProviders: [{ provider: { id: 'xai-compatible', model: 'grok-4' }, apiKey: 'xai-test-key-01234567890123456789' }],
+    });
+    const hTiny = await tinyCapApi.startAgent({ cwd: process.cwd() });
+    await tinyCapApi.sendInput(hTiny, { type: 'user', content: 'expensive prompt must be refused BEFORE calling cloud' });
+    const tinyErrs: string[] = [];
+    for await (const ev of tinyCapApi.readOutput(hTiny)) {
+      if (ev.type === 'error' && ev.content) tinyErrs.push(ev.content);
+    }
+    assert.equal(tinyCapCalls, 0, 'single call exceeding remaining maxFailoverUsd MUST be refused BEFORE calling cloud');
+    assert.ok(tinyErrs.some((e) => e.includes('FAILOVER_BUDGET_EXCEEDED')));
+    assert.equal(tinyCapApi.getCrossBillingBudgetSnapshot().reservedUsd, 0);
+
+    // Case F2: Realistic small cap ($0.005) clamps outbound max_completion_tokens to fit remaining budget,
+    // settles actual spend, then refuses a subsequent large prompt BEFORE hitting the cloud!
+    let clampedCalls = 0;
+    const seenMaxTokens: number[] = [];
+    const clampedCapApi = new ApiRuntimeAdapter({
+      provider: { id: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b', allowKeylessLocal: true },
+      apiKey: '',
+      maxTokens: 4096,
+      crossBillingAuthorization: {
+        approvedBy: 'owner-44',
+        reason: 'bounded 0.5-cent failover test',
+        maxFailoverUsd: 0.005,
+        allowedTargetProviders: ['xai-compatible'],
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      fetchFn: async (input, init) => {
+        if (String(input).includes('api.x.ai')) {
+          clampedCalls += 1;
+          const reqBody = JSON.parse(String(init?.body ?? '{}')) as { max_completion_tokens?: number };
+          if (typeof reqBody.max_completion_tokens === 'number') seenMaxTokens.push(reqBody.max_completion_tokens);
           return new Response(
-            'data: {"choices":[{"delta":{"content":"' + 'x'.repeat(200) + '"}}]}\n\ndata: [DONE]\n\n',
+            'data: {"choices":[{"delta":{"content":"bounded reply"}}]}\n\ndata: [DONE]\n\n',
             { status: 200, headers: { 'content-type': 'text/event-stream' } },
           );
         }
@@ -735,16 +778,131 @@ rl.on('line', (line) => {
       },
       fallbackProviders: [{ provider: { id: 'xai-compatible', model: 'grok-4' }, apiKey: 'xai-test-key-01234567890123456789' }],
     });
-    const hCap = await cappedFailoverApi.startAgent({ cwd: process.cwd() });
-    await cappedFailoverApi.sendInput(hCap, { type: 'user', content: 'turn 1 triggers failover and hits tiny cap' });
-    for await (const _ev of cappedFailoverApi.readOutput(hCap)) { /* drain */ }
-    await cappedFailoverApi.sendInput(hCap, { type: 'user', content: 'turn 2 MUST be refused by FAILOVER_BUDGET_EXCEEDED' });
-    const capErrs: string[] = [];
-    for await (const ev of cappedFailoverApi.readOutput(hCap)) {
-      if (ev.type === 'error' && ev.content) capErrs.push(ev.content);
+    const hClamp = await clampedCapApi.startAgent({ cwd: process.cwd() });
+    await clampedCapApi.sendInput(hClamp, { type: 'user', content: 'short prompt' });
+    let clampOut = '';
+    for await (const ev of clampedCapApi.readOutput(hClamp)) {
+      if (ev.type === 'output' && ev.content) clampOut += ev.content;
     }
-    assert.equal(capFallbackCalls, 1, 'second failover turn must be blocked once maxFailoverUsd is reached');
-    assert.ok(capErrs.some((e) => e.includes('FAILOVER_BUDGET_EXCEEDED')));
+    assert.equal(clampedCalls, 1);
+    assert.ok(clampOut.includes('bounded reply'));
+    assert.equal(seenMaxTokens.length, 1, 'clamped max_completion_tokens MUST be forwarded on the wire');
+    assert.ok(
+      seenMaxTokens[0]! >= 16 && seenMaxTokens[0]! <= 340,
+      `grok-4 $0.005 cap must clamp max_completion_tokens below 340 (got ${seenMaxTokens[0]})`,
+    );
+    assert.equal(clampedCapApi.getCrossBillingBudgetSnapshot().reservedUsd, 0, 'reservation must be released after completion');
+
+    // Now send a huge prompt (~7000 chars -> ~2000 tokens -> ~$0.006 input alone > remaining ~$0.0049) -> MUST refuse BEFORE calling cloud!
+    await clampedCapApi.sendInput(hClamp, { type: 'user', content: 'A'.repeat(7000) });
+    const hugeErrs: string[] = [];
+    for await (const ev of clampedCapApi.readOutput(hClamp)) {
+      if (ev.type === 'error' && ev.content) hugeErrs.push(ev.content);
+    }
+    assert.equal(clampedCalls, 1, 'large prompt exceeding remaining failover budget MUST be refused BEFORE calling cloud');
+    assert.ok(hugeErrs.some((e) => e.includes('FAILOVER_BUDGET_EXCEEDED')));
+
+    // Case F3: Concurrent pre-call reservation across two sessions sharing the same authorization prevents race over-spend!
+    let concCloudCalls = 0;
+    let releaseFirstCall!: () => void;
+    const firstCallStarted = new Promise<void>((resolve) => {
+      const gate = new Promise<void>((r) => {
+        releaseFirstCall = r;
+      });
+      void gate;
+      resolve();
+    });
+    void firstCallStarted;
+    let signalFirstInFlight!: () => void;
+    const firstInFlight = new Promise<void>((r) => {
+      signalFirstInFlight = r;
+    });
+    const holdFirst = new Promise<void>((r) => {
+      releaseFirstCall = r;
+    });
+    const concCapApi = new ApiRuntimeAdapter({
+      provider: { id: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b', allowKeylessLocal: true },
+      apiKey: '',
+      crossBillingAuthorization: {
+        approvedBy: 'owner-44',
+        reason: 'concurrent reservation test',
+        maxFailoverUsd: 0.005,
+        allowedTargetProviders: ['xai-compatible'],
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      fetchFn: async (input) => {
+        if (String(input).includes('api.x.ai')) {
+          concCloudCalls += 1;
+          signalFirstInFlight();
+          await holdFirst;
+          return new Response(
+            'data: {"choices":[{"delta":{"content":"first ok"}}]}\n\ndata: [DONE]\n\n',
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        }
+        throw new Error('ECONNREFUSED 127.0.0.1:11434 timeout');
+      },
+      fallbackProviders: [{ provider: { id: 'xai-compatible', model: 'grok-4' }, apiKey: 'xai-test-key-01234567890123456789' }],
+    });
+    const hConc1 = await concCapApi.startAgent({ cwd: process.cwd() });
+    const hConc2 = await concCapApi.startAgent({ cwd: process.cwd() });
+    await concCapApi.sendInput(hConc1, { type: 'user', content: 'concurrent call 1' });
+    const p1 = (async () => {
+      let out = '';
+      for await (const ev of concCapApi.readOutput(hConc1)) {
+        if (ev.type === 'output' && ev.content) out += ev.content;
+      }
+      return out;
+    })();
+    await firstInFlight;
+    // While Call 1 holds its $0.005 pre-call reservation, Call 2 MUST be rejected immediately BEFORE calling cloud!
+    const midSnap = concCapApi.getCrossBillingBudgetSnapshot();
+    assert.ok(midSnap.reservedUsd > 0.004, `expected active pre-call reservation while call 1 in-flight, got ${midSnap.reservedUsd}`);
+    await concCapApi.sendInput(hConc2, { type: 'user', content: 'concurrent call 2' });
+    const conc2Errs: string[] = [];
+    for await (const ev of concCapApi.readOutput(hConc2)) {
+      if (ev.type === 'error' && ev.content) conc2Errs.push(ev.content);
+    }
+    assert.equal(concCloudCalls, 1, 'concurrent call 2 MUST be refused while call 1 holds pre-call budget reservation');
+    assert.ok(conc2Errs.some((e) => e.includes('FAILOVER_BUDGET_EXCEEDED')));
+    releaseFirstCall();
+    const out1 = await p1;
+    assert.ok(out1.includes('first ok'));
+    assert.equal(concCapApi.getCrossBillingBudgetSnapshot().reservedUsd, 0, 'reservation must be 0 after settlement');
+
+    // Case F4: Tool-loop non-streaming complete() path enforces pre-call budget refusal & maxOutputTokens too!
+    let toolCapCalls = 0;
+    const toolLoopCapped = new ApiRuntimeAdapter({
+      provider: { id: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b', allowKeylessLocal: true },
+      apiKey: '',
+      readCiEvidence: async () => 'ci ok',
+      crossBillingAuthorization: {
+        approvedBy: 'owner-44',
+        reason: 'tool-loop pre-call budget refusal',
+        maxFailoverUsd: 0.0001,
+        allowedTargetProviders: ['xai-compatible'],
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      fetchFn: async (input) => {
+        if (String(input).includes('api.x.ai')) {
+          toolCapCalls += 1;
+          return new Response(JSON.stringify({ choices: [{ message: { content: 'never' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error('ECONNREFUSED 127.0.0.1:11434 timeout');
+      },
+      fallbackProviders: [{ provider: { id: 'xai-compatible', model: 'grok-4' }, apiKey: 'xai-test-key-01234567890123456789' }],
+    });
+    const hToolCap = await toolLoopCapped.startAgent({ cwd: process.cwd() });
+    await toolLoopCapped.sendInput(hToolCap, { type: 'user', content: 'tool-loop call exceeding tiny cap' });
+    const toolCapErrs: string[] = [];
+    for await (const ev of toolLoopCapped.readOutput(hToolCap)) {
+      if (ev.type === 'error' && ev.content) toolCapErrs.push(ev.content);
+    }
+    assert.equal(toolCapCalls, 0, 'tool-loop complete() MUST refuse BEFORE hitting cloud when budget insufficient');
+    assert.ok(toolCapErrs.some((e) => e.includes('FAILOVER_BUDGET_EXCEEDED')));
 
     // Case G (Wave C): workSignal abort prevents failover resubmission!
     let workAbortFallbacks = 0;

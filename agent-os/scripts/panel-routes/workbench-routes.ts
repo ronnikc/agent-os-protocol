@@ -124,7 +124,7 @@ export interface WorkbenchRouteDeps {
   getOperatorIdentity?: () => string;
   /** Optional persistence callback writing an accepted sanitized retrospective once into Living Memory. */
   persistRetrospectiveMemory?: (workflow: DeliveryWorkflowRecord, proposal: RetrospectiveProposal) => string;
-  /** Optional custom runtime dispatcher for Desktop Construction fan-out units. */
+  /** Required Desktop runtime dispatcher starting real agent execution for Construction fan-out units. */
   dispatchWorkflowUnit?: (ctx: {
     workflow: DeliveryWorkflowRecord;
     unit: DeliveryWorkUnit;
@@ -133,7 +133,9 @@ export interface WorkbenchRouteDeps {
     linkedSprintCardId: string;
     worktreeBranch?: string;
     worktreePath?: string;
-  }) => Promise<{ linkedRunId?: string } | void>;
+  }) => Promise<{ linkedRunId: string }>;
+  /** Optional authoritative run-status inspector for Desktop workflow runs started via `dispatchWorkflowUnit`. */
+  getWorkflowRunStatus?: (runId: string) => { status: 'running' | 'completed' | 'failed'; error?: string; outputDigest?: string } | undefined;
   /** Optional authoritative Desktop Operations Gate verifier (runs/inspects real test/CI/PR evidence for exact commitSha). */
   verifyDesktopOperationsEvidence?: (ctx: {
     workspaceDir: string;
@@ -1918,16 +1920,18 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
           retryFailedUnits: optBoolean(body, 'retryFailedUnits') === true,
           expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
           reconciler: async (unit, entry) => {
-            // Reconcile deterministically via saved sprint card even if crash occurred before journal linkedThreadId was written!
+            // Reconcile deterministically via saved sprint card ONLY when a real execution run (linkedRunId) was also started!
             const cardId = entry.linkedSprintCardId || `dcard_${wfId}_${unit.unitId}_r${entry.planRevision}`;
             const c = readDesktopSprintCard(cardId);
             const tid = entry.linkedThreadId || (typeof c?.linkedThreadId === 'string' ? c.linkedThreadId : undefined);
-            if (tid && c) {
+            const rid = entry.linkedRunId || (typeof c?.linkedRunId === 'string' ? c.linkedRunId : undefined);
+            if (tid && rid && c && c.status !== 'failed') {
               const t = deps.manager.getThread(tid);
               if (t) {
                 return {
                   linkedThreadId: t.threadId,
                   linkedSprintCardId: cardId,
+                  linkedRunId: rid,
                   worktreeBranch: t.branch ?? undefined,
                   worktreePath: t.worktreePath,
                 };
@@ -1936,6 +1940,11 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
             return null;
           },
           dispatcher: async (unit, dctx) => {
+            if (!deps.dispatchWorkflowUnit) {
+              throw new Error(
+                `WORKFLOW_EXECUTION_DISPATCHER_REQUIRED: Desktop runtime dispatcher is not configured; cannot mark unit "${unit.unitId}" dispatched without starting real agent execution.`,
+              );
+            }
             const safeUnitSlug = `${wfId}-${unit.unitId}-r${dctx.workflow.planRevision}`.replace(/[^a-zA-Z0-9_-]/g, '-');
             let worktreeBranch: string | undefined;
             let worktreePath: string | undefined;
@@ -1974,11 +1983,11 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
               title: unit.title,
               scopeSummary: unit.scopeSummary,
               idempotencyKey: dctx.idempotencyKey,
-              status: 'dispatched',
+              status: 'pending_dispatch',
               createdAt: new Date().toISOString(),
             });
-            let linkedRunId: string | undefined;
-            if (deps.dispatchWorkflowUnit) {
+            let linkedRunId = '';
+            try {
               const r = await deps.dispatchWorkflowUnit({
                 workflow: dctx.workflow,
                 unit,
@@ -1988,8 +1997,46 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
                 worktreeBranch: thread.branch ?? undefined,
                 worktreePath: thread.worktreePath,
               });
-              if (r?.linkedRunId) linkedRunId = r.linkedRunId;
+              linkedRunId = String(r?.linkedRunId ?? '').trim();
+              if (!linkedRunId) {
+                throw new Error(
+                  `WORKFLOW_EXECUTION_NOT_STARTED: Desktop dispatcher did not return a verified execution run ID (linkedRunId) for unit "${unit.unitId}".`,
+                );
+              }
+            } catch (dispatchErr) {
+              const errMsg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+              upsertDesktopSprintCard({
+                cardId,
+                workflowId: wfId,
+                unitId: unit.unitId,
+                planRevision: dctx.workflow.planRevision,
+                linkedThreadId: thread.threadId,
+                worktreeBranch: thread.branch ?? undefined,
+                worktreePath: thread.worktreePath,
+                title: unit.title,
+                scopeSummary: unit.scopeSummary,
+                idempotencyKey: dctx.idempotencyKey,
+                status: 'failed',
+                lastDispatchError: errMsg,
+                createdAt: new Date().toISOString(),
+              });
+              throw dispatchErr;
             }
+            upsertDesktopSprintCard({
+              cardId,
+              workflowId: wfId,
+              unitId: unit.unitId,
+              planRevision: dctx.workflow.planRevision,
+              linkedThreadId: thread.threadId,
+              linkedRunId,
+              worktreeBranch: thread.branch ?? undefined,
+              worktreePath: thread.worktreePath,
+              title: unit.title,
+              scopeSummary: unit.scopeSummary,
+              idempotencyKey: dctx.idempotencyKey,
+              status: 'dispatched',
+              createdAt: new Date().toISOString(),
+            });
             return {
               linkedThreadId: thread.threadId,
               linkedSprintCardId: cardId,
@@ -2028,8 +2075,13 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
           return true;
         }
         const unit = wf.units.find((u) => u.unitId === unitId);
-        if (!unit || !unit.linkedThreadId || !unit.linkedSprintCardId) {
-          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Unit must be dispatched to a real Thread and Sprint card before completion.' }, 409, req);
+        if (!unit || !unit.linkedThreadId || !unit.linkedSprintCardId || !unit.linkedRunId) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Unit must be dispatched to a real Thread, Sprint card, and started execution run (linkedRunId) before completion.' }, 409, req);
+          return true;
+        }
+        const runStatus = deps.getWorkflowRunStatus?.(unit.linkedRunId);
+        if (runStatus && runStatus.status === 'failed') {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: `Linked execution run "${unit.linkedRunId}" failed (${runStatus.error || 'execution error'}); unit cannot be marked completed.` }, 409, req);
           return true;
         }
         const thread = deps.manager.getThread(unit.linkedThreadId);
@@ -2064,8 +2116,10 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
           verifiedAt: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
           linkedThreadId: thread.threadId,
           linkedSprintCardId: unit.linkedSprintCardId,
+          linkedRunId: unit.linkedRunId,
+          ...(runStatus?.outputDigest ? { artifactDigest: runStatus.outputDigest } : {}),
           ...(verifiedSha ? { commitSha: verifiedSha } : {}),
-          summary: optString(body, 'summary', 500) || `Verified Desktop Thread ${thread.threadId} (${thread.branch}).`,
+          summary: optString(body, 'summary', 500) || `Verified Desktop Thread ${thread.threadId} (${thread.branch}, run=${unit.linkedRunId}).`,
         };
         // Commit workflow transition FIRST so a CAS/approval failure NEVER leaves sprint card prematurely marked completed!
         const updated = wfStore.markUnitCompleted(wfId, unitId, evidence, {

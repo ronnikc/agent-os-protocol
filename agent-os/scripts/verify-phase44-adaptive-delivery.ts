@@ -57,9 +57,14 @@ import {
   type RetrospectiveProposal,
 } from '@agent-os-protocol/protocol-core';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
+import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import { resolveAuthoritativeHostedOperationsEvidence } from '../../packages/lobby-server/src/hosted/operations-evidence.js';
 import { handlePlanningAndMemoryRoutes } from '../../packages/lobby-server/src/routes/planning-memory-routes.js';
 import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
+import { createDesktopWorkflowDispatcher } from './panel-routes/desktop-workflow-dispatcher.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import { WebSocket } from 'ws';
 
 const GOOD_SHA = '1111111111111111111111111111111111111111';
 const STALE_SHA = '2222222222222222222222222222222222222222';
@@ -197,7 +202,7 @@ async function main(): Promise<void> {
 
     // Fan-out blocked before Plan Approval AND missing dispatcher refused
     await assert.rejects(
-      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 't', linkedSprintCardId: 'c' }) }),
+      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 't', linkedSprintCardId: 'c', linkedRunId: 'r' }) }),
       new RegExp(PLAN_APPROVAL_REQUIRED_CODE),
     );
     const revBeforeNeg = store1.getStateRevision();
@@ -279,9 +284,9 @@ async function main(): Promise<void> {
       new RegExp(WORKFLOW_DISPATCHER_REQUIRED_CODE),
     );
 
-    // First fan-out: unit 1 succeeds, unit 2 fails -> unit 2 MUST NOT be marked dispatched!
+    // First fan-out: unit 1 succeeds with verified linkedRunId, unit 2 fails -> unit 2 MUST NOT be marked dispatched!
     let failSecond = true;
-    const dispatchedThreads = new Map<string, { threadId: string; cardId: string }>();
+    const dispatchedThreads = new Map<string, { threadId: string; cardId: string; runId: string }>();
     const fanFail = await store1.fanOutConstructionUnits(wf.workflowId, {
       dispatcher: async (unit, dctx) => {
         if (unit.unitId === 'u-ui' && failSecond) {
@@ -289,8 +294,9 @@ async function main(): Promise<void> {
         }
         const linkedThreadId = `real_thr_${unit.unitId}_r${dctx.workflow.planRevision}`;
         const linkedSprintCardId = `real_card_${unit.unitId}_r${dctx.workflow.planRevision}`;
-        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId });
-        return { linkedThreadId, linkedSprintCardId, worktreeBranch: `delivery/${unit.unitId}` };
+        const linkedRunId = `real_run_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId, runId: linkedRunId });
+        return { linkedThreadId, linkedSprintCardId, linkedRunId, worktreeBranch: `delivery/${unit.unitId}` };
       },
     });
     assert.deepEqual(fanFail.dispatchedUnits, ['u-core']);
@@ -298,6 +304,20 @@ async function main(): Promise<void> {
     assert.equal(fanFail.failedUnits[0]!.unitId, 'u-ui');
     assert.equal(fanFail.workflow.units.find((u) => u.unitId === 'u-ui')!.status, 'failed');
     assert.equal(fanFail.workflow.units.find((u) => u.unitId === 'u-ui')!.dispatchCount, 0);
+
+    // Dispatcher omitting linkedRunId MUST fail unit (never mark dispatched without an execution run)!
+    const fanNoRun = await store1.fanOutConstructionUnits(wf.workflowId, {
+      retryFailedUnits: true,
+      dispatcher: async (unit, dctx) => ({
+        linkedThreadId: `thr_${unit.unitId}_r${dctx.workflow.planRevision}`,
+        linkedSprintCardId: `card_${unit.unitId}_r${dctx.workflow.planRevision}`,
+        linkedRunId: '',
+      }),
+    });
+    assert.equal(fanNoRun.dispatchedUnits.length, 0);
+    assert.equal(fanNoRun.failedUnits.length, 1);
+    assert.equal(fanNoRun.workflow.units.find((u) => u.unitId === 'u-ui')!.status, 'failed');
+    assert.match(fanNoRun.failedUnits[0]!.error, /linkedRunId/);
 
     // Scope change invalidates rev1 approval AND supersedes already-dispatched u-core!
     const invalidatedStale: string[] = [];
@@ -315,7 +335,7 @@ async function main(): Promise<void> {
 
     // Construction MUST fail closed with PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE
     await assert.rejects(
-      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 'x', linkedSprintCardId: 'y' }) }),
+      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 'x', linkedSprintCardId: 'y', linkedRunId: 'z' }) }),
       new RegExp(PLAN_APPROVAL_INVALIDATED_CODE),
     );
 
@@ -338,8 +358,9 @@ async function main(): Promise<void> {
         totalDispatches += 1;
         const linkedThreadId = `real_thr_${unit.unitId}_r${dctx.workflow.planRevision}`;
         const linkedSprintCardId = `real_card_${unit.unitId}_r${dctx.workflow.planRevision}`;
-        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId });
-        return { linkedThreadId, linkedSprintCardId, worktreeBranch: `delivery/${unit.unitId}_r2` };
+        const linkedRunId = `real_run_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId, runId: linkedRunId });
+        return { linkedThreadId, linkedSprintCardId, linkedRunId, worktreeBranch: `delivery/${unit.unitId}_r2` };
       },
     });
     assert.deepEqual(fanRev2.dispatchedUnits.sort(), ['u-core', 'u-ui']);
@@ -412,6 +433,17 @@ async function main(): Promise<void> {
       new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
     );
 
+    // Unmapped raw ci-check-run without workflow-at-SHA provenance MUST block Operations Gate!
+    const unmappedCiEv = makePassingOperationsEvidence(afterSwitch, GOOD_SHA);
+    unmappedCiEv.testRuns = unmappedCiEv.testRuns.map((tr) => ({
+      ...tr,
+      verifiedBy: 'ci-check-run',
+    }));
+    assert.throws(
+      () => storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, unmappedCiEv),
+      new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
+    );
+
     // Passing verified evidence + leaked secret in summary & lessons -> scrubbed!
     const leakedSecret = 'sk-proj-secret-never-save-to-memory-0123456789abcdef';
     const completed = storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, {
@@ -469,7 +501,7 @@ async function main(): Promise<void> {
       authenticatedApproverId: 'owner-44',
     });
     await storeRestarted.fanOutConstructionUnits(protoWf.workflowId, {
-      dispatcher: async () => ({ linkedThreadId: 'thr_p', linkedSprintCardId: 'card_p' }),
+      dispatcher: async () => ({ linkedThreadId: 'thr_p', linkedSprintCardId: 'card_p', linkedRunId: 'run_p' }),
     });
     storeRestarted.markUnitCompleted(protoWf.workflowId, 'u-proto', {
       verifiedBy: 'desktop-worktree',
@@ -537,6 +569,8 @@ async function main(): Promise<void> {
       hs.workflowTrustedSigners = [pubPemA];
     });
 
+    let hostedDispatchEnabled = true;
+    const hostedDispatchedRuns: Array<{ unitId: string; taskId: string; runId: string }> = [];
     const invokeHosted = async (method: string, rawPath: string, body: Record<string, any> = {}, actor: string | null = 'owner-44') => {
       let status = 200;
       let payload: any = null;
@@ -565,6 +599,15 @@ async function main(): Promise<void> {
           paths: ['packages/protocol-core/src/delivery-workflow.ts', 'package.json'],
           packageScripts: { test: 'npm run verify-all' },
         }),
+        ...(hostedDispatchEnabled
+          ? {
+              dispatchWorkflowUnit: async (_lid, dctx) => {
+                const runId = `hrun_${dctx.unit.unitId}_r${dctx.workflow.planRevision}`;
+                hostedDispatchedRuns.push({ unitId: dctx.unit.unitId, taskId: dctx.linkedSprintCardId, runId });
+                return { linkedRunId: runId };
+              },
+            }
+          : {}),
         verifyOperationsEvidence: async (_lid, ctx) => {
           const ev = makePassingOperationsEvidence(ctx.workflow, ctx.targetCommitSha || GOOD_SHA);
           return { testRuns: ev.testRuns, ciCheck: ev.ciCheck ?? null, prStatus: ev.prStatus ?? null };
@@ -643,15 +686,30 @@ async function main(): Promise<void> {
     }, 'owner-44');
     assert.equal(approvedHosted.status, 200);
 
-    // Real Construction fan-out creates genuine LobbyRoom & LobbyTask in InMemoryLobbyStore!
+    // Fan-out WITHOUT dispatchWorkflowUnit MUST fail closed (marks unit failed, NEVER dispatched)!
+    hostedDispatchEnabled = false;
+    const hostedFanNoDisp = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'fanout',
+    }, 'owner-44');
+    assert.equal(hostedFanNoDisp.status, 200);
+    assert.equal(hostedFanNoDisp.payload.dispatchedUnits.length, 0);
+    assert.ok(hostedFanNoDisp.payload.failedUnits.length > 0);
+    assert.match(hostedFanNoDisp.payload.failedUnits[0].error, /WORKFLOW_EXECUTION_DISPATCHER_REQUIRED/);
+    assert.equal(hostedFanNoDisp.payload.workflow.units[0].status, 'failed');
+    hostedDispatchEnabled = true;
+
+    // Real Construction fan-out with retry_failed creates genuine LobbyRoom, LobbyTask, AND verified linkedRunId!
     const hostedFan = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
       action: 'fanout',
+      retry_failed: true,
     }, 'owner-44');
     assert.equal(hostedFan.status, 200);
     const hUnit = hostedFan.payload.workflow.units[0];
     assert.ok(await lobbyStore.getRoom(publicLobby.lobby_id, hUnit.linkedThreadId), 'fanout must create REAL LobbyRoom');
     const realTask = await lobbyStore.getTask(publicLobby.lobby_id, hUnit.linkedSprintCardId);
     assert.ok(realTask, 'fanout must create REAL LobbyTask');
+    assert.ok(hUnit.linkedRunId && hUnit.linkedRunId.startsWith('hrun_'), 'fanout must record verified linkedRunId');
+    assert.ok(hostedDispatchedRuns.length >= 1, 'real Hosted execution dispatcher must have been invoked');
 
     // complete-unit refuses before linked LobbyTask has verified completion!
     const prematureComplete = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
@@ -706,7 +764,219 @@ async function main(): Promise<void> {
     assert.equal(afterRevoke.status, 403);
     console.log('PASS [CI-FIXTURE] hosted-workflows-rbac-redaction-real-fanout-and-evidence-gate: all 6 roles, private isolation & real store links PASS');
 
-    // 7. Desktop Workbench HTTP routes (`handleWorkbenchRoutes`) + real git worktree + workspace isolation
+    // 6B. LIVE Production `createLobbyServer` execution dispatch + Authoritative Hosted Operations Evidence!
+    {
+      const liveStore = new InMemoryLobbyStore(join(workDir, 'live-lobby-store.json'), true);
+      const liveNow = new Date().toISOString();
+      const liveLobby = await liveStore.createLobby({
+        lobby_id: 'lobby_live_exec_44',
+        org_id: 'org_live_44',
+        name: 'Live Exec Lobby',
+        visibility: 'public',
+        connected_agent_ids: [],
+        message_seq: 0,
+        created_at: liveNow,
+        updated_at: liveNow,
+        created_by: 'owner-live',
+        status: 'active',
+      });
+      await liveStore.addMember({ id: 'm-live-owner', lobby_id: liveLobby.lobby_id, identity_ref: 'owner-live', role: 'owner', status: 'active' });
+      liveStore.mutateHostedState(liveLobby.lobby_id, (hs) => {
+        hs.workflowTrustedSigners = [pubPemA];
+      });
+      const liveSrv = await startLobbyServer({ port: 0, store: liveStore, autoDefaultLobby: false });
+      try {
+        const ownerToken = issueSessionToken('owner-live', liveLobby.lobby_id);
+        const base = `http://127.0.0.1:${liveSrv.port}`;
+        const postJson = async (p: string, body: Record<string, unknown>) => {
+          const r = await fetch(`${base}${p}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+            body: JSON.stringify(body),
+          });
+          return { status: r.status, body: (await r.json()) as any };
+        };
+
+        const created = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows`, {
+          title: 'Live Production Dispatch Check',
+          track: 'express-fix',
+        });
+        assert.equal(created.status, 201);
+        const liveWf: DeliveryWorkflowRecord = created.body.workflow;
+        const app = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+          action: 'approve-plan',
+          decision_receipt: makeSignedReceipt(liveWf, privPemA, pubPemA, { decidedBy: 'owner-live', lobbyId: liveLobby.lobby_id }),
+        });
+        assert.equal(app.status, 200);
+
+        // With ZERO live agents in production server, fanout MUST fail closed (NOT mark dispatched)!
+        const fanNoAgent = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+          action: 'fanout',
+        });
+        assert.equal(fanNoAgent.status, 200);
+        assert.equal(fanNoAgent.body.dispatchedUnits.length, 0, 'production server must NOT mark unit dispatched with no live agent');
+        assert.equal(fanNoAgent.body.failedUnits.length, liveWf.units.length);
+        assert.match(fanNoAgent.body.failedUnits[0].error, /WORKFLOW_NO_LIVE_AGENT/);
+
+        // Connect a REAL live WebSocket agent and retry fanout -> agent receives `lobby-task-assigned` and unit gets verified `linkedRunId`!
+        const receivedTasks: any[] = [];
+        const ws = new WebSocket(`ws://127.0.0.1:${liveSrv.port}/api/v1/agent-lobby/ws/agent?lobby_id=${liveLobby.lobby_id}`);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('WS register timeout')), 5000);
+            ws.on('open', () => {
+              ws.send(JSON.stringify({
+                type: 'lobby-register',
+                display_name: 'Live Worker 44',
+                agent_role: 'backend-specialist',
+                runtime: 'claude-cli',
+                model: 'claude-sonnet-4-6',
+              }));
+            });
+            ws.on('message', (raw) => {
+              const msg = JSON.parse(String(raw));
+              if (msg.type === 'lobby-welcome' || msg.type === 'lobby-registered' || msg.type === 'lobby-roster' || msg.type === 'lobby-agent-joined') {
+                clearTimeout(t);
+                resolve();
+              }
+              if (msg.type === 'lobby-task-assigned') {
+                receivedTasks.push(msg.task);
+              }
+            });
+            ws.on('error', (err) => { clearTimeout(t); reject(err); });
+          });
+          // Small settle wait so coordinator has recorded roster + agentConn
+          await new Promise((r) => setTimeout(r, 40));
+
+          const fanLive = await postJson(`/api/v1/agent-lobby/lobbies/${liveLobby.lobby_id}/workflows/${liveWf.workflowId}/action`, {
+            action: 'fanout',
+            retry_failed: true,
+          });
+          assert.equal(fanLive.status, 200);
+          assert.equal(fanLive.body.dispatchedUnits.length, liveWf.units.length);
+          assert.ok(fanLive.body.workflow.units[0].linkedRunId?.startsWith('ws_dispatch_'), 'live WS dispatch must return verified linkedRunId');
+          await new Promise((r) => setTimeout(r, 40));
+          assert.equal(receivedTasks.length, liveWf.units.length, 'live WS agent MUST actually receive lobby-task-assigned frames');
+        } finally {
+          ws.close();
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      } finally {
+        await liveSrv.close();
+      }
+
+      // Authoritative Hosted Operations Evidence command-to-check mapping tests
+      const dummyWf: DeliveryWorkflowRecord = {
+        ...hostedWf,
+        inception: {
+          ...hostedWf.inception,
+          verificationCommands: ['npm run verify-all'],
+          mandatoryVerificationCommands: ['npm run verify-all'],
+        },
+      };
+      const emptyHs = liveStore.readHostedState(liveLobby.lobby_id);
+      const makeMockGh = (opts: { workflowYaml: string; checkRun: any }) => ({
+        owner: 'ronnikc',
+        repo: 'agent-os-protocol',
+        getCheckRunsForRef: async () => ({
+          status: 'completed' as const,
+          conclusion: 'success' as const,
+          total: 1,
+          runs: [opts.checkRun],
+        }),
+        listTreePaths: async (ref?: string) => {
+          assert.equal(ref, GOOD_SHA, 'workflow tree MUST be read at exact targetCommitSha');
+          return new Set(['.github/workflows/verify.yml', 'package.json']);
+        },
+        readFile: async (p: string, ref?: string) => {
+          assert.equal(ref, GOOD_SHA, 'workflow YAML MUST be read at exact targetCommitSha');
+          if (p === '.github/workflows/verify.yml') return opts.workflowYaml;
+          throw new Error('404');
+        },
+        getPullRequest: async () => ({
+          merged: false,
+          state: 'open',
+          base_ref: 'main',
+          head_sha: GOOD_SHA,
+          mergeable: true,
+          draft: false,
+          html_url: 'https://github.com/ronnikc/agent-os-protocol/pull/804',
+        }),
+        getReviewRevisions: async () => ({ base: STALE_SHA, head: GOOD_SHA }),
+      });
+
+      // Negative A: Check named "test" running only `echo "npm run verify-all"` MUST produce 0 testRuns!
+      const evUnmapped = await resolveAuthoritativeHostedOperationsEvidence({
+        hostedState: emptyHs,
+        workflow: dummyWf,
+        targetCommitSha: GOOD_SHA,
+        prNumber: 804,
+        githubClient: makeMockGh({
+          workflowYaml: `name: Fake\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "npm run verify-all"\n`,
+          checkRun: { id: 101, name: 'test', status: 'completed', conclusion: 'success', html_url: null, head_sha: GOOD_SHA, app_slug: 'github-actions' },
+        }),
+      });
+      assert.equal(evUnmapped.testRuns.length, 0, 'unmapped echo check MUST NOT convert check name into verified command');
+
+      // Negative B: Error-suppressed `npm run verify-all || true` AND `continue-on-error: true` MUST produce 0 testRuns!
+      const evSuppressed = await resolveAuthoritativeHostedOperationsEvidence({
+        hostedState: emptyHs,
+        workflow: dummyWf,
+        targetCommitSha: GOOD_SHA,
+        githubClient: makeMockGh({
+          workflowYaml: `name: Verify\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run verify-all || true\n`,
+          checkRun: { id: 102, name: 'verify', status: 'completed', conclusion: 'success', html_url: null, head_sha: GOOD_SHA, app_slug: 'github-actions' },
+        }),
+      });
+      assert.equal(evSuppressed.testRuns.length, 0, 'error-suppressed || true command MUST NOT pass');
+
+      const evContinueOnErr = await resolveAuthoritativeHostedOperationsEvidence({
+        hostedState: emptyHs,
+        workflow: dummyWf,
+        targetCommitSha: GOOD_SHA,
+        githubClient: makeMockGh({
+          workflowYaml: `name: Verify\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - continue-on-error: true\n        run: npm run verify-all\n`,
+          checkRun: { id: 103, name: 'verify', status: 'completed', conclusion: 'success', html_url: null, head_sha: GOOD_SHA, app_slug: 'github-actions' },
+        }),
+      });
+      assert.equal(evContinueOnErr.testRuns.length, 0, 'continue-on-error step MUST NOT pass');
+
+      // Negative C: Non-GitHub-Actions check app or stale head_sha MUST produce 0 testRuns!
+      const realVerifyYaml = readFileSync(join(process.cwd(), '.github/workflows/verify.yml'), 'utf8');
+      const evSpoofApp = await resolveAuthoritativeHostedOperationsEvidence({
+        hostedState: emptyHs,
+        workflow: dummyWf,
+        targetCommitSha: GOOD_SHA,
+        githubClient: makeMockGh({
+          workflowYaml: realVerifyYaml,
+          checkRun: { id: 104, name: 'verify (ubuntu-latest)', status: 'completed', conclusion: 'success', html_url: null, head_sha: GOOD_SHA, app_slug: 'untrusted-check-bot' },
+        }),
+      });
+      assert.equal(evSpoofApp.testRuns.length, 0, 'non-github-actions check app MUST be refused');
+
+      // Positive: Real `.github/workflows/verify.yml` at exact GOOD_SHA + passing `verify (ubuntu-latest)` github-actions check -> authoritative mapping!
+      const evAuthoritative = await resolveAuthoritativeHostedOperationsEvidence({
+        hostedState: emptyHs,
+        workflow: dummyWf,
+        targetCommitSha: GOOD_SHA,
+        prNumber: 804,
+        githubClient: makeMockGh({
+          workflowYaml: realVerifyYaml,
+          checkRun: { id: 105, name: 'verify (ubuntu-latest)', status: 'completed', conclusion: 'success', html_url: null, head_sha: GOOD_SHA, completed_at: liveNow, app_slug: 'github-actions' },
+        }),
+      });
+      assert.equal(evAuthoritative.testRuns.length, 1);
+      assert.equal(evAuthoritative.testRuns[0]!.command, 'npm run verify-all');
+      assert.equal(evAuthoritative.testRuns[0]!.verifiedBy, 'ci-check-run');
+      assert.equal(evAuthoritative.testRuns[0]!.mappingSource, 'github-actions-workflow-at-sha');
+      assert.equal(evAuthoritative.testRuns[0]!.workflowPath, '.github/workflows/verify.yml');
+      assert.equal(evAuthoritative.testRuns[0]!.jobId, 'verify');
+      assert.equal(evAuthoritative.testRuns[0]!.checkRunName, 'verify (ubuntu-latest)');
+      assert.match(evAuthoritative.testRuns[0]!.workflowDigest ?? '', /^[0-9a-f]{64}$/);
+      console.log('PASS [CI-FIXTURE] hosted-live-server-dispatch-and-authoritative-ci-mapping: real WS dispatch + workflow-at-SHA proof PASS');
+    }
+
+    // 7. Desktop Workbench HTTP routes (`handleWorkbenchRoutes`) + REAL `createDesktopWorkflowDispatcher` + git worktree + workspace isolation
     const repoA = join(workDir, 'repo-a');
     const repoB = join(workDir, 'repo-b');
     mkdirSync(join(repoA, 'src'), { recursive: true });
@@ -725,6 +995,24 @@ async function main(): Promise<void> {
     const wbMgr = new ThreadWorkbenchManager({ stateFile: join(workDir, 'wb-threads.json') });
     const wbPub = new WorkbenchPublicationCoordinator(join(workDir, 'wb-pub.json'));
     const desktopRetroSaved: Array<{ wfId: string; title: string }> = [];
+    const desktopTurnsStarted: Array<{ slug: string; prompt: string }> = [];
+    let desktopLiveSessionRunning = false;
+    let desktopDispatcherWired = true;
+    const desktopDispatcher = createDesktopWorkflowDispatcher({
+      stateDir: join(workDir, 'wb-runs'),
+      getActiveWorkspaceDir: () => activeDir,
+      multiplexedAgentHost: {
+        isRunning: (slug) => desktopLiveSessionRunning && slug === 'boss-agent',
+        listSessions: () =>
+          desktopLiveSessionRunning
+            ? [{ slug: 'boss-agent', name: 'Boss Agent', runtime: 'api', status: 'running', startedAt: new Date().toISOString(), turns: 0, tokensUsed: 0, costUSD: 0 }]
+            : [],
+        sendTurn: async (slug, prompt) => {
+          desktopTurnsStarted.push({ slug, prompt });
+          return { ok: true, output: `Executed ${slug}`, tokensUsed: 12, costUSD: 0, redacted: false };
+        },
+      },
+    });
     const callDesktop = async (method: string, urlPath: string, bodyObj?: Record<string, unknown>, authed = true, loopbackAllowed = true) => {
       let status = 200;
       let respBody: any = null;
@@ -775,6 +1063,12 @@ async function main(): Promise<void> {
           } as any,
           getOperatorIdentity: () => 'desktop-operator-44',
           getTrustedSignerKeys: () => [pubPemA],
+          ...(desktopDispatcherWired
+            ? {
+                dispatchWorkflowUnit: desktopDispatcher.dispatchWorkflowUnit,
+                getWorkflowRunStatus: desktopDispatcher.getWorkflowRunStatus,
+              }
+            : {}),
           persistRetrospectiveMemory: (w: DeliveryWorkflowRecord, p: RetrospectiveProposal) => {
             desktopRetroSaved.push({ wfId: w.workflowId, title: p.title });
             return `mem_dt_${desktopRetroSaved.length}`;
@@ -848,16 +1142,43 @@ async function main(): Promise<void> {
     assert.equal(repoBList.body.workflows.length, 0, 'workspace isolation must hide repo-a workflows when active workspace is repo-b');
     activeDir = repoA;
 
-    // Authoritative approval + real git worktree + WorkbenchThread fan-out!
+    // Authoritative approval + fail-closed checks when dispatcher missing OR no live executor running!
     const dtApprove = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/approve`, {
       decisionReceipt: makeSignedReceipt(dtWf, privPemA, pubPemA, { decidedBy: 'desktop-operator-44', lobbyId: repoA }),
     });
     assert.equal(dtApprove.status, 200);
-    const dtFan = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, {});
+
+    desktopDispatcherWired = false;
+    const dtFanNoDisp = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, {});
+    assert.equal(dtFanNoDisp.status, 200);
+    assert.equal(dtFanNoDisp.body.dispatchedUnits.length, 0);
+    assert.match(dtFanNoDisp.body.failedUnits[0].error, /WORKFLOW_EXECUTION_DISPATCHER_REQUIRED/);
+    desktopDispatcherWired = true;
+
+    // Dispatcher wired, but NO live local agent session / relay / runtime installed -> MUST fail closed (WORKFLOW_NO_LIVE_EXECUTOR)!
+    const dtFanNoExec = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
+    assert.equal(dtFanNoExec.status, 200);
+    assert.equal(dtFanNoExec.body.dispatchedUnits.length, 0);
+    assert.match(dtFanNoExec.body.failedUnits[0].error, /WORKFLOW_NO_LIVE_EXECUTOR/);
+
+    // Now start live multiplexed session -> retry fanout creates REAL worktree, WorkbenchThread, AND starts real execution turn with linkedRunId!
+    desktopLiveSessionRunning = true;
+    const dtFan = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, { retryFailedUnits: true });
     assert.equal(dtFan.status, 200);
     const dtUnit = dtFan.body.workflow.units[0];
     assert.ok(wbMgr.getThread(dtUnit.linkedThreadId), 'Desktop fanout must create REAL WorkbenchThread');
     assert.ok(dtUnit.worktreePath && existsSync(dtUnit.worktreePath), 'Desktop fanout must create REAL git worktree');
+    assert.ok(dtUnit.linkedRunId && dtUnit.linkedRunId.startsWith('drun_'), 'Desktop fanout must record verified linkedRunId');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(desktopTurnsStarted.length, dtFan.body.workflow.units.length, 'Desktop dispatcher must actually invoke agent execution turn');
+    assert.equal(desktopDispatcher.getWorkflowRunStatus(dtUnit.linkedRunId)?.status, 'completed');
+
+    // Verify both production servers wire `dispatchWorkflowUnit` (preventing accidental un-wiring regression!)
+    const hostedSrvSrc = readFileSync(join(process.cwd(), 'packages/lobby-server/src/server.ts'), 'utf8');
+    const desktopSrvSrc = readFileSync(join(process.cwd(), 'agent-os/scripts/agent-os-panel-server.ts'), 'utf8');
+    assert.ok(hostedSrvSrc.includes('dispatchWorkflowUnit:'), 'Hosted production server.ts MUST supply dispatchWorkflowUnit');
+    assert.ok(hostedSrvSrc.includes('resolveAuthoritativeHostedOperationsEvidence'), 'Hosted production server.ts MUST use authoritative CI mapping');
+    assert.ok(desktopSrvSrc.includes('dispatchWorkflowUnit: desktopWorkflowDispatcher.dispatchWorkflowUnit'), 'Desktop production panel server MUST supply dispatchWorkflowUnit');
 
     // Caller booleans rejected on Desktop operations gate
     const dtBool = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/operations`, {

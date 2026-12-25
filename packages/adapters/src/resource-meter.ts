@@ -139,6 +139,29 @@ export class ResourceMeter {
     this.startedAtMs = this.nowFn();
   }
 
+  estimateCostUsd(usage: TurnUsageInput): number {
+    if (this.isLocal) return 0;
+    const input = Math.max(0, Number(usage.inputTokens ?? 0) || 0);
+    const output = Math.max(0, Number(usage.outputTokens ?? 0) || 0);
+    const cached = Math.max(0, Math.min(input || Number.MAX_SAFE_INTEGER, Number(usage.cachedInputTokens ?? 0) || 0));
+    const uncachedInput = Math.max(0, input - cached);
+    const cachedDiscountRate = this.inputRate * 0.1;
+    return (
+      (uncachedInput / 1_000_000) * this.inputRate +
+      (cached / 1_000_000) * cachedDiscountRate +
+      (output / 1_000_000) * this.outputRate
+    );
+  }
+
+  maxAffordableOutputTokens(remainingUsd: number, estimatedInputTokens: number): number {
+    if (this.isLocal || this.outputRate <= 0) return Number.MAX_SAFE_INTEGER;
+    if (!Number.isFinite(remainingUsd) || remainingUsd <= 0) return 0;
+    const inputCost = this.estimateCostUsd({ inputTokens: estimatedInputTokens, outputTokens: 0 });
+    const leftForOutput = remainingUsd - inputCost;
+    if (leftForOutput <= 0) return 0;
+    return Math.max(0, Math.floor(leftForOutput / (this.outputRate / 1_000_000)));
+  }
+
   recordTurn(usage?: TurnUsageInput): ResourceMeterSnapshot {
     this.turn += 1;
     const input = Math.max(0, Number(usage?.inputTokens ?? 0) || 0);
@@ -151,13 +174,7 @@ export class ResourceMeter {
     this.totalCachedInputTokens += cached;
 
     if (!this.isLocal) {
-      const uncachedInput = Math.max(0, input - cached);
-      const cachedDiscountRate = this.inputRate * 0.1;
-      const turnCost =
-        (uncachedInput / 1_000_000) * this.inputRate +
-        (cached / 1_000_000) * cachedDiscountRate +
-        (output / 1_000_000) * this.outputRate;
-      this.spendUsd += turnCost;
+      this.spendUsd += this.estimateCostUsd({ inputTokens: input, outputTokens: output, cachedInputTokens: cached });
     }
 
     return this.snapshot();

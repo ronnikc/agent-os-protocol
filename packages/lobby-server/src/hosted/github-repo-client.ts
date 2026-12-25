@@ -311,11 +311,31 @@ export class GitHubRepoClient {
     status: 'queued' | 'in_progress' | 'completed' | 'none';
     conclusion: 'success' | 'failure' | null;
     total: number;
-    runs: Array<{ name: string; status: string; conclusion: string | null; html_url: string | null }>;
+    runs: Array<{
+      id?: number;
+      name: string;
+      status: string;
+      conclusion: string | null;
+      html_url: string | null;
+      head_sha?: string | null;
+      completed_at?: string | null;
+      app_slug?: string | null;
+      output_title?: string | null;
+      output_summary?: string | null;
+    }>;
   }> {
     const data = await this.request(`/commits/${encodeURIComponent(ref)}/check-runs`);
     const runs = (data.check_runs ?? []).map((r: any) => ({
-      name: r.name, status: r.status, conclusion: r.conclusion ?? null, html_url: r.html_url ?? null,
+      ...(typeof r.id === 'number' ? { id: r.id } : {}),
+      name: r.name,
+      status: r.status,
+      conclusion: r.conclusion ?? null,
+      html_url: r.html_url ?? null,
+      head_sha: typeof r.head_sha === 'string' ? r.head_sha : null,
+      completed_at: typeof r.completed_at === 'string' ? r.completed_at : null,
+      app_slug: typeof r.app?.slug === 'string' ? r.app.slug : null,
+      output_title: typeof r.output?.title === 'string' ? r.output.title : null,
+      output_summary: typeof r.output?.summary === 'string' ? r.output.summary : null,
     }));
     if (runs.length === 0) return { status: 'none', conclusion: null, total: 0, runs };
     const allDone = runs.every((r: any) => r.status === 'completed');

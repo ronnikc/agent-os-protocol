@@ -163,6 +163,7 @@ import { OutboundWebhookDispatcher, resolveOutboundWebhookFromEnv } from './outb
 import { HttpIndexerTransport, IdentityVerifier, makeVerifyIdentityFn } from '@agent-os/identity-concordium';
 import { RegistryMcpClient, REGISTRY_TOOL_ALLOWLIST } from './registry-mcp.js';
 import { createRegistryRosterVerifier } from './hosted/registry-roster-verifier.js';
+import { resolveAuthoritativeHostedOperationsEvidence } from './hosted/operations-evidence.js';
 import { RegistrySponsorClient, DEFAULT_SPONSOR_URL } from './registry-sponsor.js';
 import { githubAppConfig, getInstallationToken, installUrl, listAppInstallations } from './integrations/github/appAuth.js';
 import { listInstallationRepos, listTree, getFile, parseRepoRef } from './integrations/github/repoClient.js';
@@ -8747,122 +8748,144 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             packageScripts,
           };
         },
-        verifyOperationsEvidence: async (lobbyId, ctx) => {
-          const hs = store.readHostedState(lobbyId);
-          const targetSha = ctx.targetCommitSha.trim().toLowerCase();
-          const testRuns: Array<{
-            command: string;
-            exitCode: number;
-            commitSha: string;
-            executedAt: string;
-            verifiedBy: 'desktop-runner' | 'hosted-run' | 'ci-check-run';
-            outputDigest: string;
-          }> = [];
-          let ciCheck: {
-            commitSha: string;
-            status: 'success' | 'failure' | 'pending' | 'unknown';
-            checkCount: number;
-            failedChecks?: string[];
-            url?: string;
-            fetchedAt: string;
-            verifiedSource: 'github-api' | 'local-ci-verifier';
-          } | null = null;
-          let prStatus: {
-            prUrl: string;
-            prNumber?: number;
-            headSha: string;
-            baseBranch: string;
-            state: 'open' | 'merged' | 'closed';
-            mergeable: boolean;
-            fetchedAt: string;
-            verifiedSource: 'github-api' | 'workbench-publisher';
-          } | null = null;
+        dispatchWorkflowUnit: async (lobbyId, ctx) => {
+          const lobbyNow = await store.getLobby(lobbyId);
+          if (!lobbyNow) throw new Error(`Lobby "${lobbyId}" not found.`);
+          const roster = await store.roster(lobbyId);
+          const isAgentLiveInLobby = (agentId: string): boolean => {
+            const h = hostedAgents.get(agentId);
+            if (h && h.conn.lobbyId === lobbyId) return true;
+            const cid = agentConn.get(agentId);
+            if (!cid) return false;
+            const sock = sockets.get(cid);
+            return Boolean(sock && sock.readyState === WebSocket.OPEN && connObjects.get(cid)?.lobbyId === lobbyId);
+          };
 
-          // 1. Collect real succeeded HostedRun test evidence matching targetSha (if present)
-          for (const run of hs.runs ?? []) {
-            if (run.state !== 'succeeded' || !run.artifacts) continue;
-            const art = run.artifacts as unknown as Record<string, unknown>;
-            const runSha = String(art.commitSha ?? art.commit_sha ?? '').trim().toLowerCase();
-            if (runSha && runSha === targetSha && Array.isArray(art.testRuns)) {
-              for (const tr of art.testRuns as Array<Record<string, unknown>>) {
-                testRuns.push({
-                  command: String(tr.command ?? ''),
-                  exitCode: Number(tr.exitCode ?? 1),
-                  commitSha: runSha,
-                  executedAt: String(tr.executedAt ?? new Date(run.started).toISOString()),
-                  verifiedBy: 'hosted-run',
-                  outputDigest: String(tr.outputDigest ?? createHash('sha256').update(JSON.stringify(tr)).digest('hex')),
-                });
-              }
+          const requestedAssignee = ctx.unit.assignedAgent?.trim() || '';
+          let targetAgentId: string | null = null;
+          if (requestedAssignee) {
+            const match = roster.find(
+              (a) =>
+                (a.agent_id === requestedAssignee || a.agent_role === requestedAssignee || a.display_name === requestedAssignee) &&
+                isAgentLiveInLobby(a.agent_id),
+            );
+            if (!match) {
+              throw new Error(
+                `WORKFLOW_ASSIGNED_AGENT_OFFLINE: Assigned agent "${requestedAssignee}" is not live/connected in lobby "${lobbyId}". Start or connect "${requestedAssignee}" before dispatching unit "${ctx.unit.unitId}".`,
+              );
+            }
+            targetAgentId = match.agent_id;
+          } else {
+            if (lobbyNow.boss_agent_id && isAgentLiveInLobby(lobbyNow.boss_agent_id)) {
+              targetAgentId = lobbyNow.boss_agent_id;
+            } else {
+              const firstLive = roster.find((a) => isAgentLiveInLobby(a.agent_id));
+              if (firstLive) targetAgentId = firstLive.agent_id;
             }
           }
 
-          // 2. Query real GitHub API check-runs & PR status on exact commit SHA when connected
+          if (!targetAgentId) {
+            throw new Error(
+              `WORKFLOW_NO_LIVE_AGENT: No live running hosted agent or connected relay agent is available in lobby "${lobbyId}" to start unit "${ctx.unit.unitId}".`,
+            );
+          }
+
+          const existingTask = await store.getTask(lobbyId, ctx.linkedSprintCardId);
+          if (!existingTask) {
+            throw new Error(`Linked LobbyTask "${ctx.linkedSprintCardId}" not found for workflow dispatch.`);
+          }
+          const assignedTask: LobbyTask = {
+            ...existingTask,
+            assigned_to: targetAgentId,
+            status: 'assigned',
+            context: {
+              ...(existingTask.context ?? {}),
+              dispatched_agent_id: targetAgentId,
+              dispatch_idempotency_key: ctx.idempotencyKey,
+            },
+          };
+          await store.upsertTask(assignedTask);
+          await recordEvent(lobbyId, 'task_created', ctx.actorIdentity, {
+            task_id: assignedTask.task_id,
+            assigned_to: targetAgentId,
+            workflow_id: ctx.workflow.workflowId,
+            unit_id: ctx.unit.unitId,
+          });
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            send(cid, { type: 'lobby-task-updated', task: assignedTask } as LobbyToAgentMessage);
+          }
+
+          // Case 1: Live server-side HostedAgentRunner — invoke onHostedInbound and verify the HostedRun (or live runner queue) actually starts!
+          const hostedEntry = hostedAgents.get(targetAgentId);
+          if (hostedEntry && hostedEntry.conn.lobbyId === lobbyId) {
+            const preRunIds = new Set(store.readHostedState(lobbyId).runs.map((r) => r.id));
+            const wasBusy = hostedEntry.runner.busy;
+            const dispatchPromise = onHostedInbound(
+              hostedEntry.conn,
+              JSON.stringify({ type: 'lobby-task-assigned', task: assignedTask } as LobbyToAgentMessage),
+            );
+            let immediateErr: unknown = null;
+            void dispatchPromise.catch((err) => {
+              immediateErr = err;
+            });
+
+            let startedRunId = '';
+            for (let waitStep = 0; waitStep < 30; waitStep += 1) {
+              const hsNow = store.readHostedState(lobbyId);
+              const newRun = hsNow.runs.find((r) => r.taskId === assignedTask.task_id && !preRunIds.has(r.id));
+              if (newRun) {
+                startedRunId = newRun.id;
+                break;
+              }
+              if (immediateErr) break;
+              await new Promise((r) => setTimeout(r, 5));
+            }
+            if (immediateErr) {
+              throw immediateErr instanceof Error ? immediateErr : new Error(String(immediateErr));
+            }
+            if (!startedRunId && wasBusy && hostedEntry.runner.busy) {
+              // Runner is genuinely busy executing a prior turn and has queued this task on its live runner queue
+              startedRunId = `hosted_queued_${assignedTask.task_id}`;
+            }
+            if (!startedRunId) {
+              const taskAfter = await store.getTask(lobbyId, assignedTask.task_id);
+              const reason = taskAfter?.result || 'Hosted agent runner failed to start a model run (check lobby hosted policy/budget).';
+              throw new Error(`WORKFLOW_EXECUTION_NOT_STARTED: ${reason}`);
+            }
+            return { linkedRunId: startedRunId, worktreeBranch: assignedTask.branch };
+          }
+
+          // Case 2: Live external WebSocket relay agent — deliver task assignment over the verified open socket
+          const targetCid = agentConn.get(targetAgentId);
+          const targetSock = targetCid ? sockets.get(targetCid) : undefined;
+          if (!targetCid || !targetSock || targetSock.readyState !== WebSocket.OPEN) {
+            throw new Error(`WORKFLOW_ASSIGNED_AGENT_OFFLINE: Agent "${targetAgentId}" socket closed before dispatch.`);
+          }
+          targetSock.send(JSON.stringify({ type: 'lobby-task-assigned', task: assignedTask } as LobbyToAgentMessage));
+          return {
+            linkedRunId: `ws_dispatch_${assignedTask.task_id}`,
+            worktreeBranch: assignedTask.branch,
+          };
+        },
+        verifyOperationsEvidence: async (lobbyId, ctx) => {
+          const hs = store.readHostedState(lobbyId);
+          let githubClient: InstanceType<typeof import('./hosted/github-repo-client.js').GitHubRepoClient> | null = null;
           const integ = await store.getIntegration(lobbyId, 'github');
-          if (integ && integ.status === 'active' && integ.repo_full_name && targetSha) {
+          if (integ && integ.status === 'active' && integ.repo_full_name && ctx.targetCommitSha.trim()) {
             const token = await githubTokenForLobby(lobbyId, store);
             const parsed = token ? repoRef(integ.repo_full_name) : null;
             if (token && parsed) {
               const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
-              const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
-              const checks = await client.getCheckRunsForRef(targetSha).catch(() => null);
-              if (checks && checks.total > 0) {
-                const hasPending =
-                  checks.status === 'in_progress' ||
-                  checks.status === 'queued' ||
-                  checks.runs.some((r) => r.status !== 'completed');
-                const failedChecks = checks.runs.filter((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'neutral' && r.conclusion !== 'skipped').map((r) => r.name);
-                const passedSuccessChecks = checks.runs.filter((r) => r.status === 'completed' && r.conclusion === 'success');
-                const status = hasPending ? 'pending' : failedChecks.length > 0 || checks.conclusion === 'failure' ? 'failure' : passedSuccessChecks.length > 0 ? 'success' : 'unknown';
-                ciCheck = {
-                  commitSha: targetSha,
-                  status,
-                  checkCount: checks.total,
-                  ...(failedChecks.length > 0 ? { failedChecks } : {}),
-                  url: `https://github.com/${parsed.owner}/${parsed.repo}/commit/${targetSha}/checks`,
-                  fetchedAt: new Date().toISOString(),
-                  verifiedSource: 'github-api',
-                };
-                // Only record verified CI test runs when an actual completed `success` test/verify check run exists (NEVER synthesize from skipped/neutral/lint-only checks!)
-                const testVerifyRuns = passedSuccessChecks.filter((r) => /\b(test|verify|check|ci|build)\b/i.test(r.name));
-                if (status === 'success' && testVerifyRuns.length > 0) {
-                  for (const runCheck of testVerifyRuns) {
-                    testRuns.push({
-                      command: runCheck.name,
-                      exitCode: 0,
-                      commitSha: targetSha,
-                      executedAt: new Date().toISOString(),
-                      verifiedBy: 'ci-check-run',
-                      outputDigest: createHash('sha256').update(`${targetSha}:${runCheck.name}:success`).digest('hex'),
-                    });
-                  }
-                }
-              }
-              if (ctx.prNumber) {
-                const [pr, revs] = await Promise.all([
-                  client.getPullRequest(ctx.prNumber).catch(() => null),
-                  client.getReviewRevisions(ctx.prNumber).catch(() => null),
-                ]);
-                if (pr && revs) {
-                  const canonicalPrUrl =
-                    pr.html_url && pr.html_url.startsWith(`https://github.com/${parsed.owner}/${parsed.repo}/pull/`)
-                      ? pr.html_url
-                      : `https://github.com/${parsed.owner}/${parsed.repo}/pull/${ctx.prNumber}`;
-                  prStatus = {
-                    prUrl: canonicalPrUrl,
-                    prNumber: ctx.prNumber,
-                    headSha: revs.head.toLowerCase(),
-                    baseBranch: pr.base_ref || 'main',
-                    state: pr.merged ? 'merged' : pr.state === 'open' ? 'open' : 'closed',
-                    mergeable: Boolean(pr.merged || (pr.state === 'open' && !pr.draft && pr.mergeable === true)),
-                    fetchedAt: new Date().toISOString(),
-                    verifiedSource: 'github-api',
-                  };
-                }
-              }
+              githubClient = new GitHubRepoClient(parsed.owner, parsed.repo, token);
             }
           }
-          return { testRuns, ciCheck, prStatus };
+          return resolveAuthoritativeHostedOperationsEvidence({
+            hostedState: hs,
+            workflow: ctx.workflow,
+            targetCommitSha: ctx.targetCommitSha,
+            prNumber: ctx.prNumber,
+            githubClient,
+          });
         },
       })
     ) {
