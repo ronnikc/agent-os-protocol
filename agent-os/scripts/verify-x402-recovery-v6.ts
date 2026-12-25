@@ -5063,6 +5063,217 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       );
     }
 
+    // Astra Persistence Finding 4: Raw parsed snapshot MUST be validated BEFORE normalizeSnapshot()!
+    // Malformed version, revision, budget type, missing/null/non-array entries, and proofless release
+    // MUST NEVER be silently repaired into an empty/unlocked budget — verify rejection across reopen,
+    // reloadFromDisk(), beginPendingPayment(), and reconcile() preserving in-memory state & disk bytes,
+    // plus a valid snapshot positive control!
+    {
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const origPid = 'pay_v6_malformed_orig_001';
+      const origAuth = 'sha256:3434343434343434343434343434343434343434343434343434343434343434';
+      const secondAuth = 'sha256:4545454545454545454545454545454545454545454545454545454545454545';
+
+      const makeReservedLedger = (pathLabel: string) => {
+        const p = join(TEMP_ROOT, `client-ledger-${pathLabel}-${++journalSeq}.json`);
+        const l = new DurableClientRecoveryLedger(p, '10000');
+        l.beginPendingPayment({
+          paymentIdentifier: origPid,
+          operationId: 'op_malformed_orig_1',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: origAuth,
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
+        return { path: p, ledger: l };
+      };
+
+      const seedSnap = makeReservedLedger('malformed-seed').ledger.snapshot;
+      const malformedCases: Array<{
+        label: string;
+        payload: Record<string, unknown>;
+        expectedErr: string;
+      }> = [
+        {
+          label: 'missing_entries',
+          payload: { version: 6, revision: 1, budgetTotalMicroUnits: '10000' },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:entries_not_array',
+        },
+        {
+          label: 'null_entries',
+          payload: { version: 6, revision: 1, budgetTotalMicroUnits: '10000', entries: null },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:entries_not_array',
+        },
+        {
+          label: 'non_array_entries',
+          payload: { version: 6, revision: 1, budgetTotalMicroUnits: '10000', entries: {} },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:entries_not_array',
+        },
+        {
+          label: 'invalid_version',
+          payload: { ...JSON.parse(JSON.stringify(seedSnap)), version: 5 },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_version',
+        },
+        {
+          label: 'invalid_revision',
+          payload: { ...JSON.parse(JSON.stringify(seedSnap)), revision: -1 },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_revision',
+        },
+        {
+          label: 'incorrect_budget_type',
+          payload: { ...JSON.parse(JSON.stringify(seedSnap)), budgetTotalMicroUnits: 10000 },
+          expectedErr: 'LEDGER_SNAPSHOT_INVARIANT_VIOLATION:invalid_budget_total',
+        },
+        {
+          label: 'proofless_release',
+          payload: {
+            ...JSON.parse(JSON.stringify(seedSnap)),
+            entries: [
+              {
+                ...JSON.parse(JSON.stringify(seedSnap.entries[0])),
+                state: 'proven_not_settled',
+                budgetState: 'released_proven_not_settled',
+                reconciliationCount: 1,
+                nonSettlementProof: null,
+              },
+            ],
+          },
+          expectedErr: 'LEDGER_ENTRY_INVARIANT_VIOLATION:proven_not_settled_missing_authoritative_proof',
+        },
+      ];
+
+      for (const mc of malformedCases) {
+        const { path: mPath, ledger: liveLedger } = makeReservedLedger(`malformed-${mc.label}`);
+        const priorMemJson = JSON.stringify(liveLedger.snapshot);
+        const malformedRaw = JSON.stringify(mc.payload, null, 2) + '\n';
+        writeFileSync(mPath, malformedRaw, 'utf8');
+
+        const checkSyncRejected = (fn: () => void, op: string): void => {
+          let errMsg = 'NO_ERROR';
+          try {
+            fn();
+          } catch (err) {
+            errMsg = err instanceof Error ? err.message : String(err);
+          }
+          if (!errMsg.includes(mc.expectedErr)) {
+            clDisc.push(`Persistence Finding 4 (${mc.label} / ${op}) expected ${mc.expectedErr}, got: ${errMsg}`);
+          }
+        };
+
+        // 1. Reopen must reject
+        checkSyncRejected(() => new DurableClientRecoveryLedger(mPath), 'reopen');
+
+        // 2. reloadFromDisk() must reject and preserve prior in-memory state + disk bytes
+        checkSyncRejected(() => liveLedger.reloadFromDisk(), 'reloadFromDisk');
+
+        // 3. beginPendingPayment() must reject (never unlock the 10000 budget!) and preserve state + disk bytes
+        checkSyncRejected(
+          () =>
+            liveLedger.beginPendingPayment({
+              paymentIdentifier: 'pay_v6_malformed_second_002',
+              operationId: 'op_malformed_second_2',
+              recoveryIdentity: 'buyer-alpha@tenant:alpha',
+              requestDigest: baseComputed.requestDigest,
+              authorizationDigest: secondAuth,
+              boundAuthorization: null,
+              reservedAmountMicroUnits: '10000',
+              resolverEndpoint: resolverUrl,
+            }),
+          'beginPendingPayment',
+        );
+
+        // 4. reconcile() must reject BEFORE invoking probe and preserve state + disk bytes
+        let probeCalled = false;
+        let recErrMsg = 'NO_ERROR';
+        try {
+          await liveLedger.reconcile(origPid, async () => {
+            probeCalled = true;
+            return {
+              resolverResponse: {
+                queriedEndpoint: resolverUrl,
+                authenticatedForCaller: true,
+                httpStatus: 200,
+                code: null,
+                reason: 'stored_answer',
+                paymentIdentifier: origPid,
+                requestDigest: baseComputed.requestDigest,
+                authorizationDigest: origAuth,
+              },
+            };
+          });
+        } catch (err) {
+          recErrMsg = err instanceof Error ? err.message : String(err);
+        }
+        const postMemJson = JSON.stringify(liveLedger.snapshot);
+        const postSum = liveLedger.getBudgetSummary();
+        const postDiskRaw = readFileSync(mPath, 'utf8');
+        if (
+          !recErrMsg.includes(mc.expectedErr) ||
+          probeCalled ||
+          postMemJson !== priorMemJson ||
+          postSum.locked !== 10000n ||
+          postSum.available !== 0n ||
+          postDiskRaw !== malformedRaw
+        ) {
+          clDisc.push(
+            `Persistence Finding 4 (${mc.label}) post-rejection invariant failed: recErr=${recErrMsg} probeCalled=${probeCalled} memPreserved=${postMemJson === priorMemJson} locked=${postSum.locked} diskPreserved=${postDiskRaw === malformedRaw}`,
+          );
+        }
+      }
+
+      // Valid snapshot positive control across reopen, reloadFromDisk(), beginPendingPayment(), and reconcile()
+      const { path: validPath, ledger: validLedger } = makeReservedLedger('valid-positive-control');
+      const reopenedValid = new DurableClientRecoveryLedger(validPath);
+      reopenedValid.reloadFromDisk();
+      const validSumBefore = reopenedValid.getBudgetSummary();
+      let overBudgetBlockedValid = false;
+      try {
+        reopenedValid.beginPendingPayment({
+          paymentIdentifier: 'pay_v6_valid_ctrl_over_002',
+          operationId: 'op_valid_ctrl_over_2',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: secondAuth,
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '10000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch (err) {
+        overBudgetBlockedValid =
+          err instanceof Error && err.message.includes('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
+      }
+      const settledValid = await validLedger.reconcile(origPid, async () => ({
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 200,
+          code: null,
+          reason: 'stored_answer',
+          paymentIdentifier: origPid,
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: origAuth,
+        },
+      }));
+      reopenedValid.reloadFromDisk();
+      const validSumAfter = reopenedValid.getBudgetSummary();
+      if (
+        validSumBefore.locked !== 10000n ||
+        validSumBefore.available !== 0n ||
+        !overBudgetBlockedValid ||
+        settledValid.settlementVerdict !== 'settled' ||
+        validSumAfter.spent !== 10000n ||
+        validSumAfter.locked !== 0n ||
+        validSumAfter.available !== 0n ||
+        reopenedValid.snapshot.entries[0]?.state !== 'settled'
+      ) {
+        clDisc.push(
+          `Persistence Finding 4 valid snapshot positive control failed: lockedBefore=${validSumBefore.locked} overBlocked=${overBudgetBlockedValid} verdict=${settledValid.settlementVerdict} spentAfter=${validSumAfter.spent}`,
+        );
+      }
+    }
+
     // Astra Persistence Finding 2: Real child-process abrupt termination (SIGKILL) BEFORE & AFTER atomic rename
     // plus active-writer non-stealing negative control!
     {

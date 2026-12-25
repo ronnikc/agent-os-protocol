@@ -6182,23 +6182,20 @@ export class DurableClientRecoveryLedger {
     return deepCloneJson(this.#snapshot);
   }
 
-  private normalizeSnapshot(raw: Partial<PersistedClientLedgerSnapshot>): PersistedClientLedgerSnapshot {
-    const entries = Array.isArray(raw.entries)
-      ? raw.entries.map((e) => {
-          const cloned = deepCloneJson(e as PersistedClientLedgerEntry);
-          return {
-            ...cloned,
-            boundAuthorization: cloned.boundAuthorization ?? null,
-            confirmedReceipt: cloned.confirmedReceipt ?? null,
-            nonSettlementProof: cloned.nonSettlementProof ?? null,
-          };
-        })
-      : [];
+  private normalizeSnapshot(validated: PersistedClientLedgerSnapshot): PersistedClientLedgerSnapshot {
+    const entries = validated.entries.map((e) => {
+      const cloned = deepCloneJson(e);
+      return {
+        ...cloned,
+        boundAuthorization: cloned.boundAuthorization ?? null,
+        confirmedReceipt: cloned.confirmedReceipt ?? null,
+        nonSettlementProof: cloned.nonSettlementProof ?? null,
+      };
+    });
     return {
-      version: 6,
-      revision:
-        typeof raw.revision === 'number' && Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0,
-      budgetTotalMicroUnits: String(raw.budgetTotalMicroUnits ?? '0'),
+      version: validated.version,
+      revision: validated.revision,
+      budgetTotalMicroUnits: validated.budgetTotalMicroUnits,
       entries,
     };
   }
@@ -6228,9 +6225,11 @@ export class DurableClientRecoveryLedger {
       validateClientLedgerSnapshotIntegrity(snap);
       return snap;
     }
-    const snap = this.normalizeSnapshot(
-      JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedClientLedgerSnapshot>,
-    );
+    const rawParsed: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'));
+    // Validate the raw parsed JSON BEFORE any normalization so malformed version, revision,
+    // budgetTotalMicroUnits, entries, or entry proofs are NEVER silently repaired!
+    validateClientLedgerSnapshotIntegrity(rawParsed as PersistedClientLedgerSnapshot);
+    const snap = this.normalizeSnapshot(rawParsed as PersistedClientLedgerSnapshot);
     validateClientLedgerSnapshotIntegrity(snap);
     return snap;
   }
