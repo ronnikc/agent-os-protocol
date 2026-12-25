@@ -311,7 +311,7 @@ assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 1
 assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
 assert.equal(pack.transportParityScenarios.cases.length, 31, 'Expected 31 transport parity cases (HTTP/MCP/MPP/A2A)');
 assert.equal(pack.concordiumPreFinality402Exception.cases.length, 16, 'Expected 16 Concordium pre-finality 402 exception cases');
-assert.equal(pack.clientRecoveryLedgerProfile.cases.length, 28, 'Expected 28 client-side durable recovery ledger cases');
+assert.equal(pack.clientRecoveryLedgerProfile.cases.length, 34, 'Expected 34 client-side durable recovery ledger cases');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -2913,6 +2913,27 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         f.chainRead.events[0]!.txHash = '';
         return { label: 'use-missing-txHash', fx: f, expectedState: 'unresolved_missing_or_malformed_evidence' };
       })(),
+      (() => {
+        const f = cloneFx(expiredFx);
+        f.chainClock.blockTag = 'latest';
+        f.chainRead.blockTag = 'latest';
+        return { label: 'latest-block-tag-claimed-finalized', fx: f, expectedState: 'unresolved_contradictory_state' };
+      })(),
+      (() => {
+        const f = cloneFx(expiredFx);
+        f.chainClock.blockTag = 'finalized';
+        f.chainRead.blockTag = 'finalized';
+        f.chainRead.observedBlockHeight = f.chainClock.observedBlockHeight - 1;
+        return { label: 'mismatched-chainRead-observedBlockHeight', fx: f, expectedState: 'unresolved_contradictory_state' };
+      })(),
+      (() => {
+        const f = cloneFx(expiredFx);
+        f.chainClock.blockTag = 'finalized';
+        f.chainRead.blockTag = 'finalized';
+        f.chainClock.blockHash = '0x1050105010501050105010501050105010501050105010501050105010501050';
+        f.chainRead.blockHash = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+        return { label: 'mismatched-same-height-blockHash', fx: f, expectedState: 'unresolved_contradictory_state' };
+      })(),
     ];
 
     for (const c of g1Cases) {
@@ -3968,7 +3989,20 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
           code: 'payment_unknown',
           reason: 'retention_expired',
         },
-        eip3009Fixture: expEip3009,
+        eip3009Fixture: {
+          ...expEip3009,
+          chainClock: {
+            ...expEip3009.chainClock,
+            blockTag: 'finalized',
+            blockHash: '0x1050105010501050105010501050105010501050105010501050105010501050',
+          },
+          chainRead: {
+            ...expEip3009.chainRead,
+            blockTag: 'finalized',
+            observedBlockHeight: expEip3009.chainClock.observedBlockHeight,
+            blockHash: '0x1050105010501050105010501050105010501050105010501050105010501050',
+          },
+        },
       });
       if (
         c5.result.settlementVerdict !== 'proven_not_settled' ||
@@ -3980,6 +4014,76 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         c5.budget.available !== '90000'
       ) {
         clDisc.push(`Child 5 EIP-3009 proven_not_settled budget release failed: ${JSON.stringify(c5)}`);
+      }
+
+      // Entry #3 (#8058881237): latest reports false past validBefore while finalized has NOT crossed validBefore,
+      // followed by a reorg-surviving finalized AuthorizationUsed event. Reservation MUST stay locked until authoritative reconciliation!
+      const pid3 = 'pay_v6_client_restart_003';
+      const reorgStep1 = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-nc-eip3009-latest-false-past-valid-before-finalized-not-crossed-stays-locked',
+      )!;
+      const reorgStep1b = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-nc-eip3009-finalized-not-yet-past-valid-before-stays-locked',
+      )!;
+      const reorgStep2 = pack.clientRecoveryLedgerProfile.cases.find(
+        (c) => c.id === 'client-ledger-eip3009-after-reorg-finalized-matching-authorization-used-settles-once',
+      )!;
+      ledger.reloadFromDisk();
+      ledger.beginPendingPayment({
+        paymentIdentifier: pid3,
+        operationId: 'op_client_restart_003',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: 'sha256:3333333333333333333333333333333333333333333333333333333333333333',
+        boundAuthorization: { ...reorgStep1.given.boundAuthorization! },
+        reservedAmountMicroUnits: '15000',
+        resolverEndpoint: resolverUrl,
+      });
+
+      // Child 6: latest head reports false past validBefore -> MUST stay could_not_check with 15000 STILL LOCKED!
+      const c6 = runChildClientLedgerReload(ledgerPath, pid3, {
+        eip3009Fixture: reorgStep1.given.eip3009Fixture,
+      });
+      if (
+        c6.result.settlementVerdict !== 'could_not_check' ||
+        c6.result.budgetHeadroomReleased !== false ||
+        c6.entry.budgetState !== 'locked_pending' ||
+        c6.budget.locked !== '15000' ||
+        c6.budget.spent !== '10000' ||
+        c6.budget.available !== '75000'
+      ) {
+        clDisc.push(`Child 6 latest-past-validBefore reorg lock check failed: ${JSON.stringify(c6)}`);
+      }
+
+      // Child 7: finalized block has not yet crossed validBefore -> MUST stay locked!
+      const c7 = runChildClientLedgerReload(ledgerPath, pid3, {
+        eip3009Fixture: reorgStep1b.given.eip3009Fixture,
+      });
+      if (
+        c7.result.settlementVerdict !== 'could_not_check' ||
+        c7.result.budgetHeadroomReleased !== false ||
+        c7.entry.budgetState !== 'locked_pending' ||
+        c7.budget.locked !== '15000' ||
+        c7.budget.spent !== '10000' ||
+        c7.budget.available !== '75000'
+      ) {
+        clDisc.push(`Child 7 finalized-before-validBefore lock check failed: ${JSON.stringify(c7)}`);
+      }
+
+      // Child 8: subsequent same-block finalized read observes matching AuthorizationUsed -> settles ONCE (spent 10000+15000=25000)!
+      const c8 = runChildClientLedgerReload(ledgerPath, pid3, {
+        eip3009Fixture: reorgStep2.given.eip3009Fixture,
+      });
+      if (
+        c8.result.settlementVerdict !== 'settled' ||
+        c8.result.budgetAction !== 'convert_to_spend_once' ||
+        c8.entry.budgetState !== 'converted_to_spend' ||
+        c8.entry.accountedSpendCount !== 1 ||
+        c8.budget.locked !== '0' ||
+        c8.budget.spent !== '25000' ||
+        c8.budget.available !== '75000'
+      ) {
+        clDisc.push(`Child 8 post-reorg finalized AuthorizationUsed settlement failed: ${JSON.stringify(c8)}`);
       }
     }
 
@@ -4079,7 +4183,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.client-recovery-ledger-and-restart-concurrency',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-client-recovery-ledger-28-cases-plus-child-restart-concurrency',
+        fixtureId: 'v6-client-recovery-ledger-34-cases-plus-8-child-restarts-concurrency',
         responseSequence: ['503', '409', '404', '409', '402'],
         typedErrors: ['already_paid', 'retention_expired', 'authorization_expired_unused'],
         retryDelays: [],
@@ -5466,7 +5570,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+5 real child-process restarts & concurrency), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+8 real child-process restarts & concurrency), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

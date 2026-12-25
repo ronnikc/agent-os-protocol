@@ -257,6 +257,12 @@ fn verify_reservation_authorization_association_v6(bound: &Value, supplied: &Val
         && eq_i64("validBeforeSec")
 }
 
+fn is_hex64_v6(s: &str) -> bool {
+    s.strip_prefix("0x")
+        .map(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or(false)
+}
+
 fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     let cc = &fx["chainClock"];
     let auth = &fx["authorization"];
@@ -294,6 +300,52 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     };
     if obs_height <= 0 || block_time <= 0 || covered <= 0 || valid_after <= 0 || valid_before <= valid_after {
         return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+    }
+
+    // Rule 0b (#8058881237): Finalized RPC block-tag and same-finalized-block binding checks.
+    let validate_block_tag = |raw: Option<&Value>, claimed_fin: bool| -> Option<&'static str> {
+        match raw {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str() {
+                Some("finalized") => None,
+                Some("latest" | "safe" | "pending" | "earliest") => {
+                    Some(if claimed_fin { "unresolved_contradictory_state" } else { "unknown" })
+                }
+                _ => Some("unresolved_missing_or_malformed_evidence"),
+            },
+        }
+    };
+    if let Some(err_s) = validate_block_tag(cc.get("blockTag"), cc_fin) {
+        return retain_eip3009_v6(err_s);
+    }
+    if let Some(err_s) = validate_block_tag(cr.get("blockTag"), cr_fin) {
+        return retain_eip3009_v6(err_s);
+    }
+    if let Some(raw_cr_h) = cr.get("observedBlockHeight") {
+        if !raw_cr_h.is_null() {
+            let Some(cr_h) = raw_cr_h.as_i64() else {
+                return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+            };
+            if cr_h <= 0 {
+                return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+            }
+            if cr_h != obs_height {
+                return retain_eip3009_v6("unresolved_contradictory_state");
+            }
+        }
+    }
+    let has_cc_hash = cc.get("blockHash").map(|v| !v.is_null()).unwrap_or(false);
+    let has_cr_hash = cr.get("blockHash").map(|v| !v.is_null()).unwrap_or(false);
+    if has_cc_hash || has_cr_hash {
+        let (Some(cc_h), Some(cr_h)) = (
+            cc.get("blockHash").and_then(|v| v.as_str()).filter(|s| is_hex64_v6(s)),
+            cr.get("blockHash").and_then(|v| v.as_str()).filter(|s| is_hex64_v6(s)),
+        ) else {
+            return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+        };
+        if !cc_h.eq_ignore_ascii_case(cr_h) {
+            return retain_eip3009_v6("unresolved_contradictory_state");
+        }
     }
 
     if !cc_fin || cc_stale || !cr_fin || cr_stale {
@@ -715,6 +767,31 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     let mut missing_tx = use_fx.clone();
     missing_tx["chainRead"]["events"][0]["txHash"] = Value::String(String::new());
     assert_eq!(evaluate_eip3009_v6(&missing_tx).settlement_state, "unresolved_missing_or_malformed_evidence");
+
+    // #8058881237 direct EIP-3009 negative controls: non-finalized RPC tag & mismatched block height/hash
+    let mut latest_tag_fx = exp_fx.clone();
+    latest_tag_fx["chainClock"]["blockTag"] = Value::String("latest".to_string());
+    latest_tag_fx["chainRead"]["blockTag"] = Value::String("latest".to_string());
+    let dec_latest_tag = evaluate_eip3009_v6(&latest_tag_fx);
+    assert!(!dec_latest_tag.eligible_for_release && dec_latest_tag.settlement_state == "unresolved_contradictory_state");
+
+    let mut diff_height_fx = exp_fx.clone();
+    diff_height_fx["chainClock"]["blockTag"] = Value::String("finalized".to_string());
+    diff_height_fx["chainRead"]["blockTag"] = Value::String("finalized".to_string());
+    diff_height_fx["chainRead"]["observedBlockHeight"] =
+        Value::Number((exp_fx["chainClock"]["observedBlockHeight"].as_i64().unwrap() - 1).into());
+    let dec_diff_h = evaluate_eip3009_v6(&diff_height_fx);
+    assert!(!dec_diff_h.eligible_for_release && dec_diff_h.settlement_state == "unresolved_contradictory_state");
+
+    let mut diff_hash_fx = exp_fx.clone();
+    diff_hash_fx["chainClock"]["blockTag"] = Value::String("finalized".to_string());
+    diff_hash_fx["chainRead"]["blockTag"] = Value::String("finalized".to_string());
+    diff_hash_fx["chainClock"]["blockHash"] =
+        Value::String("0x1050105010501050105010501050105010501050105010501050105010501050".to_string());
+    diff_hash_fx["chainRead"]["blockHash"] =
+        Value::String("0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string());
+    let dec_diff_hash = evaluate_eip3009_v6(&diff_hash_fx);
+    assert!(!dec_diff_hash.eligible_for_release && dec_diff_hash.settlement_state == "unresolved_contradictory_state");
 
     // Reservation-to-fixture authorization association checks in Rust
     assert!(verify_reservation_authorization_association_v6(&use_fx["authorization"], &use_fx["authorization"]));
@@ -2691,7 +2768,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         assert_eq!(live_manifest["claimSeparation"][false_flag].as_bool(), Some(false));
     }
 
-    // 6m. Proposed client-side durable recovery ledger profile (28 portable state-transition & negative-control cases) in Rust
+    // 6m. Proposed client-side durable recovery ledger profile (34 portable state-transition & negative-control cases) in Rust
     let is_trusted_resolver_endpoint = |s: &str| -> bool {
         let t = s.trim();
         if let Some(rest) = t.strip_prefix("https://") {
@@ -2724,7 +2801,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     let cl_prof = &pack["clientRecoveryLedgerProfile"];
     assert_eq!(cl_prof["executionMode"].as_str(), Some("synthetic-model"));
     let cl_cases = cl_prof["cases"].as_array().unwrap();
-    assert_eq!(cl_cases.len(), 28);
+    assert_eq!(cl_cases.len(), 34);
     for sc in cl_cases {
         let id = sc["id"].as_str().unwrap();
         let g = &sc["given"];
@@ -2864,7 +2941,27 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             let mut chain_verdict: Option<&'static str> = None;
             if let Some(fx) = g.get("eip3009Fixture").filter(|v| v.is_object()) {
                 let bound = g.get("boundAuthorization").filter(|v| v.is_object());
-                if bound.map(|b| verify_reservation_authorization_association_v6(b, &fx["authorization"])).unwrap_or(false) {
+                let cc = &fx["chainClock"];
+                let cr = &fx["chainRead"];
+                let same_finalized_block_bound = cc.get("blockTag").and_then(|v| v.as_str()) == Some("finalized")
+                    && cr.get("blockTag").and_then(|v| v.as_str()) == Some("finalized")
+                    && match (
+                        cc.get("observedBlockHeight").and_then(|v| v.as_i64()),
+                        cr.get("observedBlockHeight").and_then(|v| v.as_i64()),
+                    ) {
+                        (Some(ch), Some(rh)) => ch > 0 && ch == rh,
+                        _ => false,
+                    }
+                    && match (
+                        cc.get("blockHash").and_then(|v| v.as_str()),
+                        cr.get("blockHash").and_then(|v| v.as_str()),
+                    ) {
+                        (Some(ch), Some(rh)) => is_hex64_v6(ch) && is_hex64_v6(rh) && ch.eq_ignore_ascii_case(rh),
+                        _ => false,
+                    };
+                if bound.map(|b| verify_reservation_authorization_association_v6(b, &fx["authorization"])).unwrap_or(false)
+                    && same_finalized_block_bound
+                {
                     let dec = evaluate_eip3009_v6(fx);
                     if dec.settlement_state == "confirmed_settled" {
                         chain_verdict = Some("settled");

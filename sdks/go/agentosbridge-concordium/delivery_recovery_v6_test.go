@@ -307,18 +307,25 @@ type v6Eip3009Authorization struct {
 	ValidBeforeSec *int64 `json:"validBeforeSec"`
 }
 
+var v6HexHash64Re = regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
+
 type v6Eip3009Fixture struct {
 	ID         string `json:"id"`
 	CaseID     string `json:"caseId"`
 	Subcase    string `json:"subcase"`
 	ChainClock struct {
-		ObservedBlockHeight *int64 `json:"observedBlockHeight"`
-		BlockTimeSec        *int64 `json:"blockTimeSec"`
-		Finalized           *bool  `json:"finalized"`
-		StaleChainSnapshot  *bool  `json:"staleChainSnapshot"`
+		BlockTag            *string `json:"blockTag"`
+		ObservedBlockHeight *int64  `json:"observedBlockHeight"`
+		BlockHash           *string `json:"blockHash"`
+		BlockTimeSec        *int64  `json:"blockTimeSec"`
+		Finalized           *bool   `json:"finalized"`
+		StaleChainSnapshot  *bool   `json:"staleChainSnapshot"`
 	} `json:"chainClock"`
 	Authorization v6Eip3009Authorization `json:"authorization"`
 	ChainRead     struct {
+		BlockTag                *string           `json:"blockTag"`
+		ObservedBlockHeight     *int64            `json:"observedBlockHeight"`
+		BlockHash               *string           `json:"blockHash"`
 		AuthorizationState      *bool             `json:"authorizationState"`
 		LookupCoveredThroughSec *int64            `json:"lookupCoveredThroughSec"`
 		Events                  *[]v6Eip3009Event `json:"events"`
@@ -479,6 +486,49 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 		*fx.Authorization.ValidAfterSec <= 0 ||
 		*fx.Authorization.ValidBeforeSec <= *fx.Authorization.ValidAfterSec {
 		return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+	}
+
+	// Rule 0b (#8058881237): Finalized RPC block-tag and same-finalized-block binding checks.
+	validateBlockTag := func(tag *string, claimedFinalized bool) string {
+		if tag == nil {
+			return ""
+		}
+		switch *tag {
+		case "finalized":
+			return ""
+		case "latest", "safe", "pending", "earliest":
+			if claimedFinalized {
+				return "unresolved_contradictory_state"
+			}
+			return "unknown"
+		default:
+			return "unresolved_missing_or_malformed_evidence"
+		}
+	}
+	if errState := validateBlockTag(fx.ChainClock.BlockTag, *fx.ChainClock.Finalized); errState != "" {
+		return retainEip3009Go(errState)
+	}
+	if errState := validateBlockTag(fx.ChainRead.BlockTag, *fx.ChainRead.Finalized); errState != "" {
+		return retainEip3009Go(errState)
+	}
+	if fx.ChainRead.ObservedBlockHeight != nil {
+		if *fx.ChainRead.ObservedBlockHeight <= 0 {
+			return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+		}
+		if *fx.ChainRead.ObservedBlockHeight != *fx.ChainClock.ObservedBlockHeight {
+			return retainEip3009Go("unresolved_contradictory_state")
+		}
+	}
+	if fx.ChainClock.BlockHash != nil || fx.ChainRead.BlockHash != nil {
+		if fx.ChainClock.BlockHash == nil ||
+			fx.ChainRead.BlockHash == nil ||
+			!v6HexHash64Re.MatchString(*fx.ChainClock.BlockHash) ||
+			!v6HexHash64Re.MatchString(*fx.ChainRead.BlockHash) {
+			return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+		}
+		if !strings.EqualFold(*fx.ChainClock.BlockHash, *fx.ChainRead.BlockHash) {
+			return retainEip3009Go("unresolved_contradictory_state")
+		}
 	}
 
 	if !*fx.ChainClock.Finalized || *fx.ChainClock.StaleChainSnapshot || !*fx.ChainRead.Finalized || *fx.ChainRead.Stale {
@@ -1057,6 +1107,33 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	(*missingTxFx.ChainRead.Events)[0].TxHash = ""
 	if dec := evaluateEip3009V6Go(missingTxFx); dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
 		t.Fatalf("use missing txHash must stay unresolved, got %+v", dec)
+	}
+	// #8058881237 direct EIP-3009 negative controls: non-finalized RPC tag & mismatched block height/hash
+	latestTagStr := "latest"
+	finalizedTagStr := "finalized"
+	hashA := "0x1050105010501050105010501050105010501050105010501050105010501050"
+	hashB := "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	latestTagFx := cloneEip3009FixtureGo(t, expiredFixture)
+	latestTagFx.ChainClock.BlockTag = &latestTagStr
+	latestTagFx.ChainRead.BlockTag = &latestTagStr
+	if dec := evaluateEip3009V6Go(latestTagFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("latest blockTag with finalized=true must stay unresolved, got %+v", dec)
+	}
+	diffHeightFx := cloneEip3009FixtureGo(t, expiredFixture)
+	diffHeightVal := *expiredFixture.ChainClock.ObservedBlockHeight - 1
+	diffHeightFx.ChainClock.BlockTag = &finalizedTagStr
+	diffHeightFx.ChainRead.BlockTag = &finalizedTagStr
+	diffHeightFx.ChainRead.ObservedBlockHeight = &diffHeightVal
+	if dec := evaluateEip3009V6Go(diffHeightFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("mismatched chainRead.observedBlockHeight must stay unresolved, got %+v", dec)
+	}
+	diffHashFx := cloneEip3009FixtureGo(t, expiredFixture)
+	diffHashFx.ChainClock.BlockTag = &finalizedTagStr
+	diffHashFx.ChainRead.BlockTag = &finalizedTagStr
+	diffHashFx.ChainClock.BlockHash = &hashA
+	diffHashFx.ChainRead.BlockHash = &hashB
+	if dec := evaluateEip3009V6Go(diffHashFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("mismatched blockHash must stay unresolved, got %+v", dec)
 	}
 	// Reservation-to-fixture authorization association check in Go: unrelated internally consistent fixture MUST NOT match!
 	if !verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, usedFixture.Authorization) {
@@ -3588,12 +3665,12 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
-	// 6m. Proposed client-side durable recovery ledger profile (28 portable state-transition & negative-control cases) in Go
+	// 6m. Proposed client-side durable recovery ledger profile (34 portable state-transition & negative-control cases) in Go
 	if pack.ClientRecoveryLedgerProfile.ExecutionMode != "synthetic-model" {
 		t.Fatalf("clientRecoveryLedgerProfile executionMode must be synthetic-model, got %q", pack.ClientRecoveryLedgerProfile.ExecutionMode)
 	}
-	if len(pack.ClientRecoveryLedgerProfile.Cases) != 28 {
-		t.Fatalf("expected 28 clientRecoveryLedgerProfile cases, got %d", len(pack.ClientRecoveryLedgerProfile.Cases))
+	if len(pack.ClientRecoveryLedgerProfile.Cases) != 34 {
+		t.Fatalf("expected 34 clientRecoveryLedgerProfile cases, got %d", len(pack.ClientRecoveryLedgerProfile.Cases))
 	}
 	trustedResolverRe := regexp.MustCompile(`^(?:https://[^\s/$.?#]\S+|http://(?:127\.0\.0\.1|localhost)(?::\d+)?/\S*)$`)
 	sha256DigestRe := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -3738,7 +3815,15 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 					if err1 != nil || err2 != nil || json.Unmarshal(bBytes, &boundAuth) != nil || json.Unmarshal(fBytes, &fx) != nil {
 						t.Fatalf("clientLedger %s failed to decode boundAuthorization/eip3009Fixture", sc.ID)
 					}
-					if !verifyReservationAuthorizationAssociationV6Go(boundAuth, fx.Authorization) {
+					sameFinalizedBlockBound := fx.ChainClock.BlockTag != nil && *fx.ChainClock.BlockTag == "finalized" &&
+						fx.ChainRead.BlockTag != nil && *fx.ChainRead.BlockTag == "finalized" &&
+						fx.ChainClock.ObservedBlockHeight != nil && *fx.ChainClock.ObservedBlockHeight > 0 &&
+						fx.ChainRead.ObservedBlockHeight != nil && *fx.ChainRead.ObservedBlockHeight == *fx.ChainClock.ObservedBlockHeight &&
+						fx.ChainClock.BlockHash != nil && fx.ChainRead.BlockHash != nil &&
+						v6HexHash64Re.MatchString(*fx.ChainClock.BlockHash) &&
+						v6HexHash64Re.MatchString(*fx.ChainRead.BlockHash) &&
+						strings.EqualFold(*fx.ChainClock.BlockHash, *fx.ChainRead.BlockHash)
+					if !verifyReservationAuthorizationAssociationV6Go(boundAuth, fx.Authorization) || !sameFinalizedBlockBound {
 						chainVerdict = "could_not_check"
 					} else {
 						dec := evaluateEip3009V6Go(fx)
@@ -4000,5 +4085,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 28 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 34 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
 }

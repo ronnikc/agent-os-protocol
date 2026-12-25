@@ -7552,10 +7552,16 @@
   "clientRecoveryLedgerProfile": {
     "status": "proposed-optional-conformance-profile-pending-foundation-review",
     "executionMode": "synthetic-model",
-    "note": "Optional client-side durable recovery ledger profile motivated by ofraMesseJ#8057948099 and Fizzl13#8058118100. No interoperability with @ofraMesseJ's implementation is claimed without independently supplied evidence.",
+    "note": "Optional client-side durable recovery ledger profile motivated by ofraMesseJ#8057948099, Fizzl13#8058118100, and ofraMesseJ#8058881237. Chain fallback requires an explicit finalized RPC block tag (blockTag=finalized, never latest/safe/pending/earliest) with authorizationState and block.timestamp bound to the exact same finalized block height and block hash. No interoperability with @ofraMesseJ's implementation is claimed without independently supplied evidence.",
     "referenceComments": [
       "ofraMesseJ#8057948099",
-      "Fizzl13#8058118100"
+      "Fizzl13#8058118100",
+      "ofraMesseJ#8058881237"
+    ],
+    "finalizedRpcBindingRules": [
+      "EIP-3009 fallback MUST evaluate block.timestamp > validBefore and authorizationState(authorizer, nonce) against an explicit finalized RPC block tag (blockTag='finalized'), NEVER against 'latest', 'safe', 'pending', or 'earliest'.",
+      "Both block.timestamp (chainClock) and authorizationState (chainRead) MUST bind to the exact same finalized block (identical observedBlockHeight and identical 32-byte blockHash).",
+      "If latest reports authorizationState=false past validBefore while finalized has not yet crossed validBefore, the client MUST keep the reservation locked as could_not_check until an authoritative finalized read settles or proves non-settlement."
     ],
     "cases": [
       {
@@ -8104,7 +8110,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "blockTimeSec": 1766500361,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8120,6 +8128,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "authorizationState": false,
               "lookupCoveredThroughSec": 1766500361,
               "events": [],
@@ -8176,7 +8187,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "blockTimeSec": 1766500380,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8192,6 +8205,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "authorizationState": true,
               "lookupCoveredThroughSec": 1766500380,
               "events": [
@@ -8261,7 +8277,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "blockTimeSec": 1766500380,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8277,6 +8295,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "authorizationState": true,
               "lookupCoveredThroughSec": 1766500380,
               "events": [
@@ -8344,7 +8365,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "latest",
               "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "blockTimeSec": 1766500361,
               "finalized": false,
               "staleChainSnapshot": false
@@ -8360,6 +8383,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "authorizationState": false,
               "lookupCoveredThroughSec": 1766500361,
               "events": [],
@@ -8414,7 +8440,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001040,
+              "blockHash": "0x1040104010401040104010401040104010401040104010401040104010401040",
               "blockTimeSec": 1766500300,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8430,6 +8458,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001040,
+              "blockHash": "0x1040104010401040104010401040104010401040104010401040104010401040",
               "authorizationState": false,
               "lookupCoveredThroughSec": 1766500300,
               "events": [],
@@ -8484,7 +8515,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "blockTimeSec": 1766500380,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8500,6 +8533,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001060,
+              "blockHash": "0x1060106010601060106010601060106010601060106010601060106010601060",
               "authorizationState": true,
               "lookupCoveredThroughSec": 1766500380,
               "events": [
@@ -8591,7 +8627,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "blockTimeSec": 1766500361,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8607,6 +8645,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "authorizationState": false,
               "lookupCoveredThroughSec": 1766500361,
               "events": [],
@@ -8747,7 +8788,9 @@
             "caseId": "V6-15",
             "subcase": "V6-15.client-ledger-eip3009",
             "chainClock": {
+              "blockTag": "finalized",
               "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "blockTimeSec": 1766500361,
               "finalized": true,
               "staleChainSnapshot": false
@@ -8763,6 +8806,9 @@
               "validBeforeSec": 1766500300
             },
             "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
               "authorizationState": false,
               "lookupCoveredThroughSec": 1766500361,
               "events": [],
@@ -8778,6 +8824,471 @@
               "forbidRetryAfter": true,
               "forbidAutoReplacementPayment": true,
               "outcome": "pass"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-eip3009-latest-false-past-valid-before-finalized-not-crossed-stays-locked",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_029",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "15000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "15000",
+            "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-reorg-step1-latest-past-vb",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-finalized-tag-reorg",
+            "chainClock": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001045,
+              "blockHash": "0x1045104510451045104510451045104510451045104510451045104510451045",
+              "blockTimeSec": 1766500315,
+              "finalized": false,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "15000",
+              "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001045,
+              "blockHash": "0x1045104510451045104510451045104510451045104510451045104510451045",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500315,
+              "events": [],
+              "finalized": false,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unknown",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-eip3009-finalized-not-yet-past-valid-before-stays-locked",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_030",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "15000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "15000",
+            "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-reorg-step1b-finalized-before-vb",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-finalized-tag-reorg",
+            "chainClock": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001032,
+              "blockHash": "0x1032103210321032103210321032103210321032103210321032103210321032",
+              "blockTimeSec": 1766500288,
+              "finalized": true,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "15000",
+              "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001032,
+              "blockHash": "0x1032103210321032103210321032103210321032103210321032103210321032",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500288,
+              "events": [],
+              "finalized": true,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unknown",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-eip3009-after-reorg-finalized-matching-authorization-used-settles-once",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_031",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "15000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "15000",
+            "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-reorg-step2-finalized-used",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-finalized-tag-reorg",
+            "chainClock": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001055,
+              "blockHash": "0x1055105510551055105510551055105510551055105510551055105510551055",
+              "blockTimeSec": 1766500340,
+              "finalized": true,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "15000",
+              "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001055,
+              "blockHash": "0x1055105510551055105510551055105510551055105510551055105510551055",
+              "authorizationState": true,
+              "lookupCoveredThroughSec": 1766500340,
+              "events": [
+                {
+                  "event": "AuthorizationUsed",
+                  "network": "eip155:84532",
+                  "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                  "authorizer": "0x1111111111111111111111111111111111111111",
+                  "nonce": "0x1234123412341234123412341234123412341234123412341234123412341234",
+                  "txHash": "0x9999888877776666555544443333222211110000fedcba9876543210abcdef01",
+                  "transferTo": "0x2222222222222222222222222222222222222222",
+                  "transferValue": "15000",
+                  "blockNumber": 19001038,
+                  "blockTimeSec": 1766500296,
+                  "finalized": true
+                }
+              ],
+              "finalized": true,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "preserve_paid_binding",
+              "eligibleForRelease": false,
+              "settlementState": "confirmed_settled",
+              "httpStatus": 200,
+              "error": null,
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "pass"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "settled",
+          "deliveryState": "delivery_unavailable",
+          "budgetAction": "convert_to_spend_once",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 1,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-eip3009-mismatched-finalized-block-height-timestamp-vs-authstate-stays-locked",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_032",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-mismatched-height",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-same-block-binding",
+            "chainClock": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "blockTimeSec": 1766500361,
+              "finalized": true,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "10000",
+              "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001049,
+              "blockHash": "0x1049104910491049104910491049104910491049104910491049104910491049",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500361,
+              "events": [],
+              "finalized": true,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unresolved_contradictory_state",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-eip3009-same-height-mismatched-block-hash-reorg-stays-locked",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_033",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-mismatched-hash",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-same-block-binding",
+            "chainClock": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "blockTimeSec": 1766500361,
+              "finalized": true,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "10000",
+              "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "finalized",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500361,
+              "events": [],
+              "finalized": true,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unresolved_contradictory_state",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
+            }
+          }
+        },
+        "expect": {
+          "transmissionPermitted": true,
+          "settlementVerdict": "could_not_check",
+          "budgetAction": "keep_locked",
+          "budgetHeadroomReleased": false,
+          "accountedSpendCount": 0,
+          "autoRepayAllowed": false
+        }
+      },
+      {
+        "id": "client-ledger-nc-eip3009-latest-tag-with-claimed-finalized-true-stays-locked",
+        "given": {
+          "preTransmitPersisted": true,
+          "recoveryIdentity": "buyer-alpha@tenant:alpha",
+          "paymentIdentifier": "pay_v6_client_ledger_034",
+          "requestDigest": "sha256:934337574c5b228eb245f8dc4a4a82a458e2f63fb08e0706f65b332825e9b0a6",
+          "authorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+          "reservedAmountMicroUnits": "10000",
+          "resolverEndpoint": "https://resolver.example.test/x402/recover",
+          "priorLedgerState": "could_not_check",
+          "callerEntitled": true,
+          "boundAuthorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "eip3009Fixture": {
+            "id": "cl-eip3009-latest-tag-claimed-finalized",
+            "caseId": "V6-15",
+            "subcase": "V6-15.client-ledger-eip3009-same-block-binding",
+            "chainClock": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "blockTimeSec": 1766500361,
+              "finalized": true,
+              "staleChainSnapshot": false
+            },
+            "authorization": {
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "from": "0x1111111111111111111111111111111111111111",
+              "to": "0x2222222222222222222222222222222222222222",
+              "value": "10000",
+              "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "validAfterSec": 1766500000,
+              "validBeforeSec": 1766500300
+            },
+            "chainRead": {
+              "blockTag": "latest",
+              "observedBlockHeight": 19001050,
+              "blockHash": "0x1050105010501050105010501050105010501050105010501050105010501050",
+              "authorizationState": false,
+              "lookupCoveredThroughSec": 1766500361,
+              "events": [],
+              "finalized": true,
+              "stale": false
+            },
+            "expectedDecision": {
+              "reservationAction": "retain",
+              "eligibleForRelease": false,
+              "settlementState": "unresolved_contradictory_state",
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "forbidRetryAfter": true,
+              "forbidAutoReplacementPayment": true,
+              "outcome": "undecided"
             }
           }
         },

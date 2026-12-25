@@ -1804,7 +1804,14 @@ export interface Eip3009Fixture {
   id: string;
   caseId: string;
   subcase: string;
-  chainClock: { observedBlockHeight: number; blockTimeSec: number; finalized: boolean | null; staleChainSnapshot: boolean | null };
+  chainClock: {
+    blockTag?: 'finalized' | 'latest' | 'safe' | 'pending' | 'earliest' | string | null;
+    observedBlockHeight: number;
+    blockHash?: string | null;
+    blockTimeSec: number;
+    finalized: boolean | null;
+    staleChainSnapshot: boolean | null;
+  };
   authorization: {
     network: string;
     token: string;
@@ -1816,6 +1823,9 @@ export interface Eip3009Fixture {
     validBeforeSec: number;
   };
   chainRead: {
+    blockTag?: 'finalized' | 'latest' | 'safe' | 'pending' | 'earliest' | string | null;
+    observedBlockHeight?: number | null;
+    blockHash?: string | null;
     authorizationState: boolean | null | undefined;
     lookupCoveredThroughSec: number;
     events: Array<{
@@ -1968,6 +1978,51 @@ export function evaluateEip3009Uncertainty(
   }
   if (!authStateExplicitBoolean && !options.faultReleaseOnMissingOrContradictoryEvidence) {
     return retainWith('unresolved_missing_or_malformed_evidence');
+  }
+
+  // Rule 0b (#8058881237): Finalized RPC block-tag and same-finalized-block binding checks.
+  // Reject non-finalized RPC block tags (latest/safe/pending/earliest) even if finalized=true is claimed,
+  // and require authorizationState (chainRead) and block.timestamp (chainClock) to bind to the exact same finalized block.
+  const HEX_HASH_64_RE = /^0x[0-9a-fA-F]{64}$/;
+  const NON_FINAL_RPC_TAGS = new Set(['latest', 'safe', 'pending', 'earliest']);
+  const validateBlockTag = (tag: unknown, claimedFinalized: boolean): string | null => {
+    if (tag === undefined || tag === null) return null;
+    if (typeof tag !== 'string' || tag.trim() === '') return 'unresolved_missing_or_malformed_evidence';
+    if (tag === 'finalized') return null;
+    if (NON_FINAL_RPC_TAGS.has(tag)) {
+      return claimedFinalized ? 'unresolved_contradictory_state' : 'unknown';
+    }
+    return 'unresolved_missing_or_malformed_evidence';
+  };
+  const ccTagErr = validateBlockTag(chainClock.blockTag, chainClock.finalized as boolean);
+  if (ccTagErr) return retainWith(ccTagErr);
+  const crTagErr = validateBlockTag(chainRead.blockTag, chainRead.finalized as boolean);
+  if (crTagErr) return retainWith(crTagErr);
+
+  if (chainRead.observedBlockHeight !== undefined && chainRead.observedBlockHeight !== null) {
+    if (!Number.isInteger(chainRead.observedBlockHeight) || chainRead.observedBlockHeight <= 0) {
+      return retainWith('unresolved_missing_or_malformed_evidence');
+    }
+    if (chainRead.observedBlockHeight !== chainClock.observedBlockHeight) {
+      return retainWith('unresolved_contradictory_state');
+    }
+  }
+  const hasCcHash = chainClock.blockHash !== undefined && chainClock.blockHash !== null;
+  const hasCrHash = chainRead.blockHash !== undefined && chainRead.blockHash !== null;
+  if (hasCcHash || hasCrHash) {
+    if (
+      !hasCcHash ||
+      !hasCrHash ||
+      typeof chainClock.blockHash !== 'string' ||
+      typeof chainRead.blockHash !== 'string' ||
+      !HEX_HASH_64_RE.test(chainClock.blockHash) ||
+      !HEX_HASH_64_RE.test(chainRead.blockHash)
+    ) {
+      return retainWith('unresolved_missing_or_malformed_evidence');
+    }
+    if (chainClock.blockHash.toLowerCase() !== chainRead.blockHash.toLowerCase()) {
+      return retainWith('unresolved_contradictory_state');
+    }
   }
 
   // Rule 1: Non-final, stale, or contradictory clock coverage NEVER releases an uncertain reservation.
@@ -5157,16 +5212,35 @@ export function evaluateClientRecoveryLedgerTransition(
   }
 
   // Evaluate EIP-3009 chain evidence (when supplied)
+  // Requires explicit same-finalized-block binding (#8058881237): both block.timestamp (chainClock)
+  // and authorizationState (chainRead) MUST carry blockTag='finalized' and matching block height & hash!
   let chainVerdict: ClientSettlementVerdict | null = null;
   if (given.eip3009Fixture !== undefined && given.eip3009Fixture !== null) {
+    const fx = given.eip3009Fixture;
+    const sameFinalizedBlockBound =
+      fx.chainClock?.blockTag === 'finalized' &&
+      fx.chainRead?.blockTag === 'finalized' &&
+      Number.isInteger(fx.chainClock?.observedBlockHeight) &&
+      fx.chainClock.observedBlockHeight > 0 &&
+      Number.isInteger(fx.chainRead?.observedBlockHeight) &&
+      fx.chainRead.observedBlockHeight === fx.chainClock.observedBlockHeight &&
+      typeof fx.chainClock?.blockHash === 'string' &&
+      typeof fx.chainRead?.blockHash === 'string' &&
+      /^0x[0-9a-fA-F]{64}$/.test(fx.chainClock.blockHash) &&
+      /^0x[0-9a-fA-F]{64}$/.test(fx.chainRead.blockHash) &&
+      fx.chainClock.blockHash.toLowerCase() === fx.chainRead.blockHash.toLowerCase();
+
     if (
       !given.boundAuthorization ||
-      !verifyReservationAuthorizationAssociation(given.boundAuthorization, given.eip3009Fixture.authorization)
+      !verifyReservationAuthorizationAssociation(given.boundAuthorization, fx.authorization)
     ) {
       findings.push('eip3009_authorization_association_mismatch');
       chainVerdict = 'could_not_check';
+    } else if (!sameFinalizedBlockBound) {
+      findings.push('eip3009_missing_or_mismatched_same_finalized_block_binding');
+      chainVerdict = 'could_not_check';
     } else {
-      const dec = evaluateEip3009Uncertainty(given.eip3009Fixture);
+      const dec = evaluateEip3009Uncertainty(fx);
       if (dec.settlementState === 'confirmed_settled') {
         chainVerdict = 'settled';
       } else if (
