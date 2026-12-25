@@ -721,6 +721,11 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Given  map[string]any `json:"given"`
 				Expect map[string]any `json:"expect"`
 			} `json:"fizzlDeclaredRetentionCases"`
+			FizzlThreeStageRetentionCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"fizzlThreeStageRetentionCases"`
 		} `json:"durableRecoveryLifecycle"`
 		PerVerdictEvidenceGrading struct {
 			Status           string `json:"status"`
@@ -752,6 +757,15 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Expect map[string]any `json:"expect"`
 			} `json:"cases"`
 		} `json:"concordiumPreFinality402Exception"`
+		ClientRecoveryLedgerProfile struct {
+			Status        string `json:"status"`
+			ExecutionMode string `json:"executionMode"`
+			Cases         []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"cases"`
+		} `json:"clientRecoveryLedgerProfile"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
 		t.Fatalf("parse v6 JSON: %v", err)
@@ -1928,7 +1942,8 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	if len(pack.DurableRecoveryLifecycle.ProvisionalRecheckCases) != 12 ||
 		len(pack.DurableRecoveryLifecycle.ExpiredUnknownTombstoneCases) != 4 ||
 		len(pack.DurableRecoveryLifecycle.DualRetentionCases) != 6 ||
-		len(pack.DurableRecoveryLifecycle.FizzlDeclaredRetentionCases) != 14 {
+		len(pack.DurableRecoveryLifecycle.FizzlDeclaredRetentionCases) != 14 ||
+		len(pack.DurableRecoveryLifecycle.FizzlThreeStageRetentionCases) != 19 {
 		t.Fatalf("unexpected durableRecoveryLifecycle case counts")
 	}
 	evalProvisionalLifecycleGo := func(id string, g map[string]any, e map[string]any) {
@@ -2270,6 +2285,210 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 		if w, ok := asBoolMapGo(e, "newChallengeIssued"); ok && w {
 			t.Fatalf("fizzlRetention %s newChallengeIssued must always be false", sc.ID)
+		}
+	}
+	for _, sc := range pack.DurableRecoveryLifecycle.FizzlThreeStageRetentionCases {
+		g := sc.Given
+		e := sc.Expect
+		profileMode, hasPM := asStrMapGo(g, "profileMode")
+		if !hasPM {
+			profileMode = "fizzl-three-stage-409"
+		}
+		netFam, _ := asStrMapGo(g, "networkFamily")
+		hasID, hasIDBool := asBoolMapGo(g, "hasPaymentIdentifier")
+		sameReq := true
+		if sr, ok := asBoolMapGo(g, "sameRequestBinding"); ok {
+			sameReq = sr
+		}
+
+		usedPaymentWin := int64(604800)
+		usedWinValid := true
+		if rawU, exists := g["usedPaymentRetentionSec"]; exists && rawU != nil {
+			if v, ok := asInt64MapGo(g, "usedPaymentRetentionSec"); ok && v > 0 {
+				usedPaymentWin = v
+			} else {
+				usedWinValid = false
+			}
+		}
+		paymentIdWin := int64(0)
+		answerWin := int64(0)
+		idAnsWinValid := true
+		if hasIDBool && hasID {
+			paymentIdWin = 604800
+			answerWin = 86400
+			if rawP, exists := g["paymentIdRetentionSec"]; exists && rawP != nil {
+				if v, ok := asInt64MapGo(g, "paymentIdRetentionSec"); ok && v >= 0 {
+					paymentIdWin = v
+				} else {
+					idAnsWinValid = false
+				}
+			}
+			if rawA, exists := g["answerRetentionSec"]; exists && rawA != nil {
+				if v, ok := asInt64MapGo(g, "answerRetentionSec"); ok && v >= 0 {
+					answerWin = v
+				} else {
+					idAnsWinValid = false
+				}
+			}
+		}
+		retHeader := fmt.Sprintf("used-payment=%d, payment-id=%d, answer=%d", usedPaymentWin, paymentIdWin, answerWin)
+
+		usedAt, hasUsed := asInt64MapGo(g, "usedAtSec")
+		validUsed := hasUsed && usedAt > 0
+		obsAt, hasObs := asInt64MapGo(g, "observedAtSec")
+		validObs := hasObs && obsAt > 0
+		rawVB, vbExists := g["validBeforeSec"]
+		hasVBRaw := vbExists && rawVB != nil
+		validBefore, hasVB := asInt64MapGo(g, "validBeforeSec")
+		validVB := hasVBRaw && hasVB && validBefore > 0
+
+		rawAns, ansExists := g["answerStoredAtSec"]
+		hasAnsRaw := ansExists && rawAns != nil
+		ansStored := usedAt
+		validAns := validUsed
+		if hasAnsRaw {
+			if v, ok := asInt64MapGo(g, "answerStoredAtSec"); ok && v > 0 {
+				ansStored = v
+				validAns = true
+			} else {
+				validAns = false
+			}
+		}
+		rawIdS, idSExists := g["paymentIdStoredAtSec"]
+		hasIdSRaw := idSExists && rawIdS != nil
+		idStored := usedAt
+		validIdS := validUsed
+		if hasIdSRaw {
+			if v, ok := asInt64MapGo(g, "paymentIdStoredAtSec"); ok && v > 0 {
+				idStored = v
+				validIdS = true
+			} else {
+				validIdS = false
+			}
+		}
+
+		chronValid := (profileMode == "fizzl-three-stage-409" || profileMode == "agent-os-202-reconciliation") &&
+			(netFam == "evm" || netFam == "concordium") &&
+			hasIDBool &&
+			usedWinValid &&
+			idAnsWinValid &&
+			!(hasID && (answerWin > paymentIdWin || paymentIdWin > usedPaymentWin)) &&
+			validUsed &&
+			validObs &&
+			(!hasVBRaw || validVB) &&
+			(!hasAnsRaw || validAns) &&
+			(!hasIdSRaw || validIdS) &&
+			usedAt <= obsAt &&
+			!(validAns && ansStored < usedAt) &&
+			!(validAns && ansStored > obsAt) &&
+			!(validIdS && idStored > usedAt) &&
+			!(validIdS && idStored > obsAt)
+
+		var ansExp, idExp, usedStart, usedExp int64
+		hasAnsExp, hasIdExp, hasUsedStart := false, false, false
+		ansRet, idRet, usedRet := false, false, false
+		status := int64(409)
+		code := "payment_unknown"
+		hasCode := true
+		reason := "invalid_retention_chronology"
+		verdict := "could_not_check"
+		delivAvail := false
+
+		if chronValid {
+			usedStart = usedAt
+			if netFam == "evm" && validVB && validBefore > usedStart {
+				usedStart = validBefore
+			}
+			hasUsedStart = true
+			usedExp = usedStart + usedPaymentWin
+			if hasID {
+				ansExp = ansStored + answerWin
+				hasAnsExp = true
+				idExp = idStored + paymentIdWin
+				hasIdExp = true
+			}
+			usedRet = obsAt <= usedExp
+			idRet = hasID && hasIdExp && obsAt <= idExp
+			ansRet = hasID && usedRet && idRet && hasAnsExp && obsAt <= ansExp
+
+			if !usedRet {
+				ansRet, idRet, usedRet = false, false, false
+				status, code, hasCode, reason, verdict, delivAvail = 409, "payment_unknown", true, "retention_expired", "could_not_check", false
+			} else if !sameReq {
+				if idRet {
+					status, code, hasCode, reason, verdict, delivAvail = 409, "request_mismatch", true, "request_mismatch", "settled", false
+				} else {
+					ansRet, idRet = false, false
+					status, code, hasCode, reason, verdict, delivAvail = 409, "payment_already_used", true, "payment_already_used", "settled", false
+				}
+			} else if !hasID {
+				ansRet, idRet = false, false
+				status, code, hasCode, reason, verdict, delivAvail = 409, "payment_already_used", true, "payment_already_used", "settled", false
+			} else if ansRet {
+				status, code, hasCode, reason, verdict, delivAvail = 200, "", false, "stored_answer", "settled", true
+			} else if profileMode == "agent-os-202-reconciliation" {
+				status, code, hasCode, reason, verdict, delivAvail = 202, "reconciliationRequired", true, "artifact_cache_expired", "settled", false
+			} else if idRet {
+				status, code, hasCode, reason, verdict, delivAvail = 409, "already_paid", true, "answer_retention_expired", "settled", false
+			} else {
+				status, code, hasCode, reason, verdict, delivAvail = 409, "payment_already_used", true, "identifier_retention_expired_payment_retained", "settled", false
+			}
+		}
+
+		wantChron := true
+		if w, ok := asBoolMapGo(e, "chronologyValid"); ok {
+			wantChron = w
+		}
+		if chronValid != wantChron {
+			t.Fatalf("fizzl3Stage %s chronologyValid: got %v want %v", sc.ID, chronValid, wantChron)
+		}
+		if w, ok := asStrMapGo(e, "retentionHeader"); ok && retHeader != w {
+			t.Fatalf("fizzl3Stage %s retentionHeader: got %q want %q", sc.ID, retHeader, w)
+		}
+		if w, ok := asInt64MapGo(e, "answerExpiresAtSec"); ok && (!hasAnsExp || ansExp != w) {
+			t.Fatalf("fizzl3Stage %s answerExpiresAtSec: got %d want %d", sc.ID, ansExp, w)
+		}
+		if w, ok := asInt64MapGo(e, "paymentIdExpiresAtSec"); ok && (!hasIdExp || idExp != w) {
+			t.Fatalf("fizzl3Stage %s paymentIdExpiresAtSec: got %d want %d", sc.ID, idExp, w)
+		}
+		if w, ok := asInt64MapGo(e, "usedPaymentStartSec"); ok && (!hasUsedStart || usedStart != w) {
+			t.Fatalf("fizzl3Stage %s usedPaymentStartSec: got %d want %d", sc.ID, usedStart, w)
+		}
+		if w, ok := asInt64MapGo(e, "usedPaymentExpiresAtSec"); ok && (!hasUsedStart || usedExp != w) {
+			t.Fatalf("fizzl3Stage %s usedPaymentExpiresAtSec: got %d want %d", sc.ID, usedExp, w)
+		}
+		if w, ok := asBoolMapGo(e, "answerRetained"); ok && ansRet != w {
+			t.Fatalf("fizzl3Stage %s answerRetained: got %v want %v", sc.ID, ansRet, w)
+		}
+		if w, ok := asBoolMapGo(e, "identifierRetained"); ok && idRet != w {
+			t.Fatalf("fizzl3Stage %s identifierRetained: got %v want %v", sc.ID, idRet, w)
+		}
+		if w, ok := asBoolMapGo(e, "usedPaymentRetained"); ok && usedRet != w {
+			t.Fatalf("fizzl3Stage %s usedPaymentRetained: got %v want %v", sc.ID, usedRet, w)
+		}
+		if w, ok := asInt64MapGo(e, "status"); ok && status != w {
+			t.Fatalf("fizzl3Stage %s status: got %d want %d", sc.ID, status, w)
+		}
+		if rawCode, exists := e["code"]; exists {
+			if rawCode == nil {
+				if hasCode {
+					t.Fatalf("fizzl3Stage %s code: got %q want nil", sc.ID, code)
+				}
+			} else if w, ok := asStrMapGo(e, "code"); ok && (!hasCode || code != w) {
+				t.Fatalf("fizzl3Stage %s code: got %q want %q", sc.ID, code, w)
+			}
+		}
+		if w, ok := asStrMapGo(e, "reason"); ok && reason != w {
+			t.Fatalf("fizzl3Stage %s reason: got %q want %q", sc.ID, reason, w)
+		}
+		if w, ok := asStrMapGo(e, "settlementVerdict"); ok && verdict != w {
+			t.Fatalf("fizzl3Stage %s settlementVerdict: got %q want %q", sc.ID, verdict, w)
+		}
+		if w, ok := asBoolMapGo(e, "deliveryAvailable"); ok && delivAvail != w {
+			t.Fatalf("fizzl3Stage %s deliveryAvailable: got %v want %v", sc.ID, delivAvail, w)
+		}
+		if w, ok := asBoolMapGo(e, "newChallengeIssued"); ok && w {
+			t.Fatalf("fizzl3Stage %s newChallengeIssued must always be false", sc.ID)
 		}
 	}
 
@@ -3369,6 +3588,223 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
+	// 6m. Proposed client-side durable recovery ledger profile (28 portable state-transition & negative-control cases) in Go
+	if pack.ClientRecoveryLedgerProfile.ExecutionMode != "synthetic-model" {
+		t.Fatalf("clientRecoveryLedgerProfile executionMode must be synthetic-model, got %q", pack.ClientRecoveryLedgerProfile.ExecutionMode)
+	}
+	if len(pack.ClientRecoveryLedgerProfile.Cases) != 28 {
+		t.Fatalf("expected 28 clientRecoveryLedgerProfile cases, got %d", len(pack.ClientRecoveryLedgerProfile.Cases))
+	}
+	trustedResolverRe := regexp.MustCompile(`^(?:https://[^\s/$.?#]\S+|http://(?:127\.0\.0\.1|localhost)(?::\d+)?/\S*)$`)
+	sha256DigestRe := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	posIntStrRe := regexp.MustCompile(`^[1-9]\d*$`)
+	for _, sc := range pack.ClientRecoveryLedgerProfile.Cases {
+		g := sc.Given
+		e := sc.Expect
+		prePersist, _ := asBoolMapGo(g, "preTransmitPersisted")
+		recID, hasRecID := asStrMapGo(g, "recoveryIdentity")
+		payID, hasPayID := asStrMapGo(g, "paymentIdentifier")
+		reqDig, hasReqDig := asStrMapGo(g, "requestDigest")
+		authDig, hasAuthDig := asStrMapGo(g, "authorizationDigest")
+		amtStr, hasAmt := asStrMapGo(g, "reservedAmountMicroUnits")
+		resEp, hasResEp := asStrMapGo(g, "resolverEndpoint")
+		priorState, _ := asStrMapGo(g, "priorLedgerState")
+		confRec, _ := asBoolMapGo(g, "confirmedReceiptPresent")
+		callerEnt, hasCallerEnt := asBoolMapGo(g, "callerEntitled")
+
+		var resResp map[string]any
+		if rawRR, ok := g["resolverResponse"].(map[string]any); ok {
+			resResp = rawRR
+		}
+
+		preComplete := prePersist &&
+			hasRecID && strings.TrimSpace(recID) != "" &&
+			hasPayID && idRe.MatchString(payID) &&
+			hasReqDig && sha256DigestRe.MatchString(reqDig) &&
+			hasAuthDig && sha256DigestRe.MatchString(authDig) &&
+			hasAmt && posIntStrRe.MatchString(strings.TrimSpace(amtStr)) &&
+			hasResEp && trustedResolverRe.MatchString(strings.TrimSpace(resEp))
+
+		txPermitted := true
+		receiptFirst := false
+		downgradePrev := false
+		opaque404 := false
+		verdict := "could_not_check"
+		delivState := "unknown"
+		budgetAction := "keep_locked"
+		budgetReleased := false
+		spendCount := int64(0)
+
+		if !preComplete {
+			txPermitted = false
+			delivState = "none"
+			budgetAction = "reject_unpersisted"
+		} else if hasCallerEnt && !callerEnt {
+			if resResp != nil {
+				st, hasSt := asInt64MapGo(resResp, "httpStatus")
+				cd, hasCd := asStrMapGo(resResp, "code")
+				opaque404 = hasSt && st == 404 && (!hasCd || cd == "" || cd == "recovery_not_found")
+			}
+			delivState = "none"
+			budgetAction = "keep_locked"
+		} else if priorState == "settled" || confRec {
+			receiptFirst = true
+			laterUncertain := false
+			verifiedDeliv200 := false
+			if resResp != nil {
+				te, hasTe := asStrMapGo(resResp, "transportError")
+				st, hasSt := asInt64MapGo(resResp, "httpStatus")
+				cd, _ := asStrMapGo(resResp, "code")
+				rsn, _ := asStrMapGo(resResp, "reason")
+				if (hasTe && te != "") ||
+					(hasSt && (st == 404 || st == 410 || st == 503 || st == 502 || st == 500)) ||
+					cd == "payment_unknown" || rsn == "retention_expired" {
+					laterUncertain = true
+				}
+				qEp, hasQEp := asStrMapGo(resResp, "queriedEndpoint")
+				authed, _ := asBoolMapGo(resResp, "authenticatedForCaller")
+				rPid, _ := asStrMapGo(resResp, "paymentIdentifier")
+				rReq, _ := asStrMapGo(resResp, "requestDigest")
+				rAuth, hasRAuth := asStrMapGo(resResp, "authorizationDigest")
+				rawRA, existsRA := resResp["authorizationDigest"]
+				authOk := !existsRA || rawRA == nil || (hasRAuth && rAuth == authDig)
+				codeOk := cd == "" || cd == "stored_answer"
+				rsnOk := rsn == "" || rsn == "stored_answer" || rsn == "replayed_stored_artifact"
+				if (!hasTe || te == "") && hasQEp && strings.TrimSpace(qEp) == strings.TrimSpace(resEp) &&
+					authed && rPid == payID && rReq == reqDig && authOk && hasSt && st == 200 && codeOk && rsnOk {
+					verifiedDeliv200 = true
+				}
+			}
+			downgradePrev = laterUncertain
+			verdict = "settled"
+			if verifiedDeliv200 {
+				delivState = "delivered"
+			} else {
+				delivState = "delivery_unavailable"
+			}
+			budgetAction = "keep_accounted_spend_once"
+			spendCount = 1
+		} else {
+			resVerdict := ""
+			resDeliv := "unknown"
+			if resResp != nil {
+				qEp, hasQEp := asStrMapGo(resResp, "queriedEndpoint")
+				te, hasTe := asStrMapGo(resResp, "transportError")
+				authed, _ := asBoolMapGo(resResp, "authenticatedForCaller")
+				st, hasSt := asInt64MapGo(resResp, "httpStatus")
+				cd, _ := asStrMapGo(resResp, "code")
+				rsn, _ := asStrMapGo(resResp, "reason")
+				rPid, _ := asStrMapGo(resResp, "paymentIdentifier")
+				rReq, _ := asStrMapGo(resResp, "requestDigest")
+				rAuth, hasRAuth := asStrMapGo(resResp, "authorizationDigest")
+				rawRA, existsRA := resResp["authorizationDigest"]
+				epMatch := hasQEp && strings.TrimSpace(qEp) == strings.TrimSpace(resEp)
+				bindMatch := rPid == payID && rReq == reqDig && (!existsRA || rawRA == nil || (hasRAuth && rAuth == authDig))
+
+				if !epMatch || (hasTe && te != "") || !authed {
+					resVerdict = "could_not_check"
+				} else if hasSt && (st == 404 || st == 410 || st == 402 || st == 500 || st == 502 || st == 503) {
+					resVerdict = "could_not_check"
+				} else if hasSt && st == 409 && (cd == "payment_unknown" || cd == "payment_in_use" || cd == "operation_in_flight" ||
+					rsn == "retention_expired" || rsn == "settlement_unclear" || rsn == "used_on_chain") {
+					resVerdict = "could_not_check"
+				} else if !bindMatch {
+					resVerdict = "could_not_check"
+				} else if hasSt && st == 200 && (cd == "" || cd == "stored_answer") &&
+					(rsn == "" || rsn == "stored_answer" || rsn == "replayed_stored_artifact") {
+					resVerdict = "settled"
+					resDeliv = "delivered"
+				} else if hasSt && st == 409 && (cd == "already_paid" || cd == "payment_already_used") {
+					resVerdict = "settled"
+					resDeliv = "delivery_unavailable"
+				} else if hasSt && st == 202 && cd == "reconciliationRequired" {
+					resVerdict = "settled"
+					resDeliv = "reconciliation_required"
+				} else {
+					resVerdict = "could_not_check"
+				}
+			}
+
+			chainVerdict := ""
+			if rawFx, exists := g["eip3009Fixture"]; exists && rawFx != nil {
+				rawBound, hasBound := g["boundAuthorization"]
+				if !hasBound || rawBound == nil {
+					chainVerdict = "could_not_check"
+				} else {
+					bBytes, err1 := json.Marshal(rawBound)
+					fBytes, err2 := json.Marshal(rawFx)
+					var boundAuth v6Eip3009Authorization
+					var fx v6Eip3009Fixture
+					if err1 != nil || err2 != nil || json.Unmarshal(bBytes, &boundAuth) != nil || json.Unmarshal(fBytes, &fx) != nil {
+						t.Fatalf("clientLedger %s failed to decode boundAuthorization/eip3009Fixture", sc.ID)
+					}
+					if !verifyReservationAuthorizationAssociationV6Go(boundAuth, fx.Authorization) {
+						chainVerdict = "could_not_check"
+					} else {
+						dec := evaluateEip3009V6Go(fx)
+						if dec.SettlementState == "confirmed_settled" {
+							chainVerdict = "settled"
+						} else if dec.EligibleForRelease && (dec.SettlementState == "confirmed_unused_expired" || dec.SettlementState == "confirmed_canceled") {
+							chainVerdict = "proven_not_settled"
+						} else {
+							chainVerdict = "could_not_check"
+						}
+					}
+				}
+			}
+
+			if resVerdict == "settled" && chainVerdict == "proven_not_settled" {
+				verdict, delivState, budgetAction, budgetReleased, spendCount = "could_not_check", "unknown", "keep_locked", false, 0
+			} else if chainVerdict == "proven_not_settled" {
+				verdict, delivState, budgetAction, budgetReleased, spendCount = "proven_not_settled", "none", "release_reservation", true, 0
+			} else if chainVerdict == "settled" || resVerdict == "settled" {
+				verdict, budgetAction, budgetReleased, spendCount = "settled", "convert_to_spend_once", false, 1
+				if resVerdict == "settled" {
+					delivState = resDeliv
+				} else {
+					delivState = "delivery_unavailable"
+				}
+			}
+		}
+
+		if w, ok := asBoolMapGo(e, "transmissionPermitted"); ok && txPermitted != w {
+			t.Fatalf("clientLedger %s transmissionPermitted: got %v want %v", sc.ID, txPermitted, w)
+		}
+		if w, ok := asBoolMapGo(e, "receiptFirstApplied"); ok && receiptFirst != w {
+			t.Fatalf("clientLedger %s receiptFirstApplied: got %v want %v", sc.ID, receiptFirst, w)
+		}
+		if w, ok := asBoolMapGo(e, "downgradePrevented"); ok && downgradePrev != w {
+			t.Fatalf("clientLedger %s downgradePrevented: got %v want %v", sc.ID, downgradePrev, w)
+		}
+		if w, ok := asBoolMapGo(e, "opaque404Preserved"); ok && opaque404 != w {
+			t.Fatalf("clientLedger %s opaque404Preserved: got %v want %v", sc.ID, opaque404, w)
+		}
+		if w, ok := asStrMapGo(e, "settlementVerdict"); ok && verdict != w {
+			t.Fatalf("clientLedger %s settlementVerdict: got %q want %q", sc.ID, verdict, w)
+		}
+		if w, ok := asStrMapGo(e, "deliveryState"); ok && delivState != w {
+			t.Fatalf("clientLedger %s deliveryState: got %q want %q", sc.ID, delivState, w)
+		}
+		if w, ok := asStrMapGo(e, "budgetAction"); ok && budgetAction != w {
+			t.Fatalf("clientLedger %s budgetAction: got %q want %q", sc.ID, budgetAction, w)
+		}
+		if w, ok := asBoolMapGo(e, "budgetHeadroomReleased"); ok && budgetReleased != w {
+			t.Fatalf("clientLedger %s budgetHeadroomReleased: got %v want %v", sc.ID, budgetReleased, w)
+		}
+		if w, ok := asInt64MapGo(e, "accountedSpendCount"); ok && spendCount != w {
+			t.Fatalf("clientLedger %s accountedSpendCount: got %d want %d", sc.ID, spendCount, w)
+		}
+		if w, ok := asBoolMapGo(e, "autoRepayAllowed"); ok && w {
+			t.Fatalf("clientLedger %s autoRepayAllowed must always be false", sc.ID)
+		}
+		if w, ok := asBoolMapGo(e, "freshAuthorizationAllowed"); ok && w {
+			t.Fatalf("clientLedger %s freshAuthorizationAllowed must always be false", sc.ID)
+		}
+		if w, ok := asBoolMapGo(e, "duplicateExecutionAllowed"); ok && w {
+			t.Fatalf("clientLedger %s duplicateExecutionAllowed must always be false", sc.ID)
+		}
+	}
+
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
 	fzdlDir := filepath.Join(specDir, "evidence", "fzdl-v2-2026-12-22")
 	var manifest struct {
@@ -3564,5 +4000,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 22 durable recheck/tombstone/retention cases, 20 per-verdict evidence grading/reset cases, 17 HTTP/MCP/MPP/A2A transport parity cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), and FZDL v2 offline evidence checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 28 client recovery ledger cases, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
 }

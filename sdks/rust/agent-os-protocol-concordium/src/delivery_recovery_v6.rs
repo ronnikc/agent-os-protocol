@@ -1721,6 +1721,148 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         if let Some(w) = e.get("claimedUsed").and_then(|v| v.as_bool()) { assert_eq!(claimed_used, w, "fizzlRet {}", id); }
         if let Some(w) = e.get("newChallengeIssued").and_then(|v| v.as_bool()) { assert!(!w, "fizzlRet {}", id); }
     }
+    let f3_cases = pack["durableRecoveryLifecycle"]["fizzlThreeStageRetentionCases"].as_array().unwrap();
+    assert_eq!(f3_cases.len(), 19);
+    for sc in f3_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+        let profile_mode = g.get("profileMode").and_then(|v| v.as_str()).unwrap_or("fizzl-three-stage-409");
+        let net_fam = g.get("networkFamily").and_then(|v| v.as_str()).unwrap_or("");
+        let has_id_opt = g.get("hasPaymentIdentifier").and_then(|v| v.as_bool());
+        let has_id = has_id_opt == Some(true);
+        let same_req = g.get("sameRequestBinding").and_then(|v| v.as_bool()).unwrap_or(true);
+
+        let mut used_win_valid = true;
+        let used_payment_win = match g.get("usedPaymentRetentionSec") {
+            None | Some(Value::Null) => 604800i64,
+            Some(v) => match v.as_i64() {
+                Some(n) if n > 0 => n,
+                _ => { used_win_valid = false; 604800 }
+            },
+        };
+        let mut id_ans_win_valid = true;
+        let (payment_id_win, answer_win) = if has_id {
+            let pw = match g.get("paymentIdRetentionSec") {
+                None | Some(Value::Null) => 604800i64,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n >= 0 => n,
+                    _ => { id_ans_win_valid = false; 604800 }
+                },
+            };
+            let aw = match g.get("answerRetentionSec") {
+                None | Some(Value::Null) => 86400i64,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n >= 0 => n,
+                    _ => { id_ans_win_valid = false; 86400 }
+                },
+            };
+            (pw, aw)
+        } else {
+            (0i64, 0i64)
+        };
+        let ret_hdr = format!("used-payment={}, payment-id={}, answer={}", used_payment_win, payment_id_win, answer_win);
+
+        let used_opt = g.get("usedAtSec").and_then(|v| v.as_i64()).filter(|&x| x > 0);
+        let obs_opt = g.get("observedAtSec").and_then(|v| v.as_i64()).filter(|&x| x > 0);
+        let has_vb_raw = g.get("validBeforeSec").map(|v| !v.is_null()).unwrap_or(false);
+        let vb_opt = g.get("validBeforeSec").and_then(|v| v.as_i64()).filter(|&x| x > 0);
+        let has_ans_raw = g.get("answerStoredAtSec").map(|v| !v.is_null()).unwrap_or(false);
+        let ans_stored_opt = if has_ans_raw {
+            g.get("answerStoredAtSec").and_then(|v| v.as_i64()).filter(|&x| x > 0)
+        } else {
+            used_opt
+        };
+        let has_id_raw = g.get("paymentIdStoredAtSec").map(|v| !v.is_null()).unwrap_or(false);
+        let id_stored_opt = if has_id_raw {
+            g.get("paymentIdStoredAtSec").and_then(|v| v.as_i64()).filter(|&x| x > 0)
+        } else {
+            used_opt
+        };
+
+        let chron_valid = (profile_mode == "fizzl-three-stage-409" || profile_mode == "agent-os-202-reconciliation")
+            && (net_fam == "evm" || net_fam == "concordium")
+            && has_id_opt.is_some()
+            && used_win_valid
+            && id_ans_win_valid
+            && !(has_id && (answer_win > payment_id_win || payment_id_win > used_payment_win))
+            && used_opt.is_some()
+            && obs_opt.is_some()
+            && (!has_vb_raw || vb_opt.is_some())
+            && (!has_ans_raw || ans_stored_opt.is_some())
+            && (!has_id_raw || id_stored_opt.is_some())
+            && match (used_opt, obs_opt) {
+                (Some(u), Some(o)) => u <= o,
+                _ => false,
+            }
+            && match (ans_stored_opt, used_opt, obs_opt) {
+                (Some(a), Some(u), Some(o)) => a >= u && a <= o,
+                _ => true,
+            }
+            && match (id_stored_opt, used_opt, obs_opt) {
+                (Some(p), Some(u), Some(o)) => p <= u && p <= o,
+                _ => true,
+            };
+
+        let (ans_exp, id_exp, used_start, used_exp, ans_ret, id_ret, used_ret, status, code, reason, verdict, deliv_avail) =
+            if !chron_valid {
+                (None, None, None, None, false, false, false, 409i64, Some("payment_unknown"), "invalid_retention_chronology", "could_not_check", false)
+            } else {
+                let u = used_opt.unwrap();
+                let o = obs_opt.unwrap();
+                let u_start = if net_fam == "evm" {
+                    vb_opt.map(|vb| u.max(vb)).unwrap_or(u)
+                } else {
+                    u
+                };
+                let u_exp = u_start + used_payment_win;
+                let a_exp = if has_id { Some(ans_stored_opt.unwrap() + answer_win) } else { None };
+                let p_exp = if has_id { Some(id_stored_opt.unwrap() + payment_id_win) } else { None };
+                let u_ret = o <= u_exp;
+                let p_ret = has_id && p_exp.map(|pe| o <= pe).unwrap_or(false);
+                let a_ret = has_id && u_ret && p_ret && a_exp.map(|ae| o <= ae).unwrap_or(false);
+
+                if !u_ret {
+                    (a_exp, p_exp, Some(u_start), Some(u_exp), false, false, false, 409, Some("payment_unknown"), "retention_expired", "could_not_check", false)
+                } else if !same_req {
+                    if p_ret {
+                        (a_exp, p_exp, Some(u_start), Some(u_exp), a_ret, true, true, 409, Some("request_mismatch"), "request_mismatch", "settled", false)
+                    } else {
+                        (a_exp, p_exp, Some(u_start), Some(u_exp), false, false, true, 409, Some("payment_already_used"), "payment_already_used", "settled", false)
+                    }
+                } else if !has_id {
+                    (None, None, Some(u_start), Some(u_exp), false, false, true, 409, Some("payment_already_used"), "payment_already_used", "settled", false)
+                } else if a_ret {
+                    (a_exp, p_exp, Some(u_start), Some(u_exp), true, true, true, 200, None, "stored_answer", "settled", true)
+                } else if profile_mode == "agent-os-202-reconciliation" {
+                    (a_exp, p_exp, Some(u_start), Some(u_exp), false, p_ret, true, 202, Some("reconciliationRequired"), "artifact_cache_expired", "settled", false)
+                } else if p_ret {
+                    (a_exp, p_exp, Some(u_start), Some(u_exp), false, true, true, 409, Some("already_paid"), "answer_retention_expired", "settled", false)
+                } else {
+                    (a_exp, p_exp, Some(u_start), Some(u_exp), false, false, true, 409, Some("payment_already_used"), "identifier_retention_expired_payment_retained", "settled", false)
+                }
+            };
+
+        let want_chron = e.get("chronologyValid").and_then(|v| v.as_bool()).unwrap_or(true);
+        assert_eq!(chron_valid, want_chron, "fizzl3Stage {} chronologyValid", id);
+        if let Some(w) = e.get("retentionHeader").and_then(|v| v.as_str()) { assert_eq!(ret_hdr, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("answerExpiresAtSec").and_then(|v| v.as_i64()) { assert_eq!(ans_exp, Some(w), "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("paymentIdExpiresAtSec").and_then(|v| v.as_i64()) { assert_eq!(id_exp, Some(w), "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("usedPaymentStartSec").and_then(|v| v.as_i64()) { assert_eq!(used_start, Some(w), "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("usedPaymentExpiresAtSec").and_then(|v| v.as_i64()) { assert_eq!(used_exp, Some(w), "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("answerRetained").and_then(|v| v.as_bool()) { assert_eq!(ans_ret, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("identifierRetained").and_then(|v| v.as_bool()) { assert_eq!(id_ret, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("usedPaymentRetained").and_then(|v| v.as_bool()) { assert_eq!(used_ret, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("status").and_then(|v| v.as_i64()) { assert_eq!(status, w, "fizzl3Stage {}", id); }
+        if let Some(raw_code) = e.get("code") {
+            if raw_code.is_null() { assert!(code.is_none(), "fizzl3Stage {} code", id); }
+            else { assert_eq!(code, raw_code.as_str(), "fizzl3Stage {} code", id); }
+        }
+        if let Some(w) = e.get("reason").and_then(|v| v.as_str()) { assert_eq!(reason, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("settlementVerdict").and_then(|v| v.as_str()) { assert_eq!(verdict, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("deliveryAvailable").and_then(|v| v.as_bool()) { assert_eq!(deliv_avail, w, "fizzl3Stage {}", id); }
+        if let Some(w) = e.get("newChallengeIssued").and_then(|v| v.as_bool()) { assert!(!w, "fizzl3Stage {}", id); }
+    }
 
     // 6g. Per-verdict evidence grading (29) & definition-change/isolation reset (10) in Rust
     let parse_iso_utc_key = |s: &str| -> Option<(String, u32)> {
@@ -2547,6 +2689,230 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         "vendorProfileIdImplied",
     ] {
         assert_eq!(live_manifest["claimSeparation"][false_flag].as_bool(), Some(false));
+    }
+
+    // 6m. Proposed client-side durable recovery ledger profile (28 portable state-transition & negative-control cases) in Rust
+    let is_trusted_resolver_endpoint = |s: &str| -> bool {
+        let t = s.trim();
+        if let Some(rest) = t.strip_prefix("https://") {
+            return rest.len() >= 2
+                && !rest.chars().any(|c| c.is_whitespace())
+                && !matches!(rest.as_bytes()[0], b'/' | b'$' | b'.' | b'?' | b'#');
+        }
+        if let Some(rest) = t.strip_prefix("http://127.0.0.1").or_else(|| t.strip_prefix("http://localhost")) {
+            if rest.starts_with('/') {
+                return !rest.chars().any(|c| c.is_whitespace());
+            }
+            if let Some(after_colon) = rest.strip_prefix(':') {
+                if let Some(slash_idx) = after_colon.find('/') {
+                    let port = &after_colon[..slash_idx];
+                    let path = &after_colon[slash_idx..];
+                    return !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && !path.chars().any(|c| c.is_whitespace());
+                }
+            }
+        }
+        false
+    };
+    let is_pos_int_str = |s: &str| -> bool {
+        let t = s.trim();
+        !t.is_empty()
+            && (b'1'..=b'9').contains(&t.as_bytes()[0])
+            && t.bytes().all(|b| b.is_ascii_digit())
+    };
+    let cl_prof = &pack["clientRecoveryLedgerProfile"];
+    assert_eq!(cl_prof["executionMode"].as_str(), Some("synthetic-model"));
+    let cl_cases = cl_prof["cases"].as_array().unwrap();
+    assert_eq!(cl_cases.len(), 28);
+    for sc in cl_cases {
+        let id = sc["id"].as_str().unwrap();
+        let g = &sc["given"];
+        let e = &sc["expect"];
+
+        let pre_persist = g.get("preTransmitPersisted").and_then(|v| v.as_bool()) == Some(true);
+        let rec_id = g.get("recoveryIdentity").and_then(|v| v.as_str()).unwrap_or("");
+        let pay_id = g.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
+        let req_dig = g.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let auth_dig = g.get("authorizationDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let amt_str = g.get("reservedAmountMicroUnits").and_then(|v| v.as_str()).unwrap_or("");
+        let res_ep = g.get("resolverEndpoint").and_then(|v| v.as_str()).unwrap_or("");
+        let prior_state = g.get("priorLedgerState").and_then(|v| v.as_str()).unwrap_or("");
+        let conf_rec = g.get("confirmedReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
+        let caller_ent = g.get("callerEntitled").and_then(|v| v.as_bool());
+        let res_resp = g.get("resolverResponse").filter(|v| v.is_object());
+
+        let pre_complete = pre_persist
+            && !rec_id.trim().is_empty()
+            && is_valid_payment_id_v6(pay_id)
+            && is_sha_digest(req_dig)
+            && is_sha_digest(auth_dig)
+            && is_pos_int_str(amt_str)
+            && is_trusted_resolver_endpoint(res_ep);
+
+        let mut tx_permitted = true;
+        let mut receipt_first = false;
+        let mut downgrade_prev = false;
+        let mut opaque_404 = false;
+        let mut verdict = "could_not_check";
+        let mut deliv_state = "unknown";
+        let mut budget_action = "keep_locked";
+        let mut budget_released = false;
+        let mut spend_count = 0i64;
+
+        if !pre_complete {
+            tx_permitted = false;
+            deliv_state = "none";
+            budget_action = "reject_unpersisted";
+        } else if caller_ent == Some(false) {
+            if let Some(r) = res_resp {
+                let st = r.get("httpStatus").and_then(|v| v.as_i64());
+                let cd = r.get("code").and_then(|v| v.as_str());
+                opaque_404 = st == Some(404) && matches!(cd, None | Some("") | Some("recovery_not_found"));
+            }
+            deliv_state = "none";
+            budget_action = "keep_locked";
+        } else if prior_state == "settled" || conf_rec {
+            receipt_first = true;
+            let mut later_uncertain = false;
+            let mut verified_deliv_200 = false;
+            if let Some(r) = res_resp {
+                let te = r.get("transportError").and_then(|v| v.as_str()).unwrap_or("");
+                let st = r.get("httpStatus").and_then(|v| v.as_i64());
+                let cd = r.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let rsn = r.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                if !te.is_empty()
+                    || matches!(st, Some(404) | Some(410) | Some(503) | Some(502) | Some(500))
+                    || cd == "payment_unknown"
+                    || rsn == "retention_expired"
+                {
+                    later_uncertain = true;
+                }
+                let q_ep = r.get("queriedEndpoint").and_then(|v| v.as_str()).unwrap_or("");
+                let authed = r.get("authenticatedForCaller").and_then(|v| v.as_bool()) == Some(true);
+                let r_pid = r.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
+                let r_req = r.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
+                let r_auth_ok = match r.get("authorizationDigest") {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.as_str() == Some(auth_dig),
+                };
+                if te.is_empty()
+                    && q_ep.trim() == res_ep.trim()
+                    && authed
+                    && r_pid == pay_id
+                    && r_req == req_dig
+                    && r_auth_ok
+                    && st == Some(200)
+                    && matches!(cd, "" | "stored_answer")
+                    && matches!(rsn, "" | "stored_answer" | "replayed_stored_artifact")
+                {
+                    verified_deliv_200 = true;
+                }
+            }
+            downgrade_prev = later_uncertain;
+            verdict = "settled";
+            deliv_state = if verified_deliv_200 { "delivered" } else { "delivery_unavailable" };
+            budget_action = "keep_accounted_spend_once";
+            spend_count = 1;
+        } else {
+            let mut res_verdict: Option<&'static str> = None;
+            let mut res_deliv = "unknown";
+            if let Some(r) = res_resp {
+                let q_ep = r.get("queriedEndpoint").and_then(|v| v.as_str()).unwrap_or("");
+                let te = r.get("transportError").and_then(|v| v.as_str()).unwrap_or("");
+                let authed = r.get("authenticatedForCaller").and_then(|v| v.as_bool()) == Some(true);
+                let st = r.get("httpStatus").and_then(|v| v.as_i64());
+                let cd = r.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let rsn = r.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                let r_pid = r.get("paymentIdentifier").and_then(|v| v.as_str()).unwrap_or("");
+                let r_req = r.get("requestDigest").and_then(|v| v.as_str()).unwrap_or("");
+                let r_auth_ok = match r.get("authorizationDigest") {
+                    None | Some(Value::Null) => true,
+                    Some(v) => v.as_str() == Some(auth_dig),
+                };
+                let ep_match = q_ep.trim() == res_ep.trim();
+                let bind_match = r_pid == pay_id && r_req == req_dig && r_auth_ok;
+
+                if !ep_match || !te.is_empty() || !authed {
+                    res_verdict = Some("could_not_check");
+                } else if matches!(st, Some(404) | Some(410) | Some(402) | Some(500) | Some(502) | Some(503)) {
+                    res_verdict = Some("could_not_check");
+                } else if st == Some(409)
+                    && (matches!(cd, "payment_unknown" | "payment_in_use" | "operation_in_flight")
+                        || matches!(rsn, "retention_expired" | "settlement_unclear" | "used_on_chain"))
+                {
+                    res_verdict = Some("could_not_check");
+                } else if !bind_match {
+                    res_verdict = Some("could_not_check");
+                } else if st == Some(200)
+                    && matches!(cd, "" | "stored_answer")
+                    && matches!(rsn, "" | "stored_answer" | "replayed_stored_artifact")
+                {
+                    res_verdict = Some("settled");
+                    res_deliv = "delivered";
+                } else if st == Some(409) && matches!(cd, "already_paid" | "payment_already_used") {
+                    res_verdict = Some("settled");
+                    res_deliv = "delivery_unavailable";
+                } else if st == Some(202) && cd == "reconciliationRequired" {
+                    res_verdict = Some("settled");
+                    res_deliv = "reconciliation_required";
+                } else {
+                    res_verdict = Some("could_not_check");
+                }
+            }
+
+            let mut chain_verdict: Option<&'static str> = None;
+            if let Some(fx) = g.get("eip3009Fixture").filter(|v| v.is_object()) {
+                let bound = g.get("boundAuthorization").filter(|v| v.is_object());
+                if bound.map(|b| verify_reservation_authorization_association_v6(b, &fx["authorization"])).unwrap_or(false) {
+                    let dec = evaluate_eip3009_v6(fx);
+                    if dec.settlement_state == "confirmed_settled" {
+                        chain_verdict = Some("settled");
+                    } else if dec.eligible_for_release
+                        && matches!(dec.settlement_state, "confirmed_unused_expired" | "confirmed_canceled")
+                    {
+                        chain_verdict = Some("proven_not_settled");
+                    } else {
+                        chain_verdict = Some("could_not_check");
+                    }
+                } else {
+                    chain_verdict = Some("could_not_check");
+                }
+            }
+
+            if res_verdict == Some("settled") && chain_verdict == Some("proven_not_settled") {
+                verdict = "could_not_check";
+                deliv_state = "unknown";
+                budget_action = "keep_locked";
+                budget_released = false;
+                spend_count = 0;
+            } else if chain_verdict == Some("proven_not_settled") {
+                verdict = "proven_not_settled";
+                deliv_state = "none";
+                budget_action = "release_reservation";
+                budget_released = true;
+                spend_count = 0;
+            } else if chain_verdict == Some("settled") || res_verdict == Some("settled") {
+                verdict = "settled";
+                deliv_state = if res_verdict == Some("settled") { res_deliv } else { "delivery_unavailable" };
+                budget_action = "convert_to_spend_once";
+                budget_released = false;
+                spend_count = 1;
+            }
+        }
+
+        if let Some(w) = e.get("transmissionPermitted").and_then(|v| v.as_bool()) { assert_eq!(tx_permitted, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("receiptFirstApplied").and_then(|v| v.as_bool()) { assert_eq!(receipt_first, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("downgradePrevented").and_then(|v| v.as_bool()) { assert_eq!(downgrade_prev, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("opaque404Preserved").and_then(|v| v.as_bool()) { assert_eq!(opaque_404, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("settlementVerdict").and_then(|v| v.as_str()) { assert_eq!(verdict, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("deliveryState").and_then(|v| v.as_str()) { assert_eq!(deliv_state, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("budgetAction").and_then(|v| v.as_str()) { assert_eq!(budget_action, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("budgetHeadroomReleased").and_then(|v| v.as_bool()) { assert_eq!(budget_released, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("accountedSpendCount").and_then(|v| v.as_i64()) { assert_eq!(spend_count, w, "clientLedger {}", id); }
+        if let Some(w) = e.get("autoRepayAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
+        if let Some(w) = e.get("freshAuthorizationAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
+        if let Some(w) = e.get("duplicateExecutionAllowed").and_then(|v| v.as_bool()) { assert!(!w, "clientLedger {}", id); }
     }
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification

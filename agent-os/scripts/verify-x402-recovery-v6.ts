@@ -28,13 +28,16 @@ import {
   computeNextRetryTime,
   computeRequestBinding,
   createEmptyCounters,
+  DurableClientRecoveryLedger,
   DurableV6Journal,
   evaluateBranchMarginPolicy,
+  evaluateClientRecoveryLedgerTransition,
   evaluateConcordiumPreFinality402Exception,
   evaluateDualRetentionWindow,
   evaluateEip3009Uncertainty,
   evaluateExpiredUnknownTombstone,
   evaluateFizzlRetentionProfile,
+  evaluateFizzlThreeStageRetention,
   evaluateHederaMirrorCoverage,
   evaluatePointerResolutionDeadline,
   evaluateProfileVersionChange,
@@ -53,6 +56,7 @@ import {
   V6ReferenceMerchant,
   verifyProfileDeclaration,
   verifyVersionedRailPolicy,
+  type ClientLedgerTransitionInput,
   type ConformanceRowResult,
   type DeclaredProfile,
   type Eip3009Fixture,
@@ -234,6 +238,11 @@ interface V6Pack {
       given: Record<string, unknown>;
       expect: Record<string, unknown>;
     }>;
+    fizzlThreeStageRetentionCases: Array<{
+      id: string;
+      given: Record<string, unknown>;
+      expect: Record<string, unknown>;
+    }>;
   };
   perVerdictEvidenceGrading: {
     status: string;
@@ -270,6 +279,14 @@ interface V6Pack {
       expect: Record<string, unknown>;
     }>;
   };
+  clientRecoveryLedgerProfile: {
+    status: string;
+    cases: Array<{
+      id: string;
+      given: ClientLedgerTransitionInput;
+      expect: Record<string, unknown>;
+    }>;
+  };
 }
 
 const pack = JSON.parse(readSpecUtf8Lf('x402-delivery-recovery-4774-v6.json')) as V6Pack;
@@ -288,11 +305,13 @@ assert.equal(pack.durableRecoveryLifecycle.provisionalRecheckCases.length, 12, '
 assert.equal(pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length, 4, 'Expected 4 expired_unknown tombstone cases');
 assert.equal(pack.durableRecoveryLifecycle.dualRetentionCases.length, 6, 'Expected 6 dual retention window cases');
 assert.equal(pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length, 14, 'Expected 14 Fizzl declared retention profile cases');
+assert.equal(pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length, 19, 'Expected 19 Fizzl three-stage retention & generic 202 cases');
 assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 29, 'Expected 29 per-verdict evidence grading cases');
 assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 10, 'Expected 10 verdict definition change reset cases');
 assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
 assert.equal(pack.transportParityScenarios.cases.length, 31, 'Expected 31 transport parity cases (HTTP/MCP/MPP/A2A)');
 assert.equal(pack.concordiumPreFinality402Exception.cases.length, 16, 'Expected 16 Concordium pre-finality 402 exception cases');
+assert.equal(pack.clientRecoveryLedgerProfile.cases.length, 28, 'Expected 28 client-side durable recovery ledger cases');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -510,6 +529,49 @@ function runChildProcessReload(
   const out = execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 20000 });
   const parsed = JSON.parse(out.trim());
   assert.notEqual(parsed.pid, process.pid, 'Restart check MUST execute in an independent child OS process');
+  return parsed;
+}
+
+function runChildClientLedgerReload(
+  ledgerPath: string,
+  paymentId: string,
+  probePayload: {
+    resolverResponse?: ClientLedgerTransitionInput['resolverResponse'];
+    eip3009Fixture?: Eip3009Fixture | null;
+    validBeforeExpiredByClockOnly?: boolean;
+    nowSec?: number;
+  },
+): {
+  pid: number;
+  result: ReturnType<typeof evaluateClientRecoveryLedgerTransition>;
+  entry: {
+    state: string;
+    deliveryState: string;
+    budgetState: string;
+    accountedSpendCount: number;
+    reconciliationCount: number;
+  };
+  budget: { total: string; locked: string; spent: string; available: string };
+} {
+  const probePath = join(TEMP_ROOT, `client-probe-${++journalSeq}.json`);
+  writeFileSync(probePath, JSON.stringify(probePayload), 'utf8');
+  const out = execFileSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      ENGINE_SCRIPT_PATH,
+      '--reload-client-ledger',
+      ledgerPath,
+      '--payment-id',
+      paymentId,
+      '--probe-json',
+      probePath,
+    ],
+    { encoding: 'utf8', timeout: 20000 },
+  );
+  const parsed = JSON.parse(out.trim());
+  assert.notEqual(parsed.pid, process.pid, 'Client ledger restart MUST execute in an independent child OS process');
   return parsed;
 }
 
@@ -3536,6 +3598,34 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         durDisc.push(`Fizzl declared retention ${sc.id} mismatch: ${JSON.stringify(res)}`);
       }
     }
+    for (const sc of drl.fizzlThreeStageRetentionCases) {
+      const res = evaluateFizzlThreeStageRetention(
+        sc.given as unknown as Parameters<typeof evaluateFizzlThreeStageRetention>[0],
+      );
+      const e = sc.expect;
+      const wantChron = e.chronologyValid !== undefined ? Boolean(e.chronologyValid) : true;
+      if (
+        res.chronologyValid !== wantChron ||
+        (res.chronologyValid ? res.errors.length !== 0 : res.errors.length === 0) ||
+        res.newChallengeIssued !== false ||
+        (e.retentionHeader !== undefined && res.retentionHeader !== e.retentionHeader) ||
+        (e.answerExpiresAtSec !== undefined && res.answerExpiresAtSec !== e.answerExpiresAtSec) ||
+        (e.paymentIdExpiresAtSec !== undefined && res.paymentIdExpiresAtSec !== e.paymentIdExpiresAtSec) ||
+        (e.usedPaymentStartSec !== undefined && res.usedPaymentStartSec !== e.usedPaymentStartSec) ||
+        (e.usedPaymentExpiresAtSec !== undefined && res.usedPaymentExpiresAtSec !== e.usedPaymentExpiresAtSec) ||
+        (e.answerRetained !== undefined && res.answerRetained !== e.answerRetained) ||
+        (e.identifierRetained !== undefined && res.identifierRetained !== e.identifierRetained) ||
+        (e.usedPaymentRetained !== undefined && res.usedPaymentRetained !== e.usedPaymentRetained) ||
+        (e.status !== undefined && res.status !== e.status) ||
+        (e.code !== undefined && res.code !== e.code) ||
+        (e.reason !== undefined && res.reason !== e.reason) ||
+        (e.settlementVerdict !== undefined && res.settlementVerdict !== e.settlementVerdict) ||
+        (e.deliveryAvailable !== undefined && res.deliveryAvailable !== e.deliveryAvailable) ||
+        (e.newChallengeIssued !== undefined && res.newChallengeIssued !== e.newChallengeIssued)
+      ) {
+        durDisc.push(`Fizzl 3-stage retention ${sc.id} mismatch: ${JSON.stringify(res)}`);
+      }
+    }
     // Real durable disk-journal regression: 24h answer expiry vs 7d used-payment retention + tombstone persistence across reload!
     {
       const jRet = createTempJournal({ chainTimeSec: 1800000000, serverTimeSec: 1800000000 });
@@ -3628,7 +3718,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.durable-recheck-tombstone-and-dual-retention',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6-fizzl-14',
+        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6-fizzl-14-3stage-19',
         responseSequence: ['200', '202', '409', '409'],
         typedErrors: ['artifact_cache_expired', 'payment_already_used', 'payment_retention_expired_unknown'],
         retryDelays: [],
@@ -3727,6 +3817,278 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         counters: createEmptyCounters({ settlementAttempts: 0, settlements: 0, buyerDebits: 0, signatures: 0, retries: 0 }),
         outcome: tpParDisc.length === 0 ? 'pass' : 'fail',
         discrepancies: tpParDisc,
+      }),
+    );
+
+    // Subcase N (Client-side durable recovery ledger profile: 24 portable vectors + real child-process restarts + concurrent retries)
+    const clDisc: string[] = [];
+    for (const sc of pack.clientRecoveryLedgerProfile.cases) {
+      const res = evaluateClientRecoveryLedgerTransition(sc.given);
+      const e = sc.expect;
+      if (
+        res.autoRepayAllowed !== false ||
+        res.freshAuthorizationAllowed !== false ||
+        res.duplicateExecutionAllowed !== false ||
+        (e.transmissionPermitted !== undefined && res.transmissionPermitted !== e.transmissionPermitted) ||
+        (e.receiptFirstApplied !== undefined && res.receiptFirstApplied !== e.receiptFirstApplied) ||
+        (e.downgradePrevented !== undefined && res.downgradePrevented !== e.downgradePrevented) ||
+        (e.opaque404Preserved !== undefined && res.opaque404Preserved !== e.opaque404Preserved) ||
+        (e.settlementVerdict !== undefined && res.settlementVerdict !== e.settlementVerdict) ||
+        (e.deliveryState !== undefined && res.deliveryState !== e.deliveryState) ||
+        (e.budgetAction !== undefined && res.budgetAction !== e.budgetAction) ||
+        (e.budgetHeadroomReleased !== undefined && res.budgetHeadroomReleased !== e.budgetHeadroomReleased) ||
+        (e.accountedSpendCount !== undefined && res.accountedSpendCount !== e.accountedSpendCount) ||
+        (e.autoRepayAllowed !== undefined && res.autoRepayAllowed !== e.autoRepayAllowed) ||
+        (e.freshAuthorizationAllowed !== undefined && res.freshAuthorizationAllowed !== e.freshAuthorizationAllowed) ||
+        (e.duplicateExecutionAllowed !== undefined && res.duplicateExecutionAllowed !== e.duplicateExecutionAllowed)
+      ) {
+        clDisc.push(`Client recovery ledger ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`);
+      }
+    }
+
+    // Real independent child-process OS restarts on disk-persisted DurableClientRecoveryLedger
+    {
+      const ledgerPath = join(TEMP_ROOT, `client-ledger-${++journalSeq}.json`);
+      const ledger = new DurableClientRecoveryLedger(ledgerPath, '100000');
+      const pid1 = 'pay_v6_client_restart_001';
+      const pid2 = 'pay_v6_client_restart_002';
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      const expEip3009 = pack.eip3009SettlementUncertainty.fixtures.find(
+        (f) => f.id === 'eip3009-unused-after-verified-expiry',
+      )!;
+
+      // Atomically persist pending reservation #1 BEFORE transmit
+      ledger.beginPendingPayment({
+        paymentIdentifier: pid1,
+        operationId: 'op_client_restart_001',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '10000',
+        resolverEndpoint: resolverUrl,
+      });
+
+      // Child 1: crash mid-flight -> resolver 503 unavailable -> stays could_not_check, budget stays LOCKED
+      const c1 = runChildClientLedgerReload(ledgerPath, pid1, {
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 503,
+          transportError: 'unavailable',
+        },
+      });
+      if (
+        c1.result.settlementVerdict !== 'could_not_check' ||
+        c1.entry.budgetState !== 'locked_pending' ||
+        c1.budget.locked !== '10000' ||
+        c1.budget.spent !== '0' ||
+        c1.budget.available !== '90000'
+      ) {
+        clDisc.push(`Child 1 unresolved restart failed: ${JSON.stringify(c1)}`);
+      }
+
+      // Child 2: resolver returns authenticated & bound 409 already_paid -> settled ONCE, delivery_unavailable
+      const c2 = runChildClientLedgerReload(ledgerPath, pid1, {
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 409,
+          code: 'already_paid',
+          reason: 'answer_retention_expired',
+          paymentIdentifier: pid1,
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        },
+      });
+      if (
+        c2.result.settlementVerdict !== 'settled' ||
+        c2.entry.deliveryState !== 'delivery_unavailable' ||
+        c2.entry.accountedSpendCount !== 1 ||
+        c2.budget.locked !== '0' ||
+        c2.budget.spent !== '10000' ||
+        c2.budget.available !== '90000'
+      ) {
+        clDisc.push(`Child 2 already_paid settlement failed: ${JSON.stringify(c2)}`);
+      }
+
+      // Child 3: later resolver returns bare 404 -> receipt-first NEVER downgrades settled or double-counts spend!
+      const c3 = runChildClientLedgerReload(ledgerPath, pid1, {
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 404,
+          code: null,
+          reason: null,
+        },
+      });
+      if (
+        !c3.result.receiptFirstApplied ||
+        !c3.result.downgradePrevented ||
+        c3.result.settlementVerdict !== 'settled' ||
+        c3.entry.accountedSpendCount !== 1 ||
+        c3.budget.spent !== '10000'
+      ) {
+        clDisc.push(`Child 3 receipt-first no-downgrade failed: ${JSON.stringify(c3)}`);
+      }
+
+      // Entry #2: retention_expired keeps budget locked -> finalized EIP-3009 authorizationState=false past validBefore releases budget
+      ledger.reloadFromDisk();
+      ledger.beginPendingPayment({
+        paymentIdentifier: pid2,
+        operationId: 'op_client_restart_002',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        boundAuthorization: { ...expEip3009.authorization },
+        reservedAmountMicroUnits: '20000',
+        resolverEndpoint: resolverUrl,
+      });
+      const c4 = runChildClientLedgerReload(ledgerPath, pid2, {
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 409,
+          code: 'payment_unknown',
+          reason: 'retention_expired',
+        },
+      });
+      if (
+        c4.result.settlementVerdict !== 'could_not_check' ||
+        c4.budget.locked !== '20000' ||
+        c4.budget.available !== '70000'
+      ) {
+        clDisc.push(`Child 4 retention_expired lock failed: ${JSON.stringify(c4)}`);
+      }
+      const c5 = runChildClientLedgerReload(ledgerPath, pid2, {
+        resolverResponse: {
+          queriedEndpoint: resolverUrl,
+          authenticatedForCaller: true,
+          httpStatus: 409,
+          code: 'payment_unknown',
+          reason: 'retention_expired',
+        },
+        eip3009Fixture: expEip3009,
+      });
+      if (
+        c5.result.settlementVerdict !== 'proven_not_settled' ||
+        !c5.result.budgetHeadroomReleased ||
+        c5.result.autoRepayAllowed !== false ||
+        c5.entry.budgetState !== 'released_proven_not_settled' ||
+        c5.budget.locked !== '0' ||
+        c5.budget.spent !== '10000' ||
+        c5.budget.available !== '90000'
+      ) {
+        clDisc.push(`Child 5 EIP-3009 proven_not_settled budget release failed: ${JSON.stringify(c5)}`);
+      }
+    }
+
+    // Real concurrent retries on DurableClientRecoveryLedger: serialize without double spend or duplicate payment
+    {
+      const concPath = join(TEMP_ROOT, `client-ledger-conc-${++journalSeq}.json`);
+      const concLedger = new DurableClientRecoveryLedger(concPath, '100000');
+      const pidConc = 'pay_v6_client_conc_001';
+      const resolverUrl = 'https://resolver.example.test/x402/recover';
+      concLedger.beginPendingPayment({
+        paymentIdentifier: pidConc,
+        operationId: 'op_client_conc_001',
+        recoveryIdentity: 'buyer-alpha@tenant:alpha',
+        requestDigest: baseComputed.requestDigest,
+        authorizationDigest: ORIGINAL_AUTH_DIGEST,
+        boundAuthorization: null,
+        reservedAmountMicroUnits: '15000',
+        resolverEndpoint: resolverUrl,
+      });
+
+      // Duplicate pending transmit MUST fail closed while unresolved
+      let dupBlocked = false;
+      try {
+        concLedger.beginPendingPayment({
+          paymentIdentifier: pidConc,
+          operationId: 'op_client_conc_001',
+          recoveryIdentity: 'buyer-alpha@tenant:alpha',
+          requestDigest: baseComputed.requestDigest,
+          authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          boundAuthorization: null,
+          reservedAmountMicroUnits: '15000',
+          resolverEndpoint: resolverUrl,
+        });
+      } catch {
+        dupBlocked = true;
+      }
+      if (!dupBlocked) {
+        clDisc.push('Concurrent/duplicate beginPendingPayment was not blocked');
+      }
+
+      let probeCalls = 0;
+      let releaseProbe!: () => void;
+      const probeGate = new Promise<void>((resolve) => {
+        releaseProbe = resolve;
+      });
+      const p1 = concLedger.reconcile(pidConc, async () => {
+        probeCalls += 1;
+        await probeGate;
+        return {
+          resolverResponse: {
+            queriedEndpoint: resolverUrl,
+            authenticatedForCaller: true,
+            httpStatus: 200,
+            code: null,
+            reason: 'stored_answer',
+            paymentIdentifier: pidConc,
+            requestDigest: baseComputed.requestDigest,
+            authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          },
+        };
+      });
+      const p2 = concLedger.reconcile(pidConc, async () => {
+        probeCalls += 1;
+        return {
+          resolverResponse: {
+            queriedEndpoint: resolverUrl,
+            authenticatedForCaller: true,
+            httpStatus: 200,
+            code: null,
+            reason: 'stored_answer',
+            paymentIdentifier: pidConc,
+            requestDigest: baseComputed.requestDigest,
+            authorizationDigest: ORIGINAL_AUTH_DIGEST,
+          },
+        };
+      });
+      releaseProbe();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      const sum = concLedger.getBudgetSummary();
+      const entry = concLedger.snapshot.entries[0]!;
+      if (
+        probeCalls !== 1 ||
+        r1.settlementVerdict !== 'settled' ||
+        r2.settlementVerdict !== 'settled' ||
+        entry.accountedSpendCount !== 1 ||
+        sum.locked !== 0n ||
+        sum.spent !== 15000n ||
+        sum.available !== 85000n
+      ) {
+        clDisc.push(`Concurrent client ledger reconciliation failed: probeCalls=${probeCalls} spent=${sum.spent} count=${entry.accountedSpendCount}`);
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.client-recovery-ledger-and-restart-concurrency',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-client-recovery-ledger-28-cases-plus-child-restart-concurrency',
+        responseSequence: ['503', '409', '404', '409', '402'],
+        typedErrors: ['already_paid', 'retention_expired', 'authorization_expired_unused'],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 0, settlements: 0, buyerDebits: 0, signatures: 0, retries: 2 }),
+        outcome: clDisc.length === 0 ? 'pass' : 'fail',
+        discrepancies: clDisc,
       }),
     );
   }
@@ -5072,13 +5434,16 @@ try {
         pack.durableRecoveryLifecycle.provisionalRecheckCases.length +
         pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length +
         pack.durableRecoveryLifecycle.dualRetentionCases.length +
-        pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length,
+        pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length +
+        pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length,
       fizzlDeclaredRetentionCasesVerified: pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length,
+      fizzlThreeStageRetentionCasesVerified: pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length,
       perVerdictGradingAndResetCasesVerified:
         pack.perVerdictEvidenceGrading.verdictGradeCases.length +
         pack.perVerdictEvidenceGrading.definitionChangeResetCases.length,
       transportParityCasesVerified: pack.transportParityScenarios.cases.length,
       concordiumPreFinality402CasesVerified: pack.concordiumPreFinality402Exception.cases.length,
+      clientRecoveryLedgerCasesVerified: pack.clientRecoveryLedgerProfile.cases.length,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -5101,7 +5466,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length} durable recheck/tombstone/retention/Fizzl-retention cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases (+5 real child-process restarts & concurrency), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

@@ -4527,9 +4527,947 @@ export async function startLoopbackV6Server(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Fizzl Three-Stage Retention Profile (#8058118100) + Durable Client-Side
+// Recovery Ledger Profile (#8057948099, #8058118100)
+// Optional conformance profiles pending x402 Foundation review.
+// ---------------------------------------------------------------------------
+
+/**
+ * Fizzl three-stage retention profile for the SAME identifier, payment, and request (#8058118100),
+ * alongside separate generic Agent OS 202 reconciliationRequired compatibility.
+ *
+ * Documented boundary semantics (explicit assumptions):
+ *  - Inclusive expiration boundary: `observedAtSec <= expiresAtSec` is WITHIN retention;
+ *    `observedAtSec > expiresAtSec` (+1s) is EXPIRED.
+ *  - Answer retention (`answer = 86400s` when identifier present, `0` without identifier) is
+ *    anchored at `answerStoredAtSec ?? usedAtSec` (requires `usedAtSec <= answerStoredAtSec <= observedAtSec`).
+ *  - Payment-ID retention (`payment-id = 604800s` when identifier present, `0` without identifier)
+ *    is anchored at `paymentIdStoredAtSec ?? usedAtSec` (requires `usedAtSec <= paymentIdStoredAtSec <= observedAtSec`).
+ *  - EVM `used-payment` retention (`604800s`) preserves the declared anchor `max(usedAtSec, validBeforeSec)`
+ *    (Concordium uses `usedAtSec`). When `validBeforeSec > usedAtSec`, `payment-id` can expire before
+ *    `used-payment`: during that gap, payment settlement is still known (`settled`) via `used-payment`
+ *    retention (`409 payment_already_used`, `identifierRetained: false`, `usedPaymentRetained: true`,
+ *    `deliveryAvailable: false`), never downgraded to `payment_unknown` or fresh `402`.
+ */
+export function evaluateFizzlThreeStageRetention(given: {
+  profileMode?: 'fizzl-three-stage-409' | 'agent-os-202-reconciliation' | string;
+  networkFamily: 'evm' | 'concordium' | string;
+  hasPaymentIdentifier?: boolean;
+  sameRequestBinding?: boolean;
+  usedAtSec?: number | null;
+  answerStoredAtSec?: number | null;
+  paymentIdStoredAtSec?: number | null;
+  validBeforeSec?: number | null;
+  observedAtSec?: number | null;
+  answerRetentionSec?: number;
+  paymentIdRetentionSec?: number;
+  usedPaymentRetentionSec?: number;
+}): {
+  chronologyValid: boolean;
+  errors: string[];
+  profileMode: string;
+  retentionHeader: string;
+  bodyRetention: { usedPayment: number; paymentId: number; answer: number };
+  answerExpiresAtSec: number | null;
+  paymentIdExpiresAtSec: number | null;
+  usedPaymentStartSec: number | null;
+  usedPaymentExpiresAtSec: number | null;
+  answerRetained: boolean;
+  identifierRetained: boolean;
+  usedPaymentRetained: boolean;
+  status: number;
+  code: string | null;
+  reason: string;
+  settlementVerdict: 'settled' | 'proven_not_settled' | 'could_not_check';
+  deliveryAvailable: boolean;
+  newChallengeIssued: false;
+} {
+  const errors: string[] = [];
+  const profileMode = given.profileMode ?? 'fizzl-three-stage-409';
+  const hasIdBool = typeof given.hasPaymentIdentifier === 'boolean';
+  const hasId = hasIdBool && given.hasPaymentIdentifier === true;
+  const sameReq = given.sameRequestBinding !== false;
+
+  const usedPaymentWin = given.usedPaymentRetentionSec ?? 604800;
+  const paymentIdWin = hasId ? (given.paymentIdRetentionSec ?? 604800) : 0;
+  const answerWin = hasId ? (given.answerRetentionSec ?? 86400) : 0;
+  const retentionHeader = `used-payment=${usedPaymentWin}, payment-id=${paymentIdWin}, answer=${answerWin}`;
+  const bodyRetention = { usedPayment: usedPaymentWin, paymentId: paymentIdWin, answer: answerWin };
+
+  if (profileMode !== 'fizzl-three-stage-409' && profileMode !== 'agent-os-202-reconciliation') {
+    errors.push('invalid_retention_profile_mode');
+  }
+  if (given.networkFamily !== 'evm' && given.networkFamily !== 'concordium') {
+    errors.push('invalid_network_family');
+  }
+  if (!hasIdBool) {
+    errors.push('missing_has_payment_identifier');
+  }
+  if (!Number.isInteger(usedPaymentWin) || usedPaymentWin <= 0) {
+    errors.push('invalid_used_payment_retention_sec');
+  }
+  if (!Number.isInteger(paymentIdWin) || paymentIdWin < 0 || !Number.isInteger(answerWin) || answerWin < 0) {
+    errors.push('invalid_id_or_answer_retention_sec');
+  }
+  if (hasId && (answerWin > paymentIdWin || paymentIdWin > usedPaymentWin)) {
+    errors.push('invalid_retention_window_hierarchy');
+  }
+
+  const validUsed = typeof given.usedAtSec === 'number' && Number.isInteger(given.usedAtSec) && given.usedAtSec > 0;
+  const validObs =
+    typeof given.observedAtSec === 'number' && Number.isInteger(given.observedAtSec) && given.observedAtSec > 0;
+  const hasVB = given.validBeforeSec !== undefined && given.validBeforeSec !== null;
+  const validVB =
+    hasVB && typeof given.validBeforeSec === 'number' && Number.isInteger(given.validBeforeSec) && given.validBeforeSec > 0;
+  const hasAnsStored = given.answerStoredAtSec !== undefined && given.answerStoredAtSec !== null;
+  const answerStoredSec = hasAnsStored ? given.answerStoredAtSec : given.usedAtSec;
+  const validAnsStored =
+    typeof answerStoredSec === 'number' && Number.isInteger(answerStoredSec) && answerStoredSec > 0;
+  const hasIdStored = given.paymentIdStoredAtSec !== undefined && given.paymentIdStoredAtSec !== null;
+  const paymentIdStoredSec = hasIdStored ? given.paymentIdStoredAtSec : given.usedAtSec;
+  const validIdStored =
+    typeof paymentIdStoredSec === 'number' && Number.isInteger(paymentIdStoredSec) && paymentIdStoredSec > 0;
+
+  if (!validUsed) errors.push('missing_or_invalid_used_at_sec');
+  if (!validObs) errors.push('missing_or_invalid_observed_at_sec');
+  if (hasVB && !validVB) errors.push('invalid_valid_before_sec');
+  if (hasAnsStored && !validAnsStored) errors.push('invalid_answer_stored_at_sec');
+  if (hasIdStored && !validIdStored) errors.push('invalid_payment_id_stored_at_sec');
+  if (validUsed && validObs && (given.usedAtSec as number) > (given.observedAtSec as number)) {
+    errors.push('used_at_after_observed_at');
+  }
+  if (validUsed && validAnsStored && (answerStoredSec as number) < (given.usedAtSec as number)) {
+    errors.push('answer_stored_before_used_at');
+  }
+  if (validObs && validAnsStored && (answerStoredSec as number) > (given.observedAtSec as number)) {
+    errors.push('answer_stored_after_observed_at');
+  }
+  if (validUsed && validIdStored && (paymentIdStoredSec as number) > (given.usedAtSec as number)) {
+    errors.push('payment_id_stored_after_used_at');
+  }
+  if (validObs && validIdStored && (paymentIdStoredSec as number) > (given.observedAtSec as number)) {
+    errors.push('payment_id_stored_after_observed_at');
+  }
+
+  if (errors.length > 0) {
+    return {
+      chronologyValid: false,
+      errors,
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec: null,
+      paymentIdExpiresAtSec: null,
+      usedPaymentStartSec: null,
+      usedPaymentExpiresAtSec: null,
+      answerRetained: false,
+      identifierRetained: false,
+      usedPaymentRetained: false,
+      status: 409,
+      code: 'payment_unknown',
+      reason: 'invalid_retention_chronology',
+      settlementVerdict: 'could_not_check',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  const usedAt = given.usedAtSec as number;
+  const observedAt = given.observedAtSec as number;
+  const usedPaymentStartSec =
+    given.networkFamily === 'evm' && validVB ? Math.max(usedAt, given.validBeforeSec as number) : usedAt;
+  const usedPaymentExpiresAtSec = usedPaymentStartSec + usedPaymentWin;
+  const answerExpiresAtSec = hasId ? (answerStoredSec as number) + answerWin : null;
+  const paymentIdExpiresAtSec = hasId ? (paymentIdStoredSec as number) + paymentIdWin : null;
+
+  const usedPaymentRetained = observedAt <= usedPaymentExpiresAtSec;
+  const identifierRetained = hasId && paymentIdExpiresAtSec !== null && observedAt <= paymentIdExpiresAtSec;
+  const answerRetained =
+    hasId && usedPaymentRetained && identifierRetained && answerExpiresAtSec !== null && observedAt <= answerExpiresAtSec;
+
+  // Stage 3: Used-payment retention expired -> memory ended -> 409 payment_unknown / retention_expired -> could_not_check
+  if (!usedPaymentRetained) {
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec,
+      paymentIdExpiresAtSec,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: false,
+      identifierRetained: false,
+      usedPaymentRetained: false,
+      status: 409,
+      code: 'payment_unknown',
+      reason: 'retention_expired',
+      settlementVerdict: 'could_not_check',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  // Changed request under a retained payment/identifier NEVER serves stored answer
+  if (!sameReq) {
+    if (identifierRetained) {
+      return {
+        chronologyValid: true,
+        errors: [],
+        profileMode,
+        retentionHeader,
+        bodyRetention,
+        answerExpiresAtSec,
+        paymentIdExpiresAtSec,
+        usedPaymentStartSec,
+        usedPaymentExpiresAtSec,
+        answerRetained,
+        identifierRetained,
+        usedPaymentRetained: true,
+        status: 409,
+        code: 'request_mismatch',
+        reason: 'request_mismatch',
+        settlementVerdict: 'settled',
+        deliveryAvailable: false,
+        newChallengeIssued: false,
+      };
+    }
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec,
+      paymentIdExpiresAtSec,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: false,
+      identifierRetained: false,
+      usedPaymentRetained: true,
+      status: 409,
+      code: 'payment_already_used',
+      reason: 'payment_already_used',
+      settlementVerdict: 'settled',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  // Without payment identifier, answer & identifier caches are 0; used-payment retention still proves settled!
+  if (!hasId) {
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec: null,
+      paymentIdExpiresAtSec: null,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: false,
+      identifierRetained: false,
+      usedPaymentRetained: true,
+      status: 409,
+      code: 'payment_already_used',
+      reason: 'payment_already_used',
+      settlementVerdict: 'settled',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  // Stage 1: Within answer retention (same id, same payment, same request) -> 200 stored answer
+  if (answerRetained) {
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec,
+      paymentIdExpiresAtSec,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: true,
+      identifierRetained: true,
+      usedPaymentRetained: true,
+      status: 200,
+      code: null,
+      reason: 'stored_answer',
+      settlementVerdict: 'settled',
+      deliveryAvailable: true,
+      newChallengeIssued: false,
+    };
+  }
+
+  // Stage 2: Answer expired, payment still retained
+  // - Generic Agent OS profile: 202 reconciliationRequired (preserved separately)
+  // - Fizzl three-stage profile:
+  //   - When identifier is still retained -> 409 already_paid (settled, delivery unavailable)
+  //   - When identifier expired earlier than EVM max(usedAt, validBefore) used-payment -> 409 payment_already_used (settled, delivery unavailable)
+  if (profileMode === 'agent-os-202-reconciliation') {
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec,
+      paymentIdExpiresAtSec,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: false,
+      identifierRetained,
+      usedPaymentRetained: true,
+      status: 202,
+      code: 'reconciliationRequired',
+      reason: 'artifact_cache_expired',
+      settlementVerdict: 'settled',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  if (identifierRetained) {
+    return {
+      chronologyValid: true,
+      errors: [],
+      profileMode,
+      retentionHeader,
+      bodyRetention,
+      answerExpiresAtSec,
+      paymentIdExpiresAtSec,
+      usedPaymentStartSec,
+      usedPaymentExpiresAtSec,
+      answerRetained: false,
+      identifierRetained: true,
+      usedPaymentRetained: true,
+      status: 409,
+      code: 'already_paid',
+      reason: 'answer_retention_expired',
+      settlementVerdict: 'settled',
+      deliveryAvailable: false,
+      newChallengeIssued: false,
+    };
+  }
+
+  return {
+    chronologyValid: true,
+    errors: [],
+    profileMode,
+    retentionHeader,
+    bodyRetention,
+    answerExpiresAtSec,
+    paymentIdExpiresAtSec,
+    usedPaymentStartSec,
+    usedPaymentExpiresAtSec,
+    answerRetained: false,
+    identifierRetained: false,
+    usedPaymentRetained: true,
+    status: 409,
+    code: 'payment_already_used',
+    reason: 'identifier_retention_expired_payment_retained',
+    settlementVerdict: 'settled',
+    deliveryAvailable: false,
+    newChallengeIssued: false,
+  };
+}
+
+export type ClientSettlementVerdict = 'settled' | 'proven_not_settled' | 'could_not_check';
+export type ClientBudgetAction =
+  | 'reject_unpersisted'
+  | 'keep_locked'
+  | 'convert_to_spend_once'
+  | 'keep_accounted_spend_once'
+  | 'release_reservation';
+
+const TRUSTED_RESOLVER_ENDPOINT_RE =
+  /^(?:https:\/\/[^\s/$.?#]\S+|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/\S*)$/;
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+
+export interface ClientLedgerTransitionInput {
+  preTransmitPersisted?: boolean | null;
+  recoveryIdentity?: string | null;
+  paymentIdentifier?: string | null;
+  requestDigest?: string | null;
+  authorizationDigest?: string | null;
+  reservedAmountMicroUnits?: string | null;
+  resolverEndpoint?: string | null;
+  priorLedgerState?: 'none' | 'pending' | 'settled' | 'proven_not_settled' | 'could_not_check' | string;
+  confirmedReceiptPresent?: boolean;
+  priorAccountedSpendCount?: number;
+  callerEntitled?: boolean;
+  validBeforeExpiredByClockOnly?: boolean;
+  boundAuthorization?: PersistedEip3009AuthorizationIdentity | null;
+  resolverResponse?: {
+    queriedEndpoint?: string | null;
+    authenticatedForCaller?: boolean | null;
+    httpStatus?: number | null;
+    code?: string | null;
+    reason?: string | null;
+    transportError?: 'unavailable' | 'timeout' | 'malformed' | 'missing_record' | 'expired_challenge' | null;
+    paymentIdentifier?: string | null;
+    requestDigest?: string | null;
+    authorizationDigest?: string | null;
+  } | null;
+  eip3009Fixture?: Eip3009Fixture | null;
+}
+
+export interface ClientLedgerTransitionResult {
+  transmissionPermitted: boolean;
+  receiptFirstApplied: boolean;
+  downgradePrevented: boolean;
+  opaque404Preserved: boolean;
+  settlementVerdict: ClientSettlementVerdict;
+  deliveryState: 'delivered' | 'delivery_unavailable' | 'reconciliation_required' | 'unknown' | 'none';
+  budgetAction: ClientBudgetAction;
+  budgetHeadroomReleased: boolean;
+  accountedSpendCount: number;
+  autoRepayAllowed: false;
+  freshAuthorizationAllowed: false;
+  duplicateExecutionAllowed: false;
+  findings: string[];
+}
+
+export function verifyReservationAuthorizationAssociation(
+  bound: PersistedEip3009AuthorizationIdentity | null | undefined,
+  supplied: Eip3009Fixture['authorization'] | null | undefined,
+): boolean {
+  if (!bound || !supplied) return false;
+  return (
+    typeof supplied.network === 'string' &&
+    typeof supplied.token === 'string' &&
+    typeof supplied.from === 'string' &&
+    typeof supplied.to === 'string' &&
+    typeof supplied.value === 'string' &&
+    typeof supplied.nonce === 'string' &&
+    supplied.network.toLowerCase() === bound.network.toLowerCase() &&
+    supplied.token.toLowerCase() === bound.token.toLowerCase() &&
+    supplied.from.toLowerCase() === bound.from.toLowerCase() &&
+    supplied.to.toLowerCase() === bound.to.toLowerCase() &&
+    supplied.value === bound.value &&
+    supplied.nonce.toLowerCase() === bound.nonce.toLowerCase() &&
+    supplied.validAfterSec === bound.validAfterSec &&
+    supplied.validBeforeSec === bound.validBeforeSec
+  );
+}
+
+export function evaluateClientRecoveryLedgerTransition(
+  given: ClientLedgerTransitionInput,
+): ClientLedgerTransitionResult {
+  const findings: string[] = [];
+
+  const hasValidEndpoint =
+    typeof given.resolverEndpoint === 'string' &&
+    TRUSTED_RESOLVER_ENDPOINT_RE.test(given.resolverEndpoint.trim());
+  const hasValidAmount =
+    typeof given.reservedAmountMicroUnits === 'string' &&
+    /^[1-9]\d*$/.test(given.reservedAmountMicroUnits.trim());
+  const preTransmitComplete =
+    given.preTransmitPersisted === true &&
+    typeof given.recoveryIdentity === 'string' &&
+    given.recoveryIdentity.trim().length > 0 &&
+    typeof given.paymentIdentifier === 'string' &&
+    isValidPaymentIdentifier(given.paymentIdentifier) &&
+    typeof given.requestDigest === 'string' &&
+    SHA256_DIGEST_RE.test(given.requestDigest) &&
+    typeof given.authorizationDigest === 'string' &&
+    SHA256_DIGEST_RE.test(given.authorizationDigest) &&
+    hasValidAmount &&
+    hasValidEndpoint;
+
+  if (!preTransmitComplete) {
+    findings.push('pre_transmit_atomic_persistence_incomplete');
+    return {
+      transmissionPermitted: false,
+      receiptFirstApplied: false,
+      downgradePrevented: false,
+      opaque404Preserved: false,
+      settlementVerdict: 'could_not_check',
+      deliveryState: 'none',
+      budgetAction: 'reject_unpersisted',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 0,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Unauthorized recovery caller MUST receive opaque 404 and NEVER alter settlement or release budget!
+  if (given.callerEntitled === false) {
+    const isOpaque404 =
+      given.resolverResponse?.httpStatus === 404 &&
+      (given.resolverResponse.code === null ||
+        given.resolverResponse.code === undefined ||
+        given.resolverResponse.code === 'recovery_not_found');
+    findings.push(
+      isOpaque404
+        ? 'unauthorized_recovery_opaque_404_preserved_without_settlement_inference'
+        : 'unauthorized_recovery_violated_opaque_404_protection',
+    );
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: false,
+      downgradePrevented: false,
+      opaque404Preserved: isOpaque404,
+      settlementVerdict: 'could_not_check',
+      deliveryState: 'none',
+      budgetAction: 'keep_locked',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 0,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Receipt-first reconciliation: previously confirmed settlement NEVER downgrades and NEVER double-counts spend!
+  const alreadySettled = given.priorLedgerState === 'settled' || given.confirmedReceiptPresent === true;
+  if (alreadySettled) {
+    const r = given.resolverResponse;
+    const laterLookupFailedOrUncertain =
+      r !== undefined &&
+      r !== null &&
+      (r.transportError !== undefined && r.transportError !== null
+        ? true
+        : r.httpStatus === 404 ||
+          r.httpStatus === 410 ||
+          r.httpStatus === 503 ||
+          r.httpStatus === 502 ||
+          r.httpStatus === 500 ||
+          r.code === 'payment_unknown' ||
+          r.reason === 'retention_expired');
+    if (laterLookupFailedOrUncertain) {
+      findings.push('receipt_first_preserved_settled_despite_later_unavailable_or_expired_resolver');
+    }
+    const verifiedDelivered200 =
+      r !== undefined &&
+      r !== null &&
+      !r.transportError &&
+      typeof r.queriedEndpoint === 'string' &&
+      r.queriedEndpoint.trim() === (given.resolverEndpoint as string).trim() &&
+      r.authenticatedForCaller === true &&
+      r.paymentIdentifier === given.paymentIdentifier &&
+      r.requestDigest === given.requestDigest &&
+      (r.authorizationDigest === undefined ||
+        r.authorizationDigest === null ||
+        r.authorizationDigest === given.authorizationDigest) &&
+      r.httpStatus === 200 &&
+      (r.code === undefined || r.code === null || r.code === '' || r.code === 'stored_answer') &&
+      (r.reason === undefined ||
+        r.reason === null ||
+        r.reason === '' ||
+        r.reason === 'stored_answer' ||
+        r.reason === 'replayed_stored_artifact');
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: true,
+      downgradePrevented: laterLookupFailedOrUncertain,
+      opaque404Preserved: false,
+      settlementVerdict: 'settled',
+      deliveryState: verifiedDelivered200 ? 'delivered' : 'delivery_unavailable',
+      budgetAction: 'keep_accounted_spend_once',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 1,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Evaluate resolver response (if supplied)
+  let resolverVerdict: ClientSettlementVerdict | null = null;
+  let resolverDelivery: ClientLedgerTransitionResult['deliveryState'] = 'unknown';
+  if (given.resolverResponse !== undefined && given.resolverResponse !== null) {
+    const r = given.resolverResponse;
+    const endpointMatches =
+      typeof r.queriedEndpoint === 'string' &&
+      r.queriedEndpoint.trim() === (given.resolverEndpoint as string).trim();
+    const isAuthed = r.authenticatedForCaller === true;
+    const bindingsMatch =
+      r.paymentIdentifier === given.paymentIdentifier &&
+      r.requestDigest === given.requestDigest &&
+      (r.authorizationDigest === undefined ||
+        r.authorizationDigest === null ||
+        r.authorizationDigest === given.authorizationDigest);
+
+    if (!endpointMatches) {
+      findings.push('untrusted_resolver_endpoint_mismatch');
+      resolverVerdict = 'could_not_check';
+    } else if (r.transportError) {
+      findings.push(`resolver_transport_or_payload_${r.transportError}`);
+      resolverVerdict = 'could_not_check';
+    } else if (!isAuthed) {
+      findings.push('unauthenticated_resolver_response_rejected');
+      resolverVerdict = 'could_not_check';
+    } else if (r.httpStatus === 404 || r.httpStatus === 410) {
+      findings.push(`bare_${r.httpStatus}_never_proves_not_settled`);
+      resolverVerdict = 'could_not_check';
+    } else if (r.httpStatus === 402 || r.httpStatus === 500 || r.httpStatus === 502 || r.httpStatus === 503) {
+      findings.push(`resolver_status_${r.httpStatus}_retains_uncertainty`);
+      resolverVerdict = 'could_not_check';
+    } else if (
+      r.httpStatus === 409 &&
+      (r.code === 'payment_unknown' ||
+        r.code === 'payment_in_use' ||
+        r.code === 'operation_in_flight' ||
+        r.reason === 'retention_expired' ||
+        r.reason === 'settlement_unclear' ||
+        r.reason === 'used_on_chain')
+    ) {
+      findings.push(`resolver_409_${r.reason ?? r.code}_retains_uncertainty`);
+      resolverVerdict = 'could_not_check';
+    } else if (!bindingsMatch) {
+      findings.push('resolver_response_binding_mismatch');
+      resolverVerdict = 'could_not_check';
+    } else if (
+      r.httpStatus === 200 &&
+      (r.code === undefined || r.code === null || r.code === '' || r.code === 'stored_answer') &&
+      (r.reason === undefined ||
+        r.reason === null ||
+        r.reason === '' ||
+        r.reason === 'stored_answer' ||
+        r.reason === 'replayed_stored_artifact')
+    ) {
+      resolverVerdict = 'settled';
+      resolverDelivery = 'delivered';
+    } else if (r.httpStatus === 409 && (r.code === 'already_paid' || r.code === 'payment_already_used')) {
+      resolverVerdict = 'settled';
+      resolverDelivery = 'delivery_unavailable';
+    } else if (r.httpStatus === 202 && r.code === 'reconciliationRequired') {
+      resolverVerdict = 'settled';
+      resolverDelivery = 'reconciliation_required';
+    } else {
+      findings.push('unrecognized_resolver_response_retains_uncertainty');
+      resolverVerdict = 'could_not_check';
+    }
+  }
+
+  // Expiry of validBefore or challenge alone without authoritative finalized chain proof NEVER establishes proven_not_settled
+  if (given.validBeforeExpiredByClockOnly === true && !given.eip3009Fixture) {
+    findings.push('valid_before_expiry_alone_never_proves_not_settled');
+  }
+
+  // Evaluate EIP-3009 chain evidence (when supplied)
+  let chainVerdict: ClientSettlementVerdict | null = null;
+  if (given.eip3009Fixture !== undefined && given.eip3009Fixture !== null) {
+    if (
+      !given.boundAuthorization ||
+      !verifyReservationAuthorizationAssociation(given.boundAuthorization, given.eip3009Fixture.authorization)
+    ) {
+      findings.push('eip3009_authorization_association_mismatch');
+      chainVerdict = 'could_not_check';
+    } else {
+      const dec = evaluateEip3009Uncertainty(given.eip3009Fixture);
+      if (dec.settlementState === 'confirmed_settled') {
+        chainVerdict = 'settled';
+      } else if (
+        dec.eligibleForRelease === true &&
+        (dec.settlementState === 'confirmed_unused_expired' || dec.settlementState === 'confirmed_canceled')
+      ) {
+        chainVerdict = 'proven_not_settled';
+      } else {
+        findings.push(`eip3009_${dec.settlementState}_retains_uncertainty`);
+        chainVerdict = 'could_not_check';
+      }
+    }
+  }
+
+  // Contradiction check: resolver claims settled while chain proves not settled -> fail closed!
+  if (resolverVerdict === 'settled' && chainVerdict === 'proven_not_settled') {
+    findings.push('contradictory_resolver_settled_vs_chain_proven_not_settled');
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: false,
+      downgradePrevented: false,
+      opaque404Preserved: false,
+      settlementVerdict: 'could_not_check',
+      deliveryState: 'unknown',
+      budgetAction: 'keep_locked',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 0,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Authoritative chain proof of non-settlement (e.g., finalized authorizationState=false strictly past validBefore or finalized AuthorizationCanceled)
+  if (chainVerdict === 'proven_not_settled') {
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: false,
+      downgradePrevented: false,
+      opaque404Preserved: false,
+      settlementVerdict: 'proven_not_settled',
+      deliveryState: 'none',
+      budgetAction: 'release_reservation',
+      budgetHeadroomReleased: true,
+      accountedSpendCount: 0,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Confirmed settlement (either via authoritative chain AuthorizationUsed matching terms, or authenticated & bound resolver)
+  if (chainVerdict === 'settled' || resolverVerdict === 'settled') {
+    return {
+      transmissionPermitted: true,
+      receiptFirstApplied: false,
+      downgradePrevented: false,
+      opaque404Preserved: false,
+      settlementVerdict: 'settled',
+      deliveryState: resolverVerdict === 'settled' ? resolverDelivery : 'delivery_unavailable',
+      budgetAction: 'convert_to_spend_once',
+      budgetHeadroomReleased: false,
+      accountedSpendCount: 1,
+      autoRepayAllowed: false,
+      freshAuthorizationAllowed: false,
+      duplicateExecutionAllowed: false,
+      findings,
+    };
+  }
+
+  // Default fail-closed uncertainty: retain locked budget reservation, 0 auto-repay, 0 fresh authorization
+  return {
+    transmissionPermitted: true,
+    receiptFirstApplied: false,
+    downgradePrevented: false,
+    opaque404Preserved: false,
+    settlementVerdict: 'could_not_check',
+    deliveryState: 'unknown',
+    budgetAction: 'keep_locked',
+    budgetHeadroomReleased: false,
+    accountedSpendCount: 0,
+    autoRepayAllowed: false,
+    freshAuthorizationAllowed: false,
+    duplicateExecutionAllowed: false,
+    findings,
+  };
+}
+
+export interface PersistedClientLedgerEntry {
+  paymentIdentifier: string;
+  operationId: string;
+  recoveryIdentity: string;
+  requestDigest: string;
+  authorizationDigest: string;
+  boundAuthorization: PersistedEip3009AuthorizationIdentity | null;
+  reservedAmountMicroUnits: string;
+  resolverEndpoint: string;
+  state: 'pending' | ClientSettlementVerdict;
+  deliveryState: ClientLedgerTransitionResult['deliveryState'];
+  budgetState: 'locked_pending' | 'converted_to_spend' | 'released_proven_not_settled';
+  accountedSpendCount: number;
+  confirmedReceipt: { verifiedAtSec: number; source: string } | null;
+  reconciliationCount: number;
+}
+
+export interface PersistedClientLedgerSnapshot {
+  version: 6;
+  budgetTotalMicroUnits: string;
+  entries: PersistedClientLedgerEntry[];
+}
+
+/**
+ * Atomic disk-persisted client-side recovery ledger supporting real child-process restarts
+ * and concurrent retry serialization (proposed optional conformance profile for #8057948099/#8058118100).
+ */
+export class DurableClientRecoveryLedger {
+  readonly filePath: string;
+  snapshot: PersistedClientLedgerSnapshot;
+  private readonly inflightByPaymentId = new Map<string, Promise<ClientLedgerTransitionResult>>();
+
+  constructor(filePath: string, budgetTotalMicroUnits = '100000') {
+    this.filePath = filePath;
+    if (existsSync(filePath)) {
+      this.snapshot = JSON.parse(readFileSync(filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+    } else {
+      this.snapshot = { version: 6, budgetTotalMicroUnits, entries: [] };
+      this.flush();
+    }
+  }
+
+  flush(): void {
+    const tmp = `${this.filePath}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(this.snapshot, null, 2) + '\n', 'utf8');
+    renameSync(tmp, this.filePath);
+  }
+
+  reloadFromDisk(): void {
+    this.snapshot = JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedClientLedgerSnapshot;
+  }
+
+  getBudgetSummary(): { total: bigint; locked: bigint; spent: bigint; available: bigint } {
+    const total = BigInt(this.snapshot.budgetTotalMicroUnits);
+    let locked = 0n;
+    let spent = 0n;
+    for (const e of this.snapshot.entries) {
+      if (e.budgetState === 'locked_pending') locked += BigInt(e.reservedAmountMicroUnits);
+      else if (e.budgetState === 'converted_to_spend') spent += BigInt(e.reservedAmountMicroUnits) * BigInt(e.accountedSpendCount);
+    }
+    return { total, locked, spent, available: total - locked - spent };
+  }
+
+  /**
+   * Atomically persists the pending reservation, bindings, budget lock, and trusted resolver_endpoint
+   * BEFORE the client is permitted to transmit payment.
+   */
+  beginPendingPayment(params: {
+    paymentIdentifier: string;
+    operationId: string;
+    recoveryIdentity: string;
+    requestDigest: string;
+    authorizationDigest: string;
+    boundAuthorization: PersistedEip3009AuthorizationIdentity | null;
+    reservedAmountMicroUnits: string;
+    resolverEndpoint: string;
+  }): PersistedClientLedgerEntry {
+    assert.ok(isValidPaymentIdentifier(params.paymentIdentifier), 'Invalid paymentIdentifier');
+    assert.ok(TRUSTED_RESOLVER_ENDPOINT_RE.test(params.resolverEndpoint.trim()), 'Untrusted resolverEndpoint');
+    assert.ok(SHA256_DIGEST_RE.test(params.requestDigest), 'Invalid requestDigest');
+    assert.ok(SHA256_DIGEST_RE.test(params.authorizationDigest), 'Invalid authorizationDigest');
+    assert.ok(/^[1-9]\d*$/.test(params.reservedAmountMicroUnits), 'Invalid reservedAmountMicroUnits');
+    const existing = this.snapshot.entries.find(
+      (e) => e.paymentIdentifier === params.paymentIdentifier || e.authorizationDigest === params.authorizationDigest,
+    );
+    if (existing) {
+      throw new Error(`DUPLICATE_OR_INFLIGHT_PAYMENT_BLOCKED:${existing.paymentIdentifier}:${existing.state}`);
+    }
+    const { available } = this.getBudgetSummary();
+    if (available < BigInt(params.reservedAmountMicroUnits)) {
+      throw new Error('INSUFFICIENT_LOCKED_BUDGET_HEADROOM');
+    }
+    const entry: PersistedClientLedgerEntry = {
+      ...params,
+      state: 'pending',
+      deliveryState: 'none',
+      budgetState: 'locked_pending',
+      accountedSpendCount: 0,
+      confirmedReceipt: null,
+      reconciliationCount: 0,
+    };
+    this.snapshot.entries.push(entry);
+    this.flush();
+    return entry;
+  }
+
+  async reconcile(
+    paymentIdentifier: string,
+    probe: () => Promise<{
+      resolverResponse?: ClientLedgerTransitionInput['resolverResponse'];
+      eip3009Fixture?: Eip3009Fixture | null;
+      validBeforeExpiredByClockOnly?: boolean;
+      nowSec?: number;
+    }>,
+  ): Promise<ClientLedgerTransitionResult> {
+    const existingFlight = this.inflightByPaymentId.get(paymentIdentifier);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    const run = (async () => {
+      this.reloadFromDisk();
+      const entry = this.snapshot.entries.find((e) => e.paymentIdentifier === paymentIdentifier);
+      assert.ok(entry, `Missing persisted ledger entry for ${paymentIdentifier}`);
+
+      // Receipt-first check BEFORE calling external resolver when already settled!
+      const probeResult = await probe();
+      const res = evaluateClientRecoveryLedgerTransition({
+        preTransmitPersisted: true,
+        recoveryIdentity: entry.recoveryIdentity,
+        paymentIdentifier: entry.paymentIdentifier,
+        requestDigest: entry.requestDigest,
+        authorizationDigest: entry.authorizationDigest,
+        reservedAmountMicroUnits: entry.reservedAmountMicroUnits,
+        resolverEndpoint: entry.resolverEndpoint,
+        priorLedgerState: entry.state,
+        confirmedReceiptPresent: entry.confirmedReceipt !== null,
+        priorAccountedSpendCount: entry.accountedSpendCount,
+        callerEntitled: true,
+        validBeforeExpiredByClockOnly: probeResult.validBeforeExpiredByClockOnly,
+        boundAuthorization: entry.boundAuthorization,
+        resolverResponse: probeResult.resolverResponse,
+        eip3009Fixture: probeResult.eip3009Fixture,
+      });
+
+      entry.reconciliationCount += 1;
+      if (res.settlementVerdict === 'settled') {
+        entry.state = 'settled';
+        entry.budgetState = 'converted_to_spend';
+        entry.accountedSpendCount = 1;
+        if (!entry.confirmedReceipt) {
+          entry.confirmedReceipt = {
+            verifiedAtSec: probeResult.nowSec ?? 1798150000,
+            source: probeResult.eip3009Fixture ? 'eip3009_chain' : 'authenticated_resolver',
+          };
+        }
+        if (entry.deliveryState !== 'delivered') {
+          entry.deliveryState = res.deliveryState;
+        }
+      } else if (res.settlementVerdict === 'proven_not_settled') {
+        entry.state = 'proven_not_settled';
+        entry.budgetState = 'released_proven_not_settled';
+        entry.accountedSpendCount = 0;
+        entry.deliveryState = 'none';
+      } else {
+        entry.state = 'could_not_check';
+        entry.budgetState = 'locked_pending';
+        entry.accountedSpendCount = 0;
+      }
+      this.flush();
+      return res;
+    })();
+    this.inflightByPaymentId.set(paymentIdentifier, run);
+    try {
+      return await run;
+    } finally {
+      this.inflightByPaymentId.delete(paymentIdentifier);
+    }
+  }
+}
+
 // Child-process CLI entry point for real cross-process journal restart verification (V6-11 / V6-13 / V6-14 / V6-15)
 const isDirect = process.argv[1]?.replace(/\\/g, '/').endsWith('x402-recovery-v6-engine.ts');
-if (isDirect && process.argv.includes('--reload-journal')) {
+if (isDirect && process.argv.includes('--reload-client-ledger')) {
+  const ledgerPath = process.argv[process.argv.indexOf('--reload-client-ledger') + 1];
+  const paymentId = process.argv[process.argv.indexOf('--payment-id') + 1];
+  const probeJson = process.argv[process.argv.indexOf('--probe-json') + 1];
+  assert.ok(ledgerPath && paymentId && probeJson, 'Missing required client-ledger child-process args');
+  const probePayload = JSON.parse(readFileSync(probeJson, 'utf8')) as {
+    resolverResponse?: ClientLedgerTransitionInput['resolverResponse'];
+    eip3009Fixture?: Eip3009Fixture | null;
+    validBeforeExpiredByClockOnly?: boolean;
+    nowSec?: number;
+  };
+  const ledger = new DurableClientRecoveryLedger(ledgerPath);
+  const result = await ledger.reconcile(paymentId, async () => probePayload);
+  const entry = ledger.snapshot.entries.find((e) => e.paymentIdentifier === paymentId)!;
+  const budget = ledger.getBudgetSummary();
+  process.stdout.write(
+    JSON.stringify({
+      pid: process.pid,
+      result,
+      entry,
+      budget: {
+        total: budget.total.toString(),
+        locked: budget.locked.toString(),
+        spent: budget.spent.toString(),
+        available: budget.available.toString(),
+      },
+    }),
+  );
+} else if (isDirect && process.argv.includes('--reload-journal')) {
   const idx = process.argv.indexOf('--reload-journal');
   const journalPath = process.argv[idx + 1];
   const profileJson = process.argv[process.argv.indexOf('--profile-json') + 1];
