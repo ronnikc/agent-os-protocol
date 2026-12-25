@@ -169,6 +169,33 @@ async function main() {
   assert.equal(archivedHtml.includes('data-thread-composer'), false, 'Archived thread must disable/omit composer');
   console.log('  [PASS] 43.0.2-3: 2-pane Threads UI states (Boss, preset provenance, unassigned, archived, XSS escape) verified');
 
+  // Reloading a selection beyond the first page must not jump to general.
+  const filters = { search: 'demo & 1', statusFilter: 'active' };
+  const query = new URLSearchParams(roleShell.threadListQuery(filters, '50'));
+  assert.equal(query.get('cursor'), '50');
+  assert.equal(query.get('status'), 'active');
+  assert.equal(query.get('q'), filters.search);
+  const more = await roleShell.loadThreadWorkspace(async (path: string) => {
+    if (path.includes('threads?')) return { threads: [{ thread_id: 'general' }], next_cursor: '50' };
+    if (path.endsWith('threads/later')) return { thread: { thread_id: 'later', title: 'Demo & 1', status: 'active' } };
+    if (path.includes('later/messages')) return { messages: [{ content: 'kept' }] };
+    return {};
+  }, async () => [], '/', { ...filters, activeThreadId: 'later' });
+  assert.equal(more.activeThreadId, 'later');
+  assert.equal(more.threadMessages[0].content, 'kept');
+  const pages: string[] = [];
+  const result = await threadsView.collectThreadExport({ base: '/' }, 'demo', async (path: string) => {
+    pages.push(path);
+    const last = path.includes('cursor=2');
+    return { total: 3, messages: last ? [{ seq: 3 }] : [{ seq: 1 }, { seq: 2 }], truncated: !last, next_cursor: last ? null : '2' };
+  });
+  assert.equal(pages.length, 2);
+  assert.equal(result.returned, 3);
+  assert.deepEqual(result.messages.map((m: any) => m.seq), [1, 2, 3]);
+  await assert.rejects(threadsView.collectThreadExport({ base: '/' }, 'demo', async () => ({
+    total: 3, messages: [{ seq: 1 }], truncated: true, next_cursor: '1',
+  })), /cursor/i);
+
   // 4. Static strict-CSP scan of hosted-threads-view.js & hosted-role-shell.js
   for (const rel of ['apps/lobby-web/panel/hosted-threads-view.js', 'apps/lobby-web/panel/hosted-role-shell.js']) {
     const src = readFileSync(resolve(REPO_ROOT, rel), 'utf8');

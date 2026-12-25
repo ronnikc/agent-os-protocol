@@ -7457,7 +7457,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const config = JSON.parse(fileContent);
         if (config && Array.isArray(config.scheduled)) {
           const tasks = defaultTasks.map(t => {
-            const remoteTask = config.scheduled.find((rt: any) => rt.name === t.name);
+            const remoteTask = config.scheduled.find((rt: any) => rt?.name === t.name);
             if (remoteTask) {
               return {
                 ...t,
@@ -7470,7 +7470,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             }
             return t;
           });
-          return json({ repoConfigured: true, tasks: enrichScheduled(tasks) });
+          const custom = config.scheduled.filter((rt: any) =>
+            typeof rt?.name === 'string' && rt.name.trim() && !defaultTasks.some(t => t.name === rt.name)
+          ).map((rt: any) => ({
+            name: rt.name,
+            config: { enabled: rt.enabled !== false, description: String(rt.description ?? ''), time_utc: rt.time_utc },
+          }));
+          return json({ repoConfigured: true, tasks: enrichScheduled([...tasks, ...custom]) });
         }
       } catch (e) {
         console.warn('[Lobby Server] Failed to fetch scheduled config from GitHub:', e);
@@ -8687,16 +8693,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         writeRepoBranchFile: async (lobbyId, opts) => {
           const integ = await store.getIntegration(lobbyId, 'github');
           if (!integ || integ.status !== 'active' || !integ.repo_full_name) {
-            throw new Error('No connected GitHub repository');
+            throw new Error('REPO_NOT_CONNECTED');
           }
           const token = await githubTokenForLobby(lobbyId, store);
           const parsed = token ? repoRef(integ.repo_full_name) : null;
-          if (!token || !parsed) throw new Error('GitHub token unavailable');
+          if (!token || !parsed) throw new Error('REPO_NOT_CONNECTED');
           const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
           const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
-          await client.createBranch(opts.branch, opts.baseBranch).catch(() => {});
-          await client.writeFile(opts.filePath, opts.content, opts.commitMessage, opts.branch);
-          return { branch: opts.branch };
+          if (opts.expectedRepo !== integ.repo_full_name || opts.baseBranch !== (integ.branch || 'main')) {
+            throw new Error('SYNC_CONFLICT');
+          }
+          const commitSha = await client.commitSnapshot(
+            opts.filePath, opts.content, opts.commitMessage, opts.baseBranch || integ.branch || 'main',
+            opts.branch, opts.expectedFileSha,
+          );
+          return { branch: opts.branch, commitSha };
         },
       })
     ) {

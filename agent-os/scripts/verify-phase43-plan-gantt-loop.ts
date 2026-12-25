@@ -10,6 +10,8 @@
  *  - Enriched GET /scheduled next-run UTC, timezone & status badges + Hosted Plan & Sprints 4-subtab UI rendering
  */
 
+import { GitHubRepoClient } from '../../packages/lobby-server/src/hosted/github-repo-client.js';
+import { computeScheduledTaskStatus } from '../../packages/lobby-server/src/routes/planning-memory-routes.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -113,6 +115,20 @@ async function main() {
     assert.equal(noEvidenceComplete.status, 400);
     assert.equal(noEvidenceComplete.data.code, 'COMPLETION_EVIDENCE_REQUIRED');
 
+    // 43.0.7: a sibling sprint cannot supply another sprint's evidence.
+    const phasesUrl = `/api/v1/agent-lobby/lobbies/${pubLobbyId}/gantt/phases`;
+    for (const payload of [
+      { name: 'Empty proof', status: 'complete', completion_evidence: '   ' },
+      { name: 'Unevidenced sprint', sprints: [{ name: 'A', status: 'done' }] },
+      { name: 'Unfinished', status: 'complete', sprints: [
+        { name: 'A', status: 'complete', completion_evidence: 'a' }, { name: 'B', status: 'active' },
+      ] },
+    ]) {
+      const invalid = await api(phasesUrl, { method: 'POST', body: JSON.stringify(payload) }, ownerTok);
+      assert.equal(invalid.status, 400, payload.name);
+      assert.equal(invalid.data.code, 'COMPLETION_EVIDENCE_REQUIRED');
+    }
+
     // Valid update increments revision; stale CAS returns 409 PLANNING_CONFLICT
     const patchOk = await api(
       `/api/v1/agent-lobby/lobbies/${pubLobbyId}/gantt/phases/phase-43`,
@@ -121,6 +137,16 @@ async function main() {
     );
     assert.equal(patchOk.status, 200);
     assert.equal(patchOk.data.revision, 2);
+    const tooMany = await api(phasesUrl + '/phase-43', {
+      method: 'PATCH', body: JSON.stringify({ sprints: Array.from({ length: 65 }, () => ({ name: 'Sprint' })) }),
+    }, ownerTok);
+    assert.equal(tooMany.data.code, 'INVALID_SPRINTS');
+    const staleCreate = await api(phasesUrl, { method: 'POST', body: JSON.stringify({ name: 'New', expected_revision: 0 }) }, ownerTok);
+    assert.equal(staleCreate.data.code, 'PLANNING_CONFLICT');
+    const afterSave = await api(phasesUrl, {}, ownerTok);
+    const publicAfter = await api(phasesUrl);
+    assert.equal(publicAfter.data.phases[0].completion_evidence, undefined);
+    assert.equal(afterSave.data.phases[0].completion_evidence, 'All 43.0.x suites passed');
     const patchStale = await api(
       `/api/v1/agent-lobby/lobbies/${pubLobbyId}/gantt/phases/phase-43`,
       { method: 'PATCH', body: JSON.stringify({ name: 'Stale', expected_revision: 1 }) },
@@ -147,9 +173,41 @@ async function main() {
     );
     assert.equal(preview.status, 200);
     assert.equal(preview.data.dry_run, true);
+    const stalePreview = await api(phasesUrl + '/sync-repo', {
+      method: 'POST', body: JSON.stringify({ branch: 'agent-os/planning-preview', dry_run: false, confirm_commit: true,
+        expected_repo: 'demo/workspace', expected_git_sha: null, expected_content_sha256: 'f'.repeat(64) }),
+    }, ownerTok);
+    assert.equal(stalePreview.status, 409);
+    assert.equal(stalePreview.data.code, 'PLANNING_CONFLICT');
     assert.ok(preview.data.preview.includes('Phase 43 — Unified Threads'));
+    assert.equal(JSON.parse(preview.data.preview).phases[0].completion_evidence, 'All 43.0.x suites passed');
     assert.match(preview.data.content_sha256, /^[a-f0-9]{64}$/);
     console.log('  [PASS] 43.0.3-2: Opt-in planning.json branch sync (409 on main/master + dry-run preview) verified');
+
+    // GitHub fixture: use the reviewed parent, never update existing branch refs.
+    const writes: string[] = [];
+    let occupied = false;
+    const client = new GitHubRepoClient('demo', 'workspace', 'fixture', async (url, init) => {
+      const path = String(url).split('/demo/workspace')[1];
+      if (init?.method === 'POST') writes.push(path);
+      if (path === '/git/ref/heads/main') return Response.json({ object: { sha: 'parent' } });
+      if (path === '/contents/plan.json?ref=parent') return new Response('', { status: 404 });
+      if (path === '/git/commits/parent') return Response.json({ tree: { sha: 'tree' } });
+      if (path === '/git/trees') return Response.json({ sha: 'updated' });
+      if (path === '/git/commits') return Response.json({ sha: 'new' });
+      if (path === '/git/refs') {
+        assert.deepEqual(JSON.parse(String(init?.body)), { ref: 'refs/heads/work', sha: 'new' });
+        return occupied ? new Response('', { status: 422 }) : Response.json({});
+      }
+      throw new Error('Unexpected GitHub request ' + path);
+    });
+    const publish = (sha: string | null) => client.commitSnapshot('plan.json', '{}', 'fixture', 'main', 'work', sha);
+    await assert.rejects(publish('removed-file'), /SYNC_CONFLICT/);
+    assert.equal(writes.length, 0);
+    assert.equal(await publish(null), 'new');
+    assert.deepEqual(writes, ['/git/trees', '/git/commits', '/git/refs']);
+    occupied = true;
+    await assert.rejects(publish(null), /SYNC_CONFLICT/);
 
     // 3. One active claim per work unit (409) & Separate review authorization (403 self-review)
     const createdTask = await api(
@@ -198,11 +256,17 @@ async function main() {
     console.log('  [PASS] 43.0.3-3: Exclusive work-unit claim (409) & separate review authorization (403 self-review) verified');
 
     // 4. Enriched GET /scheduled metadata & Plan & Sprints 4-subtab UI rendering
+    const schedule = (time_utc: string, last_status?: string) => computeScheduledTaskStatus({
+      name: 'review', config: { enabled: true, time_utc }, state: { last_status },
+    });
+    assert.equal(schedule('03:00').status, 'scheduled');
+    assert.equal(schedule('03:00', 'paused').next_run_utc, null);
+    assert.equal(schedule('27:80').next_run_utc, null);
     const schedRes = await api(`/api/v1/agent-lobby/lobbies/${pubLobbyId}/scheduled`, {}, ownerTok);
     assert.equal(schedRes.status, 200);
     assert.ok(Array.isArray(schedRes.data.tasks) && schedRes.data.tasks.length >= 3);
     assert.equal(schedRes.data.tasks[0].timezone, 'UTC');
-    assert.ok(['running', 'paused', 'failed', 'missed', 'disabled'].includes(schedRes.data.tasks[0].status));
+    assert.ok(['running', 'scheduled', 'paused', 'failed', 'missed', 'disabled', 'unknown'].includes(schedRes.data.tasks[0].status));
 
     const planView = await import(pathToFileURL(resolve(process.cwd(), 'apps/lobby-web/panel/hosted-plan-view.js')).href);
     const kanbanHtml = planView.renderPlanAndSprintsWorkspace({

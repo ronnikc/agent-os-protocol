@@ -29,6 +29,7 @@ import {
 import {
   openNewMemoryDialog,
   openNewPhaseDialog,
+  previewBranchSync,
   openNewSkillDialog,
   renderFilesAndCodeWorkspace,
   renderIdentityDidSection,
@@ -347,6 +348,62 @@ async function softGet(get, path, fallback = null) {
   }
 }
 
+export function threadListQuery(threadCtx, cursor) {
+  const params = new URLSearchParams({ limit: '50' });
+  if (threadCtx.statusFilter && threadCtx.statusFilter !== 'all') params.set('status', threadCtx.statusFilter);
+  if (threadCtx.search) params.set('q', threadCtx.search);
+  if (cursor) params.set('cursor', cursor);
+  return params.toString();
+}
+
+export async function loadThreadWorkspace(get, load, base, threadCtx) {
+  const [threadsRes, presetsRes, agents, catalogRes] = await Promise.all([
+    softGet(get, base + 'threads?' + threadListQuery(threadCtx), { threads: [], next_cursor: null }),
+    softGet(get, base + 'presets', { presets: [] }),
+    load('roster', 'agents'),
+    softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
+  ]);
+  const threads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
+  // Resolve a selected later-page thread independently of the first page.
+  const selected = threadCtx.activeThreadId;
+  if (selected && threadsRes?.next_cursor && !threads.some(t => t.thread_id === selected)) {
+    const detail = await softGet(get, base + 'threads/' + encodeURIComponent(selected));
+    const t = detail?.thread;
+    const term = (threadCtx.search || '').trim().toLowerCase();
+    if (t?.thread_id === selected &&
+        (!threadCtx.statusFilter || threadCtx.statusFilter === 'all' || t.status === threadCtx.statusFilter) &&
+        (!term || [t.thread_id, t.title, t.description, t.goal].some(v => v?.toLowerCase().includes(term)))) {
+      threads.push(t);
+    }
+  }
+  const activeThreadId =
+    (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
+      ? threadCtx.activeThreadId
+      : (threads[0]?.thread_id || 'general');
+  const [msgRes, wcRes] = await Promise.all([
+    threads.length
+      ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
+      : { messages: [], next_before_seq: null },
+    threadCtx.subView === 'watercooler'
+      ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
+      : { data: [] },
+  ]);
+  return {
+    threads,
+    threadsNextCursor: threadsRes?.next_cursor ?? null,
+    activeThreadId,
+    threadMessages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
+    threadNextBeforeSeq: msgRes?.next_before_seq ?? null,
+    threadStatusFilter: threadCtx.statusFilter || 'all',
+    threadSearch: threadCtx.search || '',
+    threadSubView: threadCtx.subView || 'messages',
+    watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
+    presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
+    agents,
+    catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
+  };
+}
+
 async function dataFor(section, load, get, base, permissions, role, threadCtx = {}) {
   const canManage = Boolean(permissions?.canStopAll || permissions?.canManageIntegrations);
   const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
@@ -373,42 +430,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'threads':
     case 'messages': {
-      const params = new URLSearchParams({ limit: '50' });
-      if (threadCtx.statusFilter && threadCtx.statusFilter !== 'all') params.set('status', threadCtx.statusFilter);
-      if (threadCtx.search) params.set('q', threadCtx.search);
-      const [threadsRes, presetsRes, agents, catalogRes] = await Promise.all([
-        softGet(get, base + 'threads?' + params.toString(), { threads: [], next_cursor: null }),
-        softGet(get, base + 'presets', { presets: [] }),
-        load('roster', 'agents'),
-        softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
-      ]);
-      const threads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
-      const activeThreadId =
-        (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
-          ? threadCtx.activeThreadId
-          : (threads[0]?.thread_id || 'general');
-      const [msgRes, wcRes] = await Promise.all([
-        threads.length
-          ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
-          : { messages: [], next_before_seq: null },
-        threadCtx.subView === 'watercooler'
-          ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
-          : { data: [] },
-      ]);
-      return {
-        threads,
-        threadsNextCursor: threadsRes?.next_cursor ?? null,
-        activeThreadId,
-        threadMessages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
-        threadNextBeforeSeq: msgRes?.next_before_seq ?? null,
-        threadStatusFilter: threadCtx.statusFilter || 'all',
-        threadSearch: threadCtx.search || '',
-        threadSubView: threadCtx.subView || 'messages',
-        watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
-        presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
-        agents,
-        catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
-      };
+      return loadThreadWorkspace(get, load, base, threadCtx);
     }
     case 'agents': {
       const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes] = await Promise.all([
@@ -1211,17 +1233,18 @@ export async function initHostedRolePanelShell(readSession) {
       openNewPhaseDialog(root, model, request, refresh, accessChanged);
       return;
     }
-    if (model && action === 'sync-planning-repo') {
+    if (model && action === 'edit-phase') {
+      const phase = model.gantt.phases.find(p => p.id === btn.dataset.phaseId && p.source === 'hosted_state');
+      if (phase) openNewPhaseDialog(root, model, request, refresh, accessChanged, phase);
+      return;
+    }
+    if (model && ['sync-planning-repo', 'sync-memory-repo'].includes(action)) {
+      const snapshot = model;
       btn.disabled = true;
-      void request(
-        model.base + 'gantt/phases/sync-repo',
-        model.session,
-        AbortSignal.timeout(15000),
-        { dry_run: true, branch: `agent-os/planning-sync-${Date.now()}` },
-        'POST',
-      )
-        .then((res) => refresh(`Prepared non-main planning preview for branch ${res?.target_branch} (SHA-256 ${String(res?.content_sha256 || '').slice(0, 10)}).`))
-        .catch((err) => refresh(err.serverError || 'Could not prepare planning sync preview.'));
+      const kind = action === 'sync-planning-repo' ? 'planning' : 'memory';
+      void previewBranchSync(root, snapshot, kind, request, refresh, () => model === snapshot)
+        .catch(err => { if (model === snapshot) void refresh(err.serverError || 'Could not prepare sync preview.'); })
+        .finally(() => { btn.disabled = false; });
       return;
     }
     if (model && action === 'setup-scheduled') {
@@ -1278,19 +1301,6 @@ export async function initHostedRolePanelShell(readSession) {
           .then((res) => refresh(res?.retention_notice || 'Memory entry removed from active HostedState.'))
           .catch((err) => refresh(err.serverError || 'Could not forget memory entry.'));
       }
-      return;
-    }
-    if (model && action === 'sync-memory-repo') {
-      btn.disabled = true;
-      void request(
-        model.base + 'memory/sync-repo',
-        model.session,
-        AbortSignal.timeout(15000),
-        { dry_run: true, branch: `agent-os/memory-sync-${Date.now()}` },
-        'POST',
-      )
-        .then((res) => refresh(`Prepared sanitized preview of ${res?.count ?? 0} memory entry(ies) for branch ${res?.target_branch}.`))
-        .catch((err) => refresh(err.serverError || 'Pin or select memory notes before syncing.'));
       return;
     }
     if (model && action === 'new-skill') {
@@ -1369,7 +1379,7 @@ export async function initHostedRolePanelShell(readSession) {
         btn.disabled = true;
         void exportThreadBoundedJson(model, tid, request)
           .then((res) => refresh(`Exported ${res?.returned ?? 0} bounded message(s) from "${tid}" (audit logged).`))
-          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || 'Could not export thread.'));
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not export thread.'));
       }
       return;
     }
@@ -1377,6 +1387,7 @@ export async function initHostedRolePanelShell(readSession) {
       const tid = btn.getAttribute('data-thread-id');
       const beforeSeq = btn.getAttribute('data-before-seq');
       if (tid && beforeSeq) {
+        const requestedModel = model;
         btn.disabled = true;
         void request(
           model.base + 'threads/' + encodeURIComponent(tid) + '/messages?limit=100&before_seq=' + encodeURIComponent(beforeSeq),
@@ -1384,7 +1395,7 @@ export async function initHostedRolePanelShell(readSession) {
           AbortSignal.timeout(12000),
         )
           .then((res) => {
-            if (!model) return;
+            if (model !== requestedModel) return;
             const older = Array.isArray(res?.messages) ? res.messages : [];
             model.threadMessages = [...older, ...(model.threadMessages || [])];
             model.threadNextBeforeSeq = res?.next_before_seq ?? null;
@@ -1400,14 +1411,15 @@ export async function initHostedRolePanelShell(readSession) {
     if (model && action === 'load-more-threads') {
       const cursor = btn.getAttribute('data-cursor');
       if (cursor) {
+        const requestedModel = model;
         btn.disabled = true;
         void request(
-          model.base + 'threads?limit=50&cursor=' + encodeURIComponent(cursor),
+          model.base + 'threads?' + threadListQuery({ statusFilter: model.threadStatusFilter, search: model.threadSearch }, cursor),
           model.session,
           AbortSignal.timeout(12000),
         )
           .then((res) => {
-            if (!model) return;
+            if (model !== requestedModel) return;
             const more = Array.isArray(res?.threads) ? res.threads : [];
             const seen = new Set((model.threads || []).map((t) => t.thread_id));
             model.threads = [...(model.threads || []), ...more.filter((t) => !seen.has(t.thread_id))];
@@ -1597,7 +1609,35 @@ export async function initHostedRolePanelShell(readSession) {
     }
   });
 
+  let searchTimer;
+  root.addEventListener('input', (event) => {
+    if (!model) return;
+    const el = event.target;
+    if (el.matches('[data-plan-filter]')) {
+      planFilterState = model.planFilter = el.value;
+      // Replace only the result grid so typing preserves focus, caret and listeners.
+      const next = document.createElement('template');
+      next.innerHTML = renderPlanAndSprintsWorkspace(model);
+      const board = next.content.querySelector('[data-kanban-board]');
+      if (board) root.querySelector('[data-kanban-board]')?.replaceWith(board);
+      return;
+    }
+    if (el.matches('[data-thread-search]')) threadSearchState = el.value;
+    else if (el.matches('[data-memory-search]')) memorySearchState = el.value;
+    else return;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (el.isConnected) void refresh();
+    }, 220);
+  });
+
   async function refresh(notice = '') {
+    clearTimeout(searchTimer);
+    const focused = document.activeElement;
+    const restoreSearch = root.contains(focused) &&
+      (focused.matches('[data-thread-search]') ? '[data-thread-search]' :
+       focused.matches('[data-memory-search]') ? '[data-memory-search]' : null);
+    const caret = restoreSearch ? focused.selectionStart : null;
     const seq = ++revision;
     pending?.abort();
     const controller = new AbortController();
@@ -1687,9 +1727,9 @@ export async function initHostedRolePanelShell(readSession) {
             })
           : null,
       ]);
-      if (data?.activeThreadId) activeThreadIdState = data.activeThreadId;
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
+      if (data?.activeThreadId) activeThreadIdState = data.activeThreadId;
       model = { ...data, caps, room, route, role, session, permissions, link, tab, base, pendingCount };
       const title =
         role === 'invited'
@@ -1822,44 +1862,14 @@ export async function initHostedRolePanelShell(readSession) {
       });
       if (tab === 'agents' && !route.entityId && agentsSubTabState === 'roster') {
         installAgentsTable(root, model);
-      } else if (tab === 'threads') {
-        const searchInput = root.querySelector('[data-thread-search]');
-        if (searchInput) {
-          let searchTimer = null;
-          searchInput.addEventListener('input', () => {
-            threadSearchState = searchInput.value;
-            if (searchTimer) clearTimeout(searchTimer);
-            searchTimer = setTimeout(() => void refresh(), 220);
-          });
-        }
-      } else if (tab === 'plan') {
-        const planFilterEl = root.querySelector('[data-plan-filter]');
-        if (planFilterEl) {
-          const fKey = 'agentos.hosted.filter/' + keyForDraft(model);
-          planFilterEl.addEventListener('input', () => {
-            planFilterState = planFilterEl.value;
-            try { sessionStorage.setItem(fKey, planFilterState); } catch { /* ignore */ }
-            const main = root.querySelector('main');
-            if (main) {
-              model.planFilter = planFilterState;
-              main.innerHTML = renderSection(model);
-            }
-          });
-        }
-      } else if (tab === 'memory') {
-        const memSearchEl = root.querySelector('[data-memory-search]');
-        if (memSearchEl) {
-          let memTimer = null;
-          memSearchEl.addEventListener('input', () => {
-            memorySearchState = memSearchEl.value;
-            if (memTimer) clearTimeout(memTimer);
-            memTimer = setTimeout(() => void refresh(), 220);
-          });
-        }
-      } else {
+      } else if (!['threads', 'memory', 'plan'].includes(tab)) {
         installList(root, model);
       }
-      if (seq > 1) root.querySelector('main').focus();
+      const search = restoreSearch && root.querySelector(restoreSearch);
+      if (search) {
+        search.focus();
+        if (caret != null) search.setSelectionRange(caret, caret);
+      } else if (seq > 1) root.querySelector('main').focus();
     } catch (error) {
       if (seq !== revision) return;
       model = null;

@@ -52,7 +52,7 @@ export function computeScheduledTaskStatus(task: {
   running?: boolean;
   state?: { last_run_at?: string; last_status?: string; last_receipt_id?: string };
 }): {
-  status: 'running' | 'paused' | 'failed' | 'missed' | 'disabled';
+  status: 'running' | 'scheduled' | 'paused' | 'failed' | 'missed' | 'disabled' | 'unknown';
   next_run_utc: string | null;
   timezone: 'UTC';
   last_run_at: string | null;
@@ -65,11 +65,10 @@ export function computeScheduledTaskStatus(task: {
   const lastReceipt = task.state?.last_receipt_id ?? null;
 
   let nextRunUtc: string | null = null;
-  if (enabled) {
-    const timeStr = String(task.config?.time_utc || '03:00');
-    const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
-    const hh = match ? Math.min(23, Math.max(0, Number.parseInt(match[1], 10))) : 3;
-    const mm = match ? Math.min(59, Math.max(0, Number.parseInt(match[2], 10))) : 0;
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(task.config?.time_utc ?? '').trim());
+  if (enabled && lastStatus !== 'paused' && match) {
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
     const now = new Date();
     const candidate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hh, mm, 0, 0));
     if (candidate.getTime() <= now.getTime()) {
@@ -78,13 +77,13 @@ export function computeScheduledTaskStatus(task: {
     nextRunUtc = candidate.toISOString();
   }
 
-  let status: 'running' | 'paused' | 'failed' | 'missed' | 'disabled' = 'disabled';
+  let status: 'running' | 'scheduled' | 'paused' | 'failed' | 'missed' | 'disabled' | 'unknown' = 'disabled';
   if (running) status = 'running';
   else if (!enabled) status = 'disabled';
   else if (lastStatus === 'failed') status = 'failed';
   else if (lastStatus === 'missed') status = 'missed';
   else if (lastStatus === 'paused') status = 'paused';
-  else status = 'paused';
+  else status = nextRunUtc ? 'scheduled' : 'unknown';
 
   return {
     status,
@@ -110,7 +109,7 @@ export interface PlanningMemoryRouteDeps {
   recordEvent: (lobbyId: string, type: LobbyEventType, actorId: string, detail?: Record<string, unknown>) => Promise<void>;
   privateMarketplaceTasks: (lobbyId: string, identity: string | null, manager: boolean) => Set<string>;
   readRepoFile?: (lobbyId: string, filePath: string, branch?: string) => Promise<{ content: string; sha: string; branch: string; repo: string } | null>;
-  writeRepoBranchFile?: (lobbyId: string, opts: { branch: string; baseBranch: string; filePath: string; content: string; commitMessage: string }) => Promise<{ branch: string; commitSha?: string; url?: string }>;
+  writeRepoBranchFile?: (lobbyId: string, opts: { branch: string; baseBranch: string; expectedRepo: string; expectedFileSha: string | null; filePath: string; content: string; commitMessage: string }) => Promise<{ branch: string; commitSha?: string; url?: string }>;
 }
 
 async function resolveRole(deps: PlanningMemoryRouteDeps, lobby: LobbySession) {
@@ -139,6 +138,11 @@ function defaultPlanningState(): HostedPlanningState {
   return { phases: [], git_source_sha: null, revision: 0, updated_at: new Date().toISOString() };
 }
 
+function validSprintList(raw: unknown) {
+  return raw === undefined || (Array.isArray(raw) && raw.length <= 64 &&
+    raw.every(item => item && typeof item === 'object' && !Array.isArray(item)));
+}
+
 function sanitizeSprints(raw: unknown): HostedPlanningSprint[] {
   if (!Array.isArray(raw)) return [];
   const normalizeStatus = (v: unknown): HostedPlanningSprint['status'] => {
@@ -159,6 +163,16 @@ function sanitizeSprints(raw: unknown): HostedPlanningSprint[] {
       target_date: typeof s.target_date === 'string' && s.target_date.trim() ? s.target_date.trim().slice(0, 32) : null,
       completion_evidence: typeof s.completion_evidence === 'string' && s.completion_evidence.trim() ? s.completion_evidence.trim().slice(0, 400) : null,
     }));
+}
+
+function completionEvidence(value: unknown): string | null {
+  return typeof value === 'string' ? value.trim().slice(0, 400) || null : null;
+}
+
+function hasRequiredEvidence(status: string, evidence: string | null, sprints: HostedPlanningSprint[]) {
+  if (sprints.some(s => s.status === 'complete' && !s.completion_evidence)) return false;
+  return status !== 'complete' || !!evidence ||
+    (sprints.length > 0 && sprints.every(s => s.status === 'complete' && !!s.completion_evidence));
 }
 
 export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDeps): Promise<boolean> {
@@ -197,6 +211,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
           start_date: p.start_date ?? null,
           target_date: p.target_date ?? null,
           linked_thread_id: p.linked_thread_id ?? null,
+          ...(actor.isMember ? { completion_evidence: p.completion_evidence ?? null } : {}),
           sprintCount: total,
           completedSprints: done,
           source: 'hosted_state',
@@ -206,7 +221,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             status: s.status,
             linked_thread_id: s.linked_thread_id ?? null,
             target_date: s.target_date ?? null,
-            completion_evidence: s.completion_evidence ?? null,
+            ...(actor.isMember ? { completion_evidence: s.completion_evidence ?? null } : {}),
           })),
         });
       }
@@ -299,7 +314,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         );
         return true;
       }
-      const dryRun = body.dry_run !== false && body.confirm_commit !== true;
+      const dryRun = body.dry_run !== false || body.confirm_commit !== true;
       const hs = store.readHostedState(lobbyId);
       const planning = hs.planning ?? defaultPlanningState();
       const serialized = JSON.stringify(
@@ -314,7 +329,10 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
             status: p.status,
             start_date: p.start_date ?? null,
             target_date: p.target_date ?? null,
+            linked_thread_id: p.linked_thread_id ?? null,
+            completion_evidence: p.completion_evidence ?? null,
             sprints: p.sprints.map((s) => ({
+              linked_thread_id: s.linked_thread_id ?? null,
               id: s.id,
               name: s.name,
               status: s.status,
@@ -337,12 +355,12 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
       let currentRepoFile: { content: string; sha: string; branch: string; repo: string } | null = null;
       if (deps.readRepoFile) {
         currentRepoFile = await deps.readRepoFile(lobbyId, 'agent-os/planning.json').catch(() => null);
-        if (expectedGitSha && currentRepoFile && currentRepoFile.sha !== expectedGitSha) {
+        if (expectedGitSha && currentRepoFile?.sha !== expectedGitSha) {
           json(
             {
-              error: `agent-os/planning.json changed externally (expected ${expectedGitSha}, current ${currentRepoFile.sha}); refusing silent overwrite.`,
+              error: `agent-os/planning.json changed externally (expected ${expectedGitSha}, current ${currentRepoFile?.sha}); refusing silent overwrite.`,
               code: 'PLANNING_CONFLICT',
-              current_git_sha: currentRepoFile.sha,
+              current_git_sha: currentRepoFile?.sha,
             },
             409,
           );
@@ -364,17 +382,35 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         return true;
       }
 
+      if (!body.expected_repo || body.branch !== targetBranch || body.expected_content_sha256 !== contentDigest || body.expected_git_sha !== (currentRepoFile?.sha ?? null)) {
+        json({ error: 'Preview changed. Review the latest snapshot before syncing.', code: 'PLANNING_CONFLICT' }, 409);
+        return true;
+      }
       if (!deps.writeRepoBranchFile) {
         json({ error: 'no connected GitHub repository configured for branch sync', code: 'REPO_NOT_CONNECTED' }, 400);
         return true;
       }
       const written = await deps.writeRepoBranchFile(lobbyId, {
         branch: targetBranch,
-        baseBranch: currentRepoFile?.branch || 'main',
+        baseBranch: currentRepoFile?.branch || String(body.expected_base_branch || 'main'),
+        expectedRepo: String(body.expected_repo || ''),
+        expectedFileSha: currentRepoFile?.sha ?? null,
         filePath: 'agent-os/planning.json',
         content: serialized,
         commitMessage: `chore(planning): sync hosted planning revision ${planning.revision}`,
+      }).catch((err: unknown) => {
+        if (err instanceof Error && err.message === 'SYNC_CONFLICT') return null;
+        if (err instanceof Error && err.message === 'REPO_NOT_CONNECTED') return undefined;
+        throw err;
       });
+      if (written === undefined) {
+        json({ error: 'Select a connected GitHub repository and try again.', code: 'REPO_NOT_CONNECTED' }, 400);
+        return true;
+      }
+      if (!written) {
+        json({ error: 'Source changed or target branch already exists. Refresh the preview.', code: 'PLANNING_CONFLICT' }, 409);
+        return true;
+      }
       await recordEvent(lobbyId, 'planning_synced', actor.identity ?? 'owner', {
         branch: written.branch,
         revision: planning.revision,
@@ -405,14 +441,26 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         : `phase-${randomUUID().slice(0, 8)}`;
       const now = new Date().toISOString();
       const status = body.status === 'active' || body.status === 'complete' ? body.status : 'planned';
+      if (rawId === 'sync-repo') {
+        json({ error: 'Use a different phase ID.', code: 'INVALID_PHASE' }, 400);
+        return true;
+      }
+      if (!validSprintList(body.sprints)) {
+        json({ error: 'Expected up to 64 sprint records.', code: 'INVALID_SPRINTS' }, 400);
+        return true;
+      }
       const sprints = sanitizeSprints(body.sprints);
-      if (status === 'complete' && !body.completion_evidence && !sprints.some((s) => s.completion_evidence)) {
-        json({ error: 'marking a phase complete requires explicit completion_evidence', code: 'COMPLETION_EVIDENCE_REQUIRED' }, 400);
+      const evidence = completionEvidence(body.completion_evidence);
+      if (!hasRequiredEvidence(status, evidence, sprints)) {
+        json({ error: 'Provide evidence for each completed sprint and for the phase unless all sprints are complete.', code: 'COMPLETION_EVIDENCE_REQUIRED' }, 400);
         return true;
       }
 
       const created = store.mutateHostedState(lobbyId, (state) => {
         const cur = state.planning ?? defaultPlanningState();
+        if (body.expected_revision !== undefined && Number(body.expected_revision) !== cur.revision) {
+          return { conflict: true as const, current_revision: cur.revision };
+        }
         if (cur.phases.some((p) => p.id === rawId)) return { conflict: true as const };
         const phase: HostedPlanningPhase = {
           id: rawId,
@@ -423,6 +471,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
           target_date: typeof body.target_date === 'string' && body.target_date.trim() ? body.target_date.trim().slice(0, 32) : null,
           linked_thread_id: typeof body.linked_thread_id === 'string' && body.linked_thread_id.trim() ? body.linked_thread_id.trim() : null,
           sprints,
+          completion_evidence: evidence,
           created_at: now,
           updated_at: now,
           updated_by: actor.identity ?? 'owner',
@@ -434,6 +483,10 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         return { conflict: false as const, phase, revision: cur.revision };
       });
 
+      if (created.conflict && 'current_revision' in created) {
+        json({ error: 'Planning changed. Refresh before saving.', code: 'PLANNING_CONFLICT', current_revision: created.current_revision }, 409);
+        return true;
+      }
       if (created.conflict) {
         json({ error: `phase "${rawId}" already exists`, code: 'PHASE_EXISTS' }, 409);
         return true;
@@ -454,6 +507,10 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         return true;
       }
       const body = await readBody(req);
+      if (!validSprintList(body.sprints)) {
+        json({ error: 'Expected up to 64 sprint records.', code: 'INVALID_SPRINTS' }, 400);
+        return true;
+      }
       const now = new Date().toISOString();
 
       const result = store.mutateHostedState(lobbyId, (state) => {
@@ -466,13 +523,10 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         const existing = cur.phases[idx];
         const nextStatus = body.status === 'planned' || body.status === 'active' || body.status === 'complete' ? body.status : existing.status;
         const nextSprints = body.sprints !== undefined ? sanitizeSprints(body.sprints) : existing.sprints;
-        if (nextStatus === 'complete' && existing.status !== 'complete') {
-          const hasEvidence =
-            (typeof body.completion_evidence === 'string' && body.completion_evidence.trim().length > 0) ||
-            nextSprints.some((s) => Boolean(s.completion_evidence));
-          if (!hasEvidence) {
-            return { status: 400 as const, code: 'COMPLETION_EVIDENCE_REQUIRED' };
-          }
+        const evidence = body.completion_evidence === undefined && nextStatus === existing.status
+          ? existing.completion_evidence ?? null : completionEvidence(body.completion_evidence);
+        if (!hasRequiredEvidence(nextStatus, evidence, nextSprints)) {
+          return { status: 400 as const, code: 'COMPLETION_EVIDENCE_REQUIRED' };
         }
         const updated: HostedPlanningPhase = {
           ...existing,
@@ -482,6 +536,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
           start_date: body.start_date !== undefined ? (body.start_date ? String(body.start_date).slice(0, 32) : null) : existing.start_date,
           target_date: body.target_date !== undefined ? (body.target_date ? String(body.target_date).slice(0, 32) : null) : existing.target_date,
           linked_thread_id: body.linked_thread_id !== undefined ? (body.linked_thread_id ? String(body.linked_thread_id) : null) : existing.linked_thread_id,
+          completion_evidence: evidence,
           sprints: nextSprints,
           updated_at: now,
           updated_by: actor.identity ?? 'owner',
@@ -497,7 +552,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         const msg = result.code === 'PLANNING_CONFLICT'
           ? 'Planning state changed concurrently; refresh before saving.'
           : result.code === 'COMPLETION_EVIDENCE_REQUIRED'
-            ? 'Completing a phase requires explicit completion_evidence (idle/test pass alone is not sufficient).'
+            ? 'Provide evidence for each completed sprint and for the phase unless all sprints are complete.'
             : `phase "${phaseIdOrAction}" not found`;
         json({ error: msg, code: result.code, ...('current_revision' in result ? { current_revision: result.current_revision } : {}) }, result.status);
         return true;
@@ -698,24 +753,28 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
 
       const markdown = [
         '<!-- Sanitized opt-in export from Hosted Living Memory (informational context only; grants zero authorization) -->',
-        `# Workspace Distilled Lessons (${new Date().toISOString()})`,
+        '# Workspace Distilled Lessons',
         '',
         ...selected.map(
           (m) => `## ${m.title}\n- **Scope:** \`${m.scope}\` · **Tags:** ${m.tags.length ? m.tags.join(', ') : 'none'} · **Rev:** ${m.revision}\n\n${m.content}\n`,
         ),
       ].join('\n');
 
+      if (containsSensitiveSecret(markdown)) {
+        json({ error: 'Memory export contains secret-like material and was blocked.', code: 'SECRET_CONTENT_FORBIDDEN' }, 400);
+        return true;
+      }
       const expectedGitSha = typeof body.expected_git_sha === 'string' && body.expected_git_sha.trim() ? body.expected_git_sha.trim() : null;
       let existingFile: { content: string; sha: string; branch: string; repo: string } | null = null;
       if (deps.readRepoFile) {
         existingFile = await deps.readRepoFile(lobbyId, 'agent-os/shared-memory/LESSONS.md').catch(() => null);
-        if (expectedGitSha && existingFile && existingFile.sha !== expectedGitSha) {
-          json({ error: 'LESSONS.md changed externally; refresh preview before syncing', code: 'MEMORY_CONFLICT', current_git_sha: existingFile.sha }, 409);
+        if (expectedGitSha && existingFile?.sha !== expectedGitSha) {
+          json({ error: 'LESSONS.md changed externally; refresh preview before syncing', code: 'MEMORY_CONFLICT', current_git_sha: existingFile?.sha }, 409);
           return true;
         }
       }
 
-      const dryRun = body.dry_run !== false && body.confirm_commit !== true;
+      const dryRun = body.dry_run !== false || body.confirm_commit !== true;
       const contentDigest = createHash('sha256').update(markdown).digest('hex');
       if (dryRun) {
         json({
@@ -730,17 +789,35 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         });
         return true;
       }
+      if (!body.expected_repo || body.branch !== targetBranch || body.expected_content_sha256 !== contentDigest || body.expected_git_sha !== (existingFile?.sha ?? null)) {
+        json({ error: 'Preview changed. Review the latest snapshot before syncing.', code: 'MEMORY_CONFLICT' }, 409);
+        return true;
+      }
       if (!deps.writeRepoBranchFile) {
         json({ error: 'no connected GitHub repository configured for memory sync', code: 'REPO_NOT_CONNECTED' }, 400);
         return true;
       }
       const written = await deps.writeRepoBranchFile(lobbyId, {
         branch: targetBranch,
-        baseBranch: existingFile?.branch || 'main',
+        baseBranch: existingFile?.branch || String(body.expected_base_branch || 'main'),
+        expectedRepo: String(body.expected_repo || ''),
+        expectedFileSha: existingFile?.sha ?? null,
         filePath: 'agent-os/shared-memory/LESSONS.md',
         content: markdown,
         commitMessage: `chore(memory): opt-in sanitized sync of ${selected.length} workspace lesson(s)`,
+      }).catch((err: unknown) => {
+        if (err instanceof Error && err.message === 'SYNC_CONFLICT') return null;
+        if (err instanceof Error && err.message === 'REPO_NOT_CONNECTED') return undefined;
+        throw err;
       });
+      if (written === undefined) {
+        json({ error: 'Select a connected GitHub repository and try again.', code: 'REPO_NOT_CONNECTED' }, 400);
+        return true;
+      }
+      if (!written) {
+        json({ error: 'Source changed or target branch already exists. Refresh the preview.', code: 'MEMORY_CONFLICT' }, 409);
+        return true;
+      }
       await recordEvent(lobbyId, 'self_learning_memory', actor.identity ?? 'owner', {
         action: 'opt_in_repo_sync',
         branch: written.branch,

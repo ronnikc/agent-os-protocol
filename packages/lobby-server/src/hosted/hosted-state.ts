@@ -112,6 +112,7 @@ export interface HostedPlanningPhase {
   start_date?: string | null;
   target_date?: string | null;
   linked_thread_id?: string | null;
+  completion_evidence?: string | null;
   sprints: HostedPlanningSprint[];
   created_at: string;
   updated_at: string;

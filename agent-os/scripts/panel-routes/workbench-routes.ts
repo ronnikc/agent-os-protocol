@@ -22,8 +22,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -996,7 +996,7 @@ export async function handleWorkbenchRoutes(
       if (bossMode === 'assigned' && !bossAgentId) {
         invalid("bossAgentId is required when bossMode is 'assigned'.");
       }
-      const presetId = optString(body, 'teamPresetId', 120);
+      const presetId = body.teamPresetId === null ? undefined : optString(body, 'teamPresetId', 120);
       let teamPreset: ThreadTeamPresetProvenance | null | undefined;
       let assignedAgents = body.assignedAgents !== undefined ? optStringArray(body, 'assignedAgents', 64) : undefined;
       if (presetId) {
@@ -1438,18 +1438,37 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       model?: string;
       createdAt: string;
     };
-    const readTurnsMap = (): Record<string, ThreadTurn[]> => {
-      if (!turnsFile || !existsSync(turnsFile)) return {};
+    const readTurnsMap = (): Record<string, ThreadTurn[]> | null => {
+      if (!turnsFile) return null;
       try {
         const parsed = JSON.parse(readFileSync(turnsFile, 'utf8'));
-        return parsed && typeof parsed === 'object' ? parsed as Record<string, ThreadTurn[]> : {};
-      } catch {
-        return {};
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+            Object.values(parsed).every(Array.isArray)) return parsed;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
       }
+      return null;
+    };
+    const unavailable = () => {
+      sendJson(res, { ok: false, code: 'TURN_HISTORY_UNAVAILABLE', error: 'Cannot read the thread history. Existing notes were left unchanged.' }, 503, req);
+      return true;
+    };
+    const page = (list: ThreadTurn[], end: number, limit: number) => {
+      const start = Math.max(0, end - limit);
+      return { turns: list.slice(start, end), nextBefore: start > 0 ? list[start].id : null };
     };
     if (method === 'GET') {
+      const limit = url.searchParams.get('limit') ?? '100';
+      const before = url.searchParams.get('before');
       const map = readTurnsMap();
-      sendJson(res, { ok: true, threadId, turns: map[threadId] ?? [] }, 200, req);
+      if (!map) return unavailable();
+      const list = map[threadId] ?? [];
+      const end = before === null ? list.length : list.findIndex(turn => turn.id === before);
+      if (!/^(?:[1-9][0-9]?|100)$/.test(limit) || end < 0) {
+        sendJson(res, { ok: false, code: 'INVALID_TURN_PAGE', error: 'Use limit 1–100 and a valid turn cursor.' }, 400, req);
+        return true;
+      }
+      sendJson(res, { ok: true, threadId, ...page(list, end, Number(limit)) }, 200, req);
       return true;
     }
     if (thread?.archived) {
@@ -1462,7 +1481,12 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       if (!text) invalid('prompt is required.');
       if (text.length > 16_000) invalid('prompt exceeds 16,000 characters.');
       const map = readTurnsMap();
-      const existing = Array.isArray(map[threadId]) ? map[threadId] : [];
+      if (!map || !turnsFile || !deps.mcpGatewayStateDir) return unavailable();
+      if (!isShared && deps.manager.getThread(threadId)?.archived) {
+        sendJson(res, { ok: false, code: 'THREAD_ARCHIVED', error: 'Thread is archived and read-only.' }, 409, req);
+        return true;
+      }
+      const existing = map[threadId] ?? [];
       const now = new Date().toISOString();
       const userTurn: ThreadTurn = {
         id: `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1478,13 +1502,18 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         content: 'Note saved to this thread. No model ran. Use Custom Jobs to run an agent or Terminal to execute commands.',
         createdAt: new Date().toISOString(),
       };
-      const nextList = [...existing, userTurn, acknowledgement].slice(-100);
+      // Bound responses, never the archive. Replace the journal atomically.
+      const nextList = [...existing, userTurn, acknowledgement];
       map[threadId] = nextList;
-      if (turnsFile && deps.mcpGatewayStateDir) {
-        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
-        writeFileSync(turnsFile, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+      mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+      const temp = turnsFile + '.' + randomUUID() + '.tmp';
+      try {
+        writeFileSync(temp, JSON.stringify(map), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        renameSync(temp, turnsFile);
+      } finally {
+        rmSync(temp, { force: true });
       }
-      sendJson(res, { ok: true, threadId, turns: nextList, latest: acknowledgement }, 201, req);
+      sendJson(res, { ok: true, threadId, ...page(nextList, nextList.length, 100), latest: acknowledgement }, 201, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }

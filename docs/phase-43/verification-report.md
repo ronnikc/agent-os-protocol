@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Phase 43 Verification & Performance Report (`v6.6.0` Pre-Review Candidate)
+# Phase 43 Verification & Performance Report (`v6.6.0` Candidate Review)
 
-> **Release status:** Pre-review candidate on frozen `package.json` version `6.5.0`. Version bump, `v6.6.0` git tag, and release publication remain strictly on hold pending independent Astra review, fix sprint, and explicit Owner authorization (Sprint `43.0.7`).
+> **Release status:** Candidate under independent review on frozen `package.json` version `6.5.0`. Version bump, `v6.6.0` git tag, and release publication remain strictly on hold pending independent Astra review, fix sprint, and explicit Owner authorization (Sprint `43.0.7`).
 
 ---
 
@@ -11,9 +11,9 @@
 | --- | --- | --- | --- |
 | `[CI-FIXTURE]` | `npm run verify-phase43` (6 suites: `43.0.1`–`43.0.6`), `tsc -b`, `build-workbench-ui`, `typecheck-scripts`, Phase 37 CSP/XSS, Phase 39 RBAC/Presenter, Phase 40 Agents/Work, Phase 42 RBAC/Desktop/Connected Journeys | **Pass** | All 6 Phase 43 suites wired into `verify-all` in `package.json` (runs on Ubuntu + Windows in CI) |
 | `[CANDIDATE-BROWSER]` | Real Chromium walkthrough on local candidate Hosted Lobby (`127.0.0.1:18743/`), Hosted Panel Guest & Owner (`127.0.0.1:18743/panel/` at `1440×900` & `390×844`), and Desktop Workbench (`127.0.0.1:18744/` at `1440×900`) | **Pass** | 0 console errors, 0 page errors, 0 CSP violations, 0 unexpected HTTP >= 400 responses; 6 initial UI/badge defects fixed and re-verified 6/6 Pass |
-| `[NATIVE-CANDIDATE]` | Desktop native bundle / installer smoke (where supported) | **Pending** | Covered by Desktop release verification / Astra review sprint (`43.0.7`) |
+| `[NATIVE-CANDIDATE]` | Desktop native bundle / installer smoke (where supported) | **Pending** | Compiled sidecar tested on Linux. Native Tauri installer launch remains unverified. |
 | `[AUTH-PROVIDER-LIVE]` | Live external provider smoke | **Not Applicable** | Deferred to Phase 44 (`44.0.1`) opt-in live discovery |
-| `[DEPLOYED-PROBE]` | Routine post-merge live probe on `lobby.agent-os-protocol.com` & `/panel/` | **Pending** | Executes immediately after PR B merges and automatic `deploy.yml` finishes |
+| `[DEPLOYED-PROBE]` | Routine post-merge live probe on `lobby.agent-os-protocol.com` & `/panel/` | **Pass for 5c21faf4** | Guest and static checks only. Probe the new revision after the fix PR merges. |
 | `[OWNER-POST-V7]` | Owner physical laptop evaluation (`O1`–`O7`) | **Not Applicable** | Post-`v7.0.0`, strictly non-blocking |
 
 ---
@@ -71,3 +71,69 @@ Verified across `http://127.0.0.1:18743` (Hosted Lobby & Hosted Web Panel) and `
   - Single-use operator pairing (`/workbench/pair#code=...` stripped after pairing).
   - `Work & Threads`: Truthful `/api/workbench/runtime-profiles` (zero fabricated CLI availability, `Shipped LLM: None (BYO model)`), thread creation, 2-column `Team & Boss` inline editor with zero card overflow, non-destructive Archive showing read-only audit banner.
   - `Teams & Lobbies`: Unified Lobby-to-Threads continuity banner and live synced threads from local Lobby (`127.0.0.1:18743`).
+
+## 4. Independent review, Sprint 43.0.7
+
+The reviewed main revision was [5c21faf4](https://github.com/ronnikc/agent-os-protocol/commit/5c21faf4b9547de1a60b96fa4aa56fa92a1d5180).
+All seven checks succeeded on each implementation head. The links below identify the verification and audit jobs for each PR.
+
+| PR | Verification | Audits |
+| --- | --- | --- |
+| #796 | [Ubuntu, Windows and macOS](https://github.com/ronnikc/agent-os-protocol/actions/runs/51536180701) | [Four audit jobs](https://github.com/ronnikc/agent-os-protocol/actions/runs/51536180619) |
+| #797 | [Ubuntu, Windows and macOS](https://github.com/ronnikc/agent-os-protocol/actions/runs/51542907449) | [Four audit jobs](https://github.com/ronnikc/agent-os-protocol/actions/runs/51542907526) |
+| #798 | [Ubuntu, Windows and macOS](https://github.com/ronnikc/agent-os-protocol/actions/runs/51548413985) | [Four audit jobs](https://github.com/ronnikc/agent-os-protocol/actions/runs/51548413972) |
+| #799 | [Ubuntu, Windows and macOS](https://github.com/ronnikc/agent-os-protocol/actions/runs/51557095305) | [Four audit jobs](https://github.com/ronnikc/agent-os-protocol/actions/runs/51557095178) |
+
+### Deployed candidate
+
+[Deploy 51561547049](https://github.com/ronnikc/agent-os-protocol/actions/runs/51561547049) passed all four jobs. Website and Lobby health responses reported the exact reviewed SHA. Read-only HTTP checks matched 17 files byte for byte against that commit, including all nine tour images, three hosted scripts and the wallet HTML and JavaScript. The wallet comparison establishes asset parity only.
+
+Chromium 143 loaded the website and Lobby at 1440 px and the guest panel and isolated wallet at 390 px. All four returned HTTP 200 with no recorded page errors, console errors or HTTP errors. Chromium used the runner proxy with certificate checking disabled for these public pages. Separate HTTP comparisons used normal certificate validation. Authenticated operations ran only on loopback. After merge, repeat the deployed checks for the new SHA.
+
+### Remediation checks on loopback
+
+- Thread filters follow the cursor. Selecting a later page keeps its active thread. Export uses up to twenty 500-message requests and stops with a visible error above 10,000 messages or 32 MiB of compact message data. The paged API remains available for larger exports.
+- Planning validates completion evidence, retains it through reload and export, and rejects stale revisions. The editor preserves sprint IDs. Enabled schedules distinguish scheduled, paused and unknown times.
+- Review the entire proposed file before explicitly confirming a planning or pinned memory sync. Confirmation sends both the preview digest and the source file digest. The GitHub fixture checks an immutable parent, a deleted source and an occupied destination. Only a new branch can be created. No live integration write was used in testing.
+- Local Chromium used fixture responses for the panel. It exercised multi-character Kanban filtering, phase editing, preview and confirmation, later-page selection and multi-page download. Plan and Threads had zero horizontal overflow at 1440 and 390 px.
+- The Desktop regression started with 100 saved turns. Appending one note and its acknowledgement previously left 100 rows on disk. The corrected journal retained all 102. After archive, the test recovered the oldest two by cursor. A malformed journal stayed intact on a failed append. The new limit of 100 applies to a response page. The local JSON store still reads and rewrites the complete journal on append. It cannot restore history that older builds already removed.
+- The built Desktop sidecar served the Workbench in Chromium. Lobby navigation opened Threads and the runtime selector. Runtime (10), shell (3) and packaging (7) checks passed. This runner lacks the native Rust/Tauri toolchain. Installer smoke, external provider checks and the owner laptop evaluation remain separate.
+- The six Phase 43 scripts ran via `node --import tsx` because the runner blocks the standalone tsx command's IPC socket. The earlier Windows measurements remain above. These independent Linux figures are local observations with concurrent workloads.
+
+### Independent Linux benchmark
+
+Node v24.24.0, linux 6.18.64, AMD EPYC 9V74 80-Core Processor, process RSS 356 MB.
+
+| Workload | Operation | Cold ms | p50 ms | p95 ms |
+| --- | --- | ---: | ---: | ---: |
+| 25k | `lobbies` | 359.32 | 11.96 | 87.19 |
+| 25k | `events80` | 42.86 | 17.51 | 138.61 |
+| 25k | `eventsDefault` | 6.2 | 3.46 | 17.24 |
+| 25k | `threads` | 17.46 | 4.46 | 8.61 |
+| 25k | `threadMessages100` | 8.24 | 4.3 | 51.61 |
+| 25k | `threadExport500` | 20.49 | 34.98 | 488.17 |
+| 25k | `agentDefsSummary` | 79.57 | 85.86 | 689.8 |
+| 5k | `threads` | 89.02 | 9.42 | 40.31 |
+| 5k | `switchMessages` | 5.87 | 2.63 | 10.04 |
+| 5k | `ganttPhases` | 1.63 | 0.84 | 1.78 |
+| 5k | `memorySearch` | 1.01 | 1.58 | 3.23 |
+
+### Isolated repeat
+
+The concurrent run showed high variance on export and definitions. The repeat used the same code, machine and fixtures with no other verification commands running. Each series contains one cold request and 11 warm requests.
+
+Node v24.24.0, linux 6.18.64, AMD EPYC 9V74 80-Core Processor, process RSS 346.3 MB.
+
+| Workload | Operation | Cold ms | p50 ms | p95 ms |
+| --- | --- | ---: | ---: | ---: |
+| 25k | `lobbies` | 72.51 | 7.55 | 26.24 |
+| 25k | `events80` | 37.84 | 10.72 | 298.37 |
+| 25k | `eventsDefault` | 14.95 | 3.37 | 5.33 |
+| 25k | `threads` | 13.1 | 3.95 | 9.08 |
+| 25k | `threadMessages100` | 3.49 | 3.18 | 51.01 |
+| 25k | `threadExport500` | 5.56 | 4.64 | 9.92 |
+| 25k | `agentDefsSummary` | 21.13 | 10.56 | 12.27 |
+| 5k | `threads` | 7.71 | 5 | 6.91 |
+| 5k | `switchMessages` | 5.89 | 5.08 | 12.79 |
+| 5k | `ganttPhases` | 4.78 | 3.64 | 8.19 |
+| 5k | `memorySearch` | 1.62 | 2.55 | 5.77 |
