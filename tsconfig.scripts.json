@@ -194,6 +194,9 @@
     "agent-os/scripts/verify-phase45-agent-sre.ts",
     "agent-os/scripts/verify-phase46-snapshot-pool.ts",
     "agent-os/scripts/verify-phase46-shootout-arena.ts",
+    "agent-os/scripts/verify-phase46-grpo-gym.ts",
+    "agent-os/scripts/migrate-cli.ts",
+    "agent-os/scripts/verify-phase46-harness-migration.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

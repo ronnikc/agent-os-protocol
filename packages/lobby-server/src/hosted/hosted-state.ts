@@ -225,6 +225,24 @@ export interface HostedShootoutRunRecord {
   createdAt: string;
 }
 
+export interface HostedHarnessMigrationBackup {
+  backupId: string;
+  createdAt: string;
+  actor: string;
+  previewDigestSha256: string;
+  previousFiles: Record<string, string | null>;
+  writtenFiles: string[];
+  rolledBackAt: string | null;
+  rolledBackBy: string | null;
+}
+
+export interface HostedHarnessMigrationState {
+  files: Record<string, string>;
+  backups: HostedHarnessMigrationBackup[];
+  lastPreviewDigestSha256: string | null;
+  lastPreviewAt: string | null;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -245,6 +263,7 @@ export interface HostedState {
   agentSre?: AgentSreState;
   agentSrePolicyTiers?: HostedAgentSrePolicyTiers;
   shootoutRuns?: HostedShootoutRunRecord[];
+  harnessMigration?: HostedHarnessMigrationState;
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

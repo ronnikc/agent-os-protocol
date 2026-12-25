@@ -39,6 +39,8 @@ import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
 import { DesktopAgentSreController, handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
 import { handleDesktopShootoutRoutes } from './panel-routes/shootout-routes.js';
+import { handleDesktopGrpoGymRoutes } from './panel-routes/grpo-gym-routes.js';
+import { handleDesktopMigrateRoutes } from './panel-routes/migrate-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
   handlePanelEventsAndCompanionRoutes,
@@ -3814,6 +3816,51 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
           threadId: gateIn.threadId,
           requestedSpendUsd: gateIn.requestedSpendUsd,
           isExternalNetwork: gateIn.isExternalNetwork,
+          executionRef: gateIn.executionRef,
+        }),
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Phase 46 Sprint 46.0.3 — Real-Repo Agentic GRPO/QLoRA Learning Gym in Forge
+  if (
+    await handleDesktopGrpoGymRoutes(wave2RouteCtx, {
+      stateDir: join(USER_DATA_DIR, 'grpo-gym'),
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      enforceSreGate: (gateIn) =>
+        desktopAgentSreController.authorizeExecution({
+          action: gateIn.action,
+          actionKind: gateIn.actionKind,
+          threadId: gateIn.threadId,
+          requestedSpendUsd: gateIn.requestedSpendUsd,
+          isExternalNetwork: gateIn.isExternalNetwork,
+          executionRef: gateIn.executionRef,
+        }),
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Phase 46 Sprint 46.0.4 — One-Click Harness Migration (agent-os migrate)
+  if (
+    await handleDesktopMigrateRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      enforceSreGate: (gateIn) =>
+        desktopAgentSreController.authorizeExecution({
+          action: gateIn.action,
+          actionKind: gateIn.actionKind,
+          threadId: gateIn.threadId,
           executionRef: gateIn.executionRef,
         }),
       onEvent: (type, payload) => {

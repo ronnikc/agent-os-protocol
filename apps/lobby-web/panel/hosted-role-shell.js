@@ -514,12 +514,13 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'activity': {
       const activitySubTab = threadCtx.activitySubTab || 'events';
-      const [rows, secCatalog, secRuns, sreOverview, shootoutData] = await Promise.all([
+      const [rows, secCatalog, secRuns, sreOverview, shootoutData, migrateStatus] = await Promise.all([
         load('events?limit=100', 'events').then((r) => r.slice().reverse()),
         activitySubTab === 'security-lab' ? softGet(get, base + 'security-lab/catalog', null) : null,
         activitySubTab === 'security-lab' && canReadAuth ? softGet(get, base + 'security-lab/runs', { runs: [] }) : { runs: [] },
         activitySubTab === 'agent-sre' && canReadAuth ? softGet(get, base + 'sre/overview', null) : null,
         activitySubTab === 'shootout-arena' && canReadAuth ? softGet(get, base + 'shootout/runs', null) : null,
+        activitySubTab === 'harness-migrate' && canReadAuth ? softGet(get, base + 'migrate/status', null) : null,
       ]);
       return {
         rows,
@@ -528,6 +529,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         securityLabRuns: Array.isArray(secRuns?.runs) ? secRuns.runs : [],
         sreOverview,
         shootoutData,
+        migrateStatus,
       };
     }
     case 'approvals': {
@@ -729,7 +731,7 @@ function renderSection(m) {
       const actTabs = [
         ['events', 'Team Activity'],
         ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited'
-          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP'], ['shootout-arena', 'Shootout Arena']]
+          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP'], ['shootout-arena', 'Shootout Arena'], ['harness-migrate', 'Harness Migrate']]
           : []),
       ]
         .map(
@@ -848,6 +850,30 @@ function renderSection(m) {
                 )
                 .join('')
             : '<p class="p39-empty">No Shootout Arena runs recorded for this workspace yet.</p>'}
+        `;
+      }
+      if (actSub === 'harness-migrate') {
+        const ms = m.migrateStatus;
+        const files = Array.isArray(ms?.files) ? ms.files : [];
+        const backups = Array.isArray(ms?.backups) ? ms.backups : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-harness-migrate">
+            <div>
+              <h2>One-Click Harness Migration (Authorized Repository)</h2>
+              <p>Preview and import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP JSON manifests, and custom skills/commands with diff approval and transactional rollback.</p>
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Safety exclusions:</strong> API keys, tokens, env secrets, and cookies are strictly excluded; imported MCP servers and commands are never auto-executed; third-party subscriptions do not transfer as entitlements.</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Migrated Files</span><span class="p39-kpi-value">${esc(String(files.length))}</span><span class="p39-kpi-sub">autoExecuted=false</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Rollback Backups</span><span class="p39-kpi-value">${esc(String(backups.length))}</span><span class="p39-kpi-sub">Transactional restore ready</span></div>
+          </div>
+          ${files.length
+            ? `<article class="p39-card"><h3>Imported Workspace Files</h3><p class="p39-mono">${files.map((f) => esc(f)).join(' · ')}</p></article>`
+            : '<p class="p39-empty">No migrated harness files stored in this workspace yet. Preview via POST .../migrate/preview or run agent-os migrate locally.</p>'}
         `;
       }
       return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
