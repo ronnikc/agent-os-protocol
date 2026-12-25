@@ -192,6 +192,8 @@
     "agent-os/scripts/verify-phase45-security-lab.ts",
     "agent-os/scripts/verify-phase45-forge-and-receipts.ts",
     "agent-os/scripts/verify-phase45-agent-sre.ts",
+    "agent-os/scripts/verify-phase46-snapshot-pool.ts",
+    "agent-os/scripts/verify-phase46-shootout-arena.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

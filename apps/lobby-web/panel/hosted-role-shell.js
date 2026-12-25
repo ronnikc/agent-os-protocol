@@ -514,11 +514,12 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'activity': {
       const activitySubTab = threadCtx.activitySubTab || 'events';
-      const [rows, secCatalog, secRuns, sreOverview] = await Promise.all([
+      const [rows, secCatalog, secRuns, sreOverview, shootoutData] = await Promise.all([
         load('events?limit=100', 'events').then((r) => r.slice().reverse()),
         activitySubTab === 'security-lab' ? softGet(get, base + 'security-lab/catalog', null) : null,
         activitySubTab === 'security-lab' && canReadAuth ? softGet(get, base + 'security-lab/runs', { runs: [] }) : { runs: [] },
         activitySubTab === 'agent-sre' && canReadAuth ? softGet(get, base + 'sre/overview', null) : null,
+        activitySubTab === 'shootout-arena' && canReadAuth ? softGet(get, base + 'shootout/runs', null) : null,
       ]);
       return {
         rows,
@@ -526,6 +527,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         securityLabCatalog: secCatalog,
         securityLabRuns: Array.isArray(secRuns?.runs) ? secRuns.runs : [],
         sreOverview,
+        shootoutData,
       };
     }
     case 'approvals': {
@@ -727,7 +729,7 @@ function renderSection(m) {
       const actTabs = [
         ['events', 'Team Activity'],
         ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited'
-          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP']]
+          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP'], ['shootout-arena', 'Shootout Arena']]
           : []),
       ]
         .map(
@@ -810,6 +812,42 @@ function renderSection(m) {
                 )
                 .join('')
             : '<p class="p39-empty">Sign in as a workspace member to inspect live Agent SRE metrics.</p>'}
+        `;
+      }
+      if (actSub === 'shootout-arena') {
+        const sd = m.shootoutData;
+        const runs = Array.isArray(sd?.runs) ? sd.runs : [];
+        const hostedProviders = Array.isArray(sd?.authorizedHostedProviders) ? sd.authorizedHostedProviders : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-shootout-arena">
+            <div>
+              <h2>Multi-Model &amp; Agent Shootout Arena</h2>
+              <p>Compare 2–6 contenders on the exact same pinned SHA with explicit model-only vs full-harness separation, explicit paid &amp; private-code consent, and deliberate Review &amp; Adopt (never auto-merged).</p>
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Desktop-only CLI/ACP boundary:</strong> ${esc(sd?.desktopOnlyNotice || 'Antigravity (agy/ACP), Claude CLI, Codex CLI, and Gemini CLI execute strictly on Desktop with local entitlements and never transfer credentials to Hosted servers.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Hosted Providers</span><span class="p39-kpi-value">${esc(String(hostedProviders.length))}</span><span class="p39-kpi-sub">Meta Muse, Grok, Claude, OpenAI, Gemini &amp; Local</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Shootouts</span><span class="p39-kpi-value">${esc(String(runs.length))}</span><span class="p39-kpi-sub">Zero auto-merge</span></div>
+          </div>
+          ${runs.length
+            ? runs
+                .map(
+                  (r) => `<article class="p39-card">
+                    <div class="p39-hosted-banner">
+                      <h3>${esc(r.title)} · ${esc(String(r.repoSha || '').slice(0, 12))}</h3>
+                      <div class="p39-hosted-actions">
+                        ${badge(r.adopted ? `Adopted: ${r.adopted.contenderId}` : 'Review Pending · autoMerged=false', r.adopted ? 'p39-pill-ok' : 'p39-pill-info')}
+                      </div>
+                    </div>
+                    <p class="p39-mono">${esc(String((r.contenders || []).length))} contenders · modes: ${esc((r.executionModesPresent || []).join(', '))} · visibility: ${esc(r.repositoryVisibility || 'private')}</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">No Shootout Arena runs recorded for this workspace yet.</p>'}
         `;
       }
       return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
