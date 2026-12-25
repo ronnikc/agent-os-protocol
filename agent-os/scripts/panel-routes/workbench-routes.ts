@@ -28,12 +28,18 @@ import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   CompanionThreadGrantStore,
+  DELIVERY_TRACKS,
+  DeliveryWorkflowError,
+  DeliveryWorkflowStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
   ThreadWorkbenchManager,
+  computeWorkflowPlanApprovalTermsDigest,
   isThreadBossMode,
+  isValidDeliveryTrack,
   type CompanionThreadScope,
   type DecisionReceipt,
+  type DeliveryTrackId,
   type ExecutionAction,
   type ExecutionSurface,
   type ThreadBossMode,
@@ -1557,6 +1563,116 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       }
       sendJson(res, { ok: true, preferences: next }, 200, req);
     } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // Phase 44 Sprint 44.0.4 — Adaptive Delivery Workflows (GET/POST /api/workbench/workflows*)
+  const workflowStateFile = () =>
+    deps.mcpGatewayStateDir
+      ? join(deps.mcpGatewayStateDir, 'workflow-state.json')
+      : join(deps.getActiveWorkspaceDir(), 'agent-os', 'workflow-state.json');
+
+  if (path === '/api/workbench/workflows' && (method === 'GET' || method === 'POST')) {
+    try {
+      const wfStore = new DeliveryWorkflowStore({ stateFilePath: workflowStateFile() });
+      if (method === 'GET') {
+        sendJson(res, { ok: true, tracks: Object.values(DELIVERY_TRACKS), workflows: wfStore.listWorkflows() }, 200, req);
+        return true;
+      }
+      const body = await readStrictBody(ctx, [
+        'title',
+        'track',
+        'linkedThreadId',
+        'linkedPhaseId',
+        'repoSummary',
+        'affectedPaths',
+        'risks',
+        'verificationCommands',
+        'units',
+      ]);
+      const track = reqString(body, 'track', 40);
+      if (!isValidDeliveryTrack(track)) {
+        invalid("track must be 'express-fix', 'prototype', 'feature-bolt', or 'production-release'.");
+      }
+      const created = wfStore.createWorkflow({
+        title: reqString(body, 'title', 200),
+        track: track as DeliveryTrackId,
+        linkedThreadId: optString(body, 'linkedThreadId', 120),
+        linkedPhaseId: optString(body, 'linkedPhaseId', 120),
+        repoSummary: optString(body, 'repoSummary', 2_000) || reqString(body, 'title', 200),
+        affectedPaths: optStringArray(body, 'affectedPaths', 128),
+        risks: optStringArray(body, 'risks', 64),
+        verificationCommands: body.verificationCommands !== undefined ? optStringArray(body, 'verificationCommands', 32) : undefined,
+        units: Array.isArray(body.units) ? (body.units as any[]) : [],
+      });
+      sendJson(res, { ok: true, workflow: created, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(created) }, 201, req);
+    } catch (err) {
+      if (err instanceof DeliveryWorkflowError) {
+        sendJson(res, { ok: false, code: err.code, error: err.message }, 400, req);
+        return true;
+      }
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const wfDesktopActionMatch = matchRoute('/api/workbench/workflows/:id/:action', path);
+  if (wfDesktopActionMatch && method === 'POST') {
+    try {
+      const wfStore = new DeliveryWorkflowStore({ stateFilePath: workflowStateFile() });
+      const { id: wfId, action } = wfDesktopActionMatch;
+      if (action === 'scope') {
+        const body = await readStrictBody(ctx, ['title', 'affectedPaths', 'verificationCommands', 'addUnits', 'reason']);
+        const updated = wfStore.updatePlanScope(wfId, {
+          title: optString(body, 'title', 200),
+          affectedPaths: body.affectedPaths !== undefined ? optStringArray(body, 'affectedPaths', 128) : undefined,
+          verificationCommands: body.verificationCommands !== undefined ? optStringArray(body, 'verificationCommands', 32) : undefined,
+          addUnits: Array.isArray(body.addUnits) ? (body.addUnits as any[]) : undefined,
+          reason: optString(body, 'reason', 500),
+        });
+        sendJson(res, { ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated) }, 200, req);
+        return true;
+      }
+      if (action === 'approve') {
+        const body = await readStrictBody(ctx, ['decisionReceipt', 'trustedPublicKeys', 'allowUntrustedSelfSigned', 'operatorId']);
+        const approved = await wfStore.approvePlan(wfId, {
+          decisionReceipt: optReceipt(body),
+          trustedPublicKeys: body.trustedPublicKeys !== undefined ? optStringArray(body, 'trustedPublicKeys', 16) : undefined,
+          allowUntrustedSelfSigned: optBoolean(body, 'allowUntrustedSelfSigned'),
+          operatorId: optString(body, 'operatorId', 120),
+        });
+        sendJson(res, { ok: true, workflow: approved }, 200, req);
+        return true;
+      }
+      if (action === 'fanout') {
+        await readStrictBody(ctx, []);
+        const fan = wfStore.fanOutConstructionUnits(wfId);
+        sendJson(res, { ok: true, ...fan }, 200, req);
+        return true;
+      }
+      if (action === 'operations') {
+        const body = await readStrictBody(ctx, ['testsPassed', 'ciGreen', 'prReady', 'prUrl', 'commitSha', 'retrospectiveDraft', 'lessons']);
+        const completed = wfStore.evaluateOperationsAndProposeRetrospective(wfId, {
+          testsPassed: Boolean(body.testsPassed),
+          ciGreen: Boolean(body.ciGreen),
+          prReady: Boolean(body.prReady),
+          prUrl: optString(body, 'prUrl', 500),
+          commitSha: optString(body, 'commitSha', 64),
+          retrospectiveDraft: optString(body, 'retrospectiveDraft', 4_000),
+          lessons: body.lessons !== undefined ? optStringArray(body, 'lessons', 32) : undefined,
+        });
+        sendJson(res, { ok: true, workflow: completed }, 200, req);
+        return true;
+      }
+      invalid(`Unknown workflow action "${action}".`);
+    } catch (err) {
+      if (err instanceof DeliveryWorkflowError) {
+        const status = err.code === 'WORKFLOW_NOT_FOUND' ? 404 : err.code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' || err.code === 'PLAN_APPROVAL_REQUIRED' || err.code === 'OPERATIONS_GATE_BLOCKED' ? 409 : 400;
+        sendJson(res, { ok: false, code: err.code, error: err.message }, status, req);
+        return true;
+      }
       sendRouteError(ctx, err);
     }
     return true;

@@ -61,11 +61,13 @@ export function renderPlanAndSprintsWorkspace(m) {
   const phases = Array.isArray(m.gantt?.phases) ? m.gantt.phases : [];
   const schedTasks = Array.isArray(m.scheduled?.tasks) ? m.scheduled.tasks : [];
   const runs = Array.isArray(m.hostedRuns?.runs) ? m.hostedRuns.runs : Array.isArray(m.hostedRuns) ? m.hostedRuns : [];
+  const workflows = Array.isArray(m.workflows?.workflows) ? m.workflows.workflows : Array.isArray(m.workflows) ? m.workflows : [];
   const filterText = (m.planFilter || '').trim().toLowerCase();
 
   const subNav = [
     ['kanban', `Sprint Board (${tasks.length})`],
     ['gantt', `Phases & Gantt (${phases.length})`],
+    ['workflows', `Delivery Workflows (${workflows.length})`],
     ['scheduled', `Scheduled (${schedTasks.length})`],
     ['loop', `Hosted Loop & Runs (${runs.length})`],
   ]
@@ -187,6 +189,55 @@ export function renderPlanAndSprintsWorkspace(m) {
                 })
                 .join('')
             : '<p class="p39-empty">No phases defined yet. Click <strong>+ New Phase / Sprint</strong> to create your first milestone.</p>'
+        }
+      </div>
+    `;
+  } else if (subTab === 'workflows') {
+    const trackBadges = [
+      ['express-fix', 'Express Fix'],
+      ['prototype', 'Prototype'],
+      ['feature-bolt', 'Feature Bolt'],
+      ['production-release', 'Production Release'],
+    ]
+      .map(([id, text]) => `<span class="p39-hosted-pill" data-track-id="${id}">${esc(text)}</span>`)
+      .join(' ');
+    bodyHtml = `
+      <div class="p39-hosted-banner">
+        <div>
+          <h3>Adaptive Delivery Workflows</h3>
+          <p>Choose a delivery track per Thread or Phase: Inception Brief → Plan Approval (<code>DecisionReceipt</code>) → Construction Fan-Out → Operations Gate &amp; Opt-In Sanitized Retrospective.</p>
+          <div class="p39-hosted-actions" style="margin-top:0.5rem">${trackBadges}</div>
+        </div>
+        ${canCreate ? smBtn('new-workflow', '+ New Delivery Workflow', 'primary') : ''}
+      </div>
+      <div class="p43-gantt-list">
+        ${
+          workflows.length
+            ? workflows
+                .map((wf) => {
+                  const approvalTone =
+                    wf.planApproval?.status === 'approved'
+                      ? 'p39-pill-ok'
+                      : wf.planApproval?.status === 'invalidated'
+                        ? 'p39-pill-danger'
+                        : 'p39-pill-warn';
+                  return `<article class="p43-phase-card" data-workflow-id="${esc(wf.workflowId)}">
+                    <div class="p43-phase-head">
+                      <div>
+                        <h4>${esc(wf.title)}</h4>
+                        <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · Units: ${esc((wf.units || []).length)}</p>
+                      </div>
+                      <div class="p39-hosted-actions">
+                        ${pill(label(wf.stage), wf.stage === 'completed' ? 'p39-pill-ok' : 'p39-pill-info')}
+                        ${pill(`Plan: ${wf.planApproval?.status || 'pending'}`, approvalTone)}
+                      </div>
+                    </div>
+                    ${wf.planApproval?.invalidatedReason ? `<p role="alert" class="p39-muted">${esc(wf.planApproval.invalidatedReason)}</p>` : ''}
+                    ${wf.retrospective ? `<p class="p39-muted">Retrospective proposal: <strong>${wf.retrospective.accepted ? 'Saved (opt-in)' : 'Pending explicit opt-in'}</strong> · ${esc(wf.retrospective.sanitizedSummary)}</p>` : ''}
+                  </article>`;
+                })
+                .join('')
+            : '<p class="p39-empty">No adaptive delivery workflows started yet. Pick Express Fix, Prototype, Feature Bolt, or Production Release to begin Inception.</p>'
         }
       </div>
     `;

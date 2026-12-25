@@ -1,0 +1,307 @@
+{
+  "schemaVersion": "agent-os-govern-policy/v1",
+  "description": "Single authoritative cross-language policy evaluation contract and golden test vectors for 2-line drop-in govern() across TypeScript, Python, Go, and Rust (Phase 44 Sprint 44.0.3).",
+  "mediationBoundary": "Mediates wrapped tool calls, MCP traffic, child process OS confinement, and declared approval gates; does not mediate opaque uninstrumented in-memory library internals.",
+  "vectors": [
+    {
+      "id": "GV-01-kill-switch-overrides-allow",
+      "description": "Active kill switch overrides every allow rule and receipt.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "allow",
+        "maxSpendUsd": 100,
+        "deniedTools": [],
+        "allowedTools": ["*"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:README.md",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": true,
+        "hasVerifiedReceipt": true,
+        "receiptApproved": true,
+        "receiptTermsDigestMatches": true
+      },
+      "expected": { "allowed": false, "code": "KILL_SWITCH_ACTIVE", "requiresApproval": false }
+    },
+    {
+      "id": "GV-02-browse-only-zero-spend-cap",
+      "description": "Default $0 Browse-Only spend cap blocks any positive spend.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0,
+        "deniedTools": [],
+        "allowedTools": ["pay_x402"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "pay_x402",
+        "resource": "https://service.example/pay",
+        "spendUsd": 0.01,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "SPEND_CAP_EXCEEDED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-03-negative-spend-rejected",
+      "description": "Negative spend values fail closed.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "allow",
+        "maxSpendUsd": 10,
+        "deniedTools": [],
+        "allowedTools": ["*"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:a.txt",
+        "spendUsd": -1,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "INVALID_SPEND_AMOUNT", "requiresApproval": false }
+    },
+    {
+      "id": "GV-04-hard-tool-deny-beats-wildcard-allow",
+      "description": "Explicit deniedTools (including wildcard prefix) always wins over allowedTools.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "allow",
+        "maxSpendUsd": 10,
+        "deniedTools": ["shell.*"],
+        "allowedTools": ["*"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "shell.exec",
+        "resource": "workspace:cmd",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": true,
+        "receiptApproved": true,
+        "receiptTermsDigestMatches": true
+      },
+      "expected": { "allowed": false, "code": "TOOL_DENIED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-05-denied-resource-prefix-blocks-secrets",
+      "description": "Denied resource prefixes block ~/.ssh, ~/.aws, and .env paths.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0,
+        "deniedTools": [],
+        "allowedTools": ["read_file"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": ["~/.ssh", "~/.aws", ".env"],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "~/.ssh/id_ed25519",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "RESOURCE_DENIED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-06-resource-allowlist-enforced",
+      "description": "When allowedResourcePrefixes is non-empty, out-of-scope resources are denied.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0,
+        "deniedTools": [],
+        "allowedTools": ["read_file"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": ["workspace:src/"]
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:secrets/prod.json",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "RESOURCE_NOT_ALLOWED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-07-tool-not-in-allowlist",
+      "description": "Tool outside non-empty allowedTools is refused.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0,
+        "deniedTools": [],
+        "allowedTools": ["read_file", "list_files"],
+        "approvalRequiredTools": [],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "delete_repo",
+        "resource": "repo:main",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "TOOL_NOT_ALLOWED", "requiresApproval": false }
+    },
+    {
+      "id": "GV-08-approval-required-without-receipt",
+      "description": "Mutating tool listed in approvalRequiredTools blocks with APPROVAL_REQUIRED when receipt is absent.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 5,
+        "deniedTools": [],
+        "allowedTools": ["git.push", "read_file"],
+        "approvalRequiredTools": ["git.push"],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "git.push",
+        "resource": "repo:origin/feat",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "APPROVAL_REQUIRED", "requiresApproval": true }
+    },
+    {
+      "id": "GV-09-approval-denied-receipt",
+      "description": "Denied DecisionReceipt blocks with DECISION_DENIED.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 5,
+        "deniedTools": [],
+        "allowedTools": ["git.push"],
+        "approvalRequiredTools": ["git.push"],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "git.push",
+        "resource": "repo:origin/feat",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": true,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": true
+      },
+      "expected": { "allowed": false, "code": "DECISION_DENIED", "requiresApproval": true }
+    },
+    {
+      "id": "GV-10-approval-terms-digest-mismatch",
+      "description": "Receipt bound to different terms fails closed with TERMS_DIGEST_MISMATCH.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 5,
+        "deniedTools": [],
+        "allowedTools": ["git.push"],
+        "approvalRequiredTools": ["git.push"],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "git.push",
+        "resource": "repo:origin/feat",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": true,
+        "receiptApproved": true,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": false, "code": "TERMS_DIGEST_MISMATCH", "requiresApproval": true }
+    },
+    {
+      "id": "GV-11-approval-verified-receipt-allows",
+      "description": "Verified approved receipt with matching terms_digest allows approval-gated tool.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 5,
+        "deniedTools": [],
+        "allowedTools": ["git.push"],
+        "approvalRequiredTools": ["git.push"],
+        "deniedResourcePrefixes": [],
+        "allowedResourcePrefixes": []
+      },
+      "invocation": {
+        "tool": "git.push",
+        "resource": "repo:origin/feat",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": true,
+        "receiptApproved": true,
+        "receiptTermsDigestMatches": true
+      },
+      "expected": { "allowed": true, "code": "ALLOWED_WITH_RECEIPT", "requiresApproval": true }
+    },
+    {
+      "id": "GV-12-readonly-allowed-and-default-deny",
+      "description": "Read-only allowed tool within resource prefix and $0 cap is permitted cleanly.",
+      "policy": {
+        "schemaVersion": "agent-os-govern-policy/v1",
+        "defaultEffect": "deny",
+        "maxSpendUsd": 0,
+        "deniedTools": ["shell.*"],
+        "allowedTools": ["read_file"],
+        "approvalRequiredTools": ["write_file"],
+        "deniedResourcePrefixes": [".env", "~/.ssh"],
+        "allowedResourcePrefixes": ["workspace:src/"]
+      },
+      "invocation": {
+        "tool": "read_file",
+        "resource": "workspace:src/index.ts",
+        "spendUsd": 0,
+        "cumulativeSpendUsd": 0,
+        "killSwitchActive": false,
+        "hasVerifiedReceipt": false,
+        "receiptApproved": false,
+        "receiptTermsDigestMatches": false
+      },
+      "expected": { "allowed": true, "code": "ALLOWED_BY_POLICY", "requiresApproval": false }
+    }
+  ]
+}

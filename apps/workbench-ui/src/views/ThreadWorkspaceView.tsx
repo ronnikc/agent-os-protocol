@@ -144,6 +144,56 @@ export function ThreadWorkspaceView({
     };
   } | null>(null);
   const [savingSandbox, setSavingSandbox] = useState(false);
+  const [deliveryTrack, setDeliveryTrack] = useState<'express-fix' | 'prototype' | 'feature-bolt' | 'production-release'>('feature-bolt');
+  const [deliveryWorkflows, setDeliveryWorkflows] = useState<Array<{
+    workflowId: string;
+    title: string;
+    track: string;
+    stage: string;
+    planRevision: number;
+    planApproval?: { status: string };
+  }>>([]);
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
+
+  const loadDeliveryWorkflows = useCallback(async () => {
+    try {
+      const r = await fetchJson<{ workflows?: any[] }>('/api/workbench/workflows');
+      setDeliveryWorkflows(Array.isArray(r.workflows) ? r.workflows : []);
+    } catch {
+      /* optional */
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDeliveryWorkflows();
+  }, [activeThreadId, loadDeliveryWorkflows]);
+
+  const handleStartDeliveryWorkflow = async () => {
+    setCreatingWorkflow(true);
+    try {
+      const title = activeThread?.title || workspace?.name || 'Delivery Workflow';
+      const r = await fetchJson<{ workflow?: any }>('/api/workbench/workflows', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: `${title} (${deliveryTrack})`,
+          track: deliveryTrack,
+          linkedThreadId: activeThread?.threadId,
+          repoSummary: `Adaptive delivery workflow on ${deliveryTrack} track.`,
+          affectedPaths: [activeThread?.branch ?? workspace?.branch ?? 'main'],
+          units: [{ title: `Implement ${title}`, scopeSummary: `Scoped execution unit for ${title}` }],
+        }),
+      });
+      if (r.workflow) {
+        setDeliveryWorkflows((prev) => [r.workflow, ...prev]);
+        onStatus(`Started ${deliveryTrack} workflow "${r.workflow.title}" (stage: ${r.workflow.stage}).`);
+      }
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    } finally {
+      setCreatingWorkflow(false);
+    }
+  };
 
   const loadSandboxPolicy = useCallback(async (tid: string) => {
     try {
@@ -699,6 +749,38 @@ export function ThreadWorkspaceView({
                 )}
               </div>
             )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-adaptive-delivery-bar">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="wb-muted text-[11px]">Delivery Track:</span>
+                <select
+                  value={deliveryTrack}
+                  onChange={(e) => setDeliveryTrack(e.target.value as any)}
+                  className="wb-input min-h-[30px] text-xs"
+                  aria-label="Adaptive Delivery Track"
+                  data-testid="desktop-delivery-track-select"
+                >
+                  <option value="express-fix">Express Fix</option>
+                  <option value="prototype">Prototype</option>
+                  <option value="feature-bolt">Feature Bolt</option>
+                  <option value="production-release">Production Release</option>
+                </select>
+                <button
+                  type="button"
+                  className="wb-btn min-h-[30px] text-xs"
+                  disabled={creatingWorkflow}
+                  onClick={() => void handleStartDeliveryWorkflow()}
+                  data-testid="desktop-start-workflow-btn"
+                >
+                  {creatingWorkflow ? 'Starting…' : 'Start Delivery Workflow'}
+                </button>
+              </div>
+              {deliveryWorkflows[0] && (
+                <span className="wb-badge" data-testid="desktop-active-workflow-badge">
+                  {deliveryWorkflows[0].track} · {deliveryWorkflows[0].stage} · rev {deliveryWorkflows[0].planRevision} ({deliveryWorkflows[0].planApproval?.status ?? 'pending'})
+                </span>
+              )}
+            </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--wb-border)' }} role="tablist" aria-label="Thread detail mode">
               <button

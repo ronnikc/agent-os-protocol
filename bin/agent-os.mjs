@@ -218,6 +218,9 @@ switch (cmd) {
   case 'sandbox':
     delegateTsx('agent-os/scripts/sandbox-cli.ts', rest);
     break;
+  case 'wrap':
+    delegateTsx('agent-os/scripts/wrap-cli.ts', rest);
+    break;
   case 'airgap':
     delegateTsx('agent-os/scripts/airgap-cli.ts', rest);
     break;

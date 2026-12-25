@@ -455,10 +455,11 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'plan':
     case 'tasks': {
-      const [agents, tasks, gantt, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
+      const [agents, tasks, gantt, workflowsRes, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'gantt/phases', { phases: [], revision: 0 }),
+        softGet(get, base + 'workflows', { tracks: [], workflows: [] }),
         canManage ? softGet(get, base + 'scheduled', null) : null,
         softGet(get, base + 'threads?limit=50', { threads: [] }),
         canManage ? softGet(get, base + 'hosted-runs?limit=25', { runs: [] }) : { runs: [] },
@@ -469,6 +470,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         agents,
         tasks,
         gantt,
+        workflows: workflowsRes || { tracks: [], workflows: [] },
         scheduled,
         threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
         hostedRuns: runsRes || { runs: [] },
@@ -1231,6 +1233,53 @@ export async function initHostedRolePanelShell(readSession) {
     }
     if (model && action === 'new-phase') {
       openNewPhaseDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'new-workflow') {
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'new-wf-title');
+      dialog.innerHTML = `<form>
+        <h2 id="new-wf-title">Start Adaptive Delivery Workflow</h2>
+        <p>Select a delivery track to create an Inception Brief and Plan Approval Gate.</p>
+        <label>Title<input name="title" required maxlength="180" placeholder="e.g. Ship Phase 44 provider checks"></label>
+        <label>Delivery Track
+          <select name="track" required>
+            <option value="express-fix">Express Fix (low ceremony + mandatory checks)</option>
+            <option value="prototype">Prototype (scoped non-production exploration)</option>
+            <option value="feature-bolt" selected>Feature Bolt (multi-unit fan-out + CI gate)</option>
+            <option value="production-release">Production Release (full Inception -> Construction -> Operations)</option>
+          </select>
+        </label>
+        <label>Scope Summary<textarea name="repo_summary" rows="2" placeholder="Affected packages, risks, and verification commands"></textarea></label>
+        <p role="alert" data-err></p>
+        <div class="p39-hosted-actions">
+          <button type="submit" class="p39-btn-primary">Create Workflow</button>
+          <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
+        </div>
+      </form>`;
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      const cancelBtn = form.querySelector('[data-cancel]');
+      cancelBtn.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove());
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        try {
+          await request(model.base + 'workflows', model.session, AbortSignal.timeout(12000), {
+            title: String(fd.get('title') || '').trim(),
+            track: String(fd.get('track') || 'feature-bolt').trim(),
+            repo_summary: String(fd.get('repo_summary') || '').trim(),
+          }, 'POST');
+          dialog.close();
+          void refresh('Adaptive delivery workflow created.');
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not create workflow.';
+        }
+      });
+      dialog.showModal();
       return;
     }
     if (model && action === 'edit-phase') {
