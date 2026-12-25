@@ -118,6 +118,7 @@
     "agent-os/scripts/verify-x402-fzdl-v2-evidence.ts",
     "agent-os/scripts/verify-x402-base-margin-evidence.ts",
     "agent-os/scripts/verify-x402-base-recheck-evidence.ts",
+    "agent-os/scripts/verify-x402-base-live-replay-evidence.ts",
     "agent-os/scripts/x402-concordium-recovery.ts",
     "agent-os/scripts/x402-ccd-live.ts",
     "agent-os/scripts/verify-x402-ccd-live.ts",

@@ -1,0 +1,82 @@
+{
+  "schema": "agent-os-x402-base-live-replay-observations/v1",
+  "evidenceClassification": {
+    "executionMode": "captured-public-evidence",
+    "evidenceSource": "independent-reproduction",
+    "classificationDetail": "Read-only Base Mainnet corroboration of Fizzl's five-purchase live replay run (#8055134914 / run 51668237938), with wallet addresses and raw nonces redacted to SHA-256 digests",
+    "countsTowardIndependentRecoveryRuns": false,
+    "countedAsAgentOsResult": false,
+    "additionalLiveRecoveryCases": 0,
+    "separateFromLiveTestnetRun": "spec/conformance/evidence/fizzl-4774/testnet.json",
+    "separateFromFzdlV2Anchor": "spec/conformance/evidence/fzdl-v2-2026-12-22/manifest.json",
+    "separateFromPriorBaseMarginCapture": "spec/conformance/evidence/base-margin-2026-12-24/manifest.json",
+    "separateFromPriorBaseRecheckCapture": "spec/conformance/evidence/base-recheck-2026-12-24/manifest.json"
+  },
+  "preparedAtUtc": "2026-12-25T04:15:47.743Z",
+  "source": {
+    "publisher": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "referenceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
+    "publishedRunUrl": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+    "publishedRunCommit": "c590e67fb75ee372f65ea285acfe5818bec01bb6",
+    "independentChainReadBy": "Agent OS PR #647 independent read-only Base Mainnet RPC verification",
+    "rpcsVerifiedForReceiptsStateAndBalance": [
+      "https://mainnet.base.org",
+      "https://base-rpc.publicnode.com"
+    ],
+    "rpcsVerifiedForExhaustiveWindowLogScan": [
+      "https://base-rpc.publicnode.com"
+    ],
+    "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses"
+  },
+  "expectedValues": {
+    "network": "eip155:8453",
+    "chainId": 8453,
+    "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "preRunBlock": 74782856,
+    "scanFromBlock": 74782857,
+    "scanToBlock": 74784858,
+    "scanToBlockTimestamp": 1798147347,
+    "purchaseCount": 5,
+    "consumedOriginalAuthorizations": 5,
+    "unusedReplacementAuthorizationsAfterExpiry": 4,
+    "outgoingUsdcTransferCount": 5,
+    "outgoingUsdcAuthUsedCount": 5,
+    "additionalOutgoingTransfers": 0,
+    "totalMicroUsdc": "34000",
+    "totalUsdcDecimal": "0.034",
+    "balanceDeltaMicroUsdc": "34000",
+    "receiptRpcNodesAgreed": 2,
+    "qualificationsCount": 6
+  },
+  "claimSeparation": {
+    "fiveBaseReceiptsVerifiedOnTwoRpcNodes": true,
+    "fiveMatchingUsdcAuthAndTransferEventsVerified": true,
+    "total0034UsdcOutflowAndBalanceDeltaVerified": true,
+    "fiveConsumedOriginalAuthorizationsVerified": true,
+    "fourUnusedReplacementAuthorizationsAfterExpiryVerified": true,
+    "zeroAdditionalOutgoingTransfersInBlocks74782857To74784858Verified": true,
+    "walletAddressesAndRawNoncesRedacted": true,
+    "fizzlReportedApplicationBehaviorsIndependentlyObservedByAgentOs": false,
+    "agentOsLiveRecoveryRunsAdded": false,
+    "protocolFinalityEstablished": false,
+    "buyerReceiptOrBodyFidelityIndependentlyVerified": false,
+    "paymentInUseOrUsedOnChainOrSettlementUnclearObservedLive": false,
+    "settlementVanishedOrMppRefusalsObservedLive": false,
+    "vendorProfileIdImplied": false
+  },
+  "preservedQualifications": [
+    "All five Base Mainnet transaction receipts (status=0x1, blocks 74782920..74783039), matching USDC AuthorizationUsed + Transfer logs totaling 34000 micro-USDC (0.034 USDC), five consumed original authorizations (false at txBlock-1 -> true at txBlock and 74784858), four unused replacement authorizations strictly past validBefore at block 74784858 (64s..87s past expiry), and exact 34000 micro-USDC wallet balance delta (6456516 -> 6422516) were independently verified via read-only RPC across two public Base Mainnet nodes (mainnet.base.org and base-rpc.publicnode.com).",
+    "An exhaustive eth_getLogs scan across blocks 74782857..74784858 on base-rpc.publicnode.com confirmed exactly five outgoing USDC Transfer logs and five AuthorizationUsed logs matching the exact five published transaction hashes, with zero additional outgoing transfers.",
+    "Payer address, payee addresses, and all nine EIP-3009 authorization nonces are redacted to lowercase SHA-256 digests in this repository artifact; only the five public Base Mainnet transaction hashes published in #8055134914 and public chain state are preserved.",
+    "HTTP status codes, response headers, response body equality, 409 request_mismatch / payment_already_used refusal payloads, and unpaid retention_expired probes over HTTP and MCP are Fizzl-reported application behaviors from published run 51668237938 and were not directly intercepted on the wire by Agent OS.",
+    "This artifact records publisher-run Base Mainnet evidence independently corroborated on-chain and counts as zero additional Agent OS live recovery runs (countsTowardIndependentRecoveryRuns=false, additionalLiveRecoveryCases=0).",
+    "payment_in_use, used_on_chain, settlement_unclear, paid_provisional_with_recheck, settlement_vanished, and MPP refusals remain test_only (liveCount=0); unpaid live retention_expired probes remain explicitly separated from paid replay evidence."
+  ],
+  "files": {
+    "observations.json": {
+      "sha256": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
+      "bytes": 14403
+    }
+  }
+}

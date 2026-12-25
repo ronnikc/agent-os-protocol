@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -651,6 +652,15 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Observed                            map[string]any `json:"observed"`
 				Qualifications                      []string       `json:"qualifications"`
 			} `json:"fizzlBaseRecheckObservations"`
+			FizzlBaseLiveReplayObservations struct {
+				ExecutionMode                       string         `json:"executionMode"`
+				EvidenceSource                      string         `json:"evidenceSource"`
+				ObservationsSHA256Lf                string         `json:"observationsSha256Lf"`
+				CountedAsAgentOsResult              bool           `json:"countedAsAgentOsResult"`
+				CountsTowardIndependentRecoveryRuns bool           `json:"countsTowardIndependentRecoveryRuns"`
+				AdditionalLiveRecoveryCases         int            `json:"additionalLiveRecoveryCases"`
+				Observed                            map[string]any `json:"observed"`
+			} `json:"fizzlBaseLiveReplayObservations"`
 			SelliksssClearanceComparison struct {
 				CountedAsAgentOsResult bool `json:"countedAsAgentOsResult"`
 			} `json:"selliksssClearanceComparison"`
@@ -705,6 +715,11 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Given  map[string]any `json:"given"`
 				Expect map[string]any `json:"expect"`
 			} `json:"dualRetentionCases"`
+			FizzlDeclaredRetentionCases []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"fizzlDeclaredRetentionCases"`
 		} `json:"durableRecoveryLifecycle"`
 		PerVerdictEvidenceGrading struct {
 			Status           string `json:"status"`
@@ -728,6 +743,14 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				Expect map[string]any `json:"expect"`
 			} `json:"cases"`
 		} `json:"transportParityScenarios"`
+		ConcordiumPreFinality402Exception struct {
+			Status string `json:"status"`
+			Cases  []struct {
+				ID     string         `json:"id"`
+				Given  map[string]any `json:"given"`
+				Expect map[string]any `json:"expect"`
+			} `json:"cases"`
+		} `json:"concordiumPreFinality402Exception"`
 	}
 	if err := json.Unmarshal([]byte(v6Raw), &pack); err != nil {
 		t.Fatalf("parse v6 JSON: %v", err)
@@ -856,6 +879,35 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	}
 	if addedLive, ok := asInt64MapGo(recheckCat.Observed, "liveRecoveryCasesAdded"); !ok || addedLive != 0 {
 		t.Fatalf("fizzlBaseRecheckObservations.observed.liveRecoveryCasesAdded must be 0")
+	}
+	liveReplayCat := pack.EvidenceCatalog.FizzlBaseLiveReplayObservations
+	if liveReplayCat.ExecutionMode != "captured-public-evidence" ||
+		liveReplayCat.CountedAsAgentOsResult ||
+		liveReplayCat.CountsTowardIndependentRecoveryRuns ||
+		liveReplayCat.AdditionalLiveRecoveryCases != 0 ||
+		liveReplayCat.ObservationsSHA256Lf != "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1" {
+		t.Fatalf("fizzlBaseLiveReplayObservations catalog metadata violated: %+v", liveReplayCat)
+	}
+	if pCnt, ok := asInt64MapGo(liveReplayCat.Observed, "purchasesVerified"); !ok || pCnt != 5 {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.purchasesVerified must be 5")
+	}
+	if cCnt, ok := asInt64MapGo(liveReplayCat.Observed, "consumedOriginalAuthorizations"); !ok || cCnt != 5 {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.consumedOriginalAuthorizations must be 5")
+	}
+	if rCnt, ok := asInt64MapGo(liveReplayCat.Observed, "unusedReplacementAuthorizationsAfterExpiry"); !ok || rCnt != 4 {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.unusedReplacementAuthorizationsAfterExpiry must be 4")
+	}
+	if extra, ok := asInt64MapGo(liveReplayCat.Observed, "additionalOutgoingTransfers"); !ok || extra != 0 {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.additionalOutgoingTransfers must be 0")
+	}
+	if red, ok := asBoolMapGo(liveReplayCat.Observed, "walletAddressesAndRawNoncesRedacted"); !ok || !red {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.walletAddressesAndRawNoncesRedacted must be true")
+	}
+	if wireObs, ok := asBoolMapGo(liveReplayCat.Observed, "fizzlReportedApplicationBehaviorsObservedOnWireByAgentOs"); !ok || wireObs {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.fizzlReportedApplicationBehaviorsObservedOnWireByAgentOs must be false")
+	}
+	if addedLive, ok := asInt64MapGo(liveReplayCat.Observed, "liveRecoveryCasesAdded"); !ok || addedLive != 0 {
+		t.Fatalf("fizzlBaseLiveReplayObservations.observed.liveRecoveryCasesAdded must be 0")
 	}
 
 	// 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9; stop >10)
@@ -1866,11 +1918,12 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
-	// 6f. Durable recovery lifecycle: provisional recheck (12 incl. chronology negative controls), tombstones (4), dual 24h/7d retention (6) in Go
+	// 6f. Durable recovery lifecycle: provisional recheck (12 incl. chronology negative controls), tombstones (4), dual 24h/7d retention (6), Fizzl declared retention profile (10) in Go
 	txHashRe := regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
 	if len(pack.DurableRecoveryLifecycle.ProvisionalRecheckCases) != 12 ||
 		len(pack.DurableRecoveryLifecycle.ExpiredUnknownTombstoneCases) != 4 ||
-		len(pack.DurableRecoveryLifecycle.DualRetentionCases) != 6 {
+		len(pack.DurableRecoveryLifecycle.DualRetentionCases) != 6 ||
+		len(pack.DurableRecoveryLifecycle.FizzlDeclaredRetentionCases) != 10 {
 		t.Fatalf("unexpected durableRecoveryLifecycle case counts")
 	}
 	evalProvisionalLifecycleGo := func(id string, g map[string]any, e map[string]any) {
@@ -2086,10 +2139,118 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			t.Fatalf("dualRetention %s safeAfterRetentionExpiry: got %v want %v", sc.ID, safe, w)
 		}
 	}
+	for _, sc := range pack.DurableRecoveryLifecycle.FizzlDeclaredRetentionCases {
+		g := sc.Given
+		e := sc.Expect
+		netFam, _ := asStrMapGo(g, "networkFamily")
+		hasID, _ := asBoolMapGo(g, "hasPaymentIdentifier")
+		usedAt, hasUsed := asInt64MapGo(g, "usedAtSec")
+		validBefore, hasVB := asInt64MapGo(g, "validBeforeSec")
+		obsAt, hasObs := asInt64MapGo(g, "observedAtSec")
+		payState, _ := asStrMapGo(g, "paymentState")
 
-	// 6g. Per-verdict evidence grading (12) & definition-change/isolation reset (8) in Go
+		usedPaymentWin := int64(604800)
+		payIDWin := int64(0)
+		ansWin := int64(0)
+		if hasID {
+			payIDWin = 604800
+			ansWin = 86400
+		}
+		retHeader := fmt.Sprintf("used-payment=%d, payment-id=%d, answer=%d", usedPaymentWin, payIDWin, ansWin)
+
+		validUsed := hasUsed && usedAt > 0
+		validVB := hasVB && validBefore > 0
+		validObs := hasObs && obsAt > 0
+		var retStart int64
+		hasRetStart := false
+		if netFam == "evm" {
+			if validUsed && validVB {
+				retStart = usedAt
+				if validBefore > retStart {
+					retStart = validBefore
+				}
+				hasRetStart = true
+			} else if validUsed {
+				retStart = usedAt
+				hasRetStart = true
+			} else if validVB {
+				retStart = validBefore
+				hasRetStart = true
+			}
+		} else {
+			if validUsed {
+				retStart = usedAt
+				hasRetStart = true
+			} else if validVB {
+				retStart = validBefore
+				hasRetStart = true
+			}
+		}
+
+		retExpiresAt := retStart + usedPaymentWin
+		retExpired := !hasRetStart || !validObs || obsAt > retExpiresAt
+		status := int64(200)
+		code := ""
+		reason := "not_used_here_known"
+		knownNotUsedHere := true
+		claimedUsed := false
+		if !hasRetStart || !validObs {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_unknown", "retention_expired", false, false
+		} else if payState == "sent_outcome_unknown" && !retExpired {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_unknown", "settlement_unclear", false, false
+		} else if retExpired {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_unknown", "retention_expired", false, false
+		} else if payState == "in_use" {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_in_use", "payment_in_use", false, false
+		} else if payState == "used_locally" {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_already_used", "payment_already_used", false, true
+		} else if payState == "not_used_locally_facilitator_says_used_on_chain" {
+			status, code, reason, knownNotUsedHere, claimedUsed = 409, "payment_already_used", "used_on_chain", false, true
+		}
+
+		if w, ok := asStrMapGo(e, "retentionHeader"); ok && retHeader != w {
+			t.Fatalf("fizzlRetention %s retentionHeader: got %q want %q", sc.ID, retHeader, w)
+		}
+		if w, ok := asInt64MapGo(e, "retentionStartSec"); ok && (!hasRetStart || retStart != w) {
+			t.Fatalf("fizzlRetention %s retentionStartSec: got %d want %d", sc.ID, retStart, w)
+		}
+		if w, ok := asInt64MapGo(e, "retentionExpiresAtSec"); ok && (!hasRetStart || retExpiresAt != w) {
+			t.Fatalf("fizzlRetention %s retentionExpiresAtSec: got %d want %d", sc.ID, retExpiresAt, w)
+		}
+		if w, ok := asBoolMapGo(e, "retentionExpired"); ok && retExpired != w {
+			t.Fatalf("fizzlRetention %s retentionExpired: got %v want %v", sc.ID, retExpired, w)
+		}
+		if w, ok := asInt64MapGo(e, "status"); ok && status != w {
+			t.Fatalf("fizzlRetention %s status: got %d want %d", sc.ID, status, w)
+		}
+		if w, ok := asStrMapGo(e, "code"); ok && code != w {
+			t.Fatalf("fizzlRetention %s code: got %q want %q", sc.ID, code, w)
+		}
+		if w, ok := asStrMapGo(e, "reason"); ok && reason != w {
+			t.Fatalf("fizzlRetention %s reason: got %q want %q", sc.ID, reason, w)
+		}
+		if w, ok := asBoolMapGo(e, "knownNotUsedHere"); ok && knownNotUsedHere != w {
+			t.Fatalf("fizzlRetention %s knownNotUsedHere: got %v want %v", sc.ID, knownNotUsedHere, w)
+		}
+		if w, ok := asBoolMapGo(e, "claimedUsed"); ok && claimedUsed != w {
+			t.Fatalf("fizzlRetention %s claimedUsed: got %v want %v", sc.ID, claimedUsed, w)
+		}
+		if w, ok := asBoolMapGo(e, "newChallengeIssued"); ok && w {
+			t.Fatalf("fizzlRetention %s newChallengeIssued must always be false", sc.ID)
+		}
+	}
+
+	// 6g. Per-verdict evidence grading (22) & definition-change/isolation reset (10) in Go
 	isoUtcRe := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$`)
-	evalEvidenceGradeGo := func(rec map[string]any) (bool, string, *int64) {
+	guardedTestOnlyVerdictsGo := map[string]bool{
+		"settlement_vanished":          true,
+		"payment_in_use":               true,
+		"used_on_chain":                true,
+		"settlement_unclear":           true,
+		"paid_provisional_with_recheck": true,
+		"mpp_refusal":                  true,
+	}
+	evalEvidenceGradeGo := func(rec map[string]any) (bool, string, *int64, string) {
 		valid := true
 		vName, _ := asStrMapGo(rec, "verdict")
 		vTrim := strings.TrimSpace(vName)
@@ -2099,6 +2260,20 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		if collapsed, ok := asBoolMapGo(rec, "serviceLevelCollapseAttempted"); ok && collapsed {
 			valid = false
 		}
+		effObsKind := ""
+		if rawObs, exists := rec["liveObservationKind"]; exists && rawObs != nil {
+			if s, ok := rawObs.(string); ok {
+				if s != "" {
+					if s == "paid_mainnet_replay" || s == "live_probe_without_payment" || s == "none" {
+						effObsKind = s
+					} else {
+						valid = false
+					}
+				}
+			} else {
+				valid = false
+			}
+		}
 		rawGrade, hasGrade := asStrMapGo(rec, "grade")
 		lc, hasLc := asInt64MapGo(rec, "liveCount")
 		_, lcPresent := rec["liveCount"]
@@ -2107,10 +2282,10 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			if !lcIsNil {
 				valid = false
 			}
-			return valid, "unknown", nil
+			return valid, "unknown", nil, effObsKind
 		}
 		if rawGrade != "test_only" && rawGrade != "live_observed" {
-			return false, "unknown", nil
+			return false, "unknown", nil, effObsKind
 		}
 		for _, k := range []string{"verdictDefinitionVersion", "serviceVersion", "profileId", "scope"} {
 			if s, ok := asStrMapGo(rec, k); !ok || strings.TrimSpace(s) == "" {
@@ -2126,11 +2301,38 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		if pv, ok := asInt64MapGo(rec, "profileVersion"); !ok || pv <= 0 {
 			valid = false
 		}
-		if asOf, ok := asStrMapGo(rec, "asOfUtc"); !ok || !isoUtcRe.MatchString(asOf) {
+		asOf, hasAsOf := asStrMapGo(rec, "asOfUtc")
+		var asOfTime time.Time
+		validAsOf := false
+		if hasAsOf && isoUtcRe.MatchString(asOf) {
+			if parsed, err := time.Parse(time.RFC3339Nano, asOf); err == nil {
+				asOfTime = parsed
+				validAsOf = true
+			}
+		}
+		if !validAsOf {
 			valid = false
+		}
+		if rawLS, exists := rec["liveSinceUtc"]; exists && rawLS != nil {
+			if ls, ok := rawLS.(string); ok {
+				if ls != "" {
+					if !isoUtcRe.MatchString(ls) {
+						valid = false
+					} else if lsTime, err := time.Parse(time.RFC3339Nano, ls); err != nil {
+						valid = false
+					} else if validAsOf && lsTime.After(asOfTime) {
+						valid = false
+					}
+				}
+			} else {
+				valid = false
+			}
 		}
 		if rawGrade == "test_only" {
 			if !hasLc || lc != 0 {
+				valid = false
+			}
+			if effObsKind == "paid_mainnet_replay" || effObsKind == "live_probe_without_payment" {
 				valid = false
 			}
 			var outCnt *int64
@@ -2138,12 +2340,18 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 				c := lc
 				outCnt = &c
 			}
-			return valid, "test_only", outCnt
+			return valid, "test_only", outCnt, effObsKind
 		}
 		if !hasLc || lc < 1 {
 			valid = false
 		}
-		if vName == "settlement_vanished" {
+		if effObsKind == "none" {
+			valid = false
+		}
+		if reqPaid, ok := asBoolMapGo(rec, "requirePaidReplayEvidence"); ok && reqPaid && effObsKind != "paid_mainnet_replay" {
+			valid = false
+		}
+		if guardedTestOnlyVerdictsGo[vName] {
 			if ref, ok := asStrMapGo(rec, "independentLiveEvidenceRef"); !ok || strings.TrimSpace(ref) == "" {
 				valid = false
 			}
@@ -2153,19 +2361,22 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			c := lc
 			outCnt = &c
 		}
-		return valid, "live_observed", outCnt
+		return valid, "live_observed", outCnt, effObsKind
 	}
-	if len(pack.PerVerdictEvidenceGrading.VerdictGradeCases) != 12 ||
-		len(pack.PerVerdictEvidenceGrading.DefinitionChangeResetCases) != 8 {
+	if len(pack.PerVerdictEvidenceGrading.VerdictGradeCases) != 22 ||
+		len(pack.PerVerdictEvidenceGrading.DefinitionChangeResetCases) != 10 {
 		t.Fatalf("unexpected perVerdictEvidenceGrading case counts")
 	}
 	for _, sc := range pack.PerVerdictEvidenceGrading.VerdictGradeCases {
-		valid, effGrade, effCnt := evalEvidenceGradeGo(sc.Given)
+		valid, effGrade, effCnt, effObsKind := evalEvidenceGradeGo(sc.Given)
 		if w, ok := asBoolMapGo(sc.Expect, "valid"); ok && valid != w {
 			t.Fatalf("evidenceGrade %s valid: got %v want %v", sc.ID, valid, w)
 		}
 		if w, ok := asStrMapGo(sc.Expect, "effectiveGrade"); ok && effGrade != w {
 			t.Fatalf("evidenceGrade %s effectiveGrade: got %s want %s", sc.ID, effGrade, w)
+		}
+		if w, ok := asStrMapGo(sc.Expect, "effectiveObservationKind"); ok && effObsKind != w {
+			t.Fatalf("evidenceGrade %s effectiveObservationKind: got %s want %s", sc.ID, effObsKind, w)
 		}
 		if rawWantCnt, exists := sc.Expect["effectiveLiveCount"]; exists {
 			if rawWantCnt == nil {
@@ -2180,8 +2391,8 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 	for _, sc := range pack.PerVerdictEvidenceGrading.DefinitionChangeResetCases {
 		prior := sc.Given["prior"].(map[string]any)
 		next := sc.Given["next"].(map[string]any)
-		pValid, _, _ := evalEvidenceGradeGo(prior)
-		nValid, nGrade, nCnt := evalEvidenceGradeGo(next)
+		pValid, _, _, _ := evalEvidenceGradeGo(prior)
+		nValid, nGrade, nCnt, _ := evalEvidenceGradeGo(next)
 		pVerdict, _ := asStrMapGo(prior, "verdict")
 		nVerdict, _ := asStrMapGo(next, "verdict")
 		verdictChanged := pVerdict != nVerdict
@@ -2195,10 +2406,13 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		nSvc, _ := asStrMapGo(next, "serviceVersion")
 		pScope, _ := asStrMapGo(prior, "scope")
 		nScope, _ := asStrMapGo(next, "scope")
+		pObsKind, _ := asStrMapGo(prior, "liveObservationKind")
+		nObsKind, _ := asStrMapGo(next, "liveObservationKind")
 		defChanged := pDef != nDef || pPID != nPID || pPV != nPV
 		svcChanged := pSvc != nSvc
 		scopeChanged := pScope != nScope
-		resetReq := defChanged || svcChanged || scopeChanged
+		obsKindChanged := pObsKind != nObsKind
+		resetReq := defChanged || svcChanged || scopeChanged || obsKindChanged
 		carried, _ := asBoolMapGo(sc.Given, "carriedPriorCount")
 		newSightings, hasNewSightings := asInt64MapGo(sc.Given, "newLiveSightingsUnderNewDefinition")
 		_, nsExists := sc.Given["newLiveSightingsUnderNewDefinition"]
@@ -2235,6 +2449,9 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		if w, ok := asBoolMapGo(sc.Expect, "scopeChanged"); ok && scopeChanged != w {
 			t.Fatalf("defReset %s scopeChanged: got %v want %v", sc.ID, scopeChanged, w)
 		}
+		if w, ok := asBoolMapGo(sc.Expect, "observationKindChanged"); ok && obsKindChanged != w {
+			t.Fatalf("defReset %s observationKindChanged: got %v want %v", sc.ID, obsKindChanged, w)
+		}
 		if w, ok := asBoolMapGo(sc.Expect, "resetRequired"); ok && resetReq != w {
 			t.Fatalf("defReset %s resetRequired: got %v want %v", sc.ID, resetReq, w)
 		}
@@ -2246,9 +2463,17 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
-	// 6h. Transport parity (4 transportRules, 17 cases across HTTP, MCP, MPP, A2A + strict 4-way evidence separation) in Go
-	if len(pack.TransportParityScenarios.TransportRules) != 4 || len(pack.TransportParityScenarios.Cases) != 17 {
-		t.Fatalf("expected 4 transportRules and 17 transportParityScenarios cases, got %d / %d", len(pack.TransportParityScenarios.TransportRules), len(pack.TransportParityScenarios.Cases))
+	// 6h. Transport parity (4 transportRules, 27 cases across HTTP, MCP, MPP, A2A + strict 4-way evidence separation) in Go
+	if len(pack.TransportParityScenarios.TransportRules) != 4 || len(pack.TransportParityScenarios.Cases) != 27 {
+		t.Fatalf("expected 4 transportRules and 27 transportParityScenarios cases, got %d / %d", len(pack.TransportParityScenarios.TransportRules), len(pack.TransportParityScenarios.Cases))
+	}
+	refusalScenarioKindsGo := map[string]bool{
+		"in_use_reuse":                    true,
+		"already_used_reuse":              true,
+		"retention_expired_refusal":       true,
+		"used_on_chain_refusal":           true,
+		"settlement_unclear_refusal":      true,
+		"facilitator_refusal_propagation": true,
 	}
 	for _, sc := range pack.TransportParityScenarios.Cases {
 		g := sc.Given
@@ -2259,6 +2484,7 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			t.Fatalf("transport %s missing rule for %s", sc.ID, transport)
 		}
 		kind, _ := asStrMapGo(g, "scenarioKind")
+		isRefusal := refusalScenarioKindsGo[kind]
 		mReason, _ := asStrMapGo(g, "machineReason")
 		plainMsg, _ := asStrMapGo(g, "plainMessage")
 		ra, hasRA := asInt64MapGo(g, "retryAfterSeconds")
@@ -2268,6 +2494,10 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		addSettle, _ := asInt64MapGo(g, "additionalSettlements")
 		addRuns, _ := asInt64MapGo(g, "additionalHandlerRuns")
 		autoRepay, _ := asBoolMapGo(g, "autoRepayTriggered")
+		mcpAccepts, _ := asBoolMapGo(g, "mcpAcceptsPresent")
+		wwwAuth, _ := asBoolMapGo(g, "wwwAuthenticatePresent")
+		contentType, _ := asStrMapGo(g, "contentType")
+		facProp, _ := asBoolMapGo(g, "facilitatorErrorPropagated")
 		settleEv, _ := asStrMapGo(g, "settlementEvidence")
 		execEv, _ := asStrMapGo(g, "executionEvidence")
 		delivEv, _ := asStrMapGo(g, "merchantDeliveryAssertion")
@@ -2287,10 +2517,55 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			}
 		}
 
+		transportGuardValid := true
+		if isRefusal && mcpAccepts {
+			transportGuardValid = false
+		}
+		if isRefusal && wwwAuth {
+			transportGuardValid = false
+		}
+		if reqProb, ok := asBoolMapGo(rule, "requireProblemJsonOnRefusal"); ok && reqProb && isRefusal && contentType != "application/problem+json" {
+			transportGuardValid = false
+		}
+
+		retentionHeaderValid := true
+		hasPayID := true
+		if v, ok := asBoolMapGo(g, "hasPaymentIdentifier"); ok {
+			hasPayID = v
+		}
+		expIDWin := int64(604800)
+		expAnsWin := int64(86400)
+		if !hasPayID {
+			expIDWin = 0
+			expAnsWin = 0
+		}
+		if rawHdr, exists := g["retentionHeader"]; exists && rawHdr != nil {
+			if hdr, ok := rawHdr.(string); ok {
+				wantHdr := fmt.Sprintf("used-payment=604800, payment-id=%d, answer=%d", expIDWin, expAnsWin)
+				if strings.TrimSpace(hdr) != wantHdr {
+					retentionHeaderValid = false
+				}
+			} else {
+				retentionHeaderValid = false
+			}
+		}
+		if rawBodyRet, exists := g["bodyRetention"]; exists && rawBodyRet != nil {
+			if br, ok := rawBodyRet.(map[string]any); ok {
+				up, ok1 := asInt64MapGo(br, "usedPayment")
+				pi, ok2 := asInt64MapGo(br, "paymentId")
+				an, ok3 := asInt64MapGo(br, "answer")
+				if !ok1 || !ok2 || !ok3 || up != 604800 || pi != expIDWin || an != expAnsWin {
+					retentionHeaderValid = false
+				}
+			} else {
+				retentionHeaderValid = false
+			}
+		}
+
 		reqMsg, _ := asBoolMapGo(rule, "requireExplanatoryPlainMessage")
 		trimmedMsg := strings.TrimSpace(plainMsg)
 		msgLow := strings.ToLower(trimmedMsg)
-		opaqueMsg := len(trimmedMsg) < 16 || msgLow == "settlement failed" || msgLow == "payment failed" || msgLow == "error" || msgLow == "failed"
+		opaqueMsg := len(trimmedMsg) < 16 || msgLow == "settlement failed" || msgLow == "payment failed" || msgLow == "internal server error" || msgLow == "error" || msgLow == "failed"
 		messagePreserved := !reqMsg || !opaqueMsg
 		if reqMsg && messagePreserved {
 			switch kind {
@@ -2301,14 +2576,25 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 					strings.Contains(msgLow, "in-flight") ||
 					strings.Contains(msgLow, "retry") ||
 					strings.Contains(msgLow, "wait")
-			case "already_used_reuse":
+			case "already_used_reuse", "used_on_chain_refusal":
 				messagePreserved = strings.Contains(msgLow, "already used") ||
 					strings.Contains(msgLow, "already-used") ||
+					strings.Contains(msgLow, "used on chain") ||
+					strings.Contains(msgLow, "used on-chain") ||
 					strings.Contains(msgLow, "nothing was charged") ||
 					strings.Contains(msgLow, "nothing charged") ||
 					strings.Contains(msgLow, "do not re-sign") ||
 					strings.Contains(msgLow, "do not resign") ||
 					strings.Contains(msgLow, "new purchase without")
+			case "retention_expired_refusal":
+				messagePreserved = strings.Contains(msgLow, "retention") ||
+					strings.Contains(msgLow, "expired") ||
+					strings.Contains(msgLow, "unknown")
+			case "settlement_unclear_refusal":
+				messagePreserved = strings.Contains(msgLow, "unclear") ||
+					strings.Contains(msgLow, "unknown") ||
+					strings.Contains(msgLow, "not settled") ||
+					strings.Contains(msgLow, "do not re-sign")
 			case "delivery_pending_bounded":
 				messagePreserved = strings.Contains(msgLow, "pending") ||
 					strings.Contains(msgLow, "in progress") ||
@@ -2333,6 +2619,15 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			reasonPreserved = mReason == "payment_in_use" && hasRA && ra > 0 && !newChal && !charged
 		case "already_used_reuse":
 			reasonPreserved = mReason == "payment_already_used" && doNotRepay && !charged && !newChal
+		case "retention_expired_refusal":
+			reasonPreserved = mReason == "retention_expired" && doNotRepay && !charged && !newChal
+		case "used_on_chain_refusal":
+			reasonPreserved = mReason == "used_on_chain" && doNotRepay && !charged && !newChal
+		case "settlement_unclear_refusal":
+			reasonPreserved = mReason == "settlement_unclear" && doNotRepay && !charged && !newChal
+		case "facilitator_refusal_propagation":
+			validFacReason := mReason == "used_on_chain" || mReason == "payment_already_used" || mReason == "payment_in_use" || mReason == "settlement_unclear"
+			reasonPreserved = validFacReason && facProp && doNotRepay && !charged && !newChal
 		case "interrupted_delivery_recovery":
 			recReasonOk := mReason == "" || mReason == "replayed_stored_artifact"
 			reasonPreserved = recReasonOk && addSettle == 0 && addRuns == 0 && !newChal && settleEv == "verified"
@@ -2351,10 +2646,16 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 			dl, hasDL := asInt64MapGo(g, "resolutionDeadlineSec")
 			reasonPreserved = mReason == "delivery_pending" && hasDL && dl > 0 && !newChal
 		}
-		autoPrevented := !autoRepay && addSettle == 0 && !newChal && (kind != "already_used_reuse" || doNotRepay)
-		passed := transportStatusValid && messagePreserved && reasonPreserved && autoPrevented && evSepValid && bindingsSeparate && addSettle == 0 && addRuns == 0 && (!hasExistingTaskResult || existingTaskRecovered)
+		autoPrevented := !autoRepay && addSettle == 0 && !newChal && !mcpAccepts && !wwwAuth && (kind != "already_used_reuse" || doNotRepay)
+		passed := transportStatusValid && transportGuardValid && retentionHeaderValid && messagePreserved && reasonPreserved && autoPrevented && evSepValid && bindingsSeparate && addSettle == 0 && addRuns == 0 && (!hasExistingTaskResult || existingTaskRecovered)
 		if w, ok := asBoolMapGo(e, "transportStatusValid"); ok && transportStatusValid != w {
 			t.Fatalf("transport %s transportStatusValid: got %v want %v", sc.ID, transportStatusValid, w)
+		}
+		if w, ok := asBoolMapGo(e, "transportGuardValid"); ok && transportGuardValid != w {
+			t.Fatalf("transport %s transportGuardValid: got %v want %v", sc.ID, transportGuardValid, w)
+		}
+		if w, ok := asBoolMapGo(e, "retentionHeaderValid"); ok && retentionHeaderValid != w {
+			t.Fatalf("transport %s retentionHeaderValid: got %v want %v", sc.ID, retentionHeaderValid, w)
 		}
 		if w, ok := asBoolMapGo(e, "messagePreserved"); ok && messagePreserved != w {
 			t.Fatalf("transport %s messagePreserved: got %v want %v", sc.ID, messagePreserved, w)
@@ -2554,6 +2855,325 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		upDraft.PinnedReferences.StoredAnswerProfileDigest != pack.Profiles["storedAnswer"]["profileDigest"] ||
 		len(upDraft.Cases) != 6 {
 		t.Fatalf("upstream V6-01..V6-06 draft consistency check failed")
+	}
+
+	// 6k. Concordium transfer-first pre-finality 402 exception (8 cases) in Go
+	if len(pack.ConcordiumPreFinality402Exception.Cases) != 8 {
+		t.Fatalf("expected 8 concordiumPreFinality402Exception cases, got %d", len(pack.ConcordiumPreFinality402Exception.Cases))
+	}
+	for _, sc := range pack.ConcordiumPreFinality402Exception.Cases {
+		g := sc.Given
+		e := sc.Expect
+		net, _ := asStrMapGo(g, "network")
+		flow, _ := asStrMapGo(g, "paymentFlow")
+		obsStatus, _ := asInt64MapGo(g, "observedStatus")
+		subTx, hasSubTx := asStrMapGo(g, "walletSubmittedTxHash")
+		txFin, _ := asBoolMapGo(g, "txFinalizedOnChain")
+		txRej, _ := asBoolMapGo(g, "txRejectedOnChain")
+		identRetry, _ := asBoolMapGo(g, "retryCarriesIdenticalPayment")
+		freshSig, _ := asBoolMapGo(g, "freshSignatureCreated")
+		newAuth, _ := asBoolMapGo(g, "newAuthorizationCreated")
+		addDebits, hasAddDebits := asInt64MapGo(g, "additionalBuyerDebits")
+		newTerms, _ := asBoolMapGo(g, "challengeRequiresNewPaymentOrDifferentTerms")
+
+		isCcd := strings.HasPrefix(net, "ccd:")
+		isTransferFirst := flow == "transfer-first-pre-settled"
+		hasTx := hasSubTx && strings.TrimSpace(subTx) != ""
+		freshViolation := freshSig || newAuth || !hasAddDebits || addDebits != 0
+		findingsCount := 0
+		if !isCcd || !isTransferFirst {
+			findingsCount++
+		}
+		if obsStatus != 402 {
+			findingsCount++
+		}
+		if !hasTx {
+			findingsCount++
+		}
+		if txFin {
+			findingsCount++
+		}
+		if txRej {
+			findingsCount++
+		}
+		if !identRetry {
+			findingsCount++
+		}
+		if freshViolation {
+			findingsCount++
+		}
+		if newTerms {
+			findingsCount++
+		}
+		permitted := findingsCount == 0
+		ambigBlocked := !permitted && (!isCcd || !isTransferFirst || txFin || txRej || newTerms || !hasTx)
+		if w, ok := asBoolMapGo(e, "exceptionPermitted"); ok && permitted != w {
+			t.Fatalf("ccd402 %s exceptionPermitted: got %v want %v", sc.ID, permitted, w)
+		}
+		if w, ok := asBoolMapGo(e, "allowIdenticalSubmittedRetry"); ok && permitted != w {
+			t.Fatalf("ccd402 %s allowIdenticalSubmittedRetry: got %v want %v", sc.ID, permitted, w)
+		}
+		if w, ok := asBoolMapGo(e, "ambiguousChallengeBlocked"); ok && ambigBlocked != w {
+			t.Fatalf("ccd402 %s ambiguousChallengeBlocked: got %v want %v", sc.ID, ambigBlocked, w)
+		}
+		if w, ok := asBoolMapGo(e, "freshSigningViolation"); ok && freshViolation != w {
+			t.Fatalf("ccd402 %s freshSigningViolation: got %v want %v", sc.ID, freshViolation, w)
+		}
+	}
+
+	// 6l. Separate offline Base Mainnet five-purchase live replay evidence verification (#8055134914 / run 51668237938) in Go
+	liveReplayDir := filepath.Join(specDir, "evidence", "base-live-replay-2026-12-24")
+	var liveManifest struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                       string `json:"executionMode"`
+			CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+			CountedAsAgentOsResult              bool   `json:"countedAsAgentOsResult"`
+			AdditionalLiveRecoveryCases         int    `json:"additionalLiveRecoveryCases"`
+		} `json:"evidenceClassification"`
+		ExpectedValues struct {
+			Network                                    string `json:"network"`
+			ChainID                                    int    `json:"chainId"`
+			Contract                                   string `json:"contract"`
+			PreRunBlock                                int64  `json:"preRunBlock"`
+			ScanFromBlock                              int64  `json:"scanFromBlock"`
+			ScanToBlock                                int64  `json:"scanToBlock"`
+			ScanToBlockTimestamp                       int64  `json:"scanToBlockTimestamp"`
+			PurchaseCount                              int    `json:"purchaseCount"`
+			ConsumedOriginalAuthorizations             int    `json:"consumedOriginalAuthorizations"`
+			UnusedReplacementAuthorizationsAfterExpiry int    `json:"unusedReplacementAuthorizationsAfterExpiry"`
+			OutgoingUsdcTransferCount                  int    `json:"outgoingUsdcTransferCount"`
+			OutgoingUsdcAuthUsedCount                  int    `json:"outgoingUsdcAuthUsedCount"`
+			AdditionalOutgoingTransfers                int    `json:"additionalOutgoingTransfers"`
+			TotalMicroUsdc                             string `json:"totalMicroUsdc"`
+			TotalUsdcDecimal                           string `json:"totalUsdcDecimal"`
+			BalanceDeltaMicroUsdc                      string `json:"balanceDeltaMicroUsdc"`
+			ReceiptRpcNodesAgreed                      int    `json:"receiptRpcNodesAgreed"`
+			QualificationsCount                        int    `json:"qualificationsCount"`
+		} `json:"expectedValues"`
+		ClaimSeparation         map[string]bool `json:"claimSeparation"`
+		PreservedQualifications []string        `json:"preservedQualifications"`
+		Files                   map[string]struct {
+			SHA256 string `json:"sha256"`
+			Bytes  int    `json:"bytes"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, liveReplayDir, "manifest.json")), &liveManifest); err != nil {
+		t.Fatalf("parse base-live-replay manifest: %v", err)
+	}
+	if liveManifest.Schema != "agent-os-x402-base-live-replay-observations/v1" ||
+		liveManifest.EvidenceClassification.ExecutionMode != "captured-public-evidence" ||
+		liveManifest.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		liveManifest.EvidenceClassification.CountedAsAgentOsResult ||
+		liveManifest.EvidenceClassification.AdditionalLiveRecoveryCases != 0 {
+		t.Fatalf("base-live-replay classification violated")
+	}
+	for fname, meta := range liveManifest.Files {
+		raw := []byte(readUtf8LfGo(t, liveReplayDir, fname))
+		if len(raw) != meta.Bytes || sha256HexBytesGo(raw) != meta.SHA256 {
+			t.Fatalf("base-live-replay file %s integrity mismatch", fname)
+		}
+		if fname == "observations.json" && meta.SHA256 != liveReplayCat.ObservationsSHA256Lf {
+			t.Fatalf("base-live-replay observations.json SHA-256 differs from v6 catalog")
+		}
+	}
+	liveObsRaw := readUtf8LfGo(t, liveReplayDir, "observations.json")
+	hexRunRe := regexp.MustCompile(`0x[0-9a-fA-F]+`)
+	foundAddrCount := 0
+	for _, m := range hexRunRe.FindAllString(liveObsRaw, -1) {
+		if len(m) == 42 {
+			if !strings.EqualFold(m, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913") {
+				t.Fatalf("unredacted 20-byte address leaked in base-live-replay observations.json: %s", m)
+			}
+			foundAddrCount++
+		}
+	}
+	if foundAddrCount < 1 {
+		t.Fatalf("expected USDC contract address in base-live-replay observations.json")
+	}
+	var liveObs struct {
+		Network                                string   `json:"network"`
+		ChainID                                int      `json:"chainId"`
+		Contract                               string   `json:"contract"`
+		RpcsVerifiedForReceiptsStateAndBalance []string `json:"rpcsVerifiedForReceiptsStateAndBalance"`
+		RpcConsensus                           bool     `json:"rpcConsensus"`
+		RedactionPolicy                        struct {
+			RawPayerAddressPublished       bool   `json:"rawPayerAddressPublished"`
+			RawPayeeAddressesPublished     bool   `json:"rawPayeeAddressesPublished"`
+			RawAuthorizationNoncesPublished bool   `json:"rawAuthorizationNoncesPublished"`
+			PayerAddressSha256             string `json:"payerAddressSha256"`
+		} `json:"redactionPolicy"`
+		FinalizedHeightCorroboration struct {
+			MainnetBaseOrgFinalizedHeight int64 `json:"mainnetBaseOrgFinalizedHeight"`
+			PublicNodeFinalizedHeight     int64 `json:"publicNodeFinalizedHeight"`
+			AllObservedBlocksFinalized    bool  `json:"allObservedBlocksFinalizedAtRead"`
+		} `json:"finalizedHeightCorroboration"`
+		WindowVerification struct {
+			PreRunBlock struct {
+				Height int64 `json:"height"`
+			} `json:"preRunBlock"`
+			ScanFromBlock struct {
+				Height int64 `json:"height"`
+			} `json:"scanFromBlock"`
+			ScanToBlock struct {
+				Height    int64 `json:"height"`
+				Timestamp int64 `json:"timestamp"`
+			} `json:"scanToBlock"`
+			BalancePreBlockMicroUsdc      string `json:"balancePreBlockMicroUsdc"`
+			BalanceEndBlockMicroUsdc      string `json:"balanceEndBlockMicroUsdc"`
+			BalanceDeltaMicroUsdc         string `json:"balanceDeltaMicroUsdc"`
+			BalanceDeltaRpcConsensusCount int    `json:"balanceDeltaRpcConsensusCount"`
+			OutgoingUsdcTransferCount     int    `json:"outgoingUsdcTransferCount"`
+			OutgoingUsdcAuthUsedCount     int    `json:"outgoingUsdcAuthUsedCount"`
+			AdditionalOutgoingTransfers   int    `json:"additionalOutgoingTransfers"`
+			TotalMicroUsdc                string `json:"totalMicroUsdc"`
+			TotalUsdcDecimal              string `json:"totalUsdcDecimal"`
+		} `json:"windowVerification"`
+		VerifiedPurchases []struct {
+			ID                              string `json:"id"`
+			TransactionHash                 string `json:"transactionHash"`
+			Status                          string `json:"status"`
+			BlockNumber                     int64  `json:"blockNumber"`
+			BlockHash                       string `json:"blockHash"`
+			TotalLogCount                   int    `json:"totalLogCount"`
+			UsdcLogCount                    int    `json:"usdcLogCount"`
+			PayerAddressSha256              string `json:"payerAddressSha256"`
+			PayeeAddressSha256              string `json:"payeeAddressSha256"`
+			OriginalNonceSha256             string `json:"originalNonceSha256"`
+			TransferFromMatchesAuthorizer   bool   `json:"transferFromMatchesAuthorizer"`
+			TransferValueMicroUsdc          string `json:"transferValueMicroUsdc"`
+			AuthorizationStateAtPriorBlock  bool   `json:"authorizationStateAtPriorBlock"`
+			AuthorizationStateAtTxBlock     bool   `json:"authorizationStateAtTxBlock"`
+			AuthorizationStateAtEndBlock    bool   `json:"authorizationStateAtEndBlock"`
+			RpcConsensusCount               int    `json:"rpcConsensusCount"`
+			ReplacementAuthorization        *struct {
+				ReplacementNonceSha256               string `json:"replacementNonceSha256"`
+				ValidBeforeSec                       int64  `json:"validBeforeSec"`
+				AuthorizationStateAtEndBlock         bool   `json:"authorizationStateAtEndBlock"`
+				EndBlockTimestampMinusValidBeforeSec int64  `json:"endBlockTimestampMinusValidBeforeSec"`
+				StrictlyPastValidBeforeAtEndBlock    bool   `json:"strictlyPastValidBeforeAtEndBlock"`
+				RpcConsensusCount                    int    `json:"rpcConsensusCount"`
+			} `json:"replacementAuthorization"`
+		} `json:"verifiedPurchases"`
+		FizzlReportedApplicationBehaviors struct {
+			ReportedByPublisherNotIndependentlyObservedOnWire bool `json:"reportedByPublisherNotIndependentlyObservedOnWire"`
+		} `json:"fizzlReportedApplicationBehaviors"`
+		Qualifications []string `json:"qualifications"`
+	}
+	if err := json.Unmarshal([]byte(liveObsRaw), &liveObs); err != nil {
+		t.Fatalf("parse base-live-replay observations.json: %v", err)
+	}
+	lev := liveManifest.ExpectedValues
+	shaDigestRe := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	balPre, err1 := strconv.ParseInt(liveObs.WindowVerification.BalancePreBlockMicroUsdc, 10, 64)
+	balEnd, err2 := strconv.ParseInt(liveObs.WindowVerification.BalanceEndBlockMicroUsdc, 10, 64)
+	balDelta, err3 := strconv.ParseInt(lev.BalanceDeltaMicroUsdc, 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || balPre-balEnd != balDelta {
+		t.Fatalf("base-live-replay balanceOf delta mismatch")
+	}
+	if liveObs.Network != lev.Network ||
+		liveObs.ChainID != lev.ChainID ||
+		liveObs.Contract != lev.Contract ||
+		!liveObs.RpcConsensus ||
+		len(liveObs.RpcsVerifiedForReceiptsStateAndBalance) != lev.ReceiptRpcNodesAgreed ||
+		liveObs.RedactionPolicy.RawPayerAddressPublished ||
+		liveObs.RedactionPolicy.RawPayeeAddressesPublished ||
+		liveObs.RedactionPolicy.RawAuthorizationNoncesPublished ||
+		!shaDigestRe.MatchString(liveObs.RedactionPolicy.PayerAddressSha256) ||
+		!liveObs.FinalizedHeightCorroboration.AllObservedBlocksFinalized ||
+		liveObs.WindowVerification.ScanToBlock.Height > liveObs.FinalizedHeightCorroboration.MainnetBaseOrgFinalizedHeight ||
+		liveObs.WindowVerification.ScanToBlock.Height > liveObs.FinalizedHeightCorroboration.PublicNodeFinalizedHeight ||
+		liveObs.WindowVerification.PreRunBlock.Height != lev.PreRunBlock ||
+		liveObs.WindowVerification.ScanFromBlock.Height != lev.ScanFromBlock ||
+		liveObs.WindowVerification.ScanToBlock.Height != lev.ScanToBlock ||
+		liveObs.WindowVerification.ScanToBlock.Timestamp != lev.ScanToBlockTimestamp ||
+		liveObs.WindowVerification.BalanceDeltaRpcConsensusCount != lev.ReceiptRpcNodesAgreed ||
+		liveObs.WindowVerification.OutgoingUsdcTransferCount != lev.OutgoingUsdcTransferCount ||
+		liveObs.WindowVerification.OutgoingUsdcAuthUsedCount != lev.OutgoingUsdcAuthUsedCount ||
+		liveObs.WindowVerification.AdditionalOutgoingTransfers != lev.AdditionalOutgoingTransfers ||
+		liveObs.WindowVerification.TotalMicroUsdc != lev.TotalMicroUsdc ||
+		liveObs.WindowVerification.TotalUsdcDecimal != lev.TotalUsdcDecimal ||
+		!liveObs.FizzlReportedApplicationBehaviors.ReportedByPublisherNotIndependentlyObservedOnWire ||
+		len(liveObs.VerifiedPurchases) != lev.PurchaseCount {
+		t.Fatalf("base-live-replay window or metadata verification failed")
+	}
+	seenTxLive := map[string]bool{}
+	seenNonceLive := map[string]bool{}
+	var sumMicroLive int64
+	unusedRepLive := 0
+	prevBlkLive := lev.ScanFromBlock - 1
+	for _, p := range liveObs.VerifiedPurchases {
+		if !txHashRe.MatchString(p.TransactionHash) || seenTxLive[p.TransactionHash] ||
+			p.Status != "0x1" ||
+			p.BlockNumber < lev.ScanFromBlock || p.BlockNumber > lev.ScanToBlock || p.BlockNumber <= prevBlkLive ||
+			!blockHashRe.MatchString(p.BlockHash) ||
+			p.TotalLogCount != 2 || p.UsdcLogCount != 2 ||
+			!p.TransferFromMatchesAuthorizer ||
+			p.PayerAddressSha256 != liveObs.RedactionPolicy.PayerAddressSha256 ||
+			!shaDigestRe.MatchString(p.PayeeAddressSha256) ||
+			!shaDigestRe.MatchString(p.OriginalNonceSha256) || seenNonceLive[p.OriginalNonceSha256] ||
+			p.AuthorizationStateAtPriorBlock || !p.AuthorizationStateAtTxBlock || !p.AuthorizationStateAtEndBlock ||
+			p.RpcConsensusCount != lev.ReceiptRpcNodesAgreed {
+			t.Fatalf("base-live-replay purchase %s verification failed", p.ID)
+		}
+		seenTxLive[p.TransactionHash] = true
+		seenNonceLive[p.OriginalNonceSha256] = true
+		prevBlkLive = p.BlockNumber
+		val, err := strconv.ParseInt(p.TransferValueMicroUsdc, 10, 64)
+		if err != nil {
+			t.Fatalf("base-live-replay parse micro-USDC %s: %v", p.ID, err)
+		}
+		sumMicroLive += val
+		if p.ReplacementAuthorization != nil {
+			rep := p.ReplacementAuthorization
+			if !shaDigestRe.MatchString(rep.ReplacementNonceSha256) || seenNonceLive[rep.ReplacementNonceSha256] ||
+				rep.AuthorizationStateAtEndBlock ||
+				lev.ScanToBlockTimestamp-rep.ValidBeforeSec != rep.EndBlockTimestampMinusValidBeforeSec ||
+				rep.EndBlockTimestampMinusValidBeforeSec <= 60 ||
+				!rep.StrictlyPastValidBeforeAtEndBlock ||
+				rep.RpcConsensusCount != lev.ReceiptRpcNodesAgreed {
+				t.Fatalf("base-live-replay replacement auth %s verification failed", p.ID)
+			}
+			seenNonceLive[rep.ReplacementNonceSha256] = true
+			unusedRepLive++
+		}
+	}
+	if sumMicroLive != balDelta || unusedRepLive != lev.UnusedReplacementAuthorizationsAfterExpiry {
+		t.Fatalf("base-live-replay totals mismatch: sum=%d rep=%d", sumMicroLive, unusedRepLive)
+	}
+	if len(liveObs.Qualifications) != lev.QualificationsCount || len(liveManifest.PreservedQualifications) != lev.QualificationsCount {
+		t.Fatalf("base-live-replay qualifications count mismatch")
+	}
+	for i := range liveObs.Qualifications {
+		if liveObs.Qualifications[i] != liveManifest.PreservedQualifications[i] {
+			t.Fatalf("base-live-replay qualification[%d] drifted", i)
+		}
+	}
+	for _, trueFlag := range []string{
+		"fiveBaseReceiptsVerifiedOnTwoRpcNodes",
+		"fiveMatchingUsdcAuthAndTransferEventsVerified",
+		"total0034UsdcOutflowAndBalanceDeltaVerified",
+		"fiveConsumedOriginalAuthorizationsVerified",
+		"fourUnusedReplacementAuthorizationsAfterExpiryVerified",
+		"zeroAdditionalOutgoingTransfersInBlocks74782857To74784858Verified",
+		"walletAddressesAndRawNoncesRedacted",
+	} {
+		if !liveManifest.ClaimSeparation[trueFlag] {
+			t.Fatalf("base-live-replay claimSeparation.%s must be true", trueFlag)
+		}
+	}
+	for _, falseFlag := range []string{
+		"fizzlReportedApplicationBehaviorsIndependentlyObservedByAgentOs",
+		"agentOsLiveRecoveryRunsAdded",
+		"protocolFinalityEstablished",
+		"buyerReceiptOrBodyFidelityIndependentlyVerified",
+		"paymentInUseOrUsedOnChainOrSettlementUnclearObservedLive",
+		"settlementVanishedOrMppRefusalsObservedLive",
+		"vendorProfileIdImplied",
+	} {
+		if liveManifest.ClaimSeparation[falseFlag] {
+			t.Fatalf("base-live-replay claimSeparation.%s must remain false", falseFlag)
+		}
 	}
 
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification

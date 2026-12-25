@@ -30,9 +30,11 @@ import {
   createEmptyCounters,
   DurableV6Journal,
   evaluateBranchMarginPolicy,
+  evaluateConcordiumPreFinality402Exception,
   evaluateDualRetentionWindow,
   evaluateEip3009Uncertainty,
   evaluateExpiredUnknownTombstone,
+  evaluateFizzlRetentionProfile,
   evaluateHederaMirrorCoverage,
   evaluatePointerResolutionDeadline,
   evaluateProfileVersionChange,
@@ -67,6 +69,7 @@ import {
 import { verifyFzdlV2HistoricalFixture } from './verify-x402-fzdl-v2-evidence.js';
 import { verifyBaseMarginEvidenceFixture } from './verify-x402-base-margin-evidence.js';
 import { verifyBaseRecheckEvidenceFixture } from './verify-x402-base-recheck-evidence.js';
+import { verifyBaseLiveReplayEvidenceFixture } from './verify-x402-base-live-replay-evidence.js';
 
 const SPEC_DIR = new URL('../../spec/conformance/', import.meta.url);
 const ENGINE_SCRIPT_PATH = fileURLToPath(new URL('./x402-recovery-v6-engine.ts', import.meta.url));
@@ -155,6 +158,15 @@ interface V6Pack {
       observed: Record<string, unknown>;
       qualifications: string[];
     };
+    fizzlBaseLiveReplayObservations: {
+      executionMode: string;
+      evidenceSource: string;
+      observationsSha256Lf: string;
+      countedAsAgentOsResult: boolean;
+      countsTowardIndependentRecoveryRuns: boolean;
+      additionalLiveRecoveryCases: number;
+      observed: Record<string, unknown>;
+    };
     selliksssClearanceComparison: {
       countedAsAgentOsResult: boolean;
     };
@@ -216,6 +228,11 @@ interface V6Pack {
       given: Record<string, unknown>;
       expect: Record<string, unknown>;
     }>;
+    fizzlDeclaredRetentionCases: Array<{
+      id: string;
+      given: Record<string, unknown>;
+      expect: Record<string, unknown>;
+    }>;
   };
   perVerdictEvidenceGrading: {
     status: string;
@@ -244,6 +261,14 @@ interface V6Pack {
       expect: Record<string, unknown>;
     }>;
   };
+  concordiumPreFinality402Exception: {
+    status: string;
+    cases: Array<{
+      id: string;
+      given: Parameters<typeof evaluateConcordiumPreFinality402Exception>[0];
+      expect: Record<string, unknown>;
+    }>;
+  };
 }
 
 const pack = JSON.parse(readSpecUtf8Lf('x402-delivery-recovery-4774-v6.json')) as V6Pack;
@@ -261,10 +286,12 @@ assert.equal(pack.v605AuthorizationReuse.cases.length, 16, 'Expected 16 V6-05 au
 assert.equal(pack.durableRecoveryLifecycle.provisionalRecheckCases.length, 12, 'Expected 12 provisional recheck lifecycle cases');
 assert.equal(pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length, 4, 'Expected 4 expired_unknown tombstone cases');
 assert.equal(pack.durableRecoveryLifecycle.dualRetentionCases.length, 6, 'Expected 6 dual retention window cases');
-assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 12, 'Expected 12 per-verdict evidence grading cases');
-assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 8, 'Expected 8 verdict definition change reset cases');
+assert.equal(pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length, 10, 'Expected 10 Fizzl declared retention profile cases');
+assert.equal(pack.perVerdictEvidenceGrading.verdictGradeCases.length, 22, 'Expected 22 per-verdict evidence grading cases');
+assert.equal(pack.perVerdictEvidenceGrading.definitionChangeResetCases.length, 10, 'Expected 10 verdict definition change reset cases');
 assert.equal(Object.keys(pack.transportParityScenarios.transportRules).length, 4, 'Expected 4 declared transport parity rule sets');
-assert.equal(pack.transportParityScenarios.cases.length, 17, 'Expected 17 transport parity cases (HTTP/MCP/MPP/A2A)');
+assert.equal(pack.transportParityScenarios.cases.length, 27, 'Expected 27 transport parity cases (HTTP/MCP/MPP/A2A)');
+assert.equal(pack.concordiumPreFinality402Exception.cases.length, 8, 'Expected 8 Concordium pre-finality 402 exception cases');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -3480,6 +3507,31 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         durDisc.push(`Dual retention ${sc.id} mismatch: ${JSON.stringify(res)}`);
       }
     }
+    for (const sc of drl.fizzlDeclaredRetentionCases) {
+      const res = evaluateFizzlRetentionProfile(
+        sc.given as unknown as Parameters<typeof evaluateFizzlRetentionProfile>[0],
+      );
+      const e = sc.expect;
+      const hasId = Boolean(sc.given.hasPaymentIdentifier);
+      if (
+        res.newChallengeIssued !== false ||
+        res.bodyRetention.usedPayment !== 604800 ||
+        res.bodyRetention.paymentId !== (hasId ? 604800 : 0) ||
+        res.bodyRetention.answer !== (hasId ? 86400 : 0) ||
+        (e.retentionHeader !== undefined && res.retentionHeader !== e.retentionHeader) ||
+        (e.retentionStartSec !== undefined && res.retentionStartSec !== e.retentionStartSec) ||
+        (e.retentionExpiresAtSec !== undefined && res.retentionExpiresAtSec !== e.retentionExpiresAtSec) ||
+        (e.retentionExpired !== undefined && res.retentionExpired !== e.retentionExpired) ||
+        (e.status !== undefined && res.status !== e.status) ||
+        (e.code !== undefined && res.code !== e.code) ||
+        (e.reason !== undefined && res.reason !== e.reason) ||
+        (e.knownNotUsedHere !== undefined && res.knownNotUsedHere !== e.knownNotUsedHere) ||
+        (e.claimedUsed !== undefined && res.claimedUsed !== e.claimedUsed) ||
+        (e.newChallengeIssued !== undefined && res.newChallengeIssued !== e.newChallengeIssued)
+      ) {
+        durDisc.push(`Fizzl declared retention ${sc.id} mismatch: ${JSON.stringify(res)}`);
+      }
+    }
     // Real durable disk-journal regression: 24h answer expiry vs 7d used-payment retention + tombstone persistence across reload!
     {
       const jRet = createTempJournal({ chainTimeSec: 1800000000, serverTimeSec: 1800000000 });
@@ -3572,7 +3624,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.durable-recheck-tombstone-and-dual-retention',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6',
+        fixtureId: 'v6-durable-recheck-12-tombstone-4-retention-6-fizzl-10',
         responseSequence: ['200', '202', '409', '409'],
         typedErrors: ['artifact_cache_expired', 'payment_already_used', 'payment_retention_expired_unknown'],
         retryDelays: [],
@@ -3586,7 +3638,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
     );
 
     // Subcase L (Per-verdict evidence grading: test_only/live_observed/unknown, mandatory live counts,
-    // version/scope/as-of metadata, definition-change reset & settlement_vanished kept test_only)
+    // version/scope/as-of metadata, definition-change reset & guarded test_only verdicts)
     const evGradeDisc: string[] = [];
     for (const sc of pack.perVerdictEvidenceGrading.verdictGradeCases) {
       const res = evaluateVerdictEvidenceGrade(sc.given);
@@ -3594,7 +3646,8 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       if (
         res.valid !== e.valid ||
         (e.effectiveGrade !== undefined && res.effectiveGrade !== e.effectiveGrade) ||
-        (e.effectiveLiveCount !== undefined && res.effectiveLiveCount !== e.effectiveLiveCount)
+        (e.effectiveLiveCount !== undefined && res.effectiveLiveCount !== e.effectiveLiveCount) ||
+        (e.effectiveObservationKind !== undefined && res.effectiveObservationKind !== e.effectiveObservationKind)
       ) {
         evGradeDisc.push(`Evidence grade ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`);
       }
@@ -3607,6 +3660,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         (e.definitionChanged !== undefined && res.definitionChanged !== e.definitionChanged) ||
         (e.serviceVersionChanged !== undefined && res.serviceVersionChanged !== e.serviceVersionChanged) ||
         (e.scopeChanged !== undefined && res.scopeChanged !== e.scopeChanged) ||
+        (e.observationKindChanged !== undefined && res.observationKindChanged !== e.observationKindChanged) ||
         (e.resetRequired !== undefined && res.resetRequired !== e.resetRequired) ||
         (e.resetApplied !== undefined && res.resetApplied !== e.resetApplied) ||
         (e.staleCountCarryoverRejected !== undefined && res.staleCountCarryoverRejected !== e.staleCountCarryoverRejected)
@@ -3620,7 +3674,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.per-verdict-evidence-grading-and-reset',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-per-verdict-grading-12-and-reset-8',
+        fixtureId: 'v6-per-verdict-grading-22-and-reset-10',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
@@ -3640,6 +3694,8 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       const e = sc.expect;
       if (
         (e.transportStatusValid !== undefined && res.transportStatusValid !== e.transportStatusValid) ||
+        (e.transportGuardValid !== undefined && res.transportGuardValid !== e.transportGuardValid) ||
+        (e.retentionHeaderValid !== undefined && res.retentionHeaderValid !== e.retentionHeaderValid) ||
         (e.messagePreserved !== undefined && res.messagePreserved !== e.messagePreserved) ||
         (e.reasonPreserved !== undefined && res.reasonPreserved !== e.reasonPreserved) ||
         (e.autoRepayPrevented !== undefined && res.autoRepayPrevented !== e.autoRepayPrevented) ||
@@ -3657,7 +3713,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         variantId: 'V6-15.transport-parity-http-mcp-mpp-a2a',
         profileId: profile.profileId,
         profileDigest: profile.profileDigest,
-        fixtureId: 'v6-transport-parity-17-cases',
+        fixtureId: 'v6-transport-parity-27-cases',
         responseSequence: ['200'],
         typedErrors: [],
         retryDelays: [],
@@ -4040,6 +4096,97 @@ async function runV6_18(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         }),
         outcome: discB.length === 0 ? 'pass' : 'fail',
         discrepancies: discB,
+      }),
+    );
+  }
+
+  // Subcase C (Fizzl #8055134914): Concordium transfer-first pre-finality 402 exception + fail-closed ambiguous challenge controls
+  if (Object.keys(faults).length === 0) {
+    const discC: string[] = [];
+    for (const sc of pack.concordiumPreFinality402Exception.cases) {
+      const res = evaluateConcordiumPreFinality402Exception(sc.given);
+      const e = sc.expect;
+      if (
+        res.exceptionPermitted !== e.exceptionPermitted ||
+        res.allowIdenticalSubmittedRetry !== e.allowIdenticalSubmittedRetry ||
+        res.ambiguousChallengeBlocked !== e.ambiguousChallengeBlocked ||
+        res.freshSigningViolation !== e.freshSigningViolation ||
+        (res.exceptionPermitted ? res.findings.length !== 0 : res.findings.length === 0)
+      ) {
+        discC.push(`Concordium pre-finality 402 ${sc.id} mismatch: got=${JSON.stringify(res)} want=${JSON.stringify(e)}`);
+      }
+    }
+
+    // Simulated V6ReferenceMerchant pre-finality 402 -> identical already-submitted retry -> 200 (zero fresh signature/debit)
+    const jC = createTempJournal();
+    const tC = new ExternalEffectTracker();
+    const mC = new V6ReferenceMerchant({ profile, journal: jC, tracker: tC });
+    const submittedTx = 'tx:ccd:testnet:cccc333333333333333333333333333333333333333333333333333333333333#0';
+    const ccdReq = makeWireRequest({
+      authorizationDigest: `auth:${submittedTx}`,
+      bindingInput: { ...BASE_INPUT, scheme: 'exact-direct-ccd', network: 'ccd:testnet', asset: 'CCD' },
+      preSettledTransferTxId: submittedTx,
+      faultMode: 'concordium-pre-finality-402',
+    });
+    const rPreFinality402 = await mC.handlePurchase(ccdReq);
+    const body402 = rPreFinality402 ? JSON.parse(rPreFinality402.body) : {};
+    const decision = evaluateConcordiumPreFinality402Exception({
+      network: ccdReq.bindingInput.network,
+      paymentFlow: 'transfer-first-pre-settled',
+      observedStatus: rPreFinality402?.status ?? 0,
+      walletSubmittedTxHash: submittedTx,
+      txFinalizedOnChain: Boolean(body402.finalizedOnChain),
+      txRejectedOnChain: false,
+      retryCarriesIdenticalPayment: true,
+      freshSignatureCreated: false,
+      newAuthorizationCreated: false,
+      additionalBuyerDebits: 0,
+      challengeRequiresNewPaymentOrDifferentTerms: Boolean(body402.challengeRequiresNewPaymentOrDifferentTerms),
+    });
+    const rAfterFinality = await mC.handlePurchase({ ...ccdReq, faultMode: '' });
+    if (
+      rPreFinality402?.status !== 402 ||
+      body402.error !== 'payment_not_yet_finalized' ||
+      !decision.exceptionPermitted ||
+      !decision.allowIdenticalSubmittedRetry ||
+      rAfterFinality?.status !== 200 ||
+      tC.settlements !== 1 ||
+      tC.buyerDebits !== 1 ||
+      tC.handlerRuns !== 1 ||
+      tC.completedExecutions !== 1
+    ) {
+      discC.push(
+        `Simulated Concordium pre-finality 402->200 identical retry failed: pre=${rPreFinality402?.status} after=${rAfterFinality?.status} settlements=${tC.settlements} debits=${tC.buyerDebits}`,
+      );
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-18',
+        variantId: 'V6-18.concordium-pre-finality-402-exception',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-concordium-pre-finality-402-8-cases',
+        responseSequence: [String(rPreFinality402?.status), String(rAfterFinality?.status)],
+        typedErrors: body402.error ? [String(body402.error)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'identical',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tC.settlementAttempts,
+          settlements: tC.settlements,
+          buyerDebits: tC.buyerDebits,
+          handlerRuns: tC.handlerRuns,
+          completedExecutions: tC.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tC.answersServed,
+          answersReceived: rAfterFinality?.status === 200 ? 1 : 0,
+          distinctArtifacts: tC.artifactDigests.size,
+        }),
+        outcome: discC.length === 0 ? 'pass' : 'fail',
+        discrepancies: discC,
       }),
     );
   }
@@ -4731,6 +4878,25 @@ try {
   assert.equal(recheckObsCat.observed.liveRecoveryCasesAdded, 0);
   assert.equal(recheckObsCat.qualifications.length, 5);
 
+  const liveReplayObsCat = pack.evidenceCatalog.fizzlBaseLiveReplayObservations;
+  assert.equal(liveReplayObsCat.executionMode, 'captured-public-evidence');
+  assert.equal(liveReplayObsCat.countedAsAgentOsResult, false);
+  assert.equal(liveReplayObsCat.countsTowardIndependentRecoveryRuns, false);
+  assert.equal(liveReplayObsCat.additionalLiveRecoveryCases, 0);
+  assert.equal(
+    liveReplayObsCat.observationsSha256Lf,
+    'ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1',
+  );
+  assert.equal(liveReplayObsCat.observed.purchasesVerified, 5);
+  assert.equal(liveReplayObsCat.observed.consumedOriginalAuthorizations, 5);
+  assert.equal(liveReplayObsCat.observed.unusedReplacementAuthorizationsAfterExpiry, 4);
+  assert.equal(liveReplayObsCat.observed.totalMicroUsdc, '34000');
+  assert.equal(liveReplayObsCat.observed.additionalOutgoingTransfers, 0);
+  assert.equal(liveReplayObsCat.observed.receiptRpcNodesAgreed, 2);
+  assert.equal(liveReplayObsCat.observed.walletAddressesAndRawNoncesRedacted, true);
+  assert.equal(liveReplayObsCat.observed.fizzlReportedApplicationBehaviorsObservedOnWireByAgentOs, false);
+  assert.equal(liveReplayObsCat.observed.liveRecoveryCasesAdded, 0);
+
   // Verify staged unsubmitted tests-only upstream V6-01..V6-06 draft consistency against v6 pack
   const upDraft = JSON.parse(readSpecUtf8Lf('upstream-pr-v6-01-06-draft/vectors-v6-01-06.json')) as {
     submittedUpstream: boolean;
@@ -4860,6 +5026,7 @@ try {
   const fzdlRes = await verifyFzdlV2HistoricalFixture();
   const baseMarginRes = verifyBaseMarginEvidenceFixture();
   const baseRecheckRes = verifyBaseRecheckEvidenceFixture();
+  const baseLiveReplayRes = verifyBaseLiveReplayEvidenceFixture();
 
   // Print structured per-case summary lines & final audit summary
   for (const c of pack.cases) {
@@ -4895,11 +5062,14 @@ try {
       durableRecheckTombstoneRetentionCasesVerified:
         pack.durableRecoveryLifecycle.provisionalRecheckCases.length +
         pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length +
-        pack.durableRecoveryLifecycle.dualRetentionCases.length,
+        pack.durableRecoveryLifecycle.dualRetentionCases.length +
+        pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length,
+      fizzlDeclaredRetentionCasesVerified: pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length,
       perVerdictGradingAndResetCasesVerified:
         pack.perVerdictEvidenceGrading.verdictGradeCases.length +
         pack.perVerdictEvidenceGrading.definitionChangeResetCases.length,
       transportParityCasesVerified: pack.transportParityScenarios.cases.length,
+      concordiumPreFinality402CasesVerified: pack.concordiumPreFinality402Exception.cases.length,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -4913,10 +5083,16 @@ try {
       baseRecheckRpcNodesAgreed: baseRecheckRes.counts.rpcNodesAgreed,
       baseRecheckNegativeControls: baseRecheckRes.negativeControlsPassed.length,
       baseRecheckCountsTowardRecovery: false,
+      baseLiveReplayPurchasesVerified: baseLiveReplayRes.counts.purchasesVerified,
+      baseLiveReplayConsumedOriginalAuths: baseLiveReplayRes.counts.consumedOriginalAuthorizations,
+      baseLiveReplayUnusedReplacementAuths: baseLiveReplayRes.counts.unusedReplacementAuthorizationsAfterExpiry,
+      baseLiveReplayAdditionalOutgoingTransfers: baseLiveReplayRes.counts.additionalOutgoingTransfers,
+      baseLiveReplayNegativeControls: baseLiveReplayRes.negativeControlsPassed.length,
+      baseLiveReplayCountsTowardRecovery: false,
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length} durable recheck/tombstone/retention cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), and Base recheck (3/3 blocks, 2 RPC nodes) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length} durable recheck/tombstone/retention/Fizzl-retention cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });
