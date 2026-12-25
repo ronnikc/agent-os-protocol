@@ -18,10 +18,13 @@ import {
   AGENT_SRE_CHAOS_PRESETS,
   AgentSreError,
   PolicyHierarchyError,
+  acquireFileLeaseOnRecord,
   buildDecisionReceiptPayload,
   buildOwaspAgenticCoverageDashboard,
+  claimWorkUnitOnRecord,
   computeAgentSreSnapshots,
   createAgentSreState,
+  createSwarmBlackboardRecord,
   evaluateExecutionAndToolGate,
   evaluateHardControlBeforeSli,
   exportAgentSreOtel,
@@ -36,10 +39,16 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import { SqliteLobbyStore } from '@agent-os/lobby-server';
 import {
+  TaskRepository,
+  createHostedTaskRepositoryAuthorizer,
+} from '../../packages/lobby-server/src/hosted/task-repository.js';
+import type { GitHubRepoClient } from '../../packages/lobby-server/src/hosted/github-repo-client.js';
+import {
   enforceHostedSreExecutionGate,
   executeHostedGovernedTool,
   handleHostedAgentSreRoutes,
   recordHostedTrustedSliOutcome,
+  setHostedSrePolicyTier,
 } from '../../packages/lobby-server/src/routes/agent-sre-routes.js';
 import {
   DesktopAgentSreController,
@@ -845,6 +854,206 @@ async function main(): Promise<void> {
         executionRef: 'desk-general-dispatch',
       });
       assert.equal(deskGeneralAllowed.allowed, true);
+    });
+
+    await test('TaskRepository.writeFile enforces live SRE ratchet, stored thread policy & blackboard lease fencing mid-run', async () => {
+      const repoDbPath = join(tmpRoot, 'hosted-task-repo-sre.db');
+      const repoStore = new SqliteLobbyStore(repoDbPath);
+      try {
+        let nowMs = Date.parse('2026-12-25T19:00:00.000Z');
+        const nowIso = new Date(nowMs).toISOString();
+        const lobby = await repoStore.createLobby({
+          lobby_id: 'lob-task-repo-sre',
+          org_id: 'org-task-repo-sre',
+          name: 'TaskRepository Mid-Run SRE Lobby',
+          visibility: 'private',
+          connected_agent_ids: [],
+          message_seq: 0,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: 'owner-repo',
+          status: 'active',
+        });
+
+        let clientWrites = 0;
+        const fakeGitHubClient = {
+          writeFile: async (path: string, _content: string, _message: string, _branch: string) => {
+            clientWrites += 1;
+            return `sha_commit_${clientWrites}_${path}`;
+          },
+          readFile: async () => '',
+          listFiles: async () => [],
+          getCheckRunsForRef: async () => ({ status: 'completed', conclusion: 'success', total: 0, runs: [] }),
+        } as unknown as GitHubRepoClient;
+
+        const authorizer = createHostedTaskRepositoryAuthorizer(repoStore, lobby.lobby_id, { nowMs: () => nowMs });
+        const taskRepo = new TaskRepository(fakeGitHubClient, authorizer);
+
+        // 1. Mid-run SRE ratchet to read-only: Write #1 succeeds, then while the SAME taskRepository.run()
+        //    turn is STILL IN FLIGHT, error-budget burn ratchets capability to read-only -> Write #2 MUST fail!
+        const commits: string[] = [];
+        await taskRepo.run(
+          {
+            branch: 'swarm/midrun-branch',
+            commits,
+            taskId: 'task-midrun-1',
+            threadId: 'thread-repo',
+            agentId: 'backend-agent',
+            actorIdentity: 'did:ccd:mainnet:worker1',
+          },
+          async () => {
+            const firstCommit = await taskRepo.writeFile('src/step1.ts', 'export const step = 1;\n', 'feat: step 1');
+            assert.equal(firstCommit, 'sha_commit_1_src/step1.ts');
+            assert.equal(clientWrites, 1);
+            assert.equal(commits.length, 1);
+
+            // Narrow workspace to read-only MID-RUN via trusted execution failures burning error budget
+            for (let i = 0; i < 4; i += 1) {
+              recordHostedTrustedSliOutcome(repoStore, lobby.lobby_id, {
+                sli: 'tool_stability',
+                good: true,
+                source: 'trusted_executor',
+                executionRef: `midrun-ok-${i}`,
+                nowMs,
+              });
+            }
+            const ratcheted = recordHostedTrustedSliOutcome(repoStore, lobby.lobby_id, {
+              sli: 'tool_stability',
+              good: false,
+              source: 'trusted_executor',
+              executionRef: 'midrun-fail-5',
+              nowMs,
+            });
+            assert.equal(ratcheted.state.effectiveCapability, 'read-only');
+
+            // Next write inside the SAME running turn MUST fail closed with zero GitHub writes!
+            await assert.rejects(
+              () => taskRepo.writeFile('src/step2.ts', 'export const step = 2;\n', 'feat: step 2'),
+              /SRE_CAPABILITY_READ_ONLY/,
+            );
+            assert.equal(clientWrites, 1, 'ratcheted mid-run writeFile must never call client.writeFile');
+            assert.equal(commits.length, 1);
+          },
+        );
+
+        // 2. Restore workspace capability, then test mid-run stored thread policy + blackboard lease fencing!
+        const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+        const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+        const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+        repoStore.mutateHostedState(lobby.lobby_id, (st) => {
+          st.workflowTrustedSigners = [pubPem];
+          const terms = previewCapabilityRestoreTerms(st.agentSre!, 'policy-auto', 'workspace');
+          const rcpt = signDecisionReceiptEd25519(
+            buildDecisionReceiptPayload({
+              request_id: 'req-midrun-restore',
+              lobby_id: lobby.lobby_id,
+              agent_id: 'workspace-fleet',
+              decision: 'approved',
+              mandate_ref: 'sre:restore',
+              terms_digest: terms.termsDigest,
+              decided_by: 'owner-repo',
+              decided_at: new Date(nowMs).toISOString(),
+            }),
+            { signerId: 'owner-key', privateKey: privPem, publicKey: pubPem },
+          );
+          st.agentSre = restoreCapabilityWithReceipt(st.agentSre!, {
+            toCapability: 'policy-auto',
+            policyCeiling: 'policy-auto',
+            threadId: 'workspace',
+            decisionReceipt: rcpt,
+            trustedPublicKeys: [pubPem],
+            nowMs,
+          }).state;
+        });
+
+        let initialBoard = createSwarmBlackboardRecord({
+          workspaceId: lobby.lobby_id,
+          threadId: 'thread-repo',
+          mode: 'self-organizing',
+          repoRevision: 'sha_base',
+          actor: 'owner-repo',
+          nowMs,
+        });
+        const claimRes = claimWorkUnitOnRecord(initialBoard, {
+          unitId: 'u-repo-fence',
+          title: 'Fenced repo edit',
+          ownerAgentId: 'backend-agent',
+          ownerActorId: 'did:ccd:mainnet:worker1',
+          workspaceScope: 'wt/fence',
+          branchName: 'swarm/midrun-branch',
+          linkedTaskId: 'task-midrun-2',
+          ttlMs: 5_000,
+          leasePaths: ['src/feature.ts'],
+          nowMs,
+        });
+        initialBoard = claimRes.board;
+        const worker1Lease = claimRes.lease!;
+        repoStore.mutateHostedState(lobby.lobby_id, (st) => {
+          st.swarmBlackboards = { ...(st.swarmBlackboards ?? {}), 'thread-repo': initialBoard };
+        });
+
+        await taskRepo.run(
+          {
+            branch: 'swarm/midrun-branch',
+            commits,
+            taskId: 'task-midrun-2',
+            threadId: 'thread-repo',
+            agentId: 'backend-agent',
+            actorIdentity: 'did:ccd:mainnet:worker1',
+            leaseId: worker1Lease.leaseId,
+            expectedFencingToken: worker1Lease.fencingToken,
+          },
+          async () => {
+            // Permitted leased write succeeds
+            const c2 = await taskRepo.writeFile('src/feature.ts', 'export const ok = true;\n', 'feat: fenced edit 1');
+            assert.equal(c2, 'sha_commit_2_src/feature.ts');
+            assert.equal(clientWrites, 2);
+
+            // Unleased path outside worker1's lease is refused fail-closed!
+            await assert.rejects(
+              () => taskRepo.writeFile('src/other.ts', 'export const bad = true;\n', 'feat: outside lease'),
+              /FILE_LEASE_CONFLICT/,
+            );
+            assert.equal(clientWrites, 2);
+
+            // Tighten stored thread policy mid-run to deny secrets/ -> blocked immediately!
+            setHostedSrePolicyTier(repoStore, lobby.lobby_id, {
+              tier: 'thread',
+              threadId: 'thread-repo',
+              policy: { deniedPaths: ['secrets/'] },
+              nowMs,
+            });
+            await assert.rejects(
+              () => taskRepo.writeFile('secrets/api.key', 'SECRET\n', 'chore: secret'),
+              /PATH_HARD_DENIED/,
+            );
+            assert.equal(clientWrites, 2);
+
+            // Advance clock past lease TTL and let successor acquire higher fencingToken on src/feature.ts
+            nowMs += 6_000;
+            repoStore.mutateHostedState(lobby.lobby_id, (st) => {
+              const cur = st.swarmBlackboards!['thread-repo'];
+              const succ = acquireFileLeaseOnRecord(cur, {
+                agentId: 'reviewer-agent',
+                holderActorId: 'did:ccd:mainnet:reviewer2',
+                paths: ['src/feature.ts'],
+                ttlMs: 10_000,
+                nowMs,
+              });
+              st.swarmBlackboards!['thread-repo'] = succ.board;
+            });
+
+            // Stale running agent attempting next write with expired/superseded fencingToken MUST fail closed!
+            await assert.rejects(
+              () => taskRepo.writeFile('src/feature.ts', 'export const stale = true;\n', 'feat: stale write'),
+              /STALE_LEASE_FENCING_TOKEN/,
+            );
+            assert.equal(clientWrites, 2, 'stale fenced writeFile must never call client.writeFile');
+          },
+        );
+      } finally {
+        repoStore.close();
+      }
     });
 
     console.log(`\nverify-phase45-agent-sre: ${passed} passed, 0 failed ✓`);

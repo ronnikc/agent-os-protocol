@@ -28,7 +28,11 @@ import {
   rollbackHostedSkill,
   transitionHostedSkill,
 } from './hosted/skills.js';
-import { TaskRepository } from './hosted/task-repository.js';
+import {
+  TaskRepository,
+  createHostedTaskRepositoryAuthorizer,
+  resolveActiveBlackboardWriteLease,
+} from './hosted/task-repository.js';
 import { handleMainnetProof, MAINNET_PROOF_PATH } from './mainnet-proof.js';
 import { createX401TestFacility, X401_TEST_PATH } from './hosted/x401-test.js';
 import type { GitHubRepoClient } from './hosted/github-repo-client.js';
@@ -2810,7 +2814,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               sessionBranch = session.branch;
               if (sessionBranch === workingBranch) throw new Error('The work-session branch must differ from the working branch.');
             }
-            result = await withEvidenceTask(task, myId, () => entry.taskRepository!.run({ branch: sessionBranch, commits }, () => respond(
+            const agentRecForScope = await store.getAgent(conn.lobbyId, myId);
+            const activeLeaseScope = resolveActiveBlackboardWriteLease(store, conn.lobbyId, task.room_id, taskId, myId);
+            result = await withEvidenceTask(task, myId, () => entry.taskRepository!.run({
+              branch: sessionBranch,
+              commits,
+              taskId,
+              threadId: task.room_id,
+              agentId: myId,
+              actorIdentity: agentRecForScope?.identity_ref ?? myId,
+              ...activeLeaseScope,
+            }, () => respond(
               prompt + `Use the repository tools to deliver the requested files on ${sessionBranch}. Report the files and tool-confirmed commit SHAs. If blocked, start your reply with BLOCKED: and explain why. The lobby manages pull requests.`,
             )));
           } else {
@@ -2914,7 +2928,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               if (!ciFixGate.allowed) break;
               fixes++;
               const logs = await rc.getFailingCheckLogs(ciRevision).catch(() => '');
-              await entry.taskRepository!.run({ branch: sessionBranch, commits }, () => respond(
+              const ciAgentRec = await store.getAgent(conn.lobbyId, myId);
+              const ciLeaseScope = resolveActiveBlackboardWriteLease(store, conn.lobbyId, task.room_id, taskId, myId);
+              await entry.taskRepository!.run({
+                branch: sessionBranch,
+                commits,
+                taskId,
+                threadId: task.room_id,
+                agentId: myId,
+                actorIdentity: ciAgentRec?.identity_ref ?? myId,
+                ...ciLeaseScope,
+              }, () => respond(
                   `[CI FAILED] The Pull Request for this work session failed its checks on GitHub. Fix the cause and write the corrected files with write_file — they commit to the same session branch and update the PR. Do NOT open a new PR. Failing checks:\n\n${logs || '(no log summary captured — inspect the workflow)'}\n\nReport exactly what you changed.`,
               )).catch(() => {});
               check = await waitForChecks();
@@ -3438,7 +3462,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     };
 
-    const taskRepository = repoClient ? new TaskRepository(repoClient) : undefined;
+    const taskRepository = repoClient
+      ? new TaskRepository(repoClient, createHostedTaskRepositoryAuthorizer(store, params.lobbyId))
+      : undefined;
     const accessAgentIdResource = loadHostedAgentIdAccess({
       file: process.env.AGENT_OS_HOSTED_AGENT_ID_PROOF_FILE,
       lobbyId: params.lobbyId,
@@ -3659,9 +3685,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       },
       async runWorkspace(id, task, tools, signal) {
         const workspaceBudget = hostedModelBudget(hosted, task.lobby_id, { id, taskId: task.task_id, signal });
+        const wsWriteAuthorizer = createHostedTaskRepositoryAuthorizer(store, task.lobby_id);
+        const wsAgentRec = await store.getAgent(task.lobby_id, agentId);
+        const wsLeaseScope = resolveActiveBlackboardWriteLease(store, task.lobby_id, task.room_id, task.task_id, agentId);
+        const guardedTools: WorkspaceFileTools = {
+          ...tools,
+          async writeFile(filePath, content, message) {
+            const auth = await wsWriteAuthorizer({
+              path: filePath,
+              branch: task.branch || 'workspace',
+              taskId: task.task_id,
+              threadId: task.room_id,
+              agentId,
+              actorIdentity: wsAgentRec?.identity_ref ?? agentId,
+              ...wsLeaseScope,
+            });
+            if (!auth.allowed) {
+              throw new Error(`${auth.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${auth.reason}`);
+            }
+            return tools.writeFile(filePath, content, message);
+          },
+        };
         const workspaceRunner = new HostedAgentRunner(createApiRuntimeAdapter({
           provider: { id: params.providerId, model: params.model, baseUrl: params.baseUrl },
-          apiKey: params.apiKey, fetchFn: options.apiRuntimeFetch, repoClient: tools, workspaceFiles: true,
+          apiKey: params.apiKey, fetchFn: options.apiRuntimeFetch, repoClient: guardedTools, workspaceFiles: true,
           readOnlyTools,
           readWorkspaceEvidence: () => readWorkspaceEvidence(task.lobby_id, agentId),
           guardedCompletion: workspaceBudget.guardedCompletion, workSignal: workspaceBudget.workSignal,
