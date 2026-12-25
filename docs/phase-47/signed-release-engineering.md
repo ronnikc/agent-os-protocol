@@ -83,7 +83,7 @@ flowchart LR
 
 ---
 
-## 3. Free Windows Signing Route Analysis (Vietnam, No EU Entity) (§8.1)
+## 3. Free Windows Signing Route Analysis (Non-US / Non-EU Maintainer Jurisdiction) (§8.1)
 
 ### 3.1 Preferred Option 1: SignPath Foundation (Free Public-Trust OSS Signing)
 - **Why Preferred:** SignPath Foundation provides free, publicly trusted Windows Authenticode signing for qualifying open-source projects, directly signing our existing GitHub/website `AgentOS_<ver>_x64-setup.exe`, `AgentOS_<ver>_x64.msi`, and owned PE/sidecar binaries via trusted GitHub Actions builds. Agent OS Protocol is Apache-2.0 with public releases (comparable accepted projects include OpenAgents Launcher, OpenSquilla, and JAVIS OS).
@@ -105,7 +105,7 @@ flowchart LR
 
 ### 3.3 Ineligible / Insufficient Paths & Fallback
 - **Self-signed certificates & Sigstore/SLSA attestations alone** provide cryptographic provenance but do **NOT** deliver publicly trusted Windows Authenticode or clear SmartScreen.
-- **Microsoft Azure Artifact Signing** currently does **not** support Vietnamese organization identity validation (and no Danish or EU legal entity is assumed).
+- **Microsoft Azure Artifact Signing** restricts organization identity validation to a limited set of supported countries and does **not** currently support the maintainer's operating jurisdiction (and no EU or US legal entity is assumed).
 - **Fallback If Free Signers Decline:** Present concrete, eligible low-cost commercial Authenticode options to the Owner for a separate decision; **zero automatic enrollment, legal acceptance, or payment** is performed by Neon.
 
 ---
