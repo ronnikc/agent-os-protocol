@@ -24,6 +24,9 @@ export interface StrictContainerOptions {
   cpuLimit?: string;
   pidsLimit?: number;
   allowNetwork?: boolean;
+  readOnlyWorkspace?: boolean;
+  /** Optional in-container secret masks (`file` overlaid from an empty host file; `dir` overlaid with an empty tmpfs). */
+  secretMasks?: ReadonlyArray<{ inContainerPath: string; kind: 'file' | 'dir'; emptyHostFile?: string }>;
 }
 
 export function detectContainerRuntime(): ContainerRuntimeName | null {
@@ -40,6 +43,7 @@ export function detectContainerRuntime(): ContainerRuntimeName | null {
 
 export function buildStrictContainerArgs(opts: StrictContainerOptions): string[] {
   const workDir = resolve(opts.sandboxWorkDir);
+  const mode = opts.readOnlyWorkspace ? 'ro' : 'rw';
   const args = [
     'run',
     '--rm',
@@ -52,9 +56,17 @@ export function buildStrictContainerArgs(opts: StrictContainerOptions): string[]
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
     '--label', `agent-os.task-id=${opts.taskId}`,
     '--label', 'agent-os.managed=local-sandbox',
-    '-v', `${workDir}:/workspace:rw`,
+    '-v', `${workDir}:/workspace:${mode}`,
     '-w', '/workspace',
   ];
+
+  for (const m of opts.secretMasks ?? []) {
+    if (m.kind === 'dir') {
+      args.push('--tmpfs', `${m.inContainerPath}:ro,noexec,nosuid,size=1m`);
+    } else if (m.emptyHostFile) {
+      args.push('-v', `${m.emptyHostFile}:${m.inContainerPath}:ro`);
+    }
+  }
 
   if (!opts.allowNetwork) {
     args.push('--network=none');

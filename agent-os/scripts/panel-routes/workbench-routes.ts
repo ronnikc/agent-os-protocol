@@ -23,8 +23,8 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   CompanionThreadGrantStore,
@@ -34,16 +34,24 @@ import {
   ExecutionPolicyError,
   ExecutionPolicyStore,
   ThreadWorkbenchManager,
+  buildBrownfieldInception,
   computeWorkflowPlanApprovalTermsDigest,
   isThreadBossMode,
   isValidDeliveryTrack,
   type CompanionThreadScope,
   type DecisionReceipt,
   type DeliveryTrackId,
+  type DeliveryWorkUnit,
+  type DeliveryWorkflowRecord,
   type ExecutionAction,
   type ExecutionSurface,
+  type RetrospectiveProposal,
   type ThreadBossMode,
   type ThreadTeamPresetProvenance,
+  type UnitExecutionEvidence,
+  type VerifiedCiCheckEvidence,
+  type VerifiedPrEvidence,
+  type VerifiedTestRunEvidence,
   type WorkbenchPermissionMode,
   type WorkbenchThread,
   type WorkbenchWorkspaceMode,
@@ -110,6 +118,35 @@ export interface WorkbenchRouteDeps {
    * fails closed (403). Revoking a grant stays open (narrowing).
    */
   operator?: OperatorRequestCheck;
+  /** Authoritative trusted signer public keys resolved strictly from Desktop policy/env (NEVER caller body). */
+  getTrustedSignerKeys?: () => string[];
+  /** Authenticated Desktop operator identity resolved strictly from local authority (NEVER caller body). */
+  getOperatorIdentity?: () => string;
+  /** Optional persistence callback writing an accepted sanitized retrospective once into Living Memory. */
+  persistRetrospectiveMemory?: (workflow: DeliveryWorkflowRecord, proposal: RetrospectiveProposal) => string;
+  /** Optional custom runtime dispatcher for Desktop Construction fan-out units. */
+  dispatchWorkflowUnit?: (ctx: {
+    workflow: DeliveryWorkflowRecord;
+    unit: DeliveryWorkUnit;
+    idempotencyKey: string;
+    linkedThreadId: string;
+    linkedSprintCardId: string;
+    worktreeBranch?: string;
+    worktreePath?: string;
+  }) => Promise<{ linkedRunId?: string } | void>;
+  /** Optional authoritative Desktop Operations Gate verifier (runs/inspects real test/CI/PR evidence for exact commitSha). */
+  verifyDesktopOperationsEvidence?: (ctx: {
+    workspaceDir: string;
+    workflow: DeliveryWorkflowRecord;
+    targetCommitSha: string;
+    prUrl?: string;
+  }) => Promise<{
+    testRuns: VerifiedTestRunEvidence[];
+    ciCheck: VerifiedCiCheckEvidence | null;
+    prStatus: VerifiedPrEvidence | null;
+  }>;
+  /** Optional clock seam for deterministic testing. */
+  nowMs?: () => number;
 }
 
 const VALID_MODES = new Set<WorkbenchPermissionMode>([
@@ -646,8 +683,10 @@ export async function handleWorkbenchRoutes(
     return true;
   }
 
-  // Threads, worktrees and publication touch the local filesystem and Git remotes.
+  // Threads, workflows, worktrees and publication touch the local filesystem and Git remotes.
   const isThreadRoute = path === '/api/workbench/workspace'
+    || path === '/api/workbench/workflows'
+    || path.startsWith('/api/workbench/workflows/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
     sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
@@ -1568,19 +1607,138 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
     return true;
   }
 
-  // Phase 44 Sprint 44.0.4 — Adaptive Delivery Workflows (GET/POST /api/workbench/workflows*)
+  // Phase 44 Sprint 44.0.4 + 44.0.5 Remediation — Adaptive Delivery Workflows (GET/POST /api/workbench/workflows*)
   const workflowStateFile = () =>
     deps.mcpGatewayStateDir
       ? join(deps.mcpGatewayStateDir, 'workflow-state.json')
       : join(deps.getActiveWorkspaceDir(), 'agent-os', 'workflow-state.json');
 
+  const sprintCardsFile = () =>
+    deps.mcpGatewayStateDir
+      ? join(deps.mcpGatewayStateDir, 'workflow-sprint-cards.json')
+      : join(deps.getActiveWorkspaceDir(), 'agent-os', 'workflow-sprint-cards.json');
+
+  const activeWorkspaceScope = () => resolve(deps.getActiveWorkspaceDir());
+
+  const inspectDesktopRepoContext = async (wsDir: string): Promise<{ repoName: string; branch: string; paths: string[]; packageScripts: Record<string, string> }> => {
+    const repoName = basename(wsDir) || 'workspace';
+    let branch = 'main';
+    let paths: string[] = [];
+    try {
+      const br = await execFileAsync('git', ['-C', wsDir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 3000 });
+      if (br.stdout.trim()) branch = br.stdout.trim();
+    } catch {
+      // non-git workspace fallback
+    }
+    try {
+      const ls = await execFileAsync('git', ['-C', wsDir, 'ls-files'], { timeout: 4000, maxBuffer: 2 * 1024 * 1024 });
+      paths = ls.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 400);
+    } catch {
+      // Bounded directory walk fallback for non-git workspaces
+      const walk = (dir: string, depth: number) => {
+        if (depth > 3 || paths.length >= 200 || !existsSync(dir)) return;
+        for (const ent of readdirSync(dir, { withFileTypes: true })) {
+          if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === 'dist') continue;
+          const full = join(dir, ent.name);
+          if (ent.isDirectory()) walk(full, depth + 1);
+          else if (ent.isFile()) paths.push(relative(wsDir, full).replace(/\\/g, '/'));
+          if (paths.length >= 200) break;
+        }
+      };
+      walk(wsDir, 0);
+    }
+    let packageScripts: Record<string, string> = {};
+    const pkgPath = join(wsDir, 'package.json');
+    if (existsSync(pkgPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
+        if (parsed.scripts && typeof parsed.scripts === 'object') packageScripts = parsed.scripts;
+      } catch {
+        // ignore
+      }
+    }
+    return { repoName, branch, paths, packageScripts };
+  };
+
+  const resolveDesktopTrustedSignerKeys = (): string[] => {
+    if (deps.getTrustedSignerKeys) return deps.getTrustedSignerKeys();
+    const rawKeys = [
+      process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS,
+      process.env.AGENT_OS_APPROVER_PUBKEY_PEM,
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .flatMap((raw) => {
+        const t = raw.trim();
+        if (t.includes('BEGIN PUBLIC KEY')) return [t];
+        return t.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean);
+      });
+    return Array.from(new Set(rawKeys));
+  };
+
+  const upsertDesktopSprintCard = (card: Record<string, unknown>): void => {
+    const file = sprintCardsFile();
+    mkdirSync(resolve(file, '..'), { recursive: true });
+    let cards: Record<string, Record<string, unknown>> = {};
+    if (existsSync(file)) {
+      try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cards = parsed as Record<string, Record<string, unknown>>;
+      } catch {
+        cards = {};
+      }
+    }
+    cards[String(card.cardId)] = card;
+    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, JSON.stringify(cards, null, 2), { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, file);
+  };
+
+  const readDesktopSprintCard = (cardId: string): Record<string, unknown> | undefined => {
+    const file = sprintCardsFile();
+    if (!existsSync(file)) return undefined;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+      return parsed?.[cardId];
+    } catch {
+      return undefined;
+    }
+  };
+
+  if (path === '/api/workbench/workflows/inception-preview' && method === 'GET') {
+    try {
+      const wsDir = activeWorkspaceScope();
+      const title = (url.searchParams.get('title') || 'Scoped delivery workflow').trim();
+      const rawTrack = (url.searchParams.get('track') || 'feature-bolt').trim();
+      const track: DeliveryTrackId = isValidDeliveryTrack(rawTrack) ? rawTrack : 'feature-bolt';
+      const repoCtx = await inspectDesktopRepoContext(wsDir);
+      const preview = buildBrownfieldInception({
+        title,
+        track,
+        repoName: repoCtx.repoName,
+        branch: repoCtx.branch,
+        repoPaths: repoCtx.paths,
+        packageScripts: repoCtx.packageScripts,
+      });
+      sendJson(res, { ok: true, workspaceScope: wsDir, track, preview }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
   if (path === '/api/workbench/workflows' && (method === 'GET' || method === 'POST')) {
     try {
+      const wsDir = activeWorkspaceScope();
       const wfStore = new DeliveryWorkflowStore({ stateFilePath: workflowStateFile() });
       if (method === 'GET') {
-        sendJson(res, { ok: true, tracks: Object.values(DELIVERY_TRACKS), workflows: wfStore.listWorkflows() }, 200, req);
+        const scoped = wfStore.listWorkflows({ workspaceScope: wsDir }).map((w) => ({
+          ...w,
+          planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(w),
+        }));
+        sendJson(res, { ok: true, workspaceScope: wsDir, tracks: Object.values(DELIVERY_TRACKS), workflows: scoped }, 200, req);
         return true;
       }
+      if (refuseWithoutOperator(ctx, deps.operator, 'Creating a Desktop delivery workflow')) return true;
       const body = await readStrictBody(ctx, [
         'title',
         'track',
@@ -1589,23 +1747,62 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         'repoSummary',
         'affectedPaths',
         'risks',
+        'acceptanceChecks',
         'verificationCommands',
         'units',
+        'workspaceDir',
       ]);
+      pinnedWorkspace(body.workspaceDir, wsDir);
       const track = reqString(body, 'track', 40);
       if (!isValidDeliveryTrack(track)) {
         invalid("track must be 'express-fix', 'prototype', 'feature-bolt', or 'production-release'.");
       }
-      const created = wfStore.createWorkflow({
-        title: reqString(body, 'title', 200),
+      const linkedThreadId = optString(body, 'linkedThreadId', 120);
+      if (linkedThreadId) {
+        const existingThread = deps.manager.getThread(linkedThreadId);
+        if (!existingThread) {
+          sendJson(res, { ok: false, code: WORKBENCH_ROUTE_ERROR_CODES.THREAD_NOT_FOUND, error: `Unknown thread "${linkedThreadId}".` }, 404, req);
+          return true;
+        }
+        if (existingThread.projectDir && !samePath(existingThread.projectDir, wsDir)) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_WORKSPACE_MISMATCH', error: 'Linked thread belongs to a different workspace.' }, 403, req);
+          return true;
+        }
+      }
+      const title = reqString(body, 'title', 200);
+      const repoCtx = await inspectDesktopRepoContext(wsDir);
+      const brownfield = buildBrownfieldInception({
+        title,
         track: track as DeliveryTrackId,
-        linkedThreadId: optString(body, 'linkedThreadId', 120),
+        repoName: repoCtx.repoName,
+        branch: repoCtx.branch,
+        repoPaths: repoCtx.paths,
+        packageScripts: repoCtx.packageScripts,
+        requestedPaths: body.affectedPaths !== undefined ? optStringArray(body, 'affectedPaths', 128) : undefined,
+        requestedRisks: body.risks !== undefined ? optStringArray(body, 'risks', 64) : undefined,
+        requestedChecks: body.acceptanceChecks !== undefined ? optStringArray(body, 'acceptanceChecks', 32) : undefined,
+        requestedVerificationCommands: body.verificationCommands !== undefined ? optStringArray(body, 'verificationCommands', 32) : undefined,
+      });
+      const operatorIdentity = deps.getOperatorIdentity?.() ?? 'paired-desktop-operator';
+      const created = wfStore.createWorkflow({
+        workspaceScope: wsDir,
+        repository: repoCtx.repoName,
+        authorizationPlane: 'desktop',
+        visibility: 'private',
+        createdBy: operatorIdentity,
+        title,
+        track: track as DeliveryTrackId,
+        linkedThreadId,
         linkedPhaseId: optString(body, 'linkedPhaseId', 120),
-        repoSummary: optString(body, 'repoSummary', 2_000) || reqString(body, 'title', 200),
-        affectedPaths: optStringArray(body, 'affectedPaths', 128),
-        risks: optStringArray(body, 'risks', 64),
-        verificationCommands: body.verificationCommands !== undefined ? optStringArray(body, 'verificationCommands', 32) : undefined,
-        units: Array.isArray(body.units) ? (body.units as any[]) : [],
+        repoSummary: optString(body, 'repoSummary', 2_000) || brownfield.repoSummary,
+        affectedPaths: brownfield.affectedPaths,
+        risks: brownfield.risks,
+        acceptanceChecks: brownfield.acceptanceChecks,
+        verificationCommands: brownfield.verificationCommands,
+        mandatoryVerificationCommands: brownfield.mandatoryVerificationCommands,
+        brownfieldGrounded: brownfield.brownfieldGrounded,
+        repoFilesSampled: brownfield.repoFilesSampled,
+        units: Array.isArray(body.units) && body.units.length > 0 ? (body.units as any[]) : brownfield.units,
       });
       sendJson(res, { ok: true, workflow: created, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(created) }, 201, req);
     } catch (err) {
@@ -1621,55 +1818,447 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
   const wfDesktopActionMatch = matchRoute('/api/workbench/workflows/:id/:action', path);
   if (wfDesktopActionMatch && method === 'POST') {
     try {
+      if (refuseWithoutOperator(ctx, deps.operator, `Mutating Desktop delivery workflow (${wfDesktopActionMatch.action})`)) return true;
+      const wsDir = activeWorkspaceScope();
+      const operatorIdentity = deps.getOperatorIdentity?.() ?? 'paired-desktop-operator';
       const wfStore = new DeliveryWorkflowStore({ stateFilePath: workflowStateFile() });
       const { id: wfId, action } = wfDesktopActionMatch;
+
       if (action === 'scope') {
-        const body = await readStrictBody(ctx, ['title', 'affectedPaths', 'verificationCommands', 'addUnits', 'reason']);
+        const body = await readStrictBody(ctx, [
+          'title',
+          'repoSummary',
+          'affectedPaths',
+          'risks',
+          'acceptanceChecks',
+          'verificationCommands',
+          'addUnits',
+          'reason',
+          'expectedStateRevision',
+        ]);
+        const staleUnits: DeliveryWorkUnit[] = [];
         const updated = wfStore.updatePlanScope(wfId, {
+          workspaceScope: wsDir,
           title: optString(body, 'title', 200),
+          repoSummary: optString(body, 'repoSummary', 2_000),
           affectedPaths: body.affectedPaths !== undefined ? optStringArray(body, 'affectedPaths', 128) : undefined,
+          risks: body.risks !== undefined ? optStringArray(body, 'risks', 64) : undefined,
+          acceptanceChecks: body.acceptanceChecks !== undefined ? optStringArray(body, 'acceptanceChecks', 32) : undefined,
           verificationCommands: body.verificationCommands !== undefined ? optStringArray(body, 'verificationCommands', 32) : undefined,
           addUnits: Array.isArray(body.addUnits) ? (body.addUnits as any[]) : undefined,
           reason: optString(body, 'reason', 500),
+          expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
+          onScopeInvalidated: (_wf, stale) => staleUnits.push(...stale),
         });
-        sendJson(res, { ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated) }, 200, req);
+        for (const su of staleUnits) {
+          if (su.linkedSprintCardId) {
+            const card = readDesktopSprintCard(su.linkedSprintCardId);
+            if (card) {
+              upsertDesktopSprintCard({ ...card, status: 'superseded', supersededAt: new Date().toISOString() });
+            }
+          }
+        }
+        sendJson(res, { ok: true, workflow: updated, planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(updated), supersededUnits: staleUnits.map((u) => u.unitId) }, 200, req);
         return true;
       }
+
       if (action === 'approve') {
-        const body = await readStrictBody(ctx, ['decisionReceipt', 'trustedPublicKeys', 'allowUntrustedSelfSigned', 'operatorId']);
+        // Use readStrictBody so __body_too_large / __invalid_json / unknown fields are enforced,
+        // while still emitting exact 400 POLICY_OVERRIDE_FORBIDDEN for trust/identity override fields!
+        const rec = await readStrictBody(ctx, [
+          'decisionReceipt',
+          'decision_receipt',
+          'receipt',
+          'expectedStateRevision',
+          'trustedPublicKeys',
+          'trusted_public_keys',
+          'allowUntrustedSelfSigned',
+          'allow_untrusted_self_signed',
+          'operatorId',
+          'operator_id',
+        ]);
+        for (const forbidden of ['trustedPublicKeys', 'trusted_public_keys', 'allowUntrustedSelfSigned', 'allow_untrusted_self_signed', 'operatorId', 'operator_id']) {
+          if (rec[forbidden] !== undefined) {
+            sendJson(
+              res,
+              {
+                ok: false,
+                code: 'POLICY_OVERRIDE_FORBIDDEN',
+                error: `Field "${forbidden}" is forbidden; trusted signers and operator identity are resolved strictly from Desktop authority.`,
+              },
+              400,
+              req,
+            );
+            return true;
+          }
+        }
+        const receipt = optReceipt(rec);
+        if (!receipt) {
+          sendJson(res, { ok: false, code: 'PLAN_APPROVAL_REQUIRED', error: 'A signed DecisionReceipt is required.' }, 409, req);
+          return true;
+        }
+        const trustedKeys = resolveDesktopTrustedSignerKeys();
         const approved = await wfStore.approvePlan(wfId, {
-          decisionReceipt: optReceipt(body),
-          trustedPublicKeys: body.trustedPublicKeys !== undefined ? optStringArray(body, 'trustedPublicKeys', 16) : undefined,
-          allowUntrustedSelfSigned: optBoolean(body, 'allowUntrustedSelfSigned'),
-          operatorId: optString(body, 'operatorId', 120),
+          decisionReceipt: receipt,
+          trustedPublicKeys: trustedKeys,
+          authenticatedApproverId: operatorIdentity,
+          expectedWorkspaceScope: wsDir,
+          expectedAuthorizationPlane: 'desktop',
+          nowMs: deps.nowMs?.(),
+          expectedStateRevision: typeof rec.expectedStateRevision === 'number' ? rec.expectedStateRevision : undefined,
         });
         sendJson(res, { ok: true, workflow: approved }, 200, req);
         return true;
       }
+
       if (action === 'fanout') {
-        await readStrictBody(ctx, []);
-        const fan = wfStore.fanOutConstructionUnits(wfId);
+        const body = await readStrictBody(ctx, ['retryFailedUnits', 'expectedStateRevision']);
+        const fan = await wfStore.fanOutConstructionUnits(wfId, {
+          workspaceScope: wsDir,
+          retryFailedUnits: optBoolean(body, 'retryFailedUnits') === true,
+          expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
+          reconciler: async (unit, entry) => {
+            // Reconcile deterministically via saved sprint card even if crash occurred before journal linkedThreadId was written!
+            const cardId = entry.linkedSprintCardId || `dcard_${wfId}_${unit.unitId}_r${entry.planRevision}`;
+            const c = readDesktopSprintCard(cardId);
+            const tid = entry.linkedThreadId || (typeof c?.linkedThreadId === 'string' ? c.linkedThreadId : undefined);
+            if (tid && c) {
+              const t = deps.manager.getThread(tid);
+              if (t) {
+                return {
+                  linkedThreadId: t.threadId,
+                  linkedSprintCardId: cardId,
+                  worktreeBranch: t.branch ?? undefined,
+                  worktreePath: t.worktreePath,
+                };
+              }
+            }
+            return null;
+          },
+          dispatcher: async (unit, dctx) => {
+            const safeUnitSlug = `${wfId}-${unit.unitId}-r${dctx.workflow.planRevision}`.replace(/[^a-zA-Z0-9_-]/g, '-');
+            let worktreeBranch: string | undefined;
+            let worktreePath: string | undefined;
+            let workspaceMode: WorkbenchWorkspaceMode = 'shared';
+            // Create a genuine isolated git worktree when active workspace is a Git repository
+            if (existsSync(join(wsDir, '.git'))) {
+              const wt = await createTaskWorktree(
+                wsDir,
+                safeUnitSlug,
+                dctx.workflow.track === 'prototype' ? 'prototype' : 'delivery',
+              );
+              worktreeBranch = wt.branch;
+              worktreePath = wt.worktreePath;
+              workspaceMode = 'dedicated';
+            }
+            const thread = deps.manager.createThread({
+              title: `[${dctx.workflow.track}] ${unit.title}`,
+              projectDir: wsDir,
+              provider: unit.providerId || 'local-api',
+              model: unit.modelId || 'default',
+              workspaceMode,
+              worktreePath: worktreePath ?? wsDir,
+              branch: worktreeBranch ?? 'shared',
+              permissionMode: 'supervised',
+              bossMode: 'inherit',
+            });
+            const cardId = `dcard_${wfId}_${unit.unitId}_r${dctx.workflow.planRevision}`;
+            upsertDesktopSprintCard({
+              cardId,
+              workflowId: wfId,
+              unitId: unit.unitId,
+              planRevision: dctx.workflow.planRevision,
+              linkedThreadId: thread.threadId,
+              worktreeBranch: thread.branch ?? undefined,
+              worktreePath: thread.worktreePath,
+              title: unit.title,
+              scopeSummary: unit.scopeSummary,
+              idempotencyKey: dctx.idempotencyKey,
+              status: 'dispatched',
+              createdAt: new Date().toISOString(),
+            });
+            let linkedRunId: string | undefined;
+            if (deps.dispatchWorkflowUnit) {
+              const r = await deps.dispatchWorkflowUnit({
+                workflow: dctx.workflow,
+                unit,
+                idempotencyKey: dctx.idempotencyKey,
+                linkedThreadId: thread.threadId,
+                linkedSprintCardId: cardId,
+                worktreeBranch: thread.branch ?? undefined,
+                worktreePath: thread.worktreePath,
+              });
+              if (r?.linkedRunId) linkedRunId = r.linkedRunId;
+            }
+            return {
+              linkedThreadId: thread.threadId,
+              linkedSprintCardId: cardId,
+              linkedRunId,
+              worktreeBranch: thread.branch ?? undefined,
+              worktreePath: thread.worktreePath,
+            };
+          },
+        });
         sendJson(res, { ok: true, ...fan }, 200, req);
         return true;
       }
-      if (action === 'operations') {
-        const body = await readStrictBody(ctx, ['testsPassed', 'ciGreen', 'prReady', 'prUrl', 'commitSha', 'retrospectiveDraft', 'lessons']);
-        const completed = wfStore.evaluateOperationsAndProposeRetrospective(wfId, {
-          testsPassed: Boolean(body.testsPassed),
-          ciGreen: Boolean(body.ciGreen),
-          prReady: Boolean(body.prReady),
-          prUrl: optString(body, 'prUrl', 500),
-          commitSha: optString(body, 'commitSha', 64),
-          retrospectiveDraft: optString(body, 'retrospectiveDraft', 4_000),
-          lessons: body.lessons !== undefined ? optStringArray(body, 'lessons', 32) : undefined,
+
+      if (action === 'switch-provider') {
+        const body = await readStrictBody(ctx, ['unitId', 'providerId', 'modelId', 'expectedStateRevision']);
+        const updated = wfStore.transitionUnitProvider(
+          wfId,
+          reqString(body, 'unitId', 120),
+          reqString(body, 'providerId', 120),
+          optString(body, 'modelId', 120),
+          {
+            workspaceScope: wsDir,
+            expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
+          },
+        );
+        sendJson(res, { ok: true, workflow: updated }, 200, req);
+        return true;
+      }
+
+      if (action === 'complete-unit') {
+        const body = await readStrictBody(ctx, ['unitId', 'commitSha', 'summary', 'expectedStateRevision']);
+        const unitId = reqString(body, 'unitId', 120);
+        const wf = wfStore.getWorkflow(wfId, wsDir);
+        if (!wf) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_NOT_FOUND', error: `Unknown workflow "${wfId}".` }, 404, req);
+          return true;
+        }
+        const unit = wf.units.find((u) => u.unitId === unitId);
+        if (!unit || !unit.linkedThreadId || !unit.linkedSprintCardId) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Unit must be dispatched to a real Thread and Sprint card before completion.' }, 409, req);
+          return true;
+        }
+        const thread = deps.manager.getThread(unit.linkedThreadId);
+        const card = readDesktopSprintCard(unit.linkedSprintCardId);
+        if (!thread || !card) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: 'Linked Desktop Thread or Sprint card not found on disk.' }, 409, req);
+          return true;
+        }
+        let verifiedSha = optString(body, 'commitSha', 64);
+        const targetGitDir = thread.worktreePath || wsDir;
+        if (existsSync(join(targetGitDir, '.git'))) {
+          if (verifiedSha) {
+            // Verify caller-supplied commitSha actually exists as a real commit in this git repository!
+            try {
+              const rev = await execFileAsync('git', ['-C', targetGitDir, 'rev-parse', '--verify', `${verifiedSha}^{commit}`], { timeout: 3000 });
+              verifiedSha = rev.stdout.trim();
+            } catch {
+              sendJson(res, { ok: false, code: 'WORKFLOW_UNIT_EVIDENCE_REQUIRED', error: `Commit SHA "${verifiedSha}" does not exist in workspace git repository.` }, 409, req);
+              return true;
+            }
+          } else {
+            try {
+              const head = await execFileAsync('git', ['-C', targetGitDir, 'rev-parse', 'HEAD'], { timeout: 3000 });
+              if (/^[0-9a-f]{40}$/i.test(head.stdout.trim())) verifiedSha = head.stdout.trim();
+            } catch {
+              // optional
+            }
+          }
+        }
+        const evidence: UnitExecutionEvidence = {
+          verifiedBy: 'desktop-worktree',
+          verifiedAt: new Date(deps.nowMs?.() ?? Date.now()).toISOString(),
+          linkedThreadId: thread.threadId,
+          linkedSprintCardId: unit.linkedSprintCardId,
+          ...(verifiedSha ? { commitSha: verifiedSha } : {}),
+          summary: optString(body, 'summary', 500) || `Verified Desktop Thread ${thread.threadId} (${thread.branch}).`,
+        };
+        // Commit workflow transition FIRST so a CAS/approval failure NEVER leaves sprint card prematurely marked completed!
+        const updated = wfStore.markUnitCompleted(wfId, unitId, evidence, {
+          workspaceScope: wsDir,
+          expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
         });
+        upsertDesktopSprintCard({ ...card, status: 'completed', commitSha: verifiedSha, completedAt: new Date().toISOString() });
+        sendJson(res, { ok: true, workflow: updated }, 200, req);
+        return true;
+      }
+
+      if (action === 'operations') {
+        const rec = await readStrictBody(ctx, [
+          'commitSha',
+          'prUrl',
+          'prNumber',
+          'retrospectiveDraft',
+          'lessons',
+          'expectedStateRevision',
+          'testsPassed',
+          'ciGreen',
+          'prReady',
+          'tests_passed',
+          'ci_green',
+          'pr_ready',
+        ]);
+        for (const forbidden of ['testsPassed', 'ciGreen', 'prReady', 'tests_passed', 'ci_green', 'pr_ready']) {
+          if (rec[forbidden] !== undefined) {
+            sendJson(
+              res,
+              {
+                ok: false,
+                code: 'CALLER_BOOLEANS_FORBIDDEN',
+                error: `Caller boolean "${forbidden}" is forbidden; Desktop Operations Gate requires verified test/CI/PR evidence for commitSha.`,
+              },
+              400,
+              req,
+            );
+            return true;
+          }
+        }
+        const wf = wfStore.getWorkflow(wfId, wsDir);
+        if (!wf) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_NOT_FOUND', error: `Unknown workflow "${wfId}".` }, 404, req);
+          return true;
+        }
+        let targetCommitSha = typeof rec.commitSha === 'string' ? rec.commitSha.trim() : '';
+        if (!targetCommitSha && existsSync(join(wsDir, '.git'))) {
+          try {
+            const head = await execFileAsync('git', ['-C', wsDir, 'rev-parse', 'HEAD'], { timeout: 3000 });
+            targetCommitSha = head.stdout.trim();
+          } catch {
+            // fail closed in gate
+          }
+        }
+        const prUrl = typeof rec.prUrl === 'string' && rec.prUrl.trim() ? rec.prUrl.trim() : undefined;
+        let testRuns: VerifiedTestRunEvidence[] = [];
+        let ciCheck: VerifiedCiCheckEvidence | null = null;
+        let prStatus: VerifiedPrEvidence | null = null;
+
+        if (deps.verifyDesktopOperationsEvidence) {
+          const ev = await deps.verifyDesktopOperationsEvidence({
+            workspaceDir: wsDir,
+            workflow: wf,
+            targetCommitSha,
+            prUrl,
+          });
+          testRuns = ev.testRuns;
+          ciCheck = ev.ciCheck;
+          prStatus = ev.prStatus;
+        } else {
+          // Run actual local verification commands cleanly against active workspace ONLY when SHA matches HEAD AND working tree is clean!
+          const headSha = existsSync(join(wsDir, '.git'))
+            ? (await execFileAsync('git', ['-C', wsDir, 'rev-parse', 'HEAD'], { timeout: 3000 }).catch(() => ({ stdout: '' }))).stdout.trim().toLowerCase()
+            : '';
+          const dirtyStatus = existsSync(join(wsDir, '.git'))
+            ? (await execFileAsync('git', ['-C', wsDir, 'status', '--porcelain'], { timeout: 3000 }).catch(() => ({ stdout: 'dirty' }))).stdout.trim()
+            : '';
+          if (headSha && targetCommitSha.toLowerCase() === headSha && dirtyStatus.length === 0) {
+            for (const cmd of wf.inception.verificationCommands) {
+              const trimmed = cmd.trim();
+              let argsList: string[] = [];
+              if (trimmed === 'npm test') {
+                argsList = ['test'];
+              } else if (trimmed.startsWith('npm run ')) {
+                const script = trimmed.slice('npm run '.length).trim();
+                if (/^[a-zA-Z0-9:_-]+$/.test(script)) {
+                  argsList = ['run', script];
+                }
+              }
+              if (argsList.length === 0) continue;
+              const t0 = Date.now();
+              try {
+                // Safe Windows & POSIX npm invocation (Node >=20.12 refuses raw execFile('npm.cmd') with EINVAL without cmd.exe /c)
+                const out =
+                  process.platform === 'win32'
+                    ? await execFileAsync('cmd.exe', ['/d', '/s', '/c', 'npm', ...argsList], { cwd: wsDir, timeout: 60_000, windowsHide: true })
+                    : await execFileAsync('npm', argsList, { cwd: wsDir, timeout: 60_000, windowsHide: true });
+                testRuns.push({
+                  command: trimmed,
+                  exitCode: 0,
+                  commitSha: headSha,
+                  executedAt: new Date().toISOString(),
+                  verifiedBy: 'desktop-runner',
+                  outputDigest: createHash('sha256').update(`${out.stdout}\n${out.stderr}`).digest('hex'),
+                  durationMs: Date.now() - t0,
+                });
+              } catch (runErr) {
+                const e = runErr as { code?: number; stdout?: string; stderr?: string };
+                testRuns.push({
+                  command: trimmed,
+                  exitCode: typeof e.code === 'number' ? e.code : 1,
+                  commitSha: headSha,
+                  executedAt: new Date().toISOString(),
+                  verifiedBy: 'desktop-runner',
+                  outputDigest: createHash('sha256').update(`${e.stdout ?? ''}\n${e.stderr ?? ''}`).digest('hex'),
+                  durationMs: Date.now() - t0,
+                });
+              }
+            }
+          }
+        }
+
+        const completed = wfStore.evaluateOperationsAndProposeRetrospective(
+          wfId,
+          {
+            targetCommitSha,
+            testRuns,
+            ciCheck,
+            prStatus,
+            retrospectiveDraft: typeof rec.retrospectiveDraft === 'string' ? rec.retrospectiveDraft : undefined,
+            lessons: Array.isArray(rec.lessons) ? rec.lessons.map(String) : undefined,
+          },
+          {
+            workspaceScope: wsDir,
+            expectedStateRevision: typeof rec.expectedStateRevision === 'number' ? rec.expectedStateRevision : undefined,
+          },
+        );
         sendJson(res, { ok: true, workflow: completed }, 200, req);
         return true;
       }
+
+      if (action === 'accept-retrospective') {
+        const body = await readStrictBody(ctx, ['expectedStateRevision']);
+        const wfBefore = wfStore.getWorkflow(wfId, wsDir);
+        if (!wfBefore) {
+          sendJson(res, { ok: false, code: 'WORKFLOW_NOT_FOUND', error: `Unknown workflow "${wfId}".` }, 404, req);
+          return true;
+        }
+        const outcome = wfStore.acceptRetrospectiveProposal(wfId, operatorIdentity, {
+          workspaceScope: wsDir,
+          expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
+          persistMemory: deps.persistRetrospectiveMemory
+            ? (proposal) => deps.persistRetrospectiveMemory!(wfBefore, proposal)
+            : undefined,
+        });
+        sendJson(res, { ok: true, retrospective: outcome.proposal, alreadyAccepted: outcome.alreadyAccepted, memoryWritten: outcome.memoryWritten }, 200, req);
+        return true;
+      }
+
+      if (action === 'reject-retrospective') {
+        const body = await readStrictBody(ctx, ['reason', 'expectedStateRevision']);
+        const rejected = wfStore.rejectRetrospectiveProposal(wfId, operatorIdentity, optString(body, 'reason', 500), {
+          workspaceScope: wsDir,
+          expectedStateRevision: typeof body.expectedStateRevision === 'number' ? body.expectedStateRevision : undefined,
+        });
+        sendJson(res, { ok: true, retrospective: rejected, savedToLivingMemory: false }, 200, req);
+        return true;
+      }
+
       invalid(`Unknown workflow action "${action}".`);
     } catch (err) {
       if (err instanceof DeliveryWorkflowError) {
-        const status = err.code === 'WORKFLOW_NOT_FOUND' ? 404 : err.code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' || err.code === 'PLAN_APPROVAL_REQUIRED' || err.code === 'OPERATIONS_GATE_BLOCKED' ? 409 : 400;
+        const status =
+          err.code === 'WORKFLOW_NOT_FOUND'
+            ? 404
+            : err.code === 'WORKFLOW_AUTHORITY_REVOKED' ||
+                err.code === 'WORKFLOW_APPROVER_MISMATCH' ||
+                err.code === 'WORKFLOW_WORKSPACE_MISMATCH' ||
+                err.code === 'NO_TRUSTED_SIGNERS_CONFIGURED' ||
+                err.code === 'INVALID_DECISION_RECEIPT' ||
+                err.code === 'WORKFLOW_RECEIPT_REPLAYED' ||
+                err.code === 'WORKFLOW_RECEIPT_EXPIRED'
+              ? 403
+              : err.code === 'PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE' ||
+                  err.code === 'PLAN_APPROVAL_REQUIRED' ||
+                  err.code === 'OPERATIONS_GATE_BLOCKED' ||
+                  err.code === 'WORKFLOW_CONFLICT_CAS' ||
+                  err.code === 'WORKFLOW_UNIT_EVIDENCE_REQUIRED' ||
+                  err.code === 'WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN' ||
+                  err.code === 'WORKFLOW_RETROSPECTIVE_REJECTED'
+                ? 409
+                : 400;
         sendJson(res, { ok: false, code: err.code, error: err.message }, status, req);
         return true;
       }
@@ -1683,12 +2272,18 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
   if (sandboxPolicyMatch && (method === 'GET' || method === 'PUT')) {
     const threadId = sandboxPolicyMatch.id;
     const isShared = threadId === 'active' || threadId === 'active-workspace';
+    const activeWs = activeWorkspaceScope();
     const thread = isShared ? null : deps.manager.getThread(threadId);
     if (!isShared && !thread) {
       sendJson(res, { ok: false, error: `Unknown thread "${threadId}".`, code: WORKBENCH_ROUTE_ERROR_CODES.THREAD_NOT_FOUND }, 404, req);
       return true;
     }
-    const workspaceDir = isShared ? deps.getActiveWorkspaceDir() : (thread?.worktreePath || deps.getActiveWorkspaceDir());
+    if (thread && thread.projectDir && !samePath(thread.projectDir, activeWs)) {
+      sendJson(res, { ok: false, error: `Thread "${threadId}" belongs to a different workspace.`, code: 'SCOPE_MISMATCH' }, 403, req);
+      return true;
+    }
+    const workspaceDir = isShared ? activeWs : (thread?.worktreePath || activeWs);
+    const policyStoreKey = `${workspaceDir.toLowerCase()}::${threadId}`;
     const policyStoreFile = deps.mcpGatewayStateDir ? join(deps.mcpGatewayStateDir, 'thread-sandbox-policies.json') : null;
     const readStoredPolicies = (): Record<string, SandboxPolicySpec> => {
       if (!policyStoreFile || !existsSync(policyStoreFile)) return {};
@@ -1699,19 +2294,28 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         return {};
       }
     };
-    const parentPolicy = loadSandboxPolicyFile({ workspaceDir, profile: 'workspace' }).policy;
+    const trustedParentProfile: CliSandboxProfile = process.platform === 'win32' ? 'strict' : 'workspace';
+    const parentPolicy = loadSandboxPolicyFile({ workspaceDir, profile: trustedParentProfile }).policy;
     if (method === 'GET') {
-      const stored = readStoredPolicies()[threadId];
-      const effectivePolicy = stored ?? buildDefaultSandboxPolicy('strict', workspaceDir);
+      const stored = readStoredPolicies()[policyStoreKey];
+      let effectivePolicy = buildDefaultSandboxPolicy('strict', workspaceDir);
+      if (stored) {
+        try {
+          effectivePolicy = enforceMonotonicSandboxPolicy(parentPolicy, stored, workspaceDir);
+        } catch {
+          effectivePolicy = buildDefaultSandboxPolicy('strict', workspaceDir);
+        }
+      }
       const explain = explainSandboxExecution({
         workspaceDir,
         profile: effectivePolicy.profile,
-        parentPolicy,
+        parentPolicy: effectivePolicy,
       });
       sendJson(res, { ok: true, threadId, policy: effectivePolicy, parentPolicy, explain }, 200, req);
       return true;
     }
     try {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Updating a thread sandbox policy')) return true;
       const body = await readStrictBody(ctx, [
         'profile',
         'writablePaths',
@@ -1725,28 +2329,52 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       if (profileRaw !== undefined && !isValidSandboxProfile(profileRaw)) {
         invalid("profile must be 'strict', 'workspace', or 'network-readonly'.");
       }
+      if (body.networkMode !== undefined) {
+        if (body.networkMode !== 'isolated' && body.networkMode !== 'proxy-loopback-only' && body.networkMode !== 'proxy-allowlist') {
+          invalid("networkMode must be 'isolated', 'proxy-loopback-only', or 'proxy-allowlist'.");
+        }
+      }
+      for (const arrField of ['writablePaths', 'deniedReadPaths', 'allowedNetworkDomains', 'operatorExceptions'] as const) {
+        if (body[arrField] !== undefined && !Array.isArray(body[arrField])) {
+          invalid(`${arrField} must be an array.`);
+        }
+      }
+      if (body.credentialProxyEnabled !== undefined && typeof body.credentialProxyEnabled !== 'boolean') {
+        invalid('credentialProxyEnabled must be a boolean.');
+      }
       const baseForProfile = profileRaw ? buildDefaultSandboxPolicy(profileRaw as CliSandboxProfile, workspaceDir) : buildDefaultSandboxPolicy('strict', workspaceDir);
       const requested: Partial<SandboxPolicySpec> = {
         ...baseForProfile,
-        ...(Array.isArray(body.writablePaths) ? { writablePaths: optStringArray(body, 'writablePaths', 64) } : {}),
-        ...(Array.isArray(body.deniedReadPaths) ? { deniedReadPaths: optStringArray(body, 'deniedReadPaths', 64) } : {}),
-        ...(Array.isArray(body.allowedNetworkDomains) ? { allowedNetworkDomains: optStringArray(body, 'allowedNetworkDomains', 64) } : {}),
-        ...(typeof body.networkMode === 'string' ? { networkMode: body.networkMode as SandboxPolicySpec['networkMode'] } : {}),
-        ...(typeof body.credentialProxyEnabled === 'boolean' ? { credentialProxyEnabled: body.credentialProxyEnabled } : {}),
-        ...(Array.isArray(body.operatorExceptions) ? { operatorExceptions: body.operatorExceptions as SandboxOperatorException[] } : {}),
+        ...(body.writablePaths !== undefined ? { writablePaths: optStringArray(body, 'writablePaths', 64) } : {}),
+        ...(body.deniedReadPaths !== undefined ? { deniedReadPaths: optStringArray(body, 'deniedReadPaths', 64) } : {}),
+        ...(body.allowedNetworkDomains !== undefined ? { allowedNetworkDomains: optStringArray(body, 'allowedNetworkDomains', 64) } : {}),
+        ...(body.networkMode !== undefined ? { networkMode: body.networkMode as SandboxPolicySpec['networkMode'] } : {}),
+        ...(body.credentialProxyEnabled !== undefined ? { credentialProxyEnabled: body.credentialProxyEnabled as boolean } : {}),
+        ...(body.operatorExceptions !== undefined ? { operatorExceptions: body.operatorExceptions as SandboxOperatorException[] } : {}),
       };
-      // Enforce monotonic narrowing: a thread or operator exception can NEVER widen parent restrictions!
-      const parentForCheck = profileRaw === 'network-readonly'
-        ? buildDefaultSandboxPolicy('network-readonly', workspaceDir)
-        : parentPolicy;
-      const validated = enforceMonotonicSandboxPolicy(parentForCheck, requested, workspaceDir);
+      // Strictly anchor against the trusted workspace parent policy (NEVER allow self-widening!)
+      const validated = enforceMonotonicSandboxPolicy(parentPolicy, requested, workspaceDir);
+      const explain = explainSandboxExecution({ workspaceDir, profile: validated.profile, parentPolicy: validated });
+      if (!explain.enforceable) {
+        sendJson(
+          res,
+          {
+            ok: false,
+            code: explain.refusalCode ?? 'SANDBOX_UNAVAILABLE',
+            error: `Requested sandbox scope is not enforceable on ${explain.platform}: ${explain.detail}`,
+            explain,
+          },
+          409,
+          req,
+        );
+        return true;
+      }
       if (policyStoreFile && deps.mcpGatewayStateDir) {
         const all = readStoredPolicies();
-        all[threadId] = validated;
+        all[policyStoreKey] = validated;
         mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
         writeFileSync(policyStoreFile, JSON.stringify(all, null, 2), 'utf8');
       }
-      const explain = explainSandboxExecution({ workspaceDir, profile: validated.profile, parentPolicy: parentForCheck });
       sendJson(res, { ok: true, threadId, policy: validated, explain }, 200, req);
     } catch (err) {
       if (err instanceof SandboxPolicyError) {

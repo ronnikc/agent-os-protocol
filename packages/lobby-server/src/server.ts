@@ -8720,6 +8720,150 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           );
           return { branch: opts.branch, commitSha };
         },
+        listRepoContext: async (lobbyId) => {
+          const integ = await store.getIntegration(lobbyId, 'github');
+          if (!integ || integ.status !== 'active' || !integ.repo_full_name) return null;
+          const token = await githubTokenForLobby(lobbyId, store);
+          const parsed = token ? repoRef(integ.repo_full_name) : null;
+          if (!token || !parsed) return null;
+          const branch = integ.branch || 'main';
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
+          const treePaths = await client.listTreePaths(branch).catch(() => new Set<string>());
+          let packageScripts: Record<string, string> | undefined;
+          const pkgRaw = await client.readFile('package.json', branch).catch(() => null);
+          if (typeof pkgRaw === 'string') {
+            try {
+              const pkg = JSON.parse(pkgRaw) as { scripts?: Record<string, string> };
+              if (pkg.scripts && typeof pkg.scripts === 'object') packageScripts = pkg.scripts;
+            } catch {
+              // ignore malformed package.json
+            }
+          }
+          return {
+            repoName: integ.repo_full_name,
+            branch,
+            paths: [...treePaths].slice(0, 500),
+            packageScripts,
+          };
+        },
+        verifyOperationsEvidence: async (lobbyId, ctx) => {
+          const hs = store.readHostedState(lobbyId);
+          const targetSha = ctx.targetCommitSha.trim().toLowerCase();
+          const testRuns: Array<{
+            command: string;
+            exitCode: number;
+            commitSha: string;
+            executedAt: string;
+            verifiedBy: 'desktop-runner' | 'hosted-run' | 'ci-check-run';
+            outputDigest: string;
+          }> = [];
+          let ciCheck: {
+            commitSha: string;
+            status: 'success' | 'failure' | 'pending' | 'unknown';
+            checkCount: number;
+            failedChecks?: string[];
+            url?: string;
+            fetchedAt: string;
+            verifiedSource: 'github-api' | 'local-ci-verifier';
+          } | null = null;
+          let prStatus: {
+            prUrl: string;
+            prNumber?: number;
+            headSha: string;
+            baseBranch: string;
+            state: 'open' | 'merged' | 'closed';
+            mergeable: boolean;
+            fetchedAt: string;
+            verifiedSource: 'github-api' | 'workbench-publisher';
+          } | null = null;
+
+          // 1. Collect real succeeded HostedRun test evidence matching targetSha (if present)
+          for (const run of hs.runs ?? []) {
+            if (run.state !== 'succeeded' || !run.artifacts) continue;
+            const art = run.artifacts as unknown as Record<string, unknown>;
+            const runSha = String(art.commitSha ?? art.commit_sha ?? '').trim().toLowerCase();
+            if (runSha && runSha === targetSha && Array.isArray(art.testRuns)) {
+              for (const tr of art.testRuns as Array<Record<string, unknown>>) {
+                testRuns.push({
+                  command: String(tr.command ?? ''),
+                  exitCode: Number(tr.exitCode ?? 1),
+                  commitSha: runSha,
+                  executedAt: String(tr.executedAt ?? new Date(run.started).toISOString()),
+                  verifiedBy: 'hosted-run',
+                  outputDigest: String(tr.outputDigest ?? createHash('sha256').update(JSON.stringify(tr)).digest('hex')),
+                });
+              }
+            }
+          }
+
+          // 2. Query real GitHub API check-runs & PR status on exact commit SHA when connected
+          const integ = await store.getIntegration(lobbyId, 'github');
+          if (integ && integ.status === 'active' && integ.repo_full_name && targetSha) {
+            const token = await githubTokenForLobby(lobbyId, store);
+            const parsed = token ? repoRef(integ.repo_full_name) : null;
+            if (token && parsed) {
+              const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+              const client = new GitHubRepoClient(parsed.owner, parsed.repo, token);
+              const checks = await client.getCheckRunsForRef(targetSha).catch(() => null);
+              if (checks && checks.total > 0) {
+                const hasPending =
+                  checks.status === 'in_progress' ||
+                  checks.status === 'queued' ||
+                  checks.runs.some((r) => r.status !== 'completed');
+                const failedChecks = checks.runs.filter((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'neutral' && r.conclusion !== 'skipped').map((r) => r.name);
+                const passedSuccessChecks = checks.runs.filter((r) => r.status === 'completed' && r.conclusion === 'success');
+                const status = hasPending ? 'pending' : failedChecks.length > 0 || checks.conclusion === 'failure' ? 'failure' : passedSuccessChecks.length > 0 ? 'success' : 'unknown';
+                ciCheck = {
+                  commitSha: targetSha,
+                  status,
+                  checkCount: checks.total,
+                  ...(failedChecks.length > 0 ? { failedChecks } : {}),
+                  url: `https://github.com/${parsed.owner}/${parsed.repo}/commit/${targetSha}/checks`,
+                  fetchedAt: new Date().toISOString(),
+                  verifiedSource: 'github-api',
+                };
+                // Only record verified CI test runs when an actual completed `success` test/verify check run exists (NEVER synthesize from skipped/neutral/lint-only checks!)
+                const testVerifyRuns = passedSuccessChecks.filter((r) => /\b(test|verify|check|ci|build)\b/i.test(r.name));
+                if (status === 'success' && testVerifyRuns.length > 0) {
+                  for (const runCheck of testVerifyRuns) {
+                    testRuns.push({
+                      command: runCheck.name,
+                      exitCode: 0,
+                      commitSha: targetSha,
+                      executedAt: new Date().toISOString(),
+                      verifiedBy: 'ci-check-run',
+                      outputDigest: createHash('sha256').update(`${targetSha}:${runCheck.name}:success`).digest('hex'),
+                    });
+                  }
+                }
+              }
+              if (ctx.prNumber) {
+                const [pr, revs] = await Promise.all([
+                  client.getPullRequest(ctx.prNumber).catch(() => null),
+                  client.getReviewRevisions(ctx.prNumber).catch(() => null),
+                ]);
+                if (pr && revs) {
+                  const canonicalPrUrl =
+                    pr.html_url && pr.html_url.startsWith(`https://github.com/${parsed.owner}/${parsed.repo}/pull/`)
+                      ? pr.html_url
+                      : `https://github.com/${parsed.owner}/${parsed.repo}/pull/${ctx.prNumber}`;
+                  prStatus = {
+                    prUrl: canonicalPrUrl,
+                    prNumber: ctx.prNumber,
+                    headSha: revs.head.toLowerCase(),
+                    baseBranch: pr.base_ref || 'main',
+                    state: pr.merged ? 'merged' : pr.state === 'open' ? 'open' : 'closed',
+                    mergeable: Boolean(pr.merged || (pr.state === 'open' && !pr.draft && pr.mergeable === true)),
+                    fetchedAt: new Date().toISOString(),
+                    verifiedSource: 'github-api',
+                  };
+                }
+              }
+            }
+          }
+          return { testRuns, ciCheck, prStatus };
+        },
       })
     ) {
       return;
@@ -10210,7 +10354,33 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const workspaces = canReview ? hosted.latestWorkspaceByTask(lobbyId) : undefined;
         const supervision = actor && scopedLobby?.visibility === 'private' ? hosted.supervisedWorkspaces(lobbyId, actor) : undefined;
         const hidden = privateMarketplaceTasks(lobbyId, actor, Boolean(canReview));
-        const coordination_tasks = (await store.listTasks(lobbyId)).filter(task => !hidden.has(task.task_id)).map(task => {
+        const allRooms = await store.listRooms(lobbyId);
+        const roomsById = new Map(allRooms.map((r) => [r.room_id, r]));
+        const memberRec = actor ? await store.getMember(lobbyId, actor) : undefined;
+        const memberActive = Boolean(
+          canReview ||
+          (memberRec && memberRec.status === 'active' && (!memberRec.expires_at || Date.parse(memberRec.expires_at) > Date.now()) && !['viewer', 'guest', 'observer'].includes(String(memberRec.role ?? ''))),
+        );
+        const coordination_tasks = (await store.listTasks(lobbyId)).filter((task) => {
+          if (hidden.has(task.task_id)) return false;
+          // Enforce private-workflow & private-room isolation on GET /tasks so private workflow scope NEVER leaks to public/unauthorized users!
+          const taskCtx = task.context as Record<string, unknown> | undefined;
+          const room = task.room_id ? roomsById.get(task.room_id) : undefined;
+          const isPrivateTask = Boolean(taskCtx?.private_workflow === true || (room && room.visibility !== 'public'));
+          if (!isPrivateTask) return true;
+          if (canReview) return true;
+          if (!memberActive || !actor) return false;
+          if (task.assigned_to === actor || task.assigned_by === actor) return true;
+          if (room) {
+            if (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0) {
+              return room.allowed_agents.includes(actor);
+            }
+            if (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0 && memberRec?.role) {
+              return room.allowed_roles.includes(memberRec.role);
+            }
+          }
+          return false;
+        }).map(task => {
           const workspace = workspaces?.get(task.task_id);
           const sharedRun = supervision?.get(task.task_id);
           return {

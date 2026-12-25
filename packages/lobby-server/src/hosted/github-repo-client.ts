@@ -341,11 +341,28 @@ export class GitHubRepoClient {
   }
 
   /** Fetch a PR's merge state — used to trigger the self-learning pass when a task PR merges. */
-  async getPullRequest(number: number): Promise<{ merged: boolean; state: string; merge_commit_sha: string | null; merged_at: string | null }> {
+  async getPullRequest(number: number): Promise<{
+    merged: boolean;
+    state: string;
+    merge_commit_sha: string | null;
+    merged_at: string | null;
+    base_ref: string | null;
+    head_sha: string | null;
+    mergeable: boolean | null;
+    draft: boolean;
+    html_url: string | null;
+  }> {
     const pr = await this.request(`/pulls/${number}`);
     return {
-      merged: !!pr.merged, state: pr.state ?? 'unknown',
-      merge_commit_sha: pr.merge_commit_sha ?? null, merged_at: pr.merged_at ?? null,
+      merged: !!pr.merged,
+      state: pr.state ?? 'unknown',
+      merge_commit_sha: pr.merge_commit_sha ?? null,
+      merged_at: pr.merged_at ?? null,
+      base_ref: typeof pr.base?.ref === 'string' ? pr.base.ref : null,
+      head_sha: typeof pr.head?.sha === 'string' ? pr.head.sha : null,
+      mergeable: typeof pr.mergeable === 'boolean' ? pr.mergeable : null,
+      draft: Boolean(pr.draft),
+      html_url: typeof pr.html_url === 'string' ? pr.html_url : null,
     };
   }
 

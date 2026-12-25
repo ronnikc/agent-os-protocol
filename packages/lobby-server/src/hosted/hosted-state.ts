@@ -160,6 +160,9 @@ export interface HostedState {
   policy?: HostedPolicy;
   planning?: HostedPlanningState;
   workflows?: DeliveryWorkflowRecord[];
+  workflowStateRevision?: number;
+  workflowConsumedReceiptDigests?: string[];
+  workflowTrustedSigners?: string[];
   memories?: HostedMemoryEntry[];
   workUnitClaims?: Record<string, HostedWorkUnitClaim>;
   runs: HostedRun[];

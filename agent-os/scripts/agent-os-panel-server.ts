@@ -3612,6 +3612,18 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getMcpGatewayServer: resolveMcpGatewayServer,
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
       operator: operatorAuthority,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      persistRetrospectiveMemory: (wf, proposal) => {
+        const mem = getLivingMemoryStore().addMemory({
+          id: proposal.proposalId,
+          kind: 'decision',
+          title: proposal.title,
+          content: `${proposal.sanitizedSummary}${proposal.lessons.length ? `\n\nLessons:\n- ${proposal.lessons.join('\n- ')}` : ''}`,
+          scopePath: wf.inception.affectedPaths[0] ?? wf.workspaceScope,
+          sourceRef: `delivery-workflow:${wf.workflowId}:rev${wf.planRevision}`,
+        });
+        return mem.id;
+      },
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
         if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);

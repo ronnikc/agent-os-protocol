@@ -62,11 +62,13 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
 
   protected config?: ProviderConfig;
   protected readonly fetchFn: typeof fetch;
+  protected readonly hasInjectedFetch: boolean;
   protected readonly injectedKey?: string;
   private readonly defaultBaseUrl: string;
 
   constructor(options: OpenAICompatibleOptions = {}, identity: OpenAIWireIdentity = OPENAI_IDENTITY) {
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.hasInjectedFetch = typeof options.fetchFn === 'function';
     this.injectedKey = options.apiKey;
     this.id = identity.id;
     this.label = identity.label;
@@ -84,6 +86,14 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
    */
   protected async resolveRequestBaseUrl(base: string): Promise<string> {
     return base;
+  }
+
+  /**
+   * Transport hook allowing subclasses (Meta Muse, xAI) to bind the actual connect-time socket
+   * lookup to validated public IP addresses for opted-in custom gateways.
+   */
+  protected async resolveRequestTransport(base: string): Promise<{ baseUrl: string; fetchFn: typeof fetch }> {
+    return { baseUrl: await this.resolveRequestBaseUrl(base), fetchFn: this.fetchFn };
   }
 
   /** Error text with the provider id prefix and every secret (the resolved key + generic formats) redacted. */
@@ -115,15 +125,17 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
     return this.injectedKey ?? resolveApiKey(config);
   }
 
-  private async endpoint(): Promise<{ url: string; headers: Record<string, string>; key: string }> {
+  private async endpoint(): Promise<{ url: string; headers: Record<string, string>; key: string; fetchFn: typeof fetch }> {
     const config = this.requireConfig();
     // Hosted: use the directly-injected key; Local BYOK: resolve from the env var by name.
     const key = this.resolveKey(config); // throws when absent
-    const base = (await this.resolveRequestBaseUrl(config.baseUrl ?? this.defaultBaseUrl)).replace(/\/$/, '');
+    const transport = await this.resolveRequestTransport(config.baseUrl ?? this.defaultBaseUrl);
+    const base = transport.baseUrl.replace(/\/$/, '');
     return {
       url: `${base}/chat/completions`,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       key,
+      fetchFn: transport.fetchFn,
     };
   }
 
@@ -159,10 +171,10 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
   }
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
-    const { url, headers, key } = await this.endpoint();
+    const { url, headers, key, fetchFn } = await this.endpoint();
     let res: Response;
     try {
-      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
+      res = await fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
     } catch (err) {
       throw new Error(this.errorText(err instanceof Error ? err.message : String(err), key));
     }
@@ -197,17 +209,17 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
       yield { type: 'error', content: `${this.id}: aborted` };
       return;
     }
-    let endpoint: { url: string; headers: Record<string, string>; key: string };
+    let endpoint: { url: string; headers: Record<string, string>; key: string; fetchFn: typeof fetch };
     try {
       endpoint = await this.endpoint();
     } catch (err) {
       yield { type: 'error', content: this.errorText(err instanceof Error ? err.message : String(err)) };
       return;
     }
-    const { url, headers, key } = endpoint;
+    const { url, headers, key, fetchFn } = endpoint;
     let res: Response;
     try {
-      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true), ...(signal ? { signal } : {}), redirect: 'error' });
+      res = await fetchFn(url, { method: 'POST', headers, body: this.body(request, true), ...(signal ? { signal } : {}), redirect: 'error' });
     } catch (err) {
       yield { type: 'error', content: signal?.aborted ? `${this.id}: aborted` : this.errorText(err instanceof Error ? err.message : String(err), key) };
       return;

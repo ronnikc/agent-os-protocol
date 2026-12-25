@@ -52,7 +52,13 @@ async function main() {
   assert.ok(downloadHtml.includes('/releases/tag/' + manifest.tag + '"'));
   assert.ok(downloadHtml.includes('/releases/download/' + manifest.tag + '/SHA256SUMS.txt"'));
   assert.doesNotMatch(downloadHtml, /href="[^"]*\.(exe|msi|dmg|deb|AppImage)"/i, 'Do not expose unverified static installers');
-  const published = readFileSync(join(ROOT, 'docs/phase-41/evidence', manifest.tag + '-SHA256SUMS.txt'), 'utf8')
+  const checksumCandidates = [
+    join(ROOT, 'docs/phase-43/evidence', manifest.tag + '-SHA256SUMS.txt'),
+    join(ROOT, 'docs/phase-41/evidence', manifest.tag + '-SHA256SUMS.txt'),
+  ];
+  const publishedPath = checksumCandidates.find((p) => existsSync(p));
+  assert.ok(publishedPath, `Missing published checksum evidence for ${manifest.tag} (checked ${checksumCandidates.join(', ')})`);
+  const published = readFileSync(publishedPath, 'utf8')
     .trim().split(/\r?\n/).sort();
   const recorded = manifest.platforms.flatMap((p) => p.assets.map((a) => a.sha256 + '  ' + a.filename)).sort();
   assert.deepEqual(recorded, published, 'Manifest disagrees with the published desktop checksums');

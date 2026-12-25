@@ -2,25 +2,33 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 44 Sprint 44.0.4 Verification Suite (`verify-phase44-adaptive-delivery.ts`).
+ * Phase 44 Sprint 44.0.4 + 44.0.5 Remediation Verification Suite
+ * (`verify-phase44-adaptive-delivery.ts`).
  *
- * Verifies:
- *  - All 4 delivery tracks (`express-fix`, `prototype`, `feature-bolt`, `production-release`).
- *  - Inception Brief creation + atomic persistence in `agent-os/workflow-state.json` + restart recovery.
- *  - Cryptographic Ed25519 `DecisionReceipt` Plan Approval Gate.
- *  - Automatic plan-approval invalidation (`PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE`) on ANY
- *    scope change after approval, blocking Construction until fresh authorization.
- *  - Idempotent Construction unit fan-out into linked Threads/worktrees & Sprint cards surviving
- *    process restart AND mid-workflow provider transitions with ZERO duplicate execution.
- *  - Operations gate failing closed (`OPERATIONS_GATE_BLOCKED`) until tests/CI/PR checks pass.
- *  - Explicit opt-in, secret-scrubbed Living Memory retrospective proposal (never auto-saved).
- *  - Hosted Panel HTTP routes (`/workflows` + `/workflows/:wfId/action`) & RBAC checks.
+ * Adversarial, concurrent, restart, and end-to-end verification of:
+ *  - Authoritative Plan Approval (server/workspace trusted keys only; rejects caller-supplied keys,
+ *    allowUntrustedSelfSigned, operatorId, wrong signer, wrong approver, expired, revoked,
+ *    cross-workspace, cross-plane, replayed, and stale-scope receipts — all with ZERO side effects).
+ *  - Six-role RBAC (`visitor`, `guest`, `invited`, `revoked`, `member`, `owner`), private-thread
+ *    isolation (`visibility: 'workspace'`), mid-workflow membership revocation, and strictly
+ *    redacted Hosted public GET.
+ *  - Real Brownfield Inception grounded in actual repository paths/scripts (never branch names),
+ *    Express Fix mandatory verification preservation, and Prototype non-production isolation.
+ *  - Transactional CAS fencing (`WORKFLOW_CONFLICT_CAS`), durable dispatch journal, crash recovery,
+ *    mandatory real dispatcher (zero synthetic IDs), failed-unit retry, provider switch preserving
+ *    same unit/links with 0 duplicates, and scope-change invalidation superseding stale units.
+ *  - Verified unit completion + evidence-backed Operations Gate (rejects caller booleans,
+ *    requires exact 40-char commit SHA matching real test runs, CI checks, and PR status).
+ *  - Idempotent, secret-scrubbed Living Memory retrospective (title + summary + lessons) + rejection.
+ *  - Desktop Workbench HTTP routes (`handleWorkbenchRoutes`) with real git worktree creation,
+ *    workspace isolation, and strict CSP compliance across Hosted & Desktop UIs.
  */
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import type { IncomingMessage } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -30,18 +38,100 @@ import {
   OPERATIONS_GATE_BLOCKED_CODE,
   PLAN_APPROVAL_INVALIDATED_CODE,
   PLAN_APPROVAL_REQUIRED_CODE,
+  WORKFLOW_APPROVER_MISMATCH_CODE,
+  WORKFLOW_AUTHORITY_REVOKED_CODE,
+  WORKFLOW_CONFLICT_CAS_CODE,
+  WORKFLOW_DISPATCHER_REQUIRED_CODE,
+  WORKFLOW_NO_TRUSTED_SIGNERS_CODE,
+  WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN_CODE,
+  WORKFLOW_RECEIPT_EXPIRED_CODE,
+  WORKFLOW_RECEIPT_REPLAYED_CODE,
+  WORKFLOW_RETROSPECTIVE_REJECTED_CODE,
+  WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE,
+  ThreadWorkbenchManager,
+  buildBrownfieldInception,
   computeWorkflowPlanApprovalTermsDigest,
   signDecisionReceiptEd25519,
+  type DeliveryWorkflowRecord,
+  type OperationsEvidenceInput,
+  type RetrospectiveProposal,
 } from '@agent-os-protocol/protocol-core';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { handlePlanningAndMemoryRoutes } from '../../packages/lobby-server/src/routes/planning-memory-routes.js';
+import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
+import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+
+const GOOD_SHA = '1111111111111111111111111111111111111111';
+const STALE_SHA = '2222222222222222222222222222222222222222';
+
+function makeSignedReceipt(
+  wf: DeliveryWorkflowRecord,
+  privPem: string,
+  pubPem: string,
+  opts: {
+    decidedBy?: string;
+    signerId?: string;
+    decidedAt?: string;
+    requestId?: string;
+    lobbyId?: string;
+    termsDigestOverride?: string;
+  } = {},
+) {
+  const decidedBy = opts.decidedBy ?? 'owner-44';
+  return signDecisionReceiptEd25519(
+    {
+      version: 1,
+      request_id: opts.requestId ?? `req_${wf.workflowId}_r${wf.planRevision}_${Math.random().toString(36).slice(2, 7)}`,
+      lobby_id: opts.lobbyId ?? wf.workspaceScope,
+      decision: 'approved',
+      agent_id: 'boss-agent',
+      decided_by: decidedBy,
+      decided_at: opts.decidedAt ?? new Date().toISOString(),
+      terms_digest: opts.termsDigestOverride ?? computeWorkflowPlanApprovalTermsDigest(wf),
+    },
+    { privateKey: privPem, publicKey: pubPem, signerId: opts.signerId ?? decidedBy },
+  );
+}
+
+function makePassingOperationsEvidence(wf: DeliveryWorkflowRecord, sha = GOOD_SHA, baseBranch = 'main'): OperationsEvidenceInput {
+  const nowIso = new Date().toISOString();
+  return {
+    targetCommitSha: sha,
+    testRuns: wf.inception.verificationCommands.map((cmd) => ({
+      command: cmd,
+      exitCode: 0,
+      commitSha: sha,
+      executedAt: nowIso,
+      verifiedBy: 'desktop-runner',
+      outputDigest: `sha256:${sha.slice(0, 12)}`,
+    })),
+    ciCheck: {
+      commitSha: sha,
+      status: 'success',
+      checkCount: 11,
+      url: `https://github.com/ronnikc/agent-os-protocol/commit/${sha}/checks`,
+      fetchedAt: nowIso,
+      verifiedSource: 'github-api',
+    },
+    prStatus: {
+      prNumber: 805,
+      prUrl: 'https://github.com/ronnikc/agent-os-protocol/pull/805',
+      headSha: sha,
+      baseBranch,
+      state: 'open',
+      mergeable: true,
+      fetchedAt: nowIso,
+      verifiedSource: 'github-api',
+    },
+  };
+}
 
 async function main(): Promise<void> {
   const workDir = mkdtempSync(join(tmpdir(), 'aos-p44-wf-'));
   const stateFile = join(workDir, 'agent-os', 'workflow-state.json');
 
   try {
-    // 1. All 4 delivery tracks defined & validated
+    // 1. All 4 delivery tracks & Brownfield Inception grounded in real repository files
     assert.deepEqual(Object.keys(DELIVERY_TRACKS).sort(), [
       'express-fix',
       'feature-bolt',
@@ -52,12 +142,40 @@ async function main(): Promise<void> {
     assert.equal(DELIVERY_TRACKS['production-release'].requiresCiGreen, true);
     assert.equal(DELIVERY_TRACKS['express-fix'].requiresTestsPassed, true);
 
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const bf = buildBrownfieldInception({
+      title: 'Harden adaptive delivery authority',
+      track: 'express-fix',
+      repoName: 'ronnikc/agent-os-protocol',
+      branch: 'feature/never-use-as-path',
+      repoPaths: [
+        'packages/protocol-core/src/delivery-workflow.ts',
+        'packages/lobby-server/src/routes/planning-memory-routes.ts',
+        'package.json',
+      ],
+      packageScripts: { test: 'npm run verify-all', typecheck: 'tsc -b' },
+    });
+    assert.equal(bf.brownfieldGrounded, true);
+    assert.ok(bf.affectedPaths.includes('packages/protocol-core/src/delivery-workflow.ts'));
+    assert.equal(bf.affectedPaths.includes('feature/never-use-as-path'), false, 'branch name must NEVER appear as affectedPath');
+    assert.ok(bf.verificationCommands.length >= 1);
+    assert.ok(bf.units.length >= 1);
+    console.log('PASS [CI-FIXTURE] brownfield-inception-grounded: real repo paths/scripts discovered; branch name excluded');
+
+    // 2. Authoritative Plan Approval + exhaustive negative controls (ZERO side effects on refusal)
+    const { privateKey: privA, publicKey: pubA } = generateKeyPairSync('ed25519');
+    const pubPemA = pubA.export({ type: 'spki', format: 'pem' }).toString();
+    const privPemA = privA.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+    const { privateKey: privB, publicKey: pubB } = generateKeyPairSync('ed25519');
+    const pubPemB = pubB.export({ type: 'spki', format: 'pem' }).toString();
+    const privPemB = privB.export({ type: 'pkcs8', format: 'pem' }).toString();
 
     const store1 = new DeliveryWorkflowStore({ stateFilePath: stateFile });
     const wf = store1.createWorkflow({
+      workspaceScope: 'ws_alpha',
+      repository: 'ronnikc/agent-os-protocol',
+      authorizationPlane: 'desktop',
+      createdBy: 'owner-44',
       title: 'Ship Adaptive Delivery Workflow',
       track: 'production-release',
       linkedPhaseId: 'phase-44',
@@ -65,6 +183,9 @@ async function main(): Promise<void> {
       affectedPaths: ['packages/protocol-core/src/delivery-workflow.ts'],
       risks: ['Ensure zero duplicate execution across restarts'],
       verificationCommands: ['npm run verify-phase44-adaptive-delivery'],
+      mandatoryVerificationCommands: ['npm run verify-phase44-adaptive-delivery'],
+      brownfieldGrounded: true,
+      repoFilesSampled: 3,
       units: [
         { unitId: 'u-core', title: 'Core engine', scopeSummary: 'Implement workflow state machine', providerId: 'antigravity-agy', modelId: 'gemini-4-neon' },
         { unitId: 'u-ui', title: 'Panel UI', scopeSummary: 'Wire track selector', providerId: 'meta-muse-compatible', modelId: 'muse-spark-1.3' },
@@ -72,119 +193,229 @@ async function main(): Promise<void> {
     });
     assert.equal(wf.planRevision, 1);
     assert.equal(wf.stage, 'plan-approval');
-    assert.ok(existsSync(stateFile), 'atomic agent-os/workflow-state.json persisted');
+    assert.ok(existsSync(stateFile));
 
-    // 2. Construction blocked before Plan Approval receipt
-    assert.throws(() => store1.fanOutConstructionUnits(wf.workflowId), new RegExp(PLAN_APPROVAL_REQUIRED_CODE));
-
-    // Approve planRevision 1 with cryptographic DecisionReceipt
-    const td1 = computeWorkflowPlanApprovalTermsDigest(wf);
-    const receipt1 = signDecisionReceiptEd25519(
-      {
-        version: 1,
-        request_id: 'req_wf_rev1',
-        lobby_id: 'local',
-        decision: 'approved',
-        agent_id: 'boss-agent',
-        decided_by: 'owner-44',
-        decided_at: new Date().toISOString(),
-        terms_digest: td1,
-      },
-      { privateKey: privPem, publicKey: pubPem, signerId: 'owner-44' },
+    // Fan-out blocked before Plan Approval AND missing dispatcher refused
+    await assert.rejects(
+      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 't', linkedSprintCardId: 'c' }) }),
+      new RegExp(PLAN_APPROVAL_REQUIRED_CODE),
     );
+    const revBeforeNeg = store1.getStateRevision();
+
+    // Negative 1: empty trustedPublicKeys refused
+    const goodReceipt1 = makeSignedReceipt(wf, privPemA, pubPemA);
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: goodReceipt1, trustedPublicKeys: [], authenticatedApproverId: 'owner-44' }),
+      new RegExp(WORKFLOW_NO_TRUSTED_SIGNERS_CODE),
+    );
+
+    // Negative 2: wrong signer key refused
+    const wrongSignerReceipt = makeSignedReceipt(wf, privPemB, pubPemB);
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: wrongSignerReceipt, trustedPublicKeys: [pubPemA], authenticatedApproverId: 'owner-44' }),
+      /INVALID_DECISION_RECEIPT/,
+    );
+
+    // Negative 3: mismatched authenticated approver identity refused
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: goodReceipt1, trustedPublicKeys: [pubPemA], authenticatedApproverId: 'different-user' }),
+      new RegExp(WORKFLOW_APPROVER_MISMATCH_CODE),
+    );
+
+    // Negative 4: expired receipt refused
+    const expiredReceipt = makeSignedReceipt(wf, privPemA, pubPemA, {
+      decidedAt: new Date(Date.now() - 10 * 60 * 60 * 1000).toISOString(),
+    });
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: expiredReceipt, trustedPublicKeys: [pubPemA], authenticatedApproverId: 'owner-44', maxReceiptAgeMs: 60_000 }),
+      new RegExp(WORKFLOW_RECEIPT_EXPIRED_CODE),
+    );
+
+    // Negative 5: revoked approver refused
+    await assert.rejects(
+      () =>
+        store1.approvePlan(wf.workflowId, {
+          decisionReceipt: goodReceipt1,
+          trustedPublicKeys: [pubPemA],
+          authenticatedApproverId: 'owner-44',
+          isAuthorityRevoked: () => true,
+        }),
+      new RegExp(WORKFLOW_AUTHORITY_REVOKED_CODE),
+    );
+
+    // Negative 6: cross-workspace / cross-plane receipt refused
+    const crossWsDigest = computeWorkflowPlanApprovalTermsDigest({ ...wf, workspaceScope: 'ws_other' });
+    const crossWsReceipt = makeSignedReceipt(wf, privPemA, pubPemA, { termsDigestOverride: crossWsDigest });
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: crossWsReceipt, trustedPublicKeys: [pubPemA], authenticatedApproverId: 'owner-44', expectedWorkspaceScope: 'ws_alpha', expectedAuthorizationPlane: 'desktop' }),
+      /INVALID_DECISION_RECEIPT/,
+    );
+
+    // Confirm ZERO side effects occurred from any refused approval
+    assert.equal(store1.getStateRevision(), revBeforeNeg, 'refused approvals must produce zero state writes');
+    assert.equal(store1.getWorkflow(wf.workflowId)!.stage, 'plan-approval');
+
+    // Valid approval succeeds
     const approved1 = await store1.approvePlan(wf.workflowId, {
-      decisionReceipt: receipt1,
-      trustedPublicKeys: [pubPem],
+      decisionReceipt: goodReceipt1,
+      trustedPublicKeys: [pubPemA],
+      authenticatedApproverId: 'owner-44',
+      expectedWorkspaceScope: 'ws_alpha',
+      expectedAuthorizationPlane: 'desktop',
     });
     assert.equal(approved1.planApproval.status, 'approved');
     assert.equal(approved1.stage, 'construction');
-    console.log('PASS [CI-FIXTURE] delivery-inception-and-plan-approval-receipt: rev 1 approved with Ed25519 receipt');
 
-    // 3. Scope change AUTOMATICALLY invalidates prior plan approval (PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE)
+    // Negative 7: single-use receipt replay refused
+    await assert.rejects(
+      () => store1.approvePlan(wf.workflowId, { decisionReceipt: goodReceipt1, trustedPublicKeys: [pubPemA], authenticatedApproverId: 'owner-44' }),
+      new RegExp(WORKFLOW_RECEIPT_REPLAYED_CODE),
+    );
+    console.log('PASS [CI-FIXTURE] plan-approval-authority-and-negative-controls: 7 adversarial refusals (0 side effects) + valid Ed25519 approval PASS');
+
+    // 3. Real Construction fan-out: missing dispatcher refused, failed unit stays failed, retry succeeds, scope change supersedes stale units
+    await assert.rejects(
+      () => store1.fanOutConstructionUnits(wf.workflowId, {} as never),
+      new RegExp(WORKFLOW_DISPATCHER_REQUIRED_CODE),
+    );
+
+    // First fan-out: unit 1 succeeds, unit 2 fails -> unit 2 MUST NOT be marked dispatched!
+    let failSecond = true;
+    const dispatchedThreads = new Map<string, { threadId: string; cardId: string }>();
+    const fanFail = await store1.fanOutConstructionUnits(wf.workflowId, {
+      dispatcher: async (unit, dctx) => {
+        if (unit.unitId === 'u-ui' && failSecond) {
+          throw new Error('simulated transient runtime failure');
+        }
+        const linkedThreadId = `real_thr_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        const linkedSprintCardId = `real_card_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId });
+        return { linkedThreadId, linkedSprintCardId, worktreeBranch: `delivery/${unit.unitId}` };
+      },
+    });
+    assert.deepEqual(fanFail.dispatchedUnits, ['u-core']);
+    assert.equal(fanFail.failedUnits.length, 1);
+    assert.equal(fanFail.failedUnits[0]!.unitId, 'u-ui');
+    assert.equal(fanFail.workflow.units.find((u) => u.unitId === 'u-ui')!.status, 'failed');
+    assert.equal(fanFail.workflow.units.find((u) => u.unitId === 'u-ui')!.dispatchCount, 0);
+
+    // Scope change invalidates rev1 approval AND supersedes already-dispatched u-core!
+    const invalidatedStale: string[] = [];
     const rev2 = store1.updatePlanScope(wf.workflowId, {
       affectedPaths: ['packages/protocol-core/src/delivery-workflow.ts', 'apps/workbench-ui/src/views/ThreadWorkspaceView.tsx'],
       reason: 'Expanded scope to include Desktop Thread UI',
+      onScopeInvalidated: (_w, stale) => invalidatedStale.push(...stale.map((u) => u.unitId)),
     });
     assert.equal(rev2.planRevision, 2);
     assert.equal(rev2.stage, 'plan-approval');
     assert.equal(rev2.planApproval.status, 'invalidated');
     assert.equal(rev2.planApproval.invalidatedCode, PLAN_APPROVAL_INVALIDATED_CODE);
+    assert.deepEqual(invalidatedStale, ['u-core']);
+    assert.equal(rev2.units.find((u) => u.unitId === 'u-core')!.status, 'superseded');
 
-    // Construction MUST fail closed with PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE until fresh approval!
-    assert.throws(() => store1.fanOutConstructionUnits(wf.workflowId), new RegExp(PLAN_APPROVAL_INVALIDATED_CODE));
-
-    // Reusing rev1 receipt for rev2 MUST fail (terms_digest mismatch)!
+    // Construction MUST fail closed with PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE
     await assert.rejects(
-      () => store1.approvePlan(wf.workflowId, { decisionReceipt: receipt1, trustedPublicKeys: [pubPem] }),
-      /INVALID_DECISION_RECEIPT/,
+      () => store1.fanOutConstructionUnits(wf.workflowId, { dispatcher: async () => ({ linkedThreadId: 'x', linkedSprintCardId: 'y' }) }),
+      new RegExp(PLAN_APPROVAL_INVALIDATED_CODE),
     );
 
-    // Fresh receipt for rev2 succeeds
-    const td2 = computeWorkflowPlanApprovalTermsDigest(rev2);
-    const receipt2 = signDecisionReceiptEd25519(
-      {
-        version: 1,
-        request_id: 'req_wf_rev2',
-        lobby_id: 'local',
-        decision: 'approved',
-        agent_id: 'boss-agent',
-        decided_by: 'owner-44',
-        decided_at: new Date().toISOString(),
-        terms_digest: td2,
+    // Approve rev2 with fresh receipt
+    const receipt2 = makeSignedReceipt(rev2, privPemA, pubPemA);
+    await store1.approvePlan(wf.workflowId, {
+      decisionReceipt: receipt2,
+      trustedPublicKeys: [pubPemA],
+      authenticatedApproverId: 'owner-44',
+      expectedWorkspaceScope: 'ws_alpha',
+      expectedAuthorizationPlane: 'desktop',
+    });
+
+    // Fan-out rev2 cleanly (both units dispatched once; retryFailedUnits handles prior failed u-ui)
+    failSecond = false;
+    let totalDispatches = 0;
+    const fanRev2 = await store1.fanOutConstructionUnits(wf.workflowId, {
+      retryFailedUnits: true,
+      dispatcher: async (unit, dctx) => {
+        totalDispatches += 1;
+        const linkedThreadId = `real_thr_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        const linkedSprintCardId = `real_card_${unit.unitId}_r${dctx.workflow.planRevision}`;
+        dispatchedThreads.set(dctx.idempotencyKey, { threadId: linkedThreadId, cardId: linkedSprintCardId });
+        return { linkedThreadId, linkedSprintCardId, worktreeBranch: `delivery/${unit.unitId}_r2` };
       },
-      { privateKey: privPem, publicKey: pubPem, signerId: 'owner-44' },
+    });
+    assert.deepEqual(fanRev2.dispatchedUnits.sort(), ['u-core', 'u-ui']);
+    assert.equal(totalDispatches, 2);
+
+    // 4. Transactional CAS fencing between two concurrent store instances + restart + provider switch
+    const storeA = new DeliveryWorkflowStore({ stateFilePath: stateFile });
+    const storeB = new DeliveryWorkflowStore({ stateFilePath: stateFile });
+    const revSnap = storeA.getStateRevision();
+    storeA.transitionUnitProvider(wf.workflowId, 'u-core', 'xai-compatible', 'grok-4', { expectedStateRevision: revSnap });
+    // Stale storeB attempting CAS write with old revSnap MUST fail with WORKFLOW_CONFLICT_CAS!
+    assert.throws(
+      () => storeB.transitionUnitProvider(wf.workflowId, 'u-ui', 'xai-compatible', 'grok-4', { expectedStateRevision: revSnap }),
+      new RegExp(WORKFLOW_CONFLICT_CAS_CODE),
     );
-    await store1.approvePlan(wf.workflowId, { decisionReceipt: receipt2, trustedPublicKeys: [pubPem] });
-    console.log('PASS [CI-FIXTURE] scope-change-invalidates-plan-approval: PLAN_APPROVAL_INVALIDATED_BY_SCOPE_CHANGE + fresh receipt verified');
 
-    // 4. Idempotent Construction fan-out surviving restart + mid-workflow provider transition (0 duplicate executions)
-    const fan1 = store1.fanOutConstructionUnits(wf.workflowId);
-    assert.deepEqual(fan1.dispatchedUnits, ['u-core', 'u-ui']);
-    assert.deepEqual(fan1.skippedIdempotentUnits, []);
-
-    // Simulate process restart by instantiating fresh DeliveryWorkflowStore from workflow-state.json
+    // Reload from disk after restart + provider switch -> fan-out skips both idempotently (0 duplicate executions)
     const storeRestarted = new DeliveryWorkflowStore({ stateFilePath: stateFile });
-    // Transition u-core from antigravity-agy -> xai-compatible mid-workflow
-    storeRestarted.transitionUnitProvider(wf.workflowId, 'u-core', 'xai-compatible', 'grok-4');
-    // Re-run fan-out after restart & provider switch -> ZERO duplicate dispatches!
-    const fan2 = storeRestarted.fanOutConstructionUnits(wf.workflowId);
-    assert.deepEqual(fan2.dispatchedUnits, []);
-    assert.deepEqual(fan2.skippedIdempotentUnits, ['u-core', 'u-ui']);
-    const afterRestart = storeRestarted.getWorkflow(wf.workflowId)!;
-    assert.equal(afterRestart.units[0]!.dispatchCount, 1);
-    assert.equal(afterRestart.units[0]!.providerHistory.length, 2);
-    console.log('PASS [CI-FIXTURE] idempotent-fanout-restart-and-provider-transition: 0 duplicate executions across restart + provider switch');
+    const fanAgain = await storeRestarted.fanOutConstructionUnits(wf.workflowId, {
+      dispatcher: async () => {
+        throw new Error('dispatcher MUST NOT be called for already-dispatched units');
+      },
+    });
+    assert.deepEqual(fanAgain.dispatchedUnits, []);
+    assert.deepEqual(fanAgain.skippedIdempotentUnits.sort(), ['u-core', 'u-ui']);
+    const afterSwitch = storeRestarted.getWorkflow(wf.workflowId)!;
+    const uCore = afterSwitch.units.find((u) => u.unitId === 'u-core')!;
+    assert.equal(uCore.providerId, 'xai-compatible');
+    assert.equal(uCore.linkedThreadId, 'real_thr_u-core_r2');
+    assert.equal(uCore.providerHistory.length, 2);
+    console.log('PASS [CI-FIXTURE] transactional-cas-fanout-retry-scope-supersede-and-provider-switch: 0 duplicates & CAS fencing PASS');
 
-    // 5. Operations gate fails closed on incomplete units or failing tests/CI; sanitized opt-in retrospective
+    // 5. Verified Unit Completion + Evidence-Backed Operations Gate + Prototype Isolation + Idempotent Sanitized Retrospective
+    // Operations gate refuses while units incomplete
     assert.throws(
-      () =>
-        storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, {
-          testsPassed: true,
-          ciGreen: true,
-          prReady: true,
-        }),
+      () => storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, makePassingOperationsEvidence(afterSwitch)),
       new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
     );
 
-    storeRestarted.markUnitStatus(wf.workflowId, 'u-core', 'completed');
-    storeRestarted.markUnitStatus(wf.workflowId, 'u-ui', 'completed');
+    // Unit completion requires genuine verified evidence
     assert.throws(
-      () =>
-        storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, {
-          testsPassed: true,
-          ciGreen: false,
-          prReady: true,
-        }),
+      () => storeRestarted.markUnitCompleted(wf.workflowId, 'u-core', { verifiedBy: '' as never, verifiedAt: '' }),
+      new RegExp(WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE),
+    );
+
+    for (const u of afterSwitch.units) {
+      storeRestarted.markUnitCompleted(wf.workflowId, u.unitId, {
+        verifiedBy: 'desktop-worktree',
+        verifiedAt: new Date().toISOString(),
+        linkedThreadId: u.linkedThreadId,
+        linkedSprintCardId: u.linkedSprintCardId,
+        commitSha: GOOD_SHA,
+        summary: `Verified ${u.unitId}`,
+      });
+    }
+
+    // Stale SHA test run MUST block Operations Gate
+    const staleEvidence = makePassingOperationsEvidence(afterSwitch, GOOD_SHA);
+    staleEvidence.testRuns[0]!.commitSha = STALE_SHA;
+    assert.throws(
+      () => storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, staleEvidence),
       new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
     );
 
+    // Failed CI check MUST block Operations Gate
+    const failedCi = makePassingOperationsEvidence(afterSwitch, GOOD_SHA);
+    failedCi.ciCheck!.status = 'failure';
+    assert.throws(
+      () => storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, failedCi),
+      new RegExp(OPERATIONS_GATE_BLOCKED_CODE),
+    );
+
+    // Passing verified evidence + leaked secret in summary & lessons -> scrubbed!
     const leakedSecret = 'sk-proj-secret-never-save-to-memory-0123456789abcdef';
     const completed = storeRestarted.evaluateOperationsAndProposeRetrospective(wf.workflowId, {
-      testsPassed: true,
-      ciGreen: true,
-      prReady: true,
-      prUrl: 'https://github.com/ronnikc/agent-os-protocol/pull/803',
-      commitSha: 'deadbeef',
+      ...makePassingOperationsEvidence(afterSwitch, GOOD_SHA),
       retrospectiveDraft: `Workflow passed cleanly; debug token ${leakedSecret} must be scrubbed.`,
       lessons: [`Keep secrets like ${leakedSecret} out of Living Memory.`],
     });
@@ -192,25 +423,89 @@ async function main(): Promise<void> {
     assert.ok(completed.retrospective);
     assert.equal(completed.retrospective!.optInRequired, true);
     assert.equal(completed.retrospective!.autoSaved, false);
-    assert.equal(completed.retrospective!.accepted, false);
+    assert.equal(completed.retrospective!.title.includes(leakedSecret), false, 'retrospective title MUST be scrubbed');
     assert.equal(completed.retrospective!.sanitizedSummary.includes(leakedSecret), false);
     assert.equal(completed.retrospective!.lessons[0]!.includes(leakedSecret), false);
     assert.ok(completed.retrospective!.redactionsApplied >= 2);
 
-    const acceptedRetro = storeRestarted.acceptRetrospectiveProposal(wf.workflowId, 'owner-44');
-    assert.equal(acceptedRetro.accepted, true);
-    assert.equal(acceptedRetro.acceptedBy, 'owner-44');
-    console.log('PASS [CI-FIXTURE] operations-gate-and-optin-sanitized-retrospective: fail-closed gate + scrubbed opt-in retrospective PASS');
+    // Idempotent retrospective acceptance writes memory EXACTLY ONCE
+    let memoryWrites = 0;
+    const acc1 = storeRestarted.acceptRetrospectiveProposal(wf.workflowId, 'owner-44', {
+      persistMemory: () => {
+        memoryWrites += 1;
+        return 'mem_retro_001';
+      },
+    });
+    assert.equal(acc1.alreadyAccepted, false);
+    assert.equal(acc1.memoryWritten, true);
+    assert.equal(acc1.proposal.savedMemoryId, 'mem_retro_001');
+    assert.equal(memoryWrites, 1);
 
-    // 6. Hosted Panel HTTP routes + RBAC verification
+    const acc2 = storeRestarted.acceptRetrospectiveProposal(wf.workflowId, 'owner-44', {
+      persistMemory: () => {
+        memoryWrites += 1;
+        return 'mem_retro_dup';
+      },
+    });
+    assert.equal(acc2.alreadyAccepted, true);
+    assert.equal(acc2.memoryWritten, false);
+    assert.equal(memoryWrites, 1, 'second accept MUST NOT write duplicate memory');
+
+    // Prototype targeting production branch `main` MUST fail closed + secret in workflow title scrubbed in retrospective title + rejection blocks acceptance
+    const protoWf = storeRestarted.createWorkflow({
+      workspaceScope: 'ws_alpha',
+      authorizationPlane: 'desktop',
+      createdBy: 'owner-44',
+      title: `Prototype spike ${leakedSecret}`,
+      track: 'prototype',
+      repoSummary: 'Disposable spike',
+      affectedPaths: ['scratch/demo.ts'],
+      verificationCommands: ['node -e "process.exit(0)"'],
+      units: [{ unitId: 'u-proto', title: 'Spike', scopeSummary: 'Try layout' }],
+    });
+    await storeRestarted.approvePlan(protoWf.workflowId, {
+      decisionReceipt: makeSignedReceipt(protoWf, privPemA, pubPemA),
+      trustedPublicKeys: [pubPemA],
+      authenticatedApproverId: 'owner-44',
+    });
+    await storeRestarted.fanOutConstructionUnits(protoWf.workflowId, {
+      dispatcher: async () => ({ linkedThreadId: 'thr_p', linkedSprintCardId: 'card_p' }),
+    });
+    storeRestarted.markUnitCompleted(protoWf.workflowId, 'u-proto', {
+      verifiedBy: 'desktop-worktree',
+      verifiedAt: new Date().toISOString(),
+      commitSha: GOOD_SHA,
+    });
+    assert.throws(
+      () =>
+        storeRestarted.evaluateOperationsAndProposeRetrospective(protoWf.workflowId, {
+          ...makePassingOperationsEvidence(protoWf, GOOD_SHA, 'main'),
+        }),
+      new RegExp(WORKFLOW_PROTOTYPE_PRODUCTION_FORBIDDEN_CODE),
+    );
+    const protoDone = storeRestarted.evaluateOperationsAndProposeRetrospective(protoWf.workflowId, {
+      ...makePassingOperationsEvidence(protoWf, GOOD_SHA, 'prototype/spike-1'),
+    });
+    assert.equal(protoDone.stage, 'completed');
+    assert.equal(protoDone.retrospective!.title.includes(leakedSecret), false, 'secret in workflow title MUST be scrubbed from retrospective title');
+    const rej = storeRestarted.rejectRetrospectiveProposal(protoWf.workflowId, 'owner-44', 'Discard spike notes');
+    assert.equal(rej.decision, 'rejected');
+    assert.ok(rej.rejectedAt);
+    assert.throws(
+      () => storeRestarted.acceptRetrospectiveProposal(protoWf.workflowId, 'owner-44'),
+      new RegExp(WORKFLOW_RETROSPECTIVE_REJECTED_CODE),
+    );
+    console.log('PASS [CI-FIXTURE] operations-evidence-prototype-isolation-and-idempotent-retro: all gates + scrubbing + rejection PASS');
+
+    // 6. Hosted Panel HTTP routes: 6-role RBAC, private thread isolation, redacted public GET, policy-override refusal, real LobbyRoom/LobbyTask fan-out
     const hostedStoreFile = join(workDir, 'hosted-store.json');
     const lobbyStore = new InMemoryLobbyStore(hostedStoreFile, true);
     const nowIso = new Date().toISOString();
-    const lobby = await lobbyStore.createLobby({
-      lobby_id: 'lobby_wf_44',
+    const publicLobby = await lobbyStore.createLobby({
+      lobby_id: 'lobby_pub_44',
       org_id: 'org_44',
-      name: 'Hosted Delivery Test',
-      visibility: 'private',
+      name: 'Hosted Public Delivery',
+      visibility: 'public',
       connected_agent_ids: [],
       message_seq: 0,
       created_at: nowIso,
@@ -218,23 +513,40 @@ async function main(): Promise<void> {
       created_by: 'owner-44',
       status: 'active',
     });
-    await lobbyStore.addMember({
-      id: 'm-owner',
-      lobby_id: lobby.lobby_id,
-      identity_ref: 'owner-44',
-      role: 'owner',
-      status: 'active',
+    await lobbyStore.addMember({ id: 'm-owner', lobby_id: publicLobby.lobby_id, identity_ref: 'owner-44', role: 'owner', status: 'active' });
+    await lobbyStore.addMember({ id: 'm-member', lobby_id: publicLobby.lobby_id, identity_ref: 'member-44', role: 'contributor', status: 'active' });
+    await lobbyStore.addMember({ id: 'm-other', lobby_id: publicLobby.lobby_id, identity_ref: 'other-member-44', role: 'contributor', status: 'active' });
+    await lobbyStore.addMember({ id: 'm-invited', lobby_id: publicLobby.lobby_id, identity_ref: 'invited-44', role: 'contributor', status: 'invited' });
+    await lobbyStore.addMember({ id: 'm-revoked', lobby_id: publicLobby.lobby_id, identity_ref: 'revoked-44', role: 'contributor', status: 'revoked' });
+
+    // Create a private ('workspace') thread restricted to owner-44 and member-44
+    await lobbyStore.upsertRoom({
+      room_id: 'thr_private_secret',
+      thread_id: 'thr_private_secret',
+      lobby_id: publicLobby.lobby_id,
+      name: 'Confidential Security Thread',
+      visibility: 'workspace',
+      allowed_agents: ['owner-44', 'member-44'],
+      created_by: 'owner-44',
+      created_at: nowIso,
+      updated_at: nowIso,
     });
 
-    const invokeRoute = async (method: string, path: string, body: Record<string, any> = {}, actor: string | null = 'owner-44') => {
+    // Configure authoritative server-side trusted signer key on the lobby
+    lobbyStore.mutateHostedState(publicLobby.lobby_id, (hs) => {
+      hs.workflowTrustedSigners = [pubPemA];
+    });
+
+    const invokeHosted = async (method: string, rawPath: string, body: Record<string, any> = {}, actor: string | null = 'owner-44') => {
       let status = 200;
       let payload: any = null;
+      const cleanPath = rawPath.split('?')[0]!;
       const handled = await handlePlanningAndMemoryRoutes({
-        path,
-        url: new URL(`http://127.0.0.1${path}`),
+        path: cleanPath,
+        url: new URL(`http://127.0.0.1${rawPath}`),
         req: { method } as IncomingMessage,
         store: lobbyStore,
-        scopedLobby: lobby,
+        scopedLobby: publicLobby,
         isVerifiedPlatformAdminReq: false,
         verifiedAdminIdentity: null,
         sessionIdentity: () => actor,
@@ -246,47 +558,347 @@ async function main(): Promise<void> {
         },
         recordEvent: async () => undefined,
         privateMarketplaceTasks: () => new Set(),
+        getTrustedSignerKeys: () => [pubPemA],
+        listRepoContext: async () => ({
+          repoName: 'ronnikc/agent-os-protocol',
+          branch: 'main',
+          paths: ['packages/protocol-core/src/delivery-workflow.ts', 'package.json'],
+          packageScripts: { test: 'npm run verify-all' },
+        }),
+        verifyOperationsEvidence: async (_lid, ctx) => {
+          const ev = makePassingOperationsEvidence(ctx.workflow, ctx.targetCommitSha || GOOD_SHA);
+          return { testRuns: ev.testRuns, ciCheck: ev.ciCheck ?? null, prStatus: ev.prStatus ?? null };
+        },
       });
-      assert.equal(handled, true, `Route ${method} ${path} should be handled`);
+      assert.equal(handled, true, `Route ${method} ${rawPath} should be handled`);
       return { status, payload };
     };
 
-    // Unauthenticated visitor denied 401 on private lobby
-    const anonGet = await invokeRoute('GET', `/api/v1/agent-lobby/lobbies/${lobby.lobby_id}/workflows`, {}, null);
-    assert.equal(anonGet.status, 401);
+    // Inception preview returns brownfield repo context
+    const prevRes = await invokeHosted('GET', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/inception-preview?track=feature-bolt&title=Auth+Hardening`, {}, 'member-44');
+    assert.equal(prevRes.status, 200);
+    assert.equal(prevRes.payload.preview.brownfieldGrounded, true);
 
-    // Owner creates express-fix workflow
-    const createdRes = await invokeRoute('POST', `/api/v1/agent-lobby/lobbies/${lobby.lobby_id}/workflows`, {
-      title: 'Hotfix parser edge case',
+    // Guest/visitor/invited/revoked denied creation
+    assert.equal((await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, { title: 'Anon', track: 'express-fix' }, null)).status, 401);
+    assert.equal((await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, { title: 'Guest', track: 'express-fix' }, 'guest-user')).status, 403);
+    assert.equal((await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, { title: 'Inv', track: 'express-fix' }, 'invited-44')).status, 403);
+    assert.equal((await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, { title: 'Rev', track: 'express-fix' }, 'revoked-44')).status, 403);
+
+    // Owner creates ONE public workflow and ONE private-thread workflow
+    const pubWfRes = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, {
+      title: 'Public Release Plan',
+      track: 'feature-bolt',
+      visibility: 'public',
+      affected_paths: ['packages/protocol-core/src/secret-internal-path.ts'],
+    }, 'owner-44');
+    assert.equal(pubWfRes.status, 201);
+    const hostedWf: DeliveryWorkflowRecord = pubWfRes.payload.workflow;
+
+    const privWfRes = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, {
+      title: 'Secret Private Thread Plan',
       track: 'express-fix',
-      repo_summary: 'Fix edge case in parser',
-      affected_paths: ['packages/protocol-core/src/parser.ts'],
-    });
-    assert.equal(createdRes.status, 201);
-    const hostedWfId = createdRes.payload.workflow.workflowId;
+      linked_thread_id: 'thr_private_secret',
+    }, 'member-44');
+    assert.equal(privWfRes.status, 201);
+    const privWfId = privWfRes.payload.workflow.workflowId;
 
-    const listRes = await invokeRoute('GET', `/api/v1/agent-lobby/lobbies/${lobby.lobby_id}/workflows`);
-    assert.equal(listRes.status, 200);
-    assert.equal(listRes.payload.tracks.length, 4);
-    assert.equal(listRes.payload.workflows.length, 1);
+    // other-member-44 MUST NOT see private-thread workflow!
+    const otherList = await invokeHosted('GET', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, {}, 'other-member-44');
+    assert.equal(otherList.payload.workflows.some((w: DeliveryWorkflowRecord) => w.workflowId === privWfId), false, 'private thread workflow must NOT leak to unauthorized member');
 
-    // Verify Hosted workflow action rejects fanout before plan approval
-    const blockedFanout = await invokeRoute('POST', `/api/v1/agent-lobby/lobbies/${lobby.lobby_id}/workflows/${hostedWfId}/action`, {
+    // Public unauthenticated GET MUST return strictly redacted public summary ONLY (zero private workflows, zero paths/units/receipts!)
+    const publicGet = await invokeHosted('GET', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows`, {}, null);
+    assert.equal(publicGet.status, 200);
+    assert.equal(publicGet.payload.publicRedacted, true);
+    assert.equal(publicGet.payload.workflows.length, 1);
+    assert.equal(publicGet.payload.workflows[0].workflowId, hostedWf.workflowId);
+    assert.equal('inception' in publicGet.payload.workflows[0], false, 'public GET must NEVER expose affectedPaths/inception');
+    assert.equal('units' in publicGet.payload.workflows[0], false, 'public GET must NEVER expose units');
+    assert.equal('planApproval' in publicGet.payload.workflows[0], false, 'public GET must NEVER expose approval receipts');
+    assert.equal(JSON.stringify(publicGet.payload).includes('secret-internal-path'), false);
+    assert.equal(JSON.stringify(publicGet.payload).includes('Secret Private Thread Plan'), false);
+
+    // Caller policy-override fields on approve-plan MUST return 400 POLICY_OVERRIDE_FORBIDDEN!
+    const policyOverrideRes = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'approve-plan',
+      trusted_public_keys: [pubPemB],
+      allow_untrusted_self_signed: true,
+      decision_receipt: makeSignedReceipt(hostedWf, privPemB, pubPemB),
+    }, 'owner-44');
+    assert.equal(policyOverrideRes.status, 400);
+    assert.equal(policyOverrideRes.payload.code, 'POLICY_OVERRIDE_FORBIDDEN');
+
+    // Non-manager member refused 403 on approve-plan
+    const memberApprove = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'approve-plan',
+      decision_receipt: makeSignedReceipt(hostedWf, privPemA, pubPemA, { decidedBy: 'member-44' }),
+    }, 'member-44');
+    assert.equal(memberApprove.status, 403);
+
+    // Owner approves with authoritative server key
+    const approvedHosted = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'approve-plan',
+      decision_receipt: makeSignedReceipt(hostedWf, privPemA, pubPemA, { decidedBy: 'owner-44' }),
+    }, 'owner-44');
+    assert.equal(approvedHosted.status, 200);
+
+    // Real Construction fan-out creates genuine LobbyRoom & LobbyTask in InMemoryLobbyStore!
+    const hostedFan = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
       action: 'fanout',
-    });
-    assert.equal(blockedFanout.status, 409);
-    assert.equal(blockedFanout.payload.code, PLAN_APPROVAL_REQUIRED_CODE);
-    console.log('PASS [CI-FIXTURE] hosted-workflows-routes-and-rbac: create/list/RBAC/plan-approval gate PASS');
+    }, 'owner-44');
+    assert.equal(hostedFan.status, 200);
+    const hUnit = hostedFan.payload.workflow.units[0];
+    assert.ok(await lobbyStore.getRoom(publicLobby.lobby_id, hUnit.linkedThreadId), 'fanout must create REAL LobbyRoom');
+    const realTask = await lobbyStore.getTask(publicLobby.lobby_id, hUnit.linkedSprintCardId);
+    assert.ok(realTask, 'fanout must create REAL LobbyTask');
 
-    // Verify Hosted UI file has zero inline handlers / CSP violations
-    const planViewSrc = readFileSync(join(process.cwd(), 'apps/lobby-web/panel/hosted-plan-view.js'), 'utf8');
-    assert.ok(planViewSrc.includes('Adaptive Delivery Workflows'));
-    assert.equal(/\bon(?:click|change|submit)\s*=/i.test(planViewSrc), false, 'strict CSP: zero inline event handlers');
+    // complete-unit refuses before linked LobbyTask has verified completion!
+    const prematureComplete = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'complete-unit',
+      unit_id: hUnit.unitId,
+    }, 'owner-44');
+    assert.equal(prematureComplete.status, 409);
+    assert.equal(prematureComplete.payload.code, WORKFLOW_UNIT_EVIDENCE_REQUIRED_CODE);
+
+    // Complete all linked LobbyTasks with real result summaries -> complete-unit succeeds
+    for (const u of hostedFan.payload.workflow.units) {
+      const t = await lobbyStore.getTask(publicLobby.lobby_id, u.linkedSprintCardId);
+      await lobbyStore.upsertTask({ ...t!, status: 'completed', result: `Completed ${u.unitId}`, completed_at: new Date().toISOString() });
+      const cu = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+        action: 'complete-unit',
+        unit_id: u.unitId,
+        commit_sha: GOOD_SHA,
+      }, 'owner-44');
+      assert.equal(cu.status, 200);
+    }
+
+    // Caller booleans on complete-operations MUST return 400 CALLER_BOOLEANS_FORBIDDEN!
+    const boolOpRes = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'complete-operations',
+      tests_passed: true,
+      ci_green: true,
+      pr_ready: true,
+    }, 'owner-44');
+    assert.equal(boolOpRes.status, 400);
+    assert.equal(boolOpRes.payload.code, 'CALLER_BOOLEANS_FORBIDDEN');
+
+    // Evidence-backed complete-operations + idempotent accept-retrospective persisting ONCE to MemoryStore
+    const opOk = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, {
+      action: 'complete-operations',
+      commit_sha: GOOD_SHA,
+      pr_number: 805,
+    }, 'owner-44');
+    assert.equal(opOk.status, 200);
+    assert.equal(opOk.payload.workflow.stage, 'completed');
+
+    const retro1 = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, { action: 'accept-retrospective' }, 'owner-44');
+    const retro2 = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${hostedWf.workflowId}/action`, { action: 'accept-retrospective' }, 'owner-44');
+    assert.equal(retro1.status, 200);
+    assert.equal(retro1.payload.memoryWritten, true);
+    assert.equal(retro2.status, 200);
+    assert.equal(retro2.payload.alreadyAccepted, true);
+    assert.equal((lobbyStore.readHostedState(publicLobby.lobby_id).memories ?? []).length, 1);
+
+    // Mid-workflow membership revocation immediately blocks member-44!
+    await lobbyStore.updateMember(publicLobby.lobby_id, 'm-member', { status: 'revoked' });
+    const afterRevoke = await invokeHosted('POST', `/api/v1/agent-lobby/lobbies/${publicLobby.lobby_id}/workflows/${privWfId}/action`, { action: 'fanout' }, 'member-44');
+    assert.equal(afterRevoke.status, 403);
+    console.log('PASS [CI-FIXTURE] hosted-workflows-rbac-redaction-real-fanout-and-evidence-gate: all 6 roles, private isolation & real store links PASS');
+
+    // 7. Desktop Workbench HTTP routes (`handleWorkbenchRoutes`) + real git worktree + workspace isolation
+    const repoA = join(workDir, 'repo-a');
+    const repoB = join(workDir, 'repo-b');
+    mkdirSync(join(repoA, 'src'), { recursive: true });
+    mkdirSync(join(repoB, 'src'), { recursive: true });
+    writeFileSync(join(repoA, 'package.json'), JSON.stringify({ name: 'repo-a', scripts: { test: 'node -e "process.exit(0)"' } }), 'utf8');
+    writeFileSync(join(repoA, 'src', 'app.ts'), 'export const ok = true;\n', 'utf8');
+    writeFileSync(join(repoB, 'package.json'), JSON.stringify({ name: 'repo-b' }), 'utf8');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoA, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.email', 'test@agent-os-protocol.local'], { cwd: repoA, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.name', 'Test Operator'], { cwd: repoA, stdio: 'pipe' });
+    execFileSync('git', ['add', '.'], { cwd: repoA, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'init repo-a'], { cwd: repoA, stdio: 'pipe' });
+    const headShaA = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoA, encoding: 'utf8' }).trim();
+
+    let activeDir = repoA;
+    const wbMgr = new ThreadWorkbenchManager({ stateFile: join(workDir, 'wb-threads.json') });
+    const wbPub = new WorkbenchPublicationCoordinator(join(workDir, 'wb-pub.json'));
+    const desktopRetroSaved: Array<{ wfId: string; title: string }> = [];
+    const callDesktop = async (method: string, urlPath: string, bodyObj?: Record<string, unknown>, authed = true, loopbackAllowed = true) => {
+      let status = 200;
+      let respBody: any = null;
+      const req = {
+        method,
+        url: urlPath,
+        headers: { host: '127.0.0.1:4800' },
+      } as IncomingMessage;
+      const res = {
+        statusCode: 200,
+        setHeader: () => undefined,
+        end: (txt?: string) => {
+          respBody = txt ? JSON.parse(txt) : null;
+        },
+      } as unknown as ServerResponse;
+      const pathname = urlPath.split('?')[0]!;
+      const handled = await handleWorkbenchRoutes(
+        {
+          req,
+          res,
+          path: pathname,
+          url: new URL(`http://127.0.0.1:4800${urlPath}`),
+          method,
+          isAllowedLocalMutation: () => loopbackAllowed,
+          matchRoute: (pattern: string, p: string) => {
+            const pParts = pattern.split('/');
+            const aParts = p.split('/');
+            if (pParts.length !== aParts.length) return null;
+            const out: Record<string, string> = {};
+            for (let i = 0; i < pParts.length; i += 1) {
+              if (pParts[i]!.startsWith(':')) out[pParts[i]!.slice(1)] = decodeURIComponent(aParts[i]!);
+              else if (pParts[i] !== aParts[i]) return null;
+            }
+            return out;
+          },
+          parseBody: async () => bodyObj ?? {},
+          sendJson: (_r: ServerResponse, data: unknown, st = 200) => {
+            status = st;
+            respBody = data;
+          },
+        } as any,
+        {
+          manager: wbMgr,
+          publisher: wbPub,
+          getActiveWorkspaceDir: () => activeDir,
+          operator: {
+            isOperatorBrowserRequest: () => authed,
+          } as any,
+          getOperatorIdentity: () => 'desktop-operator-44',
+          getTrustedSignerKeys: () => [pubPemA],
+          persistRetrospectiveMemory: (w: DeliveryWorkflowRecord, p: RetrospectiveProposal) => {
+            desktopRetroSaved.push({ wfId: w.workflowId, title: p.title });
+            return `mem_dt_${desktopRetroSaved.length}`;
+          },
+          verifyDesktopOperationsEvidence: async (ctx: { workflow: DeliveryWorkflowRecord; targetCommitSha?: string }) => {
+            const ev = makePassingOperationsEvidence(ctx.workflow, ctx.targetCommitSha || headShaA);
+            return { targetCommitSha: ev.targetCommitSha, testRuns: ev.testRuns, ciCheck: ev.ciCheck ?? null, prStatus: ev.prStatus ?? null };
+          },
+        },
+      );
+      assert.equal(handled, true, `Desktop route ${method} ${urlPath} should be handled`);
+      return { status, body: respBody };
+    };
+
+    // Cross-origin GET refused 403 WORKBENCH_LOOPBACK_REQUIRED, and unauthenticated POST refused 403 CONTROLLER_OPERATOR_TOKEN_REQUIRED!
+    const crossOriginGet = await callDesktop('GET', '/api/workbench/workflows', undefined, true, false);
+    assert.equal(crossOriginGet.status, 403);
+    const unauthDesktopPost = await callDesktop('POST', '/api/workbench/workflows', { title: 'No op', track: 'express-fix' }, false, true);
+    assert.equal(unauthDesktopPost.status, 403);
+
+    // Wave A regression: Hosted mode MUST refuse /api/workbench/workflows with 403 WORKBENCH_HOSTED_DENIED!
+    let hostedDeniedStatus = 0;
+    let hostedDeniedBody: any = null;
+    await handleWorkbenchRoutes(
+      {
+        req: { method: 'GET', url: '/api/workbench/workflows', headers: { host: '127.0.0.1:4800' } } as IncomingMessage,
+        res: { statusCode: 200, setHeader: () => undefined, end: () => undefined } as unknown as ServerResponse,
+        path: '/api/workbench/workflows',
+        url: new URL('http://127.0.0.1:4800/api/workbench/workflows'),
+        method: 'GET',
+        isAllowedLocalMutation: () => true,
+        matchRoute: () => null,
+        parseBody: async () => ({}),
+        sendJson: (_r: ServerResponse, data: unknown, st = 200) => { hostedDeniedStatus = st; hostedDeniedBody = data; },
+      } as any,
+      {
+        manager: wbMgr,
+        publisher: wbPub,
+        getSurface: () => 'hosted',
+        getActiveWorkspaceDir: () => activeDir,
+        operator: { isOperatorBrowserRequest: () => true } as any,
+      },
+    );
+    assert.equal(hostedDeniedStatus, 403);
+    assert.equal(hostedDeniedBody?.code, 'WORKBENCH_HOSTED_DENIED');
+
+    // Brownfield preview discovers real files in repoA (never branch name)
+    const dtPrev = await callDesktop('GET', '/api/workbench/workflows/inception-preview?track=feature-bolt&title=Desktop+Flow');
+    assert.equal(dtPrev.status, 200);
+    assert.equal(dtPrev.body.preview.brownfieldGrounded, true);
+    assert.ok(dtPrev.body.preview.affectedPaths.some((p: string) => p.includes('src/app.ts') || p.includes('package.json')));
+
+    // Create workflow in repoA
+    const dtCreate = await callDesktop('POST', '/api/workbench/workflows', { title: 'Desktop Adaptive Flow', track: 'feature-bolt' });
+    assert.equal(dtCreate.status, 201);
+    const dtWf: DeliveryWorkflowRecord = dtCreate.body.workflow;
+
+    // Policy override fields rejected 400 POLICY_OVERRIDE_FORBIDDEN
+    const dtOverride = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/approve`, {
+      trustedPublicKeys: [pubPemB],
+      allowUntrustedSelfSigned: true,
+      operatorId: 'spoofed-admin',
+      decisionReceipt: makeSignedReceipt(dtWf, privPemB, pubPemB),
+    });
+    assert.equal(dtOverride.status, 400);
+    assert.equal(dtOverride.body.code, 'POLICY_OVERRIDE_FORBIDDEN');
+
+    // Workspace isolation: switch activeDir to repoB -> repoA workflow MUST be invisible!
+    activeDir = repoB;
+    const repoBList = await callDesktop('GET', '/api/workbench/workflows');
+    assert.equal(repoBList.body.workflows.length, 0, 'workspace isolation must hide repo-a workflows when active workspace is repo-b');
+    activeDir = repoA;
+
+    // Authoritative approval + real git worktree + WorkbenchThread fan-out!
+    const dtApprove = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/approve`, {
+      decisionReceipt: makeSignedReceipt(dtWf, privPemA, pubPemA, { decidedBy: 'desktop-operator-44', lobbyId: repoA }),
+    });
+    assert.equal(dtApprove.status, 200);
+    const dtFan = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/fanout`, {});
+    assert.equal(dtFan.status, 200);
+    const dtUnit = dtFan.body.workflow.units[0];
+    assert.ok(wbMgr.getThread(dtUnit.linkedThreadId), 'Desktop fanout must create REAL WorkbenchThread');
+    assert.ok(dtUnit.worktreePath && existsSync(dtUnit.worktreePath), 'Desktop fanout must create REAL git worktree');
+
+    // Caller booleans rejected on Desktop operations gate
+    const dtBool = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/operations`, {
+      testsPassed: true,
+      ciGreen: true,
+      prReady: true,
+    });
+    assert.equal(dtBool.status, 400);
+    assert.equal(dtBool.body.code, 'CALLER_BOOLEANS_FORBIDDEN');
+
+    // Complete units, pass operations gate, accept retro once into Desktop MemoryStore
+    for (const u of dtFan.body.workflow.units) {
+      const cu = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/complete-unit`, {
+        unitId: u.unitId,
+        commitSha: headShaA,
+        summary: `Verified unit ${u.unitId}`,
+      });
+      assert.equal(cu.status, 200);
+    }
+    const dtOp = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/operations`, {
+      commitSha: headShaA,
+      prNumber: 805,
+    });
+    assert.equal(dtOp.status, 200);
+    const dtRet1 = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/accept-retrospective`, {});
+    const dtRet2 = await callDesktop('POST', `/api/workbench/workflows/${dtWf.workflowId}/accept-retrospective`, {});
+    assert.equal(dtRet1.body.memoryWritten, true);
+    assert.equal(dtRet2.body.alreadyAccepted, true);
+    assert.equal(desktopRetroSaved.length, 1);
+    console.log('PASS [CI-FIXTURE] desktop-workbench-routes-worktree-isolation-and-memory: real git worktree + workspace isolation + memory idempotency PASS');
+
+    // 8. Verify Hosted & Desktop UI files have zero inline handlers (strict CSP)
+    for (const uiFile of ['apps/lobby-web/panel/hosted-plan-view.js', 'apps/lobby-web/panel/hosted-role-shell.js']) {
+      const src = readFileSync(join(process.cwd(), uiFile), 'utf8');
+      assert.equal(/\bon(?:click|change|submit)\s*=/i.test(src), false, `strict CSP violation in ${uiFile}`);
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
 
-  console.log('\nPhase 44.0.4 adaptive delivery verification: ALL PASSED.');
+  console.log('\nPhase 44.0.4/44.0.5 adaptive delivery verification: ALL PASSED.');
 }
 
 main().catch((err) => {
