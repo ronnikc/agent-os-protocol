@@ -782,6 +782,14 @@ function WorkbenchApp() {
                 sampleResult={sampleResult}
                 onRunSample={runOfflineSample}
                 onOpenWizard={() => setWizardOpen(true)}
+                onOpenProjects={() => {
+                  setWorkTab('projects');
+                  setActiveWorkspace('work');
+                }}
+                onOpenThreads={() => {
+                  setWorkTab('threads');
+                  setActiveWorkspace('work');
+                }}
                 onNavigate={destination => {
                   if (destination === 'work') setWorkTab('jobs');
                   if (destination === 'advanced') setAdvancedTab('worktree');
@@ -1442,7 +1450,22 @@ function WorkbenchApp() {
         onComplete={(res) => {
           setSampleResult(res.sampleResult);
           setWizardOpen(false);
-          setActiveWorkspace('home');
+          if (res.nextDestination === 'projects') {
+            setWorkTab('projects');
+            setActiveWorkspace('work');
+          } else if (res.nextDestination === 'threads') {
+            setWorkTab('threads');
+            setActiveWorkspace('work');
+          } else if (res.nextDestination === 'migrate') {
+            setActiveWorkspace('settings');
+          } else {
+            setActiveWorkspace('home');
+          }
+          setStatusNote(
+            res.startPath === 'project'
+              ? `Offline walkthrough complete for "${res.projectName ?? 'Project'}" (runtime: ${res.providerProfile}, Boss: ${res.projectBossMode ?? 'assigned'}, $0 spend).`
+              : `Offline walkthrough complete (${res.startPath}, runtime: ${res.providerProfile}, $0 spend).`,
+          );
           void updatePreferences({
             firstLaunchCompleted: true,
           });

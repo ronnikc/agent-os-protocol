@@ -40,6 +40,8 @@ export interface HomeViewProps {
   onRunSample: () => void;
   onOpenWizard: () => void;
   onNavigate: (ws: DesktopWorkspaceId) => void;
+  onOpenProjects?: () => void;
+  onOpenThreads?: () => void;
   onOpenPresent: () => void;
 }
 
@@ -73,6 +75,8 @@ export function HomeView({
   onRunSample,
   onOpenWizard,
   onNavigate,
+  onOpenProjects,
+  onOpenThreads,
   onOpenPresent,
 }: HomeViewProps) {
   const [runningSample, setRunningSample] = useState(false);
@@ -312,11 +316,12 @@ export function HomeView({
               <button
                 type="button"
                 className="wb-panel-alt flex min-h-[44px] w-full items-center justify-between rounded-lg border px-3 py-2 text-left hover:border-[var(--wb-accent)]"
-                onClick={() => onNavigate('settings')}
+                onClick={() => (onOpenProjects ? onOpenProjects() : onNavigate('work'))}
+                data-testid="home-open-projects-btn"
               >
                 <span>
-                  <strong className="block">Check your device</strong>
-                  <span className="wb-muted">Check your device and verify an installed model.</span>
+                  <strong className="block">Create or resume a Project</strong>
+                  <span className="wb-muted">Private Root Thread, explicit Project Boss, DAG, scoped context &amp; Forge (OFF by default).</span>
                 </span>
                 <ArrowRight size={14} aria-hidden="true" />
               </button>
@@ -325,11 +330,12 @@ export function HomeView({
               <button
                 type="button"
                 className="wb-panel-alt flex min-h-[44px] w-full items-center justify-between rounded-lg border px-3 py-2 text-left hover:border-[var(--wb-accent)]"
-                onClick={() => onNavigate('work')}
+                onClick={() => (onOpenThreads ? onOpenThreads() : onNavigate('work'))}
+                data-testid="home-open-threads-btn"
               >
                 <span>
-                  <strong className="block">Start with your own job</strong>
-                  <span className="wb-muted">Create a named agent with minimal permissions and run a custom task.</span>
+                  <strong className="block">Start a standalone Thread</strong>
+                  <span className="wb-muted">Create a single-focus thread or custom job with minimal permissions.</span>
                 </span>
                 <ArrowRight size={14} aria-hidden="true" />
               </button>
@@ -341,8 +347,8 @@ export function HomeView({
                 onClick={() => onNavigate('settings')}
               >
                 <span>
-                  <strong className="block">Moving from an older version?</strong>
-                  <span className="wb-muted">Check startup and recovery options for an existing profile.</span>
+                  <strong className="block">Check your device or import existing setup</strong>
+                  <span className="wb-muted">Verify local models, hardware profile, or run safe dry-run agent-os migrate.</span>
                 </span>
                 <ArrowRight size={14} aria-hidden="true" />
               </button>

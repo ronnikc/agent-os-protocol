@@ -20,6 +20,7 @@ export const RESOURCE_ITEMS = Object.freeze([
   { title: 'Hosted Role-Aware Panel (Guest Read-Only)', href: 'https://lobby.agent-os-protocol.com/panel/', external: true, category: 'core', tags: ['panel', 'guest', 'rbac', 'workbench'], desc: 'Role-aware hosted workbench enforcing fail-closed six-role capabilities.' },
 
   // Trust & Verifiers
+  { title: 'v7.0.0 Candidate Proof Pack (/proof-pack/)', href: '/proof-pack/', category: 'trust', tags: ['proof pack', 'projects', 'forge', 'benchmarks', 'shootout', 'migrate', 'evidence', 'v7.0.0'], desc: 'Evidence-class-labeled Project orchestration witness, redacted Forge dataset manifest, Shootout methodology & honest boundaries.' },
   { title: 'Trust, Concordium & Evidence Ledger', href: '/trust/', category: 'trust', tags: ['trust', 'concordium', 'evidence', 'proofs', 'escrow', 'pll'], desc: 'Nine separated proof dimensions and dated independent vs project-run evidence.' },
   { title: 'Air-Gapped Offline Verifier (/verify/)', href: '/verify/', category: 'trust', tags: ['verify', 'verifier', 'offline', 'webcrypto', 'ed25519', 'pq', 'ml-dsa-65', 'receipt'], desc: 'Fail-closed connect-src none browser verifier for Ed25519, ES256, and FIPS-204/205.' },
   { title: 'Concordium Mainnet Proof Pilot', href: '/mainnet-proof/', category: 'trust', tags: ['mainnet', 'concordium', 'zkp', 'age', 'identity', 'pilot'], desc: 'Read-only Mainnet zero-knowledge 18+ identity proof pilot with zero CCD spend.' },

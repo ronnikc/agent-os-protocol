@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>v7.0.0 Candidate Proof Pack — Projects, Forge &amp; Benchmarks | Agent OS Protocol</title>
+  <meta name="description" content="Inspect reproducible Project orchestration witnesses, redacted Forge dataset manifests, Shootout methodology, measured p50/p95 budgets &amp; honest limitations.">
+  <link rel="canonical" href="https://agent-os-protocol.com/proof-pack/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/proof-pack/">
+  <meta property="og:title" content="v7.0.0 Candidate Proof Pack — Projects, Forge &amp; Benchmarks | Agent OS Protocol">
+  <meta property="og:description" content="Inspect reproducible Project orchestration witnesses, redacted Forge dataset manifests, Shootout methodology, measured p50/p95 budgets &amp; honest limitations.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol v7.0.0 Candidate Proof Pack — Evidence-Labeled Projects, Forge & Measured Benchmarks">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="v7.0.0 Candidate Proof Pack — Projects, Forge &amp; Benchmarks | Agent OS Protocol">
+  <meta name="twitter:description" content="Inspect reproducible Project orchestration witnesses, redacted Forge dataset manifests, Shootout methodology &amp; honest limitations.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta name="twitter:image:alt" content="Agent OS Protocol v7.0.0 Candidate Proof Pack — Evidence-Labeled Projects, Forge & Measured Benchmarks">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Agent OS Protocol v7.0.0 Candidate Proof Pack — Projects, Controlled Forge Datasets & Measured Benchmarks",
+    "url": "https://agent-os-protocol.com/proof-pack/",
+    "description": "Reproducible, evidence-class-labeled engineering witnesses for First-Class Projects, scoped context isolation, OFF-by-default Forge project datasets, Shootout Arena methodology, and honest availability and signing boundaries.",
+    "image": "https://agent-os-protocol.com/images/og-trust.png",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "author": {
+      "@type": "Person",
+      "name": "Ronni K. Gothard Christiansen",
+      "url": "https://x.com/VikingTechGuy"
+    }
+  }
+  </script>
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Proof Pack &amp; Wallet</p>
+        <ul class="p41-menu-list">
+          <li><a href="/proof-pack/" aria-current="page">v7.0.0 Candidate Proof Pack</a></li>
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/trust/">Trust &amp; Evidence</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v7.0.0 Candidate Proof Pack</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Published Release: v6.9.0</span>
+        <span class="p41-tag amber">Pre-Release Evidence: v7.0.0 Candidate (Phase 47)</span>
+        <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
+      </div>
+      <h1 class="p38-h1">Public Proof Pack: Projects, Controlled Forge &amp; Measured Budgets</h1>
+      <p>Every capability below is backed by reproducible repository verification suites and labeled by its exact evidence class. Current published installers and SDKs remain pinned at <strong>v6.9.0</strong> until the independent <code>47.0.5</code> audit completes and the Owner authorizes the <code>v7.0.0</code> release cut.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="/verify/">Open Air-Gapped Verifier</a>
+        <a class="p41-btn-secondary" href="/trust/">9-Dimension Trust Ledger</a>
+        <a class="p41-btn-secondary" href="/download/">Download Published v6.9.0</a>
+      </div>
+    </section>
+
+    <section class="p41-section-gap" aria-labelledby="pp-evidence-classes">
+      <h2 id="pp-evidence-classes" class="p38-h2">Strict Six-Class Evidence Separation</h2>
+      <p class="p38-muted">Synthetic fixtures, browser checks, native runner builds, live provider checks, production probes, and post-release owner laptop evaluation are never conflated.</p>
+      <div class="p41-legend-grid" role="list" aria-label="Six evidence classes">
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict project-run">[CI-FIXTURE]</span>
+          <p>Deterministic repository test suites executed in CI with disposable SQLite, Git, and loopback fixtures.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict verified">[CANDIDATE-BROWSER]</span>
+          <p>Real Chromium E2E across 390x844 to 2560x1440 and 200% zoom verifying 0 console, page, or CSP errors.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict project-run">[NATIVE-CANDIDATE]</span>
+          <p>Native OS host checks (Windows AppContainer/PowerShell, Linux bwrap, macOS Seatbelt, Git worktrees, sidecar).</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict unverified">[AUTH-PROVIDER-LIVE]</span>
+          <p>Opt-in authenticated provider smoke tests (<code>AGENT_OS_LIVE_PROVIDER_SMOKE=1</code>); never fabricated in CI.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict verified">[DEPLOYED-PROBE]</span>
+          <p>Live Chromium and <code>/health</code> SHA checks against production website, Lobby/Panel, and isolated Wallet origins.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict offline">[OWNER-POST-V7]</span>
+          <p>Maintainer personal laptop evaluation (O1-O8, including local Radeon GPU training) scheduled post-v7.0.0.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="p41-section-gap p41-card" aria-labelledby="pp-project-witness">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">[CI-FIXTURE]</span>
+        <span class="p41-tag">[NATIVE-CANDIDATE]</span>
+        <span class="p41-tag">Suite: npm run verify-phase47</span>
+      </div>
+      <h2 id="pp-project-witness" class="p38-h2">1. Real-Executing Two-Project Orchestration Witness</h2>
+      <p class="p38-muted">Reproduces two concurrent private Projects sharing overlapping roster agents on SQLite v3 + Desktop CAS without cross-project leakage, confirming real Git worktree creation strictly for <code>code_repo</code> projects and zero worktrees for <code>docs_text</code> projects.</p>
+
+      <div id="pp-witness-tabs" class="p41-tablist" role="tablist" aria-label="Project workflow witness stages">
+        <button type="button" class="p41-tab" role="tab" id="pp-tab-dag" aria-selected="true" aria-controls="pp-witness-panel" data-pp-stage="dag">1. Root Thread &amp; Boss DAG</button>
+        <button type="button" class="p41-tab" role="tab" id="pp-tab-worktree" aria-selected="false" tabindex="-1" aria-controls="pp-witness-panel" data-pp-stage="worktree">2. Worktree vs Docs Separation</button>
+        <button type="button" class="p41-tab" role="tab" id="pp-tab-receipt" aria-selected="false" tabindex="-1" aria-controls="pp-witness-panel" data-pp-stage="receipt">3. Single-Use DecisionReceipt</button>
+        <button type="button" class="p41-tab" role="tab" id="pp-tab-context" aria-selected="false" tabindex="-1" aria-controls="pp-witness-panel" data-pp-stage="context">4. Scoped Context Isolation</button>
+      </div>
+
+      <article id="pp-witness-panel" class="p38-inside" role="tabpanel" aria-labelledby="pp-tab-dag" aria-live="polite">
+        <h3 id="pp-stage-title" class="p38-h3">Root Thread, Deterministic Boss Resolution &amp; Durable Outbox</h3>
+        <p id="pp-stage-desc">Creating a Project atomically provisions its private Root Thread, persists an explicit Project Boss policy (never silently falling back to a global Lobby Boss), validates the specialist Task DAG (blocking cycles, self-review, and off-roster agents), and dispatches work through a fencing-token durable outbox (<code>409 WORK_UNIT_FENCED</code> on stale completions).</p>
+        <pre id="pp-stage-code" class="p41-pre">{
+  "evidenceClass": "[CI-FIXTURE] + [NATIVE-CANDIDATE]",
+  "projects": ["proj_code_repo (private)", "proj_docs_text (private)"],
+  "bossResolution": "explicit project.boss_agent_id (zero silent Lobby Boss fallback)",
+  "outbox": { "fencingToken": 2, "staleCompletionStatus": 409, "dedupByResultId": true },
+  "mcpToolsExposed": 21,
+  "reproduce": "npm run verify-phase47"
+}</pre>
+      </article>
+
+      <div class="p41-cta-row">
+        <button type="button" class="p41-btn-secondary" data-pp-copy="npm run verify-phase47" data-pp-status-id="pp-copy-status">Copy reproduction command</button>
+        <span id="pp-copy-status" class="p38-muted" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section class="p41-section-gap p41-card" aria-labelledby="pp-forge-manifest">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">[CI-FIXTURE]</span>
+        <span class="p41-tag">Forge Default: OFF</span>
+        <span class="p41-tag">5 Separate Owner Grants</span>
+      </div>
+      <h2 id="pp-forge-manifest" class="p38-h2">2. Redacted Project -&gt; Forge Dataset Manifest Preview</h2>
+      <p class="p38-muted">Project learning is strictly OFF by default. Datasets compile exclusively from authoritative stored project records (caller-supplied raw arrays return <code>400 UNTRUSTED_CANDIDATES_FORBIDDEN</code>), exclude frontier-provider terms-restricted outputs automatically, strip secrets and hidden chain-of-thought, and freeze leak-free splits before held-out evaluation and rollback-capable local activation.</p>
+      <pre class="p41-pre">{
+  "schemaVersion": "phase47.project_forge_dataset_manifest.v1",
+  "evidenceClass": "[CI-FIXTURE] (redacted candidate preview)",
+  "projectId": "proj_redacted_example",
+  "defaultCaptureEnabled": false,
+  "grantsRequired": [
+    "project:dataset_curation",
+    "project:provider_output_reuse",
+    "project:local_adapter_training",
+    "project:dataset_export",
+    "project:eval_promotion"
+  ],
+  "exclusions": [
+    { "reason": "frontier_provider_terms_prohibited", "examples": ["anthropic", "openai", "gemini", "meta-muse", "xai-grok"] },
+    { "reason": "secret_or_hidden_cot_scrubbed", "cotTagsStripped": ["&lt;think&gt;", "&lt;thinking&gt;", "&lt;reasoning&gt;"] },
+    { "reason": "superseded_or_withdrawn_excluded", "withdrawnDiskContent": "[WITHDRAWN]" }
+  ],
+  "splits": {
+    "groupingKey": "(project_id, task_id, commit_sha)",
+    "crossSplitLeakageGuard": true,
+    "trainExamples": 24,
+    "validationExamples": 6,
+    "heldOutExamples": 6
+  },
+  "promotionPolicy": "Mandatory held-out eval + Forge Security Lab gate; 1-click rollback to baseline or previously human-activated generation"
+}</pre>
+    </section>
+
+    <section class="p41-section-gap p41-card" aria-labelledby="pp-shootout-perf">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">[CI-FIXTURE]</span>
+        <span class="p41-tag">SQLite v3 + Node Loopback</span>
+      </div>
+      <h2 id="pp-shootout-perf" class="p38-h2">3. Reproducible Shootout Methodology &amp; Measured Performance Budgets</h2>
+      <div class="p41-grid">
+        <article class="p38-inside">
+          <h3 class="p38-h3">Public-Task Shootout Arena Methodology</h3>
+          <p>Compares 2 to 6 configured providers/models on identical disposable Golden Snapshot forks (exact committed Git revision, zero mutable hardlinks, POSIX <code>+x</code> preservation). Static diff and secret scans run before stripped-env acceptance tests so test-generated files cannot mutate review digests. Contenders with failing tests are never recommended or adoptable; adoption targets a verified Git worktree/branch with atomic rollback and zero auto-merge.</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">Measured Performance Benchmarks (No Universal Latency Claims)</h3>
+          <p>Repository verification measures real cold and warm <code>p50</code>/<code>p95</code> timings, gzipped wire payloads, and process RSS across both Phase 43's <strong>25,000+ event</strong> / <strong>5,000-event</strong> lobbies (<code>npm run verify-phase43-perf-and-compat</code>) and Phase 47's <strong>6-project / 120-task DAG / 300-context-item / 600-message</strong> SQLite v3 workload (<code>npm run verify-phase47-projects-ux-and-perf</code>) with strict cursor pagination (<code>limit &lt;= 250</code>):</p>
+        </article>
+      </div>
+      <div class="p41-table-wrap p41-section-gap">
+        <table class="p41-table">
+          <caption>Measured SQLite v3 Multi-Project &amp; Desktop Onboarding Timings ([CI-FIXTURE], Windows local runner)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Operation</th>
+              <th scope="col">Cold</th>
+              <th scope="col">Warm p50</th>
+              <th scope="col">Warm p95</th>
+              <th scope="col">Wire (gz)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>POST /projects</code> (6 seeded projects)</td>
+              <td>79.50 ms</td>
+              <td>5.10 ms</td>
+              <td>18.30 ms</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td><code>GET /projects?limit=20</code></td>
+              <td>11.70 ms</td>
+              <td>1.37 ms</td>
+              <td>1.46 ms</td>
+              <td>0.9 KB</td>
+            </tr>
+            <tr>
+              <td><code>GET /projects/:id/board</code></td>
+              <td>1.50 ms</td>
+              <td>1.25 ms</td>
+              <td>1.75 ms</td>
+              <td>1.6 KB</td>
+            </tr>
+            <tr>
+              <td><code>GET /projects/:id/context?limit=25</code></td>
+              <td>3.02 ms</td>
+              <td>2.36 ms</td>
+              <td>2.62 ms</td>
+              <td>3.1 KB</td>
+            </tr>
+            <tr>
+              <td><code>GET /projects/:id/context?q=...</code></td>
+              <td>2.06 ms</td>
+              <td>2.13 ms</td>
+              <td>2.57 ms</td>
+              <td>3.1 KB</td>
+            </tr>
+            <tr>
+              <td>Desktop sidecar boot + preferences + hardware probe (HTTP 200)</td>
+              <td>4500.90 ms</td>
+              <td>1.13 ms</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="p41-section-gap p41-card" aria-labelledby="pp-limitations">
+      <div class="p41-meta-row">
+        <span class="p41-tag amber">Honest Availability &amp; Boundaries</span>
+      </div>
+      <h2 id="pp-limitations" class="p38-h2">4. Availability, Code Signing &amp; OS Confinement Matrix</h2>
+      <div class="p41-grid">
+        <article class="p38-inside">
+          <h3 class="p38-h3">Release &amp; Code Signing Status</h3>
+          <p>Published downloads remain pinned to <strong>v6.9.0</strong> with verified <code>SHA256SUMS.txt</code>. <strong>SignPath Foundation declined</strong> Windows OSS signing (no reapplication pending); a single eligible public-trust Windows Authenticode publisher certificate covering both projects is under evaluation without selecting or purchasing a CA yet. Apple Developer Program notarization and Microsoft Store MSIX remain separate tracks. The hardened <code>E47-07</code> release pipeline supports zero-secret unsigned/ad-hoc dry runs and fail-closed cryptographic verification once certificates are provisioned.</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">OS Sandbox &amp; Wrapper Boundaries</h3>
+          <p>Local command confinement uses Linux <code>bwrap</code>, macOS Seatbelt, and Windows AppContainer + Job Objects (failing closed when genuine OS confinement is unavailable; never silently substituting WSL or containers). External CLI wrapping (<code>agent-os wrap</code>) enforces MCP gateway approvals and live kill-switch process-tree termination while honestly noting that uninstrumented in-memory third-party libraries remain outside tool-boundary interception.</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">Deferred &amp; Unshipped Scope</h3>
+          <p>Draft PRs <code>#647</code> (x402 v6 delivery-recovery conformance) and <code>#781</code> (Fizzl Pay Testnet integration) remain in draft and are not advertised as shipped capabilities. Maintainer physical laptop evaluation (<code>O1</code>-<code>O8</code>, including AMD Radeon local GPU training) executes strictly post-<code>v7.0.0</code> under <code>[OWNER-POST-V7]</code>.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="p41-section-gap p41-card" aria-labelledby="pp-migrate">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">5-Minute Safe Migration</span>
+        <span class="p41-tag">Dry-Run First · Reversible</span>
+      </div>
+      <h2 id="pp-migrate" class="p38-h2">5. Migrate from Existing Agent Harnesses in 5 Minutes</h2>
+      <p class="p38-muted">Import existing rules, skills, agents, and MCP definitions from Cursor, Claude Code, Codex, or Gemini configurations with deterministic collision disambiguation, full non-truncated diff previews, automatic secret scrubbing, disabled-by-default imported commands/MCP, and intervening-edit-protected rollback.</p>
+      <pre class="p41-pre"># 1. Preview every detected rule, skill, agent &amp; scrubbed MCP entry (zero writes)
+node bin/agent-os.mjs migrate --dry-run
+
+# 2. Apply with explicit conflict policy after reviewing full diffs
+node bin/agent-os.mjs migrate --apply --on-conflict rename
+
+# 3. Roll back safely (protects intervening manual edits)
+node bin/agent-os.mjs migrate --rollback</pre>
+      <div class="p41-cta-row">
+        <button type="button" class="p41-btn-secondary" data-pp-copy="node bin/agent-os.mjs migrate --dry-run" data-pp-status-id="pp-migrate-copy-status">Copy dry-run command</button>
+        <a class="p41-btn-secondary" href="/quickstart/">Full Developer Quickstart</a>
+        <span id="pp-migrate-copy-status" class="p38-muted" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/proof-pack/" aria-current="page">Proof Pack</a>
+        <a href="/trust/">Trust</a>
+        <a href="/verify/">Verifier</a>
+        <a href="/wallet/">Wallet</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <span>Apache-2.0 open source · Browse only · $0 default · Copyright © 2026 R Digital</span>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="22" height="22">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/proof-pack/proof-pack.js"></script>
+</body>
+</html>
