@@ -168,11 +168,11 @@ function Parse-CustomSignArgv([string]$FilePath) {
 
 $resolvedSignFiles = @()
 if ($Targets -and $Targets.Count -gt 0) {
-  $resolvedSignFiles = Resolve-TargetList -Patterns $Targets -Label 'sign'
+  $resolvedSignFiles = @(Resolve-TargetList -Patterns $Targets -Label 'sign')
 }
 $resolvedVerifyOnlyFiles = @()
 if ($VerifyOnlyTargets -and $VerifyOnlyTargets.Count -gt 0) {
-  $resolvedVerifyOnlyFiles = Resolve-TargetList -Patterns $VerifyOnlyTargets -Label 'verify-only'
+  $resolvedVerifyOnlyFiles = @(Resolve-TargetList -Patterns $VerifyOnlyTargets -Label 'verify-only')
 }
 if (($resolvedSignFiles.Count + $resolvedVerifyOnlyFiles.Count) -eq 0) {
   throw "No target files specified via -Targets or -VerifyOnlyTargets."
@@ -234,6 +234,10 @@ if ($Provider -eq 'none' -or $DryRun.IsPresent) {
   exit 0
 }
 
+if ([string]::IsNullOrWhiteSpace($ExpectedPublisher) -and [string]::IsNullOrWhiteSpace($ExpectedThumbprint)) {
+  throw 'Set WINDOWS_EXPECTED_PUBLISHER or WINDOWS_EXPECTED_THUMBPRINT to verify the signing identity.'
+}
+
 $signTool = Find-SignTool
 if (-not $signTool) {
   throw "signtool.exe is required for provider '$Provider' and cryptographic post-signing verification, but was not found on PATH or Windows 10 SDK."
@@ -263,7 +267,7 @@ try {
 
     # Mandatory cryptographic post-signing verification gate:
     # 1. signtool verify /pa /all /v /tw (Default Authenticode policy + all signatures + RFC 3161 timestamp warning=error)
-    & $signTool verify /pa /all /v /tw $FilePath
+    & $signTool verify /pa /all /v /tw $FilePath | Out-Host
     $verifyExit = $LASTEXITCODE
 
     # 2. PowerShell Get-AuthenticodeSignature Status == Valid + timestamp + publisher identity match

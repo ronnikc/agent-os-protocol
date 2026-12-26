@@ -12,6 +12,10 @@ name: Release Desktop App (Win / Mac / Linux)
 
 on:
   workflow_call:
+    outputs:
+      feed_sha256:
+        description: SHA-256 of the verified updater feed
+        value: ${{ jobs.publish-manifests.outputs.feed_sha256 }}
     inputs:
       ref:
         description: 'Commit SHA to build (validated by the caller)'
@@ -29,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build installers & manifests only (true skips the SLSA attestation; nothing is ever published from here)'
+        description: 'Standalone builds require true. Use publish-sdk.yml with a validated tag to sign.'
         required: false
         default: true
         type: boolean
@@ -41,6 +45,9 @@ permissions:
 
 jobs:
   build-installers:
+    environment: ${{ inputs.dry_run == false && inputs.ref != '' && 'release-signing' || 'desktop-build' }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -63,9 +70,38 @@ jobs:
             artifact_name: desktop-installer-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
+      # Only a validated invocation of the release workflow supplies a commit
+      # and version. A standalone dispatch is always an unsigned build.
+      - name: Validate desktop build mode before checkout
+        if: inputs.dry_run == false
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ inputs.ref }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && -n "$RELEASE_VERSION" ]] || {
+            echo "::error::Signed builds require a validated release tag. Use publish-sdk.yml." >&2
+            exit 1
+          }
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/v$RELEASE_VERSION" && "$GITHUB_SHA" == "$RELEASE_SHA" ]]
+          else
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main && "$DISPATCH_TAG" == "v$RELEASE_VERSION" ]]
+          fi
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+      - name: Use the dispatch workflow's verification tools for historical tags
+        if: inputs.ref != '' && inputs.ref != github.sha
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git restore --source="$GITHUB_SHA" --worktree -- scripts/release/sign-windows-authenticode.ps1 scripts/release/verify-macos-signing.sh
+
 
       - uses: actions/setup-node@v7
         with:
@@ -102,44 +138,46 @@ jobs:
         env:
           # Signing secrets are STRICTLY gated on inputs.dry_run == false so dry-run builds
           # never execute live Apple notarization, Windows Authenticode, or updater signing.
-          APPLE_CERTIFICATE: ${{ inputs.dry_run == false && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ inputs.dry_run == false && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ inputs.dry_run == false && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ inputs.dry_run == false && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ inputs.dry_run == false && secrets.APPLE_APP_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.dry_run == false && secrets.APPLE_TEAM_ID || '' }}
-          APPLE_API_KEY: ${{ inputs.dry_run == false && secrets.APPLE_API_KEY || '' }}
-          APPLE_API_ISSUER: ${{ inputs.dry_run == false && secrets.APPLE_API_ISSUER || '' }}
-          APPLE_API_KEY_PATH: ${{ inputs.dry_run == false && secrets.APPLE_API_KEY_PATH || '' }}
+          APPLE_CERTIFICATE: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_APP_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_API_KEY: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_ISSUER: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY_P8_BASE64: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_API_KEY_P8_BASE64 || '' }}
+          APPLE_API_KEY_PATH: ${{ inputs.dry_run == false && matrix.os == 'macos-latest' && secrets.APPLE_API_KEY_PATH || '' }}
           # Optional drop-in Windows Authenticode signing inputs (SignPath declined; pluggable publisher-cert/custom signtool)
           WINDOWS_SIGNING_PROVIDER: ${{ inputs.dry_run == false && (vars.WINDOWS_SIGNING_PROVIDER || 'none') || 'none' }}
           WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
           WINDOWS_EXPECTED_PUBLISHER: ${{ vars.WINDOWS_EXPECTED_PUBLISHER }}
           WINDOWS_EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_EXPECTED_THUMBPRINT }}
-          WINDOWS_CERT_PFX_BASE64: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_PFX_BASE64 || '' }}
-          WINDOWS_CERT_PASSWORD: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_PASSWORD || '' }}
-          WINDOWS_CERT_SHA1: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_SHA1 || '' }}
-          WINDOWS_CERT_SUBJECT: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_SUBJECT || '' }}
-          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_CSP || '' }}
-          WINDOWS_CUSTOM_SIGN_COMMAND: ${{ inputs.dry_run == false && secrets.WINDOWS_CUSTOM_SIGN_COMMAND || '' }}
-          WINDOWS_CUSTOM_SIGN_ARGV_JSON: ${{ inputs.dry_run == false && secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON || '' }}
+          WINDOWS_CERT_PFX_BASE64: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_PFX_BASE64 || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_PASSWORD || '' }}
+          WINDOWS_CERT_SHA1: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_SHA1 || '' }}
+          WINDOWS_CERT_SUBJECT: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_SUBJECT || '' }}
+          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_CSP || '' }}
+          WINDOWS_CUSTOM_SIGN_COMMAND: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CUSTOM_SIGN_COMMAND || '' }}
+          WINDOWS_CUSTOM_SIGN_ARGV_JSON: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
-          EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
           # Required for headless Linux AppImage bundling on Ubuntu 24.04 GitHub Actions runners
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
           set -euo pipefail
-          # Refuse non-dry-run manual workflow_dispatch from non-main feature branches
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Non-dry-run workflow_dispatch is only permitted from main or tag-driven publish-sdk.yml." >&2
-            exit 1
-          fi
           if [ "$DRY_RUN" = "true" ] || [ -z "${APPLE_CERTIFICATE:-}" ]; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+          elif [ -n "${APPLE_API_KEY_P8_BASE64:-}" ]; then
+            # Hosted runners do not have an App Store Connect key preinstalled.
+            APPLE_API_KEY_PATH="$(mktemp "$RUNNER_TEMP/aos-notary-key.XXXXXX")"
+            export APPLE_API_KEY_PATH
+            trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+            printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY_PATH"
+            CLEANUP_API_KEY="$APPLE_API_KEY_PATH"
           fi
+          unset APPLE_API_KEY_P8_BASE64
           if [ "$DRY_RUN" = "true" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             unset TAURI_SIGNING_PRIVATE_KEY
           fi
@@ -158,7 +196,8 @@ jobs:
               const path = require("node:path");
               const script = path.resolve("../../scripts/release/sign-windows-authenticode.ps1").replace(/\\/g, "/");
               const report = path.resolve("../../signing-reports/tauri-sign-hook.json").replace(/\\/g, "/");
-              const cmd = `pwsh -NoProfile -ExecutionPolicy Bypass -File "${script}" -Targets %1 -ReportPath "${report}" -RequireSigning`;
+              const cmd = { cmd: "pwsh", args: ["-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", script, "-Targets", "%1", "-ReportPath", report, "-RequireSigning"] };
               process.stdout.write(JSON.stringify({ bundle: { windows: { signCommand: cmd } } }));
             ')
             npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$SIGN_CFG"
@@ -233,6 +272,7 @@ jobs:
               KC_PATH="$TMP_DIR/aos-dmg-sign.keychain-db"
               KC_PASS=$(openssl rand -hex 24)
               cleanup_kc() {
+                if [ -n "${CLEANUP_API_KEY:-}" ]; then rm -f "$CLEANUP_API_KEY"; fi
                 security delete-keychain "$KC_PATH" >/dev/null 2>&1 || true
                 rm -rf "$TMP_DIR"
               }
@@ -263,7 +303,7 @@ jobs:
           WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
           WINDOWS_EXPECTED_PUBLISHER: ${{ vars.WINDOWS_EXPECTED_PUBLISHER }}
           WINDOWS_EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_EXPECTED_THUMBPRINT }}
-          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_CSP || '' }}
+          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_CSP || '' }}
           AGENT_OS_REQUIRE_RELEASE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
           AGENT_OS_REQUIRE_WINDOWS_SIGNING: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -344,12 +384,23 @@ jobs:
           overwrite: true
 
   publish-manifests:
+    outputs:
+      feed_sha256: ${{ steps.manifests.outputs.feed_sha256 }}
+    environment: ${{ inputs.dry_run == false && inputs.ref != '' && 'release-signing' || 'desktop-build' }}
     needs: build-installers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+      - name: Use the dispatch workflow's verification tools for historical tags
+        if: inputs.ref != '' && inputs.ref != github.sha
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git restore --source="$GITHUB_SHA" --worktree -- scripts/release/verify-desktop-assets.mjs scripts/release/release-plan.mjs
+
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -419,7 +470,7 @@ jobs:
             if (isDryRun) {
               lines.push("- **Run mode**: `dry_run=true` — signing secrets intentionally omitted; artifacts are unsigned / ad-hoc.");
             } else if (verifiedCount === expectedFiles.length && process.env.MISSING_COUNT === "0") {
-              lines.push("- **Summary**: All signing keys and cryptographic post-signing checks passed across Windows + macOS (arm64 & x64).");
+              lines.push("- **Summary**: Windows and both macOS installers passed verification. Updater keys are configured separately.");
             }
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
             if (failedReports > 0) {
@@ -447,7 +498,8 @@ jobs:
             exit 1
           fi
 
-      - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
+      - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & latest.json
+        id: manifests
         env:
           AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ inputs.dry_run == false && secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM || '' }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -461,6 +513,8 @@ jobs:
             --repo "${{ github.repository }}" \
             --artifacts-dir collected-artifacts \
             --out-dir release-manifests
+          node scripts/release/verify-desktop-assets.mjs "$VERSION" collected-artifacts release-manifests/SHA256SUMS.txt signing-reports
+          echo "feed_sha256=$(sha256sum release-manifests/latest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - name: Generate CycloneDX 1.5 SBOM (agent-os-sbom.cdx.json)
         run: node scripts/generate-sbom.mjs --out release-manifests/agent-os-sbom.cdx.json

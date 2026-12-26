@@ -64,6 +64,8 @@ else
 fi
 DMG_BASENAME=$(basename "$DMG_PATH")
 CODESIGN_OK="false"
+DMG_CODESIGN_OK="false"
+SIDECAR_FOUND="false"
 HARDENED_RUNTIME_OK="false"
 DEVELOPER_ID_AUTH_OK="false"
 EMBEDDED_MACHO_OK="false"
@@ -97,6 +99,9 @@ if [[ "$DEVELOPER_ID_EXPECTED" = "true" ]]; then
       while IFS= read -r -d '' bin; do
         if file -b "$bin" | grep -q 'Mach-O'; then
           MACHO_FOUND=$((MACHO_FOUND + 1))
+          if [[ "$bin" == "$APP_PATH/Contents/MacOS/agent-os-node" ]]; then
+            SIDECAR_FOUND="true"
+          fi
           BIN_INFO=$(codesign -dv --verbose=4 "$bin" 2>&1 || true)
           if ! grep -Eq 'flags=.*runtime' <<< "$BIN_INFO" || ! grep -Eq 'Authority=Developer ID Application:' <<< "$BIN_INFO"; then
             echo "ERROR: Embedded Mach-O lacks Developer ID or Hardened Runtime: $bin" >&2
@@ -106,7 +111,7 @@ if [[ "$DEVELOPER_ID_EXPECTED" = "true" ]]; then
       done < <(find "$APP_PATH/Contents" -type f -print0)
     fi
     EMBEDDED_MACHO_COUNT="$MACHO_FOUND"
-    if [[ "$MACHO_FOUND" -gt 0 && "$ALL_MACHO_OK" = "true" ]]; then
+    if [[ "$SIDECAR_FOUND" = "true" && "$MACHO_FOUND" -ge 2 && "$ALL_MACHO_OK" = "true" ]]; then
       EMBEDDED_MACHO_OK="true"
     fi
     if xcrun stapler validate "$APP_PATH"; then
@@ -116,13 +121,16 @@ if [[ "$DEVELOPER_ID_EXPECTED" = "true" ]]; then
       SPCTL_APP_OK="true"
     fi
   fi
+  if codesign --verify --strict --verbose=2 "$DMG_PATH"; then
+    DMG_CODESIGN_OK="true"
+  fi
   if xcrun stapler validate "$DMG_PATH"; then
     STAPLER_DMG_OK="true"
   fi
   if spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"; then
     SPCTL_DMG_OK="true"
   fi
-  if [[ "$CODESIGN_OK" = "true" && "$HARDENED_RUNTIME_OK" = "true" && "$DEVELOPER_ID_AUTH_OK" = "true" && "$EMBEDDED_MACHO_OK" = "true" && "$STAPLER_APP_OK" = "true" && "$SPCTL_APP_OK" = "true" && "$STAPLER_DMG_OK" = "true" && "$SPCTL_DMG_OK" = "true" ]]; then
+  if [[ "$DMG_CODESIGN_OK" = "true" && "$CODESIGN_OK" = "true" && "$HARDENED_RUNTIME_OK" = "true" && "$DEVELOPER_ID_AUTH_OK" = "true" && "$EMBEDDED_MACHO_OK" = "true" && "$STAPLER_APP_OK" = "true" && "$SPCTL_APP_OK" = "true" && "$STAPLER_DMG_OK" = "true" && "$SPCTL_DMG_OK" = "true" ]]; then
     VERIFIED="true"
     MODE="developer-id-notarized"
   else
@@ -149,6 +157,8 @@ STAPLER_DMG_OK="$STAPLER_DMG_OK" \
 DMG_BASENAME="$DMG_BASENAME" \
 DMG_SHA256="$DMG_SHA256" \
 CODESIGN_OK="$CODESIGN_OK" \
+DMG_CODESIGN_OK="$DMG_CODESIGN_OK" \
+SIDECAR_FOUND="$SIDECAR_FOUND" \
 HARDENED_RUNTIME_OK="$HARDENED_RUNTIME_OK" \
 DEVELOPER_ID_AUTH_OK="$DEVELOPER_ID_AUTH_OK" \
 EMBEDDED_MACHO_OK="$EMBEDDED_MACHO_OK" \
@@ -171,6 +181,8 @@ node -e '
     embeddedMachoCount: Number(process.env.EMBEDDED_MACHO_COUNT || 0),
     checks: {
       codesignDeepStrict: b("CODESIGN_OK"),
+      dmgSignature: b("DMG_CODESIGN_OK"),
+      nodeSidecar: b("SIDECAR_FOUND"),
       hardenedRuntime: b("HARDENED_RUNTIME_OK"),
       developerIdAuthority: b("DEVELOPER_ID_AUTH_OK"),
       embeddedMachoHardenedRuntime: b("EMBEDDED_MACHO_OK"),

@@ -56,6 +56,7 @@ concurrency:
 jobs:
   plan:
     name: Plan (validate tag, decide latest)
+    environment: ${{ (github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.tag != '' && inputs.dry_run == 'false')) && 'release-signing' || 'desktop-build' }}
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
@@ -80,6 +81,10 @@ jobs:
           if [ "$EVENT" = "push" ]; then
             node scripts/release/release-plan.mjs plan --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
           elif [ -n "$INPUT_TAG" ] && [ "$DRY_RUN" = "false" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Dispatch a real publication from main with the existing tag." >&2
+              exit 1
+            fi
             node scripts/release/release-plan.mjs plan --tag "$INPUT_TAG" --sha "$INPUT_SHA" --github-output "$GITHUB_OUTPUT"
           elif [ -n "$INPUT_TAG" ]; then
             # Validate the tag, then downgrade to a build-only run of its commit.
@@ -102,12 +107,17 @@ jobs:
           REQUIRE_ALL: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true' }}
           REQUIRE_WINDOWS: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING == 'true' }}
           HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
-          HAS_NOTARIZATION: ${{ (secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') || (secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_KEY_PATH != '') }}
+          HAS_NOTARIZATION: ${{ (secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') || (secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && (secrets.APPLE_API_KEY_P8_BASE64 != '' || secrets.APPLE_API_KEY_PATH != '')) }}
+          HAS_WINDOWS_IDENTITY: ${{ vars.WINDOWS_EXPECTED_PUBLISHER != '' || vars.WINDOWS_EXPECTED_THUMBPRINT != '' }}
           HAS_WINDOWS_SIGNING: ${{ (vars.WINDOWS_SIGNING_PROVIDER == 'publisher-cert-signtool' && (secrets.WINDOWS_CERT_PFX_BASE64 != '' || secrets.WINDOWS_CERT_SHA1 != '' || secrets.WINDOWS_CERT_SUBJECT != '')) || (vars.WINDOWS_SIGNING_PROVIDER == 'custom-signtool' && (secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON != '' || secrets.WINDOWS_CUSTOM_SIGN_COMMAND != '')) }}
           HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
           HAS_MANIFEST_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
         run: |
           set -euo pipefail
+          if [ "$HAS_WINDOWS_IDENTITY" != true ]; then
+            echo "::error::Configure WINDOWS_EXPECTED_PUBLISHER or WINDOWS_EXPECTED_THUMBPRINT before requiring signed releases."
+            exit 1
+          fi
           if [ "$REQUIRE_WINDOWS" = true ] && [ "$HAS_WINDOWS_SIGNING" != true ]; then
             echo "::error::AGENT_OS_REQUIRE_WINDOWS_SIGNING=true requires WINDOWS_SIGNING_PROVIDER and corresponding signing credentials before publication."
             exit 1
@@ -121,8 +131,9 @@ jobs:
             fi
           fi
 
+  # No registry writes until verified installers and manifests are staged.
   publish-sdks:
-    needs: plan
+    needs: [plan, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -169,7 +180,7 @@ jobs:
           NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
         run: |
           if [ "${NPM_TRUSTED_PUBLISHING:-}" != "true" ] && [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 6 SDK .tgz tarballs are attached to the GitHub Release)."
+            echo "Neither vars.NPM_TRUSTED_PUBLISHING=true (OIDC) nor secrets.NPM_TOKEN is configured — skipping npm publish (all 7 SDK .tgz tarballs are attached to the GitHub Release)."
             exit 0
           fi
           if [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
@@ -214,7 +225,7 @@ jobs:
     # PyPI Trusted Publishing (OIDC) for agent-os-bridge — no API token. The trusted (or pending)
     # publisher on pypi.org must match: owner ronnikc, repo agent-os-protocol, workflow
     # publish-sdk.yml, environment blank. Do not add an `environment:` key to this job.
-    needs: plan
+    needs: [plan, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -254,7 +265,7 @@ jobs:
     # `.crate` is STAGED for the release owner (github-release), which attaches it whether this
     # job finishes before or after the others, and it is published to crates.io when
     # `secrets.CARGO_REGISTRY_TOKEN` is configured.
-    needs: plan
+    needs: [plan, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -318,7 +329,7 @@ jobs:
   github-release:
     name: GitHub Release (single owner)
     # Waits for EVERY producer, so the job order of the producers cannot change the result.
-    needs: [plan, publish-sdks, publish-rust, desktop]
+    needs: [plan, publish-sdks, publish-python, publish-rust, desktop]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -349,7 +360,7 @@ jobs:
         run: node scripts/release/release-plan.mjs publish --tag "$TAG" --dir release-upload --latest "$LATEST"
 
   lobby-image:
-    needs: plan
+    needs: [plan, desktop]
     if: needs.plan.outputs.publish == 'true'
     permissions:
       contents: read
@@ -360,7 +371,7 @@ jobs:
       sha: ${{ needs.plan.outputs.sha }}
 
   identity-bridge-image:
-    needs: plan
+    needs: [plan, desktop]
     if: needs.plan.outputs.publish == 'true'
     permissions:
       contents: read
@@ -405,18 +416,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.plan.outputs.tag }}
+          STAGED_FEED_SHA: ${{ needs.desktop.outputs.feed_sha256 }}
         run: |
           set -euo pipefail
           mkdir -p verify-dl
           gh release download "$TAG" --repo "$GH_REPO" --dir verify-dl \
-            --pattern 'SHA256SUMS.txt' \
+            --pattern 'SHA256SUMS.txt' --pattern 'latest.json' \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb'
-          LINE_COUNT=$(grep -cE '^[0-9a-f]{64}  ' verify-dl/SHA256SUMS.txt || true)
-          if [ "$LINE_COUNT" -lt 6 ]; then
-            echo "::error::SHA256SUMS.txt must contain at least 6 verified desktop installer hashes (found: $LINE_COUNT)." >&2
-            exit 1
-          fi
-          (cd verify-dl && sha256sum -c SHA256SUMS.txt)
+          node scripts/release/verify-desktop-assets.mjs "${TAG#v}" verify-dl verify-dl/SHA256SUMS.txt
           rm -rf verify-dl
 
       - name: Log in to GitHub Container Registry (GHCR)
