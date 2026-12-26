@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 47 / Sprint 47.0.0 (WP-B) — Hosted Project Orchestration, DAG, Outbox & Scoped Request Routes.
+ *
+ * Mounted under `/api/v1/agent-lobby/lobbies/:lobbyId/projects/:projectId/*`:
+ * - `GET  /board`                         — unified Project board (Root, Children, DAG, Outbox, Requests, Completion readiness)
+ * - `GET/POST /plan`                      — read/save validated Project DAG plan
+ * - `POST /dispatch`                      — idempotent durable outbox dispatch (atomic child Thread + Task + optional worktree)
+ * - `POST /outbox/:opId/report`           — fenced worker progress/evidence/review reporting (`409 WORK_UNIT_FENCED`)
+ * - `POST /outbox/:opId/control`          — reassign / pause / resume / cancel / quota_exhausted / skip_disposition
+ * - `POST /requests`                      — create project-scoped Request with bound `terms_digest`
+ * - `POST /requests/:reqId/triage`        — Boss coordination triage vs. Human-only single-use DecisionReceipt decision
+ * - `POST /reconcile`                     — crash / restart / external PR-drift reconciliation
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import {
+  assertNoSecretMaterial,
+  computeProjectApprovalTermsDigest,
+  evaluateProjectCompletionReadiness,
+  normalizeLobbyThread,
+  redactOutboxForBoard,
+  resolveProjectEffectiveBoss,
+  type DecisionReceipt,
+  type LobbyEventType,
+  type LobbyRequestCategory,
+  type LobbySession,
+  type ProjectPlanNode,
+} from '@agent-os-protocol/protocol-core';
+import { ProjectStoreError, type LobbyStore } from '../store.js';
+import {
+  controlProjectOutboxUnit,
+  dispatchProjectWorkUnit,
+  ProjectOrchestrationError,
+  reconcileProjectOutboxState,
+  reportProjectOutboxResult,
+  saveValidatedProjectPlan,
+  triageScopedProjectRequest,
+  type ProjectDispatchHooks,
+} from '../hosted/project-orchestrator.js';
+import {
+  resolveAndAuthorizeProjectScope,
+  type ProjectScopeResolverContext,
+} from './project-scope.js';
+
+export interface ProjectOrchestrationRouteDeps {
+  path: string;
+  url: URL;
+  req: IncomingMessage;
+  store: LobbyStore;
+  scopedLobby: LobbySession | undefined;
+  isVerifiedPlatformAdminReq: boolean;
+  verifiedAdminIdentity: string | null;
+  sessionIdentity: (lobbyId: string) => string | null;
+  isLobbyManager: (store: LobbyStore, lobbyId: string, identity: string) => Promise<boolean>;
+  readBody: (req: IncomingMessage, maxBytes?: number) => Promise<Record<string, any>>;
+  json: (data: unknown, status?: number) => void;
+  recordEvent: (lobbyId: string, type: LobbyEventType, actorId: string, detail?: Record<string, unknown>) => Promise<void>;
+  /** Authoritative server-side trusted signer keys for human-only DecisionReceipts (NEVER from request body). */
+  getTrustedSignerKeys: (lobbyId: string) => Promise<string[]> | string[];
+  getRevokedSignerIds?: (lobbyId: string) => ReadonlySet<string>;
+  dispatchHooks?: ProjectDispatchHooks;
+}
+
+function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void {
+  if (err instanceof ProjectOrchestrationError) {
+    json({ error: err.message, code: err.code, ...err.details }, err.status);
+    return;
+  }
+  if (err instanceof ProjectStoreError) {
+    json({ error: err.message, code: err.code }, err.status);
+    return;
+  }
+  json({ error: err instanceof Error ? err.message : String(err), code: 'PROJECT_ORCHESTRATION_ERROR' }, 500);
+}
+
+export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
+  const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
+  const match = path.match(
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage))?)?$/,
+  );
+  if (!match) return false;
+
+  const lobbyId = decodeURIComponent(match[1]!);
+  const projectId = decodeURIComponent(match[2]!);
+  const section = match[3]!;
+  const itemId = match[4] ? decodeURIComponent(match[4]) : undefined;
+  const subAction = match[5];
+
+  const scopeCtx: ProjectScopeResolverContext = {
+    store,
+    scopedLobby,
+    isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+    verifiedAdminIdentity: deps.verifiedAdminIdentity,
+    sessionIdentity: deps.sessionIdentity,
+    isLobbyManager: deps.isLobbyManager,
+  };
+
+  // ── GET /board ──
+  if (section === 'board' && !itemId && req.method === 'GET') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
+    if (!scope.ok) {
+      json({ error: scope.error, code: scope.code }, scope.status);
+      return true;
+    }
+    if (scope.redacted) {
+      json({ error: 'Project board details are private to authorized project members.', code: 'PROJECT_BOARD_PRIVATE' }, 403);
+      return true;
+    }
+    const [plan, outbox, allRooms, allTasks, allRequests] = await Promise.all([
+      store.getProjectPlan(lobbyId, projectId),
+      store.listProjectOutbox(lobbyId, projectId),
+      store.listRooms(lobbyId),
+      store.listTasks(lobbyId),
+      store.listLobbyRequests(lobbyId),
+    ]);
+    const threads = allRooms
+      .filter((r) => r.project_id === projectId)
+      .map((r) => normalizeLobbyThread(r, scope.lobby.visibility));
+    const rootThread = threads.find((t) => t.thread_id === scope.project.root_thread_id) ?? null;
+    const childThreads = threads.filter((t) => t.thread_role === 'project_child');
+    const tasks = allTasks.filter((t) => t.project_id === projectId);
+    const requests = allRequests.filter((r) => r.project_id === projectId);
+    const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending').map((r) => r.request_id);
+    const completionReadiness = evaluateProjectCompletionReadiness({
+      outboxRecords: outbox,
+      pendingRequestIds: pendingReqIds,
+      planNodes: plan?.nodes ?? null,
+    });
+    const effectiveBoss = rootThread ? resolveProjectEffectiveBoss(rootThread, scope.project) : null;
+
+    json({
+      project: scope.project,
+      effective_boss: effectiveBoss,
+      root_thread: rootThread,
+      child_threads: childThreads,
+      plan: plan ?? null,
+      // C1: Never leak fencing lease_token on read-only board views!
+      outbox: outbox.map((o) => redactOutboxForBoard(o)),
+      tasks,
+      requests,
+      completion_readiness: completionReadiness,
+      continuation_boundary: 'hosted_server_side',
+    });
+    return true;
+  }
+
+  // ── GET / POST /plan ──
+  if (section === 'plan' && !itemId) {
+    if (req.method === 'GET') {
+      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
+      if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+      if (scope.redacted) { json({ error: 'Project plan is private.', code: 'PROJECT_PLAN_PRIVATE' }, 403); return true; }
+      const plan = await store.getProjectPlan(lobbyId, projectId);
+      json({ plan: plan ?? null });
+      return true;
+    }
+    if (req.method === 'POST') {
+      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
+      if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+      const body = await readBody(req);
+      try {
+        const res = await saveValidatedProjectPlan(store, scope.project, {
+          actorId: scope.actor.identity ?? 'platform-admin',
+          goal: typeof body.goal === 'string' ? body.goal : undefined,
+          deliveryWorkflowTrack: body.delivery_workflow_track ?? null,
+          nodes: Array.isArray(body.nodes) ? (body.nodes as ProjectPlanNode[]) : [],
+          projectLocalOnly: body.local_only === true,
+          maxBudgetUsd: typeof body.max_budget_usd === 'number' ? body.max_budget_usd : undefined,
+        });
+        await recordEvent(lobbyId, 'project_updated', scope.actor.identity ?? 'platform-admin', {
+          project_id: projectId,
+          plan_id: res.plan.plan_id,
+          plan_revision: res.plan.plan_revision,
+          node_count: res.plan.nodes.length,
+        });
+        json({ plan: res.plan, topological_order: res.topologicalOrder }, 201);
+      } catch (err) {
+        sendOrchErr(err, json);
+      }
+      return true;
+    }
+    json({ error: 'method not allowed' }, 405);
+    return true;
+  }
+
+  // ── POST /dispatch ──
+  if (section === 'dispatch' && !itemId && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const res = await dispatchProjectWorkUnit(store, scope.project, {
+        actorId: scope.actor.identity ?? 'platform-admin',
+        idempotencyKey: String(body.idempotency_key ?? ''),
+        node: body.node as ProjectPlanNode,
+        repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
+        contextSnapshotDigest: typeof body.context_snapshot_digest === 'string' ? body.context_snapshot_digest : null,
+        contextRevision: typeof body.context_revision === 'number' ? body.context_revision : null,
+        hooks: deps.dispatchHooks,
+      });
+      json(
+        {
+          outbox: res.outbox,
+          task: res.task,
+          child_thread: res.childThread,
+          replayed: res.replayed,
+          ...(res.blockingRequest ? { blocking_request: res.blockingRequest } : {}),
+        },
+        res.replayed ? 200 : 201,
+      );
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /outbox/:opId/report ──
+  if (section === 'outbox' && itemId && subAction === 'report' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const existingOutbox = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!existingOutbox) {
+      json({ error: `Outbox operation "${itemId}" not found.`, code: 'OUTBOX_NOT_FOUND' }, 404);
+      return true;
+    }
+    // C1: Enforce child-thread ACL before accepting reports
+    const threadScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      threadId: existingOutbox.child_thread_id,
+      action: 'write',
+    });
+    if (!threadScope.ok) { json({ error: threadScope.error, code: threadScope.code }, threadScope.status); return true; }
+    const body = await readBody(req);
+    // C1: Non-manager callers cannot spoof an arbitrary actor_agent_id; only project managers/owners or matching authenticated principal may submit
+    const callerIdentity = scope.actor.identity ?? '';
+    const requestedAgentId = typeof body.actor_agent_id === 'string' && body.actor_agent_id.trim() ? body.actor_agent_id.trim() : callerIdentity;
+    if (!scope.isProjectManager && requestedAgentId !== callerIdentity) {
+      json(
+        {
+          error: 'Only project managers/runtime controllers may report on behalf of another agent_id; caller identity mismatch.',
+          code: 'ACTOR_SPOOFING_FORBIDDEN',
+        },
+        403,
+      );
+      return true;
+    }
+    try {
+      const res = await reportProjectOutboxResult(store, scope.project, {
+        operationId: itemId,
+        expectedAssignmentRevision: Number(body.assignment_revision),
+        leaseToken: String(body.lease_token ?? ''),
+        actorAgentId: requestedAgentId,
+        status: body.status,
+        resultId: String(body.result_id ?? ''),
+        summary: String(body.summary ?? ''),
+        outputDigest: typeof body.output_digest === 'string' ? body.output_digest : undefined,
+        verifiedTestsPassed: typeof body.verified_tests_passed === 'boolean' ? body.verified_tests_passed : undefined,
+        testCommand: typeof body.test_command === 'string' ? body.test_command : undefined,
+        commitSha: typeof body.commit_sha === 'string' ? body.commit_sha : undefined,
+        prUrl: typeof body.pr_url === 'string' ? body.pr_url : undefined,
+        ciStatus: body.ci_status,
+        artifactRefs: Array.isArray(body.artifact_refs) ? body.artifact_refs.map(String) : undefined,
+        reviewVerdict: body.review_verdict,
+        errorMessage: typeof body.error_message === 'string' ? body.error_message : undefined,
+        hooks: deps.dispatchHooks,
+      });
+      json({
+        outbox: res.outbox,
+        deduplicated: res.deduplicated,
+        promoted_operation_ids: res.promotedOperationIds,
+      });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /outbox/:opId/control ──
+  if (section === 'outbox' && itemId && subAction === 'control' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const updated = await controlProjectOutboxUnit(store, scope.project, {
+        operationId: itemId,
+        action: body.action,
+        expectedAssignmentRevision: Number(body.expected_assignment_revision),
+        nextAssigneeAgentId: typeof body.next_assignee_agent_id === 'string' ? body.next_assignee_agent_id : undefined,
+        nextBillingMode: body.next_billing_mode,
+        nextProviderProfile: typeof body.next_provider_profile === 'string' ? body.next_provider_profile : undefined,
+        explicitBillingSwitchApproved: body.explicit_billing_switch_approved === true,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+        hooks: deps.dispatchHooks,
+      });
+      json({ outbox: updated });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /requests (create scoped request) ──
+  if (section === 'requests' && !itemId && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    if (scope.project.status === 'archived') {
+      json({ error: `Project "${projectId}" is archived.`, code: 'PROJECT_ARCHIVED' }, 409);
+      return true;
+    }
+    const body = await readBody(req);
+    try {
+      assertNoSecretMaterial(body, 'project_request');
+    } catch (err) {
+      json({ error: err instanceof Error ? err.message : 'Secret material forbidden.', code: 'SECRET_MATERIAL_FORBIDDEN' }, 400);
+      return true;
+    }
+    const reqId = `preq_${randomUUID().slice(0, 10)}`;
+    const category = String(body.category ?? 'clarification').trim() as LobbyRequestCategory;
+    const threadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : scope.project.root_thread_id;
+    // M4.1: Validate thread_id, task_id, and operation_id tuples belong strictly to this project!
+    const roomCheck = await store.getRoom(lobbyId, threadId);
+    if (!roomCheck || roomCheck.project_id !== projectId) {
+      json({ error: `Thread "${threadId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
+      return true;
+    }
+    const taskId = typeof body.task_id === 'string' ? body.task_id.trim() : '';
+    if (taskId) {
+      const tCheck = await store.getTask(lobbyId, taskId);
+      if (!tCheck || tCheck.project_id !== projectId) {
+        json({ error: `Task "${taskId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
+        return true;
+      }
+    }
+    const opId = typeof body.operation_id === 'string' ? body.operation_id.trim() : '';
+    if (opId) {
+      const oCheck = await store.getProjectOutbox(lobbyId, projectId, opId);
+      if (!oCheck) {
+        json({ error: `Operation "${opId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
+        return true;
+      }
+    }
+    const reqAgentId = typeof body.agent_id === 'string' && body.agent_id.trim() ? body.agent_id.trim() : (scope.actor.identity ?? 'member');
+    if (
+      typeof body.agent_id === 'string'
+      && body.agent_id.trim()
+      && !scope.isProjectManager
+      && body.agent_id.trim() !== scope.actor.identity
+    ) {
+      json({ error: 'Cannot forge another agent_id on project request.', code: 'ACTOR_SPOOFING_FORBIDDEN' }, 403);
+      return true;
+    }
+    const opDigest = createHash('sha256')
+      .update(JSON.stringify({ opId, taskId, category, title: body.title ?? '', terms: body.terms ?? null }))
+      .digest('hex');
+    const termsDigest = computeProjectApprovalTermsDigest({
+      lobby_id: lobbyId,
+      project_id: projectId,
+      thread_id: threadId,
+      task_id: taskId,
+      request_id: reqId,
+      category,
+      project_revision: scope.project.revision,
+      operation_digest: opDigest,
+    });
+    const now = new Date().toISOString();
+    const created = await store.createLobbyRequest({
+      request_id: reqId,
+      agent_id: reqAgentId,
+      agent_display_name: typeof body.agent_display_name === 'string' ? body.agent_display_name : reqAgentId,
+      category,
+      title: String(body.title ?? 'Project request').slice(0, 200),
+      description: String(body.description ?? '').slice(0, 2000),
+      status: 'pending',
+      project_id: projectId,
+      root_thread_id: scope.project.root_thread_id,
+      ...(threadId !== scope.project.root_thread_id ? { child_thread_id: threadId } : {}),
+      terms_digest: termsDigest,
+      context: {
+        lobby_id: lobbyId,
+        project_id: projectId,
+        room_id: threadId,
+        task_id: taskId,
+        operation_id: opId,
+        operation_digest: opDigest,
+        project_revision: scope.project.revision,
+      },
+      created_at: now,
+      updated_at: now,
+    });
+    json({ request: created, terms_digest: termsDigest }, 201);
+    return true;
+  }
+
+  // ── POST /requests/:reqId/triage ──
+  if (section === 'requests' && itemId && subAction === 'triage' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      requestId: itemId,
+      action: 'write',
+    });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const body = await readBody(req);
+    const actorKind = body.actor_kind === 'boss' ? 'boss' : 'human';
+    if (actorKind === 'human' && !scope.isProjectManager) {
+      json({ error: 'Project manager or Lobby owner authority required for human request decisions.', code: 'PROJECT_MANAGER_REQUIRED' }, 403);
+      return true;
+    }
+    // H1.1: Non-Boss/non-manager members cannot impersonate Project Boss on triage!
+    if (actorKind === 'boss') {
+      if (!scope.project.boss_agent_id) {
+        json({ error: 'Project has no appointed Boss for boss triage.', code: 'NO_PROJECT_BOSS' }, 403);
+        return true;
+      }
+      const callerIsBossOrMgr = scope.isProjectManager || scope.actor.identity === scope.project.boss_agent_id;
+      if (!callerIsBossOrMgr) {
+        json({ error: 'Only the appointed Project Boss or Project manager may perform boss triage.', code: 'BOSS_AUTHORITY_REQUIRED' }, 403);
+        return true;
+      }
+    }
+    try {
+      const trustedKeys = await deps.getTrustedSignerKeys(lobbyId);
+      const res = await triageScopedProjectRequest(store, scope.project, {
+        requestId: itemId,
+        actorKind,
+        actorId: scope.actor.identity ?? 'platform-admin',
+        decision: body.decision,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+        bulkApproveAll: body.approve_all === true || body.bulk === true,
+        receipt: (body.decision_receipt ?? null) as DecisionReceipt | null,
+        trustedPublicKeysPem: trustedKeys,
+        revokedSignerIds: deps.getRevokedSignerIds?.(lobbyId),
+        hooks: deps.dispatchHooks,
+      });
+      json({ request: res.request, resumed_operation_id: res.resumedOperationId });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /reconcile ──
+  if (section === 'reconcile' && !itemId && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const res = await reconcileProjectOutboxState(store, scope.project, {
+        activeRuntimeSessionIds: Array.isArray(body.active_runtime_session_ids)
+          ? new Set(body.active_runtime_session_ids.map(String))
+          : undefined,
+        externalPrStates: body.external_pr_states && typeof body.external_pr_states === 'object' ? body.external_pr_states : undefined,
+        hooks: deps.dispatchHooks,
+      });
+      json({ ok: true, ...res });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  return false;
+}

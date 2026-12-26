@@ -23,6 +23,8 @@ import {
   type LobbySession,
   type LobbyTask,
   type LobbyThread,
+  type ProjectOutboxRecord,
+  type ProjectPlanSpec,
   type ProjectRecord,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -505,8 +507,20 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     }
     const idemRows = this.db.prepare('SELECT lobby_id, scope, idempotency_key, resource_id, created_at FROM project_idempotency_keys').all();
     for (const row of idemRows) {
-      const k = `${String(row.lobby_id)}::${String(row.scope)}::${String(row.idempotency_key)}`;
-      this.projectIdempotency.set(k, { projectId: String(row.resource_id), createdAt: String(row.created_at) });
+      const scope = String(row.scope);
+      if (scope === 'receipt') {
+        this.projectConsumedReceipts.add(`${String(row.lobby_id)}::${String(row.idempotency_key)}`);
+      } else {
+        const k = `${String(row.lobby_id)}::${scope}::${String(row.idempotency_key)}`;
+        this.projectIdempotency.set(k, { projectId: String(row.resource_id), createdAt: String(row.created_at) });
+      }
+    }
+    const outboxRows = this.db.prepare('SELECT payload FROM project_dispatch_outbox ORDER BY updated_at ASC').all();
+    for (const row of outboxRows) {
+      try {
+        const rec = JSON.parse(String(row.payload)) as ProjectOutboxRecord;
+        this.projectOutbox.set(rec.operation_id, rec);
+      } catch {}
     }
     const roomRows = this.db.prepare('SELECT lobby_id, room_id, payload FROM project_rooms').all();
     for (const row of roomRows) {
@@ -917,6 +931,156 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       } catch {
         // ignore rollback error
       }
+      throw err;
+    }
+  }
+
+  override async createProjectOutboxAtomic(
+    rec: ProjectOutboxRecord,
+  ): Promise<{ record: ProjectOutboxRecord; replayed: boolean }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT payload FROM project_dispatch_outbox WHERE lobby_id = ? AND project_id = ? AND idempotency_key = ?')
+        .get(rec.lobby_id, rec.project_id, rec.idempotency_key);
+      if (existing && typeof existing.payload === 'string') {
+        const parsed = JSON.parse(existing.payload) as ProjectOutboxRecord;
+        this.projectOutbox.set(parsed.operation_id, parsed);
+        this.db.exec('COMMIT');
+        return { record: structuredClone(parsed), replayed: true };
+      }
+      const clone = structuredClone(rec);
+      this.db
+        .prepare(
+          `INSERT INTO project_dispatch_outbox(
+            operation_id, idempotency_key, lobby_id, project_id, task_id, work_unit_id,
+            attempt_id, assignment_revision, status, updated_at, payload
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          clone.operation_id,
+          clone.idempotency_key,
+          clone.lobby_id,
+          clone.project_id,
+          clone.task_id,
+          clone.work_unit_id,
+          clone.attempt_id,
+          clone.assignment_revision,
+          clone.status,
+          clone.updated_at,
+          JSON.stringify(clone),
+        );
+      this.projectOutbox.set(clone.operation_id, structuredClone(clone));
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        this.projectOutbox.delete(clone.operation_id);
+        throw commitErr;
+      }
+      return { record: structuredClone(clone), replayed: false };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async updateProjectOutboxCas(
+    lobbyId: string,
+    projectId: string,
+    operationId: string,
+    expectedAssignmentRevision: number,
+    updater: (current: ProjectOutboxRecord) => ProjectOutboxRecord,
+  ): Promise<ProjectOutboxRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload, assignment_revision FROM project_dispatch_outbox WHERE operation_id = ? AND lobby_id = ? AND project_id = ?')
+        .get(operationId, lobbyId, projectId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new ProjectStoreError('OUTBOX_NOT_FOUND', `Outbox operation "${operationId}" not found.`, 404);
+      }
+      const current = JSON.parse(row.payload) as ProjectOutboxRecord;
+      if (Number(row.assignment_revision) !== expectedAssignmentRevision || current.assignment_revision !== expectedAssignmentRevision) {
+        throw new ProjectStoreError(
+          'WORK_UNIT_FENCED',
+          `Stale assignment_revision ${expectedAssignmentRevision}; current revision is ${current.assignment_revision}.`,
+          409,
+        );
+      }
+      const next = structuredClone(updater(structuredClone(current)));
+      next.operation_id = current.operation_id;
+      next.lobby_id = current.lobby_id;
+      next.project_id = current.project_id;
+      next.updated_at = new Date().toISOString();
+      const upd = this.db
+        .prepare(
+          `UPDATE project_dispatch_outbox
+           SET attempt_id = ?, assignment_revision = ?, status = ?, updated_at = ?, payload = ?
+           WHERE operation_id = ? AND lobby_id = ? AND project_id = ? AND assignment_revision = ?`,
+        )
+        .run(
+          next.attempt_id,
+          next.assignment_revision,
+          next.status,
+          next.updated_at,
+          JSON.stringify(next),
+          operationId,
+          lobbyId,
+          projectId,
+          expectedAssignmentRevision,
+        );
+      if (Number(upd?.changes ?? 0) !== 1) {
+        throw new ProjectStoreError('WORK_UNIT_FENCED', `Concurrent CAS fence conflict updating "${operationId}".`, 409);
+      }
+      const prev = this.projectOutbox.get(operationId);
+      this.projectOutbox.set(operationId, structuredClone(next));
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        if (prev) this.projectOutbox.set(operationId, prev);
+        throw commitErr;
+      }
+      return structuredClone(next);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async consumeProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const key = `${lobbyId}::${digest}`;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const hit = this.db
+        .prepare('SELECT 1 FROM project_idempotency_keys WHERE lobby_id = ? AND scope = ? AND idempotency_key = ?')
+        .get(lobbyId, 'receipt', digest);
+      if (hit) {
+        this.projectConsumedReceipts.add(key);
+        this.db.exec('COMMIT');
+        return false;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO project_idempotency_keys(lobby_id, scope, idempotency_key, resource_id, created_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(lobbyId, 'receipt', digest, digest, new Date().toISOString(), JSON.stringify({ consumed: true }));
+      this.projectConsumedReceipts.add(key);
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        this.projectConsumedReceipts.delete(key);
+        throw commitErr;
+      }
+      return true;
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
       throw err;
     }
   }

@@ -741,6 +741,7 @@ export async function handleWorkbenchRoutes(
         getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
         operator: deps.operator,
         getOperatorIdentity: deps.getOperatorIdentity,
+        getTrustedSignerKeys: deps.getTrustedSignerKeys,
         onEvent: deps.onEvent,
       })
     ) {

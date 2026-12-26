@@ -57,3 +57,5 @@ export * from './job-services-runtime.js';
 export * from './routes/job-services-routes.js';
 export * from './routes/project-scope.js';
 export * from './routes/project-routes.js';
+export * from './hosted/project-orchestrator.js';
+export * from './routes/project-orchestration-routes.js';

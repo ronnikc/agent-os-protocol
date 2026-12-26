@@ -20,6 +20,7 @@ import {
   assertNoSecretMaterial,
   clampProjectConcurrencyLimits,
   DEFAULT_ROOM_ID,
+  evaluateProjectCompletionReadiness,
   isProjectMemberRole,
   isProjectStatus,
   isProjectVisibility,
@@ -568,6 +569,34 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       return true;
     }
     const actorId = scope.actor.identity ?? 'platform-admin';
+    // Phase 47 WP-B2: Strict Project Completion Gate before transitioning to 'completed' (including undispatched required plan nodes)
+    if (action === 'complete') {
+      const [outboxRecords, lobbyReqs, savedPlan] = await Promise.all([
+        store.listProjectOutbox(lobbyId, projectId),
+        store.listLobbyRequests(lobbyId),
+        store.getProjectPlan(lobbyId, projectId),
+      ]);
+      const pendingProjectReqs = lobbyReqs
+        .filter((r) => r.project_id === projectId && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .map((r) => r.request_id);
+      const readiness = evaluateProjectCompletionReadiness({
+        outboxRecords,
+        pendingRequestIds: pendingProjectReqs,
+        planNodes: savedPlan?.nodes ?? null,
+      });
+      if (!readiness.ready) {
+        json(
+          {
+            error: readiness.reason ?? 'Project has unverified work units or unresolved requests.',
+            code: 'PROJECT_COMPLETION_BLOCKED',
+            blocking_work_units: readiness.blocking_work_units,
+            blocking_requests: readiness.blocking_requests,
+          },
+          409,
+        );
+        return true;
+      }
+    }
     try {
       const updated = await store.updateProjectCas(lobbyId, projectId, expectedRevision, (cur) => {
         if (cur.status === 'archived' && action !== 'archive') {

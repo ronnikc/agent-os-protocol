@@ -27,6 +27,13 @@ import {
   renderThreadsWorkspace,
 } from './hosted-threads-view.js';
 import {
+  exportProjectBoundedJson,
+  openDispatchProjectUnitDialog,
+  openNewProjectChildThreadDialog,
+  openNewProjectDialog,
+  renderProjectsWorkspace,
+} from './hosted-projects-view.js';
+import {
   openNewMemoryDialog,
   openNewPhaseDialog,
   previewBranchSync,
@@ -111,7 +118,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
 /** Safe modern bookmark normalization (zero classic agent-os-panel fallback). */
 export function normalizePanelSection(section) {
   const s = String(section || 'overview').toLowerCase();
-  if (s === 'messages') return 'threads';
+  if (s === 'messages' || s === 'projects') return 'threads';
   if (s === 'tasks') return 'plan';
   if (s === 'requests') return 'approvals';
   if (s === 'apps') return 'integrations';
@@ -435,7 +442,40 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'threads':
     case 'messages': {
-      return loadThreadWorkspace(get, load, base, threadCtx);
+      const threadsMode = threadCtx.threadsMode || 'threads';
+      if (threadsMode === 'projects') {
+        const q = threadCtx.projectSearch ? `&q=${encodeURIComponent(threadCtx.projectSearch)}` : '';
+        const [projRes, agents] = await Promise.all([
+          softGet(get, base + 'projects?limit=50' + q, { projects: [] }),
+          load('roster', 'agents'),
+        ]);
+        const projects = Array.isArray(projRes?.projects) ? projRes.projects : [];
+        const activeProjectId =
+          threadCtx.activeProjectId && projects.some((p) => p.project_id === threadCtx.activeProjectId)
+            ? threadCtx.activeProjectId
+            : (projects[0]?.project_id || null);
+        const activeProject = projects.find((p) => p.project_id === activeProjectId) || null;
+        const [boardRes, rootMsgRes] = await Promise.all([
+          activeProjectId && !activeProject?.redacted
+            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/board', null)
+            : null,
+          activeProject?.root_thread_id && !activeProject?.redacted
+            ? softGet(get, base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100', { messages: [] })
+            : { messages: [] },
+        ]);
+        return {
+          threadsMode: 'projects',
+          projects,
+          activeProjectId,
+          activeProjectBoard: boardRes || null,
+          projectRootMessages: Array.isArray(rootMsgRes?.messages) ? rootMsgRes.messages : [],
+          projectSubView: threadCtx.projectSubView || 'root',
+          projectSearch: threadCtx.projectSearch || '',
+          agents,
+        };
+      }
+      const ws = await loadThreadWorkspace(get, load, base, threadCtx);
+      return { ...ws, threadsMode: 'threads' };
     }
     case 'agents': {
       const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes] = await Promise.all([
@@ -698,8 +738,22 @@ function renderSection(m) {
         ${tasks.slice(0, 5).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}
       `;
     case 'threads':
-    case 'messages':
-      return renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } });
+    case 'messages': {
+      const tMode = m.threadsMode === 'projects' ? 'projects' : 'threads';
+      const modeTabs = [
+        ['projects', 'Projects'],
+        ['threads', 'All Threads'],
+      ]
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="p43-subtab${tMode === id ? ' is-active' : ''}" data-action="threads-mode" data-mode="${id}" aria-pressed="${tMode === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+        )
+        .join('');
+      const modeHeader = `<div class="p43-subtabs" role="tablist" aria-label="Projects and Threads switcher">${modeTabs}</div>`;
+      return modeHeader + (tMode === 'projects'
+        ? renderProjectsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } })
+        : renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } }));
+    }
     case 'agents': {
       const sub = m.agentsSubTab || 'roster';
       const tabsHtml = [
@@ -1319,6 +1373,10 @@ export async function initHostedRolePanelShell(readSession) {
   let revision = 0;
   let legacyNoticeDismissed = false;
   let activeThreadIdState = 'general';
+  let threadsModeState = 'threads';
+  let activeProjectIdState = null;
+  let projectSubViewState = 'root';
+  let projectSearchState = '';
   let threadStatusFilterState = 'all';
   let threadSearchState = '';
   let threadSubViewState = 'messages';
@@ -1359,6 +1417,36 @@ export async function initHostedRolePanelShell(readSession) {
   }
 
   root.addEventListener('submit', (event) => {
+    const projRootForm = event.target.closest('form[data-project-root-composer]');
+    if (projRootForm && model) {
+      event.preventDefault();
+      const targetThreadId = projRootForm.getAttribute('data-thread-id') || '';
+      const submitBtn = projRootForm.querySelector('[type="submit"]');
+      const errEl = projRootForm.querySelector('[data-composer-err]');
+      if (!targetThreadId || !submitBtn || submitBtn.disabled) return;
+      const content = String(new FormData(projRootForm).get('content') || '').trim();
+      if (!content) {
+        if (errEl) errEl.textContent = 'Enter a message before sending.';
+        return;
+      }
+      if (errEl) errEl.textContent = '';
+      submitBtn.disabled = true;
+      const idemKey = `ui-proj-root-${targetThreadId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      void request(
+        model.base + 'threads/' + encodeURIComponent(targetThreadId) + '/messages',
+        model.session,
+        AbortSignal.timeout(12000),
+        { content, to_agent_id: 'all', message_type: 'chat', idempotency_key: idemKey },
+        'POST',
+      )
+        .then(() => refresh('Posted update to Project Root Thread.'))
+        .catch((err) => {
+          submitBtn.disabled = false;
+          if ([401, 403].includes(err.status)) return accessChanged(model.session);
+          if (errEl) errEl.textContent = err.serverError || err.message || 'Could not post to Project Root Thread.';
+        });
+      return;
+    }
     const threadForm = event.target.closest('form[data-thread-composer]');
     if (threadForm && model) {
       event.preventDefault();
@@ -2131,6 +2219,135 @@ export async function initHostedRolePanelShell(readSession) {
       navigate(pathFor(model.room.lobby_id, 'agents', model.route.returnTo));
       return;
     }
+    if (model && action === 'threads-mode') {
+      threadsModeState = btn.getAttribute('data-mode') === 'projects' ? 'projects' : 'threads';
+      void refresh();
+      return;
+    }
+    if (model && action === 'select-project') {
+      const pid = btn.getAttribute('data-project-id');
+      if (pid) {
+        activeProjectIdState = pid;
+        projectSubViewState = 'root';
+        void refresh();
+      }
+      return;
+    }
+    if (model && action === 'project-subview') {
+      projectSubViewState = btn.getAttribute('data-subview') || 'root';
+      void refresh();
+      return;
+    }
+    if (model && action === 'new-project') {
+      openNewProjectDialog(
+        root,
+        model,
+        request,
+        (created) => {
+          if (created?.project_id) activeProjectIdState = created.project_id;
+          threadsModeState = 'projects';
+          void refresh(created ? `Created project "${created.name}".` : 'Project created.');
+        },
+        accessChanged,
+      );
+      return;
+    }
+    if (model && action === 'project-lifecycle') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const lifecycle = btn.getAttribute('data-lifecycle') || '';
+      const rev = Number(btn.getAttribute('data-rev') || '1');
+      if (pid && lifecycle) {
+        btn.disabled = true;
+        void request(
+          model.base + 'projects/' + encodeURIComponent(pid) + '/lifecycle',
+          model.session,
+          AbortSignal.timeout(12000),
+          { action: lifecycle, expected_revision: rev },
+          'POST',
+        )
+          .then(() => refresh(`Project transitioned (${lifecycle}).`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Project transition blocked.'));
+      }
+      return;
+    }
+    if (model && action === 'project-export') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      if (pid) {
+        btn.disabled = true;
+        void exportProjectBoundedJson(model, pid, request)
+          .then(() => refresh(`Exported bounded Project ${pid} JSON.`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not export project.'));
+      }
+      return;
+    }
+    if (model && action === 'project-dispatch-unit') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
+      if (proj) {
+        openDispatchProjectUnitDialog(
+          root,
+          model,
+          proj,
+          request,
+          (outbox) => void refresh(outbox ? `Dispatched work unit "${outbox.work_unit_id}".` : 'Work unit dispatched.'),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'project-reconcile') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      if (pid) {
+        btn.disabled = true;
+        void request(model.base + 'projects/' + encodeURIComponent(pid) + '/reconcile', model.session, AbortSignal.timeout(12000), {}, 'POST')
+          .then((res) => refresh(`Reconciled project outbox (${res?.scanned ?? 0} unit(s) scanned).`))
+          .catch((err) => refresh(err.serverError || err.message || 'Could not reconcile project outbox.'));
+      }
+      return;
+    }
+    if (model && action === 'project-new-child-thread') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
+      if (proj) {
+        openNewProjectChildThreadDialog(
+          root,
+          model,
+          proj,
+          request,
+          (created) => void refresh(created ? `Created child thread "${created.title || created.thread_id}".` : 'Child thread created.'),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'project-triage-request') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const reqId = btn.getAttribute('data-request-id') || '';
+      const decision = btn.getAttribute('data-decision') || '';
+      if (pid && reqId && decision) {
+        btn.disabled = true;
+        void request(
+          model.base + 'projects/' + encodeURIComponent(pid) + '/requests/' + encodeURIComponent(reqId) + '/triage',
+          model.session,
+          AbortSignal.timeout(12000),
+          { actor_kind: 'human', decision },
+          'POST',
+        )
+          .then(() => refresh(`Project request ${reqId} marked ${decision}.`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not triage request.'));
+      }
+      return;
+    }
+    if (model && action === 'open-project-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      if (tid) {
+        activeThreadIdState = tid;
+        threadsModeState = 'threads';
+        threadSubViewState = 'messages';
+        void refresh();
+      }
+      return;
+    }
     if (model && action === 'select-thread') {
       const tid = btn.getAttribute('data-thread-id');
       if (tid) {
@@ -2455,6 +2672,7 @@ export async function initHostedRolePanelShell(readSession) {
       return;
     }
     if (el.matches('[data-thread-search]')) threadSearchState = el.value;
+    else if (el.matches('[data-project-search]')) projectSearchState = el.value;
     else if (el.matches('[data-memory-search]')) memorySearchState = el.value;
     else return;
     clearTimeout(searchTimer);
@@ -2468,6 +2686,7 @@ export async function initHostedRolePanelShell(readSession) {
     const focused = document.activeElement;
     const restoreSearch = root.contains(focused) &&
       (focused.matches('[data-thread-search]') ? '[data-thread-search]' :
+       focused.matches('[data-project-search]') ? '[data-project-search]' :
        focused.matches('[data-memory-search]') ? '[data-memory-search]' : null);
     const caret = restoreSearch ? focused.selectionStart : null;
     const seq = ++revision;
@@ -2476,6 +2695,7 @@ export async function initHostedRolePanelShell(readSession) {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 12000);
     const route = parseSafePanelRoute(location);
+    if (route.section === 'projects') threadsModeState = 'projects';
     route.section = normalizePanelSection(route.section);
     let session = readSession();
     if (session?.token !== draftOwner) drafts.clear();
@@ -2540,6 +2760,10 @@ export async function initHostedRolePanelShell(readSession) {
       const load = async (path, key = path) => hostedCollection(await authedGet(base + path), key);
       const [data, pendingRows] = await Promise.all([
         dataFor(tab, load, authedGet, base, permissions, role, {
+          threadsMode: threadsModeState,
+          activeProjectId: activeProjectIdState,
+          projectSubView: projectSubViewState,
+          projectSearch: projectSearchState,
           activeThreadId: activeThreadIdState,
           statusFilter: threadStatusFilterState,
           search: threadSearchState,
@@ -2565,6 +2789,7 @@ export async function initHostedRolePanelShell(readSession) {
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
       if (data?.activeThreadId) activeThreadIdState = data.activeThreadId;
+      if (data?.activeProjectId) activeProjectIdState = data.activeProjectId;
       model = { ...data, caps, room, route, role, session, permissions, link, tab, base, pendingCount };
       const title =
         role === 'invited'
