@@ -55,6 +55,17 @@ export async function resolveLobbyWatercoolerAccess(store: LobbyStore, q: Waterc
   if (q.roomId !== DEFAULT_ROOM_ID) {
     const room = await store.getRoom(q.lobbyId, q.roomId);
     if (!room) return false;
+    if (room.project_id) {
+      const project = await store.getProject(q.lobbyId, room.project_id);
+      if (!project) return false;
+      if (q.action === 'publish' && project.status === 'archived') return false;
+      if (!manager) {
+        if (!member || READ_ONLY_ROLES.has(member.role) || member.role === 'guest' as string) return false;
+        const pm = project.members.find((m) => m.principalId === q.memberId);
+        if (!pm || pm.status !== 'active') return false;
+        if (q.action === 'publish' && pm.role === 'viewer') return false;
+      }
+    }
     if (!manager && !roomAdmits(room, q.memberId, member?.role)) return false;
   }
   if (q.action === 'publish' && !manager && member && READ_ONLY_ROLES.has(member.role)) return false;

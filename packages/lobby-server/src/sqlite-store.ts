@@ -10,27 +10,37 @@
  * metadata, hosted controls, and marketplace transactions persist atomically inside SQLite WAL.
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import {
   DEFAULT_ROOM_ID,
+  normalizeLobbyThread,
   type LobbyEvent,
   type LobbyMessage,
   type LobbyRequest,
+  type LobbyRoom,
   type LobbyTask,
+  type LobbyThread,
+  type ProjectRecord,
 } from '@agent-os-protocol/protocol-core';
 import {
   CONFLICT_ROOM_PREFIX,
   InMemoryLobbyStore,
+  ProjectStoreError,
   resolveCanonicalMessageThreadId,
   type LobbyStore,
   type ThreadMessagePageResult,
   type ThreadMessageStats,
 } from './store.js';
 
+interface SqliteRunResult {
+  changes?: number;
+  lastInsertRowid?: number | bigint;
+}
+
 interface SqliteStatementLike {
-  run(...params: unknown[]): unknown;
+  run(...params: unknown[]): SqliteRunResult;
   get(...params: unknown[]): Record<string, unknown> | undefined;
   all(...params: unknown[]): Array<Record<string, unknown>>;
 }
@@ -50,10 +60,13 @@ function openDatabaseSync(dbPath: string): DatabaseSyncLike {
 
 export class SqliteLobbyStore extends InMemoryLobbyStore {
   private readonly db: DatabaseSyncLike;
+  private readonly dbPath: string;
   private closed = false;
+  private lastPreV3BackupPath: string | null = null;
 
   constructor(dbPath: string) {
     super(dbPath, true);
+    this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -125,7 +138,159 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         detected_at TEXT NOT NULL
       );
     `);
+    this.migrateToSchemaV3();
     this.loadFromSqlite();
+  }
+
+  getLastPreV3BackupPath(): string | null {
+    return this.lastPreV3BackupPath;
+  }
+
+  getStoredSchemaVersion(): number {
+    if (this.closed) return 3;
+    const row = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('schema_version');
+    if (!row || typeof row.json !== 'string') return 2;
+    const parsed = Number.parseInt(row.json, 10);
+    return Number.isFinite(parsed) ? parsed : 2;
+  }
+
+  private hasTableColumn(tableName: string, columnName: string): boolean {
+    const rows = this.db.prepare(`PRAGMA table_info(${tableName})`).all();
+    return rows.some((r) => String(r.name ?? '') === columnName);
+  }
+
+  /**
+   * Transactional SQLite Schema v2 -> v3 migration (Phase 47 / Sprint 47.0.0 WP-A3):
+   * - Creates a timestamped pre-migration backup (`<dbPath>.pre-v3-<ts>.bak`) whenever an
+   *   existing pre-v3 database contains prior state.
+   * - Atomically creates normalized `projects`, `project_members`, `project_rooms`,
+   *   `project_context_items`, `project_dispatch_outbox`, and `project_idempotency_keys`
+   *   tables plus nullable indexed project columns on `tasks` and `lobby_requests`.
+   */
+  private migrateToSchemaV3(): void {
+    const currentVer = this.getStoredSchemaVersion();
+    const hasExistingState = Boolean(
+      this.db.prepare('SELECT 1 AS ok FROM kv_snapshots WHERE key = ? LIMIT 1').get('state') ||
+      this.db.prepare('SELECT 1 AS ok FROM messages LIMIT 1').get() ||
+      this.db.prepare('SELECT 1 AS ok FROM tasks LIMIT 1').get(),
+    );
+
+    if (currentVer < 3 && hasExistingState && this.dbPath !== ':memory:' && existsSync(this.dbPath)) {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {
+        // best effort checkpoint before snapshot backup
+      }
+      const backupPath = `${this.dbPath}.pre-v3-${Date.now()}.bak`;
+      copyFileSync(this.dbPath, backupPath);
+      this.lastPreV3BackupPath = backupPath;
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          project_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          visibility TEXT NOT NULL DEFAULT 'private',
+          status TEXT NOT NULL DEFAULT 'active',
+          revision INTEGER NOT NULL DEFAULT 1,
+          root_thread_id TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_projects_lobby_status ON projects(lobby_id, status);
+        CREATE INDEX IF NOT EXISTS idx_projects_lobby_visibility ON projects(lobby_id, visibility);
+
+        CREATE TABLE IF NOT EXISTS project_members (
+          project_id TEXT NOT NULL,
+          lobby_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          status TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (project_id, principal_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_members_lobby_principal ON project_members(lobby_id, principal_id);
+
+        CREATE TABLE IF NOT EXISTS project_rooms (
+          lobby_id TEXT NOT NULL,
+          room_id TEXT NOT NULL,
+          project_id TEXT,
+          parent_thread_id TEXT,
+          thread_role TEXT NOT NULL DEFAULT 'standalone',
+          thread_depth INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, room_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_rooms_lobby_project ON project_rooms(lobby_id, project_id);
+
+        CREATE TABLE IF NOT EXISTS project_context_items (
+          item_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          lobby_id TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          tier TEXT NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 1,
+          withdrawn_at TEXT,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_context_lobby_proj_scope ON project_context_items(lobby_id, project_id, scope);
+
+        CREATE TABLE IF NOT EXISTS project_dispatch_outbox (
+          operation_id TEXT PRIMARY KEY,
+          idempotency_key TEXT NOT NULL,
+          lobby_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          task_id TEXT NOT NULL,
+          work_unit_id TEXT NOT NULL,
+          attempt_id TEXT NOT NULL,
+          assignment_revision INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          UNIQUE (lobby_id, project_id, idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_outbox_lobby_proj_task ON project_dispatch_outbox(lobby_id, project_id, task_id);
+
+        CREATE TABLE IF NOT EXISTS project_idempotency_keys (
+          lobby_id TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          resource_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, scope, idempotency_key)
+        );
+      `);
+
+      for (const col of ['project_id', 'root_thread_id', 'child_thread_id']) {
+        if (!this.hasTableColumn('tasks', col)) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} TEXT`);
+        }
+        if (!this.hasTableColumn('lobby_requests', col)) {
+          this.db.exec(`ALTER TABLE lobby_requests ADD COLUMN ${col} TEXT`);
+        }
+      }
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_tasks_lobby_project ON tasks(lobby_id, project_id);
+        CREATE INDEX IF NOT EXISTS idx_lobby_requests_lobby_project ON lobby_requests(lobby_id, project_id);
+      `);
+
+      this.db
+        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+        .run('schema_version', '3', new Date().toISOString());
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
   }
 
   /**
@@ -330,6 +495,25 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         void super.createLobbyRequest(reqItem);
       } catch {}
     }
+    const projRows = this.db.prepare('SELECT payload FROM projects ORDER BY updated_at ASC').all();
+    for (const row of projRows) {
+      try {
+        const proj = JSON.parse(String(row.payload)) as ProjectRecord;
+        this.projects.set(proj.project_id, proj);
+      } catch {}
+    }
+    const idemRows = this.db.prepare('SELECT lobby_id, scope, idempotency_key, resource_id, created_at FROM project_idempotency_keys').all();
+    for (const row of idemRows) {
+      const k = `${String(row.lobby_id)}::${String(row.scope)}::${String(row.idempotency_key)}`;
+      this.projectIdempotency.set(k, { projectId: String(row.resource_id), createdAt: String(row.created_at) });
+    }
+    const roomRows = this.db.prepare('SELECT lobby_id, room_id, payload FROM project_rooms').all();
+    for (const row of roomRows) {
+      try {
+        const room = JSON.parse(String(row.payload)) as LobbyRoom;
+        void super.upsertRoom(room);
+      } catch {}
+    }
   }
 
   protected override saveSync(required = false): void {
@@ -354,8 +538,378 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.db.prepare('DELETE FROM tasks WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM events WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM lobby_requests WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM projects WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_members WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_rooms WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_context_items WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_dispatch_outbox WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_idempotency_keys WHERE lobby_id = ?').run(lobbyId);
     }
     return ok;
+  }
+
+  private upsertProjectRoomRow(room: LobbyRoom): void {
+    if (this.closed) return;
+    const normalized = normalizeLobbyThread(room);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO project_rooms(lobby_id, room_id, project_id, parent_thread_id, thread_role, thread_depth, updated_at, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        normalized.lobby_id,
+        normalized.room_id,
+        normalized.project_id ?? null,
+        normalized.parent_thread_id ?? null,
+        normalized.thread_role ?? 'standalone',
+        normalized.thread_depth ?? 0,
+        normalized.updated_at,
+        JSON.stringify(normalized),
+      );
+  }
+
+  private syncProjectMembersRows(project: ProjectRecord): void {
+    this.db.prepare('DELETE FROM project_members WHERE project_id = ?').run(project.project_id);
+    const ins = this.db.prepare(
+      `INSERT OR REPLACE INTO project_members(project_id, lobby_id, principal_id, role, status, payload)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const m of project.members) {
+      ins.run(project.project_id, project.lobby_id, m.principalId, m.role, m.status, JSON.stringify(m));
+    }
+  }
+
+  override async upsertRoom(room: LobbyRoom): Promise<LobbyRoom> {
+    const saved = await super.upsertRoom(room);
+    this.upsertProjectRoomRow(saved);
+    return saved;
+  }
+
+  override async deleteRoom(lobbyId: string, roomId: string): Promise<boolean> {
+    const ok = await super.deleteRoom(lobbyId, roomId);
+    if (!this.closed && ok) {
+      this.db.prepare('DELETE FROM project_rooms WHERE lobby_id = ? AND room_id = ?').run(lobbyId, roomId);
+    }
+    return ok;
+  }
+
+  override async createProjectAtomic(
+    project: ProjectRecord,
+    rootThread: LobbyThread,
+    idempotencyKey?: string,
+  ): Promise<{ project: ProjectRecord; rootThread: LobbyThread; replayed: boolean }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const lobbyRec = this.lobbies.get(project.lobby_id);
+    if (!lobbyRec) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${project.lobby_id}" not found.`, 404);
+    const trimmedKey = idempotencyKey?.trim();
+    const scopedIdem = trimmedKey ? `${project.lobby_id}::create::${trimmedKey}` : null;
+    // Strictly synchronous SQLite transaction (ZERO `await` between BEGIN IMMEDIATE and COMMIT!)
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (trimmedKey) {
+        const hit = this.db
+          .prepare('SELECT resource_id FROM project_idempotency_keys WHERE lobby_id = ? AND scope = ? AND idempotency_key = ?')
+          .get(project.lobby_id, 'create', trimmedKey);
+        if (hit && typeof hit.resource_id === 'string') {
+          const existingRow = this.db
+            .prepare('SELECT payload FROM projects WHERE lobby_id = ? AND project_id = ?')
+            .get(project.lobby_id, hit.resource_id);
+          if (existingRow && typeof existingRow.payload === 'string') {
+            const existingProj = JSON.parse(existingRow.payload) as ProjectRecord;
+            const existingRoot = lobbyRec.rooms.get(existingProj.root_thread_id) ?? rootThread;
+            this.db.exec('COMMIT');
+            return {
+              project: existingProj,
+              rootThread: normalizeLobbyThread(existingRoot, lobbyRec.lobby.visibility),
+              replayed: true,
+            };
+          }
+        }
+      }
+      const dup = this.db.prepare('SELECT 1 FROM projects WHERE project_id = ?').get(project.project_id);
+      if (dup) throw new ProjectStoreError('PROJECT_ALREADY_EXISTS', `Project "${project.project_id}" already exists.`, 409);
+
+      const normalizedRoot = normalizeLobbyThread(
+        { ...rootThread, lobby_id: project.lobby_id, project_id: project.project_id, thread_role: 'project_root', thread_depth: 0, parent_thread_id: null },
+        lobbyRec.lobby.visibility,
+      );
+      if (lobbyRec.rooms.has(normalizedRoot.thread_id)) {
+        throw new ProjectStoreError('ROOT_THREAD_EXISTS', `Root thread "${normalizedRoot.thread_id}" already exists.`, 409);
+      }
+      const projClone = structuredClone(project);
+      projClone.root_thread_id = normalizedRoot.thread_id;
+
+      this.db
+        .prepare(
+          `INSERT INTO projects(project_id, lobby_id, visibility, status, revision, root_thread_id, updated_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          projClone.project_id,
+          projClone.lobby_id,
+          projClone.visibility,
+          projClone.status,
+          projClone.revision,
+          normalizedRoot.thread_id,
+          projClone.updated_at,
+          JSON.stringify(projClone),
+        );
+      this.syncProjectMembersRows(projClone);
+      this.upsertProjectRoomRow(normalizedRoot);
+      if (trimmedKey) {
+        this.db
+          .prepare(
+            `INSERT INTO project_idempotency_keys(lobby_id, scope, idempotency_key, resource_id, created_at, payload)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(projClone.lobby_id, 'create', trimmedKey, projClone.project_id, projClone.created_at, JSON.stringify({ projectId: projClone.project_id }));
+      }
+      // Stage in-memory mirror and persist snapshot synchronously inside the same transaction
+      this.projects.set(projClone.project_id, structuredClone(projClone));
+      lobbyRec.rooms.set(normalizedRoot.thread_id, structuredClone(normalizedRoot));
+      if (scopedIdem) this.projectIdempotency.set(scopedIdem, { projectId: projClone.project_id, createdAt: projClone.created_at });
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        this.projects.delete(projClone.project_id);
+        lobbyRec.rooms.delete(normalizedRoot.thread_id);
+        if (scopedIdem) this.projectIdempotency.delete(scopedIdem);
+        throw commitErr;
+      }
+      return { project: structuredClone(projClone), rootThread: structuredClone(normalizedRoot), replayed: false };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  override async updateProjectCas(
+    lobbyId: string,
+    projectId: string,
+    expectedRevision: number,
+    updater: (current: ProjectRecord) => ProjectRecord,
+  ): Promise<ProjectRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload, revision FROM projects WHERE lobby_id = ? AND project_id = ?')
+        .get(lobbyId, projectId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      const current = JSON.parse(row.payload) as ProjectRecord;
+      if (Number(row.revision) !== expectedRevision || current.revision !== expectedRevision) {
+        throw new ProjectStoreError(
+          'PROJECT_CONFLICT_CAS',
+          `Stale project revision ${expectedRevision}; current revision is ${current.revision}.`,
+          409,
+        );
+      }
+      const next = structuredClone(updater(structuredClone(current)));
+      next.project_id = current.project_id;
+      next.lobby_id = current.lobby_id;
+      next.root_thread_id = current.root_thread_id;
+      next.revision = current.revision + 1;
+      next.updated_at = new Date().toISOString();
+
+      const upd = this.db
+        .prepare(
+          `UPDATE projects SET visibility = ?, status = ?, revision = ?, updated_at = ?, payload = ?
+           WHERE project_id = ? AND lobby_id = ? AND revision = ?`,
+        )
+        .run(
+          next.visibility,
+          next.status,
+          next.revision,
+          next.updated_at,
+          JSON.stringify(next),
+          projectId,
+          lobbyId,
+          expectedRevision,
+        );
+      if (Number(upd?.changes ?? 0) !== 1) {
+        throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Concurrent CAS conflict updating project "${projectId}".`, 409);
+      }
+      this.syncProjectMembersRows(next);
+      this.projects.set(projectId, structuredClone(next));
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return structuredClone(next);
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  override async createProjectChildThreadAtomic(
+    lobbyId: string,
+    projectId: string,
+    thread: LobbyThread,
+    expectedProjectRevision?: number,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const lobbyRec = this.lobbies.get(lobbyId);
+    if (!lobbyRec) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${lobbyId}" not found.`, 404);
+    // Strictly synchronous SQLite transaction (ZERO `await` between BEGIN IMMEDIATE and COMMIT!)
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT payload, revision FROM projects WHERE lobby_id = ? AND project_id = ?').get(lobbyId, projectId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      const current = JSON.parse(row.payload) as ProjectRecord;
+      if (current.status === 'archived') {
+        throw new ProjectStoreError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      const revCheck = expectedProjectRevision ?? current.revision;
+      if (current.revision !== revCheck) {
+        throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Stale project revision ${revCheck}.`, 409);
+      }
+      // Enforce maxChildThreads inside the SQLite write lock (eliminates TOCTOU fan-out race)
+      const countRow = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM project_rooms WHERE lobby_id = ? AND project_id = ? AND thread_role = 'project_child'")
+        .get(lobbyId, projectId);
+      if (Number(countRow?.cnt ?? 0) >= current.limits.maxChildThreads) {
+        throw new ProjectStoreError(
+          'PROJECT_CHILD_LIMIT_EXCEEDED',
+          `Project "${projectId}" reached maxChildThreads (${current.limits.maxChildThreads}).`,
+          409,
+        );
+      }
+      const normalized = normalizeLobbyThread(thread, lobbyRec.lobby.visibility);
+      if (lobbyRec.rooms.has(normalized.thread_id)) {
+        throw new ProjectStoreError('THREAD_ALREADY_EXISTS', `Thread "${normalized.thread_id}" already exists.`, 409);
+      }
+      const nextProject: ProjectRecord = {
+        ...current,
+        revision: current.revision + 1,
+        updated_at: new Date().toISOString(),
+      };
+      const upd = this.db
+        .prepare('UPDATE projects SET revision = ?, updated_at = ?, payload = ? WHERE project_id = ? AND lobby_id = ? AND revision = ?')
+        .run(nextProject.revision, nextProject.updated_at, JSON.stringify(nextProject), projectId, lobbyId, revCheck);
+      if (Number(upd?.changes ?? 0) !== 1) {
+        throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Concurrent CAS conflict creating child thread in "${projectId}".`, 409);
+      }
+      this.upsertProjectRoomRow(normalized);
+      const prevProj = this.projects.get(projectId);
+      this.projects.set(projectId, structuredClone(nextProject));
+      lobbyRec.rooms.set(normalized.thread_id, structuredClone(normalized));
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        if (prevProj) this.projects.set(projectId, prevProj);
+        lobbyRec.rooms.delete(normalized.thread_id);
+        throw commitErr;
+      }
+      return { project: structuredClone(nextProject), thread: structuredClone(normalized) };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  override async attachThreadToProjectAtomic(
+    lobbyId: string,
+    projectId: string,
+    threadId: string,
+    expectedProjectRevision: number,
+    expectedThreadRevision: number,
+    updatedThread: LobbyThread,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    if (threadId === DEFAULT_ROOM_ID) {
+      throw new ProjectStoreError('CANNOT_MIGRATE_GENERAL', 'Cannot migrate or attach #general into a Project.', 400);
+    }
+    const lobbyRec = this.lobbies.get(lobbyId);
+    if (!lobbyRec) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${lobbyId}" not found.`, 404);
+    // Strictly synchronous SQLite transaction (ZERO `await` between BEGIN IMMEDIATE and COMMIT!)
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT payload, revision FROM projects WHERE lobby_id = ? AND project_id = ?').get(lobbyId, projectId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      const current = JSON.parse(row.payload) as ProjectRecord;
+      if (current.status === 'archived') {
+        throw new ProjectStoreError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      if (current.revision !== expectedProjectRevision) {
+        throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Stale project revision ${expectedProjectRevision}.`, 409);
+      }
+      const existingRaw = lobbyRec.rooms.get(threadId);
+      if (!existingRaw) {
+        throw new ProjectStoreError('THREAD_NOT_FOUND', `Thread "${threadId}" not found.`, 404);
+      }
+      const existingThread = normalizeLobbyThread(existingRaw, lobbyRec.lobby.visibility);
+      if (existingThread.project_id) {
+        throw new ProjectStoreError('THREAD_ALREADY_IN_PROJECT', `Thread "${threadId}" already belongs to a project.`, 409);
+      }
+      if (existingThread.revision !== expectedThreadRevision) {
+        throw new ProjectStoreError(
+          'THREAD_REVISION_CONFLICT',
+          `Stale thread revision ${expectedThreadRevision}; current revision is ${existingThread.revision}.`,
+          409,
+        );
+      }
+      const countRow = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM project_rooms WHERE lobby_id = ? AND project_id = ? AND thread_role = 'project_child'")
+        .get(lobbyId, projectId);
+      if (Number(countRow?.cnt ?? 0) >= current.limits.maxChildThreads) {
+        throw new ProjectStoreError(
+          'PROJECT_CHILD_LIMIT_EXCEEDED',
+          `Project "${projectId}" reached maxChildThreads (${current.limits.maxChildThreads}).`,
+          409,
+        );
+      }
+      const nextProject: ProjectRecord = {
+        ...current,
+        revision: current.revision + 1,
+        updated_at: new Date().toISOString(),
+      };
+      const upd = this.db
+        .prepare('UPDATE projects SET revision = ?, updated_at = ?, payload = ? WHERE project_id = ? AND lobby_id = ? AND revision = ?')
+        .run(nextProject.revision, nextProject.updated_at, JSON.stringify(nextProject), projectId, lobbyId, expectedProjectRevision);
+      if (Number(upd?.changes ?? 0) !== 1) {
+        throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Concurrent CAS conflict attaching thread to "${projectId}".`, 409);
+      }
+      const normalized = normalizeLobbyThread(updatedThread, lobbyRec.lobby.visibility);
+      this.upsertProjectRoomRow(normalized);
+      const prevProj = this.projects.get(projectId);
+      this.projects.set(projectId, structuredClone(nextProject));
+      lobbyRec.rooms.set(threadId, structuredClone(normalized));
+      try {
+        this.saveSync(true);
+        this.db.exec('COMMIT');
+      } catch (commitErr) {
+        if (prevProj) this.projects.set(projectId, prevProj);
+        lobbyRec.rooms.set(threadId, existingRaw);
+        throw commitErr;
+      }
+      return { project: structuredClone(nextProject), thread: structuredClone(normalized) };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
   }
 
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
@@ -506,9 +1060,19 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     await super.upsertTask(task);
     if (this.closed) return;
     this.db.prepare(
-      `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, payload)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(task.task_id, task.lobby_id, task.status, task.assigned_to, task.seq ?? 0, JSON.stringify(task));
+      `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, project_id, root_thread_id, child_thread_id, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      task.task_id,
+      task.lobby_id,
+      task.status,
+      task.assigned_to,
+      task.seq ?? 0,
+      task.project_id ?? null,
+      task.root_thread_id ?? null,
+      task.child_thread_id ?? null,
+      JSON.stringify(task),
+    );
   }
 
   override async deleteTask(lobbyId: string, taskId: string): Promise<boolean> {
@@ -532,8 +1096,8 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     if (this.closed) return;
     const effectiveLobbyId = String(request.context?.lobby_id || lobbyId || 'local');
     this.db.prepare(
-      `INSERT OR REPLACE INTO lobby_requests(request_id, lobby_id, status, agent_id, terms_digest, updated_at, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO lobby_requests(request_id, lobby_id, status, agent_id, terms_digest, updated_at, project_id, root_thread_id, child_thread_id, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       request.request_id,
       effectiveLobbyId,
@@ -541,6 +1105,9 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       request.agent_id,
       request.terms_digest ?? '',
       request.updated_at || request.created_at || new Date().toISOString(),
+      request.project_id ?? null,
+      request.root_thread_id ?? null,
+      request.child_thread_id ?? null,
       JSON.stringify(request),
     );
   }
@@ -685,8 +1252,8 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
             const task = (Array.isArray(entry) ? entry[1] : entry) as LobbyTask | undefined;
             if (task && typeof task === 'object' && typeof task.task_id === 'string') {
               this.db.prepare(
-                `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, payload)
-                 VALUES (?, ?, ?, ?, ?, ?)`,
+                `INSERT OR REPLACE INTO tasks(task_id, lobby_id, status, assigned_to, seq, payload, project_id, root_thread_id, child_thread_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               ).run(
                 task.task_id,
                 task.lobby_id || lid,
@@ -694,8 +1261,19 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
                 task.assigned_to ?? '',
                 task.seq ?? 0,
                 JSON.stringify(task),
+                task.project_id ?? null,
+                task.root_thread_id ?? null,
+                task.child_thread_id ?? null,
               );
               taskCount++;
+            }
+          }
+        }
+        if (Array.isArray(lobby.rooms)) {
+          for (const entry of lobby.rooms) {
+            const room = (Array.isArray(entry) ? entry[1] : entry) as LobbyRoom | undefined;
+            if (room && typeof room === 'object' && typeof room.room_id === 'string') {
+              this.upsertProjectRoomRow({ ...room, lobby_id: room.lobby_id || lid });
             }
           }
         }
@@ -708,6 +1286,36 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
               ).run(ev.event_id, ev.lobby_id || lid, ev.seq ?? 0, ev.type, ev.actor_id, ev.at, JSON.stringify(ev));
             }
           }
+        }
+      }
+      // Populate normalized v3 projects, project_members, and project_idempotency_keys tables
+      for (const proj of this.projects.values()) {
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO projects(project_id, lobby_id, visibility, status, revision, root_thread_id, updated_at, payload)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            proj.project_id,
+            proj.lobby_id,
+            proj.visibility,
+            proj.status,
+            proj.revision,
+            proj.root_thread_id,
+            proj.updated_at,
+            JSON.stringify(proj),
+          );
+        this.syncProjectMembersRows(proj);
+      }
+      for (const [scopedKey, idemRec] of this.projectIdempotency.entries()) {
+        const parts = scopedKey.split('::');
+        if (parts.length >= 3) {
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO project_idempotency_keys(lobby_id, scope, idempotency_key, resource_id, created_at, payload)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .run(parts[0], parts[1], parts.slice(2).join('::'), idemRec.projectId, idemRec.createdAt || nowIso, JSON.stringify({ projectId: idemRec.projectId }));
         }
       }
       this.db.exec('COMMIT');
@@ -768,6 +1376,52 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     this.closed = true;
     this.db.close();
   }
+}
+
+/**
+ * Restores a pre-v3 SQLite backup snapshot atomically, removing any stale WAL/SHM sidecars so
+ * the restored v2 database opens cleanly without WAL corruption.
+ */
+export function restoreSqlitePreV3Backup(sqlitePath: string, backupPath: string): boolean {
+  if (!sqlitePath || sqlitePath === ':memory:' || !backupPath || !existsSync(backupPath)) {
+    return false;
+  }
+  // Verify backup SQLite integrity before overwriting active database
+  let verifyDb: DatabaseSyncLike | null = null;
+  try {
+    verifyDb = openDatabaseSync(backupPath);
+    const check = verifyDb.prepare('PRAGMA quick_check').get();
+    const okVal = String(check?.quick_check ?? '').toLowerCase();
+    if (okVal !== 'ok') return false;
+  } catch {
+    return false;
+  } finally {
+    try { verifyDb?.close(); } catch { /* ignore */ }
+  }
+  const tmpRestore = `${sqlitePath}.rollback.${Date.now()}.tmp`;
+  copyFileSync(backupPath, tmpRestore);
+  try {
+    const fd = openSync(tmpRestore, 'r+');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // best-effort fsync on platforms that disallow r+ fsync
+  }
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${sqlitePath}${suffix}`;
+    if (existsSync(sidecar)) {
+      try {
+        rmSync(sidecar, { force: true });
+      } catch {
+        // best effort
+      }
+    }
+  }
+  renameSync(tmpRestore, sqlitePath);
+  return true;
 }
 
 /**

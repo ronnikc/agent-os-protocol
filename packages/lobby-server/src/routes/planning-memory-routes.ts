@@ -43,6 +43,11 @@ import type {
 } from '../hosted/hosted-state.js';
 import { hasRosterSecret } from '../hosted/roster-drafts.js';
 import { canActorAccessRoom } from './room-access.js';
+import {
+  canActorAccessRoomWithProjectScope,
+  evaluateProjectVisibilityForActor,
+  type ProjectScopeActor,
+} from './project-scope.js';
 
 const EXTRA_SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
@@ -309,21 +314,38 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
         } catch { /* repo planning.json optional */ }
       }
 
-      // Append live coordination tasks (filtering out private marketplace AND private workflow/thread tasks!)
+      // Append live coordination tasks (filtering out private marketplace, private project, AND private workflow/thread tasks!)
       const hidden = deps.privateMarketplaceTasks(lobbyId, actor.identity, actor.isManager);
       const allRooms = await store.listRooms(lobbyId);
       const roomsById = new Map(allRooms.map((r) => [r.room_id, r]));
-      const liveTasks = (await store.listTasks(lobbyId)).filter((t) => {
-        if (hidden.has(t.task_id)) return false;
+      const allProjects = await store.listProjects(lobbyId);
+      const projectsById = new Map(allProjects.map((p) => [p.project_id, p]));
+      const projectActor: ProjectScopeActor = { ...actor, lobbyRole: actor.memberRole };
+      const liveTasks: LobbyTask[] = [];
+      for (const t of await store.listTasks(lobbyId)) {
+        if (hidden.has(t.task_id)) continue;
         const tCtx = t.context as Record<string, unknown> | undefined;
         const room = t.room_id ? roomsById.get(t.room_id) : undefined;
+        const effectiveProjectId = t.project_id ?? room?.project_id ?? null;
+        if (effectiveProjectId) {
+          if (actor.isManager) { liveTasks.push(t); continue; }
+          const proj = projectsById.get(effectiveProjectId);
+          if (!proj) continue;
+          const vis = evaluateProjectVisibilityForActor(proj, projectActor);
+          if (!vis.visible || vis.redacted) continue;
+          if (room && !(await canActorAccessRoomWithProjectScope(store, lobbyId, room, projectActor))) continue;
+          liveTasks.push(t);
+          continue;
+        }
         const isPriv = Boolean(tCtx?.private_workflow === true || (room && room.visibility !== 'public'));
-        if (!isPriv) return true;
-        if (actor.isManager) return true;
-        if (!actor.isMember || !actor.identity) return false;
-        if (room) return canActorAccessRoom(room, actor);
-        return t.assigned_to === actor.identity || t.assigned_by === actor.identity;
-      });
+        if (!isPriv || actor.isManager) { liveTasks.push(t); continue; }
+        if (!actor.isMember || !actor.identity) continue;
+        if (room) {
+          if (canActorAccessRoom(room, actor)) liveTasks.push(t);
+          continue;
+        }
+        if (t.assigned_to === actor.identity || t.assigned_by === actor.identity) liveTasks.push(t);
+      }
       if (liveTasks.length) {
         const roster = await store.roster(lobbyId);
         const nameOf = (id: string) => roster.find((a) => a.agent_id === id)?.display_name || id;
@@ -1021,15 +1043,38 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     }
     const q = (url.searchParams.get('q') || '').trim().toLowerCase();
     const limit = Math.min(50, Math.max(1, Number.parseInt(url.searchParams.get('limit') || '20', 10) || 20));
-    const [kb, jobs, msgs] = await Promise.all([
+    const [kb, jobs, msgs, allRooms, allTasks, allProjects] = await Promise.all([
       store.getKnowledgeBase(lobbyId),
       store.listKnowledgeSyncJobs(lobbyId),
       store.listMessages(lobbyId),
+      store.listRooms(lobbyId),
+      store.listTasks(lobbyId),
+      store.listProjects(lobbyId),
     ]);
+    const roomsById = new Map(allRooms.map((r) => [r.room_id, r]));
+    const tasksById = new Map(allTasks.map((t) => [t.task_id, t]));
+    const projectsById = new Map(allProjects.map((p) => [p.project_id, p]));
+    const projectActor: ProjectScopeActor = { ...actor, lobbyRole: actor.memberRole };
     const hs = store.readHostedState(lobbyId);
     const hits: Array<{ id: string; source: string; title: string; snippet: string; citation: string; updated_at: string }> = [];
 
     for (const j of jobs) {
+      const refStr = String(j.source_ref ?? '');
+      const taskRefMatch = refStr.match(/^task:(.+)$/);
+      if (taskRefMatch && !actor.isManager) {
+        const linkedTask = tasksById.get(taskRefMatch[1]);
+        const linkedRoom = linkedTask?.room_id ? roomsById.get(linkedTask.room_id) : undefined;
+        const pid = linkedTask?.project_id ?? linkedRoom?.project_id ?? null;
+        if (pid) {
+          const proj = projectsById.get(pid);
+          if (!proj) continue;
+          const vis = evaluateProjectVisibilityForActor(proj, projectActor);
+          if (!vis.visible || vis.redacted) continue;
+          if (linkedRoom && !(await canActorAccessRoomWithProjectScope(store, lobbyId, linkedRoom, projectActor))) continue;
+        } else if (linkedRoom && !canActorAccessRoom(linkedRoom, actor)) {
+          continue;
+        }
+      }
       const hay = `${j.id} ${j.source_provider} ${j.source_ref || ''} ${j.status}`.toLowerCase();
       if (!q || hay.includes(q)) {
         hits.push({
@@ -1044,6 +1089,11 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     }
     for (const m of msgs) {
       if (!m.attachment) continue;
+      const roomId = m.thread_id || m.room_id || 'general';
+      const room = roomsById.get(roomId);
+      if (room && !(await canActorAccessRoomWithProjectScope(store, lobbyId, room, projectActor))) {
+        continue;
+      }
       const hay = `${m.attachment.file_name} ${m.content}`.toLowerCase();
       if (!q || hay.includes(q)) {
         hits.push({
@@ -1051,7 +1101,7 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
           source: 'thread_attachment',
           title: m.attachment.file_name,
           snippet: m.content.slice(0, 220),
-          citation: `thread:${m.thread_id || m.room_id || 'general'}#seq:${m.seq}`,
+          citation: `thread:${roomId}#seq:${m.seq}`,
           updated_at: m.created_at,
         });
       }
@@ -1109,15 +1159,14 @@ export async function handlePlanningAndMemoryRoutes(deps: PlanningMemoryRouteDep
     wf: DeliveryWorkflowRecord,
     actor: Awaited<ReturnType<typeof resolveRole>>,
   ): Promise<boolean> => {
-    if (actor.role === 'revoked' || actor.role === 'invited') return false;
+    if (actor.role === 'revoked' || actor.role === 'invited' || actor.role === 'expired') return false;
     const linkedRoom = wf.linkedThreadId ? await store.getRoom(lobbyId, wf.linkedThreadId) : undefined;
-    const isPrivate = wf.visibility === 'private' || Boolean(linkedRoom && linkedRoom.visibility !== 'public');
+    const isPrivate = Boolean(wf.visibility === 'private' || linkedRoom?.project_id || (linkedRoom && linkedRoom.visibility !== 'public'));
     if (!isPrivate) return true;
     if (!actor.isMember) return false;
     if (actor.isManager) return true;
-    // Evaluate private linkedRoom ACL FIRST so explicit room restrictions cannot be bypassed by creator/assignee fallback
-    if (linkedRoom && linkedRoom.visibility !== 'public') {
-      return canActorAccessRoom(linkedRoom, actor);
+    if (linkedRoom && (linkedRoom.project_id || linkedRoom.visibility !== 'public')) {
+      return canActorAccessRoomWithProjectScope(store, lobbyId, linkedRoom, { ...actor, lobbyRole: actor.memberRole });
     }
     if (actor.identity && wf.createdBy === actor.identity) return true;
     if (actor.identity && wf.units.some((u) => u.assignedAgent === actor.identity)) return true;

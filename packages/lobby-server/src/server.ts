@@ -94,6 +94,7 @@ import {
   LOBBY_MESSAGE_TYPES,
   normalizeLobbyThread,
   resolveEffectiveThreadBoss,
+  resolveProjectEffectiveBoss,
   isAgentEligibleForThread,
   shouldThreadDispatchBroadcast,
   computeRequestTermsDigest,
@@ -123,6 +124,14 @@ import {
   parseBoundedLimit,
   MESSAGE_LIST_MAX_LIMIT,
 } from './routes/thread-routes.js';
+import { handleProjectRoutes } from './routes/project-routes.js';
+import {
+  canActorAccessRoomWithProjectScope,
+  evaluateProjectVisibilityForActor,
+  resolveAndAuthorizeProjectScope,
+  resolveLiveLobbyActor,
+} from './routes/project-scope.js';
+import { canActorAccessRoom } from './routes/room-access.js';
 import {
   handlePlanningAndMemoryRoutes,
   computeScheduledTaskStatus,
@@ -2281,14 +2290,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   async function isTaskPrivateInLobby(lobbyId: string, task: LobbyTask): Promise<boolean> {
     const taskCtx = (task.context ?? {}) as Record<string, unknown>;
-    if (taskCtx.private_workflow === true) return true;
+    if (task.project_id || taskCtx.private_workflow === true) return true;
     const lobbyObj = await store.getLobby(lobbyId);
     if (lobbyObj && lobbyObj.visibility !== 'public') return true;
     if (task.room_id && task.room_id !== DEFAULT_ROOM_ID) {
       const room = await store.getRoom(lobbyId, task.room_id);
       if (
         room &&
-        ((room.visibility && room.visibility !== 'public') ||
+        (room.project_id ||
+          (room.visibility && room.visibility !== 'public') ||
           (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0) ||
           (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0))
       ) {
@@ -2307,6 +2317,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (!isPrivate) return true;
     if (!conn) return false;
     const room = task.room_id ? await store.getRoom(lobbyId, task.room_id) : undefined;
+    const effectiveProjectId = task.project_id ?? room?.project_id ?? null;
+    const project = effectiveProjectId ? await store.getProject(lobbyId, effectiveProjectId) : undefined;
+    if (effectiveProjectId && !project) return false;
     const hasAgentAllowlist = Boolean(room && Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0);
     const hasRoleAllowlist = Boolean(room && Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0);
 
@@ -2323,8 +2336,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         !['viewer', 'guest', 'observer'].includes(String(member.role ?? '')),
       );
       if (!active) return false;
+      if (project) {
+        const pm = project.members.find((m) => m.principalId === identity);
+        if (!pm || pm.status !== 'active') return false;
+      }
       if (hasAgentAllowlist) return room!.allowed_agents!.includes(identity);
       if (hasRoleAllowlist) return Boolean(member?.role && room!.allowed_roles!.includes(member.role));
+      if (project) return true;
       return task.assigned_by === identity || task.assigned_to === identity || room?.created_by === identity;
     }
 
@@ -2337,6 +2355,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (mem && (mem.status === 'revoked' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()))) {
         return false;
       }
+    }
+    if (project && !project.selected_roster_ids.includes(agentId)) {
+      return false;
     }
     if (conn.session?.identityRef) {
       if (await isLobbyManager(store, lobbyId, conn.session.identityRef)) return true;
@@ -2504,7 +2525,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   function isLikelyPrivateTaskSync(task: LobbyTask): boolean {
     const ctx = (task.context ?? {}) as Record<string, unknown>;
-    return ctx.private_workflow === true || Boolean(task.room_id && task.room_id !== DEFAULT_ROOM_ID);
+    return Boolean(task.project_id) || ctx.private_workflow === true || Boolean(task.room_id && task.room_id !== DEFAULT_ROOM_ID);
   }
 
   // Outbound produced after a handle() call returned (gated Feast frontier completions).
@@ -2528,10 +2549,51 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
   });
 
+  async function canConnViewProjectRequest(lobbyId: string, conn: Connection | undefined, reqObj: { project_id?: string | null; child_thread_id?: string | null; context?: Record<string, unknown> }): Promise<boolean> {
+    if (!reqObj.project_id) return true;
+    if (!conn) return false;
+    const project = await store.getProject(lobbyId, reqObj.project_id);
+    if (!project) return false;
+    const roomId = reqObj.child_thread_id || (typeof reqObj.context?.room_id === 'string' ? reqObj.context.room_id : undefined);
+    const room = roomId ? await store.getRoom(lobbyId, roomId) : undefined;
+    if (conn.isHuman || (!conn.agentId && !conn.trusted)) {
+      const identity = conn.session?.identityRef;
+      if (!identity) return false;
+      if (await isLobbyManager(store, lobbyId, identity)) return true;
+      const mem = await store.getMember(lobbyId, identity);
+      if (!mem || mem.status !== 'active' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now())) return false;
+      const pm = project.members.find((m) => m.principalId === identity);
+      if (!pm || pm.status !== 'active') return false;
+      if (room && !canActorAccessRoom(room, { role: 'member', memberRole: mem.role, identity, isManager: false, isMember: true })) return false;
+      return true;
+    }
+    return Boolean(conn.agentId && project.selected_roster_ids.includes(conn.agentId));
+  }
+
+  async function broadcastRequestUpdateAuthorized(lobbyId: string, frame: Extract<LobbyToAgentMessage, { type: 'lobby-request-created' | 'lobby-request-decided' }>): Promise<void> {
+    const reqObj = frame.request;
+    if (!reqObj.project_id) {
+      for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, frame);
+      return;
+    }
+    for (const cid of lobbyConns.get(lobbyId) ?? []) {
+      if (await canConnViewProjectRequest(lobbyId, connObjects.get(cid), reqObj)) {
+        send(cid, frame);
+      }
+    }
+  }
+
   function dispatch(conn: Connection, out: Outbound[]): void {
     for (const o of out) {
       if (o.message.type === 'lobby-task-updated' && isLikelyPrivateTaskSync(o.message.task)) {
         void broadcastTaskUpdateAuthorized(conn.lobbyId, o.message.task);
+        continue;
+      }
+      if (
+        (o.message.type === 'lobby-request-created' || o.message.type === 'lobby-request-decided') &&
+        o.message.request.project_id
+      ) {
+        void broadcastRequestUpdateAuthorized(conn.lobbyId, o.message);
         continue;
       }
       if (o.target.kind === 'self') send(conn.connId, o.message);
@@ -2971,9 +3033,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           note: failed ? `Hosted task ${taskId} failed or blocked.` : `Hosted task ${taskId} succeeded.`,
         });
 
-        // Report back to whoever assigned it; never leak private-workflow task titles/results into public #general.
+        // Report back to whoever assigned it; never leak private-workflow or project-scoped task titles/results into public #general.
         if (marketplaceDelivery.isMarketplaceTask(conn.lobbyId, taskId)) return;
-        const isPrivWorkflowTask = (task.context as Record<string, unknown> | undefined)?.private_workflow === true;
+        const isPrivWorkflowTask =
+          Boolean(task.project_id) ||
+          (task.context as Record<string, unknown> | undefined)?.private_workflow === true;
         if (isPrivWorkflowTask) return;
         const lobbyNow = await store.getLobby(conn.lobbyId);
         const recipients = new Set<string>();
@@ -3015,12 +3079,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const rawThread = await store.getRoom(conn.lobbyId, msgThreadId);
     const thread = rawThread ? normalizeLobbyThread(rawThread, lobby?.visibility) : null;
     if (thread?.status === 'archived') return;
+    const hostedThreadProject = thread?.project_id ? await store.getProject(conn.lobbyId, thread.project_id) : undefined;
+    if (thread?.project_id && (!hostedThreadProject || hostedThreadProject.status === 'archived' || hostedThreadProject.status === 'paused')) {
+      return;
+    }
     const myAgentRec = await store.getAgent(conn.lobbyId, myId);
-    if (thread && !isAgentEligibleForThread(thread, myId, myAgentRec?.agent_role, lobby?.boss_agent_id)) {
+    if (hostedThreadProject && !hostedThreadProject.selected_roster_ids.includes(myId)) {
+      return;
+    }
+    if (!hostedThreadProject && thread && !isAgentEligibleForThread(thread, myId, myAgentRec?.agent_role, lobby?.boss_agent_id)) {
       return;
     }
     const effectiveBossId = thread
-      ? resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
+      ? hostedThreadProject
+        ? resolveProjectEffectiveBoss(thread, hostedThreadProject).effectiveBossAgentId
+        : resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
       : (lobby?.boss_agent_id ?? null);
     const isBoss = Boolean(
       effectiveBossId &&
@@ -3083,7 +3156,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             opsSummary += `\n[WORKING REPO] none connected — repository work is impossible until the LobbyOwner connects the GitHub App in the Lobby tab. Do not assign repository tasks.`;
           }
           const hidden = privateMarketplaceTasks(conn.lobbyId);
-          const tasks = (await store.listTasks(conn.lobbyId)).filter(task => !hidden.has(task.task_id));
+          const tasks = (await store.listTasks(conn.lobbyId)).filter((task) => {
+            if (hidden.has(task.task_id)) return false;
+            // Strict cross-project isolation: project Boss sees ONLY its project's tasks; standalone Boss sees ONLY non-project tasks!
+            if (hostedThreadProject) return task.project_id === hostedThreadProject.project_id;
+            return !task.project_id;
+          });
           const openTasks = tasks.filter(t => !['completed', 'failed', 'cancelled'].includes(t.status));
           if (openTasks.length) {
             const nameOf = (id: string) => roster.find(a => a.agent_id === id)?.display_name || id;
@@ -3099,7 +3177,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               `  - "${t.title}" [${t.status}]${t.result_pr_url ? ` ${t.result_pr_url} (${t.result_pr_state ?? 'merge unconfirmed'})` : ''}${t.result ? ` — ${t.result.slice(0, 600)}` : ''}`,
             ).join('\n');
           }
-          const pendingReqs = (await store.listLobbyRequests(conn.lobbyId)).filter(r => r.status === 'pending');
+          const pendingReqs = (await store.listLobbyRequests(conn.lobbyId)).filter((r) => {
+            if (r.status !== 'pending') return false;
+            if (hostedThreadProject) return r.project_id === hostedThreadProject.project_id;
+            return !r.project_id;
+          });
           if (pendingReqs.length) {
             opsSummary += `\n[PENDING HUMAN-APPROVAL REQUESTS — ${pendingReqs.length}]\n` + pendingReqs.slice(-5)
               .map(r => `  - ${r.agent_display_name}: ${r.title}`)
@@ -3137,6 +3219,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!senderIsHuman && m.from_agent_id !== 'system' && d.kind !== 'task') continue;
         const target = resolveRosterAgent(roster, d.target, myId);
         if (!target || dispatched.has(target.agent_id)) continue;
+        if (hostedThreadProject && !hostedThreadProject.selected_roster_ids.includes(target.agent_id)) continue;
         if (!senderIsHuman) {
           const budget = bossAutoTaskBudget.get(myId) ?? BOSS_AUTO_TASK_BUDGET;
           if (budget <= 0) continue; // out of unattended budget — wait for the next human turn
@@ -3287,6 +3370,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       request_id: updated.request_id,
       decision: updated.status,
       agent_id: updated.agent_id,
+      ...(updated.project_id ? { project_id: updated.project_id } : {}),
+      ...(updated.child_thread_id ? { room_id: updated.child_thread_id, thread_id: updated.child_thread_id } : {}),
       ...(updated.mandate_ref ? { mandate_ref: updated.mandate_ref } : {}),
       ...(updated.terms_digest ? { terms_digest: updated.terms_digest } : {}),
       ...(updated.decision_receipt
@@ -3299,18 +3384,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     });
 
     const out: LobbyToAgentMessage = { type: 'lobby-request-decided', request: updated };
-    for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, out);
-    if (outboundWebhookDispatcher?.hasTargets()) {
+    await broadcastRequestUpdateAuthorized(lobbyId, out);
+    if (outboundWebhookDispatcher?.hasTargets() && !updated.project_id) {
       void outboundWebhookDispatcher.dispatch('request.decided', { lobby_id: lobbyId, request: updated }).catch(() => {});
     }
 
     const notes = updated.decision_notes ? ` — ${updated.decision_notes}` : '';
     const by = decidedBy && decidedBy !== 'panel' ? ` by ${decidedBy}` : '';
-    await announceSystem(lobbyId, 'all', `📋 Request "${updated.title}" from ${updated.agent_display_name} was ${updated.status}${by}${notes}`);
-    if (updated.agent_id && updated.agent_id !== 'anonymous') {
-      await announceSystem(lobbyId, updated.agent_id, updated.status === 'approved'
-        ? `Your request "${updated.title}" was APPROVED${by}${notes}. Go ahead — share your contribution or proceed with what you proposed. Your reply will be routed to the Boss.`
-        : `Your request "${updated.title}" was ${String(updated.status).toUpperCase()}${by}${notes}.`);
+    // Never leak private project request titles or decision notes into public #general!
+    if (!updated.project_id) {
+      await announceSystem(lobbyId, 'all', `📋 Request "${updated.title}" from ${updated.agent_display_name} was ${updated.status}${by}${notes}`);
+      if (updated.agent_id && updated.agent_id !== 'anonymous') {
+        await announceSystem(lobbyId, updated.agent_id, updated.status === 'approved'
+          ? `Your request "${updated.title}" was APPROVED${by}${notes}. Go ahead — share your contribution or proceed with what you proposed. Your reply will be routed to the Boss.`
+          : `Your request "${updated.title}" was ${String(updated.status).toUpperCase()}${by}${notes}.`);
+      }
     }
     return { ok: true as const, request: updated };
   }
@@ -8805,6 +8893,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (uploadRoomRaw && normalizeLobbyThread(uploadRoomRaw, lobby.visibility).status === 'archived') {
         return json({ error: `thread "${uploadRoomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
       }
+      const uploadProject = uploadRoomRaw?.project_id ? await store.getProject(lobbyId, uploadRoomRaw.project_id) : undefined;
+      if (uploadRoomRaw?.project_id) {
+        const upScope = await resolveAndAuthorizeProjectScope(
+          { store, scopedLobby: lobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+          { lobbyId, projectId: uploadRoomRaw.project_id, threadId: uploadRoomId, action: 'write' },
+        );
+        if (!upScope.ok) return json({ error: upScope.error, code: upScope.code }, upScope.status);
+        if (upScope.project.status === 'archived') {
+          return json({ error: `Project "${upScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        }
+      }
       const defaultContent = `📎 Uploaded **${fileName}** to the Knowledge Base${taskId ? ` · linked to task \`${taskId}\`` : ''}`;
       const message: LobbyMessage = {
         message_id: randomUUID(), seq, from_agent_id: fromId, to_agent_id: 'all',
@@ -8812,9 +8911,41 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         delivered: false, attachment, room_id: uploadRoomId, thread_id: uploadRoomId,
       };
       await store.appendMessage(lobbyId, message);
-      await recordEvent(lobbyId, 'message_attachment_uploaded', fromId, { file_name: fileName, mime_type: mimeType, kb_job_id: jobId, task_id: taskId, thread_id: uploadRoomId });
+      await recordEvent(lobbyId, 'message_attachment_uploaded', fromId, {
+        file_name: fileName,
+        mime_type: mimeType,
+        kb_job_id: jobId,
+        task_id: taskId,
+        room_id: uploadRoomId,
+        thread_id: uploadRoomId,
+        ...(uploadProject ? { project_id: uploadProject.project_id } : {}),
+      });
       const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
-      for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, outMsg);
+      const uploadThreadNorm = uploadRoomRaw ? normalizeLobbyThread(uploadRoomRaw, lobby.visibility) : null;
+      for (const cid of lobbyConns.get(lobbyId) ?? []) {
+        const targetConn = connObjects.get(cid);
+        if (uploadProject && uploadThreadNorm) {
+          if (!targetConn?.agentId || targetConn.isHuman) {
+            const idRef = targetConn?.session?.identityRef;
+            if (!idRef) continue;
+            const mgr = await isLobbyManager(store, lobbyId, idRef);
+            if (!mgr) {
+              const mem = await store.getMember(lobbyId, idRef);
+              if (!mem || mem.status !== 'active' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now())) continue;
+              const pm = uploadProject.members.find((m) => m.principalId === idRef);
+              if (!pm || pm.status !== 'active') continue;
+              if (!canActorAccessRoom(uploadThreadNorm, { role: 'member', memberRole: mem.role, identity: idRef, isManager: false, isMember: true })) continue;
+            }
+            if (targetConn?.rooms?.has(uploadRoomId)) send(cid, outMsg);
+          } else if (uploadProject.selected_roster_ids.includes(targetConn.agentId) && targetConn.rooms?.has(uploadRoomId)) {
+            send(cid, outMsg);
+          }
+          continue;
+        }
+        if (uploadRoomId === DEFAULT_ROOM_ID || targetConn?.rooms?.has(uploadRoomId) || (uploadThreadNorm?.visibility === 'public' && !targetConn?.rooms)) {
+          send(cid, outMsg);
+        }
+      }
 
       return json({ message, job }, 201);
     }
@@ -9902,6 +10033,73 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Phase 47 / Sprint 47.0.0 WP-A — First-Class Projects, Root/Child Threads, Members & Unified Scope Enforcement
+    if (
+      await handleProjectRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+        exportRateLimiter: threadExportRateLimiter,
+        onProjectMemberRevoked: async (lobbyId, projectId, principalId) => {
+          const projectRooms = (await store.listRooms(lobbyId)).filter((r) => r.project_id === projectId);
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            if (!targetConn) continue;
+            if (targetConn.session?.identityRef === principalId || targetConn.agentId === principalId) {
+              for (const pr of projectRooms) targetConn.rooms?.delete(pr.room_id);
+            }
+          }
+          for (const pr of projectRooms) {
+            await watercoolerBus.reevaluate(lobbyId, pr.room_id);
+          }
+        },
+        onProjectArchived: async (lobbyId, projectId) => {
+          const projectRooms = (await store.listRooms(lobbyId)).filter((r) => r.project_id === projectId);
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            if (!targetConn?.rooms) continue;
+            for (const pr of projectRooms) targetConn.rooms.delete(pr.room_id);
+          }
+          for (const pr of projectRooms) {
+            await watercoolerBus.reevaluate(lobbyId, pr.room_id);
+          }
+        },
+        onProjectThreadAttached: async (lobbyId, projectId, threadId) => {
+          const proj = await store.getProject(lobbyId, projectId);
+          for (const cid of lobbyConns.get(lobbyId) ?? []) {
+            const targetConn = connObjects.get(cid);
+            if (!targetConn?.rooms?.has(threadId)) continue;
+            if (!proj) {
+              targetConn.rooms.delete(threadId);
+              continue;
+            }
+            if (targetConn.isHuman || !targetConn.agentId) {
+              const idRef = targetConn.session?.identityRef;
+              const isMgr = idRef ? await isLobbyManager(store, lobbyId, idRef) : false;
+              const pm = idRef ? proj.members.find((m) => m.principalId === idRef) : undefined;
+              if (!isMgr && (!pm || pm.status !== 'active')) {
+                targetConn.rooms.delete(threadId);
+              }
+            } else if (!proj.selected_roster_ids.includes(targetConn.agentId)) {
+              targetConn.rooms.delete(threadId);
+            }
+          }
+          await watercoolerBus.reevaluate(lobbyId, threadId);
+        },
+      })
+    ) {
+      return;
+    }
+
     // Phase 43 / Sprint 43.0.1 — Unified Threads, Per-Thread Boss, Bounded Export & Canonical Team Presets
     if (
       await handleThreadRoutes({
@@ -9923,12 +10121,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
           const roster = await store.roster(lobbyId);
           const rosterById = new Map(roster.map((a) => [a.agent_id, a]));
+          const project = thread.project_id ? await store.getProject(lobbyId, thread.project_id) : undefined;
+          if (thread.project_id && !project) return [];
+          const projBoss = project ? resolveProjectEffectiveBoss(thread, project) : null;
           const dispatched: string[] = [];
           for (const cid of lobbyConns.get(lobbyId) ?? []) {
             const targetConn = connObjects.get(cid);
             const targetAgentId = targetConn?.agentId;
-            if (!targetAgentId) {
-              // Human/observer socket subscribed to this lobby/room — never deliver non-public threads without explicit room subscription
+            if (!targetAgentId || targetConn?.isHuman) {
+              // Human/observer socket — enforce live project membership + thread ACL for project threads
+              if (project) {
+                const identity = targetConn?.session?.identityRef;
+                if (!identity) continue;
+                const mgr = await isLobbyManager(store, lobbyId, identity);
+                if (!mgr) {
+                  const mem = await store.getMember(lobbyId, identity);
+                  if (!mem || mem.status !== 'active' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now())) continue;
+                  const pm = project.members.find((m) => m.principalId === identity);
+                  if (!pm || pm.status !== 'active') continue;
+                  if (!canActorAccessRoom(thread, { role: 'member', memberRole: mem.role, identity, isManager: false, isMember: true })) continue;
+                }
+                if (targetConn?.rooms?.has(thread.thread_id)) {
+                  send(cid, outMsg);
+                }
+                continue;
+              }
               const rooms = targetConn?.rooms;
               const isPublicThread = thread.visibility === 'public';
               if (thread.thread_id === DEFAULT_ROOM_ID || (isPublicThread && !rooms) || rooms?.has(thread.thread_id)) {
@@ -9937,8 +10154,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               continue;
             }
             const agentRec = rosterById.get(targetAgentId);
-            const eligible = isAgentEligibleForThread(thread, targetAgentId, agentRec?.agent_role, lobbyBossAgentId);
-            if (!eligible) continue;
+            if (project) {
+              if (!project.selected_roster_ids.includes(targetAgentId)) continue;
+              const eligibleInProject =
+                (projBoss?.ok && projBoss.effectiveBossAgentId === targetAgentId) ||
+                thread.assigned_agents.includes(targetAgentId) ||
+                (thread.assigned_agents.length === 0 && projBoss?.ok && projBoss.effectiveBossAgentId === targetAgentId);
+              if (!eligibleInProject) continue;
+            } else {
+              const eligible = isAgentEligibleForThread(thread, targetAgentId, agentRec?.agent_role, lobbyBossAgentId);
+              if (!eligible) continue;
+            }
             const targeted =
               ['all', '*', 'broadcast'].includes(message.to_agent_id.toLowerCase()) ||
               message.to_agent_id === targetAgentId ||
@@ -9993,10 +10219,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             const det = ev.detail as Record<string, unknown> | undefined;
             if (!det) return true;
             if (det.private === true) return false;
-            const rid = typeof det.room_id === 'string' ? det.room_id : undefined;
+            if (typeof det.project_id === 'string' && det.project_id) return false;
+            const rid =
+              typeof det.room_id === 'string'
+                ? det.room_id
+                : typeof det.thread_id === 'string'
+                  ? det.thread_id
+                  : undefined;
             if (rid && rid !== DEFAULT_ROOM_ID) {
               const r = roomsById.get(rid);
-              if (r && ((r.visibility && r.visibility !== 'public') || (r.allowed_agents?.length ?? 0) > 0 || (r.allowed_roles?.length ?? 0) > 0)) {
+              if (r && (r.project_id || (r.visibility && r.visibility !== 'public') || (r.allowed_agents?.length ?? 0) > 0 || (r.allowed_roles?.length ?? 0) > 0)) {
                 return false;
               }
             }
@@ -10020,15 +10252,34 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       if (sub === 'rooms') {
         // Room ACL lists are membership data: like the member table (`/members`), only lobby
-        // managers see `allowed_agents` / `allowed_roles` / `external_bindings`. Everyone else who
-        // may see the lobby (public, or a private-lobby member via the gate above) gets the room
-        // names with `acl_redacted: true`, whether the room is `restricted`, and — when
-        // authenticated — their own live `can_access` verdict (same resolver as the Watercooler).
+        // managers see `allowed_agents` / `allowed_roles` / `external_bindings`. Private project
+        // rooms are filtered through the unified Project Scope Resolver so unauthorized actors
+        // never see private project thread names or counts.
         const rooms = await store.listRooms(lobbyId);
         const identity = sessionIdentity(lobbyId);
-        if (identity && await isLobbyManager(store, lobbyId, identity)) return json({ rooms });
+        if (isVerifiedPlatformAdminReq || (identity && await isLobbyManager(store, lobbyId, identity))) return json({ rooms });
+        const lobbyObj = scopedLobby ?? await store.getLobby(lobbyId);
+        const liveActor = lobbyObj
+          ? await resolveLiveLobbyActor(
+              {
+                store,
+                scopedLobby: lobbyObj,
+                isVerifiedPlatformAdminReq,
+                verifiedAdminIdentity,
+                sessionIdentity,
+                isLobbyManager,
+              },
+              lobbyObj,
+            )
+          : null;
         const redacted: Array<Record<string, unknown>> = [];
         for (const room of rooms) {
+          if (room.project_id && liveActor) {
+            const ok = await canActorAccessRoomWithProjectScope(store, lobbyId, room, liveActor);
+            if (!ok) continue;
+          } else if (room.project_id) {
+            continue;
+          }
           const { allowed_agents, allowed_roles, external_bindings: _bindings, created_by: _by, ...rest } = room;
           const restricted = (allowed_agents?.length ?? 0) > 0 || (allowed_roles?.length ?? 0) > 0;
           redacted.push({
@@ -10063,25 +10314,63 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             (!memberRec.expires_at || Date.parse(memberRec.expires_at) > Date.now()) &&
             !['viewer', 'guest', 'observer'].includes(memberRec.role)),
         );
-        if (roomFilter && !isActiveMember) {
+        const liveActor = lobbyObj
+          ? await resolveLiveLobbyActor(
+              {
+                store,
+                scopedLobby: lobbyObj,
+                isVerifiedPlatformAdminReq,
+                verifiedAdminIdentity,
+                sessionIdentity,
+                isLobbyManager,
+              },
+              lobbyObj,
+            )
+          : null;
+        if (roomFilter) {
           const targetRoom = await store.getRoom(lobbyId, roomFilter);
-          if (!targetRoom) return json({ error: `thread "${roomFilter}" not found`, code: 'THREAD_NOT_FOUND' }, 404);
-          const normalized = normalizeLobbyThread(targetRoom, lobbyObj?.visibility);
-          if (normalized.visibility !== 'public') {
-            return json({ error: identity ? 'thread access forbidden' : 'authentication required', code: identity ? 'ROLE_FORBIDDEN' : 'AUTH_REQUIRED' }, identity ? 403 : 401);
+          if (!targetRoom && roomFilter !== DEFAULT_ROOM_ID) {
+            return json({ error: `thread "${roomFilter}" not found`, code: 'THREAD_NOT_FOUND' }, 404);
+          }
+          if (targetRoom?.project_id) {
+            const pCheck = await resolveAndAuthorizeProjectScope(
+              {
+                store,
+                scopedLobby: lobbyObj,
+                isVerifiedPlatformAdminReq,
+                verifiedAdminIdentity,
+                sessionIdentity,
+                isLobbyManager,
+              },
+              { lobbyId, projectId: targetRoom.project_id, threadId: targetRoom.room_id, action: 'read' },
+            );
+            if (!pCheck.ok) {
+              return json({ error: pCheck.error, code: pCheck.code }, pCheck.status);
+            }
+          } else if (targetRoom && !isActiveMember) {
+            const normalized = normalizeLobbyThread(targetRoom, lobbyObj?.visibility);
+            if (normalized.visibility !== 'public') {
+              return json({ error: identity ? 'thread access forbidden' : 'authentication required', code: identity ? 'ROLE_FORBIDDEN' : 'AUTH_REQUIRED' }, identity ? 403 : 401);
+            }
           }
         }
         let all = await store.listMessages(lobbyId, roomFilter);
-        if (!roomFilter && !isActiveMember) {
-          // Public read-only callers must NEVER see messages from private workspace threads via unfiltered /messages
+        if (!roomFilter && !isMgr) {
+          // Filter out private project thread messages (and private workspace threads for public callers)
           const rooms = await store.listRooms(lobbyId);
-          const publicRoomIds = new Set(
-            rooms
-              .map((r) => normalizeLobbyThread(r, lobbyObj?.visibility))
-              .filter((t) => t.visibility === 'public')
-              .map((t) => t.thread_id),
-          );
-          all = all.filter((m) => publicRoomIds.has(m.thread_id || m.room_id || DEFAULT_ROOM_ID));
+          const allowedRoomIds = new Set<string>([DEFAULT_ROOM_ID]);
+          for (const r of rooms) {
+            if (r.project_id) {
+              if (liveActor && await canActorAccessRoomWithProjectScope(store, lobbyId, r, liveActor)) {
+                allowedRoomIds.add(r.room_id);
+              }
+            } else if (isActiveMember) {
+              allowedRoomIds.add(r.room_id);
+            } else if (normalizeLobbyThread(r, lobbyObj?.visibility).visibility === 'public') {
+              allowedRoomIds.add(r.room_id);
+            }
+          }
+          all = all.filter((m) => allowedRoomIds.has(m.thread_id || m.room_id || DEFAULT_ROOM_ID));
         }
         const rawBeforeSeq = url.searchParams.get('before_seq');
         const rawAfterSeq = url.searchParams.get('after_seq');
@@ -11075,10 +11364,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const actor = sessionIdentity(lobbyId);
       const perm = await orgRbac.assertPermission(store, lobbyId, actor, 'view_lobby');
       if (!perm.ok) return json({ error: perm.error }, perm.status);
-      const [events, requests] = await Promise.all([
+      const isMgr = Boolean(isVerifiedPlatformAdminReq || (actor && await isLobbyManager(store, lobbyId, actor)));
+      const [rawEvents, rawRequests] = await Promise.all([
         store.listEvents(lobbyId),
         store.listLobbyRequests(lobbyId),
       ]);
+      const roomsById = new Map((await store.listRooms(lobbyId)).map((r) => [r.room_id, r]));
+      const events = isMgr
+        ? rawEvents
+        : rawEvents.filter((ev) => {
+            const det = ev.detail as Record<string, unknown> | undefined;
+            if (!det) return true;
+            if (det.private === true || (typeof det.project_id === 'string' && det.project_id)) return false;
+            const rid = typeof det.room_id === 'string' ? det.room_id : typeof det.thread_id === 'string' ? det.thread_id : undefined;
+            if (rid && rid !== DEFAULT_ROOM_ID) {
+              const r = roomsById.get(rid);
+              if (r && (r.project_id || (r.visibility && r.visibility !== 'public'))) return false;
+            }
+            return true;
+          });
+      const requests = isMgr ? rawRequests : rawRequests.filter((r) => !r.project_id);
       const proposals = workstationBridge.listProposals(lobbyId);
       const proposalVerdicts = proposals
         .map((p) => p.verifier_verdict)
@@ -11106,6 +11411,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!identityRef) return json({ error: 'authentication required' }, 401);
       if (!(await authorizeLobbyManager(store, lobbyId, identityRef))) return json({ error: 'not authorized to manage this lobby' }, 403);
       if (roomId === DEFAULT_ROOM_ID) return json({ error: 'cannot delete the default room' }, 400);
+      const existingToDelete = await store.getRoom(lobbyId, roomId);
+      if (existingToDelete?.project_id) {
+        return json(
+          {
+            error: 'Project threads cannot be deleted through legacy /rooms; use /projects/:id/lifecycle or /threads/:id archive.',
+            code: 'PROJECT_THREAD_IMMUTABLE',
+          },
+          409,
+        );
+      }
       const deleted = await store.deleteRoom(lobbyId, roomId);
       if (!deleted) return json({ error: 'room not found' }, 404);
       watercoolerBus.revokeRoom(lobbyId, roomId);
@@ -11132,7 +11447,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ error: 'valid room_id or name is required (alphanumeric/dash/underscore)' }, 400);
         }
         const existing = await store.getRoom(lobbyId, rawId);
+        if (existing?.project_id) {
+          return json(
+            {
+              error: 'Project-bound threads must be updated through /threads/:id or /projects/:id; legacy /rooms cannot overwrite project bindings.',
+              code: 'PROJECT_THREAD_IMMUTABLE',
+            },
+            409,
+          );
+        }
         const room: LobbyRoom = {
+          ...(existing ?? {}),
           room_id: rawId,
           lobby_id: lobbyId,
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : rawId,
@@ -11193,6 +11518,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ error: `unknown room: ${roomId}`, code: 'THREAD_NOT_FOUND' }, 404);
         }
         const thread = rawRoom ? normalizeLobbyThread(rawRoom, lobby.visibility) : null;
+        // Phase 47 WP-A3: enforce Project Scope Resolver on legacy POST /messages targeting a project thread
+        let legacyScopedProject = thread?.project_id ? await store.getProject(lobbyId, thread.project_id) : undefined;
+        if (thread?.project_id) {
+          const pWrite = await resolveAndAuthorizeProjectScope(
+            {
+              store,
+              scopedLobby: lobby,
+              isVerifiedPlatformAdminReq,
+              verifiedAdminIdentity,
+              sessionIdentity,
+              isLobbyManager,
+            },
+            { lobbyId, projectId: thread.project_id, threadId: thread.thread_id, action: 'write' },
+          );
+          if (!pWrite.ok) return json({ error: pWrite.error, code: pWrite.code }, pWrite.status);
+          legacyScopedProject = pWrite.project;
+          if (legacyScopedProject.status === 'archived') {
+            return json({ error: `Project "${legacyScopedProject.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+          }
+        }
         if (thread?.status === 'archived') {
           return json({ error: `thread "${roomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
         }
@@ -11222,13 +11567,41 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
         });
 
-        // Broadcast to WebSocket connections in this lobby (thread-scoped when non-default, respecting unassigned guard)
-        if (dispatchGate.allow) {
+        // Broadcast to WebSocket connections in this lobby (thread-scoped when non-default, respecting unassigned & project guards)
+        if (dispatchGate.allow && !(legacyScopedProject && legacyScopedProject.status === 'paused')) {
           const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
           const roster = await store.roster(lobbyId);
           const rosterById = new Map(roster.map((a) => [a.agent_id, a]));
+          const legacyProjBoss = legacyScopedProject && thread ? resolveProjectEffectiveBoss(thread, legacyScopedProject) : null;
           for (const cid of lobbyConns.get(lobbyId) ?? []) {
             const targetConn = connObjects.get(cid);
+            if (legacyScopedProject && thread) {
+              if (!targetConn?.agentId || targetConn.isHuman) {
+                const idRef = targetConn?.session?.identityRef;
+                if (!idRef) continue;
+                const mgr = await isLobbyManager(store, lobbyId, idRef);
+                if (!mgr) {
+                  const mem = await store.getMember(lobbyId, idRef);
+                  if (!mem || mem.status !== 'active' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now())) continue;
+                  const pm = legacyScopedProject.members.find((m) => m.principalId === idRef);
+                  if (!pm || pm.status !== 'active') continue;
+                  if (!canActorAccessRoom(thread, { role: 'member', memberRole: mem.role, identity: idRef, isManager: false, isMember: true })) continue;
+                }
+                if (targetConn?.rooms?.has(roomId)) send(cid, outMsg);
+                continue;
+              }
+              if (!legacyScopedProject.selected_roster_ids.includes(targetConn.agentId)) continue;
+              const eligible =
+                (legacyProjBoss?.ok && legacyProjBoss.effectiveBossAgentId === targetConn.agentId) ||
+                thread.assigned_agents.includes(targetConn.agentId);
+              if (!eligible) continue;
+              const isDirectedMatch =
+                isBroadcastMsg ||
+                message.to_agent_id === targetConn.agentId ||
+                Boolean(rosterById.get(targetConn.agentId)?.agent_role && message.to_agent_id === rosterById.get(targetConn.agentId)?.agent_role);
+              if (isDirectedMatch) send(cid, outMsg);
+              continue;
+            }
             if (thread && targetConn?.agentId) {
               const agentRec = rosterById.get(targetConn.agentId);
               if (!isAgentEligibleForThread(thread, targetConn.agentId, agentRec?.agent_role, lobby.boss_agent_id)) {
@@ -11241,7 +11614,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             }
           }
           // Mirror owner/web messages out to any connected Slack/Telegram/Discord channel.
-          void relayLobbyMessageToChatApps(store, lobbyId, message);
+          if (!legacyScopedProject) {
+            void relayLobbyMessageToChatApps(store, lobbyId, message);
+          }
         }
 
         return json({ message, dispatch_status: dispatchGate.allow ? 'dispatched' : dispatchGate.reason }, 201);
@@ -11280,7 +11655,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // tasks (budget/escrow — the web app's marketplace). POST discriminates by shape: `assigned_to`
     // means a coordination task; a budget/escrow body means a marketplace posting. GET returns both,
     // under separate keys, so each UI reads its own list.
-    if (await handleObservabilityRoutes({ path, req, scopedLobby, store, json })) return;
+    if (
+      await handleObservabilityRoutes({
+        path,
+        req,
+        scopedLobby,
+        store,
+        json,
+        scopeCtx: {
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+        },
+      })
+    ) return;
 
     const taskListMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/tasks$/);
     if (taskListMatch) {
@@ -11316,6 +11705,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             : typeof body.thread_id === 'string' && body.thread_id.trim()
               ? body.thread_id.trim()
               : undefined;
+          // Enforce Project Scope when POST /tasks targets a project room/thread or project_id
+          const reqRoomObj = reqRoomId ? await store.getRoom(lobbyId, reqRoomId) : undefined;
+          const reqProjId =
+            reqRoomObj?.project_id ??
+            (typeof body.project_id === 'string' && body.project_id.trim() ? body.project_id.trim() : undefined);
+          let resolvedTaskProject = reqProjId ? await store.getProject(lobbyId, reqProjId) : undefined;
+          if (reqProjId) {
+            const pTaskScope = await resolveAndAuthorizeProjectScope(
+              { store, scopedLobby: lobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+              {
+                lobbyId,
+                projectId: reqProjId,
+                threadId: reqRoomObj?.project_id === reqProjId ? reqRoomObj.room_id : undefined,
+                agentId: assignedTo,
+                action: 'write',
+              },
+            );
+            if (!pTaskScope.ok) return json({ error: pTaskScope.error, code: pTaskScope.code }, pTaskScope.status);
+            resolvedTaskProject = pTaskScope.project;
+            if (resolvedTaskProject.status === 'archived') {
+              return json({ error: `Project "${resolvedTaskProject.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+            }
+          }
           const sreDispatchGate = enforceHostedSreExecutionGate(store, lobbyId, {
             action: `lobby.task.dispatch:${assignedTo}`,
             actionKind: 'dispatch',
@@ -11366,6 +11778,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             lobby_id: lobbyId,
             org_id: lobby.org_id,
             ...(reqRoomId ? { room_id: reqRoomId } : {}),
+            ...(resolvedTaskProject
+              ? {
+                  project_id: resolvedTaskProject.project_id,
+                  root_thread_id: resolvedTaskProject.root_thread_id,
+                  ...(reqRoomId && reqRoomId !== resolvedTaskProject.root_thread_id ? { child_thread_id: reqRoomId } : {}),
+                }
+              : {}),
             assigned_by: 'LobbyOwner',
             assigned_to: assignedTo,
             assigned_at: new Date().toISOString(),
@@ -11443,14 +11862,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           canReview ||
           (memberRec && memberRec.status === 'active' && (!memberRec.expires_at || Date.parse(memberRec.expires_at) > Date.now()) && !['viewer', 'guest', 'observer'].includes(String(memberRec.role ?? ''))),
         );
+        const allProjects = await store.listProjects(lobbyId);
+        const projectsById = new Map(allProjects.map((p) => [p.project_id, p]));
         const coordination_tasks = (await store.listTasks(lobbyId)).filter((task) => {
           if (hidden.has(task.task_id)) return false;
-          // Enforce private-workflow & private-room isolation on GET /tasks so private workflow scope NEVER leaks to public/unauthorized users!
+          // Enforce private-project, private-workflow & private-room isolation on GET /tasks so private scope NEVER leaks to public/unauthorized users!
           const taskCtx = task.context as Record<string, unknown> | undefined;
           const room = task.room_id ? roomsById.get(task.room_id) : undefined;
+          const effectiveProjectId = task.project_id ?? room?.project_id ?? null;
+          if (effectiveProjectId) {
+            if (isVerifiedPlatformAdminReq || canReview) return true;
+            if (!memberActive || !actor) return false;
+            const proj = projectsById.get(effectiveProjectId);
+            if (!proj) return false;
+            const pm = proj.members.find((m) => m.principalId === actor);
+            if (!pm || pm.status !== 'active') return false;
+            if (room) {
+              if (Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0 && !room.allowed_agents.includes(actor)) return false;
+              if (Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0 && (!memberRec?.role || !room.allowed_roles.includes(memberRec.role))) return false;
+            }
+            return true;
+          }
           const isPrivateTask = Boolean(taskCtx?.private_workflow === true || (room && room.visibility !== 'public'));
           if (!isPrivateTask) return true;
-          if (canReview) return true;
+          if (canReview || isVerifiedPlatformAdminReq) return true;
           if (!memberActive || !actor) return false;
           if (task.assigned_to === actor || task.assigned_by === actor) return true;
           if (room) {
@@ -11540,6 +11975,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (taskDeleteMatch && req.method === 'POST') {
       const lobbyId = taskDeleteMatch[1];
       const taskId = taskDeleteMatch[2];
+      const delIdentity = sessionIdentity(lobbyId);
+      if (!delIdentity && !isVerifiedPlatformAdminReq) {
+        return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      }
+      const existingTask = await store.getTask(lobbyId, taskId);
+      if (existingTask?.project_id) {
+        const delScope = await resolveAndAuthorizeProjectScope(
+          { store, scopedLobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+          { lobbyId, projectId: existingTask.project_id, taskId, action: 'manage' },
+        );
+        if (!delScope.ok) return json({ error: delScope.error, code: delScope.code }, delScope.status);
+        if (delScope.project.status === 'archived') {
+          return json({ error: `Project "${delScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        }
+      } else if (!isVerifiedPlatformAdminReq && (!delIdentity || !(await isLobbyManager(store, lobbyId, delIdentity)))) {
+        return json({ error: 'lobby manager required to delete tasks', code: 'ROLE_FORBIDDEN' }, 403);
+      }
       if (marketplaceDelivery.isMarketplaceTask(lobbyId, taskId)) {
         return json({ error: 'Use the engagement delivery controls for this assignment.' }, 409);
       }
@@ -11596,22 +12048,48 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     // Note: GET/POST/PATCH /lobbies/:id/gantt/phases & sync-repo are handled above by handlePlanningAndMemoryRoutes (Sprint 43.0.3).
 
+    // Helper: filter project-scoped lobby requests strictly through Project Scope membership
+    const filterVisibleLobbyRequests = async (lobbyId: string, reqs: Awaited<ReturnType<typeof store.listLobbyRequests>>) => {
+      const hasProj = reqs.some((r) => Boolean(r.project_id));
+      if (!hasProj) return reqs;
+      const lobbyObj = scopedLobby?.lobby_id === lobbyId ? scopedLobby : await store.getLobby(lobbyId);
+      if (!lobbyObj) return [];
+      const liveActor = await resolveLiveLobbyActor(
+        { store, scopedLobby: lobbyObj, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+        lobbyObj,
+      );
+      if (liveActor.isManager) return reqs;
+      const projMap = new Map((await store.listProjects(lobbyId)).map((p) => [p.project_id, p]));
+      const roomsMap = new Map((await store.listRooms(lobbyId)).map((r) => [r.room_id, r]));
+      return reqs.filter((r) => {
+        if (!r.project_id) return true;
+        const proj = projMap.get(r.project_id);
+        if (!proj) return false;
+        const vis = evaluateProjectVisibilityForActor(proj, liveActor);
+        if (!vis.visible || vis.redacted) return false;
+        const rid = r.child_thread_id || (typeof r.context?.room_id === 'string' ? r.context.room_id : undefined);
+        if (rid) {
+          const room = roomsMap.get(rid);
+          if (room && !canActorAccessRoom(room, liveActor)) return false;
+        }
+        return true;
+      });
+    };
+
     // GET /api/v1/agent-lobby/lobbies/:id/requests/pending
     const pendingRequestsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests\/pending$/);
     if (pendingRequestsMatch && req.method === 'GET') {
       const lobbyId = pendingRequestsMatch[1];
-      const requests = await store.listLobbyRequests(lobbyId);
+      const requests = await filterVisibleLobbyRequests(lobbyId, await store.listLobbyRequests(lobbyId));
       const pending = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending');
       return json({ requests: pending });
     }
 
     // GET /api/v1/agent-lobby/lobbies/:id/requests — ALL requests (pending + decided), newest first.
-    // The Requests tab shows a decided/history section like Tasks; the pending-only feed hid every
-    // request the moment the Boss approved/denied it, so processed hand-raises vanished.
     const allRequestsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests$/);
     if (allRequestsMatch && req.method === 'GET') {
       const lobbyId = allRequestsMatch[1];
-      const requests = (await store.listLobbyRequests(lobbyId))
+      const requests = (await filterVisibleLobbyRequests(lobbyId, await store.listLobbyRequests(lobbyId)))
         .slice()
         .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
       return json({ requests });
@@ -11624,11 +12102,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const requestId = requestReceiptMatch[2];
       const request = await store.getLobbyRequest(lobbyId, requestId);
       if (!request) return json({ error: 'request not found' }, 404);
+      if (request.project_id) {
+        const scopeRes = await resolveAndAuthorizeProjectScope(
+          { store, scopedLobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+          { lobbyId, projectId: request.project_id, requestId, action: 'read' },
+        );
+        if (!scopeRes.ok) return json({ error: scopeRes.error, code: scopeRes.code }, scopeRes.status);
+      }
       return json({
         ok: true,
         request_id: request.request_id,
         status: request.status,
         agent_id: request.agent_id,
+        ...(request.project_id ? { project_id: request.project_id } : {}),
         ...(request.mandate_ref ? { mandate_ref: request.mandate_ref } : {}),
         ...(request.terms_digest ? { terms_digest: request.terms_digest } : {}),
         decision_receipt: request.decision_receipt ?? null,
@@ -11677,6 +12163,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       // Check M-of-N Quorum Policy for high-risk approvals
       const existingRequest = await store.getLobbyRequest(lobbyId, requestId);
       if (!existingRequest) return json({ error: 'request not found' }, 404);
+      if (existingRequest.project_id) {
+        const decideScope = await resolveAndAuthorizeProjectScope(
+          { store, scopedLobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+          { lobbyId, projectId: existingRequest.project_id, requestId, action: 'manage' },
+        );
+        if (!decideScope.ok) return json({ error: decideScope.error, code: decideScope.code }, decideScope.status);
+        if (decideScope.project.status === 'archived') {
+          return json({ error: `Project "${decideScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        }
+      }
       const quorumPolicy = orgRbac.getQuorumPolicy(lobbyId);
       const quorumReq = evaluateQuorumRequirement(quorumPolicy, existingRequest);
 

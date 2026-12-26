@@ -61,6 +61,223 @@ export const THREAD_BOSS_MODES: readonly ThreadBossMode[] = Object.freeze(['inhe
 export const THREAD_LIFECYCLE_STATUSES: readonly ThreadLifecycleStatus[] = Object.freeze(['active', 'paused', 'completed', 'archived'] as const);
 export const THREAD_VISIBILITIES: readonly ThreadVisibility[] = Object.freeze(['workspace', 'public'] as const);
 
+// ── Phase 47 / Sprint 47.0.0 (WP-A) — Canonical Projects Domain Model ──
+
+export type ProjectStatus = 'active' | 'paused' | 'completed' | 'archived';
+export type ProjectVisibility = 'private' | 'public_redacted';
+export type ProjectMemberRole = 'project_manager' | 'contributor' | 'reviewer' | 'viewer';
+export type ProjectThreadRole = 'standalone' | 'project_root' | 'project_child';
+
+export const PROJECT_STATUSES: readonly ProjectStatus[] = Object.freeze(['active', 'paused', 'completed', 'archived'] as const);
+export const PROJECT_VISIBILITIES: readonly ProjectVisibility[] = Object.freeze(['private', 'public_redacted'] as const);
+export const PROJECT_MEMBER_ROLES: readonly ProjectMemberRole[] = Object.freeze(['project_manager', 'contributor', 'reviewer', 'viewer'] as const);
+export const PROJECT_THREAD_ROLES: readonly ProjectThreadRole[] = Object.freeze(['standalone', 'project_root', 'project_child'] as const);
+
+export const PROJECT_HARD_MAX_CHILD_DEPTH = 2;
+export const PROJECT_DEFAULT_LIMITS: Readonly<ProjectConcurrencyLimits> = Object.freeze({
+  maxActiveWorkers: 4,
+  maxChildThreads: 24,
+  maxChildThreadDepth: 1,
+  maxConcurrentWorktrees: 4,
+});
+
+export interface ProjectConcurrencyLimits {
+  maxActiveWorkers: number;
+  maxChildThreads: number;
+  maxChildThreadDepth: number;
+  maxConcurrentWorktrees: number;
+}
+
+export interface ProjectRepositoryScope {
+  repository: string;
+  allowedBranches: string[];
+  protectedBranchesBlocked: true;
+  authorizationRef: string;
+}
+
+export interface ProjectMember {
+  principalId: string;
+  role: ProjectMemberRole;
+  lobbyRoleSnapshot: string;
+  addedAt: string;
+  addedBy: string;
+  status: 'active' | 'revoked';
+  revokedAt?: string | null;
+  revokedBy?: string | null;
+}
+
+export interface ProjectScheduleConstraints {
+  allowScheduledTasks: boolean;
+  maxRunsPerHour?: number;
+}
+
+export interface ProjectThreadProvenance {
+  createdBy: string;
+  createdVia: 'human' | 'boss_delegation' | 'migration';
+  planRevision?: number;
+}
+
+export interface ProjectRecord {
+  schemaVersion: 'phase47.project.v1';
+  project_id: string;
+  lobby_id: string;
+  name: string;
+  goal: string;
+  description?: string;
+  owner_id: string;
+  members: ProjectMember[];
+  visibility: ProjectVisibility;
+  status: ProjectStatus;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  archived_at?: string | null;
+  archived_by?: string | null;
+  governing_policy_ref: string;
+  repository_scope?: ProjectRepositoryScope | null;
+  selected_roster_ids: string[];
+  team_preset?: ThreadTeamPresetProvenance | null;
+  boss_agent_id?: string | null;
+  root_thread_id: string;
+  context_index_ref: string;
+  limits: ProjectConcurrencyLimits;
+  credential_profile_refs: string[];
+  schedule_constraints?: ProjectScheduleConstraints;
+}
+
+export function isProjectStatus(value: unknown): value is ProjectStatus {
+  return typeof value === 'string' && (PROJECT_STATUSES as readonly string[]).includes(value);
+}
+
+export function isProjectVisibility(value: unknown): value is ProjectVisibility {
+  return typeof value === 'string' && (PROJECT_VISIBILITIES as readonly string[]).includes(value);
+}
+
+export function isProjectMemberRole(value: unknown): value is ProjectMemberRole {
+  return typeof value === 'string' && (PROJECT_MEMBER_ROLES as readonly string[]).includes(value);
+}
+
+export function isProjectThreadRole(value: unknown): value is ProjectThreadRole {
+  return typeof value === 'string' && (PROJECT_THREAD_ROLES as readonly string[]).includes(value);
+}
+
+const PROJECT_SECRET_PATTERNS: readonly RegExp[] = [
+  /\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxai-[A-Za-z0-9_-]{16,}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/i,
+  /\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|session[_-]?cookie|private[_-]?key)\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{12,}/i,
+];
+
+/**
+ * Secret-Free Storage Invariant: rejects embedded API keys, PATs, session cookies, or private keys
+ * before any ProjectRecord or metadata is persisted (`SECRET_MATERIAL_FORBIDDEN`).
+ */
+export function assertNoSecretMaterial(value: unknown, fieldPath = 'project'): void {
+  if (value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    for (const pattern of PROJECT_SECRET_PATTERNS) {
+      if (pattern.test(value)) {
+        throw new Error(`SECRET_MATERIAL_FORBIDDEN: Secret or credential material is not permitted in ${fieldPath}. Store an opaque credential_profile_ref instead.`);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoSecretMaterial(value[i], `${fieldPath}[${i}]`);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(?:api_?key|secret|private_?key|password|access_?token|session_?cookie|raw_?token|bearer_?token)$/i.test(k) && v) {
+        throw new Error(`SECRET_MATERIAL_FORBIDDEN: Forbidden secret field "${fieldPath}.${k}".`);
+      }
+      assertNoSecretMaterial(v, `${fieldPath}.${k}`);
+    }
+  }
+}
+
+/** Monotonically clamps project concurrency limits to workspace ceilings and hard depth cap (<= 2). */
+export function clampProjectConcurrencyLimits(
+  requested?: Partial<ProjectConcurrencyLimits> | null,
+  workspaceCeiling?: Partial<ProjectConcurrencyLimits> | null,
+): ProjectConcurrencyLimits {
+  const ceilWorkers = Math.max(1, Math.min(32, Math.floor(workspaceCeiling?.maxActiveWorkers ?? 16)));
+  const ceilChildren = Math.max(1, Math.min(200, Math.floor(workspaceCeiling?.maxChildThreads ?? 64)));
+  const ceilDepth = Math.max(1, Math.min(PROJECT_HARD_MAX_CHILD_DEPTH, Math.floor(workspaceCeiling?.maxChildThreadDepth ?? PROJECT_HARD_MAX_CHILD_DEPTH)));
+  const ceilWorktrees = Math.max(1, Math.min(16, Math.floor(workspaceCeiling?.maxConcurrentWorktrees ?? 8)));
+
+  const clampNum = (val: unknown, fallback: number, max: number): number => {
+    const n = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : fallback;
+    return Math.max(1, Math.min(max, n));
+  };
+
+  return {
+    maxActiveWorkers: clampNum(requested?.maxActiveWorkers, PROJECT_DEFAULT_LIMITS.maxActiveWorkers, ceilWorkers),
+    maxChildThreads: clampNum(requested?.maxChildThreads, PROJECT_DEFAULT_LIMITS.maxChildThreads, ceilChildren),
+    maxChildThreadDepth: clampNum(requested?.maxChildThreadDepth, PROJECT_DEFAULT_LIMITS.maxChildThreadDepth, ceilDepth),
+    maxConcurrentWorktrees: clampNum(requested?.maxConcurrentWorktrees, PROJECT_DEFAULT_LIMITS.maxConcurrentWorktrees, ceilWorktrees),
+  };
+}
+
+const PROTECTED_BRANCH_RE = /^(?:main|master|production|prod|release\/.*|\*)$/i;
+
+/** Validates explicit repository scope and guarantees protected branches remain blocked. */
+export function validateProjectRepositoryScope(
+  raw: unknown,
+): { ok: true; scope: ProjectRepositoryScope | null } | { ok: false; code: string; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, scope: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, code: 'INVALID_REPOSITORY_SCOPE', error: 'repository_scope must be an object or null.' };
+  }
+  try {
+    assertNoSecretMaterial(raw, 'repository_scope');
+  } catch (err) {
+    return { ok: false, code: 'SECRET_MATERIAL_FORBIDDEN', error: err instanceof Error ? err.message : String(err) };
+  }
+  const r = raw as Record<string, unknown>;
+  const repository = typeof r.repository === 'string' ? r.repository.trim() : '';
+  const authorizationRef = typeof r.authorizationRef === 'string' ? r.authorizationRef.trim() : '';
+  if (!repository || repository.length > 260) {
+    return { ok: false, code: 'INVALID_REPOSITORY_SCOPE', error: 'repository_scope.repository must be a non-empty string.' };
+  }
+  if (!authorizationRef || authorizationRef.length > 160) {
+    return { ok: false, code: 'REPOSITORY_AUTHORIZATION_REQUIRED', error: 'repository_scope.authorizationRef is required to bind an authorized repository.' };
+  }
+  const rawBranches = Array.isArray(r.allowedBranches) ? r.allowedBranches : [];
+  const allowedBranches: string[] = [];
+  for (const b of rawBranches) {
+    const trimmed = String(b ?? '').trim();
+    if (!trimmed) continue;
+    if (PROTECTED_BRANCH_RE.test(trimmed)) {
+      return {
+        ok: false,
+        code: 'PROTECTED_BRANCH_FORBIDDEN',
+        error: `Protected or wildcard branch "${trimmed}" cannot be added to project allowedBranches.`,
+      };
+    }
+    if (!allowedBranches.includes(trimmed)) allowedBranches.push(trimmed);
+  }
+  if (r.protectedBranchesBlocked === false) {
+    return { ok: false, code: 'PROTECTED_BRANCH_FORBIDDEN', error: 'protectedBranchesBlocked cannot be disabled.' };
+  }
+  return {
+    ok: true,
+    scope: {
+      repository,
+      allowedBranches,
+      protectedBranchesBlocked: true,
+      authorizationRef,
+    },
+  };
+}
+
 export function isThreadBossMode(value: unknown): value is ThreadBossMode {
   return typeof value === 'string' && (THREAD_BOSS_MODES as readonly string[]).includes(value);
 }
@@ -103,6 +320,15 @@ export interface LobbyRoom {
   revision?: number;
   updated_at?: string;
   idempotency_key?: string;
+  /** Phase 47 / Sprint 47.0.0 optional Project association (backwards-compatible; null/absent = standalone). */
+  project_id?: string | null;
+  parent_thread_id?: string | null;
+  thread_role?: ProjectThreadRole;
+  thread_depth?: number;
+  linked_task_id?: string | null;
+  linked_work_unit_id?: string | null;
+  context_revision?: number | null;
+  provenance?: ProjectThreadProvenance | null;
 }
 
 /** Canonical workspace-scoped Thread (Phase 43 / Sprint 43.0.1). */
@@ -141,6 +367,26 @@ export function normalizeLobbyThread(room: LobbyRoom, lobbyVisibility?: LobbyVis
   const revision = typeof room.revision === 'number' && Number.isInteger(room.revision) && room.revision >= 1 ? room.revision : 1;
   const createdAt = room.created_at || new Date().toISOString();
   const updatedAt = room.updated_at || createdAt;
+  const projectId = isGeneral
+    ? null
+    : typeof room.project_id === 'string' && room.project_id.trim()
+      ? room.project_id.trim()
+      : null;
+  const parentThreadId =
+    !isGeneral && projectId && typeof room.parent_thread_id === 'string' && room.parent_thread_id.trim()
+      ? room.parent_thread_id.trim()
+      : null;
+  const threadRole: ProjectThreadRole = isGeneral || !projectId
+    ? 'standalone'
+    : isProjectThreadRole(room.thread_role) && room.thread_role !== 'standalone'
+      ? room.thread_role
+      : parentThreadId
+        ? 'project_child'
+        : 'project_root';
+  const threadDepth =
+    threadRole === 'project_child'
+      ? Math.max(1, Math.min(PROJECT_HARD_MAX_CHILD_DEPTH, typeof room.thread_depth === 'number' && Number.isFinite(room.thread_depth) ? Math.floor(room.thread_depth) : 1))
+      : 0;
   return {
     ...room,
     room_id: threadId,
@@ -160,7 +406,145 @@ export function normalizeLobbyThread(room: LobbyRoom, lobbyVisibility?: LobbyVis
     revision,
     created_at: createdAt,
     updated_at: updatedAt,
+    project_id: projectId,
+    parent_thread_id: parentThreadId,
+    thread_role: threadRole,
+    thread_depth: threadDepth,
+    linked_task_id: typeof room.linked_task_id === 'string' && room.linked_task_id.trim() ? room.linked_task_id.trim() : null,
+    linked_work_unit_id: typeof room.linked_work_unit_id === 'string' && room.linked_work_unit_id.trim() ? room.linked_work_unit_id.trim() : null,
+    context_revision: typeof room.context_revision === 'number' && Number.isInteger(room.context_revision) ? room.context_revision : null,
+    provenance: room.provenance ?? null,
   };
+}
+
+export interface ProjectEffectiveBossResolution {
+  ok: boolean;
+  bossMode: ThreadBossMode;
+  effectiveBossAgentId: string | null;
+  code?: 'PROJECT_BOSS_INELIGIBLE' | 'PROJECT_BOSS_UNAVAILABLE' | 'PROJECT_ARCHIVED';
+  reason?: string;
+}
+
+/**
+ * Deterministic Project Boss resolution (Phase 47 / Sprint 47.0.0 WP-A2).
+ *
+ * Inside a Project:
+ * - `'none'`     -> `null` (direct specialist mode; zero Boss interception).
+ * - `'assigned'` -> `thread.boss_agent_id` ONLY if in `project.selected_roster_ids` and eligible;
+ *                   otherwise blocked (`PROJECT_BOSS_INELIGIBLE`), never silently falling back.
+ * - `'inherit'`  -> `project.boss_agent_id` ONLY if present, in `project.selected_roster_ids`, and eligible;
+ *                   otherwise blocked (`PROJECT_BOSS_UNAVAILABLE`), NEVER silently substituting Lobby Boss
+ *                   or any paid/fallback model.
+ * Outside a Project: preserves Phase 43 `resolveEffectiveThreadBoss` unchanged.
+ */
+export function resolveProjectEffectiveBoss(
+  thread: Pick<LobbyThread, 'boss_mode' | 'boss_agent_id' | 'project_id'>,
+  project: Pick<ProjectRecord, 'project_id' | 'status' | 'selected_roster_ids' | 'boss_agent_id'> | null | undefined,
+  options?: {
+    lobbyBossAgentId?: string | null;
+    /** Optional set of currently active/connected/eligible canonical agent IDs. */
+    eligibleAgentIds?: ReadonlySet<string> | readonly string[] | null;
+  },
+): ProjectEffectiveBossResolution {
+  if (!project) {
+    if (thread.project_id) {
+      return {
+        ok: false,
+        bossMode: thread.boss_mode,
+        effectiveBossAgentId: null,
+        code: 'PROJECT_BOSS_UNAVAILABLE',
+        reason: `Project "${thread.project_id}" record is unavailable; refusing silent fallback to Lobby Boss.`,
+      };
+    }
+    const base = resolveEffectiveThreadBoss(thread as LobbyThread, options?.lobbyBossAgentId);
+    return { ok: true, bossMode: base.bossMode, effectiveBossAgentId: base.effectiveBossAgentId };
+  }
+  if (project.status === 'archived') {
+    return {
+      ok: false,
+      bossMode: thread.boss_mode,
+      effectiveBossAgentId: null,
+      code: 'PROJECT_ARCHIVED',
+      reason: `Project "${project.project_id}" is archived; no Boss dispatch is permitted.`,
+    };
+  }
+  if (thread.boss_mode === 'none') {
+    return { ok: true, bossMode: 'none', effectiveBossAgentId: null };
+  }
+  const roster = new Set((project.selected_roster_ids ?? []).map((id) => String(id).trim()).filter(Boolean));
+  const eligible = options?.eligibleAgentIds
+    ? options.eligibleAgentIds instanceof Set
+      ? options.eligibleAgentIds
+      : new Set(options.eligibleAgentIds)
+    : null;
+
+  if (thread.boss_mode === 'assigned') {
+    const candidate = typeof thread.boss_agent_id === 'string' && thread.boss_agent_id.trim() ? thread.boss_agent_id.trim() : null;
+    if (!candidate || !roster.has(candidate)) {
+      return {
+        ok: false,
+        bossMode: 'assigned',
+        effectiveBossAgentId: null,
+        code: 'PROJECT_BOSS_INELIGIBLE',
+        reason: `Assigned thread Boss "${candidate ?? '(none)'}" is not in project "${project.project_id}" selected_roster_ids.`,
+      };
+    }
+    if (eligible && !eligible.has(candidate)) {
+      return {
+        ok: false,
+        bossMode: 'assigned',
+        effectiveBossAgentId: null,
+        code: 'PROJECT_BOSS_INELIGIBLE',
+        reason: `Assigned thread Boss "${candidate}" is currently disconnected or ineligible in project "${project.project_id}".`,
+      };
+    }
+    return { ok: true, bossMode: 'assigned', effectiveBossAgentId: candidate };
+  }
+
+  // boss_mode === 'inherit' inside a Project resolves strictly to project.boss_agent_id (NEVER lobbyBossAgentId!).
+  const projectBoss = typeof project.boss_agent_id === 'string' && project.boss_agent_id.trim() ? project.boss_agent_id.trim() : null;
+  if (!projectBoss || !roster.has(projectBoss)) {
+    return {
+      ok: false,
+      bossMode: 'inherit',
+      effectiveBossAgentId: null,
+      code: 'PROJECT_BOSS_UNAVAILABLE',
+      reason: `Project "${project.project_id}" has no authorized Project Boss configured in selected_roster_ids (Lobby Boss is never substituted silently).`,
+    };
+  }
+  if (eligible && !eligible.has(projectBoss)) {
+    return {
+      ok: false,
+      bossMode: 'inherit',
+      effectiveBossAgentId: null,
+      code: 'PROJECT_BOSS_UNAVAILABLE',
+      reason: `Project Boss "${projectBoss}" is currently disconnected or unavailable (awaiting authorized reconfiguration).`,
+    };
+  }
+  return { ok: true, bossMode: 'inherit', effectiveBossAgentId: projectBoss };
+}
+
+/**
+ * Resolves a project roster agent strictly by canonical `agent_id` in `project.selected_roster_ids`.
+ * Never resolves free-text display names or nicknames (zero nickname-to-provider inference).
+ */
+export function resolveCanonicalProjectAgentId(
+  project: Pick<ProjectRecord, 'project_id' | 'selected_roster_ids'>,
+  rawAgentId: unknown,
+): { ok: true; agentId: string } | { ok: false; code: 'INVALID_AGENT_ID' | 'AGENT_NOT_IN_PROJECT_ROSTER'; error: string } {
+  const candidate = typeof rawAgentId === 'string' ? rawAgentId.trim() : '';
+  if (!candidate) {
+    return { ok: false, code: 'INVALID_AGENT_ID', error: 'Canonical agent_id is required.' };
+  }
+  const roster = new Set((project.selected_roster_ids ?? []).map((id) => String(id).trim()).filter(Boolean));
+  if (!roster.has(candidate)) {
+    return {
+      ok: false,
+      code: 'AGENT_NOT_IN_PROJECT_ROSTER',
+      error: `Agent "${candidate}" is not in project "${project.project_id}" selected_roster_ids (free-text display labels and out-of-roster agents are rejected).`,
+    };
+  }
+  return { ok: true, agentId: candidate };
 }
 
 /** Resolve the effective Boss agent strictly for this thread (never mutates permissions). */
@@ -477,6 +861,11 @@ export interface LobbyRequest {
   decision_receipts?: DecisionReceipt[];
   /** Live M-of-N quorum state (`quorum_pending` -> `quorum_met`). */
   quorum?: QuorumState;
+  /** Optional Phase 47 Project scope bindings (null/absent for standalone requests). */
+  project_id?: string | null;
+  root_thread_id?: string | null;
+  child_thread_id?: string | null;
+  task_id?: string | null;
 }
 
 // ── Lobby Session (top-level lobby state persisted in MongoDB) ──
@@ -752,6 +1141,13 @@ export interface LobbyTask {
   seq: number;
   /** Optional room scope within the lobby (defaults to 'general'). */
   room_id?: string;
+  /** Optional Phase 47 Project scope bindings (null/absent for standalone tasks). */
+  project_id?: string | null;
+  root_thread_id?: string | null;
+  child_thread_id?: string | null;
+  work_unit_id?: string | null;
+  assignment_revision?: number | null;
+  context_snapshot_digest?: string | null;
 }
 
 /**
@@ -934,7 +1330,21 @@ export type LobbyEventType =
   | 'feast_policy_updated' // the lobby owner / Boss set or removed the lobby's Feast routing policy
   | 'bridge_proposal_decided' // the workstation owner approved / rejected a bridge proposal
   | 'bridge_proposal_completed' // the workstation owner reported a bridge proposal's outcome
-  | 'feast_bridge_outcome'; // a Feast DAG node's bridge proposal changed state (fed back into the DAG)
+  | 'feast_bridge_outcome' // a Feast DAG node's bridge proposal changed state (fed back into the DAG)
+  | 'project_created'
+  | 'project_updated'
+  | 'project_lifecycle_changed'
+  | 'project_member_added'
+  | 'project_member_updated'
+  | 'project_member_revoked'
+  | 'project_thread_created'
+  | 'project_thread_attached'
+  | 'project_exported'
+  | 'project_plan_created'
+  | 'project_task_dispatched'
+  | 'project_context_published'
+  | 'project_context_withdrawn'
+  | 'project_dataset_compiled';
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

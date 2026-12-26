@@ -45,6 +45,7 @@ import {
   isRegistryResolved,
   normalizeLobbyThread,
   resolveEffectiveThreadBoss,
+  resolveProjectEffectiveBoss,
   isLobbyMessageType,
   LOBBY_MESSAGE_TYPES,
   validateLobbyMessageContent,
@@ -503,21 +504,36 @@ export class LobbyCoordinator {
     if (requestedRoom !== DEFAULT_ROOM_ID && !roomObj) {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${requestedRoom}` } }], close: true };
     }
-    if (roomObj && !this.canAccessRoom(roomObj, {
-      agentId,
-      agentRole: msg.agent_role,
-      isHuman,
-      capabilities: msg.capabilities,
-    })) {
-      await this.event(conn.lobbyId, 'capability_denied', agentId, { action: 'room_join', room_id: requestedRoom });
-      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `access denied to room: ${requestedRoom}` } }], close: true };
-    }
-
     conn.agentId = agentId;
     conn.isHuman = isHuman;
     conn.session = session ?? undefined;
-    conn.rooms = new Set([DEFAULT_ROOM_ID, requestedRoom]);
     conn.capabilities = msg.capabilities;
+    if (requestedRoom !== DEFAULT_ROOM_ID && roomObj) {
+      const canJoinInitial = await this.canConnAccessRoom(conn, roomObj, {
+        agent_id: agentId,
+        display_name: msg.display_name,
+        role: isHuman ? 'human' : 'agent',
+        participant_type: isHuman ? 'human' : 'cli_agent',
+        agent_role: msg.agent_role,
+        identity_ref: presentedRef,
+        capabilities: msg.capabilities,
+        status: 'idle',
+        current_work: '',
+        registered_at: now,
+        last_seen: now,
+      });
+      if (!canJoinInitial) {
+        conn.agentId = undefined;
+        conn.session = undefined;
+        await this.event(conn.lobbyId, 'capability_denied', agentId, {
+          action: 'room_join',
+          room_id: requestedRoom,
+          ...(roomObj.project_id || (roomObj.visibility && roomObj.visibility !== 'public') ? { private: true } : {}),
+        });
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `access denied to room: ${requestedRoom}` } }], close: true };
+      }
+    }
+    conn.rooms = new Set([DEFAULT_ROOM_ID, requestedRoom]);
     const agent: LobbyAgent = {
       agent_id: agentId,
       display_name: msg.display_name,
@@ -605,8 +621,33 @@ export class LobbyCoordinator {
     const rawRoom = await this.store.getRoom(conn.lobbyId, roomId);
     const thread = rawRoom ? normalizeLobbyThread(rawRoom, lobby?.visibility) : null;
     const senderAgentForBoss = await this.store.getAgent(conn.lobbyId, conn.agentId);
+    const scopedProject = thread?.project_id ? await this.store.getProject(conn.lobbyId, thread.project_id) : undefined;
+    if (thread?.project_id && !scopedProject) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'project not found for thread' } }] };
+    }
+    if (scopedProject?.status === 'archived') {
+      await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: 'project archived', project_id: scopedProject.project_id, thread_id: thread?.thread_id });
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `project "${scopedProject.project_id}" is archived and read-only` } }] };
+    }
+    if (scopedProject && conn.isHuman && conn.session?.identityRef) {
+      const isMgr = await isLobbyManager(this.store, conn.lobbyId, conn.session.identityRef);
+      if (!isMgr) {
+        const pm = scopedProject.members.find((m) => m.principalId === conn.session!.identityRef);
+        if (!pm || pm.status !== 'active' || pm.role === 'viewer') {
+          return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'project write access denied (viewer or non-member)' } }] };
+        }
+      }
+    }
+    if (scopedProject && !isBroadcast) {
+      const targetRec = await this.store.getAgent(conn.lobbyId, msg.to_agent_id);
+      if (targetRec && targetRec.participant_type !== 'human' && !scopedProject.selected_roster_ids.includes(targetRec.agent_id)) {
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `agent "${msg.to_agent_id}" is not in project roster` } }] };
+      }
+    }
     const effectiveBossId = thread
-      ? resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
+      ? scopedProject
+        ? resolveProjectEffectiveBoss(thread, scopedProject).effectiveBossAgentId
+        : resolveEffectiveThreadBoss(thread, lobby?.boss_agent_id).effectiveBossAgentId
       : (lobby?.boss_agent_id ?? null);
     const isBoss = Boolean(
       effectiveBossId &&
@@ -692,11 +733,15 @@ export class LobbyCoordinator {
     await this.event(conn.lobbyId, 'message_sent', conn.agentId, {
       to: msg.to_agent_id,
       room_id: roomId,
+      thread_id: roomId,
+      ...(scopedProject ? { project_id: scopedProject.project_id } : {}),
       broadcast: isBroadcast,
       ...(validated.redacted ? { redacted: true, redacted_categories: validated.categories } : {}),
     });
-    // Mirror the swarm's chatter out to any connected Slack/Telegram/Discord channel (room-scoped).
-    void relayLobbyMessageToChatApps(this.store, conn.lobbyId, message);
+    // Mirror non-project swarm chatter out to any connected Slack/Telegram/Discord channel (room-scoped).
+    if (!scopedProject) {
+      void relayLobbyMessageToChatApps(this.store, conn.lobbyId, message);
+    }
 
     const received: LobbyToAgentMessage = { type: 'lobby-message-received', message };
     if (isBroadcast) {
@@ -757,12 +802,16 @@ export class LobbyCoordinator {
     agent?: LobbyAgent,
   ): Promise<boolean> {
     if (!conn.agentId) return false;
-    const isPrivateRoom = Boolean(room.visibility && room.visibility !== 'public');
+    const isProjectRoom = Boolean(room.project_id);
+    const isPrivateRoom = isProjectRoom || Boolean(room.visibility && room.visibility !== 'public');
+    const project = room.project_id ? await this.store.getProject(conn.lobbyId, room.project_id) : undefined;
+    if (isProjectRoom && !project) return false;
     if (conn.isHuman) {
       const identity = conn.session?.identityRef;
       const hasAgentAllowlist = Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0;
       const hasRoleAllowlist = Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0;
       if (!identity) {
+        if (isProjectRoom) return false;
         if (!isPrivateRoom) return true;
         // Legacy dev-only unowned test lobbies (created_by === 'system', zero members, no explicit agent ACL)
         // permit human room-join in unit tests; every owned lobby, private-ACL room, or production server fails closed.
@@ -782,6 +831,10 @@ export class LobbyCoordinator {
         (!member.expires_at || Date.parse(member.expires_at) > Date.now()),
       );
       if (!active) return false;
+      if (project) {
+        const pm = project.members.find((m) => m.principalId === identity);
+        if (!pm || pm.status !== 'active') return false;
+      }
       if (hasAgentAllowlist) return room.allowed_agents!.includes(identity);
       if (hasRoleAllowlist) return Boolean(member?.role && room.allowed_roles!.includes(member.role));
       return true;
@@ -799,6 +852,11 @@ export class LobbyCoordinator {
         return false;
       }
     }
+    if (project) {
+      if (!project.selected_roster_ids.includes(conn.agentId)) {
+        return false;
+      }
+    }
     const hasAgentAllowlist = Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0;
     const hasRoleAllowlist = Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0;
     if (hasAgentAllowlist) {
@@ -813,6 +871,7 @@ export class LobbyCoordinator {
       if (Array.isArray(room.assigned_agents) && room.assigned_agents.length > 0) {
         return room.assigned_agents.includes(conn.agentId) || Boolean(agent?.agent_role && room.assigned_agents.includes(agent.agent_role));
       }
+      if (project) return project.selected_roster_ids.includes(conn.agentId);
       if (conn.trusted) return true;
       return Boolean(room.created_by && (room.created_by === conn.agentId || room.created_by === agent?.identity_ref));
     }
@@ -914,6 +973,23 @@ export class LobbyCoordinator {
     if (!target) {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown assignee: ${msg.assigned_to}` } }] };
     }
+    const taskRoomRaw = msg.room_id ? await this.store.getRoom(conn.lobbyId, msg.room_id) : undefined;
+    const taskProject = taskRoomRaw?.project_id ? await this.store.getProject(conn.lobbyId, taskRoomRaw.project_id) : undefined;
+    if (taskRoomRaw?.project_id && !taskProject) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'project not found for target room' } }] };
+    }
+    if (taskProject) {
+      if (taskProject.status === 'archived') {
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `project "${taskProject.project_id}" is archived` } }] };
+      }
+      if (!taskProject.selected_roster_ids.includes(msg.assigned_to)) {
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `assignee "${msg.assigned_to}" is not in project roster` } }] };
+      }
+      const senderRec = await this.store.getAgent(conn.lobbyId, conn.agentId);
+      if (!(await this.canConnAccessRoom(conn, taskRoomRaw!, senderRec))) {
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'not authorized to create tasks in this project thread' } }] };
+      }
+    }
     const feastHints: FeastTaskHints = {
       feast_role: msg.feast_role,
       feast_input_class: msg.feast_input_class,
@@ -966,6 +1042,13 @@ export class LobbyCoordinator {
       seq,
       ...(dependsOn && dependsOn.length > 0 ? { depends_on: dependsOn, dag_state: dagState } : {}),
       ...(msg.room_id ? { room_id: msg.room_id } : {}),
+      ...(taskProject
+        ? {
+            project_id: taskProject.project_id,
+            root_thread_id: taskProject.root_thread_id,
+            ...(msg.room_id && msg.room_id !== taskProject.root_thread_id ? { child_thread_id: msg.room_id } : {}),
+          }
+        : {}),
     };
     const feastWs = this.feast?.workspaceFor(conn.lobbyId);
     if (this.feast && feastWs && !isHumanParticipant(target)) {
@@ -973,12 +1056,14 @@ export class LobbyCoordinator {
       task.feast = { role: r.role, input_class: r.inputClass, estimated_cost_usd: r.estimatedCostUsd, workspace_id: feastWs, stalls: 0 };
     }
     await this.store.upsertTask(task);
-    await this.event(conn.lobbyId, 'task_created', conn.agentId, {
-      task_id: task.task_id,
-      assigned_to: msg.assigned_to,
-      ...(dependsOn?.length ? { depends_on: dependsOn, dag_state: dagState } : {}),
-      ...(task.feast ? { feast_role: task.feast.role } : {}),
-    });
+    if (!taskProject) {
+      await this.event(conn.lobbyId, 'task_created', conn.agentId, {
+        task_id: task.task_id,
+        assigned_to: msg.assigned_to,
+        ...(dependsOn?.length ? { depends_on: dependsOn, dag_state: dagState } : {}),
+        ...(task.feast ? { feast_role: task.feast.role } : {}),
+      });
+    }
     if (initialStatus === 'assigned' && task.feast) {
       const routed = await this.feastRouteReady(conn.lobbyId, task, conn.agentId);
       if (routed) return { out: routed.out };
@@ -1141,8 +1226,10 @@ export class LobbyCoordinator {
     await this.store.upsertTask(updated);
     const taskRoom = updated.room_id ? await this.store.getRoom(conn.lobbyId, updated.room_id) : undefined;
     const isPrivateTask = Boolean(
+      updated.project_id ||
       (updated.context && (updated.context as Record<string, unknown>).private_workflow === true) ||
       (taskRoom && (
+        taskRoom.project_id ||
         (taskRoom.visibility && taskRoom.visibility !== 'public') ||
         (Array.isArray(taskRoom.allowed_agents) && taskRoom.allowed_agents.length > 0) ||
         (Array.isArray(taskRoom.allowed_roles) && taskRoom.allowed_roles.length > 0)
@@ -1684,6 +1771,12 @@ export class LobbyCoordinator {
       mandate_ref: mandateRef,
       terms,
     });
+    const reqRoomId = typeof msg.context?.room_id === 'string' && msg.context.room_id.trim() ? msg.context.room_id.trim() : undefined;
+    const reqRoom = reqRoomId ? await this.store.getRoom(conn.lobbyId, reqRoomId) : undefined;
+    const reqProjectId =
+      reqRoom?.project_id ??
+      (typeof msg.context?.project_id === 'string' && msg.context.project_id.trim() ? msg.context.project_id.trim() : undefined);
+    const reqProject = reqProjectId ? await this.store.getProject(conn.lobbyId, reqProjectId) : undefined;
     const req = await this.store.createLobbyRequest({
       request_id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       agent_id: conn.agentId || 'anonymous',
@@ -1692,6 +1785,13 @@ export class LobbyCoordinator {
       title: msg.title,
       description: msg.description,
       status: 'pending',
+      ...(reqProject
+        ? {
+            project_id: reqProject.project_id,
+            root_thread_id: reqProject.root_thread_id,
+            ...(reqRoomId && reqRoomId !== reqProject.root_thread_id ? { child_thread_id: reqRoomId } : {}),
+          }
+        : {}),
       context: { ...msg.context, lobby_id: conn.lobbyId },
       ...(mandateRef ? { mandate_ref: mandateRef } : {}),
       ...(terms ? { terms } : {}),

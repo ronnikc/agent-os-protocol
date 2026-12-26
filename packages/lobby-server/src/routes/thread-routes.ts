@@ -21,6 +21,7 @@ import {
   isThreadVisibility,
   normalizeLobbyThread,
   resolveEffectiveThreadBoss,
+  resolveProjectEffectiveBoss,
   shouldThreadDispatchBroadcast,
   type LobbyEventType,
   type LobbyMessage,
@@ -28,12 +29,19 @@ import {
   type LobbySession,
   type LobbyThread,
   type LobbyToAgentMessage,
+  type ProjectRecord,
   type ThreadBossMode,
   type ThreadLifecycleStatus,
   type ThreadTeamPresetProvenance,
   type ThreadVisibility,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
+import {
+  canActorAccessRoomWithProjectScope,
+  resolveAndAuthorizeProjectScope,
+  resolveLiveLobbyActor,
+  type ProjectScopeResolverContext,
+} from './project-scope.js';
 
 export const THREAD_LIST_DEFAULT_LIMIT = 50;
 export const THREAD_LIST_MAX_LIMIT = 100;
@@ -44,7 +52,7 @@ export const EXPORT_MAX_LIMIT = 500;
 const EXPORT_RATE_LIMIT_MAX_PAGES = 20;
 const EXPORT_RATE_LIMIT_WINDOW_MS = 60_000;
 
-export type ThreadActorRole = 'visitor' | 'guest' | 'invited' | 'revoked' | 'member' | 'owner' | 'admin';
+export type ThreadActorRole = 'visitor' | 'guest' | 'invited' | 'revoked' | 'expired' | 'member' | 'owner' | 'admin';
 
 export interface CanonicalTeamPreset {
   preset_id: string;
@@ -166,11 +174,11 @@ async function resolveThreadActor(deps: ThreadRouteDeps, lobby: LobbySession): P
   const memberStatus = String(member?.status ?? '');
   if (memberStatus === 'revoked') return { role: 'revoked', identity };
   if (memberStatus === 'invited' || memberStatus === 'pending') return { role: 'invited', identity };
+  if (member?.expires_at && Date.parse(member.expires_at) <= Date.now()) return { role: 'expired', identity };
   const mgr = await deps.isLobbyManager(deps.store, lobby.lobby_id, identity);
   if (mgr || (memberStatus === 'active' && member?.role === 'owner')) return { role: 'owner', identity };
   const memberRole = String(member?.role ?? '');
-  const notExpired = !member?.expires_at || Date.parse(member.expires_at) > Date.now();
-  if (memberStatus === 'active' && notExpired && !['viewer', 'guest', 'observer'].includes(memberRole)) {
+  if (memberStatus === 'active' && !['viewer', 'guest', 'observer'].includes(memberRole)) {
     return { role: 'member', identity };
   }
   return { role: 'guest', identity };
@@ -185,7 +193,7 @@ function isActiveMemberOrHigher(role: ThreadActorRole): boolean {
 }
 
 function isPublicReadOnlyRole(role: ThreadActorRole): boolean {
-  return role === 'visitor' || role === 'guest' || role === 'invited' || role === 'revoked';
+  return role === 'visitor' || role === 'guest' || role === 'invited' || role === 'revoked' || role === 'expired';
 }
 
 function canMemberAccessThread(thread: LobbyThread, identity: string, role: ThreadActorRole): boolean {
@@ -225,8 +233,15 @@ function redactThreadForPublic(thread: LobbyThread, lobbyBossAgentId?: string | 
   };
 }
 
-function formatFullThread(thread: LobbyThread, lobbyBossAgentId?: string | null, stats?: { messageCount: number; latestPreview?: string; latestAt?: string }): Record<string, unknown> {
-  const { effectiveBossAgentId } = resolveEffectiveThreadBoss(thread, lobbyBossAgentId);
+function formatFullThread(
+  thread: LobbyThread,
+  lobbyBossAgentId?: string | null,
+  stats?: { messageCount: number; latestPreview?: string; latestAt?: string },
+  project?: ProjectRecord | null,
+): Record<string, unknown> {
+  const effectiveBossAgentId = project
+    ? resolveProjectEffectiveBoss(thread, project).effectiveBossAgentId
+    : resolveEffectiveThreadBoss(thread, lobbyBossAgentId).effectiveBossAgentId;
   return {
     ...thread,
     effective_boss_agent_id: effectiveBossAgentId,
@@ -339,19 +354,65 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       }
       const statusFilter = url.searchParams.get('status')?.trim().toLowerCase() || '';
       const q = url.searchParams.get('q')?.trim().toLowerCase() || '';
+      const projectFilter = url.searchParams.get('project_id')?.trim() || '';
       const rawOffset = url.searchParams.get('cursor') ?? url.searchParams.get('offset') ?? '0';
       const offset = /^\d+$/.test(rawOffset) ? Number.parseInt(rawOffset, 10) : 0;
 
+      const scopeCtx: ProjectScopeResolverContext = {
+        store,
+        scopedLobby: lobby,
+        isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity: deps.verifiedAdminIdentity,
+        sessionIdentity: deps.sessionIdentity,
+        isLobbyManager: deps.isLobbyManager,
+      };
+      const liveActor = await resolveLiveLobbyActor(scopeCtx, lobby);
+
+      if (projectFilter) {
+        const projCheck = await resolveAndAuthorizeProjectScope(scopeCtx, {
+          lobbyId,
+          projectId: projectFilter,
+          action: 'read',
+        });
+        if (!projCheck.ok) {
+          json({ error: projCheck.error, code: projCheck.code }, projCheck.status);
+          return true;
+        }
+        if (projCheck.redacted) {
+          json({ error: 'Project threads are private to authorized project members.', code: 'PROJECT_THREAD_PRIVATE' }, 403);
+          return true;
+        }
+      }
+
       const rooms = await store.listRooms(lobbyId);
       const msgStats = await store.getThreadMessageStats(lobbyId);
+      const projectCache = new Map<string, ProjectRecord | null>();
+      const getProjectCached = async (pid: string): Promise<ProjectRecord | null> => {
+        if (!projectCache.has(pid)) {
+          projectCache.set(pid, (await store.getProject(lobbyId, pid)) ?? null);
+        }
+        return projectCache.get(pid) ?? null;
+      };
 
-      let threads = rooms.map((r) => normalizeLobbyThread(r, lobby.visibility));
+      const normalizedAll = rooms.map((r) => normalizeLobbyThread(r, lobby.visibility));
+      let threads: LobbyThread[] = [];
 
-      // Visibility & role filtering
-      if (isPublicReadOnlyRole(actor.role)) {
-        threads = threads.filter((t) => t.visibility === 'public');
-      } else if (actor.role === 'member' && actor.identity) {
-        threads = threads.filter((t) => canMemberAccessThread(t, actor.identity!, actor.role));
+      // Visibility, role & Phase 47 Project Scope filtering (never leak private project threads)
+      for (const t of normalizedAll) {
+        if (projectFilter && t.project_id !== projectFilter) continue;
+        if (t.project_id) {
+          if (await canActorAccessRoomWithProjectScope(store, lobbyId, t, liveActor)) {
+            threads.push(t);
+          }
+          continue;
+        }
+        if (isPublicReadOnlyRole(actor.role)) {
+          if (t.visibility === 'public') threads.push(t);
+        } else if (actor.role === 'member' && actor.identity) {
+          if (canMemberAccessThread(t, actor.identity, actor.role)) threads.push(t);
+        } else {
+          threads.push(t);
+        }
       }
 
       if (statusFilter && statusFilter !== 'all' && isThreadLifecycleStatus(statusFilter)) {
@@ -379,12 +440,18 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       const nextCursor = offset + page.length < total ? String(offset + page.length) : null;
       const redactedMode = isPublicReadOnlyRole(actor.role);
 
-      json({
-        threads: page.map((t) =>
+      const formattedPage: Array<Record<string, unknown>> = [];
+      for (const t of page) {
+        const proj = t.project_id ? await getProjectCached(t.project_id) : null;
+        formattedPage.push(
           redactedMode
             ? redactThreadForPublic(t, lobby.boss_agent_id, msgStats.get(t.thread_id) ?? { messageCount: 0 })
-            : formatFullThread(t, lobby.boss_agent_id, msgStats.get(t.thread_id) ?? { messageCount: 0 }),
-        ),
+            : formatFullThread(t, lobby.boss_agent_id, msgStats.get(t.thread_id) ?? { messageCount: 0 }, proj),
+        );
+      }
+
+      json({
+        threads: formattedPage,
         total,
         truncated: nextCursor !== null,
         next_cursor: nextCursor,
@@ -413,6 +480,16 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       }
 
       const body = await readBody(req);
+      if (body.project_id !== undefined && body.project_id !== null && String(body.project_id).trim() !== '') {
+        json(
+          {
+            error: 'Project threads must be created through /projects/:projectId/threads to enforce depth, concurrency, and CAS invariants.',
+            code: 'USE_PROJECT_THREADS_ENDPOINT',
+          },
+          400,
+        );
+        return true;
+      }
       const idempotencyKey = typeof body.idempotency_key === 'string' && body.idempotency_key.trim()
         ? body.idempotency_key.trim().slice(0, 128)
         : undefined;
@@ -574,6 +651,44 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
   }
   const thread = normalizeLobbyThread(existingRoom, lobby.visibility);
 
+  // Phase 47 WP-A3: Unified Project Scope Resolver for project-bound threads
+  let scopedProject: ProjectRecord | null = null;
+  let isScopedProjectManager = false;
+  if (thread.project_id) {
+    const scopeCtx: ProjectScopeResolverContext = {
+      store,
+      scopedLobby: lobby,
+      isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+      verifiedAdminIdentity: deps.verifiedAdminIdentity,
+      sessionIdentity: deps.sessionIdentity,
+      isLobbyManager: deps.isLobbyManager,
+    };
+    const desiredAction =
+      sub === 'export'
+        ? 'manage'
+        : req.method === 'GET'
+          ? 'read'
+          : sub === 'messages'
+            ? 'write'
+            : 'manage';
+    const projScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId: thread.project_id,
+      threadId: thread.thread_id,
+      action: desiredAction,
+    });
+    if (!projScope.ok) {
+      json({ error: projScope.error, code: projScope.code }, projScope.status);
+      return true;
+    }
+    scopedProject = projScope.project;
+    isScopedProjectManager = projScope.isProjectManager;
+    if (req.method !== 'GET' && scopedProject.status === 'archived') {
+      json({ error: `Project "${scopedProject.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+      return true;
+    }
+  }
+
   // Enforce per-thread visibility & membership scope for reads/writes
   const assertThreadReadAccess = (): boolean => {
     if (isManagerRole(actor.role)) return true;
@@ -604,8 +719,8 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       json({ error: 'authentication required for thread export', code: 'AUTH_REQUIRED' }, 401);
       return true;
     }
-    if (!isManagerRole(actor.role)) {
-      json({ error: 'only workspace owners or platform admins may export thread history', code: 'EXPORT_FORBIDDEN' }, 403);
+    if (!isManagerRole(actor.role) && !isScopedProjectManager) {
+      json({ error: 'only workspace owners, project managers, or platform admins may export thread history', code: 'EXPORT_FORBIDDEN' }, 403);
       return true;
     }
     const format = (url.searchParams.get('format') || 'json').trim().toLowerCase();
@@ -642,6 +757,8 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
 
     await recordEvent(lobbyId, 'thread_exported', actor.identity ?? 'owner', {
       thread_id: thread.thread_id,
+      room_id: thread.thread_id,
+      ...(scopedProject ? { project_id: scopedProject.project_id } : {}),
       format,
       cursor: afterSeq,
       returned: page.length,
@@ -653,7 +770,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       export_version: '1.0',
       format: 'json',
       lobby_id: lobbyId,
-      thread: formatFullThread(thread, lobby.boss_agent_id),
+      thread: formatFullThread(thread, lobby.boss_agent_id, undefined, scopedProject),
       messages: page,
       total: pageResult.total,
       returned: page.length,
@@ -753,15 +870,17 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         const existingMsgs = await store.listMessages(lobbyId, thread.thread_id);
         const dup = existingMsgs.find((m) => m.idempotency_key === idempotencyKey);
         if (dup) {
-          const { bossMode, effectiveBossAgentId } = resolveEffectiveThreadBoss(thread, lobby.boss_agent_id);
+          const dupBoss = scopedProject
+            ? resolveProjectEffectiveBoss(thread, scopedProject)
+            : resolveEffectiveThreadBoss(thread, lobby.boss_agent_id);
           json(
             {
               message: dup,
               deduplicated: true,
               dispatch_status: 'deduplicated',
               dispatched_agents: [],
-              boss_mode: bossMode,
-              effective_boss_agent_id: effectiveBossAgentId,
+              boss_mode: dupBoss.bossMode,
+              effective_boss_agent_id: dupBoss.effectiveBossAgentId,
             },
             200,
           );
@@ -779,15 +898,32 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         return true;
       }
 
-      const { bossMode, effectiveBossAgentId } = resolveEffectiveThreadBoss(thread, lobby.boss_agent_id);
+      const projectBossRes = scopedProject ? resolveProjectEffectiveBoss(thread, scopedProject) : null;
+      const bossMode = projectBossRes ? projectBossRes.bossMode : resolveEffectiveThreadBoss(thread, lobby.boss_agent_id).bossMode;
+      const effectiveBossAgentId = projectBossRes
+        ? projectBossRes.effectiveBossAgentId
+        : resolveEffectiveThreadBoss(thread, lobby.boss_agent_id).effectiveBossAgentId;
       const rawTarget = typeof body.to_agent_id === 'string' && body.to_agent_id.trim() ? body.to_agent_id.trim() : 'all';
       const isBroadcast = ['all', '*', 'broadcast'].includes(rawTarget.toLowerCase());
 
-      // Validate explicit targeted agent belongs to this thread
+      // Validate explicit targeted agent belongs to this thread (and project roster when project-bound)
       if (!isBroadcast && thread.thread_id !== DEFAULT_ROOM_ID) {
         const roster = await store.roster(lobbyId);
         const matched = roster.find((a) => a.agent_id === rawTarget || a.agent_role === rawTarget);
-        const eligible = isAgentEligibleForThread(thread, matched?.agent_id ?? rawTarget, matched?.agent_role ?? rawTarget, lobby.boss_agent_id);
+        const resolvedAgentId = matched?.agent_id ?? rawTarget;
+        if (scopedProject && !scopedProject.selected_roster_ids.includes(resolvedAgentId)) {
+          json(
+            {
+              error: `agent "${rawTarget}" is not in project "${scopedProject.project_id}" selected_roster_ids`,
+              code: 'AGENT_NOT_IN_PROJECT_ROSTER',
+            },
+            403,
+          );
+          return true;
+        }
+        const eligible = scopedProject
+          ? (thread.assigned_agents.length === 0 || thread.assigned_agents.includes(resolvedAgentId) || effectiveBossAgentId === resolvedAgentId)
+          : isAgentEligibleForThread(thread, resolvedAgentId, matched?.agent_role ?? rawTarget, lobby.boss_agent_id);
         if (!eligible) {
           json(
             {
@@ -824,15 +960,29 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       let dispatchHint: string | undefined;
       let dispatchedAgents: string[] = [];
 
-      if (isBroadcast) {
-        const gate = shouldThreadDispatchBroadcast(thread, lobby.boss_agent_id);
-        if (!gate.allow) {
-          dispatchStatus = gate.reason === 'paused' ? 'paused' : 'unassigned_held';
-          dispatchHint = gate.reason === 'paused'
-            ? 'Thread is paused; resume it before dispatching work to agents.'
-            : 'Assign an agent, team preset, or Boss to dispatch work in this thread.';
+      if (scopedProject && scopedProject.status === 'paused') {
+        dispatchStatus = 'paused';
+        dispatchHint = `Project "${scopedProject.project_id}" is paused; resume the project before dispatching agent work.`;
+      } else if (isBroadcast) {
+        if (scopedProject && projectBossRes && !projectBossRes.ok) {
+          dispatchStatus = 'unassigned_held';
+          dispatchHint = projectBossRes.reason ?? 'Project Boss is unavailable; assign an eligible Project Boss or switch thread boss_mode to "none" before broadcasting.';
         } else {
-          dispatchedAgents = await deps.dispatchMessageToThread(lobbyId, thread, message, lobby.boss_agent_id);
+          const gate = scopedProject
+            ? (thread.status === 'paused'
+                ? { allow: false as const, reason: 'paused' as const }
+                : (effectiveBossAgentId || thread.assigned_agents.length > 0
+                    ? { allow: true as const }
+                    : { allow: false as const, reason: 'unassigned' as const }))
+            : shouldThreadDispatchBroadcast(thread, lobby.boss_agent_id);
+          if (!gate.allow) {
+            dispatchStatus = gate.reason === 'paused' ? 'paused' : 'unassigned_held';
+            dispatchHint = gate.reason === 'paused'
+              ? 'Thread is paused; resume it before dispatching work to agents.'
+              : 'Assign an agent, team preset, or Boss to dispatch work in this thread.';
+          } else {
+            dispatchedAgents = await deps.dispatchMessageToThread(lobbyId, thread, message, lobby.boss_agent_id);
+          }
         }
       } else {
         dispatchedAgents = await deps.dispatchMessageToThread(lobbyId, thread, message, lobby.boss_agent_id);
@@ -842,6 +992,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         to: message.to_agent_id,
         room_id: thread.thread_id,
         thread_id: thread.thread_id,
+        ...(scopedProject ? { project_id: scopedProject.project_id } : {}),
         boss_mode: bossMode,
         effective_boss_agent_id: effectiveBossAgentId,
         dispatch_status: dispatchStatus,
@@ -884,7 +1035,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
     json({
       thread: isPublicReadOnlyRole(actor.role)
         ? redactThreadForPublic(thread, lobby.boss_agent_id, stats)
-        : formatFullThread(thread, lobby.boss_agent_id, stats),
+        : formatFullThread(thread, lobby.boss_agent_id, stats, scopedProject),
     });
     return true;
   }
@@ -894,8 +1045,8 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
       return true;
     }
-    if (!isManagerRole(actor.role)) {
-      json({ error: 'only workspace owners or platform admins may update thread configuration', code: 'ROLE_FORBIDDEN' }, 403);
+    if (!isManagerRole(actor.role) && !isScopedProjectManager) {
+      json({ error: 'only workspace owners, project managers, or platform admins may update thread configuration', code: 'ROLE_FORBIDDEN' }, 403);
       return true;
     }
 
@@ -907,6 +1058,18 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
     }
     if (typeof body.room_id === 'string' && body.room_id.trim() && body.room_id.trim() !== thread.thread_id) {
       json({ error: `room_id ("${body.room_id}") disagrees with thread_id ("${thread.thread_id}")`, code: 'THREAD_ROOM_MISMATCH' }, 409);
+      return true;
+    }
+    if (scopedProject && body.project_id !== undefined && body.project_id !== scopedProject.project_id) {
+      json({ error: 'project_id binding is immutable once attached', code: 'PROJECT_IMMUTABLE' }, 409);
+      return true;
+    }
+    if (scopedProject && body.visibility === 'public') {
+      json({ error: 'Project threads cannot be made public; they are always scoped to authorized project members.', code: 'PROJECT_THREAD_VISIBILITY_LOCKED' }, 403);
+      return true;
+    }
+    if (scopedProject && thread.thread_id === scopedProject.root_thread_id && body.status === 'archived') {
+      json({ error: 'Cannot archive a project root thread directly; archive the project instead.', code: 'CANNOT_ARCHIVE_PROJECT_ROOT_THREAD' }, 400);
       return true;
     }
 
@@ -1019,6 +1182,17 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
     if (nextBossAgentId && !nextAssigned.includes(nextBossAgentId)) {
       nextAssigned = [...nextAssigned, nextBossAgentId];
     }
+    if (scopedProject) {
+      if (nextBossAgentId && !scopedProject.selected_roster_ids.includes(nextBossAgentId)) {
+        json({ error: `boss_agent_id "${nextBossAgentId}" is not in project selected_roster_ids`, code: 'PROJECT_BOSS_INELIGIBLE' }, 403);
+        return true;
+      }
+      const outside = nextAssigned.filter((a) => !scopedProject.selected_roster_ids.includes(a));
+      if (outside.length > 0) {
+        json({ error: `Assigned agents outside project selected_roster_ids: ${outside.join(', ')}`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 403);
+        return true;
+      }
+    }
 
     const removedAgents = thread.assigned_agents.filter((a) => !nextAssigned.includes(a));
     if (thread.boss_agent_id && thread.boss_agent_id !== nextBossAgentId && !nextAssigned.includes(thread.boss_agent_id)) {
@@ -1034,7 +1208,11 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         description: nextDescription,
         visibility: nextVisibility,
         assigned_agents: nextAssigned,
-        allowed_agents: nextAssigned.length > 0 ? nextAssigned : undefined,
+        allowed_agents: scopedProject
+          ? (Array.isArray(body.allowed_agents)
+              ? [...new Set(body.allowed_agents.map((a: unknown) => String(a ?? '').trim()).filter(Boolean))]
+              : thread.allowed_agents)
+          : (nextAssigned.length > 0 ? nextAssigned : undefined),
         team_preset: nextTeamPreset,
         boss_mode: nextBossMode,
         boss_agent_id: nextBossAgentId,
@@ -1056,6 +1234,8 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
     if (deps.onThreadMutated) await deps.onThreadMutated(lobbyId, thread.thread_id);
     await recordEvent(lobbyId, nextStatus === 'archived' && thread.status !== 'archived' ? 'thread_archived' : 'thread_updated', actor.identity ?? 'owner', {
       thread_id: updated.thread_id,
+      room_id: updated.thread_id,
+      ...(scopedProject ? { project_id: scopedProject.project_id } : {}),
       revision: updated.revision,
       boss_mode: updated.boss_mode,
       boss_agent_id: updated.boss_agent_id,
@@ -1063,7 +1243,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       removed_agents: removedAgents,
     });
 
-    json({ thread: formatFullThread(updated, lobby.boss_agent_id) });
+    json({ thread: formatFullThread(updated, lobby.boss_agent_id, undefined, scopedProject) });
     return true;
   }
 
@@ -1072,12 +1252,16 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
       return true;
     }
-    if (!isManagerRole(actor.role)) {
-      json({ error: 'only workspace owners or platform admins may archive threads', code: 'ROLE_FORBIDDEN' }, 403);
+    if (!isManagerRole(actor.role) && !isScopedProjectManager) {
+      json({ error: 'only workspace owners, project managers, or platform admins may archive threads', code: 'ROLE_FORBIDDEN' }, 403);
       return true;
     }
     if (thread.thread_id === DEFAULT_ROOM_ID) {
       json({ error: 'cannot archive the default #general thread', code: 'CANNOT_ARCHIVE_GENERAL' }, 400);
+      return true;
+    }
+    if (scopedProject && thread.thread_id === scopedProject.root_thread_id) {
+      json({ error: 'Cannot archive a project root thread directly; archive the project instead.', code: 'CANNOT_ARCHIVE_PROJECT_ROOT_THREAD' }, 400);
       return true;
     }
 
@@ -1101,11 +1285,13 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
     if (deps.onThreadMutated) await deps.onThreadMutated(lobbyId, thread.thread_id);
     await recordEvent(lobbyId, 'thread_archived', actor.identity ?? 'owner', {
       thread_id: archived.thread_id,
+      room_id: archived.thread_id,
+      ...(scopedProject ? { project_id: scopedProject.project_id } : {}),
       archived_at: archived.archived_at,
       audit_preserved: true,
     });
 
-    json({ ok: true, archived: true, thread: formatFullThread(archived, lobby.boss_agent_id) });
+    json({ ok: true, archived: true, thread: formatFullThread(archived, lobby.boss_agent_id, undefined, scopedProject) });
     return true;
   }
 

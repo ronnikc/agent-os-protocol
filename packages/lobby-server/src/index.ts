@@ -55,3 +55,5 @@ export * from './watercooler-bus.js';
 export * from './watercooler-lobby-acl.js';
 export * from './job-services-runtime.js';
 export * from './routes/job-services-routes.js';
+export * from './routes/project-scope.js';
+export * from './routes/project-routes.js';

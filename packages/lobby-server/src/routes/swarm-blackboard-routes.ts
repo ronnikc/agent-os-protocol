@@ -46,6 +46,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { canActorAccessRoom, type RoomAccessActor } from './room-access.js';
+import { canActorAccessRoomWithProjectScope } from './project-scope.js';
 
 export interface SwarmBlackboardRouteDeps {
   path: string;
@@ -340,13 +341,14 @@ export async function handleSwarmBlackboardRoutes(deps: SwarmBlackboardRouteDeps
 
   const queryThreadId = (url.searchParams.get('threadId') ?? '').trim();
 
-  // Authoritative Phase 44 room/thread access resolver enforced BEFORE every read or mutation!
+  // Authoritative Phase 44 + Phase 47 project/room/thread access resolver enforced BEFORE every read or mutation!
   const assertThreadAccess = async (
     threadId: string,
     boardVisibility?: SwarmBoardVisibility,
   ): Promise<{ ok: true; room: LobbyRoom | undefined } | { ok: false }> => {
     const room = await store.getRoom(lobbyId, threadId);
-    if (!canActorAccessRoom(room, actor)) {
+    const allowed = await canActorAccessRoomWithProjectScope(store, lobbyId, room, { ...actor, lobbyRole: actor.memberRole ?? null });
+    if (!allowed) {
       json(
         {
           ok: false,
