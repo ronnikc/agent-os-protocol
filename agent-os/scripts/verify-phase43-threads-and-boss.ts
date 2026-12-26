@@ -550,6 +550,132 @@ async function main() {
       const reloadedArchived = await reloaded.getRoom(pubLobbyId, 'direct-backend');
       assert.equal(reloadedArchived?.status, 'archived');
       console.log('  [PASS] 43.0.1-8: Durable persistence & deterministic restart recovery verified');
+
+      // 9. PR #818 SQLite migration & upgrade reconciliation regression:
+      //    - All 3 ID forms (both, thread_id-only, room_id-only) land in project thread (0 in #general)
+      //    - Previously migrated inconsistent DBs auto-repair idempotently across restart
+      //    - Genuinely conflicting IDs (thread_id !== room_id) are refused on write & quarantined safely on import
+      const { createRequire } = await import('node:module');
+      const { SqliteLobbyStore, migrateJsonLobbyToSqlite } = await import('@agent-os/lobby-server');
+      const reqNode = createRequire(import.meta.url);
+      const { DatabaseSync } = reqNode('node:sqlite') as { DatabaseSync: new (p: string) => { exec(s: string): void; prepare(s: string): { run(...a: unknown[]): unknown }; close(): void } };
+
+      const migL = 'lob-mig-reconcile';
+      const migT = 'project-x';
+      const migAt = '2026-12-26T00:00:00.000Z';
+      const migLobby = { lobby_id: migL, org_id: 'default', visibility: 'private', name: 'Mig Test', message_seq: 4, connected_agent_ids: [], created_at: migAt, updated_at: migAt, created_by: ownerDid, status: 'active' };
+      const migRoom = { room_id: migT, thread_id: migT, lobby_id: migL, name: 'Project X', title: 'Project X', status: 'active', visibility: 'private', boss_mode: 'none', assigned_agents: [], revision: 1, created_at: migAt, updated_at: migAt };
+      const mkMsg = (seq: number, extra: Record<string, unknown>) => ({
+        message_id: `mig_m_${seq}`,
+        from_agent_id: 'fixture',
+        to_agent_id: 'all',
+        lobby_id: migL,
+        seq,
+        message_type: 'chat',
+        delivered: true,
+        content: `migrated note ${seq}`,
+        created_at: migAt,
+        ...extra,
+      });
+      const legacyJsonPath = join(workDir, 'legacy-mig-3forms.json');
+      const migSqlitePath = join(workDir, 'legacy-mig-3forms.sqlite');
+      writeFileSync(
+        legacyJsonPath,
+        JSON.stringify({
+          lobbies: [
+            {
+              id: migL,
+              lobby: migLobby,
+              rooms: [[migT, migRoom]],
+              seq: 4,
+              messages: [
+                mkMsg(1, { thread_id: migT, room_id: migT }),
+                mkMsg(2, { thread_id: migT }),
+                mkMsg(3, { room_id: migT }),
+                // Genuinely conflicting message: must be quarantined, never leaked into project-x, other-thread, or general!
+                mkMsg(4, { thread_id: migT, room_id: 'other-thread' }),
+              ],
+            },
+          ],
+          members: [['m-own-mig', { id: 'm-own-mig', lobby_id: migL, identity_ref: ownerDid, role: 'owner', status: 'active' }]],
+        }),
+      );
+      assert.equal(migrateJsonLobbyToSqlite(legacyJsonPath, migSqlitePath).migrated, true);
+
+      // Reopen migrated SQLite DB & verify store + HTTP summaries, previews, forward/backward paging & export!
+      const migStore = new SqliteLobbyStore(migSqlitePath);
+      const migSrv = await startLobbyServer({ port: 0, store: migStore, autoDefaultLobby: false });
+      try {
+        // Re-running reconciliation on an already-clean DB MUST be an idempotent no-op!
+        const idemCheck = migStore.reconcileMessageThreadMembership();
+        assert.equal(idemCheck.repaired, 0);
+        assert.equal(idemCheck.quarantinedConflicts, 0);
+        assert.equal(migStore.listMessageThreadConflicts(migL).length, 1);
+        assert.equal(migStore.listMessageThreadConflicts(migL)[0]!.message_id, 'mig_m_4');
+
+        // Normal write with conflicting IDs MUST fail closed
+        await assert.rejects(
+          () => migStore.appendMessage(migL, mkMsg(5, { thread_id: migT, room_id: 'other-thread' }) as any),
+          /THREAD_ROOM_MISMATCH/,
+        );
+
+        const migOwnerTok = issueSessionToken(ownerDid, migL);
+        const migBase = `http://127.0.0.1:${migSrv.port}/api/v1/agent-lobby/lobbies/${migL}`;
+        const tList = (await (await fetch(`${migBase}/threads`, { headers: { Authorization: `Bearer ${migOwnerTok}` } })).json()) as { threads: any[] };
+        const projSum = tList.threads.find((t) => t.thread_id === migT);
+        const genSum = tList.threads.find((t) => t.thread_id === 'general');
+        assert.equal(projSum.message_count, 3);
+        assert.equal(projSum.latest_preview, 'migrated note 3');
+        assert.equal(genSum.message_count, 0);
+
+        const fwd = (await (await fetch(`${migBase}/threads/${migT}/messages?limit=2&after_seq=0`, { headers: { Authorization: `Bearer ${migOwnerTok}` } })).json()) as any;
+        assert.deepEqual(fwd.messages.map((m: any) => m.seq), [1, 2]);
+        assert.equal(fwd.total, 3);
+        const bwd = (await (await fetch(`${migBase}/threads/${migT}/messages?limit=2&before_seq=3`, { headers: { Authorization: `Bearer ${migOwnerTok}` } })).json()) as any;
+        assert.deepEqual(bwd.messages.map((m: any) => m.seq), [1, 2]);
+        const genMsgs = (await (await fetch(`${migBase}/threads/general/messages?limit=50`, { headers: { Authorization: `Bearer ${migOwnerTok}` } })).json()) as any;
+        assert.equal(genMsgs.total, 0);
+        assert.equal(genMsgs.messages.length, 0);
+        const exp = (await (await fetch(`${migBase}/threads/${migT}/export?limit=50&format=json`, { headers: { Authorization: `Bearer ${migOwnerTok}` } })).json()) as any;
+        assert.deepEqual(exp.messages.map((m: any) => m.seq), [1, 2, 3]);
+        assert.equal(exp.total, 3);
+      } finally {
+        await migSrv.close();
+      }
+
+      // Simulate a PREVIOUSLY migrated pre-fix DB where SQLite `messages.room_id` was wrongly stored as 'general'
+      // while payload has `thread_id: 'project-x'` and no `room_id`, then reopen and confirm automatic idempotent repair!
+      const rawDb = new DatabaseSync(migSqlitePath);
+      rawDb
+        .prepare('UPDATE messages SET room_id = ?, payload = ? WHERE message_id = ?')
+        .run('general', JSON.stringify(mkMsg(2, { thread_id: migT })), 'mig_m_2');
+      rawDb.close();
+
+      const repairedStore = new SqliteLobbyStore(migSqlitePath);
+      try {
+        const projAfterRepair = await repairedStore.listThreadMessagesPage(migL, migT, { limit: 50, afterSeq: 0 });
+        const genAfterRepair = await repairedStore.listThreadMessagesPage(migL, 'general', { limit: 50, afterSeq: 0 });
+        const statsAfterRepair = await repairedStore.getThreadMessageStats(migL);
+        assert.deepEqual(projAfterRepair.messages.map((m) => m.seq), [1, 2, 3]);
+        assert.equal(projAfterRepair.total, 3);
+        assert.equal(genAfterRepair.total, 0);
+        assert.equal(statsAfterRepair.get(migT)?.messageCount, 3);
+        assert.equal(statsAfterRepair.get('general'), undefined);
+        // Second repair pass MUST perform zero mutations!
+        assert.equal(repairedStore.reconcileMessageThreadMembership().repaired, 0);
+      } finally {
+        repairedStore.close();
+      }
+      // Verify repaired state persists cleanly across another restart
+      const persistedStore = new SqliteLobbyStore(migSqlitePath);
+      try {
+        const afterRestart = await persistedStore.listThreadMessagesPage(migL, migT, { limit: 50, afterSeq: 0 });
+        assert.deepEqual(afterRestart.messages.map((m) => m.seq), [1, 2, 3]);
+        assert.equal(persistedStore.reconcileMessageThreadMembership().repaired, 0);
+      } finally {
+        persistedStore.close();
+      }
+      console.log('  [PASS] 43.0.1-9: SQLite migrated thread membership, idempotent upgrade repair & conflict quarantine verified');
     } finally {
       await srv.close();
     }
