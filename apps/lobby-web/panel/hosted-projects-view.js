@@ -70,8 +70,9 @@ export function renderProjectsWorkspace(m) {
   const board = m.activeProjectBoard || null;
   const activeProject = board?.project || projects.find((p) => p.project_id === activeProjectId) || null;
   const subView = m.projectSubView || 'root';
-  const canManage = Boolean(m.permissions?.canManageThreads || m.permissions?.canStopAll || m.role === 'owner' || m.role === 'admin');
-  const canWrite = Boolean(canManage || m.role === 'member');
+  const canCreate = Boolean(m.permissions?.canManageThreads || m.permissions?.canStopAll || m.role === 'owner' || m.role === 'admin');
+  const canManage = board?.permissions?.can_manage === true;
+  const canWrite = board?.permissions?.can_write === true;
   const searchVal = m.projectSearch || '';
 
   const listHtml = projects.length
@@ -111,11 +112,11 @@ export function renderProjectsWorkspace(m) {
     const readiness = board?.completion_readiness || { ready: true, blocking_work_units: [], blocking_requests: [] };
     const totalEstCost = outbox.reduce((acc, o) => acc + (Number(o.estimated_cost_usd) || 0), 0);
     const activeCount = outbox.filter((o) => o.status === 'active' || o.status === 'in_review').length;
-    const pendingReqCount = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending').length;
+    const pendingReqCount = requests.filter((r) => ['pending', 'quorum_pending', 'deferred'].includes(r.status)).length;
 
     const headerActions = !isRedacted && canManage
       ? `<div class="p43-header-actions">
-          ${!isArchived && !isPaused ? smBtn('project-lifecycle', 'Pause Project', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-lifecycle="pause" data-rev="${esc(String(activeProject.revision))}"`) : ''}
+          ${activeProject.status === 'active' ? smBtn('project-lifecycle', 'Pause Project', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-lifecycle="pause" data-rev="${esc(String(activeProject.revision))}"`) : ''}
           ${isPaused ? smBtn('project-lifecycle', 'Resume Project', 'primary', `data-project-id="${esc(activeProject.project_id)}" data-lifecycle="resume" data-rev="${esc(String(activeProject.revision))}"`) : ''}
           ${!isArchived && activeProject.status !== 'completed' ? smBtn('project-lifecycle', 'Complete', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-lifecycle="complete" data-rev="${esc(String(activeProject.revision))}"`) : ''}
           ${!isArchived ? smBtn('project-lifecycle', 'Archive', 'danger', `data-project-id="${esc(activeProject.project_id)}" data-lifecycle="archive" data-rev="${esc(String(activeProject.revision))}"`) : ''}
@@ -124,7 +125,7 @@ export function renderProjectsWorkspace(m) {
       : '';
 
     const subTabs = !isRedacted
-      ? `<div class="p43-subtabs" role="tablist" aria-label="Project sections">
+      ? `<div class="p43-subtabs" role="group" aria-label="Project sections">
           ${[
             ['root', 'Root Thread'],
             ['dag', `Tasks & Outbox (${outbox.length})`],
@@ -180,7 +181,7 @@ export function renderProjectsWorkspace(m) {
       bodyHtml = `
         <div class="p39-toolbar">
           <div class="p39-toolbar-group">
-            ${canWrite && !isArchived && !isPaused ? smBtn('project-dispatch-unit', '+ Dispatch Work Unit', 'primary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
+            ${canWrite && activeProject.status === 'active' && rosterIds.length ? smBtn('project-dispatch-unit', '+ Dispatch Work Unit', 'primary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
             ${canManage && !isArchived ? smBtn('project-reconcile', 'Reconcile Outbox', 'secondary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
           </div>
           <span class="p43-thread-meta">${readiness.ready ? 'Completion gate: Ready' : `Completion gate: ${readiness.blocking_work_units.length} unit(s), ${readiness.blocking_requests.length} req(s) blocking`}</span>
@@ -264,7 +265,7 @@ export function renderProjectsWorkspace(m) {
                     <strong>Dataset ${esc(mf.dataset_id)}</strong>
                     ${pill(`${mf.row_counts?.total ?? 0} rows`, 'p39-pill-ok')}
                     ${pill(`train ${mf.split_counts?.train ?? 0} / held_out ${mf.split_counts?.held_out ?? 0}`)}
-                    ${canManage ? smBtn('project-forge-export', 'Export Portable Archive', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-dataset-id="${esc(mf.dataset_id)}" data-dataset-digest="${esc(mf.dataset_digest)}"`) : ''}
+                    ${canManage && !isArchived ? smBtn('project-forge-export', 'Export Portable Archive', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-dataset-id="${esc(mf.dataset_id)}" data-dataset-digest="${esc(mf.dataset_digest)}"`) : ''}
                   </div>
                   <div class="p43-thread-meta">Digest: ${esc(String(mf.dataset_digest || '').slice(0, 16))} · Boundary: ${esc(mf.residency_boundary)} · Exclusions: ${esc(String((mf.exclusions || []).length))}</div>
                 </article>
@@ -316,11 +317,19 @@ export function renderProjectsWorkspace(m) {
                     ${r.decision_receipt ? pill('Signed DecisionReceipt', 'p39-pill-ok') : ''}
                   </div>
                   ${
-                    r.status === 'pending' && canManage && !isArchived
-                      ? `<div class="p43-header-actions p47-req-actions">
+                    ['pending', 'quorum_pending', 'deferred'].includes(r.status) && canManage && !isArchived
+                      ? `<details>
+                          <summary>Review this decision</summary>
+                          <p class="p39-note">Check the request and agent before acting. Restricted decisions require a signed DecisionReceipt for this request. Never paste a private key.</p>
+                          <label>Signed DecisionReceipt JSON
+                            <textarea data-decision-receipt maxlength="32768" rows="3" autocomplete="off" spellcheck="false"></textarea>
+                          </label>
+                          <p data-decision-error role="alert"></p>
+                          <div class="p43-header-actions p47-req-actions">
+                          ${smBtn('project-triage-request', 'Approve this request', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-request-id="${esc(r.request_id)}" data-decision="approved"`)}
                           ${smBtn('project-triage-request', 'Reject', 'danger', `data-project-id="${esc(activeProject.project_id)}" data-request-id="${esc(r.request_id)}" data-decision="rejected"`)}
                           ${smBtn('project-triage-request', 'Defer', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-request-id="${esc(r.request_id)}" data-decision="deferred"`)}
-                        </div>`
+                        </div></details>`
                       : ''
                   }
                 </article>
@@ -397,7 +406,7 @@ export function renderProjectsWorkspace(m) {
       <aside class="p43-thread-list-pane" aria-label="Projects list">
         <div class="p43-list-toolbar">
           <input type="search" class="p43-search-input" data-project-search value="${esc(searchVal)}" placeholder="Search projects..." aria-label="Search projects" />
-          ${canManage ? smBtn('new-project', '+ New Project', 'primary') : ''}
+          ${canCreate ? smBtn('new-project', '+ New Project', 'primary') : ''}
         </div>
         <div class="p43-thread-list" role="list">${listHtml}</div>
       </aside>

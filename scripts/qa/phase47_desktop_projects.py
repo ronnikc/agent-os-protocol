@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Chromium integration tests for the real Workbench view with a synthetic local API.
 
-Install Workbench dev dependencies, Python Playwright and Chromium. Set CHROME_BIN
+Install Workbench dev dependencies, Python Playwright and Chromium. Set CHROMIUM_EXECUTABLE_PATH
 to override the executable. No network, provider or installed-device acceptance.
 """
 import hashlib
@@ -54,6 +54,8 @@ def run(browser, dist, width, height):
     flags = {"hold": False, "fail": False, "bad_digest": False}
     page.set_default_timeout(5000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("console", lambda msg: errors.append(msg.text)
+            if msg.type == "error" and "503" not in msg.text else None)
     page.on("dialog", lambda dialog: dialog.accept())
 
     def serve(route):
@@ -163,7 +165,7 @@ def run(browser, dist, width, height):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=UI) as tmp, sync_playwright() as driver:
         build(Path(tmp))
-        chrome = driver.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        chrome = driver.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
         try:
             for viewport in [(1440, 900), (960, 640), (390, 844), (320, 640), (720, 450), (2560, 1440)]:
                 run(chrome, Path(tmp) / "dist", *viewport)

@@ -24,7 +24,7 @@ const WITNESS_STAGES = Object.freeze({
   },
   worktree: {
     title: 'Real Git Worktree for code_repo vs Zero Worktree for docs_text',
-    desc: 'Disposable two-project Desktop & Hosted exercise proves code_repo tasks execute inside a real isolated git worktree branch with file-lease serialization while concurrent docs_text tasks execute cleanly with zero git worktrees created.',
+    desc: 'Desktop creates an isolated Git worktree for code tasks. Text drafts require no worktree. The local draft action produces a proposal for review. It does not edit files or mark tests as passed.',
     code: JSON.stringify(
       {
         evidenceClass: '[NATIVE-CANDIDATE] (disposable git repo)',
@@ -43,9 +43,9 @@ const WITNESS_STAGES = Object.freeze({
       {
         evidenceClass: '[CI-FIXTURE]',
         receiptAlgorithm: 'Ed25519 (pinned verifier)',
-        replayAttempt: '409 DECISION_RECEIPT_REPLAYED',
-        crossProjectReceipt: '403 PROJECT_SCOPE_DENIED',
-        revokedMember: '403 immediately enforced across REST + WebSocket',
+        replayAttempt: '409 on repeat submission',
+        crossProjectReceipt: 'Rejected before execution',
+        revokedMember: 'Project access refused',
       },
       null,
       2,

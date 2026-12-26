@@ -735,6 +735,8 @@ async function main(): Promise<void> {
         token: tokOwner,
         body: {
           title: 'Alpha Restricted Security Review',
+          linked_task_id: 'private-child-task',
+          linked_work_unit_id: 'private-child-unit',
           parent_thread_id: alphaProject.root_thread_id,
           assigned_agents: ['security'],
           allowed_agents: [ownerDid],
@@ -921,6 +923,64 @@ async function main(): Promise<void> {
       const m1Child = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyIdA}/threads/${alphaRestrictedChildId}`, { token: tokMember1 });
       assert.equal(m1Child.status, 403);
       assert.equal(m1Child.body.code, 'THREAD_ACL_DENIED');
+
+      // A readable project must not reveal a private child through the board, DAG or indirect links.
+      const alphaPath = `/api/v1/agent-lobby/lobbies/${lobbyIdA}/projects/${alphaProject.project_id}`;
+      const privateScope = { lobby_id: lobbyIdA, project_id: alphaProject.project_id };
+      const rootTask = (await liveStore.getTask(lobbyIdA, 'task_alpha_secret'))!;
+      await liveStore.upsertTask({ ...rootTask, title: 'PRIVATE_CHILD_TITLE', task_id: 'private-child-task',
+        room_id: alphaRestrictedChildId, child_thread_id: alphaRestrictedChildId, seq: 11 });
+      await liveStore.upsertTask({ ...rootTask, related_tasks: ['private-child-task'] });
+      await liveStore.createLobbyRequest({
+        request_id: 'private-child-request', project_id: alphaProject.project_id,
+        root_thread_id: alphaProject.root_thread_id, agent_id: 'security', agent_display_name: 'Security',
+        title: 'PRIVATE_CHILD_REQUEST', description: 'Restricted', category: 'scope_change', status: 'pending',
+        context: { lobby_id: lobbyIdA, task_id: 'private-child-task' }, created_at: nowIso, updated_at: nowIso,
+      });
+      const protectedNode = { work_unit_id: 'private-child-unit', title: 'PRIVATE_CHILD_NODE', description: 'Sensitive review',
+        deliverable_kind: 'docs_text' as const, assignee_agent_id: 'security', depends_on: [], acceptance_checks: ['Reviewed'] };
+      await liveStore.saveProjectPlan({
+        ...privateScope, plan_id: 'scope-test', plan_revision: 1, created_by: ownerDid, created_at: nowIso, goal: 'Review',
+        nodes: [protectedNode, { ...protectedNode, work_unit_id: 'visible-unit', title: 'Summary',
+          description: 'Publish summary', depends_on: ['private-child-unit'] }],
+      });
+      await liveStore.createProjectOutboxAtomic({
+        ...privateScope, operation_id: 'private-child-operation', idempotency_key: 'restricted-op',
+        child_thread_id: alphaRestrictedChildId, task_id: 'private-child-task', work_unit_id: 'private-child-unit',
+        attempt_id: 'attempt', assignment_revision: 1, lease_token: 'fixture-lease', runtime_session_id: null,
+        repo_sha: null, dependency_digests: {}, deliverable_kind: 'docs_text', assignee_agent_id: 'security',
+        reviewer_agent_id: null, depends_on: [], target_paths: [], acceptance_checks: ['Reviewed'], requires_worktree: false,
+        worktree_branch: null, worktree_path: null, status: 'queued', continuation_boundary: 'hosted_server_side',
+        provider_profile: 'local', billing_mode: 'free_local', local_only: true, estimated_cost_usd: 0,
+        blocked_by_request_id: null, blocked_reason: null, required: true, disposition: 'active', context_snapshot_digest: null,
+        context_revision: null, evidence: null, seen_result_ids: [], last_error: null, created_at: nowIso, updated_at: nowIso, completed_at: null,
+      });
+      for (const suffix of ['', '/threads', '/plan', '/board']) {
+        const result = await httpJson(baseUrl, alphaPath + suffix, { token: tokMember1 });
+        assert.equal(result.status, 200);
+        const serialized = JSON.stringify(result.body);
+        for (const hidden of [alphaRestrictedChildId, 'Alpha Restricted Security Review', 'PRIVATE_CHILD_', 'private-child-']) {
+          assert.ok(!serialized.includes(hidden), `Restricted child appeared on project ${suffix || 'detail'}`);
+        }
+        if (suffix === '/board' || suffix === '/plan') {
+          assert.deepEqual(result.body.plan.nodes.map((n: any) => n.work_unit_id), ['visible-unit']);
+          assert.deepEqual(result.body.plan.nodes[0].depends_on, []);
+        }
+        if (suffix === '/board') {
+          assert.ok(serialized.includes('CANARY_ALPHA_PRIVATE_TASK_992'));
+          assert.deepEqual(result.body.permissions, { can_manage: false, can_write: true });
+        }
+      }
+      assert.deepEqual(m1Alpha.permissions, { can_manage: false, can_write: true });
+      const viewerBoard = await httpJson(baseUrl, alphaPath + '/board', { token: tokViewer });
+      assert.deepEqual(viewerBoard.body.permissions, { can_manage: false, can_write: false });
+      assert.ok(!JSON.stringify(viewerBoard.body).includes(alphaRestrictedChildId));
+      const ownerBoard = await httpJson(baseUrl, alphaPath + '/board', { token: tokOwner });
+      assert.deepEqual(ownerBoard.body.permissions, { can_manage: true, can_write: true });
+      assert.equal(ownerBoard.body.outbox[0].operation_id, 'private-child-operation');
+      assert.equal(ownerBoard.body.outbox[0].lease_token, undefined);
+      assert.ok(JSON.stringify(ownerBoard.body).includes('PRIVATE_CHILD_REQUEST'));
+      assert.equal(ownerBoard.body.plan.nodes.length, 2);
 
       // Member 1 DENIED managing Alpha charter or exporting Alpha
       const m1Patch = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyIdA}/projects/${alphaProject.project_id}`, {

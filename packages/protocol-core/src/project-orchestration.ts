@@ -134,6 +134,20 @@ export function pathsOverlapPrefix(a: readonly string[], b: readonly string[]): 
   return false;
 }
 
+export function validateProjectDispatchBilling(node: ProjectPlanNode): string | null {
+  if (node.billing_mode != null && !['free_local', 'included_plan', 'metered_api'].includes(node.billing_mode)) {
+    return 'INVALID_BILLING_MODE';
+  }
+  if (node.estimated_cost_usd != null && (!Number.isFinite(node.estimated_cost_usd) || node.estimated_cost_usd < 0)) {
+    return 'INVALID_COST_ESTIMATE';
+  }
+  if ((node.billing_mode === 'metered_api' || (node.estimated_cost_usd ?? 0) > 0)
+      && (node.requires_human_approval !== true || node.approval_category !== 'financial_spend')) {
+    return 'SPEND_APPROVAL_REQUIRED';
+  }
+  return null;
+}
+
 /** Apply the same scheduler constraints on manual resume and approval as on initial dispatch. */
 export function projectActivationBlock(
   project: ProjectRecord,
@@ -693,6 +707,12 @@ export function assertNoSilentBillingSwitch(input: {
     };
   }
   const rank = { free_local: 0, included_plan: 1, metered_api: 2 } as const;
+  if (!Object.hasOwn(rank, input.nextBillingMode)) {
+    return { ok: false, code: 'INVALID_BILLING_MODE', error: 'Choose a recognized billing mode.' };
+  }
+  if (input.nextBillingMode === 'metered_api' && input.previousBillingMode !== 'metered_api' && input.explicitBillingSwitchApproved) {
+    return { ok: false, code: 'SPEND_APPROVAL_REQUIRED', error: 'Submit a new metered operation with a signed spend approval.' };
+  }
   if (rank[input.nextBillingMode] > rank[input.previousBillingMode] && !input.explicitBillingSwitchApproved) {
     return {
       ok: false,

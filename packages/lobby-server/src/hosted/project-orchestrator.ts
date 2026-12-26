@@ -626,6 +626,24 @@ async function dispatchProjectWorkUnitLocked(
   return { outbox, task, childThread, replayed: false };
 }
 
+/** A child's ACL may be stricter than the coordination thread, including through its parent. */
+async function handoffThread(store: LobbyStore, project: ProjectRecord, childId: string): Promise<LobbyThread | null> {
+  const room = await store.getRoom(project.lobby_id, childId);
+  if (!room || room.project_id !== project.project_id) return null;
+  const child = normalizeLobbyThread(room);
+  let current = child;
+  const seen = new Set<string>();
+  while (current.thread_id !== project.root_thread_id) {
+    if (seen.has(current.thread_id) || current.allowed_agents?.length || current.allowed_roles?.length
+        || !current.parent_thread_id) return child;
+    seen.add(current.thread_id);
+    const ancestor = await store.getRoom(project.lobby_id, current.parent_thread_id);
+    if (!ancestor || ancestor.project_id !== project.project_id) return child;
+    current = normalizeLobbyThread(ancestor);
+  }
+  return current;
+}
+
 export function reportProjectOutboxResult(
   store: LobbyStore, project: ProjectRecord, input: Parameters<typeof reportProjectOutboxResultLocked>[2],
 ) {
@@ -800,16 +818,18 @@ async function reportProjectOutboxResultLocked(
     return { outbox: updated, deduplicated: true, promotedOperationIds: [] };
   }
 
-  // Sync canonical LobbyTask
+  const destination = await handoffThread(store, project, updated.child_thread_id);
+  const rootVisible = destination?.thread_id === project.root_thread_id;
+  // Sync the task's status even when its private evidence must stay in the child.
   const existingTask = await store.getTask(project.lobby_id, updated.task_id);
   if (existingTask) {
     const syncedTask: LobbyTask = {
       ...existingTask,
       status: mapOutboxToTaskStatus(updated.status),
-      progress: updated.evidence?.summary,
-      result: updated.status === 'completed' || updated.status === 'failed' ? updated.evidence?.summary : existingTask.result,
-      result_pr_url: updated.evidence?.pr_url ?? existingTask.result_pr_url,
-      result_ci_revision: updated.evidence?.commit_sha ?? existingTask.result_ci_revision,
+      progress: rootVisible ? updated.evidence?.summary : undefined,
+      result: !rootVisible ? undefined : updated.status === 'completed' || updated.status === 'failed' ? updated.evidence?.summary : existingTask.result,
+      result_pr_url: rootVisible ? updated.evidence?.pr_url ?? existingTask.result_pr_url : undefined,
+      result_ci_revision: rootVisible ? updated.evidence?.commit_sha ?? existingTask.result_ci_revision : undefined,
       dag_state: updated.status === 'completed' ? 'completed' : updated.status === 'failed' ? 'failed' : 'running',
       ...(updated.status === 'completed' ? { completed_at: now } : {}),
     };
@@ -817,25 +837,22 @@ async function reportProjectOutboxResultLocked(
     await input.hooks?.onTaskUpserted?.(project.lobby_id, syncedTask);
   }
 
-  // Deliver concise structured handoff envelope to Root Thread (never dumping child transcript!)
-  const rootRaw = await store.getRoom(project.lobby_id, project.root_thread_id);
-  if (rootRaw) {
-    const rootThread = normalizeLobbyThread(rootRaw);
+  if (destination) {
     const seq = await store.nextSeq(project.lobby_id);
     const handoffMsg: LobbyMessage = {
       message_id: `handoff_${project.project_id.slice(0, 12)}_${cur.operation_id.slice(0, 12)}_${createHash('sha256').update(rid).digest('hex').slice(0, 12)}`,
       seq,
       from_agent_id: input.actorAgentId,
-      to_agent_id: project.boss_agent_id ?? 'all',
+      to_agent_id: rootVisible ? (project.boss_agent_id ?? 'all') : updated.assignee_agent_id,
       message_type: 'handoff',
       content: `[PROJECT HANDOFF · ${updated.work_unit_id} · ${updated.status}] ${nextEvidence.summary} (digest=${nextEvidence.output_digest.slice(0, 12)}${nextEvidence.commit_sha ? `, sha=${nextEvidence.commit_sha.slice(0, 8)}` : ''}${nextEvidence.pr_url ? `, pr=${nextEvidence.pr_url}` : ''})`,
       created_at: now,
       delivered: false,
-      room_id: rootThread.thread_id,
-      thread_id: rootThread.thread_id,
+      room_id: destination.thread_id,
+      thread_id: destination.thread_id,
     };
     await store.appendMessage(project.lobby_id, handoffMsg);
-    await input.hooks?.onRootHandoffMessage?.(project.lobby_id, rootThread, handoffMsg);
+    if (rootVisible) await input.hooks?.onRootHandoffMessage?.(project.lobby_id, destination, handoffMsg);
   }
 
   // Promote newly ready downstream DAG / file-lease queued units

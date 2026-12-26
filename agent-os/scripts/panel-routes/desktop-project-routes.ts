@@ -702,6 +702,9 @@ export async function handleDesktopProjectRoutes(
           workspaceDir: activeWs, projectId, operationId: subId, expectedRevision: revision,
           runtime: deps.projectDraftRuntime, store: deps.projectStore, manager: deps.threadManager,
           getWorkspace: deps.getActiveWorkspaceDir, onEvent: deps.onEvent,
+          onPromoted: async (ids) => {
+            for (const id of ids) await provisionWorktree(projectId, id);
+          },
         });
         sendJson(res, { ok: true, outbox }, 202);
       }
@@ -749,7 +752,9 @@ export async function handleDesktopProjectRoutes(
     if (!body) return true;
     try {
       const running = currentRuns(projectId).find((op) => op.operation_id === subId);
+      const promotedOperationIds: string[] = [];
       const updated = deps.projectStore.controlOutboxUnit(activeWs, projectId, {
+        threadManager: deps.threadManager, promotedOperationIds,
         operationId: subId,
         action: body.action,
         expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision),
@@ -759,6 +764,7 @@ export async function handleDesktopProjectRoutes(
         reason: typeof body.reason === 'string' ? body.reason : undefined,
       });
       if (running?.runtime_session_id && deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, running.runtime_session_id);
+      for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       const prepared = await provisionWorktree(projectId, updated.operation_id);
       sendJson(res, { ok: true, outbox: prepared ?? updated });
     } catch (err) {

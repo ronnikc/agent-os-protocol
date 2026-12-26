@@ -61,6 +61,7 @@ import {
   pathsOverlapPrefix,
   projectActivationBlock,
   projectReviewMismatch,
+  validateProjectDispatchBilling,
   redactOutboxForBoard,
   validateProjectPlanDag,
   verifyProjectScopedDecisionReceipt,
@@ -1189,6 +1190,10 @@ export class DesktopProjectStore {
       if (node.local_only && effBilling !== 'free_local') {
         throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', `localOnly work unit cannot use "${effBilling}" billing.`, 403);
       }
+      const billingIssue = validateProjectDispatchBilling(node);
+      if (billingIssue) {
+        throw new DesktopProjectError(billingIssue, 'Use a valid billing mode and require financial approval for metered work.', 400);
+      }
       const projectOutbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
       if (projectOutbox.some((o) => o.idempotency_key === idem)) {
         return { canCreateWorktree: false, replayed: true };
@@ -1284,6 +1289,10 @@ export class DesktopProjectStore {
         throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', `localOnly work unit cannot use "${effBilling}" billing.`, 403);
       }
 
+      const billingIssue = validateProjectDispatchBilling(node);
+      if (billingIssue) {
+        throw new DesktopProjectError(billingIssue, 'Use a valid billing mode and require financial approval for metered work.', 400);
+      }
       const projectOutbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
       const dup = projectOutbox.find((o) => o.idempotency_key === idem);
       if (dup) {
@@ -1767,79 +1776,82 @@ export class DesktopProjectStore {
         );
       } catch { /* root thread optional if archived */ }
 
-      // Promote waiting downstream units (enforcing caps, prefix file leases & deferred human approval!)
-      const promoted: string[] = [];
-      if (updated.status === 'completed' || updated.status === 'failed') {
-        const allProj = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
-        const byUnit = new Map(allProj.map((o) => [o.work_unit_id, o]));
-        const activeNow = allProj.filter((o) => o.status === 'active' || o.status === 'in_review');
-        for (const cand of allProj) {
-          if (cand.status !== 'queued' || cand.blocked_by_request_id) continue;
-          if (!cand.depends_on.every((d) => byUnit.get(d)?.status === 'completed')) continue;
-          // C2 Path B: Never silently activate a dependent unit that requires human approval!
-          if (cand.requires_human_approval) {
-            const reqId = `dreq_${randomUUID().slice(0, 10)}`;
-            const category = cand.approval_category || 'scope_change';
-            const opDigest = createHash('sha256')
-              .update(JSON.stringify({ op: cand.operation_id, workUnit: cand.work_unit_id, paths: cand.target_paths, cost: cand.estimated_cost_usd }))
-              .digest('hex');
-            const termsDigest = computeProjectApprovalTermsDigest({
-              lobby_id: lobbyId,
-              project_id: projectId,
-              thread_id: cand.child_thread_id,
-              task_id: cand.task_id,
-              request_id: reqId,
-              category,
-              project_revision: project.revision,
-              operation_digest: opDigest,
-            });
-            const blockingReq: DesktopProjectRequestRecord = {
-              request_id: reqId,
-              project_id: projectId,
-              lobby_id: lobbyId,
-              root_thread_id: project.root_thread_id,
-              child_thread_id: cand.child_thread_id,
-              task_id: cand.task_id,
-              operation_id: cand.operation_id,
-              operation_digest: opDigest,
-              project_revision: project.revision,
-              agent_id: cand.assignee_agent_id,
-              category,
-              title: `Approval required: ${cand.work_unit_id}`,
-              description: `Deferred human approval gate for dependent work unit "${cand.work_unit_id}".`,
-              status: 'pending',
-              terms_digest: termsDigest,
-              created_at: now,
-              updated_at: now,
-            };
-            this.requests.set(reqId, blockingReq);
-            this.outbox.set(cand.operation_id, {
-              ...cand,
-              status: 'blocked',
-              blocked_by_request_id: reqId,
-              blocked_reason: `awaiting_human_approval:${category}`,
-              updated_at: now,
-            });
-            continue;
-          }
-          if (activeNow.length >= project.limits.maxActiveWorkers) break;
-          if (cand.requires_worktree && activeNow.filter((a) => a.requires_worktree).length >= project.limits.maxConcurrentWorktrees) continue;
-          if (activeNow.some((a) => pathsOverlapPrefix(a.target_paths, cand.target_paths))) continue;
-          const nextCand: ProjectOutboxRecord = {
-            ...cand,
-            dependency_digests: Object.fromEntries(cand.depends_on.map((id) => [id, byUnit.get(id)?.evidence?.output_digest ?? ''])),
-            status: 'active',
-            blocked_reason: cand.requires_worktree && !cand.worktree_path ? 'preparing_isolated_worktree' : null,
-            updated_at: now,
-          };
-          this.outbox.set(cand.operation_id, nextCand);
-          activeNow.push(nextCand);
-          promoted.push(cand.operation_id);
-        }
-      }
+      const promoted = updated.status === 'completed' || updated.status === 'failed'
+        ? this.promoteReadyNoLock(project, now) : [];
       this.persistNoLock();
       return { outbox: structuredClone(updated), deduplicated: false, promotedOperationIds: promoted };
     });
+  }
+
+  /** Called inside the durable outbox mutation that released worker capacity. */
+  private promoteReadyNoLock(project: ProjectRecord, now: string): string[] {
+    if (project.status !== 'active') return [];
+    const { project_id: projectId, lobby_id: lobbyId } = project;
+    const promoted: string[] = [];
+    const allProj = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+    const byUnit = new Map(allProj.map((o) => [o.work_unit_id, o]));
+    for (const cand of allProj) {
+      if (cand.status !== 'queued' || cand.blocked_by_request_id) continue;
+      if (!cand.depends_on.every((d) => byUnit.get(d)?.status === 'completed')) continue;
+      // C2 Path B: Never silently activate a dependent unit that requires human approval!
+      if (cand.requires_human_approval) {
+        const reqId = `dreq_${randomUUID().slice(0, 10)}`;
+        const category = cand.approval_category || 'scope_change';
+        const opDigest = createHash('sha256')
+          .update(JSON.stringify({ op: cand.operation_id, workUnit: cand.work_unit_id, paths: cand.target_paths, cost: cand.estimated_cost_usd }))
+          .digest('hex');
+        const termsDigest = computeProjectApprovalTermsDigest({
+          lobby_id: lobbyId,
+          project_id: projectId,
+          thread_id: cand.child_thread_id,
+          task_id: cand.task_id,
+          request_id: reqId,
+          category,
+          project_revision: project.revision,
+          operation_digest: opDigest,
+        });
+        const blockingReq: DesktopProjectRequestRecord = {
+          request_id: reqId,
+          project_id: projectId,
+          lobby_id: lobbyId,
+          root_thread_id: project.root_thread_id,
+          child_thread_id: cand.child_thread_id,
+          task_id: cand.task_id,
+          operation_id: cand.operation_id,
+          operation_digest: opDigest,
+          project_revision: project.revision,
+          agent_id: cand.assignee_agent_id,
+          category,
+          title: `Approval required: ${cand.work_unit_id}`,
+          description: `Deferred human approval gate for dependent work unit "${cand.work_unit_id}".`,
+          status: 'pending',
+          terms_digest: termsDigest,
+          created_at: now,
+          updated_at: now,
+        };
+        this.requests.set(reqId, blockingReq);
+        this.outbox.set(cand.operation_id, {
+          ...cand,
+          status: 'blocked',
+          blocked_by_request_id: reqId,
+          blocked_reason: `awaiting_human_approval:${category}`,
+          updated_at: now,
+        });
+        continue;
+      }
+      if (projectActivationBlock(project, cand, [...byUnit.values()])) continue;
+      const nextCand: ProjectOutboxRecord = {
+        ...cand,
+        dependency_digests: Object.fromEntries(cand.depends_on.map((id) => [id, byUnit.get(id)?.evidence?.output_digest ?? ''])),
+        status: 'active',
+        blocked_reason: cand.requires_worktree && !cand.worktree_path ? 'preparing_isolated_worktree' : null,
+        updated_at: now,
+      };
+      this.outbox.set(cand.operation_id, nextCand);
+      byUnit.set(cand.work_unit_id, nextCand);
+      promoted.push(cand.operation_id);
+    }
+    return promoted;
   }
 
   controlOutboxUnit(
@@ -1849,6 +1861,8 @@ export class DesktopProjectStore {
       operationId: string;
       action: 'reassign' | 'cancel' | 'pause' | 'resume' | 'quota_exhausted' | 'skip_disposition';
       expectedAssignmentRevision: number;
+      threadManager?: ThreadWorkbenchManager;
+      promotedOperationIds?: string[];
       nextAssigneeAgentId?: string;
       nextBillingMode?: 'free_local' | 'included_plan' | 'metered_api';
       explicitBillingSwitchApproved?: boolean;
@@ -1906,6 +1920,9 @@ export class DesktopProjectStore {
       const retrying = input.action === 'resume' || input.action === 'reassign';
       const candidate = input.action === 'reassign' ? { ...cur, assignee_agent_id: input.nextAssigneeAgentId!.trim() } : cur;
       const waitReason = projectActivationBlock(project, candidate, allProj);
+      if (retrying && cur.requires_human_approval && !cur.blocked_by_request_id && !waitReason) {
+        throw new DesktopProjectError('FRESH_APPROVAL_REQUIRED', 'Submit a new operation to obtain fresh approval for another attempt.', 409);
+      }
       const preservedReason = cur.blocked_by_request_id ? `awaiting_human_approval:${cur.approval_category || 'scope_change'}`
         : waitReason ?? (cur.requires_worktree && !cur.worktree_path ? 'preparing_isolated_worktree' : null);
       const preservedStatus: ProjectWorkUnitStatus = cur.blocked_by_request_id ? 'blocked' : waitReason ? 'queued' : 'active';
@@ -1931,11 +1948,20 @@ export class DesktopProjectStore {
                 ? { status: 'blocked' as const, blocked_reason: input.action === 'quota_exhausted' ? 'provider_quota_exhausted' : 'paused' }
                 : { status: preservedStatus, blocked_reason: preservedReason }),
       };
+      if (input.threadManager && updated.assignee_agent_id !== cur.assignee_agent_id) {
+        input.threadManager.updateThreadCoordination(cur.child_thread_id, {
+          assignedAgents: [updated.assignee_agent_id, ...(cur.reviewer_agent_id ? [cur.reviewer_agent_id] : [])],
+        });
+      }
       if (cancelling && cur.blocked_by_request_id) {
         const req = this.requests.get(cur.blocked_by_request_id);
         if (req) this.requests.set(req.request_id, { ...req, status: 'rejected', decided_at: now, updated_at: now });
       }
       this.outbox.set(cur.operation_id, updated);
+      if (updated.status === 'blocked' || updated.status === 'cancelled') {
+        const promoted = this.promoteReadyNoLock(project, now);
+        input.promotedOperationIds?.push(...promoted);
+      }
       this.persistNoLock();
       return structuredClone(updated);
     });

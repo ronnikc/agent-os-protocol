@@ -504,6 +504,41 @@ export function ProjectsWorkspaceView({
     }
   };
 
+  const decideRequest = async (event: React.FormEvent<HTMLFormElement>, requestId: string) => {
+    event.preventDefault();
+    if (!board || busy) return;
+    const form = event.currentTarget;
+    const decision = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+    if (!decision) return;
+    const pid = board.project.project_id;
+    setLocalError(null);
+    setBusy(true);
+    try {
+      let receipt;
+      if (decision === 'approved') {
+        const raw = String(new FormData(form).get('receipt') ?? '').trim();
+        if (raw) {
+          try {
+            receipt = JSON.parse(raw);
+            if (!receipt?.payload || !receipt.signer?.id || !receipt.signature || !receipt.payload_digest || /PRIVATE KEY/.test(raw)) throw Error();
+          } catch {
+            throw new Error('Enter a signed DecisionReceipt in JSON format.');
+          }
+        }
+        if (!window.confirm('Approve request ' + requestId + ' for this project? This may resume the linked work.')) return;
+      }
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(pid)}/requests/${encodeURIComponent(requestId)}/triage`, {
+        method: 'POST', body: JSON.stringify({ actor_kind: 'human', decision, decision_receipt: receipt }),
+      });
+      form.reset();
+      await loadBoard(pid);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleForgePreview = async () => {
     if (!board?.project || !selectedItems.length) return;
     setForgePreview(null);
@@ -858,11 +893,23 @@ export function ProjectsWorkspaceView({
             </header>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Project sections">
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Project sections"
+                onKeyDown={(event) => {
+                  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+                  const index = tabs.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+                    : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+                    : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+                  if (next < 0) return;
+                  event.preventDefault();
+                  tabs[next].focus();
+                  tabs[next].click();
+                }}>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={subTab === 'root'}
+                  tabIndex={subTab === 'root' ? 0 : -1} id="project-tab-root" aria-controls="project-section"
                   className="wb-btn text-xs min-h-[36px]"
                   style={subTab === 'root' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                   onClick={() => setSubTab('root')}
@@ -873,6 +920,7 @@ export function ProjectsWorkspaceView({
                   type="button"
                   role="tab"
                   aria-selected={subTab === 'outbox'}
+                  tabIndex={subTab === 'outbox' ? 0 : -1} id="project-tab-outbox" aria-controls="project-section"
                   className="wb-btn text-xs min-h-[36px]"
                   style={subTab === 'outbox' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                   onClick={() => setSubTab('outbox')}
@@ -883,6 +931,7 @@ export function ProjectsWorkspaceView({
                   type="button"
                   role="tab"
                   aria-selected={subTab === 'children'}
+                  tabIndex={subTab === 'children' ? 0 : -1} id="project-tab-children" aria-controls="project-section"
                   className="wb-btn text-xs min-h-[36px]"
                   style={subTab === 'children' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                   onClick={() => setSubTab('children')}
@@ -893,6 +942,7 @@ export function ProjectsWorkspaceView({
                   type="button"
                   role="tab"
                   aria-selected={subTab === 'requests'}
+                  tabIndex={subTab === 'requests' ? 0 : -1} id="project-tab-requests" aria-controls="project-section"
                   className="wb-btn text-xs min-h-[36px]"
                   style={subTab === 'requests' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                   onClick={() => setSubTab('requests')}
@@ -903,6 +953,7 @@ export function ProjectsWorkspaceView({
                   type="button"
                   role="tab"
                   aria-selected={subTab === 'context'}
+                  tabIndex={subTab === 'context' ? 0 : -1} id="project-tab-context" aria-controls="project-section"
                   className="wb-btn text-xs min-h-[36px]"
                   style={subTab === 'context' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                   onClick={() => setSubTab('context')}
@@ -933,7 +984,7 @@ export function ProjectsWorkspaceView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input type="text" required value={unitId} onChange={(e) => setUnitId(e.target.value)} placeholder="work_unit_id (e.g. api-v2)" className="wb-input text-xs" />
                   <input type="text" required value={unitTitle} onChange={(e) => setUnitTitle(e.target.value)} placeholder="Deliverable title" className="wb-input text-xs" />
-                  <select value={unitKind} onChange={(e) => setUnitKind(e.target.value as 'code_repo' | 'docs_text' | 'review')} className="wb-input text-xs">
+                  <select aria-label="Deliverable kind" value={unitKind} onChange={(e) => setUnitKind(e.target.value as 'code_repo' | 'docs_text' | 'review')} className="wb-input text-xs">
                     <option value="docs_text">Docs / Text (zero worktree)</option>
                     <option value="code_repo">Code / Repo (isolated worktree)</option>
                     <option value="review">Independent Review</option>
@@ -954,6 +1005,7 @@ export function ProjectsWorkspaceView({
               </form>
             )}
 
+            <div role="tabpanel" id="project-section" aria-labelledby={`project-tab-${subTab}`}>
             {subTab === 'root' && (
               <div className="space-y-3" aria-live="polite">
                 <div className="space-y-2 max-h-[340px] overflow-y-auto">
@@ -1018,7 +1070,7 @@ export function ProjectsWorkspaceView({
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleRun(o, 'start')}>Run local draft</button>
                           </div>
                       )}
-                      {(o.status === 'blocked' || o.status === 'failed') && activeProject.status === 'active' &&
+                      {(o.status === 'failed' || (o.status === 'blocked' && !o.blocked_reason?.startsWith('awaiting_human_approval'))) && activeProject.status === 'active' &&
                         <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'control')}>Resume assignment</button>}
                       {o.evidence && (
                         <div className="text-[11px] opacity-80">
@@ -1084,19 +1136,19 @@ export function ProjectsWorkspaceView({
                         <option value="">Project root</option>
                         {board.childThreads.map((thread) => <option key={thread.threadId} value={thread.threadId}>{thread.title}</option>)}
                       </select>
-                      <input type="text" required value={ctxTitle} onChange={(e) => setCtxTitle(e.target.value)} placeholder="Decision or rule title" className="wb-input text-xs" />
-                      <select value={ctxTier} onChange={(e) => setCtxTier(e.target.value as 'reviewed_knowledge' | 'pinned_charter' | 'durable_memory')} className="wb-input text-xs">
+                      <input type="text" required value={ctxTitle} onChange={(e) => setCtxTitle(e.target.value)} aria-label="Decision or rule title" placeholder="Decision or rule title" className="wb-input text-xs" />
+                      <select aria-label="Context tier" value={ctxTier} onChange={(e) => setCtxTier(e.target.value as 'reviewed_knowledge' | 'pinned_charter' | 'durable_memory')} className="wb-input text-xs">
                         <option value="reviewed_knowledge">Reviewed Knowledge</option>
                         <option value="pinned_charter">Pinned Charter</option>
                         <option value="durable_memory">Durable Memory</option>
                       </select>
-                      <select value={ctxRights} onChange={(e) => setCtxRights(e.target.value as 'owned_permitted' | 'open_source_permitted' | 'frontier_provider_restricted')} className="wb-input text-xs">
+                      <select aria-label="Content rights" value={ctxRights} onChange={(e) => setCtxRights(e.target.value as 'owned_permitted' | 'open_source_permitted' | 'frontier_provider_restricted')} className="wb-input text-xs">
                         <option value="owned_permitted">Owned · Permitted</option>
                         <option value="open_source_permitted">Open Source · Permitted</option>
                         <option value="frontier_provider_restricted">Frontier Provider (Auto-Excluded)</option>
                       </select>
                     </div>
-                    <textarea required rows={2} value={ctxContent} onChange={(e) => setCtxContent(e.target.value)} placeholder="Verified project decision or architectural rule (secrets & hidden CoT rejected)" className="wb-input w-full text-xs" />
+                    <textarea required rows={2} aria-label="Reviewed context" value={ctxContent} onChange={(e) => setCtxContent(e.target.value)} placeholder="Verified project decision or architectural rule (secrets & hidden CoT rejected)" className="wb-input w-full text-xs" />
                     <div className="flex justify-end">
                       <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Publish Context</button>
                     </div>
@@ -1272,12 +1324,30 @@ export function ProjectsWorkspaceView({
                         <span className="wb-pill">{r.category} · {r.status}</span>
                       </div>
                       <p className="opacity-80">{r.description}</p>
-                      <div className="text-[10px] opacity-70">Terms digest: {r.terms_digest.slice(0, 16)}…</div>
+                      <p>Agent {r.agent_id} · Request {r.request_id}</p>
+                      <div className="text-[10px] opacity-70">Terms digest: {r.terms_digest}</div>
+                      {['pending', 'deferred'].includes(r.status) && activeProject.status !== 'archived' && (
+                        <details>
+                          <summary>Review this decision</summary>
+                          <form onSubmit={(e) => void decideRequest(e, r.request_id)} className="space-y-2">
+                            <p>Restricted decisions require a signed DecisionReceipt for this request. Never paste a private key.</p>
+                            <label>Signed DecisionReceipt JSON
+                              <textarea className="wb-input w-full" autoComplete="off" spellCheck={false} rows={3} name="receipt" maxLength={32768} />
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                              <button className="wb-btn" type="submit" value="deferred" disabled={busy}>Defer</button>
+                              <button className="wb-btn" type="submit" value="rejected" disabled={busy}>Reject</button>
+                              <button className="wb-btn" type="submit" value="approved" disabled={busy}>Approve this request</button>
+                            </div>
+                          </form>
+                        </details>
+                      )}
                     </div>
                   ))
                 )}
               </div>
             )}
+            </div>
           </>
         )}
       </section>

@@ -365,6 +365,16 @@ async function main() {
       assert.equal(/<script(?![^>]*\b(?:src=|type="application\/ld\+json"))/i.test(proofHtml), false, 'Proof Pack must contain zero inline executable scripts');
       assert.equal(/\bonclick\s*=|\bstyle\s*=/i.test(proofHtml), false, 'Proof Pack must contain zero inline styles or handlers');
       assert.ok(proofHtml.includes('p38-skip-link') && proofHtml.includes('role="tablist"') && proofHtml.includes('aria-live="polite"'), 'Proof Pack must satisfy WCAG AA landmark/ARIA contract');
+      const compiler = readFileSync(join(REPO_ROOT, 'packages', 'forge', 'src', 'project-dataset-compiler.ts'), 'utf8');
+      const purposes = compiler.match(/export const PROJECT_FORGE_GRANT_PURPOSES[^=]*= \[([^\]]+)\]/)?.[1].match(/project:[a-z_]+/g);
+      assert.equal(purposes?.length, 5);
+      assert.deepEqual([...new Set(proofHtml.match(/project:[a-z_]+/g) ?? [])].sort(), purposes!.sort());
+      const sample = proofHtml.match(/<pre class="p41-pre">(\{\s*"schemaVersion": [^<]+\})<\/pre>/);
+      assert.ok(sample, 'Proof pack must contain a parseable dataset example');
+      const manifest = JSON.parse(sample[1]);
+      assert.ok(compiler.includes(`schemaVersion: '${manifest.schemaVersion}'`));
+      assert.equal(manifest.split_counts.train + manifest.split_counts.validation + manifest.split_counts.held_out, manifest.row_counts.total);
+      assert.equal(manifest.split_frozen_before_training, true);
       assert.ok(proofHtml.includes('SignPath Foundation declined'), 'Proof Pack must accurately state SignPath Foundation declined');
       for (const cls of ['[CI-FIXTURE]', '[CANDIDATE-BROWSER]', '[NATIVE-CANDIDATE]', '[AUTH-PROVIDER-LIVE]', '[DEPLOYED-PROBE]', '[OWNER-POST-V7]']) {
         assert.ok(proofHtml.includes(cls), `Proof Pack must preserve evidence class ${cls}`);

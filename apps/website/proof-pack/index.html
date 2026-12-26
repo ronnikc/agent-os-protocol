@@ -191,7 +191,7 @@
         <span class="p41-tag">Suite: npm run verify-phase47</span>
       </div>
       <h2 id="pp-project-witness" class="p38-h2">1. Real-Executing Two-Project Orchestration Witness</h2>
-      <p class="p38-muted">Reproduces two concurrent private Projects sharing overlapping roster agents on SQLite v3 + Desktop CAS without cross-project leakage, confirming real Git worktree creation strictly for <code>code_repo</code> projects and zero worktrees for <code>docs_text</code> projects.</p>
+      <p class="p38-muted">These examples summarize reproducible test cases. Run the command below from a repository checkout with its dependencies installed. The tests use disposable workspaces, overlapping agent rosters and synthetic inputs. The tabs show examples, with no live access to your projects.</p>
 
       <div id="pp-witness-tabs" class="p41-tablist" role="tablist" aria-label="Project workflow witness stages">
         <button type="button" class="p41-tab" role="tab" id="pp-tab-dag" aria-selected="true" aria-controls="pp-witness-panel" data-pp-stage="dag">1. Root Thread &amp; Boss DAG</button>
@@ -226,32 +226,19 @@
         <span class="p41-tag">5 Separate Owner Grants</span>
       </div>
       <h2 id="pp-forge-manifest" class="p38-h2">2. Redacted Project -&gt; Forge Dataset Manifest Preview</h2>
-      <p class="p38-muted">Project learning is strictly OFF by default. Datasets compile exclusively from authoritative stored project records (caller-supplied raw arrays return <code>400 UNTRUSTED_CANDIDATES_FORBIDDEN</code>), exclude frontier-provider terms-restricted outputs automatically, strip secrets and hidden chain-of-thought, and freeze leak-free splits before held-out evaluation and rollback-capable local activation.</p>
+      <p class="p38-muted">Learning starts off. Select reviewed items, inspect the redacted preview and authorize the exact dataset. A change to the source requires another review. Hosted exports a private archive and the browser checks the file against its SHA-256 before download.</p>
+      <p class="p38-muted">Each permission has a separate purpose. Curation uses <code>project:dataset_curate</code>, export uses <code>project:dataset_export</code> and permitted provider reuse needs <code>project:provider_output_reuse</code>. Local training needs <code>project:local_train</code>. Activation requires a separate <code>project:model_activate</code> grant after evaluation.</p>
+      <p class="p38-muted">The Desktop CPU classifier learns to choose among approved responses. Its held-out scores use synthetic examples in this exercise. Generative model training and physical GPU performance require separate evidence.</p>
+      <p>Example manifest excerpt with identifiers and file contents omitted</p>
       <pre class="p41-pre">{
-  "schemaVersion": "phase47.project_forge_dataset_manifest.v1",
-  "evidenceClass": "[CI-FIXTURE] (redacted candidate preview)",
-  "projectId": "proj_redacted_example",
-  "defaultCaptureEnabled": false,
-  "grantsRequired": [
-    "project:dataset_curation",
-    "project:provider_output_reuse",
-    "project:local_adapter_training",
-    "project:dataset_export",
-    "project:eval_promotion"
-  ],
-  "exclusions": [
-    { "reason": "frontier_provider_terms_prohibited", "examples": ["anthropic", "openai", "gemini", "meta-muse", "xai-grok"] },
-    { "reason": "secret_or_hidden_cot_scrubbed", "cotTagsStripped": ["&lt;think&gt;", "&lt;thinking&gt;", "&lt;reasoning&gt;"] },
-    { "reason": "superseded_or_withdrawn_excluded", "withdrawnDiskContent": "[WITHDRAWN]" }
-  ],
-  "splits": {
-    "groupingKey": "(project_id, task_id, commit_sha)",
-    "crossSplitLeakageGuard": true,
-    "trainExamples": 24,
-    "validationExamples": 6,
-    "heldOutExamples": 6
-  },
-  "promotionPolicy": "Mandatory held-out eval + Forge Security Lab gate; 1-click rollback to baseline or previously human-activated generation"
+  "schemaVersion": "phase47.forge_project_dataset.v1",
+  "project_id": "proj_redacted_example",
+  "residency_boundary": "hosted-portable-archive",
+  "formats": ["sft"],
+  "split_strategy": "grouped_deterministic_sha256(project_id,task_id,commit_sha)",
+  "split_frozen_before_training": true,
+  "row_counts": { "sft": 36, "dpo": 0, "grpo": 0, "total": 36 },
+  "split_counts": { "train": 24, "validation": 6, "held_out": 6 }
 }</pre>
     </section>
 
@@ -354,10 +341,10 @@
 
     <section class="p41-section-gap p41-card" aria-labelledby="pp-migrate">
       <div class="p41-meta-row">
-        <span class="p41-tag mint">5-Minute Safe Migration</span>
+        <span class="p41-tag mint">Migration preview</span>
         <span class="p41-tag">Dry-Run First · Reversible</span>
       </div>
-      <h2 id="pp-migrate" class="p38-h2">5. Migrate from Existing Agent Harnesses in 5 Minutes</h2>
+      <h2 id="pp-migrate" class="p38-h2">5. Preview and review an import</h2>
       <p class="p38-muted">Import existing rules, skills, agents, and MCP definitions from Cursor, Claude Code, Codex, or Gemini configurations with deterministic collision disambiguation, full non-truncated diff previews, automatic secret scrubbing, disabled-by-default imported commands/MCP, and intervening-edit-protected rollback.</p>
       <pre class="p41-pre"># 1. Preview every detected rule, skill, agent &amp; scrubbed MCP entry (zero writes)
 node bin/agent-os.mjs migrate --dry-run

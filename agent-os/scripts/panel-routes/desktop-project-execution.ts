@@ -26,6 +26,7 @@ export async function startProjectDraft(input: {
   store: DesktopProjectStore;
   manager: ThreadWorkbenchManager;
   getWorkspace: () => string;
+  onPromoted?: (ids: string[]) => Promise<void>;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }) {
   const { workspaceDir, projectId, operationId, expectedRevision, runtime, store, manager } = input;
@@ -59,6 +60,11 @@ export async function startProjectDraft(input: {
         : 'Local draft unavailable or interrupted. Check the agent and pinned context before retrying.',
       outputDigest: content ? createHash('sha256').update(content).digest('hex') : undefined,
     });
+    if (report.promotedOperationIds.length) {
+      void input.onPromoted?.(report.promotedOperationIds).catch(() => {
+        input.onEvent?.('project_worktree_setup_failed', { projectId, operationId });
+      });
+    }
     input.onEvent?.('project_draft_finished', { projectId, operationId, status: report.outbox.status });
   };
   const run = executeDesktop(stateDir, execution, runId, op.assignee_agent_id, revision, prompt, false);

@@ -35,6 +35,25 @@ jobs:
         env:
           AGENT_OS_LOBBY_STORE_FILE: ${{ runner.temp }}/agent-os-verification-lobby.json
 
+  projects-chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify Desktop and Hosted Projects with synthetic API responses
+        run: |
+          python3 -m venv "$RUNNER_TEMP/project-qa"
+          source "$RUNNER_TEMP/project-qa/bin/activate"
+          python -m pip install 'playwright==1.62.0'
+          export CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
+          python scripts/qa/phase47_hosted_projects.py
+          python scripts/qa/phase47_desktop_projects.py
+
   macos-port-check:
     runs-on: macos-latest
     steps:

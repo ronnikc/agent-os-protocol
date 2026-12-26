@@ -759,6 +759,33 @@ async function main(): Promise<void> {
       assert.equal(assignB.isError, undefined);
       const assignBJson = JSON.parse(assignB.content[0]!.text);
       assert.equal(assignBJson.outbox.requires_worktree, false);
+      const betaPath = `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectBId}`;
+      const duplicateDispatch = () => httpJson(baseUrl, `${betaPath}/dispatch`, {
+        method: 'POST', token: ownerToken,
+        body: { idempotency_key: 'beta-retry', node: {
+          work_unit_id: 'beta-retry-note', title: 'Review note', description: 'Private review',
+          deliverable_kind: 'docs_text', assignee_agent_id: 'docs-writer', depends_on: [],
+          target_paths: ['notes'], acceptance_checks: ['Reviewed'],
+        } },
+      });
+      const races = await Promise.all([duplicateDispatch(), duplicateDispatch()]);
+      assert.deepEqual(races.map((r) => r.status).sort(), [200, 201]);
+      const op = races[0]!.body.outbox;
+      assert.equal(op.operation_id, races[1]!.body.outbox.operation_id);
+      const restricted = await store.getRoom(lobbyId, op.child_thread_id);
+      assert.ok(restricted);
+      await store.upsertRoom({ ...restricted, allowed_agents: ['docs-writer'] });
+      const report = await httpJson(baseUrl, `${betaPath}/outbox/${op.operation_id}/report`, {
+        method: 'POST', token: ownerToken,
+        body: { assignment_revision: op.assignment_revision, lease_token: op.lease_token, actor_agent_id: 'docs-writer',
+          status: 'completed', result_id: 'private-summary', summary: 'Restricted fixture content', output_digest: 'd'.repeat(64) },
+      });
+      assert.equal(report.status, 200, JSON.stringify(report.body));
+      const rootId = (await store.getProject(lobbyId, projectBId))!.root_thread_id;
+      const messages = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/threads/${rootId}/messages?limit=50`, { token: ownerToken });
+      assert.equal(messages.status, 200);
+      assert.equal(JSON.stringify(messages.body).includes('Restricted fixture content'), false);
+      assert.equal((await store.getTask(lobbyId, op.task_id))?.result, undefined);
 
       const clarReq = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests`, {
         method: 'POST',
@@ -1063,6 +1090,14 @@ async function main(): Promise<void> {
       assert.equal(silentSwitch.status, 403);
       assert.equal(silentSwitch.body.code, 'SILENT_BILLING_SWITCH_FORBIDDEN');
 
+      const paidRetry = await httpJson(
+        baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opDependentId}/control`,
+        { method: 'POST', token: ownerToken, body: {
+          action: 'reassign', expected_assignment_revision: opDependentRev, next_assignee_agent_id: 'boss-alpha',
+          next_billing_mode: 'metered_api', explicit_billing_switch_approved: true,
+        } },
+      );
+      assert.equal(paidRetry.body.code, 'SPEND_APPROVAL_REQUIRED');
       const prevBoard = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, { token: ownerToken });
       const prevOp = prevBoard.body.outbox.find((o: any) => o.operation_id === opDependentId);
       const reassignOk = await httpJson(

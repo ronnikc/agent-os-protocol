@@ -21,7 +21,6 @@ import {
   assertNoSecretMaterial,
   computeProjectApprovalTermsDigest,
   evaluateProjectCompletionReadiness,
-  normalizeLobbyThread,
   redactOutboxForBoard,
   resolveProjectEffectiveBoss,
   type DecisionReceipt,
@@ -42,6 +41,8 @@ import {
   type ProjectDispatchHooks,
 } from '../hosted/project-orchestrator.js';
 import {
+  projectPermissions,
+  projectWorkForActor,
   resolveAndAuthorizeProjectScope,
   type ProjectScopeResolverContext,
 } from './project-scope.js';
@@ -110,20 +111,9 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       json({ error: 'Project board details are private to authorized project members.', code: 'PROJECT_BOARD_PRIVATE' }, 403);
       return true;
     }
-    const [plan, outbox, allRooms, allTasks, allRequests] = await Promise.all([
-      store.getProjectPlan(lobbyId, projectId),
-      store.listProjectOutbox(lobbyId, projectId),
-      store.listRooms(lobbyId),
-      store.listTasks(lobbyId),
-      store.listLobbyRequests(lobbyId),
-    ]);
-    const threads = allRooms
-      .filter((r) => r.project_id === projectId)
-      .map((r) => normalizeLobbyThread(r, scope.lobby.visibility));
+    const { plan, outbox, threads, tasks, requests } = await projectWorkForActor(store, scope);
     const rootThread = threads.find((t) => t.thread_id === scope.project.root_thread_id) ?? null;
     const childThreads = threads.filter((t) => t.thread_role === 'project_child');
-    const tasks = allTasks.filter((t) => t.project_id === projectId);
-    const requests = allRequests.filter((r) => r.project_id === projectId);
     const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred').map((r) => r.request_id);
     const completionReadiness = evaluateProjectCompletionReadiness({
       outboxRecords: outbox,
@@ -134,6 +124,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
 
     json({
       project: scope.project,
+      permissions: projectPermissions(scope),
       effective_boss: effectiveBoss,
       root_thread: rootThread,
       child_threads: childThreads,
@@ -154,8 +145,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
       if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
       if (scope.redacted) { json({ error: 'Project plan is private.', code: 'PROJECT_PLAN_PRIVATE' }, 403); return true; }
-      const plan = await store.getProjectPlan(lobbyId, projectId);
-      json({ plan: plan ?? null });
+      const { plan } = await projectWorkForActor(store, scope);
+      json({ plan: plan ?? null, permissions: projectPermissions(scope) });
       return true;
     }
     if (req.method === 'POST') {

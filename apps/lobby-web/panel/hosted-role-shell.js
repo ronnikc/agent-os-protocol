@@ -2266,7 +2266,7 @@ export async function initHostedRolePanelShell(readSession) {
         request,
         (created) => {
           threadsModeState = 'projects';
-          if (created?.project_id) activeProjectIdState = created.project_id;
+          if (created?.project_id) { activeProjectIdState = created.project_id; projectSearchState = ''; }
           projectSubViewState = 'root';
           navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
         },
@@ -2304,7 +2304,7 @@ export async function initHostedRolePanelShell(readSession) {
         model,
         request,
         (created) => {
-          if (created?.project_id) activeProjectIdState = created.project_id;
+          if (created?.project_id) { activeProjectIdState = created.project_id; projectSearchState = ''; }
           threadsModeState = 'projects';
           void refresh(created ? `Created project "${created.name}".` : 'Project created.');
         },
@@ -2385,16 +2385,40 @@ export async function initHostedRolePanelShell(readSession) {
       const reqId = btn.getAttribute('data-request-id') || '';
       const decision = btn.getAttribute('data-decision') || '';
       if (pid && reqId && decision) {
+        const details = btn.closest('details');
+        if (!details || details.getAttribute('aria-busy') === 'true') return;
+        const error = details.querySelector('[data-decision-error]');
+        const body = { actor_kind: 'human', decision };
+        if (decision === 'approved') {
+          const raw = details.querySelector('[data-decision-receipt]').value.trim();
+          if (raw) {
+            try {
+              const receipt = JSON.parse(raw);
+              if (!receipt?.payload || !receipt.signer?.id || !receipt.signature || !receipt.payload_digest || /PRIVATE KEY/.test(raw)) throw Error();
+              body.decision_receipt = receipt;
+            } catch {
+              error.textContent = 'Enter a signed DecisionReceipt in JSON format.';
+              return;
+            }
+          }
+          if (!window.confirm('Approve request ' + reqId + ' for this project? This may resume the linked work.')) return;
+        }
+        details.setAttribute('aria-busy', 'true');
         btn.disabled = true;
         void request(
           model.base + 'projects/' + encodeURIComponent(pid) + '/requests/' + encodeURIComponent(reqId) + '/triage',
           model.session,
           AbortSignal.timeout(12000),
-          { actor_kind: 'human', decision },
+          body,
           'POST',
         )
           .then(() => refresh(`Project request ${reqId} marked ${decision}.`))
-          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not triage request.'));
+          .catch((err) => {
+            details.removeAttribute('aria-busy');
+            btn.disabled = false;
+            if (err.status === 401 || (err.status === 403 && !err.serverError)) return accessChanged(model.session);
+            error.textContent = err.serverError || err.message || 'Could not review request.';
+          });
       }
       return;
     }
