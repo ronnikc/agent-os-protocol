@@ -154,6 +154,7 @@ const server = createServer((req, res) => {
     urlPath === '/download' ||
     urlPath === '/resources' ||
     urlPath === '/trust' ||
+    urlPath === '/proof-pack' ||
     urlPath === '/wallet' ||
     urlPath === '/verify'
   ) {

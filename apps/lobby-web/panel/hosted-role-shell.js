@@ -423,7 +423,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
   const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
   switch (section) {
     case 'overview': {
-      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes] = await Promise.all([
+      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes, projectsRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
@@ -431,11 +431,13 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         canManage ? softGet(get, base + 'provider-keys', { provider_keys: [] }) : { provider_keys: [] },
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
         softGet(get, base + 'threads?limit=20', { threads: [] }),
+        canReadAuth ? softGet(get, base + 'projects?limit=20', { projects: [] }) : { projects: [] },
       ]);
       return {
         agents,
         tasks,
         threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
+        projects: Array.isArray(projectsRes?.projects) ? projectsRes.projects : [],
         catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
         hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
@@ -745,6 +747,25 @@ function renderSection(m) {
               </div>`
             : ''
         }
+        <section class="p39-card" data-testid="hosted-projects-quickstart" aria-labelledby="hosted-qs-title">
+          <div class="p39-hosted-banner">
+            <div>
+              <h2 id="hosted-qs-title">${m.session?.token && ['member', 'owner', 'admin'].includes(m.role) ? '60-Second Projects Quickstart' : 'Zero-Spend Guest Walkthrough ($0)'}</h2>
+              <p>${
+                m.session?.token && ['member', 'owner', 'admin'].includes(m.role)
+                  ? `Coordinate multi-specialist Projects (${(m.projects || []).length} visible) with private Root Threads, explicit Project Bosses, scoped context &amp; OFF-by-default Forge learning — or open standalone Threads and #general.`
+                  : 'Browse public agents, tasks, and workspace activity with zero login, zero wallet balance, and zero hidden external connections. Sign in anytime to create private Projects.'
+              }</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${
+                m.session?.token && ['member', 'owner', 'admin'].includes(m.role)
+                  ? `${canManage || grants.canManageThreads ? button('open-projects-create', '+ Create Project', true) : ''}${button('open-projects', 'Open Projects', !(canManage || grants.canManageThreads))}${button('open-standalone-threads', 'Standalone Threads')}`
+                  : `${badge('Browse only · $0')}${button('signin', 'Sign in to create Projects', true)}`
+              }
+            </div>
+          </div>
+        </section>
         <h2>Recent deliverables &amp; work</h2>
         ${tasks.slice(0, 5).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}
       `;
@@ -2228,6 +2249,31 @@ export async function initHostedRolePanelShell(readSession) {
     }
     if (model && action === 'open-agents-launch') {
       navigate(pathFor(model.room.lobby_id, 'agents', model.route.returnTo));
+      return;
+    }
+    if (model && action === 'open-projects') {
+      threadsModeState = 'projects';
+      navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
+      return;
+    }
+    if (model && action === 'open-projects-create') {
+      openNewProjectDialog(
+        root,
+        model,
+        request,
+        (created) => {
+          threadsModeState = 'projects';
+          if (created?.project_id) activeProjectIdState = created.project_id;
+          projectSubViewState = 'root';
+          navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
+        },
+        accessChanged,
+      );
+      return;
+    }
+    if (model && action === 'open-standalone-threads') {
+      threadsModeState = 'threads';
+      navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
       return;
     }
     if (model && action === 'threads-mode') {
