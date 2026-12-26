@@ -51,7 +51,17 @@ import {
 } from '@agent-os/local-sandbox';
 import { ForgeError } from './forge-errors.js';
 import { normalizeWorkspaceKey, sha256Hex, workspacesEqual } from './forge-paths.js';
-import { assertGrpoRowsExecutable, isSafeRepoPatchRelPath, repoPatchCommandError } from './grpo-verifiers.js';
+import {
+  assertGrpoRowsExecutable,
+  isSafeRepoPatchRelPath,
+  REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES,
+  REPO_PATCH_SNAPSHOT_MAX_FILES,
+  REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES,
+  repoPatchCommandError,
+  type RepoPatchSnapshotBounds,
+  type RepoPatchSnapshotRef,
+  validateRepoPatchCommandAgainstFiles,
+} from './grpo-verifiers.js';
 import {
   assertNoCrossDeviceExtrapolation,
   evaluateIndependentCompletionReward,
@@ -71,7 +81,7 @@ export type GrpoTrainingProvenance = 'recorded' | 'unknown-historical';
 
 export interface GrpoPendingRuntimeOperation {
   operationId: string;
-  kind: 'promote' | 'rollback';
+  kind: 'promote' | 'rollback' | 'load';
   workspaceDir: string;
   targetCheckpointId: string;
   previousCheckpointId: string | null;
@@ -280,6 +290,7 @@ export interface GrpoGymTrainerBridge {
     checkpoint: GrpoGymCheckpoint;
     agentId?: string;
     actor?: string;
+    recovery?: boolean;
   }) => Promise<{
     loaded: boolean;
     activated?: boolean;
@@ -462,6 +473,8 @@ export interface ExecuteGrpoGymInput {
   maxParallelForks?: number;
   rolloutTimeoutMs?: number;
   totalRunTimeoutMs?: number;
+  /** Optional stricter snapshot bounds for `repo-patch-test` (clamped <= hard ceilings; never silently omits files). */
+  repoPatchBounds?: RepoPatchSnapshotBounds;
   baselineScore: number;
   /** Real Forge trainer/worker integration (REQUIRED — zero metadata-only checkpoints!). */
   trainerBridge: GrpoGymTrainerBridge;
@@ -893,14 +906,99 @@ export function abortActiveRunsForGrant(grantId: string): number {
 const PINNED_REPO_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.agent-os', '.ssh', '.aws']);
 
 /**
- * Collects a bounded, secret-free map of pinned relative text files from an immutable snapshot
- * directory so `repo-patch-test` GRPO training rows execute in fresh isolated forks inside
- * `forge_worker.py` against the exact same baseline inputs as pre-training rollouts.
+ * Validates that an immutable Golden Snapshot completely satisfies the supported `repo-patch-test`
+ * resource bounds, path safety, secret-scan status, and command-target coverage — failing closed
+ * BEFORE rollouts or training begin so missing/omitted files NEVER become a learning signal.
+ */
+export function buildVerifiedRepoPatchSnapshotRef(
+  pool: GoldenSnapshotPool,
+  snapshotId: string,
+  bounds?: RepoPatchSnapshotBounds,
+): { snapshotRef: RepoPatchSnapshotRef; fileSet: Set<string> } {
+  const maxFiles = Math.max(1, Math.min(REPO_PATCH_SNAPSHOT_MAX_FILES, Math.round(bounds?.maxFiles ?? REPO_PATCH_SNAPSHOT_MAX_FILES)));
+  const maxFileBytes = Math.max(
+    1,
+    Math.min(REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES, Math.round(bounds?.maxFileBytes ?? REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES)),
+  );
+  const maxTotalBytes = Math.max(
+    1,
+    Math.min(REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES, Math.round(bounds?.maxTotalBytes ?? REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES)),
+  );
+
+  const { snapshot, manifestPath, manifestSha256, treeDir } = pool.getSnapshotArtifacts(snapshotId);
+  if (!snapshot.secretScanPassed) {
+    throw new ForgeError(
+      'FORGE_REPO_PATCH_INVALID_SNAPSHOT',
+      `Snapshot "${snapshot.snapshotId}" did not pass secret scanning and cannot be used for repo-patch training.`,
+      403,
+    );
+  }
+  const relPaths = Object.keys(snapshot.files).sort();
+  if (relPaths.length === 0) {
+    throw new ForgeError(
+      'FORGE_REPO_PATCH_INVALID_SNAPSHOT',
+      `Snapshot "${snapshot.snapshotId}" contains no eligible workspace files for repo-patch verification.`,
+      409,
+    );
+  }
+  if (relPaths.length > maxFiles) {
+    throw new ForgeError(
+      'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+      `Repository snapshot "${snapshot.snapshotId}" has ${relPaths.length} approved files, exceeding the repo-patch-test limit of ${maxFiles} files; refusing partial/omitted fixture selection before training.`,
+      413,
+    );
+  }
+  if (snapshot.totalBytes > maxTotalBytes) {
+    throw new ForgeError(
+      'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+      `Repository snapshot "${snapshot.snapshotId}" is ${snapshot.totalBytes} bytes, exceeding the repo-patch-test aggregate limit of ${maxTotalBytes} bytes; refusing partial/omitted fixture selection before training.`,
+      413,
+    );
+  }
+  for (const rel of relPaths) {
+    const rec = snapshot.files[rel]!;
+    if (!isSafeRepoPatchRelPath(rel)) {
+      throw new ForgeError(
+        'FORGE_REPO_PATCH_INVALID_SNAPSHOT',
+        `Repository snapshot "${snapshot.snapshotId}" contains unsafe path "${rel}" for repo-patch-test.`,
+        409,
+      );
+    }
+    if (rec.size > maxFileBytes) {
+      throw new ForgeError(
+        'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+        `Repository snapshot file "${rel}" is ${rec.size} bytes, exceeding the repo-patch-test per-file limit of ${maxFileBytes} bytes; refusing to omit files before training.`,
+        413,
+      );
+    }
+  }
+  return {
+    snapshotRef: {
+      snapshotId: snapshot.snapshotId,
+      snapshotDir: resolve(treeDir),
+      manifestPath: resolve(manifestPath),
+      manifestSha256,
+      sourceFingerprint: snapshot.sourceFingerprint,
+      fileCount: relPaths.length,
+      totalBytes: snapshot.totalBytes,
+      maxFiles,
+      maxFileBytes,
+      maxTotalBytes,
+    },
+    fileSet: new Set(relPaths),
+  };
+}
+
+/**
+ * Fail-closed inline file collector retained for backwards compatibility with explicit small inline
+ * callers. Never silently omits files: throws `FORGE_REPO_PATCH_BOUNDS_EXCEEDED` if any eligible file
+ * exceeds `maxFiles`, `maxFileBytes`, or `maxTotalBytes`.
  */
 export function collectPinnedRepoPatchFiles(
   rootDir: string,
-  maxFiles = 32,
+  maxFiles = 64,
   maxTotalBytes = 48 * 1024,
+  maxFileBytes = 24 * 1024,
 ): Record<string, string> {
   const absRoot = resolve(rootDir);
   const files: Record<string, string> = {};
@@ -909,40 +1007,48 @@ export function collectPinnedRepoPatchFiles(
   let count = 0;
 
   const walk = (dir: string): void => {
-    if (count >= maxFiles || totalBytes >= maxTotalBytes) return;
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    } catch {
-      return;
-    }
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const ent of entries) {
-      if (count >= maxFiles || totalBytes >= maxTotalBytes) break;
       const full = join(dir, ent.name);
-      let st;
-      try {
-        st = lstatSync(full);
-      } catch {
-        continue;
-      }
+      const st = lstatSync(full);
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
         if (PINNED_REPO_SKIP_DIRS.has(ent.name)) continue;
         walk(full);
       } else if (st.isFile()) {
-        if (st.size > 24 * 1024) continue;
         const rel = relative(absRoot, full).split(sep).join('/');
         if (!isSafeRepoPatchRelPath(rel)) continue;
-        let buf: Buffer;
-        try {
-          buf = readFileSync(full);
-        } catch {
-          continue;
+        if (st.size > maxFileBytes) {
+          throw new ForgeError(
+            'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+            `Inline repo-patch file "${rel}" (${st.size} bytes) exceeds maxFileBytes (${maxFileBytes}); use immutable snapshot-manifest pinning instead of omitting files.`,
+            413,
+          );
         }
-        if (buf.subarray(0, 512).includes(0)) continue;
+        const buf = readFileSync(full);
+        if (buf.subarray(0, 512).includes(0)) {
+          throw new ForgeError(
+            'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+            `Inline repo-patch file "${rel}" is binary and cannot be represented inline without omission; use immutable snapshot-manifest pinning.`,
+            413,
+          );
+        }
         const text = buf.toString('utf8');
         const byteLen = Buffer.byteLength(text, 'utf8');
-        if (totalBytes + byteLen > maxTotalBytes) continue;
+        if (count + 1 > maxFiles) {
+          throw new ForgeError(
+            'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+            `Inline repo-patch workspace exceeds maxFiles (${maxFiles}); refusing to silently omit "${rel}".`,
+            413,
+          );
+        }
+        if (totalBytes + byteLen > maxTotalBytes) {
+          throw new ForgeError(
+            'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+            `Inline repo-patch workspace exceeds maxTotalBytes (${maxTotalBytes}); refusing to silently omit "${rel}".`,
+            413,
+          );
+        }
         files[rel] = text;
         totalBytes += byteLen;
         count += 1;
@@ -1239,6 +1345,59 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     failOnInlineSecret: true,
   });
 
+  // 2b. For repository-patch tasks, bind ONE immutable, verified Golden Snapshot manifest across
+  // BOTH Stage 1 rollouts and Stage 2 Python GRPO training BEFORE starting any rollouts or training.
+  // If bounds cannot accommodate the complete snapshot or a command target falls outside the snapshot,
+  // refuse immediately so an omitted fixture can NEVER become a learning signal.
+  const hasRepoPatchTask = input.tasks.some(
+    (t) =>
+      t.taskKind === 'repo-patch' ||
+      t.verifierId === 'repo-patch-test' ||
+      (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0),
+  );
+  let verifiedSnapshotRef: RepoPatchSnapshotRef | null = null;
+  let verifiedSnapshotFiles: Set<string> | null = null;
+  if (hasRepoPatchTask) {
+    const built = buildVerifiedRepoPatchSnapshotRef(input.pool, snapshot.snapshotId, input.repoPatchBounds);
+    verifiedSnapshotRef = built.snapshotRef;
+    verifiedSnapshotFiles = built.fileSet;
+  }
+  const trainingTasks: GrpoGymTaskSpec[] = input.tasks.map((t) => {
+    const isRepoTask =
+      t.taskKind === 'repo-patch' ||
+      t.verifierId === 'repo-patch-test' ||
+      (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0);
+    if (!isRepoTask) return t;
+    if (!verifiedSnapshotRef || !verifiedSnapshotFiles) {
+      throw new ForgeError(
+        'FORGE_REPO_PATCH_INVALID_SNAPSHOT',
+        `Repository-patch task "${t.taskId}" could not resolve a verified immutable snapshot.`,
+        409,
+      );
+    }
+    const targetErr = validateRepoPatchCommandAgainstFiles(t.verificationCommand ?? [], verifiedSnapshotFiles);
+    if (targetErr) {
+      throw new ForgeError(
+        'FORGE_REPO_PATCH_COMMAND_OUTSIDE_SNAPSHOT',
+        `Repository-patch task "${t.taskId}": ${targetErr}.`,
+        409,
+      );
+    }
+    return {
+      ...t,
+      taskKind: 'repo-patch',
+      verifierId: 'repo-patch-test',
+      expectedAssertions: [
+        JSON.stringify({
+          verificationCommand: t.verificationCommand,
+          snapshot: verifiedSnapshotRef,
+          timeoutMs: Math.max(1000, Math.min(rolloutTimeoutMs, 30_000)),
+        }),
+      ],
+    };
+  });
+  assertGrpoRowsExecutable(trainingTasks);
+
   // 3. Register abort controller & hard run timeout
   const controller = new AbortController();
   const runHandle: ActiveGrpoRunHandle = {
@@ -1356,6 +1515,12 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
                 const out = await Promise.race([execPromise, abortPromise]);
                 const diff = input.pool.diffFork(fork.forkId);
                 const secretBlocked = !diff.secretHygienePassed;
+                const isRepoTaskRollout =
+                  task.taskKind === 'repo-patch' ||
+                  task.verifierId === 'repo-patch-test' ||
+                  (Array.isArray(task.verificationCommand) && task.verificationCommand.length > 0);
+                // Repository-patch tasks MUST exhibit a real net change against the original Golden Snapshot!
+                const repoNoNetChange = isRepoTaskRollout && diff.changes.length === 0;
                 const score = evaluateIndependentCompletionReward({
                   completionId: `${runId}_s${step}_${task.taskId}_r${rolloutIndex}`,
                   checkerId: out.checkerId ?? task.verifierId,
@@ -1363,7 +1528,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
                   timedOut: out.timedOut || rolloutTimedOut || controller.signal.aborted,
                   toolSkipped: out.toolSkipped || secretBlocked,
                   certificateMalformed: out.certificateMalformed,
-                  checksPassed: secretBlocked ? false : out.checksPassed,
+                  checksPassed: secretBlocked || repoNoNetChange ? false : out.checksPassed,
                   proofRef: out.proofRef,
                 });
                 const durationMs = out.durationMs ?? Math.max(0, now() - rStart);
@@ -1478,54 +1643,11 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     }, 500);
     trainerAuthWatcher.unref?.();
 
-    // Build training-stage tasks: for repository-patch tasks, bind pinned immutable snapshot files
-    // + allowlisted verificationCommand into `repo-patch-test` so Python GRPO rewards evaluate the
-    // exact same isolated fork test as pre-training rollouts (never a text exact-answer fallback!).
-    const hasRepoPatchTask = input.tasks.some(
-      (t) =>
-        t.taskKind === 'repo-patch' ||
-        t.verifierId === 'repo-patch-test' ||
-        (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0),
-    );
-    let pinnedSnapshotFiles: Record<string, string> | null = null;
-    if (hasRepoPatchTask) {
-      const pinFork = input.pool.fork(snapshot.snapshotId, {
-        forkLabel: 'grpo-repo-pin',
-        ownerTag: `${runId}:pin`,
-      });
-      try {
-        pinnedSnapshotFiles = collectPinnedRepoPatchFiles(pinFork.forkDir);
-      } finally {
-        input.pool.cleanup(pinFork.forkId);
-      }
+    // Re-verify immutable snapshot integrity immediately before launching Forge training
+    // so training uses the exact same unmutated snapshot reference validated before rollouts!
+    if (verifiedSnapshotRef) {
+      buildVerifiedRepoPatchSnapshotRef(input.pool, snapshot.snapshotId, input.repoPatchBounds);
     }
-    const trainingTasks: GrpoGymTaskSpec[] = input.tasks.map((t) => {
-      const isRepoTask =
-        t.taskKind === 'repo-patch' ||
-        t.verifierId === 'repo-patch-test' ||
-        (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0);
-      if (!isRepoTask) return t;
-      if (!pinnedSnapshotFiles || Object.keys(pinnedSnapshotFiles).length === 0) {
-        throw new ForgeError(
-          'FORGE_INVALID_REQUEST',
-          `Repository-patch task "${t.taskId}" has no eligible pinned workspace files in the immutable snapshot to verify inside the GRPO worker.`,
-          409,
-        );
-      }
-      return {
-        ...t,
-        taskKind: 'repo-patch',
-        verifierId: 'repo-patch-test',
-        expectedAssertions: [
-          JSON.stringify({
-            verificationCommand: t.verificationCommand,
-            files: pinnedSnapshotFiles,
-            timeoutMs: Math.max(1000, Math.min(rolloutTimeoutMs, 30_000)),
-          }),
-        ],
-      };
-    });
-    assertGrpoRowsExecutable(trainingTasks);
 
     let artifact: GrpoGymTrainingArtifact;
     try {
@@ -1539,6 +1661,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
         rollouts: allRollouts,
         fullCompletionsByRolloutId,
         tasks: trainingTasks,
+        ...(verifiedSnapshotRef ? { snapshotDir: verifiedSnapshotRef.snapshotDir } : {}),
         signal: controller.signal,
         onForgeRunStarted: (fid) => {
           activeForgeRunId = fid;
@@ -1984,49 +2107,32 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
   const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
   let transitionStateSeq: number | undefined;
   if (hasRuntimeActivation) {
-    const startedTx = input.store.beginRuntimeTransition({
-      operationId: opId,
-      kind: 'promote',
-      workspaceDir: ckpt.workspaceDir,
-      targetCheckpointId: ckpt.checkpointId,
-      previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
-      actor,
-      startedAt: new Date(now()).toISOString(),
-      phase: 'activating-runtime',
-    });
+    const startedTx = input.store.beginRuntimeTransition(
+      {
+        operationId: opId,
+        kind: 'promote',
+        workspaceDir: ckpt.workspaceDir,
+        targetCheckpointId: ckpt.checkpointId,
+        previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
+        actor,
+        startedAt: new Date(now()).toISOString(),
+        phase: 'activating-runtime',
+      },
+      { expectedActiveCheckpointId: previousActiveId },
+    );
     transitionStateSeq = startedTx.stateSeq;
   }
   const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
-    let restoredPrior = false;
-    if (previousCheckpoint && input.trainerBridge?.restoreRuntimeAdapter) {
-      try {
-        restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
-      } catch {
-        restoredPrior = false;
-      }
-    }
-    try {
-      if (restoredPrior) {
-        input.store.clearPendingOperation(
-          ckpt.workspaceDir,
-          actor,
-          `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
-          now(),
-          opId,
-        );
-      } else {
-        input.store.markTransitionIndeterminate(
-          ckpt.workspaceDir,
-          actor,
-          `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
-          now(),
-          opId,
-        );
-      }
-    } catch {
-      // If disk persistence itself is unavailable, the pendingOperation written before activation
-      // remains on disk so restart reconciliation will resolve or block dispatch before any work runs.
-    }
+    await recoverRuntimeToCommitted({
+      store: input.store,
+      workspaceDir: ckpt.workspaceDir,
+      opId,
+      actor,
+      phaseLabel,
+      cause,
+      trainerBridge: input.trainerBridge,
+      now,
+    });
   };
 
   let activationBinding: GrpoActiveRuntimeBinding | null = null;
@@ -2137,48 +2243,32 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
   const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
   let transitionStateSeq: number | undefined;
   if (hasRuntimeActivation) {
-    const startedTx = input.store.beginRuntimeTransition({
-      operationId: opId,
-      kind: 'rollback',
-      workspaceDir: target.workspaceDir,
-      targetCheckpointId: target.checkpointId,
-      previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
-      actor,
-      startedAt: new Date(now()).toISOString(),
-      phase: 'activating-runtime',
-    });
+    const startedTx = input.store.beginRuntimeTransition(
+      {
+        operationId: opId,
+        kind: 'rollback',
+        workspaceDir: target.workspaceDir,
+        targetCheckpointId: target.checkpointId,
+        previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
+        actor,
+        startedAt: new Date(now()).toISOString(),
+        phase: 'activating-runtime',
+      },
+      { expectedActiveCheckpointId: previousActiveId, allowReplaceCompensationFailed: true },
+    );
     transitionStateSeq = startedTx.stateSeq;
   }
   const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
-    let restoredPrior = false;
-    if (previousCheckpoint && input.trainerBridge?.restoreRuntimeAdapter) {
-      try {
-        restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
-      } catch {
-        restoredPrior = false;
-      }
-    }
-    try {
-      if (restoredPrior) {
-        input.store.clearPendingOperation(
-          target.workspaceDir,
-          actor,
-          `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
-          now(),
-          opId,
-        );
-      } else {
-        input.store.markTransitionIndeterminate(
-          target.workspaceDir,
-          actor,
-          `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
-          now(),
-          opId,
-        );
-      }
-    } catch {
-      // Pending operation written before runtime switch remains on disk for restart reconciliation.
-    }
+    await recoverRuntimeToCommitted({
+      store: input.store,
+      workspaceDir: target.workspaceDir,
+      opId,
+      actor,
+      phaseLabel,
+      cause,
+      trainerBridge: input.trainerBridge,
+      now,
+    });
   };
 
   let restoredBinding: GrpoActiveRuntimeBinding | null = null;
@@ -2239,10 +2329,307 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
 }
 
 /**
- * Reconciles an interrupted promote/rollback runtime transition recorded in `pendingOperationByWorkspace`
- * on restart before allowing GRPO dispatch. Restores the live local runtime to the durable committed
- * `activeCheckpointId` (and verifies readiness), or marks the binding cleared/indeterminate if the
- * runtime cannot be restored.
+ * Ownership-safe compensating recovery helper shared by `promoteGrpoCheckpoint`,
+ * `rollbackGrpoCheckpoint`, and `loadActiveGrpoCheckpoint`.
+ *
+ * - Never clears or overwrites a pending transition owned by a different operation.
+ * - If our operation was superseded and no other operation holds the workspace lock, acquires a
+ *   fenced recovery transition before restoring the runtime back to the latest committed checkpoint.
+ * - Restores the latest committed checkpoint AND requires live readiness confirmation before
+ *   clearing the pending journal; otherwise persists a durable indeterminate recovery state
+ *   (`phase: 'compensation-failed'`, `activeBinding: null`) that pauses Desktop dispatch across
+ *   restarts until `/reconcile` succeeds.
+ */
+async function recoverRuntimeToCommitted(params: {
+  store: GrpoGymStore;
+  workspaceDir: string;
+  opId: string;
+  actor: string;
+  phaseLabel: string;
+  cause: unknown;
+  trainerBridge?: GrpoGymTrainerBridge;
+  now: () => number;
+}): Promise<void> {
+  const { store, workspaceDir, opId, actor, phaseLabel, cause, trainerBridge, now } = params;
+  const causeText = cause instanceof Error ? cause.message : String(cause);
+  const currentPending = store.getPendingOperation(workspaceDir);
+
+  if (currentPending && currentPending.operationId !== opId) {
+    // Another newer operation owns the workspace transition; preserve its ownership strictly.
+    return;
+  }
+
+  let activeOpId = opId;
+  if (!currentPending) {
+    const currentActiveId = store.getActiveCheckpointId(workspaceDir);
+    if (!currentActiveId) return;
+    const recoveryOpId = `op_recover_${now()}_${randomBytes(4).toString('hex')}`;
+    try {
+      store.beginRuntimeTransition({
+        operationId: recoveryOpId,
+        kind: 'load',
+        workspaceDir,
+        targetCheckpointId: currentActiveId,
+        previousCheckpointId: currentActiveId,
+        actor,
+        startedAt: new Date(now()).toISOString(),
+        phase: 'activating-runtime',
+        lastError: `${phaseLabel}:${causeText}`,
+      });
+      activeOpId = recoveryOpId;
+    } catch {
+      return;
+    }
+  }
+
+  const committedId = store.getActiveCheckpointId(workspaceDir);
+  const committedCkpt = committedId ? store.getCheckpoint(committedId) : null;
+  if (!committedCkpt) {
+    try {
+      store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}-no-committed:${causeText}`, now(), activeOpId);
+    } catch {
+      // Leave pending operation on disk for restart reconciliation.
+    }
+    return;
+  }
+
+  let restoredOk = false;
+  let restoredBinding: GrpoActiveRuntimeBinding | null = null;
+  if (trainerBridge?.restoreRuntimeAdapter) {
+    try {
+      restoredOk = await trainerBridge.restoreRuntimeAdapter({ checkpoint: committedCkpt, actor });
+    } catch {
+      restoredOk = false;
+    }
+  } else if (trainerBridge?.loadActiveAdapter) {
+    try {
+      const liveDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
+      if (liveDigest === committedCkpt.adapterDigestSha256) {
+        const loaded = await trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
+        if (loaded.loaded && loaded.artifactDigestSha256 === liveDigest) {
+          const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+          const existingBinding = store.getActiveBinding(workspaceDir);
+          restoredBinding = {
+            workspaceDir: resolve(workspaceDir),
+            checkpointId: committedCkpt.checkpointId,
+            generation: committedCkpt.generation,
+            forgeRunId: committedCkpt.forgeRunId,
+            baseModelId: committedCkpt.baseModelId,
+            artifactDir: loaded.artifactDir,
+            adapterDigestSha256: loaded.artifactDigestSha256,
+            modelRef: loaded.modelRef,
+            runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
+            runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
+            ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+            ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+            evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
+            activatedAt: existingBinding?.checkpointId === committedCkpt.checkpointId ? existingBinding.activatedAt : at,
+            activatedBy: actor,
+            lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
+            lastProbeVerifiedAt: at,
+            ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+            previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
+          };
+          restoredOk = true;
+        }
+      }
+    } catch {
+      restoredOk = false;
+    }
+  }
+
+  try {
+    const currentBinding = store.getActiveBinding(workspaceDir);
+    const bindingMatchesCommitted =
+      Boolean(restoredBinding) ||
+      Boolean(currentBinding && currentBinding.checkpointId === committedCkpt.checkpointId);
+    if (restoredOk && bindingMatchesCommitted) {
+      if (restoredBinding) {
+        store.completeReconciliation(
+          workspaceDir,
+          actor,
+          restoredBinding,
+          `${phaseLabel}-recovered:${causeText}`,
+          now(),
+          activeOpId,
+        );
+      } else {
+        store.clearPendingOperation(
+          workspaceDir,
+          actor,
+          `${phaseLabel}-compensated:${causeText}`,
+          now(),
+          activeOpId,
+        );
+      }
+    } else {
+      store.markTransitionIndeterminate(
+        workspaceDir,
+        actor,
+        `${phaseLabel}-failed:${causeText}`,
+        now(),
+        activeOpId,
+      );
+    }
+  } catch {
+    // Pending operation written before runtime switch remains on disk for restart reconciliation.
+  }
+}
+
+export interface LoadActiveGrpoCheckpointInput {
+  store: GrpoGymStore;
+  workspaceDir: string;
+  checkpointId: string;
+  actor: string;
+  agentId?: string;
+  trainerBridge?: GrpoGymTrainerBridge;
+  nowMs?: () => number;
+}
+
+/**
+ * Coordinates a runtime-changing `/load` (activation + readiness verification) with `promote`,
+ * `rollback`, and `reconcile` through the shared durable cross-panel pending-transition journal.
+ *
+ * - Records `pendingOperation` (`kind: 'load'`) BEFORE the first runtime side effect, atomically
+ *   confirming the checkpoint is currently active and no other transition holds the workspace.
+ * - Handles ambiguous failures after activation (transport disconnect / lost reply, readiness 503,
+ *   digest mismatch, stale commit) by verifying/restoring the latest committed generation and
+ *   confirming live readiness, or persisting an indeterminate recovery state that pauses dispatch
+ *   across restarts until `/reconcile` succeeds.
+ */
+export async function loadActiveGrpoCheckpoint(input: LoadActiveGrpoCheckpointInput): Promise<{
+  adapter: Awaited<ReturnType<NonNullable<GrpoGymTrainerBridge['loadActiveAdapter']>>>;
+  activeBinding: GrpoActiveRuntimeBinding;
+}> {
+  const now = input.nowMs ?? (() => Date.now());
+  const ws = resolve(input.workspaceDir);
+  const actor = String(input.actor ?? 'desktop-operator').trim() || 'desktop-operator';
+  const ckpt = input.store.getCheckpoint(input.checkpointId);
+  if (!ckpt) {
+    throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${input.checkpointId}" not found.`, 404);
+  }
+  if (!workspacesEqual(ckpt.workspaceDir, ws)) {
+    throw new ForgeError('FORGE_WORKSPACE_PINNED', 'Checkpoint belongs to a different workspace.', 403);
+  }
+  const liveDigest = await verifyAdapterArtifactOnDisk(ckpt.artifactDir);
+  if (liveDigest !== ckpt.adapterDigestSha256) {
+    throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'On-disk adapter bytes no longer match promoted digest.', 409);
+  }
+  if (!input.trainerBridge?.loadActiveAdapter) {
+    throw new ForgeError('FORGE_TRAINER_UNAVAILABLE', 'No Forge trainer bridge available to verify active adapter.', 409);
+  }
+
+  const opId = `op_load_${now()}_${randomBytes(4).toString('hex')}`;
+  const startedTx = input.store.beginValidatedLoadTransition({
+    operationId: opId,
+    workspaceDir: ws,
+    checkpointId: ckpt.checkpointId,
+    actor,
+    startedAt: new Date(now()).toISOString(),
+  });
+  const transitionStateSeq = startedTx.stateSeq;
+
+  let loaded: Awaited<ReturnType<NonNullable<GrpoGymTrainerBridge['loadActiveAdapter']>>>;
+  try {
+    loaded = await input.trainerBridge.loadActiveAdapter({
+      checkpoint: ckpt,
+      agentId: input.agentId,
+      actor,
+    });
+    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDigest) {
+      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load check.`, 409);
+    }
+  } catch (loadErr) {
+    await recoverRuntimeToCommitted({
+      store: input.store,
+      workspaceDir: ws,
+      opId,
+      actor,
+      phaseLabel: 'load-activation',
+      cause: loadErr,
+      trainerBridge: input.trainerBridge,
+      now,
+    });
+    throw loadErr;
+  }
+
+  const existingBinding = input.store.getActiveBinding(ws);
+  const verifiedAt = loaded.verifiedAt ?? new Date(now()).toISOString();
+  const updatedBinding: GrpoActiveRuntimeBinding = {
+    workspaceDir: ws,
+    checkpointId: ckpt.checkpointId,
+    generation: ckpt.generation,
+    forgeRunId: ckpt.forgeRunId,
+    baseModelId: ckpt.baseModelId,
+    artifactDir: loaded.artifactDir,
+    adapterDigestSha256: loaded.artifactDigestSha256,
+    modelRef: loaded.modelRef,
+    runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
+    runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? ckpt.hardwareProfile.backend,
+    ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+    ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+    evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+    activatedAt: existingBinding?.checkpointId === ckpt.checkpointId ? existingBinding.activatedAt : verifiedAt,
+    activatedBy: actor,
+    lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
+    lastProbeVerifiedAt: verifiedAt,
+    ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+    previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
+  };
+
+  let commit: ReturnType<GrpoGymStore['commitVerifiedBindingIfCurrent']>;
+  try {
+    commit = input.store.commitVerifiedBindingIfCurrent({
+      workspaceDir: ws,
+      checkpointId: ckpt.checkpointId,
+      expectedOperationId: opId,
+      expectedStateSeq: transitionStateSeq,
+      binding: updatedBinding,
+    });
+  } catch (commitErr) {
+    await recoverRuntimeToCommitted({
+      store: input.store,
+      workspaceDir: ws,
+      opId,
+      actor,
+      phaseLabel: 'load-durable-commit',
+      cause: commitErr,
+      trainerBridge: input.trainerBridge,
+      now,
+    });
+    throw commitErr;
+  }
+
+  if (!commit.committed) {
+    const staleErr = new ForgeError(
+      'FORGE_STALE_TRANSITION',
+      `Verification for checkpoint "${ckpt.checkpointId}" was superseded by a newer transition (active=${commit.currentActiveCheckpointId ?? 'none'}, pending=${commit.hasPending}).`,
+      409,
+    );
+    await recoverRuntimeToCommitted({
+      store: input.store,
+      workspaceDir: ws,
+      opId,
+      actor,
+      phaseLabel: 'load-stale-commit',
+      cause: staleErr,
+      trainerBridge: input.trainerBridge,
+      now,
+    });
+    throw staleErr;
+  }
+
+  return {
+    adapter: loaded,
+    activeBinding: commit.binding ?? updatedBinding,
+  };
+}
+
+/**
+ * Reconciles an interrupted promote/rollback/load runtime transition recorded in
+ * `pendingOperationByWorkspace` on restart before allowing GRPO dispatch. Restores the live local
+ * runtime to the durable committed `activeCheckpointId` (and verifies readiness), or marks the
+ * binding cleared/indeterminate if the runtime cannot be restored.
  */
 export async function reconcilePendingGrpoTransition(input: {
   store: GrpoGymStore;
@@ -2310,7 +2697,7 @@ export async function reconcilePendingGrpoTransition(input: {
       throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Committed adapter bytes changed before reconciliation.', 409);
     }
     if (input.trainerBridge.loadActiveAdapter) {
-      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor });
+      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
       if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
         throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', 'Reconciliation readiness check failed.', 409);
       }
@@ -2656,6 +3043,7 @@ export class GrpoGymStore {
   public commitVerifiedBindingIfCurrent(input: {
     workspaceDir: string;
     checkpointId: string;
+    expectedOperationId?: string;
     expectedStateSeq: number;
     binding: GrpoActiveRuntimeBinding;
   }): {
@@ -2669,8 +3057,12 @@ export class GrpoGymStore {
       const key = normalizeWorkspaceKey(resolve(input.workspaceDir));
       const st = this.loadState();
       const currentActive = st.activeCheckpointByWorkspace[key] ?? null;
-      const hasPending = Boolean(st.pendingOperationByWorkspace[key]);
-      if (hasPending || currentActive !== input.checkpointId || st.stateSeq !== input.expectedStateSeq) {
+      const pending = st.pendingOperationByWorkspace[key];
+      const hasPending = Boolean(pending);
+      const pendingOk = input.expectedOperationId
+        ? Boolean(pending && pending.operationId === input.expectedOperationId)
+        : !hasPending;
+      if (!pendingOk || currentActive !== input.checkpointId || st.stateSeq !== input.expectedStateSeq) {
         return {
           committed: false,
           currentActiveCheckpointId: currentActive,
@@ -2680,6 +3072,9 @@ export class GrpoGymStore {
         };
       }
       st.activeBindingByWorkspace[key] = structuredClone(input.binding);
+      if (input.expectedOperationId && pending?.operationId === input.expectedOperationId) {
+        delete st.pendingOperationByWorkspace[key];
+      }
       st.stateSeq += 1;
       st.lineage.push({
         seq: st.stateSeq,
@@ -2700,23 +3095,93 @@ export class GrpoGymStore {
     });
   }
 
+  /**
+   * Atomically validates that `checkpointId` is the currently active promoted checkpoint and no
+   * other runtime transition is in progress, then records a durable `kind: 'load'` pending
+   * transition journal BEFORE the first runtime activation side effect.
+   */
+  public beginValidatedLoadTransition(input: {
+    operationId: string;
+    workspaceDir: string;
+    checkpointId: string;
+    actor: string;
+    startedAt: string;
+  }): GrpoPendingRuntimeOperation & { stateSeq: number } {
+    return this.withStateLock(() => {
+      const ws = resolve(input.workspaceDir);
+      const key = normalizeWorkspaceKey(ws);
+      const st = this.loadState();
+      const existing = st.pendingOperationByWorkspace[key];
+      if (existing && existing.operationId !== input.operationId) {
+        throw new ForgeError(
+          'GRPO_TRANSITION_IN_PROGRESS',
+          `Another runtime transition (${existing.kind} → ${existing.targetCheckpointId}, op=${existing.operationId}) is already in progress or awaiting reconciliation.`,
+          409,
+        );
+      }
+      const ckpt = st.checkpoints.find((c) => c.checkpointId === input.checkpointId);
+      if (!ckpt) {
+        throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${input.checkpointId}" not found.`, 404);
+      }
+      if (!workspacesEqual(ckpt.workspaceDir, ws)) {
+        throw new ForgeError('FORGE_WORKSPACE_PINNED', 'Checkpoint belongs to a different workspace.', 403);
+      }
+      if (ckpt.status !== 'promoted' || st.activeCheckpointByWorkspace[key] !== ckpt.checkpointId) {
+        throw new ForgeError(
+          'FORGE_GENERATION_NOT_AUTHORIZED',
+          'Only the currently active promoted checkpoint may be loaded for inference.',
+          409,
+        );
+      }
+      const op: GrpoPendingRuntimeOperation = {
+        operationId: input.operationId,
+        kind: 'load',
+        workspaceDir: ws,
+        targetCheckpointId: ckpt.checkpointId,
+        previousCheckpointId: ckpt.checkpointId,
+        actor: input.actor,
+        startedAt: input.startedAt,
+        phase: 'activating-runtime',
+      };
+      st.pendingOperationByWorkspace[key] = structuredClone(op);
+      st.stateSeq += 1;
+      this.saveState(st);
+      return { ...structuredClone(op), stateSeq: st.stateSeq };
+    });
+  }
+
   public getPendingOperation(workspaceDir: string): GrpoPendingRuntimeOperation | null {
     const key = normalizeWorkspaceKey(resolve(workspaceDir));
     const op = this.loadState().pendingOperationByWorkspace[key];
     return op ? structuredClone(op) : null;
   }
 
-  public beginRuntimeTransition(op: GrpoPendingRuntimeOperation): GrpoPendingRuntimeOperation & { stateSeq: number } {
+  public beginRuntimeTransition(
+    op: GrpoPendingRuntimeOperation,
+    opts?: { expectedActiveCheckpointId?: string | null; allowReplaceCompensationFailed?: boolean },
+  ): GrpoPendingRuntimeOperation & { stateSeq: number } {
     return this.withStateLock(() => {
       const key = normalizeWorkspaceKey(resolve(op.workspaceDir));
       const st = this.loadState();
       const existing = st.pendingOperationByWorkspace[key];
-      if (existing && existing.operationId !== op.operationId) {
+      const canReplaceTerminated =
+        Boolean(opts?.allowReplaceCompensationFailed) && existing?.phase === 'compensation-failed';
+      if (existing && existing.operationId !== op.operationId && !canReplaceTerminated) {
         throw new ForgeError(
           'GRPO_TRANSITION_IN_PROGRESS',
           `Another runtime transition (${existing.kind} → ${existing.targetCheckpointId}, op=${existing.operationId}) is already in progress or awaiting reconciliation.`,
           409,
         );
+      }
+      if (opts && opts.expectedActiveCheckpointId !== undefined) {
+        const curActive = st.activeCheckpointByWorkspace[key] ?? null;
+        if (curActive !== opts.expectedActiveCheckpointId) {
+          throw new ForgeError(
+            'FORGE_STALE_TRANSITION',
+            `Workspace active checkpoint changed before transition could begin (expected ${opts.expectedActiveCheckpointId ?? 'none'}, current ${curActive ?? 'none'}).`,
+            409,
+          );
+        }
       }
       st.pendingOperationByWorkspace[key] = structuredClone(op);
       st.stateSeq += 1;

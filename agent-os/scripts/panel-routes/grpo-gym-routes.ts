@@ -42,13 +42,13 @@ import {
   FORGE_TERMINAL_RUN_STATUSES,
   ForgeError,
   GrpoGymStore,
-  collectPinnedRepoPatchFiles,
   compileForgeDataset,
   computeGrpoPromptFingerprint,
   detectHeldOutPromptDisclosure,
   evaluateGrpoCheckpoint,
   executeGrpoGymRun,
   listActiveGrpoGymRunIds,
+  loadActiveGrpoCheckpoint,
   promoteGrpoCheckpoint,
   reconcilePendingGrpoTransition,
   resolveGrpoHeldOutSuiteIdentity,
@@ -411,13 +411,26 @@ function stripSecretEnvForForkTest(): NodeJS.ProcessEnv {
  * rollout response and applies them strictly inside `forkDir`, rejecting absolute paths, traversal,
  * `.git/`, symlink escapes, and sensitive secret filenames.
  */
+function isMeaningfulNetFileChange(origBytes: Buffer | null, finalBytes: Buffer | null): boolean {
+  if (!origBytes && !finalBytes) return false;
+  if (!origBytes || !finalBytes) return true;
+  if (origBytes.equals(finalBytes)) return false;
+  if (!origBytes.includes(0) && !finalBytes.includes(0)) {
+    const normOrig = origBytes.toString('utf8').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    const normFinal = finalBytes.toString('utf8').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    if (normOrig === normFinal) return false;
+  }
+  return true;
+}
+
 function parseAndApplyForkFileEdits(
   forkDir: string,
   completionText: string,
 ): { appliedFiles: string[]; changedFiles: string[]; rejectedPaths: string[] } {
   const appliedFiles: string[] = [];
-  const changedFiles: string[] = [];
   const rejectedPaths: string[] = [];
+  const originalContents = new Map<string, Buffer | null>();
+  const touchedOrder: string[] = [];
   const absRoot = realpathSync(resolve(forkDir));
   const blockRe = /===\s*FILE:\s*([^\r\n]+?)\s*===\r?\n([\s\S]*?)\r?\n===\s*END FILE\s*===/g;
   let match: RegExpExecArray | null;
@@ -469,15 +482,22 @@ function parseAndApplyForkFileEdits(
       rejectedPaths.push(rawRel);
       continue;
     }
-    const prevDigest = existsSync(targetPath)
-      ? sha256Hex(readFileSync(targetPath, 'utf8'))
-      : null;
-    const nextDigest = sha256Hex(content);
+    if (!originalContents.has(rawRel)) {
+      originalContents.set(rawRel, existsSync(targetPath) ? readFileSync(targetPath) : null);
+      touchedOrder.push(rawRel);
+    }
     mkdirSync(dirname(targetPath), { recursive: true });
-    writeFileSync(targetPath, content, 'utf8');
+    writeFileSync(targetPath, Buffer.from(content, 'utf8'));
     appliedFiles.push(rawRel);
-    if (nextDigest !== prevDigest) {
-      changedFiles.push(rawRel);
+  }
+  // Compare FINAL on-disk bytes of every touched file against its original baseline bytes so
+  // modify-then-revert or trailing-newline-only submissions NEVER count as a net change!
+  const changedFiles: string[] = [];
+  for (const rel of touchedOrder) {
+    const targetPath = resolve(absRoot, rel);
+    const finalBytes = existsSync(targetPath) ? readFileSync(targetPath) : null;
+    if (isMeaningfulNetFileChange(originalContents.get(rel) ?? null, finalBytes)) {
+      changedFiles.push(rel);
     }
   }
   return { appliedFiles, changedFiles, rejectedPaths };
@@ -801,49 +821,33 @@ export function createForgeServiceGrpoTrainerBridge(
       }
 
       const datasetId = `grpo_${runId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
-      const fallbackPinnedFiles =
+      if (
         isGrpo &&
         tasks.some(
           (t) =>
             (t.taskKind === 'repo-patch' || (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0)) &&
             t.verifierId !== 'repo-patch-test',
         )
-          ? collectPinnedRepoPatchFiles(snapshotDir ?? workspaceDir)
-          : null;
+      ) {
+        throw new ForgeError(
+          'FORGE_REPO_PATCH_SNAPSHOT_REQUIRED',
+          'Repository-patch GRPO tasks require a verified immutable snapshot-backed repo-patch-test verifier specification prepared before training.',
+          409,
+        );
+      }
       const compiled = compileForgeDataset({
         workspaceDir,
         datasetId,
         formats: isGrpo ? ['grpo'] : ['sft'],
         includeRepoFiles: false,
         grpoItems: isGrpo
-          ? tasks.map((t, idx) => {
-              const isRepoTask =
-                t.taskKind === 'repo-patch' ||
-                t.verifierId === 'repo-patch-test' ||
-                (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0);
-              if (isRepoTask && t.verifierId !== 'repo-patch-test') {
-                return {
-                  sourceId: `grpo-gym:${runId}:${t.taskId}:${idx}`,
-                  prompt: t.prompt,
-                  verifierId: 'repo-patch-test',
-                  expectedAssertions: [
-                    JSON.stringify({
-                      verificationCommand: t.verificationCommand,
-                      files: fallbackPinnedFiles ?? {},
-                      timeoutMs: 15_000,
-                    }),
-                  ],
-                  split: 'train',
-                };
-              }
-              return {
-                sourceId: `grpo-gym:${runId}:${t.taskId}:${idx}`,
-                prompt: t.prompt,
-                verifierId: t.verifierId,
-                expectedAssertions: [...t.expectedAssertions],
-                split: 'train',
-              };
-            })
+          ? tasks.map((t, idx) => ({
+              sourceId: `grpo-gym:${runId}:${t.taskId}:${idx}`,
+              prompt: t.prompt,
+              verifierId: t.verifierId,
+              expectedAssertions: [...t.expectedAssertions],
+              split: 'train',
+            }))
           : undefined,
         diffPairs: !isGrpo
           ? passingRollouts.map((r, idx) => ({
@@ -1178,7 +1182,7 @@ export function createForgeServiceGrpoTrainerBridge(
       };
     },
 
-    async loadActiveAdapter({ checkpoint, actor }) {
+    async loadActiveAdapter({ checkpoint, actor, recovery }) {
       const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
       if (verifiedDigest !== checkpoint.adapterDigestSha256) {
         throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes do not match checkpoint digest on activation.', 409);
@@ -1240,6 +1244,7 @@ export function createForgeServiceGrpoTrainerBridge(
               adapterDigestSha256: verifiedDigest,
               modelRef,
               actor: actor ?? 'desktop-operator',
+              ...(recovery ? { recovery: true } : {}),
             }),
             redirect: 'error',
             signal: AbortSignal.timeout(10_000),
@@ -1313,35 +1318,67 @@ export function createForgeServiceGrpoTrainerBridge(
         overrideEndpoint: opts?.overrideEndpoint,
       });
       if (!target) return false;
-      if (target.source === 'forge-managed-server') return true;
       try {
         const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
         if (verifiedDigest !== checkpoint.adapterDigestSha256) return false;
-        const modelRef = `${checkpoint.baseModelId}+${checkpoint.checkpointId}@${verifiedDigest.slice(0, 12)}`;
-        const actRes = await fetch(`${target.baseUrl}/v1/adapters/activate`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            checkpointId: checkpoint.checkpointId,
-            generation: checkpoint.generation,
-            forgeRunId: checkpoint.forgeRunId,
-            baseModelId: checkpoint.baseModelId,
-            artifactDir: checkpoint.artifactDir,
-            adapterDigestSha256: verifiedDigest,
-            modelRef,
-            actor: actor ?? 'desktop-operator',
-            recovery: true,
-          }),
-          redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
+        const modelRef =
+          target.source === 'forge-managed-server' && target.modelIdOverride
+            ? target.modelIdOverride
+            : `${checkpoint.baseModelId}+${checkpoint.checkpointId}@${verifiedDigest.slice(0, 12)}`;
+        const verifyManagedTarget =
+          target.source === 'forge-managed-server' && typeof forgeService.verifyManagedEndpoint === 'function'
+            ? async () => {
+                const proof = await forgeService.verifyManagedEndpoint({
+                  baseUrl: target.baseUrl,
+                  modelId: modelRef,
+                  runId: checkpoint.forgeRunId,
+                });
+                return proof.kind === 'verified_managed_server';
+              }
+            : undefined;
+        if (target.source === 'forge-managed-server') {
+          const verified = verifyManagedTarget ? await verifyManagedTarget() : false;
+          if (!verified) return false;
+        } else {
+          const actRes = await fetch(`${target.baseUrl}/v1/adapters/activate`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              checkpointId: checkpoint.checkpointId,
+              generation: checkpoint.generation,
+              forgeRunId: checkpoint.forgeRunId,
+              baseModelId: checkpoint.baseModelId,
+              artifactDir: checkpoint.artifactDir,
+              adapterDigestSha256: verifiedDigest,
+              modelRef,
+              actor: actor ?? 'desktop-operator',
+              recovery: true,
+            }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!actRes.ok) return false;
+          const actJson = (await actRes.json().catch(() => ({}))) as Record<string, unknown>;
+          if (
+            actJson.ok !== true ||
+            actJson.checkpointId !== checkpoint.checkpointId ||
+            actJson.adapterDigestSha256 !== verifiedDigest
+          ) {
+            return false;
+          }
+        }
+        // Confirm the restored checkpoint is genuinely serving via a live readiness probe!
+        await invokeLocalLoopbackAdapterChat(target, {
+          model: checkpoint.baseModelId,
+          adapter: checkpoint,
+          verifyManagedServer: verifyManagedTarget,
+          messages: [
+            { role: 'system', content: 'Confirm active adapter readiness concisely.' },
+            { role: 'user', content: `READINESS_PROBE:${checkpoint.checkpointId}` },
+          ],
+          timeoutMs: 15_000,
         });
-        if (!actRes.ok) return false;
-        const actJson = (await actRes.json().catch(() => ({}))) as Record<string, unknown>;
-        return (
-          actJson.ok === true &&
-          actJson.checkpointId === checkpoint.checkpointId &&
-          actJson.adapterDigestSha256 === verifiedDigest
-        );
+        return true;
       } catch {
         return false;
       }
@@ -2046,7 +2083,7 @@ export async function handleDesktopGrpoGymRoutes(
       return true;
     }
 
-    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/load — verify on-disk bytes, activate & live-probe active adapter
+    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/load — coordinated durable load + activation + live readiness verification
     const loadMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/load', path);
     if (loadMatch) {
       const ckpt = store.getCheckpoint(loadMatch.checkpointId);
@@ -2070,103 +2107,17 @@ export async function handleDesktopGrpoGymRoutes(
           return true;
         }
       }
-      if (store.getPendingOperation(ws)) {
-        sendJson(
-          res,
-          {
-            ok: false,
-            code: 'GRPO_TRANSITION_IN_PROGRESS',
-            error: 'A runtime transition is in progress or awaiting reconciliation; reconcile or wait for completion before verifying.',
-          },
-          409,
-          req,
-        );
-        return true;
-      }
-      if (ckpt.status !== 'promoted' || store.getActiveCheckpointId(ws) !== ckpt.checkpointId) {
-        sendJson(
-          res,
-          { ok: false, code: 'FORGE_GENERATION_NOT_AUTHORIZED', error: 'Only the currently active promoted checkpoint may be loaded for inference.' },
-          409,
-          req,
-        );
-        return true;
-      }
-      const startStateSeq = store.getStateSeq();
-      const liveDigest = await verifyAdapterArtifactOnDisk(ckpt.artifactDir);
-      if (liveDigest !== ckpt.adapterDigestSha256) {
-        sendJson(res, { ok: false, code: 'FORGE_ARTIFACT_DIGEST_MISMATCH', error: 'On-disk adapter bytes no longer match promoted digest.' }, 409, req);
-        return true;
-      }
-      if (!trainerBridge?.loadActiveAdapter) {
-        sendJson(res, { ok: false, code: 'FORGE_TRAINER_UNAVAILABLE', error: 'No Forge trainer bridge available to verify active adapter.' }, 409, req);
-        return true;
-      }
       const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'desktop-operator';
-      const loaded = await trainerBridge.loadActiveAdapter({
-        checkpoint: ckpt,
-        agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+      const loadedRes = await loadActiveGrpoCheckpoint({
+        store,
+        workspaceDir: ws,
+        checkpointId: loadMatch.checkpointId,
         actor,
+        agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+        trainerBridge,
+        nowMs: deps.nowMs,
       });
-      const existingBinding = store.getActiveBinding(ws);
-      const verifiedAt = loaded.verifiedAt ?? new Date(deps.nowMs ? deps.nowMs() : Date.now()).toISOString();
-      const updatedBinding: GrpoActiveRuntimeBinding = {
-        workspaceDir: ws,
-        checkpointId: ckpt.checkpointId,
-        generation: ckpt.generation,
-        forgeRunId: ckpt.forgeRunId,
-        baseModelId: ckpt.baseModelId,
-        artifactDir: loaded.artifactDir,
-        adapterDigestSha256: loaded.artifactDigestSha256,
-        modelRef: loaded.modelRef,
-        runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
-        runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? ckpt.hardwareProfile.backend,
-        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-        evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
-        activatedAt: existingBinding?.checkpointId === ckpt.checkpointId ? existingBinding.activatedAt : verifiedAt,
-        activatedBy: actor,
-        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
-        lastProbeVerifiedAt: verifiedAt,
-        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-        previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
-      };
-      // Fenced CAS commit: if a concurrent rollback/promotion changed the active checkpoint or
-      // stateSeq while our probe was in flight, refuse to overwrite the newer binding or touch
-      // another operation's journal, and reconcile the live runtime if our stale load switched it!
-      const commit = store.commitVerifiedBindingIfCurrent({
-        workspaceDir: ws,
-        checkpointId: ckpt.checkpointId,
-        expectedStateSeq: startStateSeq,
-        binding: updatedBinding,
-      });
-      if (!commit.committed) {
-        if (!commit.hasPending && commit.currentActiveCheckpointId && commit.currentActiveCheckpointId !== ckpt.checkpointId) {
-          const currentCkpt = store.getCheckpoint(commit.currentActiveCheckpointId);
-          if (currentCkpt && trainerBridge.restoreRuntimeAdapter) {
-            try {
-              const restored = await trainerBridge.restoreRuntimeAdapter({ checkpoint: currentCkpt, actor });
-              if (!restored) {
-                store.markTransitionIndeterminate(ws, actor, `stale-load-reconcile-failed:${ckpt.checkpointId}`);
-              }
-            } catch {
-              store.markTransitionIndeterminate(ws, actor, `stale-load-reconcile-error:${ckpt.checkpointId}`);
-            }
-          }
-        }
-        sendJson(
-          res,
-          {
-            ok: false,
-            code: 'FORGE_STALE_TRANSITION',
-            error: `Verification for checkpoint "${ckpt.checkpointId}" was superseded by a newer transition (active=${commit.currentActiveCheckpointId ?? 'none'}, pending=${commit.hasPending}).`,
-          },
-          409,
-          req,
-        );
-        return true;
-      }
-      sendJson(res, { ok: true, adapter: loaded, activeBinding: commit.binding ?? updatedBinding }, 200, req);
+      sendJson(res, { ok: true, adapter: loadedRes.adapter, activeBinding: loadedRes.activeBinding }, 200, req);
       return true;
     }
 

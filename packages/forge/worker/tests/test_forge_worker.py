@@ -1182,6 +1182,8 @@ class RepoPatchTestVerifierTest(unittest.TestCase):
         bad_specs = [
             {"verificationCommand": ["sh", "-c", "true"], "files": {"a.py": "1"}},
             {"verificationCommand": ["node", "a.js; rm -rf /"], "files": {"a.js": "1"}},
+            {"verificationCommand": ["node", "../outside.js"], "files": {"a.js": "1"}},
+            {"verificationCommand": ["node", "missing.js"], "files": {"a.js": "1"}},
             {"verificationCommand": ["node", "a.js"], "files": {"../escape.js": "1"}},
             {"verificationCommand": ["node", "a.js"], "files": {".env": "SECRET=1"}},
             {"verificationCommand": ["node", "a.js"], "files": {}},
@@ -1190,6 +1192,138 @@ class RepoPatchTestVerifierTest(unittest.TestCase):
         for spec in bad_specs:
             with self.assertRaises(fw.WorkerError):
                 fw.validate_verifier_row("repo-patch-test", [json.dumps(spec)], 1)
+
+    def test_modify_then_revert_net_zero_change_scores_zero(self):
+        baseline_src = "assert 2 + 2 == 4\n"
+        spec = json.dumps({
+            "verificationCommand": ["python", "check_test.py"],
+            "files": {"check_test.py": baseline_src},
+            "timeoutMs": 10000,
+        })
+        rt = fw.VerifierRuntime()
+        revert_completion = (
+            "=== FILE: check_test.py ===\nassert 2 + 2 == 5\n=== END FILE ===\n"
+            f"=== FILE: check_test.py ===\n{baseline_src}=== END FILE ==="
+        )
+        self.assertEqual(rt.score("repo-patch-test", revert_completion, [spec]), 0.0)
+
+    def test_immutable_snapshot_manifest_parity_bounds_and_tamper_refusal(self):
+        import hashlib  # noqa: PLC0415
+
+        work = Path(tempfile.mkdtemp(prefix="forge-snap-verifier-"))
+        try:
+            snap_id = "snap_0123456789abcdef"
+            snap_root = work / snap_id
+            tree_dir = snap_root / "tree"
+            tree_dir.mkdir(parents=True)
+
+            # Include >32 files, a >24 KiB required nested module, and a late-sorting test command!
+            file_map = {
+                "add.py": "def add(a, b):\n    return a - b\n",
+                "src/lib/values.py": "PAIRS = [(2, 2, 4), (2, 4, 6), (1, 4, 5)]\n" + ("# pad\n" * 4500),
+                "zzz_tests/run_check.py": (
+                    "import sys\nfrom pathlib import Path\n"
+                    "sys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
+                    "from add import add\nfrom src.lib.values import PAIRS\n"
+                    "for x, y, z in PAIRS:\n    assert add(x, y) == z\n"
+                ),
+            }
+            for i in range(34):
+                file_map[f"note_{i:02d}.txt"] = f"unrelated note {i}\n"
+
+            manifest_files = {}
+            total_bytes = 0
+            for rel, text in sorted(file_map.items()):
+                full = tree_dir / Path(*rel.split("/"))
+                full.parent.mkdir(parents=True, exist_ok=True)
+                raw = text.encode("utf-8")
+                full.write_bytes(raw)
+                manifest_files[rel] = {
+                    "relPath": rel,
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "size": len(raw),
+                    "binary": False,
+                    "executable": False,
+                }
+                total_bytes += len(raw)
+
+            fp_rows = [[p, manifest_files[p]["sha256"], manifest_files[p]["size"], False] for p in sorted(manifest_files)]
+            source_fp = hashlib.sha256(json.dumps(fp_rows, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+            manifest_obj = {
+                "schema": "agent-os-golden-snapshot/v1",
+                "snapshotId": snap_id,
+                "secretScanPassed": True,
+                "sourceFingerprint": source_fp,
+                "fileCount": len(manifest_files),
+                "totalBytes": total_bytes,
+                "files": manifest_files,
+            }
+            manifest_path = snap_root / "snapshot-manifest.json"
+            manifest_raw = (json.dumps(manifest_obj, indent=2) + "\n").encode("utf-8")
+            manifest_path.write_bytes(manifest_raw)
+            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+
+            snap_ref = {
+                "snapshotId": snap_id,
+                "snapshotDir": str(tree_dir),
+                "manifestPath": str(manifest_path),
+                "manifestSha256": manifest_sha,
+                "sourceFingerprint": source_fp,
+                "fileCount": len(manifest_files),
+                "totalBytes": total_bytes,
+                "maxFiles": 2048,
+                "maxFileBytes": 4 * 1024 * 1024,
+                "maxTotalBytes": 32 * 1024 * 1024,
+            }
+            spec = json.dumps({
+                "verificationCommand": ["python", "zzz_tests/run_check.py"],
+                "snapshot": snap_ref,
+                "timeoutMs": 15000,
+            })
+            row = {"prompt": "Fix add.py", "verifierId": "repo-patch-test", "expectedAssertions": [spec]}
+            kind, item = fw.classify_row(row, 1)
+            self.assertEqual(kind, "grpo")
+
+            completions = [
+                "=== FILE: add.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===",
+                "42",
+                f"=== FILE: src/lib/values.py ===\n{file_map['src/lib/values.py']}=== END FILE ===",
+            ]
+            guard = fw.RewardVarianceGuard(len(completions), 8)
+            scores = fw.make_grpo_reward(fw.VerifierRuntime(), guard)(
+                prompts=[item["prompt"]] * len(completions),
+                completions=completions,
+                verifier_id=[item["verifier_id"]] * len(completions),
+                expected_assertions=[item["expected_assertions"]] * len(completions),
+            )
+            self.assertEqual(scores, [1.0, 0.0, 0.0])
+
+            # Command outside snapshot MUST be refused at load time!
+            bad_cmd_spec = json.dumps({
+                "verificationCommand": ["python", "dist/missing.py"],
+                "snapshot": snap_ref,
+                "timeoutMs": 15000,
+            })
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("repo-patch-test", [bad_cmd_spec], 1)
+
+            # Bounds exceeded MUST be refused at load time!
+            over_bounds = dict(snap_ref, maxFiles=10)
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("repo-patch-test", [json.dumps({
+                    "verificationCommand": ["python", "zzz_tests/run_check.py"],
+                    "snapshot": over_bounds,
+                    "timeoutMs": 15000,
+                })], 1)
+
+            # Tampered snapshot file MUST fail closed with WorkerError during both validation and scoring!
+            (tree_dir / "add.py").write_text("# tampered\n", encoding="utf-8")
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("repo-patch-test", [spec], 1)
+            with self.assertRaises(fw.WorkerError):
+                fw.VerifierRuntime().score("repo-patch-test", completions[0], [spec])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

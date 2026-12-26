@@ -128,7 +128,7 @@ interface GrpoActiveBindingVerificationRow {
 
 interface GrpoPendingOperationRow {
   operationId: string;
-  kind: 'promote' | 'rollback';
+  kind: 'promote' | 'rollback' | 'load';
   targetCheckpointId: string;
   previousCheckpointId: string | null;
   phase: string;

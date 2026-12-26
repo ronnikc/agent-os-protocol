@@ -46,6 +46,7 @@ import {
   computeGroupRelativeAdvantages,
   executeGrpoGymRun,
   promoteGrpoCheckpoint,
+  reconcilePendingGrpoTransition,
   rollbackGrpoCheckpoint,
   stopGrpoGymRun,
   type ForgeWorkerRunner,
@@ -1067,18 +1068,28 @@ async function main(): Promise<void> {
         assert.equal(discEval.passed, false);
         assert.deepEqual((discEval.caseResults ?? []).map((c) => c.passed), [false, false]);
 
-        // C4: failed readiness during rollback restores prior serving adapter so runtime === persisted!
+        // C4: failed readiness during rollback restores prior serving adapter AND requires live readiness
+        // before clearing pending state; when ALL readiness probes fail, it pauses dispatch cleanly until reconciled!
         failProbe = true;
         await assert.rejects(
           () => rollbackGrpoCheckpoint({ targetCheckpointId: 'first', store: c4Store, trainerBridge: c4Bridge, actor: 'test' }),
           (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_EVAL_RUNTIME_UNAVAILABLE',
         );
         assert.equal(liveServingId, 'second');
-        assert.equal(new GrpoGymStore(c4StorePath).getActiveBinding(repoDir)?.checkpointId, 'second');
+        const c4AfterFail = new GrpoGymStore(c4StorePath);
+        assert.equal(c4AfterFail.getActiveBinding(repoDir), null, 'when prior-adapter readiness also fails, binding must clear to indeterminate');
+        assert.equal(c4AfterFail.getPendingOperation(repoDir)?.phase, 'compensation-failed');
 
-        // C4: Desktop opt-in agent (`model: 'grpo-active'`) tracks promoted GRPO adapter BEFORE & AFTER rollback
-        // while unrelated agent (`writer`) preserves its existing Forge binding untouched!
+        // Once runtime readiness recovers, reconciliation restores verified binding cleanly for 'second'
         failProbe = false;
+        const c4Rec = await reconcilePendingGrpoTransition({
+          store: c4AfterFail,
+          workspaceDir: repoDir,
+          trainerBridge: c4Bridge,
+          actor: 'test',
+        });
+        assert.equal(c4Rec.reconciled, true);
+        assert.equal(new GrpoGymStore(c4StorePath).getActiveBinding(repoDir)?.checkpointId, 'second');
         const deskDir = join(tmp, 'c4-desktop');
         mkdirSync(deskDir, { recursive: true });
         writeFileSync(
@@ -2011,7 +2022,8 @@ async function main(): Promise<void> {
         assert.equal(resetTwo.status, 200);
         liveServing = 'two';
 
-        // R3-2 Order A: Delayed `/checkpoints/two/load` held while `/checkpoints/one/rollback` completes!
+        // R3-2 Order A: Coordinated `/checkpoints/two/load` tracks durable pending op BEFORE touching runtime;
+        // concurrent `/checkpoints/one/rollback` is serialized with 409 GRPO_TRANSITION_IN_PROGRESS!
         let releaseFn!: () => void;
         probeRelease = new Promise<void>((r) => {
           releaseFn = r;
@@ -2023,16 +2035,21 @@ async function main(): Promise<void> {
         const delayedLoad = callGrpoRoute('checkpoints/two/load');
         await enteredA;
         const concurrentRollback = await callGrpoRoute('checkpoints/one/rollback');
-        assert.equal(concurrentRollback.status, 200);
+        assert.equal(concurrentRollback.status, 409, 'rollback arriving during in-flight coordinated load must be serialized');
+        assert.equal(concurrentRollback.body.code, 'GRPO_TRANSITION_IN_PROGRESS');
         releaseFn();
         const delayedLoadRes = await delayedLoad;
         delayProbeId = null;
-        assert.equal(delayedLoadRes.status, 409, 'stale delayed load must be rejected with 409');
-        assert.equal(delayedLoadRes.body.code, 'FORGE_STALE_TRANSITION');
+        assert.equal(delayedLoadRes.status, 200);
         const reopenAfterA = new GrpoGymStore(rtStateFile);
-        assert.equal(reopenAfterA.getActiveCheckpointId(rtWs), 'one');
-        assert.equal(reopenAfterA.getActiveBinding(rtWs)?.checkpointId, 'one');
+        assert.equal(reopenAfterA.getActiveCheckpointId(rtWs), 'two');
+        assert.equal(reopenAfterA.getActiveBinding(rtWs)?.checkpointId, 'two');
         assert.equal(reopenAfterA.getPendingOperation(rtWs), null);
+        assert.equal(liveServing, 'two');
+
+        // Sequential rollback to 'one' now succeeds cleanly before Order B!
+        const seqRollbackOne = await callGrpoRoute('checkpoints/one/rollback');
+        assert.equal(seqRollbackOne.status, 200);
         assert.equal(liveServing, 'one');
 
         // R3-2 Order B: Delayed `/checkpoints/two/rollback` held while `/checkpoints/one/load` arrives!
@@ -2066,6 +2083,650 @@ async function main(): Promise<void> {
           grpoActiveBinding: () => reopenAfterB.getActiveBinding(rtWs), // points to 'two'!
         };
         assert.equal(binding(deskDir, 'fixture', disagreeDeps), null, 'checkpoint/binding disagreement must block GRPO dispatch');
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+
+    await check('[CI-FIXTURE] Fourth independent review Finding 1: immutable snapshot-manifest repo-patch parity across 33+ files, >24 KiB file, >48 KiB total, nested imports, late-sorting command, net-zero revert, upfront bounds/command refusal, and tampered snapshot fail-closed', async () => {
+      const { spawnSync } = await import('node:child_process');
+      const { createProductionDesktopGrpoRolloutExecutor } = await import('./panel-routes/grpo-gym-routes.js');
+
+      const pyCandidates = [process.env.PYTHON, process.platform === 'win32' ? 'python' : 'python3', 'python3', 'python'].filter(
+        (v): v is string => Boolean(v && v.trim()),
+      );
+      let pyBin: string | null = null;
+      for (const cand of pyCandidates) {
+        if (spawnSync(cand, ['--version'], { encoding: 'utf8' }).status === 0) {
+          pyBin = cand;
+          break;
+        }
+      }
+      assert.ok(pyBin, 'Python 3 must be available for repo-patch parity checks');
+
+      const pyEvalScript = [
+        'import runpy, json, sys',
+        "w = runpy.run_path('packages/forge/worker/forge_worker.py')",
+        'row, answers = json.load(sys.stdin)',
+        "kind, item = w['classify_row'](row, 1)",
+        "assert kind == 'grpo'",
+        "reward = w['make_grpo_reward'](w['VerifierRuntime'](), w['RewardVarianceGuard'](len(answers), 8))",
+        "print(json.dumps(reward(prompts=[item['prompt']]*len(answers), completions=answers, verifier_id=[item['verifier_id']]*len(answers), expected_assertions=[item['expected_assertions']]*len(answers))))",
+      ].join('\n');
+
+      const r4Root = join(tmp, 'r4-reward-parity');
+      mkdirSync(r4Root, { recursive: true });
+      const prevFetch = globalThis.fetch;
+      const ep = { backend: 'openai-compatible' as const, baseUrl: 'http://127.0.0.1:49951' };
+      const pairs = 'module.exports=[[2,2,4],[2,4,6],[1,4,5]];';
+
+      type ParityCase =
+        | 'small'
+        | '32-files'
+        | '33-files'
+        | '24-KiB'
+        | '24-KiB-plus-one'
+        | 'unchanged-32'
+        | 'unchanged-33'
+        | 'total-48KiB'
+        | 'total-48KiB-plus-one'
+        | 'nested-imported-module'
+        | 'late-sorting-command'
+        | 'modify-then-revert';
+
+      const cases: ParityCase[] = [
+        'small',
+        '32-files',
+        '33-files',
+        '24-KiB',
+        '24-KiB-plus-one',
+        'unchanged-32',
+        'unchanged-33',
+        'total-48KiB',
+        'total-48KiB-plus-one',
+        'nested-imported-module',
+        'late-sorting-command',
+        'modify-then-revert',
+      ];
+
+      try {
+        let lastCompiledRow: any = null;
+        let lastSnapshotManifestPath = '';
+
+        for (const scenario of cases) {
+          const caseRoot = join(r4Root, scenario);
+          const ws = join(caseRoot, 'repo');
+          mkdirSync(ws, { recursive: true });
+
+          const isNoop = scenario.startsWith('unchanged-') || scenario === 'modify-then-revert';
+          const isNested = scenario === 'nested-imported-module';
+          const isLateCmd = scenario === 'late-sorting-command';
+          const valuesRel = isNested ? 'src/lib/math/values.cjs' : 'values.cjs';
+          const testRel = isLateCmd ? 'zzz_tests/run_check.test.js' : 'check.test.js';
+          const valuesRequire = isLateCmd
+            ? (isNested ? '../src/lib/math/values.cjs' : '../values.cjs')
+            : (isNested ? './src/lib/math/values.cjs' : './values.cjs');
+          const addRequire = isLateCmd ? '../add.cjs' : './add.cjs';
+
+          writeFileSync(join(ws, 'add.cjs'), isNoop ? 'module.exports=(a,b)=>a+b;' : 'module.exports=(a,b)=>a-b;');
+          if (isNested) mkdirSync(join(ws, 'src', 'lib', 'math'), { recursive: true });
+          if (isLateCmd) mkdirSync(join(ws, 'zzz_tests'), { recursive: true });
+          writeFileSync(
+            join(ws, testRel),
+            `const assert=require('node:assert/strict');const add=require('${addRequire}');const pairs=require('${valuesRequire}');for(const [x,y,z] of pairs)assert.equal(add(x,y),z);`,
+          );
+
+          const fillerCount =
+            scenario === '32-files' || scenario === 'unchanged-32'
+              ? 29
+              : scenario === '33-files' || scenario === 'unchanged-33' || isNested || isLateCmd
+                ? 34
+                : 0;
+          for (let i = 0; i < fillerCount; i++) {
+            writeFileSync(join(ws, `note-${String(i).padStart(2, '0')}.txt`), 'project notes');
+          }
+          if (scenario.startsWith('total-')) {
+            const used =
+              readFileSync(join(ws, 'add.cjs')).length +
+              readFileSync(join(ws, testRel)).length +
+              pairs.length;
+            writeFileSync(join(ws, 'note-a.txt'), 'A'.repeat(24576));
+            writeFileSync(join(ws, 'note-b.txt'), 'B'.repeat(24576 - used + (scenario.endsWith('one') ? 1 : 0)));
+          }
+          const valBytes = scenario === '24-KiB' ? 24576 : scenario === '24-KiB-plus-one' ? 24577 : pairs.length;
+          writeFileSync(join(ws, valuesRel), pairs.padEnd(valBytes, ' '));
+
+          const answers =
+            scenario === 'modify-then-revert'
+              ? [
+                  '=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a*b;\n=== END FILE ===\n=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===',
+                  '42',
+                ]
+              : isNoop
+                ? [`=== FILE: ${valuesRel} ===\n${pairs}\n=== END FILE ===`, '42']
+                : ['=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===', '42'];
+
+          let compiledRow: any = null;
+          let preTrainRewards: number[] | null = null;
+          const stubSvc: any = {
+            listManagedServers: () => ({ servers: [] }),
+            permissionStore: { issueGrant: () => ({ grantId: 'g-r4' }), revokeGrant: () => {} },
+            startTraining: async (dir: string, opt: { datasetId: string }) => {
+              compiledRow = JSON.parse(
+                readFileSync(join(dir, '.agent-os', 'forge', 'datasets', opt.datasetId, 'grpo.train.jsonl'), 'utf8').trim(),
+              );
+              throw new Error('fixture-stop-before-training');
+            },
+          };
+          const exec = createProductionDesktopGrpoRolloutExecutor(stubSvc, { overrideEndpoint: ep });
+          const bridge = createForgeServiceGrpoTrainerBridge(stubSvc, { overrideEndpoint: ep });
+          const casePool = new GoldenSnapshotPool({ poolDir: join(caseRoot, 'pool') });
+          const caseStore = new GrpoGymStore(join(caseRoot, 'gym.json'));
+          const caseGrant = caseStore.grantOptIn({ workspaceDir: ws, grantedBy: 'fixture', allowPrivateRepo: true });
+
+          globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+            assert.ok(String(url).startsWith(ep.baseUrl + '/'));
+            const prompt = JSON.parse(String(init?.body ?? '{}')).messages[0].content;
+            const idx = Number(String(prompt).match(/rollout=(\d+)/)?.[1] ?? 0);
+            return Response.json({
+              choices: [{ message: { role: 'assistant', content: answers[idx] }, finish_reason: 'stop' }],
+            });
+          }) as typeof fetch;
+
+          try {
+            await executeGrpoGymRun({
+              pool: casePool,
+              store: caseStore,
+              sourceDir: ws,
+              grantId: caseGrant.grantId,
+              recipe: 'grpo-qlora',
+              baseModelId: 'fixture',
+              steps: 1,
+              groupSize: 2,
+              tasks: [
+                {
+                  taskId: `r4-${scenario}`,
+                  taskKind: 'repo-patch',
+                  prompt: 'Fix add.cjs. Leave tests unchanged.',
+                  verifierId: 'repo-patch-test',
+                  expectedAssertions: [],
+                  verificationCommand: ['node', testRel],
+                },
+              ],
+              baselineScore: 0.5,
+              trainerBridge: {
+                ...bridge,
+                trainAdapter: async (trainIn) => {
+                  preTrainRewards = [...trainIn.rollouts].sort((a, b) => a.rolloutIndex - b.rolloutIndex).map((r) => r.rawReward);
+                  return bridge.trainAdapter(trainIn);
+                },
+              },
+              executeRollout: exec.executeRollout,
+            });
+          } catch (err) {
+            if (!compiledRow) throw err;
+          }
+
+          const expected = [isNoop ? 0 : 1, 0];
+          assert.deepEqual(preTrainRewards, expected, `${scenario}: Stage 1 rollout rewards must be ${JSON.stringify(expected)}`);
+          const parsedSpec = JSON.parse(compiledRow.expectedAssertions[0]);
+          assert.ok(parsedSpec.snapshot && parsedSpec.snapshot.snapshotId && parsedSpec.snapshot.manifestSha256, `${scenario}: must bind immutable snapshot reference`);
+
+          const pyOut: { status: number | null; stdout: string; stderr: string } = spawnSync(pyBin as string, ['-c', pyEvalScript], {
+            encoding: 'utf8',
+            input: JSON.stringify([compiledRow, answers]),
+          });
+          assert.equal(pyOut.status, 0, `${scenario}: Python worker failed: ${String(pyOut.stderr ?? '')}`);
+          const workerRewards = JSON.parse(String(pyOut.stdout ?? '').trim());
+          assert.deepEqual(workerRewards, expected, `${scenario}: Stage 2 Python rewards must exactly match Stage 1 ${JSON.stringify(expected)}`);
+
+          if (scenario === 'small') {
+            lastCompiledRow = compiledRow;
+            lastSnapshotManifestPath = parsedSpec.snapshot.manifestPath;
+          }
+        }
+
+        // Negative control 1: Tampered snapshot manifest MUST fail closed with WorkerError (never silent 0.0)!
+        writeFileSync(lastSnapshotManifestPath, readFileSync(lastSnapshotManifestPath, 'utf8') + '\n');
+        const tamperRes: { status: number | null; stdout: string; stderr: string } = spawnSync(pyBin as string, ['-c', pyEvalScript], {
+          encoding: 'utf8',
+          input: JSON.stringify([lastCompiledRow, ['=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===', '42']]),
+        });
+        assert.notEqual(tamperRes.status, 0, 'tampered immutable snapshot manifest must fail closed before scoring');
+
+        // Negative controls 2-4: Supported bounds exceeded (maxFiles, maxFileBytes, maxTotalBytes) MUST stop BEFORE rollouts & training!
+        let rolloutCalled = false;
+        let trainCalled = false;
+        const boundsWs = join(r4Root, 'bounds-ws');
+        mkdirSync(boundsWs, { recursive: true });
+        writeFileSync(join(boundsWs, 'add.cjs'), 'module.exports=(a,b)=>a-b;');
+        writeFileSync(join(boundsWs, 'check.test.js'), 'console.log(1);');
+        writeFileSync(join(boundsWs, 'big.txt'), 'X'.repeat(4096));
+        for (let i = 0; i < 6; i++) writeFileSync(join(boundsWs, `extra-${i}.txt`), 'filler');
+        const boundsPool = new GoldenSnapshotPool({ poolDir: join(r4Root, 'bounds-pool') });
+        const boundsStore = new GrpoGymStore(join(r4Root, 'bounds-gym.json'));
+        const boundsGrant = boundsStore.grantOptIn({ workspaceDir: boundsWs, grantedBy: 'fixture', allowPrivateRepo: true });
+        const noopBridge: any = {
+          trainAdapter: async () => {
+            trainCalled = true;
+            throw new Error('must not train');
+          },
+          evaluateAdapter: async () => {
+            throw new Error('unused');
+          },
+        };
+        const spyRollout: any = async () => {
+          rolloutCalled = true;
+          return { completionText: '', checksPassed: false };
+        };
+
+        for (const [label, repoPatchBounds] of [
+          ['maxFiles', { maxFiles: 5 }],
+          ['maxFileBytes', { maxFileBytes: 1024 }],
+          ['maxTotalBytes', { maxTotalBytes: 2048 }],
+        ] as const) {
+          await assert.rejects(
+            () =>
+              executeGrpoGymRun({
+                pool: boundsPool,
+                store: boundsStore,
+                sourceDir: boundsWs,
+                grantId: boundsGrant.grantId,
+                recipe: 'grpo-qlora',
+                baseModelId: 'fixture',
+                steps: 1,
+                groupSize: 2,
+                repoPatchBounds,
+                tasks: [
+                  {
+                    taskId: `bounds-${label}`,
+                    taskKind: 'repo-patch',
+                    prompt: 'Fix add.cjs.',
+                    verifierId: 'repo-patch-test',
+                    expectedAssertions: [],
+                    verificationCommand: ['node', 'check.test.js'],
+                  },
+                ],
+                baselineScore: 0.5,
+                trainerBridge: noopBridge,
+                executeRollout: spyRollout,
+              }),
+            (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_REPO_PATCH_BOUNDS_EXCEEDED',
+            `${label} bound exceeded must fail closed upfront`,
+          );
+        }
+
+        // Negative control 5: Verification command targeting an excluded directory (`dist/check.test.js`) or missing file MUST stop BEFORE rollouts & training!
+        mkdirSync(join(boundsWs, 'dist'), { recursive: true });
+        writeFileSync(join(boundsWs, 'dist', 'check.test.js'), 'console.log(1);');
+        for (const badCmd of [['node', 'dist/check.test.js'], ['node', 'missing.test.js']]) {
+          await assert.rejects(
+            () =>
+              executeGrpoGymRun({
+                pool: boundsPool,
+                store: boundsStore,
+                sourceDir: boundsWs,
+                grantId: boundsGrant.grantId,
+                recipe: 'grpo-qlora',
+                baseModelId: 'fixture',
+                steps: 1,
+                groupSize: 2,
+                tasks: [
+                  {
+                    taskId: 'outside-cmd',
+                    taskKind: 'repo-patch',
+                    prompt: 'Fix add.cjs.',
+                    verifierId: 'repo-patch-test',
+                    expectedAssertions: [],
+                    verificationCommand: badCmd,
+                  },
+                ],
+                baselineScore: 0.5,
+                trainerBridge: noopBridge,
+                executeRollout: spyRollout,
+              }),
+            (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_REPO_PATCH_COMMAND_OUTSIDE_SNAPSHOT',
+            `command ${badCmd.join(' ')} outside snapshot must fail closed upfront`,
+          );
+        }
+        assert.equal(rolloutCalled, false, 'out-of-bounds/outside-command refusals must stop before any rollout executes');
+        assert.equal(trainCalled, false, 'out-of-bounds/outside-command refusals must stop before training starts');
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+
+    await check('[CI-FIXTURE] Fourth independent review Finding 2: coordinated load/rollback under readiness failure, lost activation reply, failed restore, reverse ordering, post-superseded late activation, and restart reconciliation', async () => {
+      const { verifyAdapterArtifactOnDisk } = await import('@agent-os/forge');
+      const { binding, executeDesktop } = await import('./panel-routes/desktop-execution.js');
+
+      const prevFetch = globalThis.fetch;
+      const endpoint = { backend: 'openai-compatible' as const, baseUrl: 'http://127.0.0.1:49961' };
+
+      const setupCase = async (name: string) => {
+        const cRoot = join(tmp, 'r4-late-' + name);
+        const ws = join(cRoot, 'workspace');
+        const deskDir = join(cRoot, 'desktop-workspaces');
+        mkdirSync(ws, { recursive: true });
+        mkdirSync(deskDir, { recursive: true });
+        const stateFile = join(cRoot, 'gym.json');
+        const store = new GrpoGymStore(stateFile);
+        const pool = new GoldenSnapshotPool({ poolDir: join(cRoot, 'pool') });
+        const ckpts: any[] = [];
+        for (const [i, id] of ['one', 'two'].entries()) {
+          const artDir = join(cRoot, id);
+          mkdirSync(artDir, { recursive: true });
+          writeFileSync(join(artDir, 'adapter_config.json'), JSON.stringify({ peft_type: 'LORA', r: 8 }));
+          writeFileSync(join(artDir, 'adapter_model.safetensors'), `r4-artifact-${name}-${id}`);
+          const digest = await verifyAdapterArtifactOnDisk(artDir);
+          const ck = {
+            workspaceDir: ws,
+            checkpointId: id,
+            generation: i + 1,
+            artifactDir: artDir,
+            adapterDigestSha256: digest,
+            runId: id,
+            baseModelId: 'base-fixture',
+            forgeRunId: id,
+            recipe: 'qlora-sft' as const,
+            baselineScore: 0.5,
+            checkpointReloadVerified: true,
+            workerKind: 'deterministic-test-worker' as const,
+            evidenceClass: 'synthetic-ci-fixture' as const,
+            hardwareProfile: { backend: 'synthetic-fixture' },
+          };
+          ckpts.push(ck);
+          store.recordRunAndCheckpoint({ runId: id, workspaceDir: ws, completedAt: new Date().toISOString() } as any, ck as any, 'fixture');
+          store.markCheckpointPromoted(id, 'fixture', { evalReportId: 'ev' } as any, { securityReportId: 'sec' } as any, Date.now(), {
+            ...ck,
+            runtimeBackend: endpoint.backend,
+            runtimeEndpoint: endpoint.baseUrl,
+            modelRef: `mock-${id}`,
+            activatedAt: new Date().toISOString(),
+            activatedBy: 'fixture',
+            lastProbeVerifiedAt: new Date().toISOString(),
+            lastProbeDigestSha256: digest,
+            previousCheckpointId: i === 1 ? 'one' : null,
+          });
+        }
+        writeFileSync(join(deskDir, 'desktop-agents.json'), JSON.stringify([{ id: 'fixture', name: 'Fixture', purpose: 'Summarize', modelBinding: 'grpo-active' }]));
+        const svc: any = { listManagedServers: () => ({ servers: [] }) };
+        const bridge = createForgeServiceGrpoTrainerBridge(svc, { overrideEndpoint: endpoint });
+        const route = async (suffix: string) => {
+          const { ctx, getResult } = makeMockCtx(suffix === 'overview' ? 'GET' : 'POST', '/api/forge/grpo-gym/' + suffix, { actor: 'fixture' });
+          await handleDesktopGrpoGymRoutes(ctx, {
+            getActiveWorkspaceDir: () => ws,
+            stateDir: cRoot,
+            pool,
+            store: new GrpoGymStore(stateFile),
+            trainerBridge: bridge,
+            localInferenceEndpoint: endpoint,
+          });
+          return getResult();
+        };
+        const snap = () => {
+          const fresh = new GrpoGymStore(stateFile);
+          const d = {
+            grpoActiveCheckpointId: () => fresh.getActiveCheckpointId(ws),
+            grpoPendingOperation: () => fresh.getPendingOperation(ws),
+            grpoActiveBinding: () => fresh.getActiveBinding(ws),
+          };
+          return {
+            active: fresh.getActiveCheckpointId(ws),
+            bound: fresh.getActiveBinding(ws)?.checkpointId ?? null,
+            pending: fresh.getPendingOperation(ws),
+            dispatch: binding(deskDir, 'fixture', d)?.grpo?.checkpointId ?? null,
+            deskDeps: d,
+          };
+        };
+        return { ws, deskDir, stateFile, ckpts, route, snap };
+      };
+
+      try {
+        // 1. Original ordering (Panel A load(two) paused in /activate, Panel B rollback(one) arrives concurrently)
+        //    tested across: verified, readiness-failure (+ restart + reconcile), activation-reply-lost, failed-restore (+ restart + reconcile)
+        for (const mode of ['verified', 'readiness-failure', 'activation-reply-lost', 'failed-restore'] as const) {
+          const env = await setupCase('orig-' + mode);
+          let live = 'two';
+          let slow = true;
+          let failReadinessTwo = mode === 'readiness-failure';
+          let failRecoveryActivate = mode === 'failed-restore';
+          let started!: () => void;
+          let finish!: () => void;
+          const entered = new Promise<void>((r) => {
+            started = r;
+          });
+          const release = new Promise<void>((r) => {
+            finish = r;
+          });
+
+          globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+            const u = String(url);
+            assert.ok(u.startsWith(endpoint.baseUrl + '/'));
+            if (u.endsWith('/v1/adapters/active')) {
+              const cur = env.ckpts.find((x) => x.checkpointId === live)!;
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: cur.adapterDigestSha256 });
+            }
+            const body = JSON.parse(String(init?.body ?? '{}'));
+            const h = new Headers(init?.headers);
+            if (u.endsWith('/v1/adapters/activate')) {
+              if (body.recovery && failRecoveryActivate) {
+                throw new Error('synthetic recovery disconnect');
+              }
+              const late = body.checkpointId === 'two' && !body.recovery && slow;
+              if (late) {
+                slow = false;
+                started();
+                await release;
+              }
+              live = body.checkpointId;
+              if (late && (mode === 'activation-reply-lost' || mode === 'failed-restore')) {
+                throw new Error('synthetic disconnect after activation');
+              }
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: body.adapterDigestSha256 });
+            }
+            const id = h.get('x-agent-os-adapter-checkpoint-id');
+            const prompt = String(body.messages?.at(-1)?.content ?? '');
+            if (prompt.startsWith('READINESS_PROBE:') && failReadinessTwo && id === 'two') {
+              return Response.json({ error: 'fixture temporarily unavailable' }, { status: 503 });
+            }
+            const served = env.ckpts.find((x) => x.checkpointId === live)!.adapterDigestSha256;
+            return Response.json(
+              { choices: [{ message: { role: 'assistant', content: '42' }, finish_reason: 'stop' }] },
+              { headers: { 'x-agent-os-fixture-runtime': '1', 'x-agent-os-served-adapter-digest': served } },
+            );
+          }) as typeof fetch;
+
+          const pLoad = env.route('checkpoints/two/load');
+          await entered;
+          const pRollback = await env.route('checkpoints/one/rollback');
+          assert.equal(pRollback.status, 409, `${mode}: concurrent rollback during load must serialize with 409`);
+          assert.equal(pRollback.body.code, 'GRPO_TRANSITION_IN_PROGRESS');
+          finish();
+          const loadRes = await pLoad;
+          const after = env.snap();
+
+          if (mode === 'verified' || mode === 'activation-reply-lost') {
+            assert.equal(loadRes.status, mode === 'verified' ? 200 : 409);
+            assert.equal(after.active, 'two');
+            assert.equal(after.bound, 'two');
+            assert.equal(live, 'two');
+            assert.equal(after.pending, null);
+            const sel = binding(env.deskDir, 'fixture', after.deskDeps)!;
+            const job = await executeDesktop(env.deskDir, after.deskDeps, `job-${mode}`, 'fixture', sel.revision, 'Summarize', false);
+            assert.ok(job.source.endsWith(' · two'), `${mode}: next Desktop job must succeed cleanly on committed generation`);
+          } else {
+            // readiness-failure & failed-restore MUST leave a durable visible recovery state that pauses dispatch across restart!
+            assert.equal(loadRes.status, 409);
+            assert.ok(after.pending && after.pending.phase === 'compensation-failed', `${mode}: must persist compensation-failed recovery journal`);
+            assert.equal(after.bound, null, `${mode}: activeBinding must be cleared when live identity is uncertain`);
+            assert.equal(after.dispatch, null, `${mode}: Desktop dispatch must be paused until reconciliation succeeds`);
+            // Recover runtime, call /reconcile, then verify Desktop job & rollback succeed cleanly!
+            failReadinessTwo = false;
+            failRecoveryActivate = false;
+            const recRes = await env.route('reconcile');
+            assert.equal(recRes.status, 200, `${mode}: reconcile must recover once runtime is healthy`);
+            const postRec = env.snap();
+            assert.equal(postRec.pending, null);
+            assert.equal(postRec.bound, 'two');
+            assert.equal(live, 'two');
+            const rbAfter = await env.route('checkpoints/one/rollback');
+            assert.equal(rbAfter.status, 200);
+            const postRb = env.snap();
+            const sel1 = binding(env.deskDir, 'fixture', postRb.deskDeps)!;
+            const job1 = await executeDesktop(env.deskDir, postRb.deskDeps, `job-rb-${mode}`, 'fixture', sel1.revision, 'Summarize', false);
+            assert.ok(job1.source.endsWith(' · one'));
+          }
+        }
+
+        // 2. Reverse ordering (Panel B rollback(one) paused in /activate, Panel A load(two) arrives concurrently)
+        //    plus rollback readiness-failure with failed restore of gen 2!
+        {
+          const env = await setupCase('reverse');
+          let live = 'two';
+          let slowRb = true;
+          let failRbReadinessOne = false;
+          let failRestoreTwo = false;
+          let started!: () => void;
+          let finish!: () => void;
+          const entered = new Promise<void>((r) => {
+            started = r;
+          });
+          const release = new Promise<void>((r) => {
+            finish = r;
+          });
+
+          globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+            const u = String(url);
+            if (u.endsWith('/v1/adapters/active')) {
+              const cur = env.ckpts.find((x) => x.checkpointId === live)!;
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: cur.adapterDigestSha256 });
+            }
+            const body = JSON.parse(String(init?.body ?? '{}'));
+            const h = new Headers(init?.headers);
+            if (u.endsWith('/v1/adapters/activate')) {
+              if (body.recovery && failRestoreTwo) throw new Error('restore two failed');
+              if (body.checkpointId === 'one' && slowRb) {
+                slowRb = false;
+                started();
+                await release;
+              }
+              live = body.checkpointId;
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: body.adapterDigestSha256 });
+            }
+            const id = h.get('x-agent-os-adapter-checkpoint-id');
+            const prompt = String(body.messages?.at(-1)?.content ?? '');
+            if (prompt.startsWith('READINESS_PROBE:') && failRbReadinessOne && id === 'one') {
+              return Response.json({ error: 'gen 1 readiness failed' }, { status: 503 });
+            }
+            const served = env.ckpts.find((x) => x.checkpointId === live)!.adapterDigestSha256;
+            return Response.json(
+              { choices: [{ message: { role: 'assistant', content: '42' }, finish_reason: 'stop' }] },
+              { headers: { 'x-agent-os-fixture-runtime': '1', 'x-agent-os-served-adapter-digest': served } },
+            );
+          }) as typeof fetch;
+
+          const pRb = env.route('checkpoints/one/rollback');
+          await entered;
+          const pLoad = await env.route('checkpoints/two/load');
+          assert.equal(pLoad.status, 409, 'reverse ordering: load during in-flight rollback must get 409');
+          assert.equal(pLoad.body.code, 'GRPO_TRANSITION_IN_PROGRESS');
+          finish();
+          const rbRes = await pRb;
+          assert.equal(rbRes.status, 200);
+          const afterRb = env.snap();
+          assert.equal(afterRb.active, 'one');
+          assert.equal(afterRb.bound, 'one');
+          assert.equal(live, 'one');
+          const sel1 = binding(env.deskDir, 'fixture', afterRb.deskDeps)!;
+          const job1 = await executeDesktop(env.deskDir, afterRb.deskDeps, 'job-rev-1', 'fixture', sel1.revision, 'Summarize', false);
+          assert.ok(job1.source.endsWith(' · one'));
+
+          // Roll back to 'two' then fail rollback back to 'one' with failed recovery of 'two' -> must pause dispatch durably!
+          const backTwo = await env.route('checkpoints/two/rollback');
+          assert.equal(backTwo.status, 200);
+          failRbReadinessOne = true;
+          failRestoreTwo = true;
+          const failedRb = await env.route('checkpoints/one/rollback');
+          assert.equal(failedRb.status, 409);
+          const pausedSnap = env.snap();
+          assert.ok(pausedSnap.pending && pausedSnap.pending.phase === 'compensation-failed');
+          assert.equal(pausedSnap.bound, null);
+          assert.equal(pausedSnap.dispatch, null);
+        }
+
+        // 3. Post-superseded late activation: Panel A load(two) is superseded by /reconcile + Panel B rollback(one),
+        //    THEN Panel A's late /activate(two) lands and hits readiness-failure OR activation-reply-lost!
+        //    Recovery MUST restore runtime back to committed gen 1 + verify readiness so next Desktop job succeeds on gen 1!
+        for (const lateErrMode of ['readiness-failure', 'activation-reply-lost'] as const) {
+          const env = await setupCase('superseded-' + lateErrMode);
+          let live = 'two';
+          let slow = true;
+          let failLateReadinessTwo = false;
+          let started!: () => void;
+          let finish!: () => void;
+          const entered = new Promise<void>((r) => {
+            started = r;
+          });
+          const release = new Promise<void>((r) => {
+            finish = r;
+          });
+
+          globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+            const u = String(url);
+            if (u.endsWith('/v1/adapters/active')) {
+              const cur = env.ckpts.find((x) => x.checkpointId === live)!;
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: cur.adapterDigestSha256 });
+            }
+            const body = JSON.parse(String(init?.body ?? '{}'));
+            const h = new Headers(init?.headers);
+            if (u.endsWith('/v1/adapters/activate')) {
+              const late = body.checkpointId === 'two' && !body.recovery && slow;
+              if (late) {
+                slow = false;
+                started();
+                await release;
+              }
+              live = body.checkpointId;
+              if (late && lateErrMode === 'activation-reply-lost') {
+                throw new Error('synthetic disconnect after late activation');
+              }
+              return Response.json({ ok: true, checkpointId: live, adapterDigestSha256: body.adapterDigestSha256 });
+            }
+            const id = h.get('x-agent-os-adapter-checkpoint-id');
+            const prompt = String(body.messages?.at(-1)?.content ?? '');
+            if (prompt.startsWith('READINESS_PROBE:') && failLateReadinessTwo && id === 'two') {
+              return Response.json({ error: 'late two readiness 503' }, { status: 503 });
+            }
+            const served = env.ckpts.find((x) => x.checkpointId === live)!.adapterDigestSha256;
+            return Response.json(
+              { choices: [{ message: { role: 'assistant', content: '42' }, finish_reason: 'stop' }] },
+              { headers: { 'x-agent-os-fixture-runtime': '1', 'x-agent-os-served-adapter-digest': served } },
+            );
+          }) as typeof fetch;
+
+          const pLateLoad = env.route('checkpoints/two/load');
+          await entered;
+          // Operator reconciles stuck pending op and rolls back cleanly to generation 1
+          const rec = await env.route('reconcile');
+          assert.equal(rec.status, 200);
+          const rbOne = await env.route('checkpoints/one/rollback');
+          assert.equal(rbOne.status, 200);
+          assert.equal(live, 'one');
+          // Now release Panel A's late /activate(two) which flips live->two and hits readiness 503 or disconnect!
+          if (lateErrMode === 'readiness-failure') failLateReadinessTwo = true;
+          finish();
+          const lateRes = await pLateLoad;
+          assert.equal(lateRes.status, 409);
+          const afterLate = env.snap();
+          assert.equal(afterLate.active, 'one');
+          assert.equal(afterLate.bound, 'one');
+          assert.equal(afterLate.pending, null);
+          assert.equal(live, 'one', `superseded ${lateErrMode}: recovery must restore live runtime back to committed generation 1`);
+          const sel = binding(env.deskDir, 'fixture', afterLate.deskDeps)!;
+          const job = await executeDesktop(env.deskDir, afterLate.deskDeps, `job-sup-${lateErrMode}`, 'fixture', sel.revision, 'Summarize', false);
+          assert.ok(job.source.endsWith(' · one'), `superseded ${lateErrMode}: next Desktop job must succeed cleanly on generation 1`);
+        }
       } finally {
         globalThis.fetch = prevFetch;
       }

@@ -870,6 +870,29 @@ export class GoldenSnapshotPool {
     return this.loadSnapshotRecord(snapshotId);
   }
 
+  /**
+   * Verifies full on-disk integrity of `snapshotId` and returns its immutable manifest path,
+   * exact manifest SHA-256 digest, and verified tree directory for cross-process consumers
+   * (such as the Python GRPO worker's `repo-patch-test` verifier).
+   */
+  public getSnapshotArtifacts(snapshotId: string): {
+    snapshot: GoldenSnapshotRecord;
+    manifestPath: string;
+    manifestSha256: string;
+    treeDir: string;
+  } {
+    const { snapshot } = this.verifySnapshotIntegrity(snapshotId);
+    const manifestPath = this.snapshotMetaPath(snapshotId);
+    const treeDir = this.snapshotTreePath(snapshotId);
+    const manifestSha256 = sha256Buffer(readFileSync(manifestPath));
+    return {
+      snapshot,
+      manifestPath,
+      manifestSha256,
+      treeDir,
+    };
+  }
+
   public listForks(): SnapshotForkRecord[] {
     if (!existsSync(this.forksDir)) return [];
     const out: SnapshotForkRecord[] = [];
