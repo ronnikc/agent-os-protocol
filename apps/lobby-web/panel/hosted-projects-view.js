@@ -43,6 +43,12 @@ const smBtn = (action, text, variant = 'secondary', extraAttr = '') => {
   return `<button type="button" class="${cls}" data-action="${action}"${extraAttr ? ' ' + extraAttr : ''}>${esc(text)}</button>`;
 };
 
+function estimateUsd(value) {
+  return value > 0 && value < 0.000001
+    ? 'Est. < $0.000001'
+    : 'Est. $' + Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+}
+
 function statusTone(status) {
   switch (String(status || '').toLowerCase()) {
     case 'active':
@@ -111,7 +117,8 @@ export function renderProjectsWorkspace(m) {
     const rootMessages = Array.isArray(m.projectRootMessages) ? m.projectRootMessages : [];
     const readiness = board?.completion_readiness || { ready: true, blocking_work_units: [], blocking_requests: [] };
     const totalEstCost = outbox.reduce((acc, o) => acc + (Number(o.estimated_cost_usd) || 0), 0);
-    const activeCount = outbox.filter((o) => o.status === 'active' || o.status === 'in_review').length;
+    const activeCount = outbox.filter((o) => o.status === 'active' && o.runtime_session_id &&
+      !board.interrupted_operation_ids?.includes(o.operation_id)).length;
     const pendingReqCount = requests.filter((r) => ['pending', 'quorum_pending', 'deferred'].includes(r.status)).length;
 
     const headerActions = !isRedacted && canManage
@@ -160,14 +167,15 @@ export function renderProjectsWorkspace(m) {
               const operation = `data-operation-id="${esc(o.operation_id)}"`;
               const mayReview = board.reviewable_operation_ids?.includes(o.operation_id);
               const reviewable = o.status === 'in_review' && o.runtime_model && ev?.artifact_refs?.[0] === 'draft_' + o.attempt_id;
-              const costBadge = o.estimated_cost_usd > 0 ? `$${Number(o.estimated_cost_usd).toFixed(4)} (${o.billing_mode})` : `$0 · ${o.billing_mode}`;
+              const costBadge = o.estimated_cost_usd > 0 ? estimateUsd(o.estimated_cost_usd)
+                : o.billing_mode === 'included_plan' ? 'Included · $0' : o.billing_mode === 'metered_api' ? 'Metered · estimate required' : '$0';
               return `
                 <article class="p39-card p47-outbox-card" data-operation-id="${esc(o.operation_id)}">
                   <div class="p39-hosted-banner">
                     <div>
                       <strong>${esc(o.work_unit_id)}</strong>
                       ${pill(interrupted ? 'Interrupted' : assigned ? 'Assigned' : o.status === 'active' ? 'Running' : o.status, statusTone(interrupted ? 'blocked' : o.status))}
-                      ${pill(o.deliverable_kind)}
+                      ${pill(({ docs_text: 'Text', code_repo: 'Code', review: 'Review' })[o.deliverable_kind] || o.deliverable_kind)}
                       ${o.local_only ? pill('Local Only Lock', 'p39-pill-info') : ''}
                     </div>
                     <span class="p43-thread-meta">rev ${esc(String(o.assignment_revision))} · ${esc(costBadge)}</span>
@@ -176,7 +184,7 @@ export function renderProjectsWorkspace(m) {
                     ${pill(`Assignee: ${o.assignee_agent_id}`, 'p39-pill-info')}
                     ${o.reviewer_agent_id ? pill(`Reviewer: ${o.reviewer_agent_id}`) : ''}
                     ${pill(`Runtime: ${o.provider_profile || 'roster'}`)}
-                    ${o.billing_mode === 'free_local' ? pill('Manual assignment') : assigned && !binding ? pill('Runtime unavailable') : ''}
+                    ${o.billing_mode === 'free_local' ? pill('Manual assignment') : assigned && canManage && !binding ? pill('Runtime unavailable') : ''}
                     ${o.requires_worktree ? pill(o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree required') : pill('No worktree (text/review)')}
                   </div>
                   ${o.blocked_reason ? `<p class="p39-note">Blocked: <strong>${esc(o.blocked_reason)}</strong></p>` : ''}
@@ -186,6 +194,9 @@ export function renderProjectsWorkspace(m) {
                     ${enabled && mayStart ? smBtn('project-start-draft', 'Start hosted draft', 'primary', operation) : ''}
                     ${reviewable ? smBtn('project-review-draft', 'Review draft', 'primary', operation) : ''}
                     ${enabled && ['blocked', 'failed', 'paused'].includes(o.status) && !o.blocked_by_request_id ? smBtn('project-resume-unit', 'Resume assignment', 'secondary', operation) : ''}
+                    ${o.disposition === 'explicitly_skipped' ? pill('Skipped · no completion evidence') :
+                      enabled && o.status === 'cancelled' && readiness.blocking_work_units?.includes(o.work_unit_id)
+                        ? smBtn('project-skip-unit', 'Mark cancelled task as skipped', 'secondary', operation) : ''}
                     ${enabled && !['completed', 'cancelled'].includes(o.status) ? smBtn('project-cancel-unit', 'Cancel assignment', 'danger', operation) : ''}
                   </div>` : ''}
                 </article>
@@ -282,7 +293,8 @@ export function renderProjectsWorkspace(m) {
                     <strong>Dataset ${esc(mf.dataset_id)}</strong>
                     ${pill(`${mf.row_counts?.total ?? 0} rows`, 'p39-pill-ok')}
                     ${pill(`train ${mf.split_counts?.train ?? 0} / held_out ${mf.split_counts?.held_out ?? 0}`)}
-                    ${canManage && !isArchived ? smBtn('project-forge-export', 'Export Portable Archive', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-dataset-id="${esc(mf.dataset_id)}" data-dataset-digest="${esc(mf.dataset_digest)}"`) : ''}
+                    ${mf.available === true ? '' : pill('Unavailable · review source permissions', 'p39-pill-warn')}
+                    ${mf.available === true && canManage && !isArchived ? smBtn('project-forge-export', 'Export Portable Archive', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-dataset-id="${esc(mf.dataset_id)}" data-dataset-digest="${esc(mf.dataset_digest)}"`) : ''}
                   </div>
                   <div class="p43-thread-meta">Digest: ${esc(String(mf.dataset_digest || '').slice(0, 16))} · Boundary: ${esc(mf.residency_boundary)} · Exclusions: ${esc(String((mf.exclusions || []).length))}</div>
                 </article>
@@ -404,9 +416,9 @@ export function renderProjectsWorkspace(m) {
             ${pill(activeProject.status, statusTone(activeProject.status))}
             ${activeProject.visibility === 'public_redacted' ? pill('Public Redacted', 'p39-pill-info') : pill('Private Project')}
             ${!isRedacted ? pill(activeProject.boss_agent_id ? `Project Boss: ${activeProject.boss_agent_id}` : 'No Project Boss (Direct)', 'p39-pill-info') : ''}
-            ${!isRedacted ? pill(`${activeCount} active worker${activeCount === 1 ? '' : 's'} / cap ${activeProject.limits?.maxActiveWorkers ?? 4}`) : ''}
-            ${!isRedacted ? pill(totalEstCost > 0 ? `Est. $${totalEstCost.toFixed(4)}` : 'Browse / Local · $0') : pill('Browse only · $0')}
-            ${pill('Hosted cloud · continues server-side')}
+            ${!isRedacted ? pill(`${activeCount} running · worker limit ${activeProject.limits?.maxActiveWorkers ?? 4}`) : ''}
+            ${!isRedacted ? pill(totalEstCost > 0 ? estimateUsd(totalEstCost) : outbox.some(o => o.billing_mode === 'metered_api') ? 'Metered · estimate required' : 'Estimated cost · $0') : pill('Browse only · $0')}
+            ${pill(activeCount ? 'Hosted cloud · continues server-side' : 'Hosted project')}
           </div>
           ${
             !isRedacted && rosterIds.length
@@ -541,6 +553,12 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
     }
     return;
   }
+  if (action === 'project-skip-unit') {
+    if (op.status === 'cancelled' && confirm('Exclude this cancelled task from the completion gate? It stays recorded as skipped and supplies no evidence.')) {
+      await send('control', { action: 'skip_disposition' }, 'Cancelled task marked as skipped.');
+    }
+    return;
+  }
   if (action === 'project-cancel-unit' || action === 'project-resume-unit') {
     const cancel = action === 'project-cancel-unit';
     if (confirm(cancel ? 'Cancel this assignment? Charges already incurred may still apply.' : 'Resume this assignment? Starting a draft is a separate step.')) {
@@ -566,7 +584,9 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(draft.content)));
   const digest = Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
   if (digest !== op.evidence.output_digest) throw Error('Draft changed. Refresh tasks before reviewing.');
-  if (!current()) return;
+  if (!current() || root.querySelector('dialog[data-project-dialog][open]')) return;
+  // A dialog's close event is queued. A second review may open before it fires.
+  root.querySelector('dialog[data-project-dialog="review"]:not([open])')?.remove();
   const dialog = document.createElement('dialog');
   dialog.setAttribute('data-project-dialog', 'review');
   dialog.setAttribute('aria-labelledby', 'p47-review-title');

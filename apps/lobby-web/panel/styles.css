@@ -1465,3 +1465,14 @@ body.p39-role-panel {
   max-height: 45vh;
   overflow-y: auto;
 }
+
+.p39-hosted-shell .p47-projects-layout .p39-hosted-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 14px;
+}
+
+.p39-hosted-shell .p47-projects-layout .p39-btn-sm {
+  min-height: 44px;
+}

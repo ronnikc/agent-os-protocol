@@ -80,6 +80,14 @@ window.draft = async (mayReview, mismatch) => {
   };
   return view.handleHostedDraftAction(root, model, op, 'project-review-draft', fixture, () => true, success, err => {throw err;});
 };
+window.checkAvailability = () => {
+  model.activeProjectBoard.project = {...window.results[0], status: 'active'};
+  model.projectSubView = 'context';
+  model.projectForge = {manifests: [
+    {dataset_id:'withdrawn',available:false}, {dataset_id:'available',available:true}, {dataset_id:'unknown'},
+  ]};
+  root.innerHTML = view.renderProjectsWorkspace(model);
+};
 window.ready = true;
 """
 
@@ -105,7 +113,7 @@ def check(browser, width, height, screenshots):
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(ORIGIN + "/panel/")
-    page.wait_for_function("window.ready === true")
+    assert page.evaluate("window.ready === true")
     locate = page.locator
 
     def layout(name):
@@ -131,7 +139,8 @@ def check(browser, width, height, screenshots):
     layout("create")
     submit = locate("[type=submit]")
     submit.click()
-    page.wait_for_function("window.results.length === 1")
+    locate("dialog").wait_for(state="detached")
+    assert page.evaluate("window.results.length") == 1
     project = page.evaluate("window.results[0]")
     assert project["selected_roster_ids"] == ["agent-a", "agent-b"]
     assert project["boss_agent_id"] == "agent-b"
@@ -163,7 +172,8 @@ def check(browser, width, height, screenshots):
     locate("[name=title]").fill("Prepare summary")
     layout("dispatch")
     submit.click()
-    page.wait_for_function("window.results.length === 2")
+    locate("dialog").wait_for(state="detached")
+    assert page.evaluate("window.results.length") == 2
     node = page.evaluate("window.calls.at(-1).body.node")
     assert node["assignee_agent_id"] == "agent-b" and node["reviewer_agent_id"] == "agent-a"
 
@@ -191,7 +201,8 @@ def check(browser, width, height, screenshots):
     preview.click()
     consent.check()
     submit.click()
-    page.wait_for_function("window.results.length === 3")
+    locate("dialog").wait_for(state="detached")
+    assert page.evaluate("window.results.length") == 3
     calls = page.evaluate("window.calls")
     assert [c["path"].split("/")[-1] for c in calls] == [
         "projects", "dispatch", "preview", "preview", "grants", "compile", "preview", "grants", "compile",
@@ -209,7 +220,9 @@ def check(browser, width, height, screenshots):
     page.evaluate("window.draft(false, false)")
     assert not locate("[data-accept-draft]").count()
     locate("[data-close-modal]").click()
+    # A second review can start before the prior dialog's queued close event.
     page.evaluate("window.draft(true, false)")
+    assert locate("[data-draft-output]").count() == 1
     assert not locate("[data-draft-output] strong").count()
     assert "<strong>" in locate("[data-draft-output]").inner_text()
     layout("review")
@@ -217,6 +230,9 @@ def check(browser, width, height, screenshots):
     accepted = page.evaluate("window.accepted")
     assert accepted["method"] == "POST" and accepted["path"] == "/fixture/projects/demo/outbox/op_demo/accept"
     assert accepted["body"]["expected_assignment_revision"] == 7 and len(accepted["body"]["output_digest"]) == 64
+    page.evaluate("window.checkAvailability()")
+    assert locate("[data-action=project-forge-export]").count() == 1
+    assert locate("[data-action=project-forge-export]").get_attribute("data-dataset-id") == "available"
     assert not errors, errors
     page.close()
     print(f"PASS {width}x{height} — roster, metered opt-in, preview, consent, stale recovery, verified review")

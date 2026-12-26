@@ -2344,7 +2344,7 @@ export async function initHostedRolePanelShell(readSession) {
       }
       return;
     }
-    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit'].includes(action)) {
+    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit', 'project-skip-unit'].includes(action)) {
       const prior = model;
       const seq = revision;
       const op = prior.activeProjectBoard?.outbox?.find(o => o.operation_id === btn.getAttribute('data-operation-id'));
@@ -2538,7 +2538,8 @@ export async function initHostedRolePanelShell(readSession) {
       const pid = btn.getAttribute('data-project-id') || '';
       const dsId = btn.getAttribute('data-dataset-id') || '';
       const dsDigest = btn.getAttribute('data-dataset-digest') || '';
-      if (pid && dsId && dsDigest) {
+      if (pid && pid === model.activeProjectId && dsId && dsDigest &&
+          model.projectForge?.manifests?.some(mf => mf.available === true && mf.dataset_id === dsId && mf.dataset_digest === dsDigest)) {
         // L1: Explicit owner confirmation before issuing `project:dataset_export` grant!
         root.querySelector('[data-project-dialog]')?.remove();
         const dlg = document.createElement('dialog');

@@ -31,6 +31,11 @@ jobs:
       # missing prerequisite skip with the reason.
       - if: runner.os == 'Linux'
         run: npm run test-forge-worker
+      - name: Verify detached installer signatures with disposable Tauri keys
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/release/install-updater-tools.sh
+          bash scripts/release/test-updater-signatures.sh
       - run: npm run verify-all
         env:
           AGENT_OS_LOBBY_STORE_FILE: ${{ runner.temp }}/agent-os-verification-lobby.json

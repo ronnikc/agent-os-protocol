@@ -160,7 +160,6 @@ jobs:
           WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CERT_CSP || '' }}
           WINDOWS_CUSTOM_SIGN_COMMAND: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CUSTOM_SIGN_COMMAND || '' }}
           WINDOWS_CUSTOM_SIGN_ARGV_JSON: ${{ inputs.dry_run == false && matrix.os == 'windows-latest' && secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
           # Required for headless Linux AppImage bundling on Ubuntu 24.04 GitHub Actions runners
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -178,9 +177,6 @@ jobs:
             CLEANUP_API_KEY="$APPLE_API_KEY_PATH"
           fi
           unset APPLE_API_KEY_P8_BASE64
-          if [ "$DRY_RUN" = "true" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            unset TAURI_SIGNING_PRIVATE_KEY
-          fi
           if [ "${{ matrix.os }}" = "windows-latest" ] && [ "${WINDOWS_SIGNING_PROVIDER:-none}" != "none" ] && [ "$DRY_RUN" != "true" ]; then
             # 1) Pre-package Authenticode signing of bundled Node 22 sidecar PE binary
             pwsh -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release/sign-windows-authenticode.ps1 \
@@ -399,7 +395,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git restore --source="$GITHUB_SHA" --worktree -- scripts/release/verify-desktop-assets.mjs scripts/release/release-plan.mjs
+          git restore --source="$GITHUB_SHA" --worktree -- scripts/release/verify-desktop-assets.mjs scripts/release/release-plan.mjs scripts/release/install-updater-tools.sh scripts/release/sign-updater-artifacts.mjs
 
       - uses: actions/setup-node@v7
         with:
@@ -424,15 +420,27 @@ jobs:
       # cryptographic verification results are reported loudly. Set AGENT_OS_REQUIRE_RELEASE_SIGNING=true
       # to make any missing key OR failed cryptographic verification fail a real (non-dry-run) release.
       - name: Report release signing status
+        id: signing
         env:
           HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
           WINDOWS_SIGNING_PROVIDER: ${{ vars.WINDOWS_SIGNING_PROVIDER || 'none' }}
           HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
+          HAS_TAURI_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY != '' }}
+          HAS_TAURI_PASSWORD: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY_PASSWORD != '' }}
           HAS_LATEST_JSON_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
           REQUIRE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
           REQUIRE_WINDOWS_SIGNING: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          updater=false
+          if [ "$DRY_RUN" != "true" ] && { [ "$HAS_TAURI_UPDATER_KEY" = true ] || [ "$HAS_TAURI_PUBLIC_KEY" = true ] || [ "$HAS_TAURI_PASSWORD" = true ] || [ "$REQUIRE_SIGNING" = true ]; }; then
+            if [ "$HAS_TAURI_UPDATER_KEY" != true ] || [ "$HAS_TAURI_PUBLIC_KEY" != true ]; then
+              echo "::error::Tauri signing requires both TAURI_UPDATER_PRIVATE_KEY and a pinned TAURI_UPDATER_PUBLIC_KEY."
+              exit 1
+            fi
+            updater=true
+          fi
+          echo "updater=$updater" >> "$GITHUB_OUTPUT"
           missing=()
           [ "$HAS_APPLE_CERTIFICATE" = "true" ] || missing+=("APPLE_CERTIFICATE (macOS builds are ad-hoc signed, not notarized)")
           [ "$WINDOWS_SIGNING_PROVIDER" != "none" ] || missing+=("WINDOWS_SIGNING_PROVIDER (Windows EXE/MSI are unsigned; SignPath declined, evaluating publisher cert)")
@@ -515,6 +523,30 @@ jobs:
             --out-dir release-manifests
           node scripts/release/verify-desktop-assets.mjs "$VERSION" collected-artifacts release-manifests/SHA256SUMS.txt signing-reports
           echo "feed_sha256=$(sha256sum release-manifests/latest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned updater signing tools
+        if: inputs.dry_run == false && steps.signing.outputs.updater == 'true'
+        run: bash scripts/release/install-updater-tools.sh
+
+      - name: Sign and verify final installer bytes with Tauri
+        if: inputs.dry_run == false && steps.signing.outputs.updater == 'true'
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          node scripts/release/sign-updater-artifacts.mjs "$INPUT_VERSION" collected-artifacts release-manifests/SHA256SUMS.txt updater-evidence
+          echo 'Verified detached Tauri signatures for all six final installers against the pinned public key.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve verified Tauri signatures separately from public release assets
+        if: inputs.dry_run == false && steps.signing.outputs.updater == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-updater-signatures
+          path: updater-evidence/
+          if-no-files-found: error
+          overwrite: true
 
       - name: Generate CycloneDX 1.5 SBOM (agent-os-sbom.cdx.json)
         run: node scripts/generate-sbom.mjs --out release-manifests/agent-os-sbom.cdx.json

@@ -38,6 +38,7 @@ import {
   ProjectForgeController,
   isFrontierRestrictedProvider,
   type ProjectForgeCandidateItem,
+  type ProjectForgeDatasetManifest,
   type ProjectForgeGrantPurpose,
 } from '@agent-os/forge';
 import { ProjectStoreError, type LobbyStore } from '../store.js';
@@ -452,15 +453,41 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
     return true;
   }
 
+  // Derive availability from current source rights, not from the original preview.
+  // Use the same check for display, grant issuance and export.
+  const buildManifestChecker = async (
+    actorId: string, role: Parameters<typeof buildThreadAclChecker>[1], agentId?: string,
+  ) => {
+    const canReadThread = await buildThreadAclChecker(actorId, role, true);
+    const canAgentRead = agentId ? await buildThreadAclChecker(agentId, 'member', true) : null;
+    const current = new Map((await store.listProjectContextItems(lobbyId, projectId)).map((it) => [it.item_id, it]));
+    return (m: ProjectForgeDatasetManifest) => m.created_by === actorId
+      && !m.withdrawn_sources.length && !m.revoked_grants?.length && m.source_refs.every((ref) => {
+        const item = current.get(ref.source_id);
+        return item && !item.local_only && !item.withdrawn_at && item.conflict_status === 'clean'
+          && item.revision === ref.source_revision && item.rights_classification === ref.rights_status
+          && (item.approval_state === 'reviewed' || item.approval_state === 'approved')
+          && canReadContextItem(item, actorId, canReadThread)
+          && (!agentId || !canAgentRead || canReadContextItem(item, agentId, canAgentRead));
+      });
+  };
+
   // ── FORGE GRANTS: GET / POST /forge/grants, DELETE /forge/grants/:grantId ──
   if (rootSection === 'forge' && seg1 === 'grants') {
     if (!seg2 && req.method === 'GET') {
       const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
       if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
       if (scope.redacted) { json({ error: 'Project Forge grants are private.', code: 'PROJECT_FORGE_PRIVATE' }, 403); return true; }
+      const actorId = scope.actor.identity ?? 'platform-admin';
+      const manifests = forgeController.listManifests(lobbyId, projectId).filter((m) => m.created_by === actorId);
+      const accessible = manifests.length > 0 && scope.project.status !== 'archived'
+        ? await buildManifestChecker(actorId, scope.actor.role) : () => false;
       json({
         grants: forgeController.listGrants(lobbyId, projectId),
-        manifests: forgeController.listManifests(lobbyId, projectId).filter((m) => m.created_by === (scope.actor.identity ?? 'platform-admin')),
+        manifests: manifests.map((m) => {
+          const available = accessible(m);
+          return { ...m, available, sample_redacted_preview: available ? m.sample_redacted_preview : [] };
+        }),
         default_capture_enabled: false,
       });
       return true;
@@ -496,6 +523,15 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
         if (body.purpose === 'project:local_train' && (!targetAgentId || !scope.project.selected_roster_ids.includes(targetAgentId))) {
           json({ error: 'Choose a roster agent for this training run.', code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
           return true;
+        }
+        if (typeof body.dataset_id === 'string' && body.dataset_id) {
+          const accessible = await buildManifestChecker(actorId, scope.actor.role,
+            body.purpose === 'project:local_train' ? targetAgentId : undefined);
+          const manifest = forgeController.listManifests(lobbyId, projectId).find((m) => m.dataset_id === body.dataset_id);
+          if (!manifest) throw new ForgeError('DATASET_NOT_FOUND', 'Dataset not found in this project.');
+          if (!accessible(manifest) || (typeof body.dataset_digest === 'string' && body.dataset_digest !== manifest.dataset_digest)) {
+            throw new ForgeError('FORGE_PERMISSION_DENIED', 'Dataset sources or digest are no longer valid for this grant.');
+          }
         }
         const grant = forgeController.issueGrant({
           targetAgentId,
@@ -640,14 +676,9 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
       }
 
       if (seg2 === 'export') {
+        const accessible = await buildManifestChecker(actorId, scope.actor.role);
         const manifest = forgeController.listManifests(lobbyId, projectId).find((m) => m.dataset_id === body.dataset_id);
-        const canAccessThread = await buildThreadAclChecker(actorId, scope.actor.role, true);
-        const current = new Map((await store.listProjectContextItems(lobbyId, projectId)).map((it) => [it.item_id, it]));
-        if (manifest && (manifest.created_by !== actorId || manifest.source_refs.some((ref) => {
-          const item = current.get(ref.source_id);
-          return !item || item.local_only || item.withdrawn_at || item.conflict_status === 'superseded'
-            || item.revision !== ref.source_revision || !canReadContextItem(item, actorId, canAccessThread);
-        }))) {
+        if (manifest && !accessible(manifest)) {
           json({ error: 'Dataset sources are no longer accessible.', code: 'FORGE_PERMISSION_DENIED' }, 403);
           return true;
         }

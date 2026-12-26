@@ -977,6 +977,50 @@ async function main() {
       assert.ok(gateRuns.includes('verify-desktop-assets.mjs "${TAG#v}" verify-dl verify-dl/SHA256SUMS.txt'));
     });
 
+    await check('E47-07: verify detached signatures over final installers and keep evidence outside publication', () => {
+      const preflight = rel.jobs.plan.steps?.find(s => s.name === 'Check required desktop signing inputs before publication');
+      assert.ok(String(preflight?.env?.HAS_TAURI_UPDATER_KEY).includes("secrets.TAURI_UPDATER_PRIVATE_KEY != ''"));
+      const steps = desktop.jobs['publish-manifests'].steps ?? [];
+      const policy = steps.find(s => s.id === 'signing');
+      assert.ok(String(policy?.env?.HAS_TAURI_PUBLIC_KEY).includes("vars.TAURI_UPDATER_PUBLIC_KEY != ''"));
+      assert.ok(String(policy?.env?.HAS_TAURI_UPDATER_KEY).includes("secrets.TAURI_UPDATER_PRIVATE_KEY != ''"));
+      const verified = steps.findIndex(s => s.run?.includes('node scripts/release/verify-desktop-assets.mjs'));
+      const tools = steps.findIndex(s => s.run?.startsWith('bash scripts/release/install-updater-tools.sh'));
+      const sign = steps.findIndex(s => s.run?.includes('node scripts/release/sign-updater-artifacts.mjs'));
+      const evidence = steps.findIndex(s => s.with?.name === 'desktop-updater-signatures');
+      const release = steps.findIndex(s => s.with?.name === 'release-asset-desktop');
+      assert.ok(verified >= 0 && verified < tools && tools < sign && sign < evidence && evidence < release);
+      for (const i of [tools, sign, evidence]) {
+        assert.equal(steps[i].if, "inputs.dry_run == false && steps.signing.outputs.updater == 'true'");
+      }
+      assert.ok(steps[sign].run?.includes('collected-artifacts release-manifests/SHA256SUMS.txt updater-evidence'));
+      assert.ok(String(steps[sign].env?.TAURI_UPDATER_PUBLIC_KEY).includes('vars.TAURI_UPDATER_PUBLIC_KEY'));
+      for (const k of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']) {
+        assert.deepEqual(steps.filter(s => s.env?.[k]), [steps[sign]]);
+        assert.ok(String(steps[sign].env?.[k]).includes('inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY'));
+      }
+      assert.equal(steps[evidence].with?.path, 'updater-evidence/');
+      assert.equal(steps[evidence].with?.['if-no-files-found'], 'error');
+      assert.ok(wf['verify.yml'].jobs.verify.steps?.some(s => s.if === "runner.os == 'Linux'" &&
+        s.run?.includes('install-updater-tools.sh') && s.run.includes('test-updater-signatures.sh')));
+      assert.ok(policy?.run && policy.env);
+      if (process.platform === 'win32') return;
+      const script = policy.run.split('missing=()')[0];
+      const run = (...enabled: string[]) => {
+        const env = Object.fromEntries(Object.keys(policy.env ?? {}).map(k => [k, String(enabled.includes(k))]));
+        const output = join(scratch, 'updater-policy-output');
+        writeFileSync(output, '');
+        const check = spawnSync('bash', ['-eu', '-c', script], { env: { ...env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+        return { status: check.status, output: readFileSync(output, 'utf8').trim() };
+      };
+      const pair = ['HAS_TAURI_UPDATER_KEY', 'HAS_TAURI_PUBLIC_KEY'];
+      for (const option of [...pair, 'HAS_TAURI_PASSWORD', 'REQUIRE_SIGNING']) assert.equal(run(option).status, 1);
+      assert.equal(run().output, 'updater=false');
+      assert.equal(run(...pair, 'DRY_RUN', 'REQUIRE_SIGNING').output, 'updater=false');
+      assert.equal(run(...pair).output, 'updater=true');
+      assert.equal(run(...pair, 'REQUIRE_SIGNING').output, 'updater=true');
+    });
+
     await check('E47-07: installer validation precedes publication and standalone dispatch cannot sign', () => {
       assert.deepEqual(needsOf(rel.jobs.desktop), ['plan']);
       for (const job of [rel.jobs.plan, desktop.jobs['build-installers'], desktop.jobs['publish-manifests']]) {
@@ -1137,9 +1181,9 @@ async function main() {
       const buildSteps = desktop.jobs['build-installers'].steps ?? [];
       const buildStep = buildSteps.find((s) => String(s.name ?? '').startsWith('Build Tauri v2 installers'));
       assert.ok(buildStep?.env && buildStep.run, 'Build Tauri v2 installers step missing');
-      // Dry-run secret isolation: APPLE_CERTIFICATE and TAURI_SIGNING_PRIVATE_KEY must be gated on inputs.dry_run == false
+      // Signing keys are supplied only where needed for the final bytes.
       assert.ok(String(buildStep.env.APPLE_CERTIFICATE ?? '').includes('inputs.dry_run == false'), 'APPLE_CERTIFICATE must be gated on dry_run == false');
-      assert.ok(String(buildStep.env.TAURI_SIGNING_PRIVATE_KEY ?? '').includes('inputs.dry_run == false'), 'TAURI_SIGNING_PRIVATE_KEY must be gated on dry_run == false');
+      assert.ok(!JSON.stringify(buildSteps).includes('TAURI_UPDATER_PRIVATE_KEY'), 'Never supply updater keys to platform builds');
       assert.ok(String(buildStep.env.WINDOWS_CERT_CSP ?? '').includes('WINDOWS_CERT_CSP'), 'WINDOWS_CERT_CSP must be forwarded');
       assert.ok(buildStep.run.includes('signCommand'), 'Windows build must wire Tauri v2 bundle.windows.signCommand to sign agent-os-desktop.exe before packaging');
       assert.ok(buildStep.run.includes('xcrun notarytool submit "$DMG_OUT"') && buildStep.run.includes('xcrun stapler staple "$DMG_OUT"'), 'Signed macOS build must codesign, notarize & staple the outer .dmg');
