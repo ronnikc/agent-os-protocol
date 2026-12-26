@@ -4909,6 +4909,7 @@ func isSanitizedProviderIdGo(id string) bool {
 }
 
 func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
+	const redactedInvalidProviderId = "[redacted_invalid_provider_id]"
 	expNet, _ := trimNonEmptyGo(g, "expectedNetwork")
 	reqQuorum, _ := asInt64MapGo(g, "requiredQuorum")
 	priorConf, _ := asBoolMapGo(g, "priorConfirmedReceiptPresent")
@@ -4919,11 +4920,14 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 	for _, item := range rawObs {
 		o := item.(map[string]any)
 		pid, _ := asStrMapGo(o, "providerId")
-		if !isSanitizedProviderIdGo(pid) {
+		sanitizedPid := redactedInvalidProviderId
+		if isSanitizedProviderIdGo(pid) {
+			sanitizedPid = strings.TrimSpace(pid)
+		} else {
 			allSanitized = false
 		}
 		recorded = append(recorded, map[string]any{
-			"providerId":      o["providerId"],
+			"providerId":      sanitizedPid,
 			"status":          o["status"],
 			"reportedNetwork": o["reportedNetwork"],
 			"blockTag":        o["blockTag"],
@@ -4963,6 +4967,7 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 	}
 
 	type usableObs struct {
+		providerNorm   string
 		blockTag       string
 		blockHeight    int64
 		blockHash      string
@@ -4983,17 +4988,31 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 			wrongNetCnt++
 			continue
 		}
+		pid, _ := asStrMapGo(o, "providerId")
 		bTag, _ := trimNonEmptyGo(o, "blockTag")
 		bH, okH := asInt64MapGo(o, "blockHeight")
 		bHash, okHash := trimNonEmptyGo(o, "blockHash")
 		ov, okOv := trimNonEmptyGo(o, "observedVerdict")
 		td, _ := asStrMapGo(o, "transferDigest")
 		if (bTag == "finalized" || bTag == "latest") && okH && bH > 0 && okHash && v6HexHash64Re.MatchString(bHash) && okOv {
-			usable = append(usable, usableObs{blockTag: bTag, blockHeight: bH, blockHash: bHash, verdict: ov, transferDigest: td})
+			usable = append(usable, usableObs{
+				providerNorm:   strings.ToLower(strings.TrimSpace(pid)),
+				blockTag:       bTag,
+				blockHeight:    bH,
+				blockHash:      bHash,
+				verdict:        ov,
+				transferDigest: td,
+			})
 		} else {
 			failCnt++
 		}
 	}
+
+	distinctUsableSet := map[string]struct{}{}
+	for _, u := range usable {
+		distinctUsableSet[u.providerNorm] = struct{}{}
+	}
+	distinctUsableCount := len(distinctUsableSet)
 
 	contradiction := false
 	contradictionReason := ""
@@ -5029,53 +5048,74 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 	}
 
 	if contradiction {
-		return buildRes("contradictory", nil, contradictionReason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+		return buildRes("contradictory", nil, contradictionReason, holdAction, holdState, priorConf, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 	}
-	if int64(len(usable)) < reqQuorum {
+	if int64(distinctUsableCount) < reqQuorum {
 		reason := "insufficient_usable_observations"
-		if wrongNetCnt > 0 && failCnt == 0 {
+		if int64(len(usable)) >= reqQuorum {
+			reason = "insufficient_distinct_providers_for_quorum"
+		} else if wrongNetCnt > 0 && failCnt == 0 {
 			reason = "wrong_network_insufficient_quorum"
 		} else if failCnt > 0 {
 			reason = "provider_timeout_or_rate_limited"
 		}
-		return buildRes("unavailable", nil, reason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+		return buildRes("unavailable", nil, reason, holdAction, holdState, priorConf, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 	}
 
-	groups := map[string][]usableObs{}
+	type quorumGroup struct {
+		sample            usableObs
+		distinctProviders map[string]struct{}
+	}
+	groups := map[string]*quorumGroup{}
 	for _, u := range usable {
 		k := fmt.Sprintf("%s|%d|%s|%s|%s", u.blockTag, u.blockHeight, strings.ToLower(u.blockHash), u.verdict, u.transferDigest)
-		groups[k] = append(groups[k], u)
+		grp, ok := groups[k]
+		if !ok {
+			grp = &quorumGroup{sample: u, distinctProviders: map[string]struct{}{}}
+			groups[k] = grp
+		}
+		grp.distinctProviders[u.providerNorm] = struct{}{}
 	}
-	var best []usableObs
-	for _, list := range groups {
-		if len(list) > len(best) {
-			best = list
+	var best *quorumGroup
+	for _, grp := range groups {
+		if best == nil || len(grp.distinctProviders) > len(best.distinctProviders) {
+			best = grp
 		}
 	}
-	if int64(len(best)) >= reqQuorum {
-		agreed := best[0].verdict
+	if best != nil && int64(len(best.distinctProviders)) >= reqQuorum {
+		agreed := best.sample.verdict
+		agreedBlockTag := best.sample.blockTag
+		hasTransferDigest := strings.TrimSpace(best.sample.transferDigest) != ""
 		if agreed == "pending" {
-			return buildRes("pending", "pending", "finality_pending_at_quorum", holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+			return buildRes("pending", "pending", "finality_pending_at_quorum", holdAction, holdState, priorConf, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 		}
-		resAct := "release_or_apply_agreed"
+		canApplyFinalizedSettlement := agreedBlockTag == "finalized" && agreed == "settled" && hasTransferDigest
 		effSt := "could_not_check"
-		if agreed == "settled" {
+		if priorConf || canApplyFinalizedSettlement {
 			effSt = "settled"
-		} else if agreed == "not_used_expired" {
-			effSt = "proven_not_settled"
 		}
+		resAct := "retain"
 		if priorConf {
 			resAct = "preserve_confirmed_receipt"
-			effSt = "settled"
+		} else if canApplyFinalizedSettlement {
+			resAct = "release_or_apply_agreed"
 		}
-		return buildRes("agreed", agreed, "quorum_agreed_like_for_like", resAct, effSt, priorConf && agreed != "settled", diffProg, true, len(usable), failCnt, wrongNetCnt)
+		reason := "quorum_agreed_requires_bound_finalized_proof_to_release"
+		if canApplyFinalizedSettlement {
+			reason = "quorum_agreed_like_for_like"
+		} else if agreedBlockTag != "finalized" {
+			reason = "quorum_agreed_non_finalized_retains_reservation"
+		} else if agreed == "rejected" {
+			reason = "quorum_agreed_rejected_retains_reservation"
+		}
+		return buildRes("agreed", agreed, reason, resAct, effSt, priorConf && !canApplyFinalizedSettlement, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 	}
 
 	reason := "insufficient_like_for_like_quorum"
 	if diffProg {
 		reason = "different_block_heights_progress_awaiting_quorum"
 	}
-	return buildRes("pending", nil, reason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+	return buildRes("pending", nil, reason, holdAction, holdState, priorConf, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 }
 
 func evalReleasePolicyComparisonGo(g map[string]any) map[string]any {
@@ -5113,6 +5153,9 @@ func evalReleasePolicyComparisonGo(g map[string]any) map[string]any {
 		return mk("provisional_confirm_not_release_evidence", "provisional_confirm", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
 	}
 	if evKind == "identifier_forgotten_7d_expired_unknown" {
+		if priorSettle {
+			return mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+		}
 		return mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "could_not_check", false, "blocked_unknown_after_forgetting", false, false, "keep_locked")
 	}
 	if evKind == "known_paid_answer_expired" {
@@ -5146,6 +5189,32 @@ func evalReleasePolicyComparisonGo(g map[string]any) map[string]any {
 	return mk("released_latest_margin_60s", "expired", true, true, false, "could_not_check", false, "requires_explicit_informed_consent", false, false, "keep_locked")
 }
 
+func isAsciiAlnumByteGo(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func containsExactAlnumTokenGo(haystackLower, tokenLower string) bool {
+	if len(tokenLower) == 0 {
+		return false
+	}
+	start := 0
+	for start <= len(haystackLower)-len(tokenLower) {
+		rel := strings.Index(haystackLower[start:], tokenLower)
+		if rel < 0 {
+			return false
+		}
+		idx := start + rel
+		leftOk := idx == 0 || !isAsciiAlnumByteGo(haystackLower[idx-1])
+		endIdx := idx + len(tokenLower)
+		rightOk := endIdx == len(haystackLower) || !isAsciiAlnumByteGo(haystackLower[endIdx])
+		if leftOk && rightOk {
+			return true
+		}
+		start = idx + 1
+	}
+	return false
+}
+
 func evalBuyerConsentGo(g map[string]any) map[string]any {
 	kind, _ := asStrMapGo(g, "recoveryOutcomeKind")
 	newOp, _ := asBoolMapGo(g, "newOperationIdentifierUsed")
@@ -5153,7 +5222,7 @@ func evalBuyerConsentGo(g map[string]any) map[string]any {
 	consent, _ := asStrMapGo(g, "buyerConsentState")
 	proofSt, _ := asStrMapGo(g, "firstAuthorizationProofState")
 	nonce, _ := asStrMapGo(g, "checkedNonce")
-	vb, _ := asInt64MapGo(g, "checkedValidBeforeSec")
+	vb, hasVB := asInt64MapGo(g, "checkedValidBeforeSec")
 	rawNote, hasNote := trimNonEmptyGo(g, "buyerFacingNote")
 	noteLow := strings.ToLower(rawNote)
 
@@ -5186,10 +5255,13 @@ func evalBuyerConsentGo(g map[string]any) map[string]any {
 		} else if blanket {
 			noteValid = false
 		} else if proofSt == "proven_not_settled" || proofSt == "service_margin_released_unfinalized" {
-			if !strings.Contains(noteLow, strings.ToLower(strings.TrimSpace(nonce))) {
+			nonceTrim := strings.TrimSpace(nonce)
+			validNonceShape := v6HexHash64Re.MatchString(nonceTrim)
+			validExpiryShape := hasVB && vb > 0
+			if !validNonceShape || !containsExactAlnumTokenGo(noteLow, strings.ToLower(nonceTrim)) {
 				violations = append(violations, "note_missing_checked_nonce")
 			}
-			if !strings.Contains(noteLow, strconv.FormatInt(vb, 10)) {
+			if !validExpiryShape || !containsExactAlnumTokenGo(noteLow, strconv.FormatInt(vb, 10)) {
 				violations = append(violations, "note_missing_checked_valid_before")
 			}
 			if !strings.Contains(noteLow, "ran out unused") && !strings.Contains(noteLow, "cannot settle") && !strings.Contains(noteLow, "can't go through") && !strings.Contains(noteLow, "cancelled") && !strings.Contains(noteLow, "canceled") {
@@ -5303,10 +5375,15 @@ func evalRetrievalPollGo(t *testing.T, g map[string]any) map[string]any {
 		}
 	}
 
-	if caller["buyerId"] != stored["buyerId"] ||
-		caller["tenantScope"] != stored["tenantScope"] ||
-		caller["merchantScope"] != stored["merchantScope"] ||
-		caller["orderId"] != stored["orderId"] {
+	cBuyer, okB := trimNonEmptyGo(caller, "buyerId")
+	cTenant, okT := trimNonEmptyGo(caller, "tenantScope")
+	cMerch, okM := trimNonEmptyGo(caller, "merchantScope")
+	cOrder, okO := trimNonEmptyGo(caller, "orderId")
+	sBuyer, _ := asStrMapGo(stored, "buyerId")
+	sTenant, _ := asStrMapGo(stored, "tenantScope")
+	sMerch, _ := asStrMapGo(stored, "merchantScope")
+	sOrder, _ := asStrMapGo(stored, "orderId")
+	if !okB || !okT || !okM || !okO || cBuyer != sBuyer || cTenant != sTenant || cMerch != sMerch || cOrder != sOrder {
 		return mk(404, "recovery_not_found", false, "not_applicable", "authorization_entitlement", false, nil, nil, false, nil)
 	}
 
@@ -5364,7 +5441,10 @@ func evalRetrievalPollGo(t *testing.T, g map[string]any) map[string]any {
 		if freshBranch == "strict-conflict" {
 			return mk(409, "payment_identifier_conflict", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
 		}
-		return mk(200, "stored_answer", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
+		if storedAnsAvail {
+			return mk(200, "stored_answer", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
+		}
+		return mk(202, "reconciliationRequired", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
 	}
 	if storedAnsAvail {
 		return mk(200, "stored_answer", false, "none_terms_identical", "canonical_request_digest", bfPoss, bfCode, bfDig, false, nil)
@@ -5390,8 +5470,8 @@ func verifyFollowupProfilesGo(t *testing.T, specDir string) {
 			MigratesRealOrders                         bool   `json:"migratesRealOrders"`
 		} `json:"evidenceClassification"`
 		CanonicalizationDeclaration struct {
-			AlgorithmID                     string `json:"algorithmId"`
-			RetrySuppliedDigestAuthoritative bool  `json:"retrySuppliedDigestAuthoritative"`
+			AlgorithmID                      string `json:"algorithmId"`
+			RetrySuppliedDigestAuthoritative bool   `json:"retrySuppliedDigestAuthoritative"`
 		} `json:"canonicalizationDeclaration"`
 		DualNonceCases      []followupCase `json:"dualNonceAttributionCases"`
 		TransferAmountCases []followupCase `json:"transferAmountVsAuthCases"`
@@ -5423,8 +5503,8 @@ func verifyFollowupProfilesGo(t *testing.T, specDir string) {
 		}
 	}
 
-	if len(fp.DualNonceCases) != 13 || len(fp.TransferAmountCases) != 10 || len(fp.MultiProviderCases) != 12 ||
-		len(fp.ReleasePolicyCases) != 9 || len(fp.BuyerConsentCases) != 9 || len(fp.RetrievalPollCases) != 14 {
+	if len(fp.DualNonceCases) != 13 || len(fp.TransferAmountCases) != 10 || len(fp.MultiProviderCases) != 17 ||
+		len(fp.ReleasePolicyCases) != 10 || len(fp.BuyerConsentCases) != 11 || len(fp.RetrievalPollCases) != 16 {
 		t.Fatalf("unexpected followup-profiles case counts")
 	}
 	for _, sc := range fp.DualNonceCases {
@@ -5446,28 +5526,71 @@ func verifyFollowupProfilesGo(t *testing.T, specDir string) {
 		assertCanonEq("followup-D:"+sc.ID, evalRetrievalPollGo(t, sc.Given), sc.Expect)
 	}
 
-	// 6 targeted negative controls proving wrong decisions are rejected
-	if evalDualNonceGo(fp.DualNonceCases[3].Given)["effectiveVerdict"] == "proven_not_settled" {
+	findCase := func(cases []followupCase, id string) map[string]any {
+		for _, sc := range cases {
+			if sc.ID == id {
+				return sc.Given
+			}
+		}
+		t.Fatalf("missing followup case %s", id)
+		return nil
+	}
+
+	// Targeted negative controls proving wrong decisions are rejected (including Step 2 Findings A-E)
+	if evalDualNonceGo(findCase(fp.DualNonceCases, "dual-nonce-replacement-b-read-cannot-prove-a-unused"))["effectiveVerdict"] == "proven_not_settled" {
 		t.Fatalf("NC A1 failed: replacement B read must never prove original A unused")
 	}
-	if evalTransferAmountVsAuthGo(fp.TransferAmountCases[3].Given)["establishesEntitlementToThisPurchase"] == true {
+	if evalTransferAmountVsAuthGo(findCase(fp.TransferAmountCases, "amount-match-single-exact-transfer-without-nonce-never-establishes-entitlement"))["establishesEntitlementToThisPurchase"] == true {
 		t.Fatalf("NC A2 failed: amount-only observation must never establish purchase entitlement")
 	}
-	if evalMultiProviderQuorumGo(fp.MultiProviderCases[8].Given)["verdict"] == "agreed" {
+	if evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-three-providers-two-agree-one-conflicts-holds"))["verdict"] == "agreed" {
 		t.Fatalf("NC B failed: 2-agree + 1-conflict must never grade agreed")
 	}
-	if evalReleasePolicyComparisonGo(fp.ReleasePolicyCases[5].Given)["provesChainFinality"] == true ||
-		evalReleasePolicyComparisonGo(fp.ReleasePolicyCases[7].Given)["denominatorBucket"] == "expired" {
+	if got := evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-repeated-same-provider-cannot-satisfy-quorum-two")); got["verdict"] != "unavailable" || got["usableCompletedCount"] != float64(1) || got["reservationAction"] != "retain" {
+		t.Fatalf("NC B-Step2 failed: repeated same provider must not reach quorum 2")
+	}
+	if got := evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-repeated-same-provider-conflict-still-contradictory")); got["verdict"] != "contradictory" || got["usableCompletedCount"] != float64(1) {
+		t.Fatalf("NC B-Step2 failed: repeated same provider conflict must remain contradictory")
+	}
+	if got := evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-two-providers-agree-latest-not-used-expired-retains")); got["reservationAction"] != "retain" || got["effectiveSettlementState"] != "could_not_check" {
+		t.Fatalf("NC B-Step2 failed: latest not_used_expired quorum must retain could_not_check")
+	}
+	if got := evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-two-providers-agree-finalized-rejected-retains")); got["reservationAction"] != "retain" || got["effectiveSettlementState"] != "could_not_check" {
+		t.Fatalf("NC B-Step2 failed: finalized rejected quorum must retain could_not_check")
+	}
+	if got := evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-two-providers-agree-finalized-not-used-expired-without-bound-proof-retains")); got["reservationAction"] != "retain" || got["effectiveSettlementState"] != "could_not_check" {
+		t.Fatalf("NC B-Step2 failed: finalized not_used_expired without bound proof must retain could_not_check")
+	}
+	if unsanJson, err := canonicalJsonV6Go(evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-unsanitized-provider-url-with-apikey-rejected"))); err != nil || strings.Contains(unsanJson, "secret") || strings.Contains(unsanJson, "://") {
+		t.Fatalf("NC B-Step2 failed: unsanitized provider URL leaked into output: %s (err=%v)", unsanJson, err)
+	}
+	if evalReleasePolicyComparisonGo(findCase(fp.ReleasePolicyCases, "release-fizzl-latest-at-plus-61s-margin-met-not-finality"))["provesChainFinality"] == true ||
+		evalReleasePolicyComparisonGo(findCase(fp.ReleasePolicyCases, "release-expired-unknown-after-7d-never-proves-non-settlement"))["denominatorBucket"] == "expired" {
 		t.Fatalf("NC C1 failed: latest margin is not finality and expired_unknown is distinct from expired")
 	}
-	if evalBuyerConsentGo(fp.BuyerConsentCases[5].Given)["allowed"] == true ||
-		evalBuyerConsentGo(fp.BuyerConsentCases[2].Given)["allowed"] == true {
+	if got := evalReleasePolicyComparisonGo(findCase(fp.ReleasePolicyCases, "release-expired-unknown-preserves-prior-proven-settlement")); got["paymentSettlementState"] != "settled" || got["budgetAction"] != "convert_to_spend_once" || got["agentOsFinalizedBudgetReleaseAllowed"] == true {
+		t.Fatalf("NC C1-Step2 failed: expired_unknown must preserve prior proven settlement once")
+	}
+	if evalBuyerConsentGo(findCase(fp.BuyerConsentCases, "consent-blanket-signing-again-is-safe-rejected"))["allowed"] == true ||
+		evalBuyerConsentGo(findCase(fp.BuyerConsentCases, "consent-silent-second-charge-auto-repay-blocked"))["allowed"] == true {
 		t.Fatalf("NC C2 failed: blanket safe note and silent auto-repay must be blocked")
 	}
-	if evalRetrievalPollGo(t, fp.RetrievalPollCases[4].Given)["httpStatus"] == float64(200) ||
-		evalRetrievalPollGo(t, fp.RetrievalPollCases[8].Given)["code"] == "request_terms_mismatch" ||
-		evalRetrievalPollGo(t, fp.RetrievalPollCases[12].Given)["backfillPossible"] == true {
+	if got := evalBuyerConsentGo(findCase(fp.BuyerConsentCases, "consent-altered-longer-expiry-timestamp-rejected")); got["noteValid"] == true || got["newPaymentPermitted"] == true {
+		t.Fatalf("NC C2-Step2 failed: extended expiry timestamp must be rejected")
+	}
+	if got := evalBuyerConsentGo(findCase(fp.BuyerConsentCases, "consent-altered-longer-nonce-rejected")); got["noteValid"] == true || got["newPaymentPermitted"] == true {
+		t.Fatalf("NC C2-Step2 failed: extended nonce token must be rejected")
+	}
+	if evalRetrievalPollGo(t, findCase(fp.RetrievalPollCases, "non-poll-empty-purchase-body-never-treated-as-recovery"))["httpStatus"] == float64(200) ||
+		evalRetrievalPollGo(t, findCase(fp.RetrievalPollCases, "terms-fresh-signature-identical-terms-strict-conflict-not-terms-mismatch"))["code"] == "request_terms_mismatch" ||
+		evalRetrievalPollGo(t, findCase(fp.RetrievalPollCases, "legacy-digest-request-not-stored-permanently-undecidable"))["backfillPossible"] == true {
 		t.Fatalf("NC D failed: non-poll empty body, fresh-sig identical terms, and request_not_stored guards failed")
+	}
+	if got := evalRetrievalPollGo(t, findCase(fp.RetrievalPollCases, "poll-explicit-empty-object-blank-scope-opaque-404")); got["httpStatus"] != float64(404) || got["code"] != "recovery_not_found" {
+		t.Fatalf("NC D-Step2 failed: blank scope on explicit poll must return opaque 404")
+	}
+	if got := evalRetrievalPollGo(t, findCase(fp.RetrievalPollCases, "terms-fresh-signature-identical-terms-stored-answer-unavailable-202")); got["httpStatus"] != float64(202) || got["code"] != "reconciliationRequired" || got["settlementAttempts"] != float64(0) || got["handlerExecutions"] != float64(0) {
+		t.Fatalf("NC D-Step2 failed: fresh-sig stored-answer with unavailable artifact must return 202 reconciliationRequired")
 	}
 }
 

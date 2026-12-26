@@ -3840,6 +3840,7 @@ fn is_sanitized_provider_id_v6(id: &str) -> bool {
 }
 
 fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
+    const REDACTED_INVALID_PROVIDER_ID: &str = "[redacted_invalid_provider_id]";
     let exp_net = g["expectedNetwork"].as_str().unwrap().trim();
     let req_quorum = g["requiredQuorum"].as_i64().unwrap() as usize;
     let prior_conf = g.get("priorConfirmedReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
@@ -3849,11 +3850,14 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
     let mut recorded: Vec<Value> = Vec::with_capacity(raw_obs.len());
     for o in raw_obs {
         let pid = o.get("providerId").and_then(|v| v.as_str()).unwrap_or("");
-        if !is_sanitized_provider_id_v6(pid) {
+        let sanitized_pid = if is_sanitized_provider_id_v6(pid) {
+            pid.trim()
+        } else {
             all_sanitized = false;
-        }
+            REDACTED_INVALID_PROVIDER_ID
+        };
         recorded.push(serde_json::json!({
-            "providerId": o["providerId"],
+            "providerId": sanitized_pid,
             "status": o["status"],
             "reportedNetwork": o["reportedNetwork"],
             "blockTag": o["blockTag"],
@@ -3899,6 +3903,7 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
     }
 
     struct UsableObs<'a> {
+        provider_norm: String,
         block_tag: &'a str,
         block_height: i64,
         block_hash: &'a str,
@@ -3918,17 +3923,31 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
             wrong_net_cnt += 1;
             continue;
         }
+        let pid = o.get("providerId").and_then(|v| v.as_str()).unwrap_or("");
         let b_tag = trim_non_empty_v6(o, "blockTag");
         let b_h = o.get("blockHeight").and_then(|v| v.as_i64()).filter(|&n| n > 0);
         let b_hash = trim_non_empty_v6(o, "blockHash").filter(|s| is_hex64_v6(s));
         let ov = trim_non_empty_v6(o, "observedVerdict");
         let td = o.get("transferDigest").and_then(|v| v.as_str()).unwrap_or("");
         if let (Some(bt), Some(bh), Some(hash), Some(v)) = (b_tag.filter(|&t| t == "finalized" || t == "latest"), b_h, b_hash, ov) {
-            usable.push(UsableObs { block_tag: bt, block_height: bh, block_hash: hash, verdict: v, transfer_digest: td });
+            usable.push(UsableObs {
+                provider_norm: pid.trim().to_ascii_lowercase(),
+                block_tag: bt,
+                block_height: bh,
+                block_hash: hash,
+                verdict: v,
+                transfer_digest: td,
+            });
         } else {
             fail_cnt += 1;
         }
     }
+
+    let distinct_usable_count: usize = usable
+        .iter()
+        .map(|u| u.provider_norm.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
 
     let mut contradiction = false;
     let mut contradiction_reason = "";
@@ -3960,41 +3979,59 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
     }
 
     if contradiction {
-        return build("contradictory", Value::Null, contradiction_reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+        return build("contradictory", Value::Null, contradiction_reason, hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
     }
-    if usable.len() < req_quorum {
-        let reason = if wrong_net_cnt > 0 && fail_cnt == 0 {
+    if distinct_usable_count < req_quorum {
+        let reason = if usable.len() >= req_quorum {
+            "insufficient_distinct_providers_for_quorum"
+        } else if wrong_net_cnt > 0 && fail_cnt == 0 {
             "wrong_network_insufficient_quorum"
         } else if fail_cnt > 0 {
             "provider_timeout_or_rate_limited"
         } else {
             "insufficient_usable_observations"
         };
-        return build("unavailable", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+        return build("unavailable", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
     }
 
-    let mut groups: std::collections::BTreeMap<String, Vec<&UsableObs>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<String, (&UsableObs, BTreeSet<&str>)> = std::collections::BTreeMap::new();
     for u in &usable {
         let key = format!("{}|{}|{}|{}|{}", u.block_tag, u.block_height, u.block_hash.to_ascii_lowercase(), u.verdict, u.transfer_digest);
-        groups.entry(key).or_default().push(u);
+        let entry = groups.entry(key).or_insert_with(|| (u, BTreeSet::new()));
+        entry.1.insert(u.provider_norm.as_str());
     }
-    let best = groups.values().max_by_key(|v| v.len()).cloned().unwrap_or_default();
-    if best.len() >= req_quorum {
-        let agreed = best[0].verdict;
-        if agreed == "pending" {
-            return build("pending", Value::String("pending".to_string()), "finality_pending_at_quorum", hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+    if let Some((sample, distinct_set)) = groups.values().max_by_key(|entry| entry.1.len()) {
+        if distinct_set.len() >= req_quorum {
+            let agreed = sample.verdict;
+            let agreed_block_tag = sample.block_tag;
+            let has_transfer_digest = !sample.transfer_digest.trim().is_empty();
+            if agreed == "pending" {
+                return build("pending", Value::String("pending".to_string()), "finality_pending_at_quorum", hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
+            }
+            let can_apply_finalized_settlement = agreed_block_tag == "finalized" && agreed == "settled" && has_transfer_digest;
+            let eff_st = if prior_conf || can_apply_finalized_settlement {
+                "settled"
+            } else {
+                "could_not_check"
+            };
+            let res_act = if prior_conf {
+                "preserve_confirmed_receipt"
+            } else if can_apply_finalized_settlement {
+                "release_or_apply_agreed"
+            } else {
+                "retain"
+            };
+            let reason = if can_apply_finalized_settlement {
+                "quorum_agreed_like_for_like"
+            } else if agreed_block_tag != "finalized" {
+                "quorum_agreed_non_finalized_retains_reservation"
+            } else if agreed == "rejected" {
+                "quorum_agreed_rejected_retains_reservation"
+            } else {
+                "quorum_agreed_requires_bound_finalized_proof_to_release"
+            };
+            return build("agreed", Value::String(agreed.to_string()), reason, res_act, eff_st, prior_conf && !can_apply_finalized_settlement, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
         }
-        let res_act = if prior_conf { "preserve_confirmed_receipt" } else { "release_or_apply_agreed" };
-        let eff_st = if prior_conf {
-            "settled"
-        } else if agreed == "settled" {
-            "settled"
-        } else if agreed == "not_used_expired" {
-            "proven_not_settled"
-        } else {
-            "could_not_check"
-        };
-        return build("agreed", Value::String(agreed.to_string()), "quorum_agreed_like_for_like", res_act, eff_st, prior_conf && agreed != "settled", diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
     }
 
     let reason = if diff_prog {
@@ -4002,7 +4039,7 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
     } else {
         "insufficient_like_for_like_quorum"
     };
-    build("pending", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt)
+    build("pending", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt)
 }
 
 fn eval_release_policy_comparison_v6(g: &Value) -> Value {
@@ -4041,7 +4078,11 @@ fn eval_release_policy_comparison_v6(g: &Value) -> Value {
         };
     }
     if ev_kind == "identifier_forgotten_7d_expired_unknown" {
-        return mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "could_not_check", false, "blocked_unknown_after_forgetting", false, false, "keep_locked");
+        return if prior_settle {
+            mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+        } else {
+            mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "could_not_check", false, "blocked_unknown_after_forgetting", false, false, "keep_locked")
+        };
     }
     if ev_kind == "known_paid_answer_expired" {
         return mk("known_paid_answer_expired", "known_paid_answer_expired", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once");
@@ -4078,14 +4119,33 @@ fn eval_release_policy_comparison_v6(g: &Value) -> Value {
     mk("released_latest_margin_60s", "expired", true, true, false, "could_not_check", false, "requires_explicit_informed_consent", false, false, "keep_locked")
 }
 
+fn contains_exact_alnum_token_v6(haystack_lower: &str, token_lower: &str) -> bool {
+    let h = haystack_lower.as_bytes();
+    let t = token_lower.as_bytes();
+    if t.is_empty() || t.len() > h.len() {
+        return false;
+    }
+    for i in 0..=(h.len() - t.len()) {
+        if &h[i..i + t.len()] == t {
+            let left_ok = i == 0 || !h[i - 1].is_ascii_alphanumeric();
+            let end = i + t.len();
+            let right_ok = end == h.len() || !h[end].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn eval_buyer_consent_v6(g: &Value) -> Value {
     let kind = g["recoveryOutcomeKind"].as_str().unwrap();
     let new_op = g["newOperationIdentifierUsed"].as_bool().unwrap();
     let auto_repay = g["autoSignOrAutoRepayAttempted"].as_bool().unwrap();
     let consent = g["buyerConsentState"].as_str().unwrap();
     let proof_st = g["firstAuthorizationProofState"].as_str().unwrap();
-    let nonce = g["checkedNonce"].as_str().unwrap().trim().to_ascii_lowercase();
-    let vb = g["checkedValidBeforeSec"].as_i64().unwrap().to_string();
+    let nonce_trim = g.get("checkedNonce").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let vb_opt = g.get("checkedValidBeforeSec").and_then(|v| v.as_i64()).filter(|&n| n > 0);
     let raw_note = trim_non_empty_v6(g, "buyerFacingNote");
     let note_low = raw_note.map(|s| s.to_ascii_lowercase()).unwrap_or_default();
 
@@ -4110,10 +4170,14 @@ fn eval_buyer_consent_v6(g: &Value) -> Value {
         } else if blanket {
             note_valid = false;
         } else if matches!(proof_st, "proven_not_settled" | "service_margin_released_unfinalized") {
-            if !note_low.contains(&nonce) {
+            let nonce_low = nonce_trim.to_ascii_lowercase();
+            if !is_hex64_v6(nonce_trim) || !contains_exact_alnum_token_v6(&note_low, &nonce_low) {
                 violations.push("note_missing_checked_nonce");
             }
-            if !note_low.contains(&vb) {
+            let vb_ok = vb_opt
+                .map(|n| contains_exact_alnum_token_v6(&note_low, &n.to_string()))
+                .unwrap_or(false);
+            if !vb_ok {
                 violations.push("note_missing_checked_valid_before");
             }
             if !(note_low.contains("ran out unused")
@@ -4228,11 +4292,23 @@ fn eval_retrieval_poll_v6(g: &Value) -> Value {
         })
     };
 
-    if caller["buyerId"] != stored["buyerId"]
-        || caller["tenantScope"] != stored["tenantScope"]
-        || caller["merchantScope"] != stored["merchantScope"]
-        || caller["orderId"] != stored["orderId"]
-    {
+    let auth_match = trim_non_empty_v6(caller, "buyerId")
+        .zip(stored.get("buyerId").and_then(|v| v.as_str()))
+        .map(|(a, b)| a == b)
+        .unwrap_or(false)
+        && trim_non_empty_v6(caller, "tenantScope")
+            .zip(stored.get("tenantScope").and_then(|v| v.as_str()))
+            .map(|(a, b)| a == b)
+            .unwrap_or(false)
+        && trim_non_empty_v6(caller, "merchantScope")
+            .zip(stored.get("merchantScope").and_then(|v| v.as_str()))
+            .map(|(a, b)| a == b)
+            .unwrap_or(false)
+        && trim_non_empty_v6(caller, "orderId")
+            .zip(stored.get("orderId").and_then(|v| v.as_str()))
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+    if !auth_match {
         return mk(404, "recovery_not_found", false, "not_applicable", "authorization_entitlement", false, Value::Null, Value::Null, false, Value::Null);
     }
 
@@ -4287,8 +4363,10 @@ fn eval_retrieval_poll_v6(g: &Value) -> Value {
         if ia != orig_auth {
             return if fresh_branch == "strict-conflict" {
                 mk(409, "payment_identifier_conflict", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bf_poss, bf_code, bf_dig, false, Value::Null)
-            } else {
+            } else if stored_ans_avail {
                 mk(200, "stored_answer", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bf_poss, bf_code, bf_dig, false, Value::Null)
+            } else {
+                mk(202, "reconciliationRequired", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bf_poss, bf_code, bf_dig, false, Value::Null)
             };
         }
     }
@@ -4321,7 +4399,7 @@ fn verify_followup_profiles_v6(spec_dir: &PathBuf) {
     let c1 = fp["releasePolicyComparisonCases"].as_array().unwrap();
     let c2 = fp["buyerConsentAndNoteCases"].as_array().unwrap();
     let d = fp["retrievalPollAndLegacyDigestCases"].as_array().unwrap();
-    assert_eq!((a1.len(), a2.len(), b.len(), c1.len(), c2.len(), d.len()), (13, 10, 12, 9, 9, 14));
+    assert_eq!((a1.len(), a2.len(), b.len(), c1.len(), c2.len(), d.len()), (13, 10, 17, 10, 11, 16));
 
     for sc in a1 {
         assert_eq!(eval_dual_nonce_v6(&sc["given"]), sc["expect"], "followup-A1 {}", sc["id"]);
@@ -4342,17 +4420,69 @@ fn verify_followup_profiles_v6(spec_dir: &PathBuf) {
         assert_eq!(eval_retrieval_poll_v6(&sc["given"]), sc["expect"], "followup-D {}", sc["id"]);
     }
 
-    // 6 targeted negative controls proving wrong decisions are rejected
-    assert_ne!(eval_dual_nonce_v6(&a1[3]["given"])["effectiveVerdict"].as_str(), Some("proven_not_settled"));
-    assert_ne!(eval_transfer_amount_vs_auth_v6(&a2[3]["given"])["establishesEntitlementToThisPurchase"].as_bool(), Some(true));
-    assert_ne!(eval_multi_provider_quorum_v6(&b[8]["given"])["verdict"].as_str(), Some("agreed"));
-    assert_ne!(eval_release_policy_comparison_v6(&c1[5]["given"])["provesChainFinality"].as_bool(), Some(true));
-    assert_ne!(eval_release_policy_comparison_v6(&c1[7]["given"])["denominatorBucket"].as_str(), Some("expired"));
-    assert_ne!(eval_buyer_consent_v6(&c2[5]["given"])["allowed"].as_bool(), Some(true));
-    assert_ne!(eval_buyer_consent_v6(&c2[2]["given"])["allowed"].as_bool(), Some(true));
-    assert_ne!(eval_retrieval_poll_v6(&d[4]["given"])["httpStatus"].as_i64(), Some(200));
-    assert_ne!(eval_retrieval_poll_v6(&d[8]["given"])["code"].as_str(), Some("request_terms_mismatch"));
-    assert_ne!(eval_retrieval_poll_v6(&d[12]["given"])["backfillPossible"].as_bool(), Some(true));
+    fn find_case<'a>(arr: &'a [Value], id: &str) -> &'a Value {
+        arr.iter()
+            .find(|c| c["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("missing followup case {}", id))
+    }
+
+    // Targeted negative controls proving wrong decisions are rejected (including Step 2 Findings A-E)
+    assert_ne!(eval_dual_nonce_v6(&find_case(a1, "dual-nonce-replacement-b-read-cannot-prove-a-unused")["given"])["effectiveVerdict"].as_str(), Some("proven_not_settled"));
+    assert_ne!(eval_transfer_amount_vs_auth_v6(&find_case(a2, "amount-match-single-exact-transfer-without-nonce-never-establishes-entitlement")["given"])["establishesEntitlementToThisPurchase"].as_bool(), Some(true));
+    assert_ne!(eval_multi_provider_quorum_v6(&find_case(b, "quorum-three-providers-two-agree-one-conflicts-holds")["given"])["verdict"].as_str(), Some("agreed"));
+
+    let rep = eval_multi_provider_quorum_v6(&find_case(b, "quorum-repeated-same-provider-cannot-satisfy-quorum-two")["given"]);
+    assert_eq!(rep["verdict"].as_str(), Some("unavailable"));
+    assert_eq!(rep["usableCompletedCount"].as_i64(), Some(1));
+    assert_eq!(rep["reservationAction"].as_str(), Some("retain"));
+
+    let rep_conf = eval_multi_provider_quorum_v6(&find_case(b, "quorum-repeated-same-provider-conflict-still-contradictory")["given"]);
+    assert_eq!(rep_conf["verdict"].as_str(), Some("contradictory"));
+    assert_eq!(rep_conf["usableCompletedCount"].as_i64(), Some(1));
+
+    let lat_exp = eval_multi_provider_quorum_v6(&find_case(b, "quorum-two-providers-agree-latest-not-used-expired-retains")["given"]);
+    assert_eq!(lat_exp["reservationAction"].as_str(), Some("retain"));
+    assert_eq!(lat_exp["effectiveSettlementState"].as_str(), Some("could_not_check"));
+
+    let fin_rej = eval_multi_provider_quorum_v6(&find_case(b, "quorum-two-providers-agree-finalized-rejected-retains")["given"]);
+    assert_eq!(fin_rej["reservationAction"].as_str(), Some("retain"));
+    assert_eq!(fin_rej["effectiveSettlementState"].as_str(), Some("could_not_check"));
+
+    let fin_exp = eval_multi_provider_quorum_v6(&find_case(b, "quorum-two-providers-agree-finalized-not-used-expired-without-bound-proof-retains")["given"]);
+    assert_eq!(fin_exp["reservationAction"].as_str(), Some("retain"));
+    assert_eq!(fin_exp["effectiveSettlementState"].as_str(), Some("could_not_check"));
+
+    let unsan_str = eval_multi_provider_quorum_v6(&find_case(b, "quorum-unsanitized-provider-url-with-apikey-rejected")["given"]).to_string();
+    assert!(!unsan_str.contains("secret"), "unsanitized provider URL leaked into Rust output");
+    assert!(!unsan_str.contains("://"), "unsanitized provider scheme leaked into Rust output");
+
+    assert_ne!(eval_release_policy_comparison_v6(&find_case(c1, "release-fizzl-latest-at-plus-61s-margin-met-not-finality")["given"])["provesChainFinality"].as_bool(), Some(true));
+    assert_ne!(eval_release_policy_comparison_v6(&find_case(c1, "release-expired-unknown-after-7d-never-proves-non-settlement")["given"])["denominatorBucket"].as_str(), Some("expired"));
+    let exp_prior = eval_release_policy_comparison_v6(&find_case(c1, "release-expired-unknown-preserves-prior-proven-settlement")["given"]);
+    assert_eq!(exp_prior["paymentSettlementState"].as_str(), Some("settled"));
+    assert_eq!(exp_prior["budgetAction"].as_str(), Some("convert_to_spend_once"));
+    assert_eq!(exp_prior["agentOsFinalizedBudgetReleaseAllowed"].as_bool(), Some(false));
+
+    assert_ne!(eval_buyer_consent_v6(&find_case(c2, "consent-blanket-signing-again-is-safe-rejected")["given"])["allowed"].as_bool(), Some(true));
+    assert_ne!(eval_buyer_consent_v6(&find_case(c2, "consent-silent-second-charge-auto-repay-blocked")["given"])["allowed"].as_bool(), Some(true));
+    let long_exp = eval_buyer_consent_v6(&find_case(c2, "consent-altered-longer-expiry-timestamp-rejected")["given"]);
+    assert_eq!(long_exp["noteValid"].as_bool(), Some(false));
+    assert_eq!(long_exp["newPaymentPermitted"].as_bool(), Some(false));
+    let long_nonce = eval_buyer_consent_v6(&find_case(c2, "consent-altered-longer-nonce-rejected")["given"]);
+    assert_eq!(long_nonce["noteValid"].as_bool(), Some(false));
+    assert_eq!(long_nonce["newPaymentPermitted"].as_bool(), Some(false));
+
+    assert_ne!(eval_retrieval_poll_v6(&find_case(d, "non-poll-empty-purchase-body-never-treated-as-recovery")["given"])["httpStatus"].as_i64(), Some(200));
+    assert_ne!(eval_retrieval_poll_v6(&find_case(d, "terms-fresh-signature-identical-terms-strict-conflict-not-terms-mismatch")["given"])["code"].as_str(), Some("request_terms_mismatch"));
+    assert_ne!(eval_retrieval_poll_v6(&find_case(d, "legacy-digest-request-not-stored-permanently-undecidable")["given"])["backfillPossible"].as_bool(), Some(true));
+    let blank_scope = eval_retrieval_poll_v6(&find_case(d, "poll-explicit-empty-object-blank-scope-opaque-404")["given"]);
+    assert_eq!(blank_scope["httpStatus"].as_i64(), Some(404));
+    assert_eq!(blank_scope["code"].as_str(), Some("recovery_not_found"));
+    let unavail = eval_retrieval_poll_v6(&find_case(d, "terms-fresh-signature-identical-terms-stored-answer-unavailable-202")["given"]);
+    assert_eq!(unavail["httpStatus"].as_i64(), Some(202));
+    assert_eq!(unavail["code"].as_str(), Some("reconciliationRequired"));
+    assert_eq!(unavail["settlementAttempts"].as_i64(), Some(0));
+    assert_eq!(unavail["handlerExecutions"].as_i64(), Some(0));
 }
 
 fn verify_base_dec25_evidence_v6(spec_dir: &PathBuf) {

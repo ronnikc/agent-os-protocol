@@ -7659,22 +7659,22 @@ try {
     const got = evaluateTransferAmountVsAuthorizationBinding(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up A2 transfer-vs-auth mismatch on ${sc.id}`);
   }
-  assert.equal(followupPack.multiProviderQuorumCases.length, 12);
+  assert.equal(followupPack.multiProviderQuorumCases.length, 17);
   for (const sc of followupPack.multiProviderQuorumCases) {
     const got = evaluateMultiProviderQuorum(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up B multi-provider quorum mismatch on ${sc.id}`);
   }
-  assert.equal(followupPack.releasePolicyComparisonCases.length, 9);
+  assert.equal(followupPack.releasePolicyComparisonCases.length, 10);
   for (const sc of followupPack.releasePolicyComparisonCases) {
     const got = evaluateReleasePolicyComparison(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up C1 release-policy mismatch on ${sc.id}`);
   }
-  assert.equal(followupPack.buyerConsentAndNoteCases.length, 9);
+  assert.equal(followupPack.buyerConsentAndNoteCases.length, 11);
   for (const sc of followupPack.buyerConsentAndNoteCases) {
     const got = evaluateBuyerConsentAndScopedNote(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up C2 buyer-consent mismatch on ${sc.id}`);
   }
-  assert.equal(followupPack.retrievalPollAndLegacyDigestCases.length, 14);
+  assert.equal(followupPack.retrievalPollAndLegacyDigestCases.length, 16);
   for (const sc of followupPack.retrievalPollAndLegacyDigestCases) {
     const got = evaluateRetrievalPollTermsAndLegacyDigest(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up D retrieval-poll/legacy mismatch on ${sc.id}`);
@@ -7708,6 +7708,66 @@ try {
     followupNegativeControls.push('nc-b-2-agree-1-conflict-cannot-grade-agreed');
   }
   {
+    // Step 2 Finding B permanent controls: distinct normalized providers, finality/accounting separation, invalid provider redaction
+    const repeated = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-repeated-same-provider-cannot-satisfy-quorum-two',
+    )!;
+    const repGot = evaluateMultiProviderQuorum(repeated.given);
+    assert.equal(repGot.verdict, 'unavailable');
+    assert.equal(repGot.usableCompletedCount, 1);
+    assert.equal(repGot.reservationAction, 'retain');
+    assert.equal(repGot.effectiveSettlementState, 'could_not_check');
+    assert.throws(() => assert.equal(repGot.verdict, 'agreed'));
+
+    const repConflict = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-repeated-same-provider-conflict-still-contradictory',
+    )!;
+    const repConfGot = evaluateMultiProviderQuorum(repConflict.given);
+    assert.equal(repConfGot.verdict, 'contradictory');
+    assert.equal(repConfGot.usableCompletedCount, 1);
+    assert.equal(repConfGot.reservationAction, 'retain');
+
+    const latestExp = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-two-providers-agree-latest-not-used-expired-retains',
+    )!;
+    const latestExpGot = evaluateMultiProviderQuorum(latestExp.given);
+    assert.equal(latestExpGot.reservationAction, 'retain');
+    assert.equal(latestExpGot.effectiveSettlementState, 'could_not_check');
+    assert.throws(() => assert.equal(latestExpGot.reservationAction, 'release_or_apply_agreed'));
+
+    const finRej = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-two-providers-agree-finalized-rejected-retains',
+    )!;
+    const finRejGot = evaluateMultiProviderQuorum(finRej.given);
+    assert.equal(finRejGot.reservationAction, 'retain');
+    assert.equal(finRejGot.effectiveSettlementState, 'could_not_check');
+
+    const finExpUnbound = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-two-providers-agree-finalized-not-used-expired-without-bound-proof-retains',
+    )!;
+    const finExpGot = evaluateMultiProviderQuorum(finExpUnbound.given);
+    assert.equal(finExpGot.reservationAction, 'retain');
+    assert.equal(finExpGot.effectiveSettlementState, 'could_not_check');
+
+    const unsanitized = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-unsanitized-provider-url-with-apikey-rejected',
+    )!;
+    const unsanGot = evaluateMultiProviderQuorum(unsanitized.given);
+    const unsanJson = JSON.stringify(unsanGot);
+    assert.equal(unsanGot.providerIdsSanitized, false);
+    assert.equal(unsanGot.recordedProviders[0]?.providerId, '[redacted_invalid_provider_id]');
+    assert.equal(unsanJson.includes('secret'), false);
+    assert.equal(unsanJson.includes('://'), false);
+    const markerProbe = evaluateMultiProviderQuorum({
+      ...unsanitized.given,
+      observations: unsanitized.given.observations.map((o, idx) =>
+        idx === 0 ? { ...o, providerId: 'https://rpc.example.invalid/?q=TEST_MARKER' } : o,
+      ),
+    });
+    assert.equal(JSON.stringify(markerProbe).includes('TEST_MARKER'), false);
+    followupNegativeControls.push('nc-b-step2-distinct-quorum-finality-and-redaction');
+  }
+  {
     const fizzl61 = followupPack.releasePolicyComparisonCases.find(
       (c) => c.id === 'release-fizzl-latest-at-plus-61s-margin-met-not-finality',
     )!;
@@ -7719,6 +7779,19 @@ try {
     followupNegativeControls.push('nc-c1-margin-not-finality-and-expired-unknown-distinct');
   }
   {
+    // Step 2 Finding C permanent control: forgotten 7d identifier preserves prior proven settlement once without re-locking or releasing
+    const expPrior = followupPack.releasePolicyComparisonCases.find(
+      (c) => c.id === 'release-expired-unknown-preserves-prior-proven-settlement',
+    )!;
+    const expPriorGot = evaluateReleasePolicyComparison(expPrior.given);
+    assert.equal(expPriorGot.paymentSettlementState, 'settled');
+    assert.equal(expPriorGot.budgetAction, 'convert_to_spend_once');
+    assert.equal(expPriorGot.permissionForNewPurchase, 'not_needed_already_settled');
+    assert.equal(expPriorGot.agentOsFinalizedBudgetReleaseAllowed, false);
+    assert.throws(() => assert.equal(expPriorGot.budgetAction, 'keep_locked'));
+    followupNegativeControls.push('nc-c1-step2-expired-unknown-preserves-prior-proven-settlement');
+  }
+  {
     const safeNote = followupPack.buyerConsentAndNoteCases.find(
       (c) => c.id === 'consent-blanket-signing-again-is-safe-rejected',
     )!;
@@ -7728,6 +7801,27 @@ try {
     assert.throws(() => assert.equal(evaluateBuyerConsentAndScopedNote(safeNote.given).allowed, true));
     assert.throws(() => assert.equal(evaluateBuyerConsentAndScopedNote(autoRepay.given).allowed, true));
     followupNegativeControls.push('nc-c2-blanket-safe-note-and-silent-repay-blocked');
+  }
+  {
+    // Step 2 Finding D permanent control: exact complete-token matching rejects extended expiry & extended nonce
+    const longExp = followupPack.buyerConsentAndNoteCases.find(
+      (c) => c.id === 'consent-altered-longer-expiry-timestamp-rejected',
+    )!;
+    const longExpGot = evaluateBuyerConsentAndScopedNote(longExp.given);
+    assert.equal(longExpGot.noteValid, false);
+    assert.equal(longExpGot.newPaymentPermitted, false);
+    assert.equal(longExpGot.allowed, false);
+    assert.equal(longExpGot.noteViolations.includes('note_missing_checked_valid_before'), true);
+
+    const longNonce = followupPack.buyerConsentAndNoteCases.find(
+      (c) => c.id === 'consent-altered-longer-nonce-rejected',
+    )!;
+    const longNonceGot = evaluateBuyerConsentAndScopedNote(longNonce.given);
+    assert.equal(longNonceGot.noteValid, false);
+    assert.equal(longNonceGot.newPaymentPermitted, false);
+    assert.equal(longNonceGot.allowed, false);
+    assert.equal(longNonceGot.noteViolations.includes('note_missing_checked_nonce'), true);
+    followupNegativeControls.push('nc-c2-step2-exact-alnum-token-matching');
   }
   {
     const nonPoll = followupPack.retrievalPollAndLegacyDigestCases.find(
@@ -7744,9 +7838,30 @@ try {
     assert.throws(() => assert.equal(evaluateRetrievalPollTermsAndLegacyDigest(notStored.given).backfillPossible, true));
     followupNegativeControls.push('nc-d-empty-purchase-fresh-sig-and-request-not-stored-guards');
   }
-  assert.equal(followupNegativeControls.length, 6);
+  {
+    // Step 2 Findings A & E permanent controls: blank scope opaque 404 & unavailable stored-answer -> 202 reconciliationRequired
+    const blankScope = followupPack.retrievalPollAndLegacyDigestCases.find(
+      (c) => c.id === 'poll-explicit-empty-object-blank-scope-opaque-404',
+    )!;
+    const blankGot = evaluateRetrievalPollTermsAndLegacyDigest(blankScope.given);
+    assert.equal(blankGot.httpStatus, 404);
+    assert.equal(blankGot.code, 'recovery_not_found');
 
-  // Live TS loopback HTTP check (§1.3 D): explicit POST /poll `{}` preserves auth & 0 side-effects, while POST /purchase `{}` fails closed!
+    const unavailStored = followupPack.retrievalPollAndLegacyDigestCases.find(
+      (c) => c.id === 'terms-fresh-signature-identical-terms-stored-answer-unavailable-202',
+    )!;
+    const unavailGot = evaluateRetrievalPollTermsAndLegacyDigest(unavailStored.given);
+    assert.equal(unavailGot.httpStatus, 202);
+    assert.equal(unavailGot.code, 'reconciliationRequired');
+    assert.equal(unavailGot.settlementAttempts, 0);
+    assert.equal(unavailGot.handlerExecutions, 0);
+    assert.throws(() => assert.equal(unavailGot.httpStatus, 200));
+    followupNegativeControls.push('nc-d-step2-blank-scope-and-unavailable-stored-answer-202');
+  }
+  assert.equal(followupNegativeControls.length, 10);
+
+  // Live TS loopback HTTP check (§1.3 D + Step 2 Finding A): explicit POST /poll `{}` requires COMPLETE explicit scope
+  // (zero default tenant/merchant fallbacks, zero skipped/blank operationId) & 0 side-effects, while POST /purchase `{}` fails closed!
   {
     const pollJournal = createTempJournal();
     const pollTracker = new ExternalEffectTracker();
@@ -7781,43 +7896,116 @@ try {
           r.end(body);
         });
 
-      const okPoll = await postPoll(
-        {
-          'x-caller-id': origReq.callerId,
-          'x-tenant-scope': origReq.bindingInput.tenantScope,
-          'x-merchant-scope': origReq.bindingInput.merchantScope,
-          'payment-identifier': origReq.paymentIdentifier,
-          'x-operation-id': origReq.bindingInput.operationId,
-        },
-        '{}',
-      );
+      const validPollHeaders = {
+        'x-caller-id': origReq.callerId,
+        'x-tenant-scope': origReq.bindingInput.tenantScope,
+        'x-merchant-scope': origReq.bindingInput.merchantScope,
+        'payment-identifier': origReq.paymentIdentifier,
+        'x-operation-id': origReq.bindingInput.operationId,
+      };
+      const okPoll = await postPoll(validPollHeaders, '{}');
       assert.equal(okPoll.status, 200);
       assert.equal(okPoll.body, rPaid!.body);
       assert.equal(pollTracker.settlements, 1);
       assert.equal(pollTracker.handlerRuns, 1);
 
-      // Wrong buyer, wrong tenant, wrong merchant, wrong operationId -> all opaque 404
-      for (const badHeaders of [
-        { 'x-caller-id': 'buyer-intruder', 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
-        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': 'tenant:other', 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
-        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': 'merchant:other', 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
-        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': 'op_wrong_order' },
-      ]) {
+      // Wrong, missing, and whitespace-only buyer / tenant / merchant / operationId -> exact same opaque 404 body
+      const wrongBuyerRes = await postPoll({ ...validPollHeaders, 'x-caller-id': 'buyer-intruder' }, '{}');
+      assert.equal(wrongBuyerRes.status, 404);
+      assert.notEqual(wrongBuyerRes.body, rPaid!.body);
+      assert.equal(JSON.parse(wrongBuyerRes.body).error, 'recovery_not_found');
+
+      const badHeaderVariants: Array<Record<string, string>> = [
+        { 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId }, // missing buyer
+        { ...validPollHeaders, 'x-caller-id': '   ' }, // blank buyer
+        { ...validPollHeaders, 'x-tenant-scope': 'tenant:other' }, // wrong tenant
+        { 'x-caller-id': origReq.callerId, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId }, // missing tenant
+        { ...validPollHeaders, 'x-tenant-scope': '   ' }, // blank tenant
+        { ...validPollHeaders, 'x-merchant-scope': 'merchant:other' }, // wrong merchant
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId }, // missing merchant
+        { ...validPollHeaders, 'x-merchant-scope': '   ' }, // blank merchant
+        { ...validPollHeaders, 'x-operation-id': 'op_wrong_order' }, // wrong operationId
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier }, // missing operationId
+        { ...validPollHeaders, 'x-operation-id': '   ' }, // blank operationId
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'x-operation-id': origReq.bindingInput.operationId }, // missing payment-identifier
+      ];
+      for (const badHeaders of badHeaderVariants) {
         const bad = await postPoll(badHeaders, '{}');
         assert.equal(bad.status, 404);
+        assert.equal(bad.body, wrongBuyerRes.body);
+        assert.notEqual(bad.body, rPaid!.body);
       }
 
-      // Non-empty body on /poll rejected with 400
-      const nonEmptyPoll = await postPoll(
-        {
-          'x-caller-id': origReq.callerId,
-          'x-tenant-scope': origReq.bindingInput.tenantScope,
-          'x-merchant-scope': origReq.bindingInput.merchantScope,
-          'payment-identifier': origReq.paymentIdentifier,
-          'x-operation-id': origReq.bindingInput.operationId,
+      // Explicit merchant-omission regression where stored merchant matches the former adapter default ('merchant:demo')
+      // and stored tenant matches the former default ('tenant:alpha')
+      const defaultShapedReq = makeWireRequest({
+        paymentIdentifier: 'pay_v6_4774_explicit_poll_demo_02',
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        bindingInput: {
+          ...BASE_INPUT,
+          tenantScope: 'tenant:alpha',
+          merchantScope: 'merchant:demo',
+          operationId: 'op_explicit_poll_demo_02',
         },
-        '{"prompt":"cannot-change-terms-on-poll"}',
+      });
+      const rPaidDemo = await httpPurchase(pollSrv.baseUrl, defaultShapedReq);
+      assert.equal(rPaidDemo?.status, 200);
+      assert.equal(pollTracker.settlements, 2);
+      assert.equal(pollTracker.handlerRuns, 2);
+
+      const validDemoHeaders = {
+        'x-caller-id': defaultShapedReq.callerId,
+        'x-tenant-scope': 'tenant:alpha',
+        'x-merchant-scope': 'merchant:demo',
+        'payment-identifier': defaultShapedReq.paymentIdentifier,
+        'x-operation-id': defaultShapedReq.bindingInput.operationId,
+      };
+      const okDemoPoll = await postPoll(validDemoHeaders, '{}');
+      assert.equal(okDemoPoll.status, 200);
+      assert.equal(okDemoPoll.body, rPaidDemo!.body);
+
+      // Omitting x-merchant-scope (even though stored merchant is 'merchant:demo') MUST return opaque 404!
+      const omitMerchantDemo = await postPoll(
+        {
+          'x-caller-id': defaultShapedReq.callerId,
+          'x-tenant-scope': 'tenant:alpha',
+          'payment-identifier': defaultShapedReq.paymentIdentifier,
+          'x-operation-id': defaultShapedReq.bindingInput.operationId,
+        },
+        '{}',
       );
+      assert.equal(omitMerchantDemo.status, 404);
+      assert.equal(omitMerchantDemo.body, wrongBuyerRes.body);
+      assert.notEqual(omitMerchantDemo.body, rPaidDemo!.body);
+
+      // Omitting x-tenant-scope (even though stored tenant is 'tenant:alpha') MUST return opaque 404!
+      const omitTenantDemo = await postPoll(
+        {
+          'x-caller-id': defaultShapedReq.callerId,
+          'x-merchant-scope': 'merchant:demo',
+          'payment-identifier': defaultShapedReq.paymentIdentifier,
+          'x-operation-id': defaultShapedReq.bindingInput.operationId,
+        },
+        '{}',
+      );
+      assert.equal(omitTenantDemo.status, 404);
+      assert.equal(omitTenantDemo.body, wrongBuyerRes.body);
+
+      // Omitting x-operation-id on default-shaped order MUST also return opaque 404!
+      const omitOpDemo = await postPoll(
+        {
+          'x-caller-id': defaultShapedReq.callerId,
+          'x-tenant-scope': 'tenant:alpha',
+          'x-merchant-scope': 'merchant:demo',
+          'payment-identifier': defaultShapedReq.paymentIdentifier,
+        },
+        '{}',
+      );
+      assert.equal(omitOpDemo.status, 404);
+      assert.equal(omitOpDemo.body, wrongBuyerRes.body);
+
+      // Non-empty body on /poll rejected with 400
+      const nonEmptyPoll = await postPoll(validPollHeaders, '{"prompt":"cannot-change-terms-on-poll"}');
       assert.equal(nonEmptyPoll.status, 400);
 
       // Sending `{}` to regular POST /purchase MUST NOT be treated as a status poll -> 409 request_mismatch!
@@ -7827,8 +8015,8 @@ try {
       });
       assert.equal(purchaseEmpty?.status, 409);
       assert.equal(JSON.parse(purchaseEmpty!.body).error, 'request_mismatch');
-      assert.equal(pollTracker.settlements, 1);
-      assert.equal(pollTracker.handlerRuns, 1);
+      assert.equal(pollTracker.settlements, 2);
+      assert.equal(pollTracker.handlerRuns, 2);
     } finally {
       await pollSrv.close();
     }

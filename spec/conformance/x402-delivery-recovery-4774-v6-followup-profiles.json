@@ -1822,7 +1822,7 @@
         "wrongNetworkCount": 0,
         "recordedProviders": [
           {
-            "providerId": "https://rpc.example.invalid/?apikey=secret",
+            "providerId": "[redacted_invalid_provider_id]",
             "status": "completed",
             "reportedNetwork": "eip155:8453",
             "blockTag": "finalized",
@@ -1836,6 +1836,331 @@
             "blockTag": "finalized",
             "blockHeight": 75063154,
             "observedVerdict": "settled"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-repeated-same-provider-cannot-satisfy-quorum-two",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:xfer1"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:xfer1"
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "unavailable",
+        "agreedObservedVerdict": null,
+        "reason": "insufficient_distinct_providers_for_quorum",
+        "reservationAction": "retain",
+        "effectiveSettlementState": "could_not_check",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 1,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-repeated-same-provider-conflict-still-contradictory",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:xfer1"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "rejected",
+            "transferDigest": null
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "contradictory",
+        "agreedObservedVerdict": null,
+        "reason": "same_position_provider_disagreement",
+        "reservationAction": "retain",
+        "effectiveSettlementState": "could_not_check",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 1,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "rejected"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-two-providers-agree-latest-not-used-expired-retains",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "not_used_expired",
+            "transferDigest": null
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "not_used_expired",
+            "transferDigest": null
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "agreed",
+        "agreedObservedVerdict": "not_used_expired",
+        "reason": "quorum_agreed_non_finalized_retains_reservation",
+        "reservationAction": "retain",
+        "effectiveSettlementState": "could_not_check",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 2,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "observedVerdict": "not_used_expired"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "observedVerdict": "not_used_expired"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-two-providers-agree-finalized-rejected-retains",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "rejected",
+            "transferDigest": null
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "rejected",
+            "transferDigest": null
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "agreed",
+        "agreedObservedVerdict": "rejected",
+        "reason": "quorum_agreed_rejected_retains_reservation",
+        "reservationAction": "retain",
+        "effectiveSettlementState": "could_not_check",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 2,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "rejected"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "rejected"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-two-providers-agree-finalized-not-used-expired-without-bound-proof-retains",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "not_used_expired",
+            "transferDigest": null
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "not_used_expired",
+            "transferDigest": null
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "agreed",
+        "agreedObservedVerdict": "not_used_expired",
+        "reason": "quorum_agreed_requires_bound_finalized_proof_to_release",
+        "reservationAction": "retain",
+        "effectiveSettlementState": "could_not_check",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 2,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "not_used_expired"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "not_used_expired"
           }
         ]
       }
@@ -2102,6 +2427,35 @@
         "provesNonSettlement": false,
         "budgetAction": "convert_to_spend_once"
       }
+    },
+    {
+      "id": "release-expired-unknown-preserves-prior-proven-settlement",
+      "sourceComment": "#8073972687",
+      "given": {
+        "policyId": "fizzl-reported-latest-margin-60s",
+        "evidenceKind": "identifier_forgotten_7d_expired_unknown",
+        "blockTag": null,
+        "sameBlockTimestampBound": false,
+        "authorizationState": null,
+        "validBeforeSec": 1798203229,
+        "observedBlockTimeSec": null,
+        "coverageComplete": false,
+        "contradictoryEvidencePresent": false,
+        "priorProvenSettlement": true
+      },
+      "expect": {
+        "releaseBranch": "expired_unknown_forgotten",
+        "denominatorBucket": "expired_unknown",
+        "identifierAvailable": true,
+        "serviceIdentifierReleased": true,
+        "agentOsFinalizedBudgetReleaseAllowed": false,
+        "paymentSettlementState": "settled",
+        "deliveryAvailable": false,
+        "permissionForNewPurchase": "not_needed_already_settled",
+        "provesChainFinality": false,
+        "provesNonSettlement": false,
+        "budgetAction": "convert_to_spend_once"
+      }
     }
   ],
   "buyerConsentAndNoteCases": [
@@ -2309,6 +2663,54 @@
         "noteValid": true,
         "blanketSafetyClaimDetected": false,
         "noteViolations": []
+      }
+    },
+    {
+      "id": "consent-altered-longer-expiry-timestamp-rejected",
+      "sourceComment": "#8072718273",
+      "given": {
+        "recoveryOutcomeKind": "repurchase_attempt",
+        "newOperationIdentifierUsed": true,
+        "autoSignOrAutoRepayAttempted": false,
+        "buyerConsentState": "granted",
+        "firstAuthorizationProofState": "proven_not_settled",
+        "checkedNonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checkedValidBeforeSec": 1798203229,
+        "buyerFacingNote": "The payment with nonce 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and valid-before 17982032290 ran out unused, so it can't go through any more. This says nothing about any other payment, also not about one with the same nonce."
+      },
+      "expect": {
+        "classification": "invalid_or_unscoped_buyer_note_blocked",
+        "allowed": false,
+        "newPaymentPermitted": false,
+        "noteValid": false,
+        "blanketSafetyClaimDetected": false,
+        "noteViolations": [
+          "note_missing_checked_valid_before"
+        ]
+      }
+    },
+    {
+      "id": "consent-altered-longer-nonce-rejected",
+      "sourceComment": "#8072718273",
+      "given": {
+        "recoveryOutcomeKind": "repurchase_attempt",
+        "newOperationIdentifierUsed": true,
+        "autoSignOrAutoRepayAttempted": false,
+        "buyerConsentState": "granted",
+        "firstAuthorizationProofState": "proven_not_settled",
+        "checkedNonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checkedValidBeforeSec": 1798203229,
+        "buyerFacingNote": "The payment with nonce 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0 and valid-before 1798203229 ran out unused, so it can't go through any more. This says nothing about any other payment, also not about one with the same nonce."
+      },
+      "expect": {
+        "classification": "invalid_or_unscoped_buyer_note_blocked",
+        "allowed": false,
+        "newPaymentPermitted": false,
+        "noteValid": false,
+        "blanketSafetyClaimDetected": false,
+        "noteViolations": [
+          "note_missing_checked_nonce"
+        ]
       }
     }
   ],
@@ -3398,6 +3800,157 @@
         "backfilledDigest": null,
         "permanentlyUndecidable": true,
         "undecidableReason": "digest_algorithm_unknown"
+      }
+    },
+    {
+      "id": "poll-explicit-empty-object-blank-scope-opaque-404",
+      "sourceComment": "#8070894088",
+      "given": {
+        "requestKind": "explicit_status_poll_empty_object",
+        "pollEndpointExplicitlyDeclared": true,
+        "callerAuth": {
+          "buyerId": "buyer-alpha",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:demo",
+          "orderId": "   "
+        },
+        "storedOrder": {
+          "buyerId": "buyer-alpha",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:demo",
+          "orderId": "op_followup_d_01",
+          "paid": true,
+          "storedRequestDigest": "sha256:064ebb22b576c4a23a215ba9c5aadc80e9b2ff92331c969a4ef3dfd5c8af4d2f",
+          "storedOriginalRequestBytesUtf8": "{\"prompt\":\"original-paid-query\"}",
+          "storedOriginalMetadata": {
+            "merchantScope": "merchant:demo",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op_followup_d_01",
+            "settlementStep": "step_primary",
+            "method": "POST",
+            "path": "/v1/generate",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"original-paid-query\"}",
+            "scheme": "exact",
+            "network": "eip155:8453",
+            "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "amount": "1000",
+            "payee": "0x2222222222222222222222222222222222222222",
+            "sealingKey": "seal:followup-d"
+          },
+          "storedDigestAlgorithm": "agent-os-x402-request-binding-v6",
+          "originalAuthorizationDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "storedAnswerAvailable": true
+        },
+        "incomingRequest": {
+          "rawBodyUtf8": "{}",
+          "metadata": null,
+          "incomingAuthorizationDigest": null,
+          "retrySuppliedDigest": null
+        },
+        "freshSignatureBranch": "strict-conflict"
+      },
+      "expect": {
+        "canonicalizationAlgorithm": "agent-os-x402-request-binding-v6",
+        "metadataSerialization": "sorted-keys-compact-json-utf8",
+        "rawBodyEncoding": "utf-8-exact-octet-sha256",
+        "termsChanged": false,
+        "settlementAttempts": 0,
+        "handlerExecutions": 0,
+        "httpStatus": 404,
+        "code": "recovery_not_found",
+        "digestCheckBypassedForExplicitPoll": false,
+        "retrySuppliedDigestIgnored": false,
+        "mismatchCategory": "not_applicable",
+        "judgmentAnchor": "authorization_entitlement",
+        "backfillPossible": false,
+        "backfillCode": null,
+        "backfilledDigest": null,
+        "permanentlyUndecidable": false,
+        "undecidableReason": null
+      }
+    },
+    {
+      "id": "terms-fresh-signature-identical-terms-stored-answer-unavailable-202",
+      "sourceComment": "#8071012802",
+      "given": {
+        "requestKind": "recovery_retry_with_body",
+        "pollEndpointExplicitlyDeclared": false,
+        "callerAuth": {
+          "buyerId": "buyer-alpha",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:demo",
+          "orderId": "op_followup_d_01"
+        },
+        "storedOrder": {
+          "buyerId": "buyer-alpha",
+          "tenantScope": "tenant:alpha",
+          "merchantScope": "merchant:demo",
+          "orderId": "op_followup_d_01",
+          "paid": true,
+          "storedRequestDigest": "sha256:064ebb22b576c4a23a215ba9c5aadc80e9b2ff92331c969a4ef3dfd5c8af4d2f",
+          "storedOriginalRequestBytesUtf8": "{\"prompt\":\"original-paid-query\"}",
+          "storedOriginalMetadata": {
+            "merchantScope": "merchant:demo",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op_followup_d_01",
+            "settlementStep": "step_primary",
+            "method": "POST",
+            "path": "/v1/generate",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"original-paid-query\"}",
+            "scheme": "exact",
+            "network": "eip155:8453",
+            "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "amount": "1000",
+            "payee": "0x2222222222222222222222222222222222222222",
+            "sealingKey": "seal:followup-d"
+          },
+          "storedDigestAlgorithm": "agent-os-x402-request-binding-v6",
+          "originalAuthorizationDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "storedAnswerAvailable": false
+        },
+        "incomingRequest": {
+          "rawBodyUtf8": "{\"prompt\":\"original-paid-query\"}",
+          "metadata": {
+            "merchantScope": "merchant:demo",
+            "tenantScope": "tenant:alpha",
+            "operationId": "op_followup_d_01",
+            "settlementStep": "step_primary",
+            "method": "POST",
+            "path": "/v1/generate",
+            "query": "model=fast&tier=pro",
+            "rawBodyUtf8": "{\"prompt\":\"original-paid-query\"}",
+            "scheme": "exact",
+            "network": "eip155:8453",
+            "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "amount": "1000",
+            "payee": "0x2222222222222222222222222222222222222222",
+            "sealingKey": "seal:followup-d"
+          },
+          "incomingAuthorizationDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "retrySuppliedDigest": null
+        },
+        "freshSignatureBranch": "stored-answer"
+      },
+      "expect": {
+        "canonicalizationAlgorithm": "agent-os-x402-request-binding-v6",
+        "metadataSerialization": "sorted-keys-compact-json-utf8",
+        "rawBodyEncoding": "utf-8-exact-octet-sha256",
+        "termsChanged": false,
+        "settlementAttempts": 0,
+        "handlerExecutions": 0,
+        "httpStatus": 202,
+        "code": "reconciliationRequired",
+        "digestCheckBypassedForExplicitPoll": false,
+        "retrySuppliedDigestIgnored": false,
+        "mismatchCategory": "none_terms_identical",
+        "judgmentAnchor": "rail_authorization_state_and_profile_branch",
+        "backfillPossible": false,
+        "backfillCode": null,
+        "backfilledDigest": null,
+        "permanentlyUndecidable": false,
+        "undecidableReason": null
       }
     }
   ]

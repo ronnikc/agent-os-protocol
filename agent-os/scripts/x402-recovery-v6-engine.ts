@@ -1339,14 +1339,17 @@ export class V6ReferenceMerchant {
 
   /**
    * Explicitly defined status / artifact poll endpoint (#8070894088).
-   * Preserves buyer, tenant, merchant, and order authorization; bypasses request-body
-   * digest checks ONLY for explicit `{}` status/artifact polls on the declared poll route;
-   * NEVER changes terms, NEVER initiates settlement, and NEVER re-executes the handler.
+   * Requires complete explicit buyer, tenant, merchant, payment-identifier, and
+   * operation authorization scope (no fallback defaults, no skipping blank or
+   * missing operationId); returns opaque 404 on any missing or mismatched scope;
+   * bypasses request-body digest checks ONLY for explicit `{}` status/artifact
+   * polls on the declared poll route; NEVER changes terms, NEVER initiates
+   * settlement, and NEVER re-executes the handler.
    */
   handleExplicitStatusPoll(params: {
-    callerId: string;
-    tenantScope: string;
-    merchantScope: string;
+    callerId?: string;
+    tenantScope?: string;
+    merchantScope?: string;
     paymentIdentifier?: string;
     operationId?: string;
     rawBodyUtf8: string;
@@ -1354,23 +1357,33 @@ export class V6ReferenceMerchant {
     if (params.rawBodyUtf8.trim() !== '{}') {
       return this.jsonReply(400, { error: 'explicit_status_poll_requires_empty_object_body' });
     }
-    if (!params.paymentIdentifier || !isValidPaymentIdentifier(params.paymentIdentifier)) {
+    const callerId = typeof params.callerId === 'string' ? params.callerId.trim() : '';
+    const tenantScope = typeof params.tenantScope === 'string' ? params.tenantScope.trim() : '';
+    const merchantScope = typeof params.merchantScope === 'string' ? params.merchantScope.trim() : '';
+    const operationId = typeof params.operationId === 'string' ? params.operationId.trim() : '';
+    if (
+      !callerId ||
+      !tenantScope ||
+      !merchantScope ||
+      !operationId ||
+      !params.paymentIdentifier ||
+      !isValidPaymentIdentifier(params.paymentIdentifier)
+    ) {
       return this.opaqueNotFound();
     }
     const found = this.journal.snapshot.reservations.find(
       (r) =>
         r.id === params.paymentIdentifier &&
-        r.merchantScope === params.merchantScope &&
+        r.merchantScope === merchantScope &&
         r.state !== 'released',
     );
     if (!found) return this.opaqueNotFound();
+    const boundOpId = typeof found.operationId === 'string' ? found.operationId.trim() : '';
     if (
-      found.buyerId !== params.callerId ||
-      found.tenantScope !== params.tenantScope ||
-      (typeof params.operationId === 'string' &&
-        params.operationId.trim() !== '' &&
-        found.operationId &&
-        found.operationId !== params.operationId)
+      found.buyerId !== callerId ||
+      found.tenantScope !== tenantScope ||
+      !boundOpId ||
+      boundOpId !== operationId
     ) {
       return this.opaqueNotFound();
     }
@@ -4704,12 +4717,17 @@ export async function startLoopbackV6Server(
         }
         pollChunks.push(buf);
       }
+      const readHeaderStr = (name: string): string | undefined => {
+        const v = req.headers[name];
+        if (Array.isArray(v)) return v[0];
+        return typeof v === 'string' ? v : undefined;
+      };
       const reply = merchant.handleExplicitStatusPoll({
-        callerId: String(req.headers['x-caller-id'] ?? ''),
-        tenantScope: String(req.headers['x-tenant-scope'] ?? 'tenant:alpha'),
-        merchantScope: String(req.headers['x-merchant-scope'] ?? 'merchant:demo'),
-        paymentIdentifier: req.headers['payment-identifier'] ? String(req.headers['payment-identifier']) : undefined,
-        operationId: req.headers['x-operation-id'] ? String(req.headers['x-operation-id']) : undefined,
+        callerId: readHeaderStr('x-caller-id'),
+        tenantScope: readHeaderStr('x-tenant-scope'),
+        merchantScope: readHeaderStr('x-merchant-scope'),
+        paymentIdentifier: readHeaderStr('payment-identifier'),
+        operationId: readHeaderStr('x-operation-id'),
         rawBodyUtf8: Buffer.concat(pollChunks).toString('utf8'),
       });
       res.writeHead(reply.status, reply.headers);
@@ -7484,12 +7502,16 @@ function isSanitizedProviderId(id: string): boolean {
   return true;
 }
 
+const REDACTED_INVALID_PROVIDER_ID = '[redacted_invalid_provider_id]';
+
 export function evaluateMultiProviderQuorum(
   given: MultiProviderQuorumInput,
 ): MultiProviderQuorumResult {
   const priorConfirmed = given.priorConfirmedReceiptPresent === true;
+  // Never echo rejected/unsanitized provider URLs or query-string markers anywhere in output!
+  const allSanitized = given.observations.every((o) => isSanitizedProviderId(o.providerId));
   const recordedProviders = given.observations.map((o) => ({
-    providerId: o.providerId,
+    providerId: isSanitizedProviderId(o.providerId) ? o.providerId.trim() : REDACTED_INVALID_PROVIDER_ID,
     status: o.status,
     reportedNetwork: o.reportedNetwork,
     blockTag: o.blockTag,
@@ -7497,7 +7519,6 @@ export function evaluateMultiProviderQuorum(
     observedVerdict: o.observedVerdict,
   }));
 
-  const allSanitized = given.observations.every((o) => isSanitizedProviderId(o.providerId));
   if (!allSanitized) {
     return {
       verdict: 'unavailable',
@@ -7545,6 +7566,10 @@ export function evaluateMultiProviderQuorum(
     }
   }
 
+  const distinctUsableProviders = new Set(usable.map((u) => u.providerId.trim().toLowerCase()));
+  const distinctUsableCount = distinctUsableProviders.size;
+
+  // Check ALL pairs (including repeated normalized provider IDs) so conflicts between repeated observations are preserved!
   let contradiction = false;
   let contradictionReason = '';
   let differentHeightProgressDetected = false;
@@ -7594,20 +7619,22 @@ export function evaluateMultiProviderQuorum(
       providerIdsSanitized: true,
       independenceProven: false,
       hostnameOnlyNotProofOfIndependentBackend: true,
-      usableCompletedCount: usable.length,
+      usableCompletedCount: distinctUsableCount,
       failureCount,
       wrongNetworkCount,
       recordedProviders,
     };
   }
 
-  if (usable.length < given.requiredQuorum) {
+  if (distinctUsableCount < given.requiredQuorum) {
     const reason =
-      wrongNetworkCount > 0 && failureCount === 0
-        ? 'wrong_network_insufficient_quorum'
-        : failureCount > 0
-          ? 'provider_timeout_or_rate_limited'
-          : 'insufficient_usable_observations';
+      usable.length >= given.requiredQuorum
+        ? 'insufficient_distinct_providers_for_quorum'
+        : wrongNetworkCount > 0 && failureCount === 0
+          ? 'wrong_network_insufficient_quorum'
+          : failureCount > 0
+            ? 'provider_timeout_or_rate_limited'
+            : 'insufficient_usable_observations';
     return {
       verdict: 'unavailable',
       agreedObservedVerdict: null,
@@ -7619,28 +7646,33 @@ export function evaluateMultiProviderQuorum(
       providerIdsSanitized: true,
       independenceProven: false,
       hostnameOnlyNotProofOfIndependentBackend: true,
-      usableCompletedCount: usable.length,
+      usableCompletedCount: distinctUsableCount,
       failureCount,
       wrongNetworkCount,
       recordedProviders,
     };
   }
 
-  // Group by exact like-for-like chain position & observed verdict/transfer data
-  const groups = new Map<string, typeof usable>();
+  // Group by exact like-for-like chain position & observed verdict/transfer data, counting each normalized provider ONCE per position
+  const groups = new Map<string, { sample: typeof usable[number]; distinctProviders: Set<string> }>();
   for (const u of usable) {
     const key = `${u.blockTag}|${u.blockHeight}|${u.blockHash.toLowerCase()}|${u.observedVerdict}|${u.transferDigest ?? ''}`;
-    const list = groups.get(key) ?? [];
-    list.push(u);
-    groups.set(key, list);
+    const entry = groups.get(key) ?? { sample: u, distinctProviders: new Set<string>() };
+    entry.distinctProviders.add(u.providerId.trim().toLowerCase());
+    groups.set(key, entry);
   }
-  let bestGroup: typeof usable = [];
-  for (const list of groups.values()) {
-    if (list.length > bestGroup.length) bestGroup = list;
+  let bestGroup: { sample: typeof usable[number]; distinctProviders: Set<string> } | null = null;
+  for (const entry of groups.values()) {
+    if (!bestGroup || entry.distinctProviders.size > bestGroup.distinctProviders.size) {
+      bestGroup = entry;
+    }
   }
 
-  if (bestGroup.length >= given.requiredQuorum) {
-    const agreed = bestGroup[0]!.observedVerdict;
+  if (bestGroup && bestGroup.distinctProviders.size >= given.requiredQuorum) {
+    const agreed = bestGroup.sample.observedVerdict;
+    const agreedBlockTag = bestGroup.sample.blockTag;
+    const hasTransferDigest =
+      typeof bestGroup.sample.transferDigest === 'string' && bestGroup.sample.transferDigest.trim().length > 0;
     if (agreed === 'pending') {
       return {
         verdict: 'pending',
@@ -7653,30 +7685,49 @@ export function evaluateMultiProviderQuorum(
         providerIdsSanitized: true,
         independenceProven: false,
         hostnameOnlyNotProofOfIndependentBackend: true,
-        usableCompletedCount: usable.length,
+        usableCompletedCount: distinctUsableCount,
         failureCount,
         wrongNetworkCount,
         recordedProviders,
       };
     }
+
+    // Separate provider agreement from authority to release or alter budget accounting:
+    //  - Finalized `settled` with agreed transfer evidence may apply confirmed settlement.
+    //  - Non-finalized (`latest`) observations, `rejected` verdicts, and `not_used_expired` without
+    //    bound finalized EIP-3009 expiry proof NEVER release reservations on quorum agreement alone.
+    const canApplyFinalizedSettlement =
+      agreedBlockTag === 'finalized' && agreed === 'settled' && hasTransferDigest;
+    const effectiveSettlementState: MultiProviderQuorumResult['effectiveSettlementState'] = priorConfirmed
+      ? 'settled'
+      : canApplyFinalizedSettlement
+        ? 'settled'
+        : 'could_not_check';
+    const reservationAction: MultiProviderQuorumResult['reservationAction'] = priorConfirmed
+      ? 'preserve_confirmed_receipt'
+      : canApplyFinalizedSettlement
+        ? 'release_or_apply_agreed'
+        : 'retain';
+    const reason = canApplyFinalizedSettlement
+      ? 'quorum_agreed_like_for_like'
+      : agreedBlockTag !== 'finalized'
+        ? 'quorum_agreed_non_finalized_retains_reservation'
+        : agreed === 'rejected'
+          ? 'quorum_agreed_rejected_retains_reservation'
+          : 'quorum_agreed_requires_bound_finalized_proof_to_release';
+
     return {
       verdict: 'agreed',
       agreedObservedVerdict: agreed,
-      reason: 'quorum_agreed_like_for_like',
-      reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'release_or_apply_agreed',
-      effectiveSettlementState: priorConfirmed
-        ? 'settled'
-        : agreed === 'settled'
-          ? 'settled'
-          : agreed === 'not_used_expired'
-            ? 'proven_not_settled'
-            : 'could_not_check',
-      downgradePrevented: priorConfirmed && agreed !== 'settled',
+      reason,
+      reservationAction,
+      effectiveSettlementState,
+      downgradePrevented: priorConfirmed && !canApplyFinalizedSettlement,
       differentHeightProgressDetected,
       providerIdsSanitized: true,
       independenceProven: false,
       hostnameOnlyNotProofOfIndependentBackend: true,
-      usableCompletedCount: usable.length,
+      usableCompletedCount: distinctUsableCount,
       failureCount,
       wrongNetworkCount,
       recordedProviders,
@@ -7696,7 +7747,7 @@ export function evaluateMultiProviderQuorum(
     providerIdsSanitized: true,
     independenceProven: false,
     hostnameOnlyNotProofOfIndependentBackend: true,
-    usableCompletedCount: usable.length,
+    usableCompletedCount: distinctUsableCount,
     failureCount,
     wrongNetworkCount,
     recordedProviders,
@@ -7765,6 +7816,21 @@ export function evaluateReleasePolicyComparison(
     };
   }
   if (given.evidenceKind === 'identifier_forgotten_7d_expired_unknown') {
+    if (given.priorProvenSettlement) {
+      return {
+        releaseBranch: 'expired_unknown_forgotten',
+        denominatorBucket: 'expired_unknown',
+        identifierAvailable: true,
+        serviceIdentifierReleased: true,
+        agentOsFinalizedBudgetReleaseAllowed: false,
+        paymentSettlementState: 'settled',
+        deliveryAvailable: false,
+        permissionForNewPurchase: 'not_needed_already_settled',
+        provesChainFinality: false,
+        provesNonSettlement: false,
+        budgetAction: 'convert_to_spend_once',
+      };
+    }
     return {
       releaseBranch: 'expired_unknown_forgotten',
       denominatorBucket: 'expired_unknown',
@@ -7975,6 +8041,29 @@ const FORBIDDEN_BLANKET_SAFETY_PHRASES = [
   'guaranteed no double charge',
 ];
 
+function isAsciiAlnumCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+function containsExactAlnumToken(haystackLower: string, tokenLower: string): boolean {
+  if (tokenLower.length === 0) return false;
+  let start = 0;
+  while (start <= haystackLower.length - tokenLower.length) {
+    const idx = haystackLower.indexOf(tokenLower, start);
+    if (idx < 0) return false;
+    const leftOk = idx === 0 || !isAsciiAlnumCode(haystackLower.charCodeAt(idx - 1));
+    const endIdx = idx + tokenLower.length;
+    const rightOk = endIdx === haystackLower.length || !isAsciiAlnumCode(haystackLower.charCodeAt(endIdx));
+    if (leftOk && rightOk) return true;
+    start = idx + 1;
+  }
+  return false;
+}
+
 export function evaluateBuyerConsentAndScopedNote(
   given: BuyerConsentAndNoteInput,
 ): BuyerConsentAndNoteResult {
@@ -7998,8 +8087,13 @@ export function evaluateBuyerConsentAndScopedNote(
       given.firstAuthorizationProofState === 'proven_not_settled' ||
       given.firstAuthorizationProofState === 'service_margin_released_unfinalized'
     ) {
-      const namesNonce = noteLower.includes(given.checkedNonce.trim().toLowerCase());
-      const namesValidBefore = noteLower.includes(String(given.checkedValidBeforeSec));
+      const checkedNonceTrimmed = typeof given.checkedNonce === 'string' ? given.checkedNonce.trim() : '';
+      const validNonceShape = FOLLOWUP_HEX64_RE.test(checkedNonceTrimmed);
+      const validExpiryShape = Number.isInteger(given.checkedValidBeforeSec) && given.checkedValidBeforeSec > 0;
+      const namesNonce =
+        validNonceShape && containsExactAlnumToken(noteLower, checkedNonceTrimmed.toLowerCase());
+      const namesValidBefore =
+        validExpiryShape && containsExactAlnumToken(noteLower, String(given.checkedValidBeforeSec));
       const namesUnusedOrCannotSettle =
         noteLower.includes('ran out unused') ||
         noteLower.includes('cannot settle') ||
@@ -8185,12 +8279,20 @@ export function evaluateRetrievalPollTermsAndLegacyDigest(
   };
   const retrySuppliedDigestIgnored = given.incomingRequest.retrySuppliedDigest !== null;
 
-  // 1. Preserve buyer, tenant, merchant, and order authorization FIRST
+  // 1. Preserve complete explicit buyer, tenant, merchant, and order authorization FIRST
+  const callerBuyer = trimNonEmptyOrNull(given.callerAuth?.buyerId);
+  const callerTenant = trimNonEmptyOrNull(given.callerAuth?.tenantScope);
+  const callerMerchant = trimNonEmptyOrNull(given.callerAuth?.merchantScope);
+  const callerOrder = trimNonEmptyOrNull(given.callerAuth?.orderId);
   const authMatch =
-    given.callerAuth.buyerId === given.storedOrder.buyerId &&
-    given.callerAuth.tenantScope === given.storedOrder.tenantScope &&
-    given.callerAuth.merchantScope === given.storedOrder.merchantScope &&
-    given.callerAuth.orderId === given.storedOrder.orderId;
+    callerBuyer !== null &&
+    callerTenant !== null &&
+    callerMerchant !== null &&
+    callerOrder !== null &&
+    callerBuyer === given.storedOrder.buyerId &&
+    callerTenant === given.storedOrder.tenantScope &&
+    callerMerchant === given.storedOrder.merchantScope &&
+    callerOrder === given.storedOrder.orderId;
   if (!authMatch) {
     return {
       ...baseMeta,
@@ -8325,15 +8427,29 @@ export function evaluateRetrievalPollTermsAndLegacyDigest(
   }
 
   // 5. Byte-identical terms! Distinguish original signature vs fresh signature (NEVER request_terms_mismatch!)
+  //    Under stored-answer, an unavailable artifact returns 202 reconciliationRequired (never 200 stored_answer).
   const incomingAuth = trimNonEmptyOrNull(given.incomingRequest.incomingAuthorizationDigest);
   if (incomingAuth !== null && incomingAuth !== given.storedOrder.originalAuthorizationDigest) {
+    if (given.freshSignatureBranch === 'strict-conflict') {
+      return {
+        ...baseMeta,
+        httpStatus: 409,
+        code: 'payment_identifier_conflict',
+        digestCheckBypassedForExplicitPoll: false,
+        retrySuppliedDigestIgnored,
+        mismatchCategory: 'none_terms_identical',
+        judgmentAnchor: 'rail_authorization_state_and_profile_branch',
+        backfillPossible,
+        backfillCode,
+        backfilledDigest,
+        permanentlyUndecidable: false,
+        undecidableReason: null,
+      };
+    }
     return {
       ...baseMeta,
-      httpStatus: given.freshSignatureBranch === 'strict-conflict' ? 409 : 200,
-      code:
-        given.freshSignatureBranch === 'strict-conflict'
-          ? 'payment_identifier_conflict'
-          : 'stored_answer',
+      httpStatus: given.storedOrder.storedAnswerAvailable ? 200 : 202,
+      code: given.storedOrder.storedAnswerAvailable ? 'stored_answer' : 'reconciliationRequired',
       digestCheckBypassedForExplicitPoll: false,
       retrySuppliedDigestIgnored,
       mismatchCategory: 'none_terms_identical',
