@@ -1140,5 +1140,57 @@ class GrpoAdditionRegressionTest(unittest.TestCase):
                 self.assertIsNone(rt.unavailable_reason("python-unit-tests"))
 
 
+class RepoPatchTestVerifierTest(unittest.TestCase):
+    """Round 3 Finding 1: repository-patch GRPO reward executes pinned fork tests in isolation."""
+
+    def test_valid_edit_outranks_plain_text_failing_edit_unchanged_and_traversal(self):
+        baseline_src = "assert 2 + 2 == 5\n"
+        spec = json.dumps({
+            "verificationCommand": ["python", "check_test.py"],
+            "files": {"check_test.py": baseline_src},
+            "timeoutMs": 10000,
+        })
+        row = {
+            "prompt": "Fix check_test.py by returning === FILE: check_test.py === ... === END FILE === edits.",
+            "verifierId": "repo-patch-test",
+            "expectedAssertions": [spec],
+        }
+        kind, item = fw.classify_row(row, 1)
+        self.assertEqual(kind, "grpo")
+        self.assertEqual(item["verifier_id"], "repo-patch-test")
+
+        completions = [
+            "=== FILE: check_test.py ===\nassert 2 + 2 == 4\n=== END FILE ===",
+            "42",
+            "=== FILE: check_test.py ===\nassert 2 + 2 == 6\n=== END FILE ===",
+            f"=== FILE: check_test.py ===\n{baseline_src}=== END FILE ===",
+            "=== FILE: ../escaped.py ===\nprint('escape')\n=== END FILE ===",
+            "=== FILE: .env ===\nSECRET=1\n=== END FILE ===",
+        ]
+        guard = fw.RewardVarianceGuard(len(completions), 8)
+        reward_fn = fw.make_grpo_reward(fw.VerifierRuntime(), guard)
+        scores = reward_fn(
+            prompts=[item["prompt"]] * len(completions),
+            completions=completions,
+            verifier_id=[item["verifier_id"]] * len(completions),
+            expected_assertions=[item["expected_assertions"]] * len(completions),
+        )
+        self.assertEqual(scores, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        guard.assert_learning_signal()
+
+    def test_row_validation_rejects_disallowed_binary_shell_meta_and_unsafe_paths(self):
+        bad_specs = [
+            {"verificationCommand": ["sh", "-c", "true"], "files": {"a.py": "1"}},
+            {"verificationCommand": ["node", "a.js; rm -rf /"], "files": {"a.js": "1"}},
+            {"verificationCommand": ["node", "a.js"], "files": {"../escape.js": "1"}},
+            {"verificationCommand": ["node", "a.js"], "files": {".env": "SECRET=1"}},
+            {"verificationCommand": ["node", "a.js"], "files": {}},
+            {"verificationCommand": ["node", "a.js"], "files": {"a.js": "1"}, "timeoutMs": 999999},
+        ]
+        for spec in bad_specs:
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("repo-patch-test", [json.dumps(spec)], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ export interface DesktopGrpoActiveBindingRef {
   adapterDigestSha256: string;
   runtimeEndpoint: string;
   runtimeBackend?: string;
+  runtimeSource?: 'forge-managed-server' | 'local-loopback-env' | 'explicit-override';
 }
 
 export interface DesktopExecution {
@@ -23,6 +24,8 @@ export interface DesktopExecution {
   boundGeneration?: (agentId: string) => string | undefined;
   /** Phase 46 (T17): Optional explicit GRPO/QLoRA active runtime binding for agents opting into `grpo-active`. */
   grpoActiveBinding?: (agentId?: string) => DesktopGrpoActiveBindingRef | null | undefined;
+  /** Phase 46 (T17): Authoritative active checkpoint ID to block dispatch on checkpoint/binding disagreement. */
+  grpoActiveCheckpointId?: () => string | null | undefined;
   /** Phase 46 (T17): Blocks GRPO dispatch while an interrupted promote/rollback transition awaits reconciliation. */
   grpoPendingOperation?: () => { operationId: string; kind: string; phase: string } | null | undefined;
   /** Optional managed-server verifier confirming the active GRPO endpoint serves the exact bound checkpoint when no digest header is returned. */
@@ -132,6 +135,10 @@ export function binding(dir: string, agentId: string, deps: DesktopExecution) {
   if (wantsGrpo && deps.grpoPendingOperation?.()) return null;
   const grpo = wantsGrpo ? (deps.grpoActiveBinding?.(agentId) ?? null) : null;
   if (wantsGrpo && !grpo) return null;
+  if (wantsGrpo && grpo && deps.grpoActiveCheckpointId) {
+    const activeCkptId = deps.grpoActiveCheckpointId();
+    if (!activeCkptId || activeCkptId !== grpo.checkpointId) return null;
+  }
   const generation = wantsGrpo ? undefined : deps.boundGeneration?.(agentId);
   const local = !wantsGrpo && selected.mode === 'local' && selected.backend === 'ollama' && selected.modelId && selected.modelDigest
     && agent.modelBinding === selected.modelId && agent.boundDigest === selected.modelDigest ? selected : null;
@@ -202,19 +209,19 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
         });
         const reply = await client.chat([{ role: 'user', content: text }]);
         content = typeof reply === 'string' ? reply : String((reply as { content?: string })?.content ?? '');
-        const managedVerified =
-          !servedDigest && deps.verifyManagedGrpoBinding
+        // Explicit conflicting response digest ALWAYS fails closed, even on managed servers!
+        if (servedDigest && servedDigest !== grpo.adapterDigestSha256) {
+          throw new Error(
+            'FORGE_ADAPTER_RUNTIME_MISMATCH: GRPO runtime served mismatched adapter digest.',
+          );
+        }
+        if (!servedDigest) {
+          const managedVerified = deps.verifyManagedGrpoBinding
             ? await deps.verifyManagedGrpoBinding(grpo).catch(() => false)
             : false;
-        if (!managedVerified) {
-          if (!servedDigest) {
+          if (!managedVerified) {
             throw new Error(
               'FORGE_ADAPTER_RUNTIME_UNVERIFIED: GRPO runtime did not confirm serving the expected adapter digest (missing x-agent-os-served-adapter-digest).',
-            );
-          }
-          if (servedDigest !== grpo.adapterDigestSha256) {
-            throw new Error(
-              'FORGE_ADAPTER_RUNTIME_MISMATCH: GRPO runtime served mismatched adapter digest.',
             );
           }
         }

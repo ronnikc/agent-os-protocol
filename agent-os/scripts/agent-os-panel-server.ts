@@ -3931,6 +3931,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   const desktopRuntime = {
     boundGeneration: (id: string) => forgeService.selfForgeSummary().agentBindings[id]?.generationId,
     grpoActiveBinding: () => desktopGrpoGymStore.getActiveBinding(activeWorkspaceDir),
+    grpoActiveCheckpointId: () => desktopGrpoGymStore.getActiveCheckpointId(activeWorkspaceDir),
     grpoPendingOperation: () => desktopGrpoGymStore.getPendingOperation(activeWorkspaceDir),
     verifyManagedGrpoBinding: async (active: { runtimeEndpoint: string; modelRef?: string; baseModelId?: string; forgeRunId?: string }) => {
       if (!active.forgeRunId) return false;

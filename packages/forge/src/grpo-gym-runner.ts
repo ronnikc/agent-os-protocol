@@ -31,6 +31,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -41,7 +42,7 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   GoldenSnapshotPool,
   type GoldenSnapshotRecord,
@@ -50,7 +51,7 @@ import {
 } from '@agent-os/local-sandbox';
 import { ForgeError } from './forge-errors.js';
 import { normalizeWorkspaceKey, sha256Hex, workspacesEqual } from './forge-paths.js';
-import { assertGrpoRowsExecutable } from './grpo-verifiers.js';
+import { assertGrpoRowsExecutable, isSafeRepoPatchRelPath, repoPatchCommandError } from './grpo-verifiers.js';
 import {
   assertNoCrossDeviceExtrapolation,
   evaluateIndependentCompletionReward,
@@ -204,6 +205,8 @@ export interface GrpoActiveRuntimeBinding {
   modelRef: string;
   runtimeEndpoint: string;
   runtimeBackend: string;
+  runtimeSource?: 'forge-managed-server' | 'local-loopback-env' | 'explicit-override';
+  identityProofKind?: 'response-header' | 'verified-managed-server';
   evidenceClass: GrpoGymEvidenceClass;
   activatedAt: string;
   activatedBy: string;
@@ -235,6 +238,8 @@ export interface GrpoGymTrainerBridge {
     /** Full un-truncated verified completion text keyed by rolloutId (never truncated to UI preview length). */
     fullCompletionsByRolloutId?: Readonly<Record<string, string>>;
     tasks: readonly GrpoGymTaskSpec[];
+    /** Secret-free immutable Golden Snapshot directory containing pinned repository files for `repo-patch-test`. */
+    snapshotDir?: string;
     signal: AbortSignal;
     onForgeRunStarted?: (forgeRunId: string) => void;
   }) => Promise<GrpoGymTrainingArtifact>;
@@ -263,6 +268,7 @@ export interface GrpoGymTrainerBridge {
     runtimeEndpoint?: string;
     baselineRuntimeEndpoint?: string;
     servedAdapterDigestSha256?: string;
+    identityProofKind?: 'response-header' | 'verified-managed-server';
     caseResults?: GrpoEvalCaseResult[];
     trainingOverlapDetected?: boolean;
     trainingProvenance?: GrpoTrainingProvenance;
@@ -282,6 +288,8 @@ export interface GrpoGymTrainerBridge {
     modelRef: string;
     runtimeEndpoint?: string;
     runtimeBackend?: string;
+    runtimeSource?: 'forge-managed-server' | 'local-loopback-env' | 'explicit-override';
+    identityProofKind?: 'response-header' | 'verified-managed-server';
     probeDigestSha256?: string;
     probeResponsePreview?: string;
     verifiedAt?: string;
@@ -309,6 +317,7 @@ export interface GrpoGymEvalGateEvidence {
   runtimeEndpoint?: string;
   baselineRuntimeEndpoint?: string;
   servedAdapterDigestSha256?: string;
+  identityProofKind?: 'response-header' | 'verified-managed-server';
   caseResults?: GrpoEvalCaseResult[];
   trainingOverlapDetected?: boolean;
   trainingProvenance?: GrpoTrainingProvenance;
@@ -881,6 +890,69 @@ export function abortActiveRunsForGrant(grantId: string): number {
   return count;
 }
 
+const PINNED_REPO_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.agent-os', '.ssh', '.aws']);
+
+/**
+ * Collects a bounded, secret-free map of pinned relative text files from an immutable snapshot
+ * directory so `repo-patch-test` GRPO training rows execute in fresh isolated forks inside
+ * `forge_worker.py` against the exact same baseline inputs as pre-training rollouts.
+ */
+export function collectPinnedRepoPatchFiles(
+  rootDir: string,
+  maxFiles = 32,
+  maxTotalBytes = 48 * 1024,
+): Record<string, string> {
+  const absRoot = resolve(rootDir);
+  const files: Record<string, string> = {};
+  if (!existsSync(absRoot)) return files;
+  let totalBytes = 0;
+  let count = 0;
+
+  const walk = (dir: string): void => {
+    if (count >= maxFiles || totalBytes >= maxTotalBytes) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (count >= maxFiles || totalBytes >= maxTotalBytes) break;
+      const full = join(dir, ent.name);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (PINNED_REPO_SKIP_DIRS.has(ent.name)) continue;
+        walk(full);
+      } else if (st.isFile()) {
+        if (st.size > 24 * 1024) continue;
+        const rel = relative(absRoot, full).split(sep).join('/');
+        if (!isSafeRepoPatchRelPath(rel)) continue;
+        let buf: Buffer;
+        try {
+          buf = readFileSync(full);
+        } catch {
+          continue;
+        }
+        if (buf.subarray(0, 512).includes(0)) continue;
+        const text = buf.toString('utf8');
+        const byteLen = Buffer.byteLength(text, 'utf8');
+        if (totalBytes + byteLen > maxTotalBytes) continue;
+        files[rel] = text;
+        totalBytes += byteLen;
+        count += 1;
+      }
+    }
+  };
+  walk(absRoot);
+  return files;
+}
+
 function writeAtomicSync(filePath: string, data: string): void {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true });
@@ -1109,17 +1181,23 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
   if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'At least one GRPO task with an executable completion verifier is required.', 400);
   }
-  assertGrpoRowsExecutable(input.tasks);
+  const nonRepoTasks: GrpoGymTaskSpec[] = [];
   for (const t of input.tasks) {
-    if (t.taskKind === 'repo-patch') {
-      if (!Array.isArray(t.verificationCommand) || t.verificationCommand.length === 0 || !t.verificationCommand.every((s: unknown) => typeof s === 'string' && s.trim().length > 0)) {
-        throw new ForgeError(
-          'FORGE_INVALID_REQUEST',
-          `Repository-patch task "${t.taskId}" requires a non-empty verificationCommand to run inside the isolated fork.`,
-          400,
-        );
+    const isRepoTask =
+      t.taskKind === 'repo-patch' ||
+      t.verifierId === 'repo-patch-test' ||
+      (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0);
+    if (isRepoTask) {
+      const cmdErr = repoPatchCommandError(t.verificationCommand);
+      if (cmdErr) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', `Repository-patch task "${t.taskId}": ${cmdErr}.`, 400);
       }
+    } else {
+      nonRepoTasks.push(t);
     }
+  }
+  if (nonRepoTasks.length > 0) {
+    assertGrpoRowsExecutable(nonRepoTasks);
   }
   const normalizedTrainingPrompts = Array.from(
     new Set(input.tasks.map((t) => normalizeGrpoPromptText(t.prompt)).filter(Boolean)),
@@ -1400,6 +1478,55 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     }, 500);
     trainerAuthWatcher.unref?.();
 
+    // Build training-stage tasks: for repository-patch tasks, bind pinned immutable snapshot files
+    // + allowlisted verificationCommand into `repo-patch-test` so Python GRPO rewards evaluate the
+    // exact same isolated fork test as pre-training rollouts (never a text exact-answer fallback!).
+    const hasRepoPatchTask = input.tasks.some(
+      (t) =>
+        t.taskKind === 'repo-patch' ||
+        t.verifierId === 'repo-patch-test' ||
+        (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0),
+    );
+    let pinnedSnapshotFiles: Record<string, string> | null = null;
+    if (hasRepoPatchTask) {
+      const pinFork = input.pool.fork(snapshot.snapshotId, {
+        forkLabel: 'grpo-repo-pin',
+        ownerTag: `${runId}:pin`,
+      });
+      try {
+        pinnedSnapshotFiles = collectPinnedRepoPatchFiles(pinFork.forkDir);
+      } finally {
+        input.pool.cleanup(pinFork.forkId);
+      }
+    }
+    const trainingTasks: GrpoGymTaskSpec[] = input.tasks.map((t) => {
+      const isRepoTask =
+        t.taskKind === 'repo-patch' ||
+        t.verifierId === 'repo-patch-test' ||
+        (Array.isArray(t.verificationCommand) && t.verificationCommand.length > 0);
+      if (!isRepoTask) return t;
+      if (!pinnedSnapshotFiles || Object.keys(pinnedSnapshotFiles).length === 0) {
+        throw new ForgeError(
+          'FORGE_INVALID_REQUEST',
+          `Repository-patch task "${t.taskId}" has no eligible pinned workspace files in the immutable snapshot to verify inside the GRPO worker.`,
+          409,
+        );
+      }
+      return {
+        ...t,
+        taskKind: 'repo-patch',
+        verifierId: 'repo-patch-test',
+        expectedAssertions: [
+          JSON.stringify({
+            verificationCommand: t.verificationCommand,
+            files: pinnedSnapshotFiles,
+            timeoutMs: Math.max(1000, Math.min(rolloutTimeoutMs, 30_000)),
+          }),
+        ],
+      };
+    });
+    assertGrpoRowsExecutable(trainingTasks);
+
     let artifact: GrpoGymTrainingArtifact;
     try {
       artifact = await input.trainerBridge.trainAdapter({
@@ -1411,7 +1538,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
         steps,
         rollouts: allRollouts,
         fullCompletionsByRolloutId,
-        tasks: input.tasks,
+        tasks: trainingTasks,
         signal: controller.signal,
         onForgeRunStarted: (fid) => {
           activeForgeRunId = fid;
@@ -1707,6 +1834,7 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
     ...(evalOut.runtimeEndpoint ? { runtimeEndpoint: evalOut.runtimeEndpoint } : {}),
     ...(evalOut.baselineRuntimeEndpoint ? { baselineRuntimeEndpoint: evalOut.baselineRuntimeEndpoint } : {}),
     ...(evalOut.servedAdapterDigestSha256 ? { servedAdapterDigestSha256: evalOut.servedAdapterDigestSha256 } : {}),
+    ...(evalOut.identityProofKind ? { identityProofKind: evalOut.identityProofKind } : {}),
     ...(Array.isArray(evalOut.caseResults) ? { caseResults: evalOut.caseResults } : {}),
     trainingOverlapDetected,
     trainingProvenance: evalOut.trainingProvenance ?? trainingProvenance,
@@ -1854,8 +1982,9 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
   const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
   const opId = `op_promote_${now()}_${randomBytes(4).toString('hex')}`;
   const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
+  let transitionStateSeq: number | undefined;
   if (hasRuntimeActivation) {
-    input.store.beginRuntimeTransition({
+    const startedTx = input.store.beginRuntimeTransition({
       operationId: opId,
       kind: 'promote',
       workspaceDir: ckpt.workspaceDir,
@@ -1865,6 +1994,7 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
       startedAt: new Date(now()).toISOString(),
       phase: 'activating-runtime',
     });
+    transitionStateSeq = startedTx.stateSeq;
   }
   const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
     let restoredPrior = false;
@@ -1882,6 +2012,7 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
           actor,
           `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
           now(),
+          opId,
         );
       } else {
         input.store.markTransitionIndeterminate(
@@ -1889,6 +2020,7 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
           actor,
           `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
           now(),
+          opId,
         );
       }
     } catch {
@@ -1920,6 +2052,8 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
         modelRef: loaded.modelRef,
         runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
         runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
+        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
         evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
         activatedAt: at,
         activatedBy: actor,
@@ -1934,9 +2068,17 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
     }
   }
 
-  // Single atomic commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+  // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
   try {
-    return input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now(), activationBinding ?? undefined);
+    return input.store.markCheckpointPromoted(
+      ckpt.checkpointId,
+      actor,
+      ev,
+      sec,
+      now(),
+      activationBinding ?? undefined,
+      hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
+    );
   } catch (commitErr) {
     if (hasRuntimeActivation) {
       await compensateRuntimeFailure('promote-durable-commit', commitErr);
@@ -1993,8 +2135,9 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
   const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
   const opId = `op_rollback_${now()}_${randomBytes(4).toString('hex')}`;
   const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
+  let transitionStateSeq: number | undefined;
   if (hasRuntimeActivation) {
-    input.store.beginRuntimeTransition({
+    const startedTx = input.store.beginRuntimeTransition({
       operationId: opId,
       kind: 'rollback',
       workspaceDir: target.workspaceDir,
@@ -2004,6 +2147,7 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
       startedAt: new Date(now()).toISOString(),
       phase: 'activating-runtime',
     });
+    transitionStateSeq = startedTx.stateSeq;
   }
   const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
     let restoredPrior = false;
@@ -2021,6 +2165,7 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
           actor,
           `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
           now(),
+          opId,
         );
       } else {
         input.store.markTransitionIndeterminate(
@@ -2028,6 +2173,7 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
           actor,
           `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
           now(),
+          opId,
         );
       }
     } catch {
@@ -2054,6 +2200,8 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
         modelRef: loaded.modelRef,
         runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
         runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
+        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
         evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
         activatedAt: at,
         activatedBy: actor,
@@ -2068,7 +2216,7 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
     }
   }
 
-  // Single atomic commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+  // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
   try {
     const rolled = input.store.rollbackToCheckpoint(
       input.targetCheckpointId,
@@ -2076,6 +2224,7 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
       input.reason ?? 'operator-rollback',
       now(),
       restoredBinding ?? undefined,
+      hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
     );
     return {
       ...rolled,
@@ -2112,6 +2261,7 @@ export async function reconcilePendingGrpoTransition(input: {
   const actor = String(input.actor ?? 'restart-reconciler').trim() || 'restart-reconciler';
   const ws = resolve(input.workspaceDir);
   const pending = input.store.getPendingOperation(ws);
+  const expectedStateSeq = input.store.getStateSeq();
   const committedId = input.store.getActiveCheckpointId(ws);
   if (!pending) {
     return {
@@ -2123,8 +2273,8 @@ export async function reconcilePendingGrpoTransition(input: {
     };
   }
   if (!committedId) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-committed-checkpoint:${pending.operationId}`, now());
-    input.store.clearPendingOperation(ws, actor, `reconcile-cleared-unbound:${pending.operationId}`, now());
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-committed-checkpoint:${pending.operationId}`, now(), pending.operationId);
+    input.store.clearPendingOperation(ws, actor, `reconcile-cleared-unbound:${pending.operationId}`, now(), pending.operationId);
     return {
       hadPending: true,
       reconciled: true,
@@ -2135,7 +2285,7 @@ export async function reconcilePendingGrpoTransition(input: {
   }
   const committedCkpt = input.store.getCheckpoint(committedId);
   if (!committedCkpt) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-missing-checkpoint:${committedId}`, now());
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-missing-checkpoint:${committedId}`, now(), pending.operationId);
     return {
       hadPending: true,
       reconciled: false,
@@ -2145,7 +2295,7 @@ export async function reconcilePendingGrpoTransition(input: {
     };
   }
   if (!input.trainerBridge?.loadActiveAdapter && !input.trainerBridge?.restoreRuntimeAdapter) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-runtime-bridge:${pending.operationId}`, now());
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-runtime-bridge:${pending.operationId}`, now(), pending.operationId);
     return {
       hadPending: true,
       reconciled: false,
@@ -2176,6 +2326,8 @@ export async function reconcilePendingGrpoTransition(input: {
         modelRef: loaded.modelRef,
         runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
         runtimeBackend: loaded.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
+        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
         evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
         activatedAt: at,
         activatedBy: actor,
@@ -2184,7 +2336,15 @@ export async function reconcilePendingGrpoTransition(input: {
         ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
         previousCheckpointId: pending.previousCheckpointId,
       };
-      input.store.completeReconciliation(ws, actor, reconciledBinding, `reconciled-to-${committedCkpt.checkpointId}`, now());
+      input.store.completeReconciliation(
+        ws,
+        actor,
+        reconciledBinding,
+        `reconciled-to-${committedCkpt.checkpointId}`,
+        now(),
+        pending.operationId,
+        expectedStateSeq,
+      );
       return {
         hadPending: true,
         reconciled: true,
@@ -2195,7 +2355,7 @@ export async function reconcilePendingGrpoTransition(input: {
     }
     const ok = await input.trainerBridge.restoreRuntimeAdapter!({ checkpoint: committedCkpt, actor });
     if (!ok) {
-      input.store.markTransitionIndeterminate(ws, actor, `reconcile-restore-failed:${committedCkpt.checkpointId}`, now());
+      input.store.markTransitionIndeterminate(ws, actor, `reconcile-restore-failed:${committedCkpt.checkpointId}`, now(), pending.operationId);
       return {
         hadPending: true,
         reconciled: false,
@@ -2204,7 +2364,7 @@ export async function reconcilePendingGrpoTransition(input: {
         reason: 'runtime-restore-failed',
       };
     }
-    input.store.clearPendingOperation(ws, actor, `reconciled-restore-${committedCkpt.checkpointId}`, now());
+    input.store.clearPendingOperation(ws, actor, `reconciled-restore-${committedCkpt.checkpointId}`, now(), pending.operationId);
     return {
       hadPending: true,
       reconciled: true,
@@ -2218,6 +2378,7 @@ export async function reconcilePendingGrpoTransition(input: {
       actor,
       `reconcile-error:${err instanceof Error ? err.message : String(err)}`,
       now(),
+      pending.operationId,
     );
     return {
       hadPending: true,
@@ -2291,8 +2452,59 @@ export class GrpoGymStore {
     return this.emptyState();
   }
 
+  private withStateLock<T>(fn: () => T): T {
+    const lockPath = `${this.storePath}.lock`;
+    mkdirSync(dirname(this.storePath), { recursive: true });
+    const deadline = Date.now() + 5_000;
+    let acquired = false;
+    while (!acquired) {
+      try {
+        const fd = openSync(lockPath, 'wx', 0o600);
+        try {
+          writeSync(fd, `${process.pid}:${Date.now()}\n`, 0, 'utf8');
+        } finally {
+          closeSync(fd);
+        }
+        acquired = true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EEXIST') throw err;
+        try {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 30_000) {
+            unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new ForgeError('FORGE_STORE_LOCK_TIMEOUT', 'Timed out waiting for GRPO store lock.', 409);
+        }
+        // Short busy-wait (single-digit ms) for cross-instance file lock coordination
+        const until = Date.now() + 5;
+        while (Date.now() < until) {
+          // spin
+        }
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private saveState(st: PersistedGrpoGymState): void {
     writeAtomicSync(this.storePath, `${JSON.stringify(st, null, 2)}\n`);
+  }
+
+  public getStateSeq(): number {
+    return this.loadState().stateSeq;
   }
 
   public grantOptIn(input: {
@@ -2417,20 +2629,75 @@ export class GrpoGymStore {
   }
 
   public setActiveBinding(workspaceDir: string, binding: GrpoActiveRuntimeBinding): GrpoActiveRuntimeBinding {
-    const key = normalizeWorkspaceKey(resolve(workspaceDir));
-    const st = this.loadState();
-    st.activeBindingByWorkspace[key] = structuredClone(binding);
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'adapter-runtime-activated',
-      actor: binding.activatedBy,
-      subjectId: binding.checkpointId,
-      detail: `endpoint=${binding.runtimeEndpoint} modelRef=${binding.modelRef} probe=${binding.lastProbeDigestSha256.slice(0, 12)}`,
-      at: binding.lastProbeVerifiedAt,
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      st.activeBindingByWorkspace[key] = structuredClone(binding);
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-activated',
+        actor: binding.activatedBy,
+        subjectId: binding.checkpointId,
+        detail: `endpoint=${binding.runtimeEndpoint} modelRef=${binding.modelRef} probe=${binding.lastProbeDigestSha256.slice(0, 12)}`,
+        at: binding.lastProbeVerifiedAt,
+      });
+      this.saveState(st);
+      return structuredClone(binding);
     });
-    this.saveState(st);
-    return structuredClone(binding);
+  }
+
+  /**
+   * Atomically commits a verified `/load` active binding ONLY when the workspace's active checkpoint,
+   * committed `stateSeq`, and absence of any pending transition still match the caller's snapshot.
+   * Prevents a delayed readiness probe from overwriting a newer rollback/promotion or clearing another
+   * request's journal.
+   */
+  public commitVerifiedBindingIfCurrent(input: {
+    workspaceDir: string;
+    checkpointId: string;
+    expectedStateSeq: number;
+    binding: GrpoActiveRuntimeBinding;
+  }): {
+    committed: boolean;
+    currentActiveCheckpointId: string | null;
+    hasPending: boolean;
+    stateSeq: number;
+    binding: GrpoActiveRuntimeBinding | null;
+  } {
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(input.workspaceDir));
+      const st = this.loadState();
+      const currentActive = st.activeCheckpointByWorkspace[key] ?? null;
+      const hasPending = Boolean(st.pendingOperationByWorkspace[key]);
+      if (hasPending || currentActive !== input.checkpointId || st.stateSeq !== input.expectedStateSeq) {
+        return {
+          committed: false,
+          currentActiveCheckpointId: currentActive,
+          hasPending,
+          stateSeq: st.stateSeq,
+          binding: st.activeBindingByWorkspace[key] ? structuredClone(st.activeBindingByWorkspace[key]!) : null,
+        };
+      }
+      st.activeBindingByWorkspace[key] = structuredClone(input.binding);
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-activated',
+        actor: input.binding.activatedBy,
+        subjectId: input.binding.checkpointId,
+        detail: `endpoint=${input.binding.runtimeEndpoint} modelRef=${input.binding.modelRef} probe=${input.binding.lastProbeDigestSha256.slice(0, 12)}`,
+        at: input.binding.lastProbeVerifiedAt,
+      });
+      this.saveState(st);
+      return {
+        committed: true,
+        currentActiveCheckpointId: currentActive,
+        hasPending: false,
+        stateSeq: st.stateSeq,
+        binding: structuredClone(input.binding),
+      };
+    });
   }
 
   public getPendingOperation(workspaceDir: string): GrpoPendingRuntimeOperation | null {
@@ -2439,53 +2706,85 @@ export class GrpoGymStore {
     return op ? structuredClone(op) : null;
   }
 
-  public beginRuntimeTransition(op: GrpoPendingRuntimeOperation): GrpoPendingRuntimeOperation {
-    const key = normalizeWorkspaceKey(resolve(op.workspaceDir));
-    const st = this.loadState();
-    st.pendingOperationByWorkspace[key] = structuredClone(op);
-    st.stateSeq += 1;
-    this.saveState(st);
-    return structuredClone(op);
+  public beginRuntimeTransition(op: GrpoPendingRuntimeOperation): GrpoPendingRuntimeOperation & { stateSeq: number } {
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(op.workspaceDir));
+      const st = this.loadState();
+      const existing = st.pendingOperationByWorkspace[key];
+      if (existing && existing.operationId !== op.operationId) {
+        throw new ForgeError(
+          'GRPO_TRANSITION_IN_PROGRESS',
+          `Another runtime transition (${existing.kind} → ${existing.targetCheckpointId}, op=${existing.operationId}) is already in progress or awaiting reconciliation.`,
+          409,
+        );
+      }
+      st.pendingOperationByWorkspace[key] = structuredClone(op);
+      st.stateSeq += 1;
+      this.saveState(st);
+      return { ...structuredClone(op), stateSeq: st.stateSeq };
+    });
   }
 
-  public clearPendingOperation(workspaceDir: string, actor = 'desktop-operator', detail = 'cleared', nowMs = Date.now()): void {
-    const key = normalizeWorkspaceKey(resolve(workspaceDir));
-    const st = this.loadState();
-    const prev = st.pendingOperationByWorkspace[key];
-    if (!prev) return;
-    delete st.pendingOperationByWorkspace[key];
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'adapter-runtime-reconciled',
-      actor,
-      subjectId: prev.targetCheckpointId,
-      detail,
-      at: new Date(nowMs).toISOString(),
+  public clearPendingOperation(
+    workspaceDir: string,
+    actor = 'desktop-operator',
+    detail = 'cleared',
+    nowMs = Date.now(),
+    expectedOperationId?: string,
+  ): void {
+    this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      const prev = st.pendingOperationByWorkspace[key];
+      if (!prev) return;
+      if (expectedOperationId && prev.operationId !== expectedOperationId) {
+        return;
+      }
+      delete st.pendingOperationByWorkspace[key];
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-reconciled',
+        actor,
+        subjectId: prev.targetCheckpointId,
+        detail,
+        at: new Date(nowMs).toISOString(),
+      });
+      this.saveState(st);
     });
-    this.saveState(st);
   }
 
-  public markTransitionIndeterminate(workspaceDir: string, actor: string, reason: string, nowMs = Date.now()): void {
-    const key = normalizeWorkspaceKey(resolve(workspaceDir));
-    const st = this.loadState();
-    const prev = st.activeBindingByWorkspace[key];
-    delete st.activeBindingByWorkspace[key];
-    const pending = st.pendingOperationByWorkspace[key];
-    if (pending) {
-      pending.phase = 'compensation-failed';
-      pending.lastError = reason;
-    }
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'adapter-runtime-indeterminate',
-      actor,
-      subjectId: prev?.checkpointId ?? pending?.targetCheckpointId ?? 'none',
-      detail: reason,
-      at: new Date(nowMs).toISOString(),
+  public markTransitionIndeterminate(
+    workspaceDir: string,
+    actor: string,
+    reason: string,
+    nowMs = Date.now(),
+    expectedOperationId?: string,
+  ): void {
+    this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      const pending = st.pendingOperationByWorkspace[key];
+      if (expectedOperationId && pending && pending.operationId !== expectedOperationId) {
+        return;
+      }
+      const prev = st.activeBindingByWorkspace[key];
+      delete st.activeBindingByWorkspace[key];
+      if (pending) {
+        pending.phase = 'compensation-failed';
+        pending.lastError = reason;
+      }
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-indeterminate',
+        actor,
+        subjectId: prev?.checkpointId ?? pending?.targetCheckpointId ?? 'none',
+        detail: reason,
+        at: new Date(nowMs).toISOString(),
+      });
+      this.saveState(st);
     });
-    this.saveState(st);
   }
 
   public completeReconciliation(
@@ -2494,22 +2793,48 @@ export class GrpoGymStore {
     binding: GrpoActiveRuntimeBinding,
     detail: string,
     nowMs = Date.now(),
+    expectedOperationId?: string,
+    expectedStateSeq?: number,
   ): GrpoActiveRuntimeBinding {
-    const key = normalizeWorkspaceKey(resolve(workspaceDir));
-    const st = this.loadState();
-    st.activeBindingByWorkspace[key] = structuredClone(binding);
-    delete st.pendingOperationByWorkspace[key];
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'adapter-runtime-reconciled',
-      actor,
-      subjectId: binding.checkpointId,
-      detail,
-      at: new Date(nowMs).toISOString(),
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      const pending = st.pendingOperationByWorkspace[key];
+      if (expectedOperationId && (!pending || pending.operationId !== expectedOperationId)) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Pending operation changed before reconciliation could commit (expected ${expectedOperationId}, current ${pending?.operationId ?? 'none'}).`,
+          409,
+        );
+      }
+      if (expectedStateSeq !== undefined && st.stateSeq !== expectedStateSeq) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Store revision changed before reconciliation could commit (expected seq ${expectedStateSeq}, current ${st.stateSeq}).`,
+          409,
+        );
+      }
+      if (st.activeCheckpointByWorkspace[key] !== binding.checkpointId) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Committed active checkpoint changed before reconciliation could commit (expected ${binding.checkpointId}, current ${st.activeCheckpointByWorkspace[key] ?? 'none'}).`,
+          409,
+        );
+      }
+      st.activeBindingByWorkspace[key] = structuredClone(binding);
+      delete st.pendingOperationByWorkspace[key];
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-reconciled',
+        actor,
+        subjectId: binding.checkpointId,
+        detail,
+        at: new Date(nowMs).toISOString(),
+      });
+      this.saveState(st);
+      return structuredClone(binding);
     });
-    this.saveState(st);
-    return structuredClone(binding);
   }
 
   public clearActiveBinding(workspaceDir: string, actor: string, reason: string, nowMs = Date.now()): void {
@@ -2628,46 +2953,68 @@ export class GrpoGymStore {
     securityGate: GrpoGymSecurityGateEvidence,
     nowMs: number,
     activeBinding?: GrpoActiveRuntimeBinding | null,
+    fencing?: { expectedOperationId?: string; expectedStateSeq?: number },
   ): GrpoGymCheckpoint {
-    const st = this.loadState();
-    const ckpt = st.checkpoints.find((c) => c.checkpointId === checkpointId);
-    if (!ckpt) {
-      throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${checkpointId}" not found.`, 404);
-    }
-    const at = new Date(nowMs).toISOString();
-    const key = normalizeWorkspaceKey(ckpt.workspaceDir);
-    const prevActiveId = st.activeCheckpointByWorkspace[key];
-    if (prevActiveId && prevActiveId !== ckpt.checkpointId) {
-      const prevCkpt = st.checkpoints.find((c) => c.checkpointId === prevActiveId);
-      if (prevCkpt && prevCkpt.status === 'promoted') {
-        prevCkpt.status = 'superseded';
+    return this.withStateLock(() => {
+      const st = this.loadState();
+      const ckpt = st.checkpoints.find((c) => c.checkpointId === checkpointId);
+      if (!ckpt) {
+        throw new ForgeError('GENERATION_NOT_FOUND', `Checkpoint "${checkpointId}" not found.`, 404);
       }
-    }
-    ckpt.status = 'promoted';
-    ckpt.evalGate = structuredClone(evalGate);
-    ckpt.securityGate = structuredClone(securityGate);
-    ckpt.promotedAt = at;
-    ckpt.promotedBy = actor;
-    st.activeCheckpointByWorkspace[key] = ckpt.checkpointId;
-    if (activeBinding !== undefined) {
-      if (activeBinding === null) {
-        delete st.activeBindingByWorkspace[key];
-      } else {
-        st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+      const at = new Date(nowMs).toISOString();
+      const key = normalizeWorkspaceKey(ckpt.workspaceDir);
+      if (fencing?.expectedOperationId !== undefined) {
+        const curOp = st.pendingOperationByWorkspace[key];
+        if (!curOp || curOp.operationId !== fencing.expectedOperationId) {
+          throw new ForgeError(
+            'FORGE_STALE_TRANSITION',
+            `Promotion transition ${fencing.expectedOperationId} was superseded before commit.`,
+            409,
+          );
+        }
       }
-    }
-    delete st.pendingOperationByWorkspace[key];
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'checkpoint-promoted',
-      actor,
-      subjectId: ckpt.checkpointId,
-      detail: `eval=${evalGate.evalReportId} sec=${securityGate.securityReportId} digest=${ckpt.adapterDigestSha256.slice(0, 12)}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
-      at,
+      if (fencing?.expectedStateSeq !== undefined && st.stateSeq !== fencing.expectedStateSeq) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Store stateSeq changed during promotion (expected ${fencing.expectedStateSeq}, got ${st.stateSeq}).`,
+          409,
+        );
+      }
+      const prevActiveId = st.activeCheckpointByWorkspace[key];
+      if (prevActiveId && prevActiveId !== ckpt.checkpointId) {
+        const prevCkpt = st.checkpoints.find((c) => c.checkpointId === prevActiveId);
+        if (prevCkpt && prevCkpt.status === 'promoted') {
+          prevCkpt.status = 'superseded';
+        }
+      }
+      ckpt.status = 'promoted';
+      ckpt.evalGate = structuredClone(evalGate);
+      ckpt.securityGate = structuredClone(securityGate);
+      ckpt.promotedAt = at;
+      ckpt.promotedBy = actor;
+      st.activeCheckpointByWorkspace[key] = ckpt.checkpointId;
+      if (activeBinding !== undefined) {
+        if (activeBinding === null) {
+          delete st.activeBindingByWorkspace[key];
+        } else {
+          st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+        }
+      }
+      if (!fencing?.expectedOperationId || st.pendingOperationByWorkspace[key]?.operationId === fencing.expectedOperationId) {
+        delete st.pendingOperationByWorkspace[key];
+      }
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'checkpoint-promoted',
+        actor,
+        subjectId: ckpt.checkpointId,
+        detail: `eval=${evalGate.evalReportId} sec=${securityGate.securityReportId} digest=${ckpt.adapterDigestSha256.slice(0, 12)}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
+        at,
+      });
+      this.saveState(st);
+      return structuredClone(ckpt);
     });
-    this.saveState(st);
-    return structuredClone(ckpt);
   }
 
   public rollbackToCheckpoint(
@@ -2676,66 +3023,88 @@ export class GrpoGymStore {
     reason: string,
     nowMs: number,
     activeBinding?: GrpoActiveRuntimeBinding | null,
+    fencing?: { expectedOperationId?: string; expectedStateSeq?: number },
   ): {
     activeCheckpointId: string;
     previousCheckpointId: string | null;
     checkpoint: GrpoGymCheckpoint;
   } {
-    const st = this.loadState();
-    const target = st.checkpoints.find((c) => c.checkpointId === targetCheckpointId);
-    if (!target) {
-      throw new ForgeError('GENERATION_NOT_FOUND', `Target checkpoint "${targetCheckpointId}" not found.`, 404);
-    }
-    if (!target.promotedAt) {
-      throw new ForgeError(
-        'FORGE_GENERATION_NOT_AUTHORIZED',
-        `Checkpoint "${targetCheckpointId}" was never promoted through Eval + Security Lab gates and cannot be rolled back to.`,
-        409,
-      );
-    }
-    const key = normalizeWorkspaceKey(target.workspaceDir);
-    const prevId = st.activeCheckpointByWorkspace[key] ?? null;
-    if (prevId === target.checkpointId) {
-      throw new ForgeError(
-        'FORGE_GENERATION_ALREADY_ACTIVE',
-        `Checkpoint "${targetCheckpointId}" is already active.`,
-        409,
-      );
-    }
-    const at = new Date(nowMs).toISOString();
-    if (prevId) {
-      const prev = st.checkpoints.find((c) => c.checkpointId === prevId);
-      if (prev) {
-        prev.status = 'rolled-back';
-        prev.rolledBackAt = at;
-        prev.rolledBackBy = actor;
+    return this.withStateLock(() => {
+      const st = this.loadState();
+      const target = st.checkpoints.find((c) => c.checkpointId === targetCheckpointId);
+      if (!target) {
+        throw new ForgeError('GENERATION_NOT_FOUND', `Target checkpoint "${targetCheckpointId}" not found.`, 404);
       }
-    }
-    target.status = 'promoted';
-    st.activeCheckpointByWorkspace[key] = target.checkpointId;
-    if (activeBinding !== undefined) {
-      if (activeBinding === null) {
-        delete st.activeBindingByWorkspace[key];
-      } else {
-        st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+      if (!target.promotedAt) {
+        throw new ForgeError(
+          'FORGE_GENERATION_NOT_AUTHORIZED',
+          `Checkpoint "${targetCheckpointId}" was never promoted through Eval + Security Lab gates and cannot be rolled back to.`,
+          409,
+        );
       }
-    }
-    delete st.pendingOperationByWorkspace[key];
-    st.stateSeq += 1;
-    st.lineage.push({
-      seq: st.stateSeq,
-      action: 'checkpoint-rolled-back',
-      actor,
-      subjectId: target.checkpointId,
-      detail: `from=${prevId ?? 'none'} reason=${reason}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
-      at,
+      const key = normalizeWorkspaceKey(target.workspaceDir);
+      if (fencing?.expectedOperationId !== undefined) {
+        const curOp = st.pendingOperationByWorkspace[key];
+        if (!curOp || curOp.operationId !== fencing.expectedOperationId) {
+          throw new ForgeError(
+            'FORGE_STALE_TRANSITION',
+            `Rollback transition ${fencing.expectedOperationId} was superseded before commit.`,
+            409,
+          );
+        }
+      }
+      if (fencing?.expectedStateSeq !== undefined && st.stateSeq !== fencing.expectedStateSeq) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Store stateSeq changed during rollback (expected ${fencing.expectedStateSeq}, got ${st.stateSeq}).`,
+          409,
+        );
+      }
+      const prevId = st.activeCheckpointByWorkspace[key] ?? null;
+      if (prevId === target.checkpointId) {
+        throw new ForgeError(
+          'FORGE_GENERATION_ALREADY_ACTIVE',
+          `Checkpoint "${targetCheckpointId}" is already active.`,
+          409,
+        );
+      }
+      const at = new Date(nowMs).toISOString();
+      if (prevId) {
+        const prev = st.checkpoints.find((c) => c.checkpointId === prevId);
+        if (prev) {
+          prev.status = 'rolled-back';
+          prev.rolledBackAt = at;
+          prev.rolledBackBy = actor;
+        }
+      }
+      target.status = 'promoted';
+      st.activeCheckpointByWorkspace[key] = target.checkpointId;
+      if (activeBinding !== undefined) {
+        if (activeBinding === null) {
+          delete st.activeBindingByWorkspace[key];
+        } else {
+          st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+        }
+      }
+      if (!fencing?.expectedOperationId || st.pendingOperationByWorkspace[key]?.operationId === fencing.expectedOperationId) {
+        delete st.pendingOperationByWorkspace[key];
+      }
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'checkpoint-rolled-back',
+        actor,
+        subjectId: target.checkpointId,
+        detail: `from=${prevId ?? 'none'} reason=${reason}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
+        at,
+      });
+      this.saveState(st);
+      return {
+        activeCheckpointId: target.checkpointId,
+        previousCheckpointId: prevId,
+        checkpoint: structuredClone(target),
+      };
     });
-    this.saveState(st);
-    return {
-      activeCheckpointId: target.checkpointId,
-      previousCheckpointId: prevId,
-      checkpoint: structuredClone(target),
-    };
   }
 
   public clearForTests(): void {

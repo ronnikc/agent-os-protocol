@@ -57,6 +57,13 @@ export const FORGE_GRPO_VERIFIERS: readonly ForgeGrpoVerifierSpec[] = [
     description:
       'expectedAssertions[0] is a JSON spec { kind: "lean4" | "z3", template, theorems?, expect?, timeoutMs? } whose template holds one {{completion}}. The completion is substituted and checked by the FormalInvariantVerifier (Lean #print axioms with standard axioms only, or exactly one z3 result); reward 1 only when the required check passed.',
   },
+  {
+    id: 'repo-patch-test',
+    kind: 'completion',
+    executesCode: true,
+    description:
+      'expectedAssertions[0] is a JSON spec { verificationCommand: string[], files: Record<string,string>, timeoutMs?: number }. Applies === FILE: <path> === edits from each sampled completion inside a fresh isolated temporary fork containing the pinned files and executes verificationCommand with stripped env; reward 1 only when valid changed edits pass with exit code 0.',
+  },
   { id: 'command-exit-zero', kind: 'provenance', description: 'A loop test command exited 0 in the verified workspace.' },
   { id: 'gate-skill-pass', kind: 'provenance', description: 'A loop gate skill script exited 0 in the verified workspace.' },
   { id: 'assertion-expr-exit-zero', kind: 'provenance', description: 'A loop assertion expression exited 0 in the verified workspace.' },
@@ -89,6 +96,47 @@ export function isGrpoCompletionVerifier(id: unknown): boolean {
 }
 
 const MAX_ARG_CHARS = 64 * 1024;
+export const REPO_PATCH_ALLOWED_TEST_BINS: ReadonlySet<string> = new Set([
+  'node',
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'pytest',
+  'python',
+  'python3',
+  'go',
+  'cargo',
+  'vitest',
+  'jest',
+  'tsx',
+]);
+const REPO_PATCH_SENSITIVE_NAME_RE = /^(?:\.env(?:\..+)?|credentials\.json|secrets\.json|.*\.pem|.*\.key|.*\.p12|.*vault.*\.json)$/i;
+
+export function isSafeRepoPatchRelPath(rawRel: string): boolean {
+  const rel = rawRel.trim().replace(/\\/g, '/');
+  if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.includes('\0')) return false;
+  const parts = rel.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) return false;
+  if (parts[0] === '.git') return false;
+  const base = parts[parts.length - 1] ?? '';
+  if (REPO_PATCH_SENSITIVE_NAME_RE.test(base)) return false;
+  return true;
+}
+
+export function repoPatchCommandError(command: unknown): string | null {
+  if (!Array.isArray(command) || command.length === 0 || !command.every((c) => typeof c === 'string' && c.trim().length > 0)) {
+    return 'repo-patch-test verificationCommand must be a non-empty array of strings';
+  }
+  const bin = command[0]!.trim().toLowerCase();
+  if (!REPO_PATCH_ALLOWED_TEST_BINS.has(bin)) {
+    return `repo-patch-test executable '${command[0]!.slice(0, 40)}' is not in the allowlisted test runners`;
+  }
+  if (command.slice(1).some((a) => a.includes('\0') || /[;&|`$<>]/.test(a))) {
+    return 'repo-patch-test verificationCommand arguments must not contain shell metacharacters';
+  }
+  return null;
+}
 
 /**
  * Compile-time check of a completion verifier's arguments (the worker re-validates with the
@@ -127,6 +175,31 @@ export function grpoVerifierArgsError(verifierId: string, assertions: readonly s
     if (extra) return `formal-invariant spec has an unknown field '${extra.slice(0, 40)}'`;
     if (o.kind !== 'lean4' && o.kind !== 'z3') return "formal-invariant kind must be 'lean4' or 'z3'";
     if (typeof o.template !== 'string' || o.template.split('{{completion}}').length !== 2) return 'formal-invariant template needs exactly one {{completion}} placeholder';
+  }
+  if (verifierId === 'repo-patch-test') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(arg);
+    } catch {
+      return 'repo-patch-test argument is not valid JSON';
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'repo-patch-test argument must be a JSON object';
+    const o = parsed as Record<string, unknown>;
+    const allowed = ['verificationCommand', 'files', 'timeoutMs'];
+    const extra = Object.keys(o).find((k) => !allowed.includes(k));
+    if (extra) return `repo-patch-test spec has an unknown field '${extra.slice(0, 40)}'`;
+    const cmdErr = repoPatchCommandError(o.verificationCommand);
+    if (cmdErr) return cmdErr;
+    if (!o.files || typeof o.files !== 'object' || Array.isArray(o.files)) return 'repo-patch-test spec needs a pinned files object';
+    const entries = Object.entries(o.files as Record<string, unknown>);
+    if (entries.length === 0 || entries.length > 64) return 'repo-patch-test spec needs between 1 and 64 pinned files';
+    for (const [rel, body] of entries) {
+      if (!isSafeRepoPatchRelPath(rel)) return `repo-patch-test pinned file path '${rel.slice(0, 60)}' is unsafe`;
+      if (typeof body !== 'string') return `repo-patch-test pinned file '${rel.slice(0, 60)}' must be a string`;
+    }
+    if (o.timeoutMs !== undefined && (typeof o.timeoutMs !== 'number' || !Number.isFinite(o.timeoutMs) || o.timeoutMs < 1000 || o.timeoutMs > 30000)) {
+      return 'repo-patch-test timeoutMs must be between 1000 and 30000';
+    }
   }
   if (verifierId === 'smt-unsat') {
     if (arg.split('{{completion}}').length !== 2) return 'smt-unsat template needs exactly one {{completion}} placeholder';

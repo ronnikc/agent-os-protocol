@@ -696,7 +696,10 @@ process.exit(5);
 
     // ------------------------------------------------------------------------------------------
     await check('GRPO verifier registry: completion verifiers only, args validated, provenance rows refused with 409', () => {
-      assert.deepEqual([...FORGE_GRPO_COMPLETION_VERIFIER_IDS].sort(), ['exact-answer', 'formal-invariant', 'json-schema', 'python-unit-tests', 'regex-full-match', 'smt-unsat']);
+      assert.deepEqual([...FORGE_GRPO_COMPLETION_VERIFIER_IDS].sort(), ['exact-answer', 'formal-invariant', 'json-schema', 'python-unit-tests', 'regex-full-match', 'repo-patch-test', 'smt-unsat']);
+      assert.equal(grpoVerifierArgsError('repo-patch-test', [JSON.stringify({ verificationCommand: ['node', 'check.test.js'], files: { 'check.test.js': 'process.exit(1);\n' }, timeoutMs: 5000 })]), null);
+      assert.match(grpoVerifierArgsError('repo-patch-test', [JSON.stringify({ verificationCommand: ['sh', '-c', 'echo hi'], files: { 'a.js': '1' } })]) ?? '', /not in the allowlisted/);
+      assert.match(grpoVerifierArgsError('repo-patch-test', [JSON.stringify({ verificationCommand: ['node', 'a.js'], files: { '../escape.js': '1' } })]) ?? '', /unsafe/);
       assert.equal(getGrpoVerifierSpec('formal-invariant')?.scoredByPanelBridge, true);
       assert.equal(grpoVerifierArgsError('formal-invariant', [JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert {{completion}})(check-sat)' })]), null);
       assert.match(grpoVerifierArgsError('formal-invariant', ['{nope']) ?? '', /not valid JSON/);

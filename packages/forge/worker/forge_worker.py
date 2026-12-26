@@ -414,10 +414,22 @@ def _validate_messages(messages: Any, lineno: int) -> List[Dict[str, str]]:
 
 # Verifiers that score a sampled completion inside this worker. Must match
 # FORGE_GRPO_COMPLETION_VERIFIER_IDS in packages/forge/src/grpo-verifiers.ts.
-GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant")
+GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant", "repo-patch-test")
 # Scored by the Panel's FormalInvariantVerifier over the per-run loopback bridge (verifier_policy.formal_bridge).
 BRIDGE_SCORED_VERIFIERS = ("formal-invariant",)
 FORMAL_SPEC_KEYS = ("kind", "template", "theorems", "expect", "timeoutMs")
+REPO_PATCH_SPEC_KEYS = ("verificationCommand", "files", "timeoutMs")
+REPO_PATCH_ALLOWED_BINS = frozenset({
+    "node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "go", "cargo", "vitest", "jest", "tsx",
+})
+REPO_PATCH_SENSITIVE_RE = re.compile(
+    r"^(?:\.env(?:\..+)?|credentials\.json|secrets\.json|.*\.pem|.*\.key|.*\.p12|.*vault.*\.json)$",
+    re.IGNORECASE,
+)
+REPO_PATCH_FILE_BLOCK_RE = re.compile(
+    r"===\s*FILE:\s*([^\r\n]+?)\s*===\r?\n([\s\S]*?)\r?\n===\s*END FILE\s*==="
+)
+REPO_PATCH_SHELL_META_RE = re.compile(r"[;&|`$<>\x00]")
 # Workspace / provenance verifiers (loop criteria, CI checks): they record how an outcome was
 # verified when it was captured but cannot score a new completion here, so GRPO refuses them.
 GRPO_PROVENANCE_VERIFIERS = (
@@ -437,6 +449,48 @@ SMT_PLACEHOLDER = "{{completion}}"
 MAX_VERIFIER_ASSERTION_CHARS = 64 * 1024
 DEFAULT_UNIT_TEST_TIMEOUT_S = 10
 DEFAULT_SMT_TIMEOUT_S = 10
+
+
+def _is_safe_repo_patch_rel_path(raw_rel: str) -> bool:
+    rel = str(raw_rel or "").strip().replace("\\", "/")
+    if not rel or rel.startswith("/") or "\x00" in rel or re.match(r"^[A-Za-z]:", rel):
+        return False
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    if parts[0] == ".git":
+        return False
+    if REPO_PATCH_SENSITIVE_RE.match(parts[-1]):
+        return False
+    return True
+
+
+def _validate_repo_patch_spec(arg: str, lineno: int) -> Dict[str, Any]:
+    try:
+        spec = json.loads(arg)
+    except ValueError as exc:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test spec is not JSON ({exc})") from exc
+    if not isinstance(spec, dict) or any(k not in REPO_PATCH_SPEC_KEYS for k in spec):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test spec must be an object with keys {', '.join(REPO_PATCH_SPEC_KEYS)}")
+    cmd = spec.get("verificationCommand")
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) and c.strip() for c in cmd):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test verificationCommand must be a non-empty string list")
+    if cmd[0].strip().lower() not in REPO_PATCH_ALLOWED_BINS:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test executable {cmd[0]!r} is not allowlisted")
+    if any(REPO_PATCH_SHELL_META_RE.search(a) for a in cmd[1:]):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test arguments must not contain shell metacharacters")
+    files = spec.get("files")
+    if not isinstance(files, dict) or not files or len(files) > 64:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test files must contain 1..64 pinned files")
+    for rel, content in files.items():
+        if not isinstance(rel, str) or not _is_safe_repo_patch_rel_path(rel):
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test pinned path {rel!r} is unsafe")
+        if not isinstance(content, str):
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test file content for {rel!r} must be a string")
+    timeout_ms = spec.get("timeoutMs", 15000)
+    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)) or not (1000 <= float(timeout_ms) <= 30000):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test timeoutMs must be between 1000 and 30000")
+    return spec
 
 
 def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) -> None:
@@ -479,6 +533,8 @@ def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) 
         template = spec.get("template")
         if not isinstance(template, str) or template.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: formal-invariant template needs exactly one {SMT_PLACEHOLDER} placeholder")
+    elif verifier_id == "repo-patch-test":
+        _validate_repo_patch_spec(arg, lineno)
     elif verifier_id == "smt-unsat":
         if arg.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one {SMT_PLACEHOLDER} placeholder")
@@ -2118,6 +2174,118 @@ class VerifierRuntime:
             raise WorkerError("verifier_unavailable", "formal reward bridge returned no valid reward")
         return float(reward)
 
+    def run_repo_patch_test(self, completion: str, spec_raw: str) -> float:
+        """Scores a sampled repository-patch completion inside a fresh isolated temporary fork.
+
+        Materializes the pinned baseline files from ``spec['files']``, parses and applies
+        ``=== FILE: <relpath> === ... === END FILE ===`` edits strictly inside the temp fork,
+        requires at least one changed file with zero rejected/traversal paths, and executes the
+        allowlisted ``verificationCommand`` with a stripped secret-free environment and timeout.
+        Plain text answers, failing edits, path-escape attempts, and unchanged submissions score 0.0.
+        """
+        import hashlib  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        try:
+            spec = _validate_repo_patch_spec(spec_raw, 1)
+        except WorkerError:
+            return 0.0
+        cmd: List[str] = [str(c) for c in spec["verificationCommand"]]
+        files: Dict[str, str] = spec["files"]
+        timeout_s = max(1.0, min(30.0, float(spec.get("timeoutMs", 15000)) / 1000.0))
+
+        raw_bin = cmd[0].strip()
+        bin_lower = raw_bin.lower()
+        if bin_lower in ("python", "python3"):
+            resolved_bin = sys.executable
+        else:
+            resolved_bin = shutil.which(raw_bin) or ""
+        if not resolved_bin:
+            return 0.0
+
+        fork_dir = tempfile.mkdtemp(prefix="forge-grpo-repo-")
+        try:
+            fork_real = os.path.realpath(fork_dir)
+            baseline_digests: Dict[str, str] = {}
+            for rel, content in files.items():
+                norm_rel = rel.strip().replace("\\", "/")
+                target_path = os.path.realpath(os.path.join(fork_real, *norm_rel.split("/")))
+                if os.path.commonpath([fork_real, target_path]) != fork_real or target_path == fork_real:
+                    return 0.0
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                with open(target_path, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(content)
+                baseline_digests[norm_rel] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+            applied_changed = 0
+            applied_total = 0
+            for match in REPO_PATCH_FILE_BLOCK_RE.finditer(completion):
+                raw_rel = (match.group(1) or "").strip().replace("\\", "/")
+                body = match.group(2) or ""
+                if not _is_safe_repo_patch_rel_path(raw_rel):
+                    return 0.0
+                parts = raw_rel.split("/")
+                cursor = fork_real
+                for part in parts:
+                    cursor = os.path.join(cursor, part)
+                    if os.path.islink(cursor):
+                        return 0.0
+                target_path = os.path.realpath(os.path.join(fork_real, *parts))
+                if os.path.commonpath([fork_real, target_path]) != fork_real or target_path == fork_real:
+                    return 0.0
+                prev_digest = None
+                if os.path.isfile(target_path):
+                    with open(target_path, "rb") as fh:
+                        prev_digest = hashlib.sha256(fh.read()).hexdigest()
+                new_digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                with open(target_path, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(body)
+                applied_total += 1
+                if new_digest != prev_digest and new_digest != baseline_digests.get(raw_rel):
+                    applied_changed += 1
+
+            # Plain text, missing FILE blocks, or unchanged file submissions must never score > 0!
+            if applied_total == 0 or applied_changed == 0:
+                return 0.0
+
+            safe_env: Dict[str, str] = {"CI": "1"}
+            for key in ("PATH", "Path", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "SystemRoot", "COMSPEC", "ComSpec", "LANG"):
+                val = os.environ.get(key)
+                if val is not None:
+                    safe_env[key] = val
+
+            popen_kw: Dict[str, Any] = {
+                "cwd": fork_real,
+                "env": safe_env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+            }
+            if os.name == "posix":
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen([resolved_bin] + cmd[1:], **popen_kw)  # noqa: S603
+            try:
+                proc.communicate(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                else:
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+                return 0.0
+            return 1.0 if proc.returncode == 0 else 0.0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0.0
+        finally:
+            shutil.rmtree(fork_dir, ignore_errors=True)
+
     def score(self, verifier_id: str, completion: Any, assertions: List[str]) -> float:
         text = completion_text(completion)
         if not isinstance(assertions, list) or len(assertions) != 1 or not isinstance(assertions[0], str):
@@ -2135,6 +2303,8 @@ class VerifierRuntime:
             return self.run_smt_unsat(text, arg)
         if verifier_id == "formal-invariant":
             return self.run_formal_invariant(text, arg)
+        if verifier_id == "repo-patch-test":
+            return self.run_repo_patch_test(text, arg)
         raise WorkerError("dataset_error", f"unknown GRPO verifier {verifier_id!r}")
 
 

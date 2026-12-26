@@ -315,8 +315,8 @@ export function GrpoGymPanel({
               taskId: 'studio-task-1',
               taskKind,
               prompt: taskPrompt.trim(),
-              verifierId,
-              expectedAssertions: [expectedAssertion.trim() || '42'],
+              verifierId: taskKind === 'repo-patch' ? 'repo-patch-test' : verifierId,
+              expectedAssertions: taskKind === 'repo-patch' ? [] : [expectedAssertion.trim() || '42'],
               ...(parsedCmd ? { verificationCommand: parsedCmd } : {}),
             },
           ],
@@ -645,10 +645,17 @@ export function GrpoGymPanel({
               onChange={(e) => {
                 const next = e.target.value === 'repo-patch' ? 'repo-patch' : 'text';
                 setTaskKind(next);
-                if (next === 'repo-patch' && taskPrompt === 'Compute 6 * 7 and output only the integer result.') {
-                  setTaskPrompt('Fix check.test.js by returning === FILE: check.test.js === ... === END FILE === edits.');
-                } else if (next === 'text' && taskPrompt.includes('=== FILE:')) {
-                  setTaskPrompt('Compute 6 * 7 and output only the integer result.');
+                if (next === 'repo-patch') {
+                  setVerifierId('repo-patch-test');
+                  if (taskPrompt === 'Compute 6 * 7 and output only the integer result.') {
+                    setTaskPrompt('Fix check.test.js by returning === FILE: check.test.js === ... === END FILE === edits.');
+                  }
+                } else {
+                  setVerifierId('exact-answer');
+                  if (taskPrompt.includes('=== FILE:')) {
+                    setTaskPrompt('Compute 6 * 7 and output only the integer result.');
+                  }
+                  if (!expectedAssertion.trim()) setExpectedAssertion('42');
                 }
               }}
             >
@@ -662,38 +669,55 @@ export function GrpoGymPanel({
           </label>
           <label className="space-y-1">
             <span>Executable Verifier</span>
-            <select className="wb-input w-full" value={verifierId} onChange={(e) => setVerifierId(e.target.value)}>
-              <option value="exact-answer">exact-answer</option>
-              <option value="regex-full-match">regex-full-match</option>
-              <option value="json-schema">json-schema</option>
-              <option value="python-unit-tests">python-unit-tests</option>
-            </select>
+            {taskKind === 'repo-patch' ? (
+              <input
+                className="wb-input w-full font-mono"
+                data-testid="grpo-verifier-select"
+                value="repo-patch-test"
+                readOnly
+                aria-label="Repository patch verifier"
+              />
+            ) : (
+              <select className="wb-input w-full" data-testid="grpo-verifier-select" value={verifierId} onChange={(e) => setVerifierId(e.target.value)}>
+                <option value="exact-answer">exact-answer</option>
+                <option value="regex-full-match">regex-full-match</option>
+                <option value="json-schema">json-schema</option>
+                <option value="python-unit-tests">python-unit-tests</option>
+              </select>
+            )}
           </label>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="space-y-1">
-            <span>Expected Assertion</span>
-            <input className="wb-input w-full" value={expectedAssertion} onChange={(e) => setExpectedAssertion(e.target.value)} />
-          </label>
           {taskKind === 'repo-patch' ? (
-            <label className="space-y-1">
-              <span>Fork Verification Command (Allowlisted, Run Independently)</span>
-              <input
-                className="wb-input w-full font-mono"
-                data-testid="grpo-verification-command-input"
-                value={verificationCommand}
-                onChange={(e) => setVerificationCommand(e.target.value)}
-                placeholder="node check.test.js"
-              />
-            </label>
+            <>
+              <label className="space-y-1">
+                <span>Fork Verification Command (Allowlisted, Run in Pre-Training &amp; Python GRPO Worker)</span>
+                <input
+                  className="wb-input w-full font-mono"
+                  data-testid="grpo-verification-command-input"
+                  value={verificationCommand}
+                  onChange={(e) => setVerificationCommand(e.target.value)}
+                  placeholder="node check.test.js"
+                />
+              </label>
+              <div className="flex items-end pb-1 wb-muted text-[11px]">
+                Pinned workspace files + verification command are compiled into <code>repo-patch-test</code> so Python GRPO training rewards the exact same fork test as pre-training rollouts.
+              </div>
+            </>
           ) : (
-            <div className="flex items-end pb-1 wb-muted text-[11px]">
-              Server canonical held-out suite:{' '}
-              <code className="ml-1">
-                {data?.canonicalHeldOutSuite?.suiteId ?? 'forge-heldout-canonical/v2'}
-                {data?.canonicalHeldOutSuite ? ` (${data.canonicalHeldOutSuite.suiteDigestSha256.slice(0, 10)})` : ''}
-              </code>
-            </div>
+            <>
+              <label className="space-y-1">
+                <span>Expected Assertion</span>
+                <input className="wb-input w-full" value={expectedAssertion} onChange={(e) => setExpectedAssertion(e.target.value)} />
+              </label>
+              <div className="flex items-end pb-1 wb-muted text-[11px]">
+                Server canonical held-out suite:{' '}
+                <code className="ml-1">
+                  {data?.canonicalHeldOutSuite?.suiteId ?? 'forge-heldout-canonical/v2'}
+                  {data?.canonicalHeldOutSuite ? ` (${data.canonicalHeldOutSuite.suiteDigestSha256.slice(0, 10)})` : ''}
+                </code>
+              </div>
+            </>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
