@@ -100,29 +100,73 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         env:
-          # Optional drop-in macOS Developer ID & Notarization secrets (zero-cost ad-hoc used when unset)
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Optional drop-in Windows signing secrets (pluggable publisher cert/signtool when configured; SignPath declined)
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY }}
+          # Signing secrets are STRICTLY gated on inputs.dry_run == false so dry-run builds
+          # never execute live Apple notarization, Windows Authenticode, or updater signing.
+          APPLE_CERTIFICATE: ${{ inputs.dry_run == false && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ inputs.dry_run == false && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ inputs.dry_run == false && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ inputs.dry_run == false && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ inputs.dry_run == false && secrets.APPLE_APP_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.dry_run == false && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_API_KEY: ${{ inputs.dry_run == false && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_ISSUER: ${{ inputs.dry_run == false && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY_PATH: ${{ inputs.dry_run == false && secrets.APPLE_API_KEY_PATH || '' }}
+          # Optional drop-in Windows Authenticode signing inputs (SignPath declined; pluggable publisher-cert/custom signtool)
+          WINDOWS_SIGNING_PROVIDER: ${{ inputs.dry_run == false && (vars.WINDOWS_SIGNING_PROVIDER || 'none') || 'none' }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+          WINDOWS_EXPECTED_PUBLISHER: ${{ vars.WINDOWS_EXPECTED_PUBLISHER }}
+          WINDOWS_EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_EXPECTED_THUMBPRINT }}
+          WINDOWS_CERT_PFX_BASE64: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_PFX_BASE64 || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_PASSWORD || '' }}
+          WINDOWS_CERT_SHA1: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_SHA1 || '' }}
+          WINDOWS_CERT_SUBJECT: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_SUBJECT || '' }}
+          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_CSP || '' }}
+          WINDOWS_CUSTOM_SIGN_COMMAND: ${{ inputs.dry_run == false && secrets.WINDOWS_CUSTOM_SIGN_COMMAND || '' }}
+          WINDOWS_CUSTOM_SIGN_ARGV_JSON: ${{ inputs.dry_run == false && secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY || '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
           # Required for headless Linux AppImage bundling on Ubuntu 24.04 GitHub Actions runners
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
-          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          set -euo pipefail
+          # Refuse non-dry-run manual workflow_dispatch from non-main feature branches
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Non-dry-run workflow_dispatch is only permitted from main or tag-driven publish-sdk.yml." >&2
+            exit 1
           fi
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+          if [ "$DRY_RUN" = "true" ] || [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+          fi
+          if [ "$DRY_RUN" = "true" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             unset TAURI_SIGNING_PRIVATE_KEY
           fi
-          if [ "${{ matrix.os }}" = "macos-latest" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
+          if [ "${{ matrix.os }}" = "windows-latest" ] && [ "${WINDOWS_SIGNING_PROVIDER:-none}" != "none" ] && [ "$DRY_RUN" != "true" ]; then
+            # 1) Pre-package Authenticode signing of bundled Node 22 sidecar PE binary
+            pwsh -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release/sign-windows-authenticode.ps1 \
+              -Provider "${WINDOWS_SIGNING_PROVIDER}" \
+              -Targets "src-tauri/binaries/agent-os-node-*.exe" \
+              -ReportPath "../../signing-reports/signing-verification-windows-sidecar.json" \
+              -RequireSigning
+            # 2) Build & package with Tauri v2 bundle.windows.signCommand so BOTH owned agent-os-desktop.exe
+            #    (BEFORE packaging into MSI/NSIS) AND final .msi / -setup.exe installers are Authenticode-signed
+            #    prior to any Tauri updater signature generation. Use resolved absolute paths so Tauri's internal CWD
+            #    (apps/desktop/src-tauri) always locates the exact signing wrapper and report output.
+            SIGN_CFG=$(node -e '
+              const path = require("node:path");
+              const script = path.resolve("../../scripts/release/sign-windows-authenticode.ps1").replace(/\\/g, "/");
+              const report = path.resolve("../../signing-reports/tauri-sign-hook.json").replace(/\\/g, "/");
+              const cmd = `pwsh -NoProfile -ExecutionPolicy Bypass -File "${script}" -Targets %1 -ReportPath "${report}" -RequireSigning`;
+              process.stdout.write(JSON.stringify({ bundle: { windows: { signCommand: cmd } } }));
+            ')
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$SIGN_CFG"
+          elif [ "${{ matrix.os }}" = "macos-latest" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
             # Build .app first so ad-hoc signing applies BEFORE packaging into the .dmg
             npx tauri build --target ${{ matrix.target }} --bundles app
-            APP_BUNDLE=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+            APP_BUNDLE=""
+            while IFS= read -r -d '' candidate; do APP_BUNDLE="$candidate"; break; done < <(find "src-tauri/target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' -print0)
             if [ -z "$APP_BUNDLE" ]; then
               echo "ERROR: built macOS .app bundle not found" >&2
               exit 1
@@ -176,7 +220,110 @@ jobs:
             echo "Created DMG containing the ad-hoc-signed app (DMG itself unsigned, not notarized): $DMG_OUT"
           else
             npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            # Tauri v2 signs, notarizes & staples the .app bundle, but NOT the outer .dmg wrapper.
+            # When Developer ID signing is active on a non-dry-run macOS release, sign, notarize & staple the .dmg too.
+            if [ "${{ matrix.os }}" = "macos-latest" ] && [ -n "${APPLE_CERTIFICATE:-}" ] && [ "$DRY_RUN" != "true" ]; then
+              DMG_OUT=""
+              while IFS= read -r -d '' candidate; do DMG_OUT="$candidate"; break; done < <(find "src-tauri/target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print0)
+              if [ -z "$DMG_OUT" ]; then
+                echo "ERROR: built macOS .dmg not found for Developer ID signing/notarization" >&2
+                exit 1
+              fi
+              TMP_DIR=$(mktemp -d)
+              KC_PATH="$TMP_DIR/aos-dmg-sign.keychain-db"
+              KC_PASS=$(openssl rand -hex 24)
+              cleanup_kc() {
+                security delete-keychain "$KC_PATH" >/dev/null 2>&1 || true
+                rm -rf "$TMP_DIR"
+              }
+              trap cleanup_kc EXIT
+              echo "$APPLE_CERTIFICATE" | base64 --decode > "$TMP_DIR/cert.p12"
+              security create-keychain -p "$KC_PASS" "$KC_PATH"
+              security set-keychain-settings -lut 21600 "$KC_PATH"
+              security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+              security import "$TMP_DIR/cert.p12" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KC_PATH"
+              security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+              security list-keychains -d user -s "$KC_PATH" $(security list-keychains -d user | tr -d '"')
+              codesign --force --timestamp --keychain "$KC_PATH" --sign "${APPLE_SIGNING_IDENTITY}" "$DMG_OUT"
+              if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+                xcrun notarytool submit "$DMG_OUT" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait
+              else
+                xcrun notarytool submit "$DMG_OUT" --apple-id "${APPLE_ID}" --password "${APPLE_PASSWORD}" --team-id "${APPLE_TEAM_ID}" --wait
+              fi
+              xcrun stapler staple "$DMG_OUT"
+              echo "Developer ID signed, notarized & stapled outer DMG: $DMG_OUT"
+            fi
           fi
+
+      - name: Cryptographically verify Windows PE, sidecar & installers (E47-07)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PROVIDER: ${{ inputs.dry_run == false && (vars.WINDOWS_SIGNING_PROVIDER || 'none') || 'none' }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+          WINDOWS_EXPECTED_PUBLISHER: ${{ vars.WINDOWS_EXPECTED_PUBLISHER }}
+          WINDOWS_EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_EXPECTED_THUMBPRINT }}
+          WINDOWS_CERT_CSP: ${{ inputs.dry_run == false && secrets.WINDOWS_CERT_CSP || '' }}
+          AGENT_OS_REQUIRE_RELEASE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
+          AGENT_OS_REQUIRE_WINDOWS_SIGNING: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          New-Item -ItemType Directory -Path signing-reports -Force | Out-Null
+          $allBinaries = @(
+            'apps/desktop/src-tauri/target/${{ matrix.target }}/release/agent-os-desktop.exe',
+            'apps/desktop/src-tauri/binaries/agent-os-node-*.exe',
+            'apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi',
+            'apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe'
+          )
+          $params = @{
+            Provider          = $env:WINDOWS_SIGNING_PROVIDER
+            VerifyOnlyTargets = $allBinaries
+            ReportPath        = 'signing-reports/signing-verification-windows-x64.json'
+          }
+          if ($env:DRY_RUN -eq 'true') { $params['DryRun'] = $true }
+          if (($env:AGENT_OS_REQUIRE_RELEASE_SIGNING -eq 'true' -or $env:AGENT_OS_REQUIRE_WINDOWS_SIGNING -eq 'true') -and $env:DRY_RUN -ne 'true') {
+            $params['RequireSigning'] = $true
+          }
+          # Direct in-process splatted invocation preserves [string[]] arrays without pwsh -File positional misbinding
+          & ./scripts/release/sign-windows-authenticode.ps1 @params
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cryptographically verify macOS Developer ID, notarization & stapling (E47-07)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          REQUIRE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing-reports
+          ARCH="x64"
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then ARCH="arm64"; fi
+          APP_BUNDLE=""
+          while IFS= read -r -d '' candidate; do APP_BUNDLE="$candidate"; break; done < <(find "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' -print0 2>/dev/null || true)
+          DMG_FILE=""
+          while IFS= read -r -d '' candidate; do DMG_FILE="$candidate"; break; done < <(find "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print0 2>/dev/null || true)
+          DEV_ID_EXPECTED="false"
+          if [ "$HAS_APPLE_CERTIFICATE" = "true" ] && [ "$DRY_RUN" != "true" ]; then DEV_ID_EXPECTED="true"; fi
+          REQ_FLAG="false"
+          if [ "$REQUIRE_SIGNING" = "true" ] && [ "$DRY_RUN" != "true" ]; then REQ_FLAG="true"; fi
+          bash scripts/release/verify-macos-signing.sh \
+            --app "$APP_BUNDLE" \
+            --dmg "$DMG_FILE" \
+            --arch "$ARCH" \
+            --developer-id-expected "$DEV_ID_EXPECTED" \
+            --require-signing "$REQ_FLAG" \
+            --report "signing-reports/signing-verification-macos-${ARCH}.json"
+
+      - name: Upload per-target signing verification report
+        if: matrix.os == 'windows-latest' || matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-signing-report-${{ matrix.target }}
+          path: signing-reports/signing-verification-*.json
+          if-no-files-found: error
+          overwrite: true
 
       - name: Collect installer artifacts
         shell: bash
@@ -214,28 +361,77 @@ jobs:
           path: collected-artifacts
           merge-multiple: true
 
-      # Signing keys are optional drop-ins (ad-hoc macOS signing and an unsigned latest.json are used
-      # without them), so their absence is reported loudly instead of passing silently. Set the
-      # repository variable AGENT_OS_REQUIRE_RELEASE_SIGNING=true to make a missing key fail a real
-      # (non-dry-run) release.
+      - name: Download per-target signing verification reports (kept outside collected-artifacts)
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-signing-report-*
+          path: signing-reports
+          merge-multiple: true
+
+      # Signing keys are optional drop-ins (ad-hoc macOS signing, optional unsigned Windows, and an
+      # unsigned latest.json are used without them), so their absence AND actual post-signing
+      # cryptographic verification results are reported loudly. Set AGENT_OS_REQUIRE_RELEASE_SIGNING=true
+      # to make any missing key OR failed cryptographic verification fail a real (non-dry-run) release.
       - name: Report release signing status
         env:
           HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          WINDOWS_SIGNING_PROVIDER: ${{ vars.WINDOWS_SIGNING_PROVIDER || 'none' }}
           HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
           HAS_LATEST_JSON_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
           REQUIRE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
+          REQUIRE_WINDOWS_SIGNING: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           missing=()
           [ "$HAS_APPLE_CERTIFICATE" = "true" ] || missing+=("APPLE_CERTIFICATE (macOS builds are ad-hoc signed, not notarized)")
+          [ "$WINDOWS_SIGNING_PROVIDER" != "none" ] || missing+=("WINDOWS_SIGNING_PROVIDER (Windows EXE/MSI are unsigned; SignPath declined, evaluating publisher cert)")
           [ "$HAS_TAURI_UPDATER_KEY" = "true" ] || missing+=("TAURI_UPDATER_PRIVATE_KEY (no Tauri updater signatures)")
           [ "$HAS_LATEST_JSON_KEY" = "true" ] || missing+=("AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM (latest.json is unsigned)")
+          # Inspect ACTUAL cryptographic verification reports across all 3 signed-capable desktop targets
+          # (secret presence alone never proves verification; dry_run builds are always unsigned/ad-hoc).
+          MISSING_COUNT="${#missing[@]}" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = "signing-reports";
+            const expectedFiles = [
+              "signing-verification-windows-x64.json",
+              "signing-verification-macos-arm64.json",
+              "signing-verification-macos-x64.json",
+            ];
+            const lines = ["### Desktop release signing (post-signing cryptographic verification)"];
+            const isDryRun = process.env.DRY_RUN === "true";
+            const reqAll = process.env.REQUIRE_SIGNING === "true" && !isDryRun;
+            const reqWin = process.env.REQUIRE_WINDOWS_SIGNING === "true" && !isDryRun;
+            let failedReports = 0;
+            let verifiedCount = 0;
+            for (const f of expectedFiles) {
+              const full = path.join(dir, f);
+              if (!fs.existsSync(full)) {
+                lines.push(`- **${f}**: MISSING report`);
+                if (reqAll || (reqWin && f.includes("windows"))) failedReports++;
+                continue;
+              }
+              const r = JSON.parse(fs.readFileSync(full, "utf8"));
+              lines.push(`- **${r.platform || f}**: mode=\`${r.mode}\`, verified=\`${Boolean(r.verified)}\``);
+              if (r.verified === true) verifiedCount++;
+              else if (reqAll || (reqWin && f.includes("windows"))) failedReports++;
+            }
+            if (isDryRun) {
+              lines.push("- **Run mode**: `dry_run=true` — signing secrets intentionally omitted; artifacts are unsigned / ad-hoc.");
+            } else if (verifiedCount === expectedFiles.length && process.env.MISSING_COUNT === "0") {
+              lines.push("- **Summary**: All signing keys and cryptographic post-signing checks passed across Windows + macOS (arm64 & x64).");
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            if (failedReports > 0) {
+              console.error("::error::Required cryptographic post-signing verification failed or was missing for one or more desktop targets.");
+              process.exit(1);
+            }
+          '
           {
-            echo "### Desktop release signing"
-            if [ ${#missing[@]} -eq 0 ]; then
-              echo "All signing keys are configured."
-            else
-              echo "Missing signing keys:"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry-run build: signing intentionally skipped (unsigned Windows / ad-hoc macOS / unsigned latest.json)."
+            elif [ ${#missing[@]} -gt 0 ]; then
+              echo "Unsigned / unconfigured signing tracks:"
               for m in "${missing[@]}"; do echo "- $m"; done
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -246,10 +442,14 @@ jobs:
               exit 1
             fi
           fi
+          if [ "$REQUIRE_WINDOWS_SIGNING" = "true" ] && [ "$DRY_RUN" != "true" ] && [ "$WINDOWS_SIGNING_PROVIDER" = "none" ]; then
+            echo "::error::AGENT_OS_REQUIRE_WINDOWS_SIGNING=true and WINDOWS_SIGNING_PROVIDER is not configured; refusing to publish."
+            exit 1
+          fi
 
       - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
         env:
-          AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM }}
+          AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ inputs.dry_run == false && secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM || '' }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           VERSION="${INPUT_VERSION:-}"

@@ -97,18 +97,28 @@ jobs:
       # Enforce the existing opt-in signing policy before any registry job can publish.
       # Only boolean presence flags enter this job. Signing material stays in the desktop job.
       - name: Check required desktop signing inputs before publication
-        if: steps.plan.outputs.publish == 'true' && vars.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true'
+        if: steps.plan.outputs.publish == 'true' && (vars.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true' || vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING == 'true')
         env:
+          REQUIRE_ALL: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true' }}
+          REQUIRE_WINDOWS: ${{ vars.AGENT_OS_REQUIRE_WINDOWS_SIGNING == 'true' }}
           HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
-          HAS_NOTARIZATION: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          HAS_NOTARIZATION: ${{ (secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') || (secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_KEY_PATH != '') }}
+          HAS_WINDOWS_SIGNING: ${{ (vars.WINDOWS_SIGNING_PROVIDER == 'publisher-cert-signtool' && (secrets.WINDOWS_CERT_PFX_BASE64 != '' || secrets.WINDOWS_CERT_SHA1 != '' || secrets.WINDOWS_CERT_SUBJECT != '')) || (vars.WINDOWS_SIGNING_PROVIDER == 'custom-signtool' && (secrets.WINDOWS_CUSTOM_SIGN_ARGV_JSON != '' || secrets.WINDOWS_CUSTOM_SIGN_COMMAND != '')) }}
           HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
           HAS_MANIFEST_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
         run: |
           set -euo pipefail
-          if [ "$HAS_APPLE_SIGNING" != true ] || [ "$HAS_NOTARIZATION" != true ] ||
-             [ "$HAS_TAURI_UPDATER_KEY" != true ] || [ "$HAS_MANIFEST_KEY" != true ]; then
-            echo "::error::Release signing policy requires complete Apple, notarization, Tauri and manifest inputs before publication."
+          if [ "$REQUIRE_WINDOWS" = true ] && [ "$HAS_WINDOWS_SIGNING" != true ]; then
+            echo "::error::AGENT_OS_REQUIRE_WINDOWS_SIGNING=true requires WINDOWS_SIGNING_PROVIDER and corresponding signing credentials before publication."
             exit 1
+          fi
+          if [ "$REQUIRE_ALL" = true ]; then
+            if [ "$HAS_APPLE_SIGNING" != true ] || [ "$HAS_NOTARIZATION" != true ] ||
+               [ "$HAS_WINDOWS_SIGNING" != true ] ||
+               [ "$HAS_TAURI_UPDATER_KEY" != true ] || [ "$HAS_MANIFEST_KEY" != true ]; then
+              echo "::error::Release signing policy requires complete Apple, notarization, Windows Authenticode, Tauri updater and manifest signing inputs before publication."
+              exit 1
+            fi
           fi
 
   publish-sdks:
@@ -388,6 +398,26 @@ jobs:
         run: |
           node scripts/release/release-plan.mjs manifest --version "$VERSION"
           node scripts/release/release-plan.mjs verify-release --tag "$TAG" --version "$VERSION"
+
+      - name: Verify downloaded GitHub Release installer SHA-256 digests match SHA256SUMS.txt (E47-07)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p verify-dl
+          gh release download "$TAG" --repo "$GH_REPO" --dir verify-dl \
+            --pattern 'SHA256SUMS.txt' \
+            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb'
+          LINE_COUNT=$(grep -cE '^[0-9a-f]{64}  ' verify-dl/SHA256SUMS.txt || true)
+          if [ "$LINE_COUNT" -lt 6 ]; then
+            echo "::error::SHA256SUMS.txt must contain at least 6 verified desktop installer hashes (found: $LINE_COUNT)." >&2
+            exit 1
+          fi
+          (cd verify-dl && sha256sum -c SHA256SUMS.txt)
+          rm -rf verify-dl
 
       - name: Log in to GitHub Container Registry (GHCR)
         if: ${{ !cancelled() }}
