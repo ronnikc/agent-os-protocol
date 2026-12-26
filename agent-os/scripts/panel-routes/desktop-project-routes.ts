@@ -11,15 +11,19 @@
  * - Preserves `WorkbenchThread.projectDir` strictly as the filesystem path (never overloaded as `projectId`).
  */
 
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   DesktopProjectError,
   DesktopProjectStore,
   resolveProjectEffectiveBoss,
+  type DecisionReceipt,
   type ProjectMemberRole,
+  type ProjectPlanNode,
   type ProjectStatus,
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
+import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -29,6 +33,7 @@ export interface DesktopProjectRouteDeps {
   getActiveWorkspaceDir: () => string;
   operator?: OperatorRequestCheck;
   getOperatorIdentity?: () => string;
+  getTrustedSignerKeys?: () => string[];
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -81,13 +86,14 @@ export async function handleDesktopProjectRoutes(
 ): Promise<boolean> {
   const { method, path, req, res, sendJson, parseBody } = ctx;
   const match = path.match(
-    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export)(?:\/([^/]+))?)?)?$/,
+    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage))?)?)?)?$/,
   );
   if (!match) return false;
 
   const projectId = match[1] ? decodeURIComponent(match[1]) : undefined;
   const sub = match[2];
   const subId = match[3] ? decodeURIComponent(match[3]) : undefined;
+  const subAction = match[4];
   const activeWs = deps.getActiveWorkspaceDir();
   const url = new URL(req.url ?? path, 'http://127.0.0.1');
 
@@ -486,6 +492,179 @@ export async function handleDesktopProjectRoutes(
       );
       deps.onEvent?.('project_thread_attached', { projectId, threadId });
       sendJson(res, { ok: true, project: resAttach.project, thread: resAttach.thread });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 47 WP-B: Desktop Orchestration Board, Plan, Dispatch, Outbox & Scoped Requests ──
+  if (projectId && sub === 'board' && !subId && method === 'GET') {
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      sendJson(res, { ok: true, ...board });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'plan' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.plan')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const saved = deps.projectStore.savePlan(activeWs, projectId, {
+        actorId,
+        goal: typeof body.goal === 'string' ? body.goal : undefined,
+        deliveryWorkflowTrack: body.delivery_workflow_track ?? body.deliveryWorkflowTrack ?? null,
+        nodes: Array.isArray(body.nodes) ? (body.nodes as ProjectPlanNode[]) : [],
+        projectLocalOnly: body.local_only === true || body.localOnly === true,
+        maxBudgetUsd: typeof (body.max_budget_usd ?? body.maxBudgetUsd) === 'number' ? Number(body.max_budget_usd ?? body.maxBudgetUsd) : undefined,
+      });
+      sendJson(res, { ok: true, plan: saved.plan, topologicalOrder: saved.topologicalOrder }, 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'dispatch' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.dispatch')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    const node = body.node as ProjectPlanNode | undefined;
+    if (!node || typeof node !== 'object') {
+      sendJson(res, { ok: false, error: 'node is required.', code: 'INVALID_REQUEST' }, 400);
+      return true;
+    }
+    const idempotencyKey = String(body.idempotency_key ?? body.idempotencyKey ?? '');
+    // M1.4: Validate ALL project/roster/archive/idempotency preconditions BEFORE creating any git worktree!
+    let pre: { canCreateWorktree: boolean; replayed: boolean };
+    try {
+      pre = deps.projectStore.checkDispatchPreconditions(activeWs, projectId, { idempotencyKey, node });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+      return true;
+    }
+    let worktree: { branch: string; worktreePath: string; repoSha?: string } | null = null;
+    // Create REAL isolated git worktree ONLY when deliverable_kind === 'code_repo' and preconditions permit
+    if (pre.canCreateWorktree && !pre.replayed && body.create_worktree !== false) {
+      try {
+        const unitHash = createHash('sha256').update(node.work_unit_id).digest('hex').slice(0, 8);
+        const unitSlug = `${node.work_unit_id.replace(/[^a-z0-9_-]/gi, '-').slice(0, 14)}-${unitHash}`;
+        const wt = await createTaskWorktree(
+          activeWs,
+          `proj-${projectId.slice(5, 11)}-${unitSlug}`,
+          node.assignee_agent_id.replace(/[^a-z0-9_-]/gi, '-').slice(0, 20),
+        );
+        worktree = { branch: wt.branch, worktreePath: wt.worktreePath };
+      } catch {
+        // Non-git workspace or worktree creation unavailable: continue in shared mode unless explicitly required
+        if (body.require_worktree === true) {
+          sendJson(res, { ok: false, error: 'Failed to create isolated git worktree for code_repo unit.', code: 'WORKTREE_CREATE_FAILED' }, 409);
+          return true;
+        }
+      }
+    }
+    try {
+      const resDisp = deps.projectStore.dispatchWorkUnit(activeWs, projectId, deps.threadManager, {
+        actorId,
+        idempotencyKey,
+        node,
+        repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
+        worktree,
+        contextSnapshotDigest: typeof body.context_snapshot_digest === 'string' ? body.context_snapshot_digest : null,
+        contextRevision: typeof body.context_revision === 'number' ? body.context_revision : null,
+      });
+      sendJson(
+        res,
+        {
+          ok: true,
+          outbox: resDisp.outbox,
+          childThread: resDisp.childThread,
+          replayed: resDisp.replayed,
+          ...(resDisp.blockingRequest ? { blockingRequest: resDisp.blockingRequest } : {}),
+        },
+        resDisp.replayed ? 200 : 201,
+      );
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'report' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.report')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const rep = deps.projectStore.reportOutboxResult(activeWs, projectId, deps.threadManager, {
+        operationId: subId,
+        expectedAssignmentRevision: Number(body.assignment_revision ?? body.assignmentRevision),
+        leaseToken: String(body.lease_token ?? body.leaseToken ?? ''),
+        actorAgentId: String(body.actor_agent_id ?? body.actorAgentId ?? actorId),
+        status: body.status,
+        resultId: String(body.result_id ?? body.resultId ?? ''),
+        summary: String(body.summary ?? ''),
+        outputDigest: typeof (body.output_digest ?? body.outputDigest) === 'string' ? String(body.output_digest ?? body.outputDigest) : undefined,
+        verifiedTestsPassed: typeof (body.verified_tests_passed ?? body.verifiedTestsPassed) === 'boolean' ? Boolean(body.verified_tests_passed ?? body.verifiedTestsPassed) : undefined,
+        testCommand: typeof (body.test_command ?? body.testCommand) === 'string' ? String(body.test_command ?? body.testCommand) : undefined,
+        commitSha: typeof (body.commit_sha ?? body.commitSha) === 'string' ? String(body.commit_sha ?? body.commitSha) : undefined,
+        prUrl: typeof (body.pr_url ?? body.prUrl) === 'string' ? String(body.pr_url ?? body.prUrl) : undefined,
+        reviewVerdict: body.review_verdict ?? body.reviewVerdict,
+        errorMessage: typeof (body.error_message ?? body.errorMessage) === 'string' ? String(body.error_message ?? body.errorMessage) : undefined,
+      });
+      sendJson(res, { ok: true, ...rep });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'control' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.control')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const updated = deps.projectStore.controlOutboxUnit(activeWs, projectId, {
+        operationId: subId,
+        action: body.action,
+        expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision),
+        nextAssigneeAgentId: body.next_assignee_agent_id ?? body.nextAssigneeAgentId,
+        nextBillingMode: body.next_billing_mode ?? body.nextBillingMode,
+        explicitBillingSwitchApproved: body.explicit_billing_switch_approved === true || body.explicitBillingSwitchApproved === true,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      sendJson(res, { ok: true, outbox: updated });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'requests' && subId && subAction === 'triage' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.triage')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const resTriage = deps.projectStore.triageRequest(activeWs, projectId, {
+        requestId: subId,
+        actorKind: body.actor_kind === 'boss' ? 'boss' : 'human',
+        actorId,
+        decision: body.decision,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+        bulkApproveAll: body.approve_all === true || body.bulk === true,
+        receipt: (body.decision_receipt ?? body.decisionReceipt ?? null) as DecisionReceipt | null,
+        trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
+        revokedSignerIds: new Set(
+          String(process.env.AGENT_OS_REVOKED_SIGNER_IDS ?? '')
+            .split(/[\r\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      });
+      sendJson(res, { ok: true, ...resTriage });
     } catch (err) {
       sendProjectErr(ctx, err);
     }

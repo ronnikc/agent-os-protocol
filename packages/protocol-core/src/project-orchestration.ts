@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 47 / Sprint 47.0.0 (WP-B) — Canonical Project Boss Orchestration, Durable Outbox,
+ * Task DAG Validation, Roster Qualification Matching & Single-Use Scoped DecisionReceipts.
+ *
+ * Security & Reliability Invariants:
+ * - Zero hard-coded agent/model nicknames; all resolution uses canonical `agent_id` within
+ *   `project.selected_roster_ids`.
+ * - Independent review separation (`reviewer_agent_id !== assignee_agent_id`) enforced server-side.
+ * - Durable `ProjectOutboxRecord` persisted BEFORE runtime/worktree side effects with monotonic
+ *   `assignment_revision` and `lease_token` fencing (`409 WORK_UNIT_FENCED`).
+ * - Pure `docs_text` / `review` work units NEVER invent git worktrees or PRs.
+ * - Boss may triage coordination categories (`hand_raise`, `clarification`, `within_mandate_reassign`)
+ *   only; human-only categories ALWAYS require a verified single-use Ed25519 DecisionReceipt bound
+ *   to exact `(lobby_id, project_id, thread_id, task_id, request_id, actor, revision, operation_digest)`.
+ * - Zero bulk "approve all" bypass; zero silent paid/cross-billing switch (`SILENT_BILLING_SWITCH_FORBIDDEN`).
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  verifyDecisionReceiptEd25519,
+  type DecisionReceipt,
+} from './decision-receipts.js';
+import {
+  assertNoSecretMaterial,
+  type ProjectRecord,
+} from './lobby-protocol.js';
+
+export type ProjectWorkUnitStatus =
+  | 'queued'
+  | 'active'
+  | 'blocked'
+  | 'in_review'
+  | 'idle'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type ProjectDeliverableKind = 'code_repo' | 'docs_text' | 'review';
+
+export type ProjectContinuationBoundary =
+  | 'hosted_server_side'
+  | 'desktop_local_stops_on_sleep';
+
+export const BOSS_TRIAGABLE_PROJECT_CATEGORIES = new Set<string>([
+  'hand_raise',
+  'clarification',
+  'within_mandate_reassign',
+  'needs_assignment',
+  'blocker',
+]);
+
+export const HUMAN_ONLY_PROJECT_CATEGORIES = new Set<string>([
+  'scope_change',
+  'repo_access',
+  'destructive_action',
+  'publish_merge',
+  'financial_spend',
+  'spend_approval',
+  'commit_approval',
+  'tool_access',
+  'forge_training',
+  'forge_export',
+  'member_role_change',
+]);
+
+export interface ProjectPlanNode {
+  work_unit_id: string;
+  title: string;
+  description: string;
+  deliverable_kind: ProjectDeliverableKind;
+  /** Canonical roster agent ID strictly inside `project.selected_roster_ids`. */
+  assignee_agent_id: string;
+  /** Independent reviewer canonical agent ID (`!== assignee_agent_id`) when review is required. */
+  reviewer_agent_id?: string | null;
+  depends_on: string[];
+  target_paths?: string[];
+  acceptance_checks: string[];
+  estimated_cost_usd?: number;
+  local_only?: boolean;
+  provider_profile?: string;
+  billing_mode?: 'free_local' | 'included_plan' | 'metered_api';
+  requires_human_approval?: boolean;
+  approval_category?: string;
+  required?: boolean;
+}
+
+export const VALID_DELIVERABLE_KINDS = new Set<ProjectDeliverableKind>([
+  'code_repo',
+  'docs_text',
+  'review',
+]);
+
+export const VALID_PROJECT_DECISIONS = new Set(['approved', 'rejected', 'deferred'] as const);
+export const VALID_OUTBOX_REPORT_STATUSES = new Set(['active', 'in_review', 'completed', 'failed'] as const);
+export const VALID_OUTBOX_CONTROL_ACTIONS = new Set([
+  'reassign',
+  'cancel',
+  'pause',
+  'resume',
+  'quota_exhausted',
+  'skip_disposition',
+] as const);
+export const VALID_REVIEW_VERDICTS = new Set(['approved', 'changes_requested'] as const);
+
+export function redactOutboxForBoard(rec: ProjectOutboxRecord): Omit<ProjectOutboxRecord, 'lease_token'> {
+  const { lease_token: _redacted, ...rest } = rec;
+  return rest;
+}
+
+export function pathsOverlapPrefix(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length === 0 || b.length === 0) return false;
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  const na = a.map(norm).filter(Boolean);
+  const nb = b.map(norm).filter(Boolean);
+  for (const x of na) {
+    for (const y of nb) {
+      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
+    }
+  }
+  return false;
+}
+
+export interface ProjectPlanSpec {
+  plan_id: string;
+  project_id: string;
+  lobby_id: string;
+  plan_revision: number;
+  goal: string;
+  created_by: string;
+  created_at: string;
+  delivery_workflow_track?: 'express-fix' | 'prototype' | 'feature-bolt' | 'production-release' | null;
+  nodes: ProjectPlanNode[];
+}
+
+export interface ProjectWorkUnitEvidence {
+  result_id: string;
+  summary: string;
+  output_digest: string;
+  verified_tests_passed?: boolean;
+  test_command?: string;
+  commit_sha?: string;
+  pr_url?: string;
+  pr_state?: 'open' | 'merged' | 'closed' | 'drift_detected';
+  ci_status?: 'passed' | 'failed' | 'pending';
+  artifact_refs?: string[];
+  reviewer_agent_id?: string;
+  review_verdict?: 'approved' | 'changes_requested';
+  reported_at: string;
+}
+
+export interface ProjectOutboxRecord {
+  operation_id: string;
+  idempotency_key: string;
+  project_id: string;
+  lobby_id: string;
+  task_id: string;
+  work_unit_id: string;
+  child_thread_id: string;
+  attempt_id: string;
+  assignment_revision: number;
+  lease_token: string;
+  runtime_session_id: string | null;
+  repo_sha: string | null;
+  dependency_digests: Record<string, string>;
+  deliverable_kind: ProjectDeliverableKind;
+  assignee_agent_id: string;
+  reviewer_agent_id: string | null;
+  depends_on: string[];
+  target_paths: string[];
+  acceptance_checks: string[];
+  requires_worktree: boolean;
+  worktree_branch: string | null;
+  worktree_path: string | null;
+  status: ProjectWorkUnitStatus;
+  continuation_boundary: ProjectContinuationBoundary;
+  provider_profile: string;
+  billing_mode: 'free_local' | 'included_plan' | 'metered_api';
+  local_only: boolean;
+  estimated_cost_usd: number;
+  blocked_by_request_id: string | null;
+  blocked_reason: string | null;
+  requires_human_approval?: boolean;
+  approval_category?: string | null;
+  required: boolean;
+  disposition: 'active' | 'explicitly_skipped';
+  context_snapshot_digest: string | null;
+  context_revision: number | null;
+  evidence: ProjectWorkUnitEvidence | null;
+  seen_result_ids: string[];
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface RosterAgentCandidate {
+  agent_id: string;
+  skills: string[];
+  available: boolean;
+  active_workers: number;
+  max_workers: number;
+  local_only_capable: boolean;
+  billing_mode: 'free_local' | 'included_plan' | 'metered_api';
+  provider_profile: string;
+  quota_status: 'ok' | 'exhausted' | 'unavailable' | 'auth_required';
+  repo_permitted: boolean;
+}
+
+export interface ProjectPlanValidationResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  topological_order?: string[];
+}
+
+export function isHumanOnlyProjectCategory(category: string): boolean {
+  const norm = String(category ?? '').trim().toLowerCase();
+  if (HUMAN_ONLY_PROJECT_CATEGORIES.has(norm)) return true;
+  if (BOSS_TRIAGABLE_PROJECT_CATEGORIES.has(norm)) return false;
+  // Fail closed: any unknown category requires human authority!
+  return true;
+}
+
+/**
+ * Decoupled, provider-neutral roster qualification matcher.
+ * Never matches free-text nicknames or hard-coded model names; strictly filters within
+ * `project.selected_roster_ids` respecting skills, availability, `localOnly`, quota, and load.
+ */
+export function selectQualifiedRosterAgent(
+  project: Pick<ProjectRecord, 'selected_roster_ids'>,
+  candidates: readonly RosterAgentCandidate[],
+  requirement: {
+    requiredSkills?: readonly string[];
+    requiresRepoAccess?: boolean;
+    localOnly?: boolean;
+    allowMeteredApi?: boolean;
+    excludeAgentIds?: readonly string[];
+  },
+): { ok: true; agent: RosterAgentCandidate } | { ok: false; code: string; error: string } {
+  const rosterSet = new Set(project.selected_roster_ids);
+  const excluded = new Set(requirement.excludeAgentIds ?? []);
+  const reqSkills = (requirement.requiredSkills ?? []).map((s) => s.toLowerCase());
+
+  const eligible: Array<{ candidate: RosterAgentCandidate; score: number }> = [];
+  for (const c of candidates) {
+    if (!rosterSet.has(c.agent_id)) continue;
+    if (excluded.has(c.agent_id)) continue;
+    if (!c.available || c.quota_status !== 'ok') continue;
+    if (c.active_workers >= c.max_workers) continue;
+    if (requirement.requiresRepoAccess && !c.repo_permitted) continue;
+    if (requirement.localOnly && !c.local_only_capable) continue;
+    if (requirement.allowMeteredApi === false && c.billing_mode === 'metered_api') continue;
+
+    const candSkills = new Set(c.skills.map((s) => s.toLowerCase()));
+    let matchedSkills = 0;
+    for (const sk of reqSkills) {
+      if (candSkills.has(sk)) matchedSkills++;
+    }
+    if (reqSkills.length > 0 && matchedSkills === 0) continue;
+
+    const loadHeadroom = Math.max(0, c.max_workers - c.active_workers);
+    const localBonus = c.billing_mode === 'free_local' ? 1 : 0;
+    eligible.push({ candidate: c, score: matchedSkills * 100 + loadHeadroom * 10 + localBonus });
+  }
+
+  if (eligible.length === 0) {
+    return {
+      ok: false,
+      code: 'NO_QUALIFIED_ROSTER_AGENT',
+      error: 'No eligible roster agent inside project.selected_roster_ids satisfies availability, quota, localOnly, and skill constraints.',
+    };
+  }
+  eligible.sort((a, b) => b.score - a.score || a.candidate.agent_id.localeCompare(b.candidate.agent_id));
+  return { ok: true, agent: eligible[0]!.candidate };
+}
+
+/**
+ * Validates a bounded Project DAG plan:
+ * - Secret-free payload
+ * - All assignees & reviewers strictly inside `project.selected_roster_ids`
+ * - Independent reviewer separation (`reviewer_agent_id !== assignee_agent_id`)
+ * - Within-project DAG dependencies with deterministic cycle rejection (`TASK_DAG_CYCLE`)
+ * - Bounded fan-out (`nodes.length <= project.limits.maxChildThreads`)
+ * - `localOnly` & `$0` budget ceiling enforcement
+ */
+export function validateProjectPlanDag(
+  project: ProjectRecord,
+  nodes: readonly ProjectPlanNode[],
+  options: {
+    projectLocalOnly?: boolean;
+    maxBudgetUsd?: number;
+  } = {},
+): ProjectPlanValidationResult {
+  if (!Array.isArray(nodes) || nodes.length === 0) {
+    return { ok: false, code: 'EMPTY_PROJECT_PLAN', error: 'Project plan must contain at least one work unit.' };
+  }
+  if (nodes.length > project.limits.maxChildThreads) {
+    return {
+      ok: false,
+      code: 'PROJECT_CHILD_LIMIT_EXCEEDED',
+      error: `Plan requests ${nodes.length} work units, exceeding project maxChildThreads (${project.limits.maxChildThreads}).`,
+    };
+  }
+  try {
+    assertNoSecretMaterial(nodes, 'project_plan');
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SECRET_MATERIAL_FORBIDDEN',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const roster = new Set(project.selected_roster_ids);
+  const byId = new Map<string, ProjectPlanNode>();
+  let totalCostUsd = 0;
+
+  for (const node of nodes) {
+    const id = String(node.work_unit_id ?? '').trim();
+    if (!id || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)) {
+      return { ok: false, code: 'INVALID_WORK_UNIT_ID', error: `Invalid work_unit_id "${String(node.work_unit_id)}".` };
+    }
+    if (byId.has(id)) {
+      return { ok: false, code: 'DUPLICATE_WORK_UNIT_ID', error: `Duplicate work_unit_id "${id}" in project plan.` };
+    }
+    if (!String(node.title ?? '').trim()) {
+      return { ok: false, code: 'INVALID_WORK_UNIT', error: `Work unit "${id}" requires a non-empty title.` };
+    }
+    if (!VALID_DELIVERABLE_KINDS.has(node.deliverable_kind)) {
+      return {
+        ok: false,
+        code: 'INVALID_DELIVERABLE_KIND',
+        error: `Work unit "${id}" has invalid deliverable_kind "${String(node.deliverable_kind)}".`,
+      };
+    }
+    if (!roster.has(node.assignee_agent_id)) {
+      return {
+        ok: false,
+        code: 'AGENT_NOT_IN_PROJECT_ROSTER',
+        error: `Assignee "${node.assignee_agent_id}" on "${id}" is not in project.selected_roster_ids.`,
+      };
+    }
+    if (node.reviewer_agent_id) {
+      if (!roster.has(node.reviewer_agent_id)) {
+        return {
+          ok: false,
+          code: 'AGENT_NOT_IN_PROJECT_ROSTER',
+          error: `Reviewer "${node.reviewer_agent_id}" on "${id}" is not in project.selected_roster_ids.`,
+        };
+      }
+      if (node.reviewer_agent_id === node.assignee_agent_id) {
+        return {
+          ok: false,
+          code: 'SELF_REVIEW_FORBIDDEN',
+          error: `Work unit "${id}" violates independent review separation (reviewer === assignee "${node.assignee_agent_id}").`,
+        };
+      }
+    }
+    if (node.deliverable_kind === 'code_repo' && (!Array.isArray(node.acceptance_checks) || node.acceptance_checks.length === 0)) {
+      return {
+        ok: false,
+        code: 'ACCEPTANCE_CHECKS_REQUIRED',
+        error: `Repository-mutating work unit "${id}" requires at least one acceptance check.`,
+      };
+    }
+    const effectiveBilling = node.billing_mode ?? 'free_local';
+    if ((options.projectLocalOnly || node.local_only) && effectiveBilling !== 'free_local') {
+      return {
+        ok: false,
+        code: 'LOCAL_ONLY_VIOLATION',
+        error: `Work unit "${id}" violates localOnly lock by requesting remote billing "${effectiveBilling}".`,
+      };
+    }
+    const cost = typeof node.estimated_cost_usd === 'number' && Number.isFinite(node.estimated_cost_usd) ? node.estimated_cost_usd : 0;
+    if (cost < 0) {
+      return { ok: false, code: 'INVALID_COST_ESTIMATE', error: `Negative cost estimate on "${id}".` };
+    }
+    totalCostUsd += cost;
+    byId.set(id, node);
+  }
+
+  if (options.maxBudgetUsd !== undefined && totalCostUsd > options.maxBudgetUsd + 1e-9) {
+    return {
+      ok: false,
+      code: 'BUDGET_CAP_EXCEEDED',
+      error: `Planned estimated spend ($${totalCostUsd.toFixed(4)}) exceeds authorized budget ceiling ($${options.maxBudgetUsd.toFixed(4)}).`,
+    };
+  }
+
+  // Validate dependencies strictly inside this plan + Kahn's topological sort for cycle detection
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const id of byId.keys()) {
+    inDegree.set(id, 0);
+    dependents.set(id, []);
+  }
+  for (const [id, node] of byId.entries()) {
+    for (const dep of node.depends_on ?? []) {
+      if (dep === id) {
+        return { ok: false, code: 'TASK_DAG_CYCLE', error: `Work unit "${id}" cannot depend on itself.` };
+      }
+      if (!byId.has(dep)) {
+        return { ok: false, code: 'UNKNOWN_DEPENDENCY', error: `Work unit "${id}" references unknown dependency "${dep}" outside project plan.` };
+      }
+      inDegree.set(id, (inDegree.get(id) ?? 0) + 1);
+      dependents.get(dep)!.push(id);
+    }
+  }
+
+  const queue: string[] = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) queue.push(id);
+  }
+  const order: string[] = [];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    order.push(cur);
+    for (const nxt of dependents.get(cur) ?? []) {
+      const nextDeg = (inDegree.get(nxt) ?? 1) - 1;
+      inDegree.set(nxt, nextDeg);
+      if (nextDeg === 0) queue.push(nxt);
+    }
+  }
+  if (order.length !== byId.size) {
+    return { ok: false, code: 'TASK_DAG_CYCLE', error: 'Dependency cycle detected in project task DAG.' };
+  }
+  return { ok: true, topological_order: order };
+}
+
+/**
+ * Deterministic SHA-256 digest binding a Project DecisionReceipt strictly to:
+ * `(lobby_id, project_id, thread_id, task_id, request_id, actor, revision, operation_digest)`.
+ */
+export function computeProjectApprovalTermsDigest(binding: {
+  lobby_id: string;
+  project_id: string;
+  thread_id: string;
+  task_id: string;
+  request_id: string;
+  category: string;
+  project_revision: number;
+  operation_digest: string;
+}): string {
+  const canonical = JSON.stringify({
+    v: 'phase47.project_approval.v1',
+    lobby_id: binding.lobby_id,
+    project_id: binding.project_id,
+    thread_id: binding.thread_id,
+    task_id: binding.task_id,
+    request_id: binding.request_id,
+    category: binding.category,
+    project_revision: binding.project_revision,
+    operation_digest: binding.operation_digest,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * Verifies a single-use Ed25519 DecisionReceipt against exact Project scope, trusted signers,
+ * expiry window, revocation list, and replay ledger. Zero side effects may run if this returns `ok: false`.
+ */
+export function verifyProjectScopedDecisionReceipt(input: {
+  receipt: DecisionReceipt | null | undefined;
+  expectedLobbyId: string;
+  expectedProjectId: string;
+  expectedThreadId: string;
+  expectedTaskId: string;
+  expectedRequestId: string;
+  expectedCategory: string;
+  expectedProjectRevision: number;
+  expectedOperationDigest: string;
+  expectedAgentId?: string;
+  expectedDecidedBy?: string;
+  expectedDecision?: 'approved' | 'rejected' | 'deferred';
+  trustedPublicKeysPem: readonly string[];
+  revokedSignerIds?: ReadonlySet<string>;
+  consumedDigests?: ReadonlySet<string>;
+  maxAgeMs?: number;
+  nowMs?: number;
+}): { ok: true; payloadDigest: string; signerId: string } | { ok: false; code: string; error: string } {
+  const { receipt } = input;
+  if (!receipt || typeof receipt !== 'object') {
+    return { ok: false, code: 'RECEIPT_REQUIRED', error: 'Signed DecisionReceipt is required for human-only project authority.' };
+  }
+  if (!input.trustedPublicKeysPem || input.trustedPublicKeysPem.length === 0) {
+    return { ok: false, code: 'NO_TRUSTED_SIGNERS', error: 'No trusted signer public keys configured; failing closed.' };
+  }
+  const signerId = String(receipt.signer?.id ?? '').trim();
+  if (!signerId) {
+    return { ok: false, code: 'INVALID_SIGNER', error: 'DecisionReceipt missing signer.id.' };
+  }
+  if (input.revokedSignerIds?.has(signerId)) {
+    return { ok: false, code: 'SIGNER_REVOKED', error: `DecisionReceipt signer "${signerId}" has been revoked.` };
+  }
+
+  // Cryptographic signature verification against authoritative trusted keys ONLY
+  let verifiedKeyMatch = false;
+  for (const pubPem of input.trustedPublicKeysPem) {
+    const res = verifyDecisionReceiptEd25519(receipt, {
+      expectedPublicKey: pubPem,
+      requireTrustedSigner: true,
+    });
+    if (res.valid) {
+      verifiedKeyMatch = true;
+      break;
+    }
+  }
+  if (!verifiedKeyMatch) {
+    return { ok: false, code: 'RECEIPT_SIGNATURE_INVALID', error: 'DecisionReceipt signature does not match any authoritative trusted signer.' };
+  }
+
+  const p = receipt.payload;
+  if (p.version !== 1) {
+    return { ok: false, code: 'RECEIPT_VERSION_UNSUPPORTED', error: 'DecisionReceipt payload.version must be 1.' };
+  }
+  if (p.lobby_id !== input.expectedLobbyId) {
+    return { ok: false, code: 'RECEIPT_SCOPE_MISMATCH', error: 'DecisionReceipt lobby_id mismatch.' };
+  }
+  if (p.request_id !== input.expectedRequestId) {
+    return { ok: false, code: 'RECEIPT_SCOPE_MISMATCH', error: 'DecisionReceipt request_id mismatch.' };
+  }
+  if (input.expectedAgentId && p.agent_id !== input.expectedAgentId) {
+    return { ok: false, code: 'RECEIPT_AGENT_MISMATCH', error: `DecisionReceipt agent_id "${p.agent_id}" does not match "${input.expectedAgentId}".` };
+  }
+  if (input.expectedDecidedBy && p.decided_by !== input.expectedDecidedBy) {
+    return { ok: false, code: 'RECEIPT_ACTOR_MISMATCH', error: `DecisionReceipt decided_by "${p.decided_by}" does not match acting approver.` };
+  }
+  if (input.expectedDecision && p.decision !== input.expectedDecision) {
+    return { ok: false, code: 'RECEIPT_DECISION_MISMATCH', error: `DecisionReceipt decision "${p.decision}" does not match "${input.expectedDecision}".` };
+  }
+
+  const expectedTermsDigest = computeProjectApprovalTermsDigest({
+    lobby_id: input.expectedLobbyId,
+    project_id: input.expectedProjectId,
+    thread_id: input.expectedThreadId,
+    task_id: input.expectedTaskId,
+    request_id: input.expectedRequestId,
+    category: input.expectedCategory,
+    project_revision: input.expectedProjectRevision,
+    operation_digest: input.expectedOperationDigest,
+  });
+  if (p.terms_digest !== expectedTermsDigest) {
+    return {
+      ok: false,
+      code: 'RECEIPT_TERMS_MISMATCH',
+      error: 'DecisionReceipt terms_digest does not match exact (lobby, project, thread, task, revision, operation_digest) binding.',
+    };
+  }
+
+  // Freshness / expiry check
+  const now = input.nowMs ?? Date.now();
+  const maxAge = input.maxAgeMs ?? 15 * 60_000;
+  const decidedMs = Date.parse(p.decided_at);
+  if (!Number.isFinite(decidedMs) || decidedMs > now + 60_000 || now - decidedMs > maxAge) {
+    return { ok: false, code: 'RECEIPT_EXPIRED', error: 'DecisionReceipt timestamp is expired or invalid.' };
+  }
+
+  // Single-use replay prevention
+  if (input.consumedDigests?.has(receipt.payload_digest)) {
+    return { ok: false, code: 'RECEIPT_REPLAYED', error: 'DecisionReceipt has already been consumed; single-use receipts cannot be replayed.' };
+  }
+
+  return { ok: true, payloadDigest: receipt.payload_digest, signerId };
+}
+
+/**
+ * Evaluates whether a Project satisfies the strict Completion Gate before transitioning to `completed`:
+ * - Every required work unit in the project outbox must be `completed` with verified evidence
+ *   (or explicitly dispositioned as `explicitly_skipped`).
+ * - Zero unresolved (`pending` / `quorum_pending`) required Requests bound to the project.
+ */
+export function evaluateProjectCompletionReadiness(input: {
+  outboxRecords: readonly ProjectOutboxRecord[];
+  pendingRequestIds: readonly string[];
+  planNodes?: readonly ProjectPlanNode[] | null;
+}): { ready: boolean; blocking_work_units: string[]; blocking_requests: string[]; reason?: string } {
+  const blockingUnits: string[] = [];
+  const seenUnits = new Set<string>();
+  for (const rec of input.outboxRecords) {
+    seenUnits.add(rec.work_unit_id);
+    if (!rec.required || rec.disposition === 'explicitly_skipped') continue;
+    if (rec.status !== 'completed' || !rec.evidence || !rec.evidence.output_digest) {
+      blockingUnits.push(rec.work_unit_id);
+      continue;
+    }
+    if (rec.deliverable_kind === 'code_repo' && rec.evidence.verified_tests_passed !== true) {
+      blockingUnits.push(rec.work_unit_id);
+    }
+    if (rec.reviewer_agent_id && rec.evidence.review_verdict !== 'approved') {
+      blockingUnits.push(rec.work_unit_id);
+    }
+  }
+  if (Array.isArray(input.planNodes)) {
+    for (const node of input.planNodes) {
+      if (node.required !== false && !seenUnits.has(node.work_unit_id)) {
+        blockingUnits.push(`undispatched:${node.work_unit_id}`);
+      }
+    }
+  }
+  const blockingRequests = [...input.pendingRequestIds];
+  if (blockingUnits.length > 0 || blockingRequests.length > 0) {
+    return {
+      ready: false,
+      blocking_work_units: blockingUnits,
+      blocking_requests: blockingRequests,
+      reason: `Project completion blocked: ${blockingUnits.length} unverified/incomplete work unit(s) and ${blockingRequests.length} pending request(s).`,
+    };
+  }
+  return { ready: true, blocking_work_units: [], blocking_requests: [] };
+}
+
+/**
+ * Verifies that reassigning/resuming a work unit never silently switches billing mode or
+ * violates a `localOnly` lock without explicit human authorization.
+ */
+export function assertNoSilentBillingSwitch(input: {
+  previousBillingMode: 'free_local' | 'included_plan' | 'metered_api';
+  nextBillingMode: 'free_local' | 'included_plan' | 'metered_api';
+  localOnly: boolean;
+  explicitBillingSwitchApproved?: boolean;
+}): { ok: true } | { ok: false; code: string; error: string } {
+  if (input.localOnly && input.nextBillingMode !== 'free_local') {
+    return {
+      ok: false,
+      code: 'LOCAL_ONLY_VIOLATION',
+      error: 'Work unit is locked to localOnly; cannot route to remote/paid runtime.',
+    };
+  }
+  const rank = { free_local: 0, included_plan: 1, metered_api: 2 } as const;
+  if (rank[input.nextBillingMode] > rank[input.previousBillingMode] && !input.explicitBillingSwitchApproved) {
+    return {
+      ok: false,
+      code: 'SILENT_BILLING_SWITCH_FORBIDDEN',
+      error: `Refusing silent billing escalation from "${input.previousBillingMode}" to "${input.nextBillingMode}" without explicit human approval.`,
+    };
+  }
+  return { ok: true };
+}

@@ -1,0 +1,1442 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 47 / Sprint 47.0.0 WP-B (`E47-00B`) Verification Suite:
+ * - Category 3 (Orchestration): Roster-driven specialist selection, DAG validation (cycle/self-review/
+ *   off-roster/local-only/budget refusal), atomic child Thread + Task + worktree ONLY for `code_repo`
+ *   (zero worktree for `docs_text`), independent reviewer verification, and all 5 Lobby MCP project tools
+ *   (`create_project_child_thread`, `assign_project_task`, `inspect_project_board`, `ask_project_agent`,
+ *   `triage_project_request`).
+ * - Category 4 (Recovery & Contention): Pre-side-effect durable `project_dispatch_outbox`, idempotent
+ *   re-dispatch, stale `(assignment_revision, lease_token)` fencing (`409 WORK_UNIT_FENCED`), `result_id`
+ *   dedup, file-lease serialization vs. parallel non-overlapping execution, SQLite close/reopen restart
+ *   reconciliation + external PR drift, quota exhaustion, silent billing-switch refusal, and strict
+ *   Project Completion Gate (`409 PROJECT_COMPLETION_BLOCKED`).
+ * - Category 5 (Requests & Single-Use DecisionReceipts): Boss coordination triage vs. human-only
+ *   escalation (`403 HUMAN_AUTHORITY_REQUIRED`), bulk approve-all refusal (`400 BULK_APPROVAL_FORBIDDEN`),
+ *   forged/untrusted/wrong-scope/expired/replayed Ed25519 receipt rejection with zero side effects, and
+ *   exact single-use receipt approval & resumption.
+ * - Real-Executing Disposable Two-Project Orchestration Exercise on BOTH Hosted (`startLobbyServer`)
+ *   and Desktop (`handleWorkbenchRoutes` + real `git init` repo + real isolated git worktree).
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DesktopProjectStore,
+  ThreadWorkbenchManager,
+  computeProjectApprovalTermsDigest,
+  selectQualifiedRosterAgent,
+  signDecisionReceiptEd25519,
+  validateProjectPlanDag,
+  type ProjectPlanNode,
+  type ProjectRecord,
+  type RosterAgentCandidate,
+} from '@agent-os-protocol/protocol-core';
+import { SqliteLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import {
+  LobbyMcpServer,
+  createHttpLobbyMcpBackend,
+} from '../../packages/relay/src/lobby-mcp-server.js';
+import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
+import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import type { PanelRouteContext } from './panel-routes/types.js';
+import type { OperatorRequestCheck } from './panel-routes/operator-auth.js';
+
+let passed = 0;
+let failed = 0;
+
+async function test(name: string, fn: () => Promise<void> | void): Promise<void> {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`  FAIL  ${name}:`, err instanceof Error ? err.stack ?? err.message : String(err));
+  }
+}
+
+async function httpJson(
+  baseUrl: string,
+  path: string,
+  opts: { method?: string; token?: string; headers?: Record<string, string>; body?: unknown } = {},
+): Promise<{ status: number; body: Record<string, any> }> {
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: opts.method ?? 'GET',
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await res.text();
+  let parsed: Record<string, any> = {};
+  try {
+    parsed = text ? (JSON.parse(text) as Record<string, any>) : {};
+  } catch {
+    parsed = { raw: text };
+  }
+  return { status: res.status, body: parsed };
+}
+
+function initDisposableGitRepo(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@agent-os-protocol.local'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Agent OS Test'], { cwd: dir, stdio: 'pipe' });
+  writeFileSync(join(dir, 'README.md'), '# Disposable Project Repo\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'chore: initial commit'], { cwd: dir, stdio: 'pipe' });
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, stdio: 'pipe' }).toString('utf8').trim();
+}
+
+function makeFakeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 'phase47.project.v1',
+    project_id: 'proj_unit_test',
+    lobby_id: 'lobby_unit',
+    name: 'Unit Project',
+    goal: 'Validate DAG & selection',
+    owner_id: 'did:ccd:testnet:owner',
+    members: [],
+    governing_policy_ref: 'default',
+    visibility: 'private',
+    status: 'active',
+    revision: 1,
+    boss_agent_id: 'boss-alpha',
+    selected_roster_ids: ['boss-alpha', 'backend-eng', 'docs-writer', 'sec-reviewer'],
+    root_thread_id: 'proj-root-unit',
+    context_index_ref: 'project:proj_unit_test',
+    credential_profile_refs: [],
+    limits: {
+      maxActiveWorkers: 4,
+      maxChildThreads: 20,
+      maxChildThreadDepth: 2,
+      maxConcurrentWorktrees: 3,
+    },
+    created_at: now,
+    updated_at: now,
+    ...overrides,
+  };
+}
+
+async function main(): Promise<void> {
+  console.log('\n=== Phase 47 WP-B Verification (Orchestration, Outbox, DAG, MCP & Two-Project Exercise) ===\n');
+
+  // ── 1. Unit & DAG Validation (Category 3) ──
+  await test('1. Roster-driven specialist selection & DAG validation (cycles, self-review, off-roster, local-only, budget)', () => {
+    const project = makeFakeProject();
+    const candidates: RosterAgentCandidate[] = [
+      {
+        agent_id: 'docs-writer',
+        provider_profile: 'ollama/local',
+        skills: ['markdown'],
+        available: true,
+        active_workers: 0,
+        max_workers: 2,
+        billing_mode: 'free_local',
+        local_only_capable: true,
+        quota_status: 'ok',
+        repo_permitted: true,
+      },
+      {
+        agent_id: 'boss-alpha',
+        provider_profile: 'ollama/local',
+        skills: ['typescript', 'sql'],
+        available: true,
+        active_workers: 2,
+        max_workers: 3,
+        billing_mode: 'free_local',
+        local_only_capable: true,
+        quota_status: 'ok',
+        repo_permitted: true,
+      },
+      {
+        agent_id: 'backend-eng',
+        provider_profile: 'ollama/local',
+        skills: ['typescript', 'sql'],
+        available: true,
+        active_workers: 0,
+        max_workers: 3,
+        billing_mode: 'free_local',
+        local_only_capable: true,
+        quota_status: 'ok',
+        repo_permitted: true,
+      },
+    ];
+    const selected = selectQualifiedRosterAgent(project, candidates, {
+      requiredSkills: ['typescript', 'sql'],
+      requiresRepoAccess: true,
+      localOnly: true,
+    });
+    assert.equal(selected.ok, true);
+    if (selected.ok) {
+      assert.equal(selected.agent.agent_id, 'backend-eng', 'Must pick highest-headroom qualified roster agent deterministically');
+    }
+
+    const validNodes: ProjectPlanNode[] = [
+      {
+        work_unit_id: 'u1',
+        title: 'Build API',
+        description: 'Implement endpoint',
+        deliverable_kind: 'code_repo',
+        assignee_agent_id: 'backend-eng',
+        reviewer_agent_id: 'sec-reviewer',
+        depends_on: [],
+        acceptance_checks: ['npm test'],
+        billing_mode: 'free_local',
+        local_only: true,
+        estimated_cost_usd: 0,
+      },
+      {
+        work_unit_id: 'u2',
+        title: 'Write Docs',
+        description: 'Document endpoint',
+        deliverable_kind: 'docs_text',
+        assignee_agent_id: 'docs-writer',
+        reviewer_agent_id: 'sec-reviewer',
+        depends_on: ['u1'],
+        acceptance_checks: ['markdown lint'],
+        billing_mode: 'free_local',
+        local_only: true,
+        estimated_cost_usd: 0,
+      },
+    ];
+    const okDag = validateProjectPlanDag(project, validNodes, { projectLocalOnly: true, maxBudgetUsd: 0 });
+    assert.equal(okDag.ok, true);
+    assert.deepEqual(okDag.topological_order, ['u1', 'u2']);
+
+    // Cycle refusal
+    const cyclic = validateProjectPlanDag(project, [
+      { ...validNodes[0]!, depends_on: ['u2'] },
+      { ...validNodes[1]!, depends_on: ['u1'] },
+    ]);
+    assert.equal(cyclic.ok, false);
+    assert.equal(cyclic.code, 'TASK_DAG_CYCLE');
+
+    // Self-review refusal
+    const selfRev = validateProjectPlanDag(project, [{ ...validNodes[0]!, reviewer_agent_id: 'backend-eng' }]);
+    assert.equal(selfRev.ok, false);
+    assert.equal(selfRev.code, 'SELF_REVIEW_FORBIDDEN');
+
+    // Off-roster refusal
+    const offRoster = validateProjectPlanDag(project, [{ ...validNodes[0]!, assignee_agent_id: 'rogue-agent' }]);
+    assert.equal(offRoster.ok, false);
+    assert.equal(offRoster.code, 'AGENT_NOT_IN_PROJECT_ROSTER');
+
+    // Local-only violation refusal
+    const localOnlyViolation = validateProjectPlanDag(
+      project,
+      [{ ...validNodes[0]!, billing_mode: 'metered_api' }],
+      { projectLocalOnly: true },
+    );
+    assert.equal(localOnlyViolation.ok, false);
+    assert.equal(localOnlyViolation.code, 'LOCAL_ONLY_VIOLATION');
+
+    // Budget cap refusal
+    const overBudget = validateProjectPlanDag(
+      project,
+      [{ ...validNodes[0]!, billing_mode: 'metered_api', local_only: false, estimated_cost_usd: 5.5 }],
+      { maxBudgetUsd: 1.0 },
+    );
+    assert.equal(overBudget.ok, false);
+    assert.equal(overBudget.code, 'BUDGET_CAP_EXCEEDED');
+  });
+
+  // ── 2–6. Live Hosted Server + SQLite Restart + 5 MCP Tools + Receipts + Two-Project Exercise ──
+  const tmpBase = mkdtempSync(join(tmpdir(), 'aos-p47-wpb-'));
+  const sqlitePath = join(tmpBase, 'hosted.sqlite');
+  const trustedKeys = generateKeyPairSync('ed25519');
+  const untrustedKeys = generateKeyPairSync('ed25519');
+  const trustedPubPem = trustedKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const prevTrustedEnv = process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS;
+  process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS = trustedPubPem;
+
+  const ownerDid = 'did:ccd:testnet:owner_wpb';
+  const lobbyId = 'lobby_wpb_live';
+
+  let store = new SqliteLobbyStore(sqlitePath);
+  let handle = await startLobbyServer({ port: 0, store });
+  let baseUrl = `http://127.0.0.1:${handle.port}`;
+
+  try {
+    const now = new Date().toISOString();
+    await store.createLobby({
+      lobby_id: lobbyId,
+      org_id: 'org_wpb',
+      name: 'WP-B Orchestration Lobby',
+      status: 'active',
+      visibility: 'public',
+      join_policy: 'allowlisted',
+      allowlist: [ownerDid],
+      connected_agent_ids: [],
+      message_seq: 0,
+      created_by: ownerDid,
+      created_at: now,
+      updated_at: now,
+    });
+    await store.addMember({
+      id: 'mem_owner',
+      lobby_id: lobbyId,
+      identity_ref: ownerDid,
+      role: 'owner',
+      status: 'active',
+    });
+    const ownerToken = issueSessionToken(ownerDid, lobbyId);
+
+    let projectAId = '';
+    let projectARootThreadId = '';
+    let projectBId = '';
+    let opCodeId = '';
+    let opCodeRev = 1;
+    let opCodeLease = '';
+    let opDocsId = '';
+    let opDocsLease = '';
+    let opDependentId = '';
+    let opDependentRev = 1;
+
+    await test('2. Hosted: Create Two Concurrent Projects (overlapping roster), save DAG, dispatch with file-lease serialization & worktree separation', async () => {
+      const createA = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          name: 'Project Alpha — Core API',
+          goal: 'Ship hardened API endpoint and matching docs',
+          visibility: 'private',
+          selected_roster_ids: ['boss-alpha', 'backend-eng', 'docs-writer', 'sec-reviewer'],
+          boss_agent_id: 'boss-alpha',
+          idempotency_key: 'proj-alpha-create-1',
+        },
+      });
+      assert.equal(createA.status, 201);
+      projectAId = createA.body.project.project_id;
+      projectARootThreadId = createA.body.project.root_thread_id;
+
+      const createB = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          name: 'Project Beta — Compliance Note',
+          goal: 'Draft compliance summary cleanly',
+          visibility: 'private',
+          selected_roster_ids: ['docs-writer', 'sec-reviewer'],
+          boss_agent_id: null,
+          idempotency_key: 'proj-beta-create-1',
+        },
+      });
+      assert.equal(createB.status, 201);
+      projectBId = createB.body.project.project_id;
+      assert.notEqual(projectAId, projectBId);
+
+      const savePlan = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/plan`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          goal: 'Hardened API + Docs',
+          nodes: [
+            {
+              work_unit_id: 'unit-code-1',
+              title: 'Implement auth guard',
+              description: 'Add strict scope check in src/auth.ts',
+              deliverable_kind: 'code_repo',
+              assignee_agent_id: 'backend-eng',
+              reviewer_agent_id: 'sec-reviewer',
+              depends_on: [],
+              target_paths: ['src/auth.ts'],
+              acceptance_checks: ['npm run typecheck'],
+              billing_mode: 'free_local',
+              local_only: false,
+            },
+            {
+              work_unit_id: 'unit-docs-1',
+              title: 'Write API operator guide',
+              description: 'Document auth guard without creating a git worktree',
+              deliverable_kind: 'docs_text',
+              assignee_agent_id: 'docs-writer',
+              reviewer_agent_id: null,
+              depends_on: [],
+              target_paths: ['docs/guide.md'],
+              acceptance_checks: ['Spelling & accuracy checked'],
+              billing_mode: 'free_local',
+              local_only: false,
+            },
+            {
+              work_unit_id: 'unit-code-2',
+              title: 'Extend auth guard tests',
+              description: 'Depends on unit-code-1 AND shares src/auth.ts lease',
+              deliverable_kind: 'code_repo',
+              assignee_agent_id: 'backend-eng',
+              reviewer_agent_id: 'sec-reviewer',
+              depends_on: ['unit-code-1'],
+              target_paths: ['src/auth.ts'],
+              acceptance_checks: ['npm test'],
+              billing_mode: 'free_local',
+              local_only: false,
+            },
+          ],
+        },
+      });
+      assert.equal(savePlan.status, 201);
+      assert.deepEqual(savePlan.body.topological_order, ['unit-code-1', 'unit-docs-1', 'unit-code-2']);
+
+      // Dispatch unit-code-1 (code_repo -> requires_worktree=true)
+      const d1 = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-code-1',
+          node: savePlan.body.plan.nodes[0],
+        },
+      });
+      assert.equal(d1.status, 201);
+      assert.equal(d1.body.replayed, false);
+      assert.equal(d1.body.outbox.status, 'active');
+      assert.equal(d1.body.outbox.requires_worktree, true);
+      assert.equal(d1.body.task.output_mode, 'repository');
+      opCodeId = d1.body.outbox.operation_id;
+      opCodeRev = d1.body.outbox.assignment_revision;
+      opCodeLease = d1.body.outbox.lease_token;
+
+      // Idempotent duplicate dispatch returns 200 replayed:true with same operation_id/task_id
+      const d1Dup = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-code-1',
+          node: savePlan.body.plan.nodes[0],
+        },
+      });
+      assert.equal(d1Dup.status, 200);
+      assert.equal(d1Dup.body.replayed, true);
+      assert.equal(d1Dup.body.outbox.operation_id, opCodeId);
+      assert.equal(d1Dup.body.task.task_id, d1.body.task.task_id);
+
+      // Dispatch unit-docs-1 (docs_text -> runs in parallel AND requires_worktree=false!)
+      const dDocs = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-docs-1',
+          node: savePlan.body.plan.nodes[1],
+        },
+      });
+      assert.equal(dDocs.status, 201);
+      assert.equal(dDocs.body.outbox.status, 'active', 'Non-overlapping independent docs unit runs in parallel');
+      assert.equal(dDocs.body.outbox.requires_worktree, false, 'docs_text must NOT require a git worktree');
+      assert.equal(dDocs.body.task.output_mode, 'text');
+      opDocsId = dDocs.body.outbox.operation_id;
+      opDocsLease = dDocs.body.outbox.lease_token;
+
+      // Dispatch unit-code-2 (depends on unit-code-1 + overlapping src/auth.ts lease -> stays queued!)
+      const d2 = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-code-2',
+          node: savePlan.body.plan.nodes[2],
+        },
+      });
+      assert.equal(d2.status, 201);
+      assert.equal(d2.body.outbox.status, 'queued', 'Dependent & overlapping-file-lease unit must serialize as queued');
+      opDependentId = d2.body.outbox.operation_id;
+      opDependentRev = d2.body.outbox.assignment_revision;
+
+      // Verify GET /board redacts lease_token (C1)
+      const boardACheck = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, {
+        token: ownerToken,
+      });
+      assert.equal(boardACheck.status, 200);
+      assert.equal(boardACheck.body.outbox[0].lease_token, undefined, 'GET /board MUST redact lease_token');
+
+      // Verify H3: local_only rejects included_plan remote billing as well as metered_api
+      const localIncludedRes = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-local-included-bad',
+          node: {
+            work_unit_id: 'unit-local-inc-bad',
+            title: 'Remote included_plan on localOnly',
+            description: 'Must fail',
+            deliverable_kind: 'docs_text',
+            assignee_agent_id: 'docs-writer',
+            depends_on: [],
+            acceptance_checks: ['ok'],
+            billing_mode: 'included_plan',
+            local_only: true,
+          },
+        },
+      });
+      assert.equal(localIncludedRes.status, 403);
+      assert.equal(localIncludedRes.body.code, 'LOCAL_ONLY_VIOLATION');
+
+      // Verify H4.4: Direct PATCH /tasks/:taskId { status: 'completed' } cannot bypass outbox verification
+      const directTaskPatch = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/tasks/${d1.body.task.task_id}`,
+        { method: 'PATCH', token: ownerToken, body: { status: 'completed' } },
+      );
+      assert.equal(directTaskPatch.status, 409);
+      assert.equal(directTaskPatch.body.code, 'USE_PROJECT_OUTBOX_REPORT');
+
+      // Verify Project Beta board stays 100% isolated from Project Alpha's tasks & threads
+      const boardB = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectBId}/board`, {
+        token: ownerToken,
+      });
+      assert.equal(boardB.status, 200);
+      assert.equal(boardB.body.outbox.length, 0);
+      assert.equal(boardB.body.child_threads.length, 0);
+    });
+
+    await test('3. Hosted: Fencing (409 WORK_UNIT_FENCED), result_id dedup, independent reviewer gate & downstream DAG promotion', async () => {
+      const badLease = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: 'wrong-lease',
+            actor_agent_id: 'backend-eng',
+            status: 'in_review',
+            result_id: 'res-bad-lease',
+            summary: 'Should fail fencing',
+          },
+        },
+      );
+      assert.equal(badLease.status, 409);
+      assert.equal(badLease.body.code, 'WORK_UNIT_FENCED');
+
+      const badRev = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev + 99,
+            lease_token: opCodeLease,
+            actor_agent_id: 'backend-eng',
+            status: 'in_review',
+            result_id: 'res-bad-rev',
+            summary: 'Should fail revision fence',
+          },
+        },
+      );
+      assert.equal(badRev.status, 409);
+      assert.equal(badRev.body.code, 'WORK_UNIT_FENCED');
+
+      // Missing output_digest on completed -> 409 EVIDENCE_REQUIRED
+      const noEv = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: opCodeLease,
+            actor_agent_id: 'backend-eng',
+            status: 'completed',
+            result_id: 'res-no-ev',
+            summary: 'Missing digest',
+            verified_tests_passed: true,
+          },
+        },
+      );
+      assert.equal(noEv.status, 409);
+      assert.equal(noEv.body.code, 'EVIDENCE_REQUIRED');
+
+      // Assignee attempting self-review verdict -> 403 SELF_REVIEW_FORBIDDEN
+      const selfComplete = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: opCodeLease,
+            actor_agent_id: 'backend-eng',
+            status: 'completed',
+            result_id: 'res-self-complete',
+            summary: 'Bypassing reviewer',
+            output_digest: 'b'.repeat(64),
+            verified_tests_passed: true,
+            review_verdict: 'approved',
+          },
+        },
+      );
+      assert.equal(selfComplete.status, 403);
+      assert.equal(selfComplete.body.code, 'SELF_REVIEW_FORBIDDEN');
+
+      const toReview = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: opCodeLease,
+            actor_agent_id: 'backend-eng',
+            status: 'in_review',
+            result_id: 'res-code-1-review',
+            summary: 'Auth guard implemented and verified locally',
+            verified_tests_passed: true,
+            test_command: 'npm run typecheck',
+            commit_sha: 'a'.repeat(40),
+          },
+        },
+      );
+      assert.equal(toReview.status, 200);
+      assert.equal(toReview.body.outbox.status, 'in_review');
+
+      const dupRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: opCodeLease,
+            actor_agent_id: 'backend-eng',
+            status: 'in_review',
+            result_id: 'res-code-1-review',
+            summary: 'Auth guard implemented and verified locally',
+          },
+        },
+      );
+      assert.equal(dupRes.status, 200);
+      assert.equal(dupRes.body.deduplicated, true);
+
+      const approved = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: opCodeRev,
+            lease_token: opCodeLease,
+            actor_agent_id: 'sec-reviewer',
+            status: 'completed',
+            result_id: 'res-code-1-approved',
+            summary: 'Independent security review passed',
+            verified_tests_passed: true,
+            review_verdict: 'approved',
+          },
+        },
+      );
+      assert.equal(approved.status, 200);
+      assert.equal(approved.body.outbox.status, 'completed');
+      assert.ok(
+        approved.body.promoted_operation_ids.includes(opDependentId),
+        'Completing upstream unit & releasing src/auth.ts lease must promote dependent unit-code-2',
+      );
+    });
+
+    await test('4. Hosted: All 5 Project MCP tools (inspect, child thread, assign task, ask agent without task, triage request)', async () => {
+      const mcpBackend = createHttpLobbyMcpBackend(baseUrl, ownerToken);
+      const mcp = new LobbyMcpServer({
+        backend: mcpBackend,
+        lobbyId,
+        agentId: 'boss-alpha',
+        workspace: tmpBase,
+      });
+
+      let rpcId = 1;
+      const callMcpTool = async (name: string, args: Record<string, unknown>) => {
+        const resp = await mcp.handleRequest({
+          jsonrpc: '2.0',
+          id: rpcId++,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        });
+        assert.ok(resp && !resp.error, `JSON-RPC error calling ${name}: ${JSON.stringify(resp?.error)}`);
+        return resp!.result as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      };
+
+      const listResp = await mcp.handleRequest({ jsonrpc: '2.0', id: rpcId++, method: 'tools/list' });
+      const listedTools = ((listResp?.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name);
+      for (const requiredTool of [
+        'create_project_child_thread',
+        'assign_project_task',
+        'inspect_project_board',
+        'ask_project_agent',
+        'triage_project_request',
+      ]) {
+        assert.ok(listedTools.includes(requiredTool), `Missing MCP tool ${requiredTool}`);
+      }
+
+      const boardRes = await callMcpTool('inspect_project_board', { project_id: projectAId });
+      assert.equal(boardRes.isError, undefined);
+      const boardJson = JSON.parse(boardRes.content[0]!.text);
+      assert.equal(boardJson.project.project_id, projectAId);
+      assert.ok(Array.isArray(boardJson.outbox) && boardJson.outbox.length >= 3);
+
+      const childRes = await callMcpTool('create_project_child_thread', {
+        project_id: projectAId,
+        title: 'MCP Advisory Thread',
+        goal: 'Quick review discussion',
+        assigned_agents: ['sec-reviewer'],
+      });
+      assert.equal(childRes.isError, undefined);
+      const childJson = JSON.parse(childRes.content[0]!.text);
+      const mcpChildThreadId = childJson.thread.thread_id;
+      assert.ok(mcpChildThreadId);
+
+      const taskCountBeforeAsk = (await store.listTasks(lobbyId)).filter((t) => t.project_id === projectAId).length;
+      const broadcastAsk = await callMcpTool('ask_project_agent', {
+        project_id: projectAId,
+        thread_id: mcpChildThreadId,
+        to_agent_id: 'all',
+        question: 'Broadcast must fail',
+      });
+      assert.equal(broadcastAsk.isError, true, 'ask_project_agent must forbid broadcast');
+
+      const scopedAsk = await callMcpTool('ask_project_agent', {
+        project_id: projectAId,
+        thread_id: mcpChildThreadId,
+        to_agent_id: 'sec-reviewer',
+        question: 'Please confirm threat model coverage for auth guard.',
+      });
+      assert.equal(scopedAsk.isError, undefined);
+      const taskCountAfterAsk = (await store.listTasks(lobbyId)).filter((t) => t.project_id === projectAId).length;
+      assert.equal(taskCountAfterAsk, taskCountBeforeAsk, 'ask_project_agent must NOT create a tracked task');
+
+      const assignB = await callMcpTool('assign_project_task', {
+        project_id: projectBId,
+        idempotency_key: 'mcp-beta-task-1',
+        work_unit_id: 'beta-compliance-doc',
+        title: 'Draft Beta compliance note',
+        description: 'Summarize compliance guarantees',
+        deliverable_kind: 'docs_text',
+        assignee_agent_id: 'docs-writer',
+      });
+      assert.equal(assignB.isError, undefined);
+      const assignBJson = JSON.parse(assignB.content[0]!.text);
+      assert.equal(assignBJson.outbox.requires_worktree, false);
+
+      const clarReq = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          category: 'clarification',
+          title: 'Clarify rate-limit header name',
+          description: 'Use Retry-After seconds?',
+          agent_id: 'backend-eng',
+        },
+      });
+      assert.equal(clarReq.status, 201);
+      const bossTriageOk = await callMcpTool('triage_project_request', {
+        project_id: projectAId,
+        request_id: clarReq.body.request.request_id,
+        decision: 'approved',
+        notes: 'Yes, standard HTTP Retry-After integer seconds.',
+      });
+      assert.equal(bossTriageOk.isError, undefined);
+      const bossTriageJson = JSON.parse(bossTriageOk.content[0]!.text);
+      assert.equal(bossTriageJson.request.status, 'approved');
+
+      const pubReq = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          category: 'publish_merge',
+          title: 'Merge PR #999 to main',
+          description: 'Requires human authority',
+          agent_id: 'backend-eng',
+        },
+      });
+      assert.equal(pubReq.status, 201);
+      const bossTriageBlocked = await callMcpTool('triage_project_request', {
+        project_id: projectAId,
+        request_id: pubReq.body.request.request_id,
+        decision: 'approved',
+      });
+      assert.equal(bossTriageBlocked.isError, true, 'Boss must NEVER approve human-only publish_merge');
+
+      const rejPub = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${pubReq.body.request.request_id}/triage`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: { actor_kind: 'human', decision: 'rejected', notes: 'Wait for release cut' },
+        },
+      );
+      assert.equal(rejPub.status, 200);
+    });
+
+    await test('5. Hosted: Scoped Requests & Single-Use Ed25519 DecisionReceipts (negative controls + exact resumption + replay refusal)', async () => {
+      const blockedDisp = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/dispatch`, {
+        method: 'POST',
+        token: ownerToken,
+        body: {
+          idempotency_key: 'disp-spend-blocked-1',
+          node: {
+            work_unit_id: 'unit-spend-1',
+            title: 'Paid benchmark run',
+            description: 'Requires human financial_spend DecisionReceipt',
+            deliverable_kind: 'docs_text',
+            assignee_agent_id: 'backend-eng',
+            reviewer_agent_id: null,
+            depends_on: [],
+            acceptance_checks: ['Benchmark report'],
+            billing_mode: 'metered_api',
+            local_only: false,
+            estimated_cost_usd: 0.25,
+            requires_human_approval: true,
+            approval_category: 'financial_spend',
+          },
+        },
+      });
+      assert.equal(blockedDisp.status, 201);
+      assert.equal(blockedDisp.body.outbox.status, 'blocked');
+      const blockedOpId = blockedDisp.body.outbox.operation_id;
+      const reqRecord = blockedDisp.body.blocking_request;
+      assert.ok(reqRecord?.request_id);
+      const reqId = reqRecord.request_id;
+      const termsDigest = reqRecord.terms_digest;
+
+      const assertStillBlocked = async () => {
+        const b = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, { token: ownerToken });
+        const op = b.body.outbox.find((o: any) => o.operation_id === blockedOpId);
+        assert.equal(op.status, 'blocked', 'Rejected triage must produce ZERO side effects');
+      };
+
+      // (a) Bulk approve-all refused
+      const bulkRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', approve_all: true } },
+      );
+      assert.equal(bulkRes.status, 400);
+      assert.equal(bulkRes.body.code, 'BULK_APPROVAL_FORBIDDEN');
+      await assertStillBlocked();
+
+      // (b) Missing receipt refused (both on /triage AND on general /requests/:id/decide — C2 Path A!)
+      const noReceipt = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved' } },
+      );
+      assert.equal(noReceipt.status, 403);
+      assert.equal(noReceipt.body.code, 'RECEIPT_REQUIRED');
+      await assertStillBlocked();
+
+      const decideBypass = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/requests/${reqId}/decide`,
+        { method: 'POST', token: ownerToken, body: { decision: 'approved' } },
+      );
+      assert.equal(decideBypass.status, 403, 'General /requests/:id/decide MUST NOT bypass DecisionReceipt on project requests (C2 Path A)');
+      assert.equal(decideBypass.body.code, 'RECEIPT_REQUIRED');
+      await assertStillBlocked();
+
+      // (b2) Invalid decision string rejected (H1.2)
+      const invalidDec = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'force_bypass' } },
+      );
+      assert.equal(invalidDec.status, 400);
+      assert.equal(invalidDec.body.code, 'INVALID_DECISION');
+      await assertStillBlocked();
+
+      // (b3) C1: Blocked unit rejects execution report even with valid lease_token!
+      const blockedReport = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${blockedOpId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: blockedDisp.body.outbox.assignment_revision,
+            lease_token: blockedDisp.body.outbox.lease_token,
+            actor_agent_id: 'backend-eng',
+            status: 'completed',
+            result_id: 'res-bypass-blocked',
+            summary: 'Trying to complete blocked unit',
+            output_digest: 'd'.repeat(64),
+          },
+        },
+      );
+      assert.equal(blockedReport.status, 409);
+      assert.equal(blockedReport.body.code, 'WORK_UNIT_BLOCKED');
+      await assertStillBlocked();
+
+      // (b4) C2 Path C: Reassigning a blocked unit preserves status='blocked' (never activates without receipt!)
+      const reassignBlocked = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${blockedOpId}/control`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            action: 'reassign',
+            expected_assignment_revision: blockedDisp.body.outbox.assignment_revision,
+            next_assignee_agent_id: 'backend-eng',
+          },
+        },
+      );
+      assert.equal(reassignBlocked.status, 200);
+      assert.equal(reassignBlocked.body.outbox.status, 'blocked', 'Reassign must preserve blocked status while awaiting human DecisionReceipt');
+
+      // (c) Untrusted signer refused
+      const untrustedReceipt = signDecisionReceiptEd25519(
+        {
+          version: 1,
+          request_id: reqId,
+          lobby_id: lobbyId,
+          decision: 'approved',
+          agent_id: 'backend-eng',
+          terms_digest: termsDigest,
+          decided_by: ownerDid,
+          decided_at: new Date().toISOString(),
+        },
+        { signerId: 'rogue-signer', privateKey: untrustedKeys.privateKey },
+      );
+      const untrustedRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', decision_receipt: untrustedReceipt } },
+      );
+      assert.equal(untrustedRes.status, 403);
+      assert.equal(untrustedRes.body.code, 'RECEIPT_SIGNATURE_INVALID');
+      await assertStillBlocked();
+
+      // (d) Wrong terms_digest (wrong project) refused
+      const wrongScopeDigest = computeProjectApprovalTermsDigest({
+        lobby_id: lobbyId,
+        project_id: projectBId,
+        thread_id: reqRecord.child_thread_id,
+        task_id: blockedDisp.body.outbox.task_id,
+        request_id: reqId,
+        category: 'financial_spend',
+        project_revision: 1,
+        operation_digest: reqRecord.context.operation_digest,
+      });
+      const wrongScopeReceipt = signDecisionReceiptEd25519(
+        {
+          version: 1,
+          request_id: reqId,
+          lobby_id: lobbyId,
+          decision: 'approved',
+          agent_id: 'backend-eng',
+          terms_digest: wrongScopeDigest,
+          decided_by: ownerDid,
+          decided_at: new Date().toISOString(),
+        },
+        { signerId: 'trusted-owner', privateKey: trustedKeys.privateKey },
+      );
+      const wrongScopeRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', decision_receipt: wrongScopeReceipt } },
+      );
+      assert.equal(wrongScopeRes.status, 403);
+      assert.equal(wrongScopeRes.body.code, 'RECEIPT_TERMS_MISMATCH');
+      await assertStillBlocked();
+
+      // (e) Expired receipt (>24h old) refused
+      const expiredReceipt = signDecisionReceiptEd25519(
+        {
+          version: 1,
+          request_id: reqId,
+          lobby_id: lobbyId,
+          decision: 'approved',
+          agent_id: 'backend-eng',
+          terms_digest: termsDigest,
+          decided_by: ownerDid,
+          decided_at: new Date(Date.now() - 48 * 3600 * 1000).toISOString(),
+        },
+        { signerId: 'trusted-owner', privateKey: trustedKeys.privateKey },
+      );
+      const expiredRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', decision_receipt: expiredReceipt } },
+      );
+      assert.equal(expiredRes.status, 403);
+      assert.equal(expiredRes.body.code, 'RECEIPT_EXPIRED');
+      await assertStillBlocked();
+
+      // (f) Valid single-use Ed25519 receipt succeeds & resumes ONLY exact blocked operation
+      const validReceipt = signDecisionReceiptEd25519(
+        {
+          version: 1,
+          request_id: reqId,
+          lobby_id: lobbyId,
+          decision: 'approved',
+          agent_id: 'backend-eng',
+          terms_digest: termsDigest,
+          decided_by: ownerDid,
+          decided_at: new Date().toISOString(),
+        },
+        { signerId: 'trusted-owner', privateKey: trustedKeys.privateKey },
+      );
+      const okRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', decision_receipt: validReceipt } },
+      );
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.body.request.status, 'approved');
+      assert.equal(okRes.body.resumed_operation_id, blockedOpId);
+
+      // (g) Replay refused
+      const replaySame = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/requests/${reqId}/triage`,
+        { method: 'POST', token: ownerToken, body: { actor_kind: 'human', decision: 'approved', decision_receipt: validReceipt } },
+      );
+      assert.equal(replaySame.status, 409);
+      assert.equal(await store.hasConsumedProjectReceiptDigest(lobbyId, validReceipt.payload_digest), true);
+    });
+
+    await test('6. Hosted: Reassign (preserves task_id, blocks silent billing switch), quota_exhausted, SQLite Restart Reconciliation & Completion Gate', async () => {
+      const silentSwitch = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opDependentId}/control`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            action: 'reassign',
+            expected_assignment_revision: opDependentRev,
+            next_assignee_agent_id: 'boss-alpha',
+            next_billing_mode: 'metered_api',
+            explicit_billing_switch_approved: false,
+          },
+        },
+      );
+      assert.equal(silentSwitch.status, 403);
+      assert.equal(silentSwitch.body.code, 'SILENT_BILLING_SWITCH_FORBIDDEN');
+
+      const prevBoard = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, { token: ownerToken });
+      const prevOp = prevBoard.body.outbox.find((o: any) => o.operation_id === opDependentId);
+      const reassignOk = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opDependentId}/control`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            action: 'reassign',
+            expected_assignment_revision: prevOp.assignment_revision,
+            next_assignee_agent_id: 'boss-alpha',
+            reason: 'Load rebalance',
+          },
+        },
+      );
+      assert.equal(reassignOk.status, 200);
+      assert.equal(reassignOk.body.outbox.task_id, prevOp.task_id, 'Reassign MUST preserve exact task_id');
+      assert.equal(reassignOk.body.outbox.assignment_revision, prevOp.assignment_revision + 1);
+      assert.notEqual(reassignOk.body.outbox.lease_token, prevOp.lease_token);
+      opDependentRev = reassignOk.body.outbox.assignment_revision;
+
+      const quotaRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opDependentId}/control`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            action: 'quota_exhausted',
+            expected_assignment_revision: opDependentRev,
+            reason: 'Provider quota exhausted; retry after 60s',
+          },
+        },
+      );
+      assert.equal(quotaRes.status, 200);
+      assert.equal(quotaRes.body.outbox.status, 'blocked');
+      assert.match(quotaRes.body.outbox.blocked_reason, /quota.?exhausted/i);
+
+      const prematureComplete = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/lifecycle`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: { action: 'complete', expected_revision: 1 },
+        },
+      );
+      assert.equal(prematureComplete.status, 409);
+      assert.equal(prematureComplete.body.code, 'PROJECT_COMPLETION_BLOCKED');
+
+      // Report open PR evidence on opDocsId before restart so reconcile detects external PR head drift
+      const preBoardDocs = (await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, { token: ownerToken })).body.outbox.find((o: any) => o.operation_id === opDocsId);
+      const prUrl = 'https://github.com/org/repo/pull/42';
+      const prReport = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opDocsId}/report`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            assignment_revision: preBoardDocs.assignment_revision,
+            lease_token: opDocsLease,
+            actor_agent_id: 'docs-writer',
+            status: 'in_review',
+            result_id: 'docs-pr-open-1',
+            summary: 'Opened PR #42',
+            commit_sha: 'c'.repeat(40),
+            pr_url: prUrl,
+          },
+        },
+      );
+      assert.equal(prReport.status, 200);
+
+      // Restart Server + Reopen SQLite Store from disk and run POST /reconcile!
+      await handle.close();
+      store.close();
+
+      store = new SqliteLobbyStore(sqlitePath);
+      handle = await startLobbyServer({ port: 0, store });
+      baseUrl = `http://127.0.0.1:${handle.port}`;
+
+      const reconcileRes = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/reconcile`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: {
+            active_runtime_session_ids: [],
+            external_pr_states: { [prUrl]: { state: 'open', headSha: 'f'.repeat(40) } },
+          },
+        },
+      );
+      assert.equal(reconcileRes.status, 200);
+      assert.ok(reconcileRes.body.prDriftDetected.includes(opDocsId), 'Must detect external PR drift on active outbox after restart');
+
+      const postRestartBoard = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/board`, { token: ownerToken });
+      for (const op of postRestartBoard.body.outbox) {
+        if (!['completed', 'cancelled', 'skipped'].includes(op.status)) {
+          const ctrl = await httpJson(
+            baseUrl,
+            `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${op.operation_id}/control`,
+            {
+              method: 'POST',
+              token: ownerToken,
+              body: {
+                action: 'skip_disposition',
+                expected_assignment_revision: op.assignment_revision,
+                reason: 'Superseded during verification cleanup',
+              },
+            },
+          );
+          assert.equal(ctrl.status, 200);
+        }
+      }
+
+      const finalComplete = await httpJson(
+        baseUrl,
+        `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/lifecycle`,
+        {
+          method: 'POST',
+          token: ownerToken,
+          body: { action: 'complete', expected_revision: postRestartBoard.body.project.revision },
+        },
+      );
+      assert.equal(finalComplete.status, 200, JSON.stringify(finalComplete.body));
+      assert.equal(finalComplete.body.project.status, 'completed');
+
+      const rootMsgs = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/threads/${projectARootThreadId}/messages?limit=50`, {
+        token: ownerToken,
+      });
+      assert.equal(rootMsgs.status, 200);
+      assert.ok(rootMsgs.body.messages.length >= 2, 'Root thread must record concise structured handoffs');
+    });
+  } finally {
+    await handle.close();
+    store.close();
+    if (prevTrustedEnv === undefined) delete process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS;
+    else process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS = prevTrustedEnv;
+  }
+
+  // ── 7. Real-Executing Disposable Two-Project Orchestration Exercise on Desktop (REAL git repo + REAL isolated worktree!) ──
+  await test('7. Desktop Real-Executing Two-Project Exercise: REAL isolated git worktree for code_repo, ZERO worktree for docs_text, signed DecisionReceipt & completion gate', async () => {
+    const repoDir = join(tmpBase, 'desktop-repo');
+    const stateDir = join(tmpBase, 'desktop-state');
+    const headSha = initDisposableGitRepo(repoDir);
+    mkdirSync(stateDir, { recursive: true });
+
+    const manager = new ThreadWorkbenchManager({ stateFile: join(stateDir, 'threads.json') });
+    const projectStore = new DesktopProjectStore({ stateFile: join(stateDir, 'projects.json') });
+    const publisher = new WorkbenchPublicationCoordinator(join(stateDir, 'pub'));
+    const desktopKeys = generateKeyPairSync('ed25519');
+    const desktopPubPem = desktopKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+    const operatorCheck: OperatorRequestCheck = {
+      isOperatorBrowserRequest: () => true,
+    };
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const ctx: PanelRouteContext = {
+        req,
+        res,
+        url,
+        path: url.pathname,
+        method: req.method ?? 'GET',
+        isAllowedLocalMutation: () => true,
+        sendJson: (r, data, status = 200) => {
+          r.writeHead(status, { 'Content-Type': 'application/json' });
+          r.end(JSON.stringify(data));
+        },
+        broadcastWs: () => {},
+        parseBody: async (r) => {
+          const chunks: Buffer[] = [];
+          for await (const c of r) chunks.push(Buffer.from(c));
+          const raw = Buffer.concat(chunks).toString('utf8');
+          return raw ? JSON.parse(raw) : {};
+        },
+        matchRoute: () => null,
+      };
+      const handled = await handleWorkbenchRoutes(ctx, {
+        manager,
+        publisher,
+        projectStore,
+        mcpGatewayStateDir: stateDir,
+        getSurface: () => 'local',
+        getActiveWorkspaceDir: () => repoDir,
+        getTrustedSignerKeys: () => [desktopPubPem],
+        getOperatorIdentity: () => 'owner-desktop',
+        operator: operatorCheck,
+      });
+      if (!handled) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: 'not found' }));
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const deskUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const p1Res = await httpJson(deskUrl, '/api/workbench/projects', {
+        method: 'POST',
+        body: {
+          name: 'Desktop Project One',
+          goal: 'Real code change in isolated git worktree + docs without worktree',
+          visibility: 'private',
+          selected_roster_ids: ['backend-eng', 'docs-writer', 'sec-reviewer'],
+          boss_agent_id: 'backend-eng',
+          idempotency_key: 'desk-p1',
+        },
+      });
+      assert.equal(p1Res.status, 201);
+      const p1Id = p1Res.body.project.project_id;
+
+      const p2Res = await httpJson(deskUrl, '/api/workbench/projects', {
+        method: 'POST',
+        body: {
+          name: 'Desktop Project Two',
+          goal: 'Independent text-only review sharing sec-reviewer',
+          visibility: 'private',
+          selected_roster_ids: ['docs-writer', 'sec-reviewer'],
+          boss_agent_id: null,
+          idempotency_key: 'desk-p2',
+        },
+      });
+      assert.equal(p2Res.status, 201);
+      const p2Id = p2Res.body.project.project_id;
+
+      // Dispatch code_repo unit in Project One -> MUST create a REAL isolated git worktree on disk!
+      const codeDisp = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/dispatch`, {
+        method: 'POST',
+        body: {
+          idempotency_key: 'desk-p1-code',
+          repo_sha: headSha,
+          node: {
+            work_unit_id: 'desk-code-1',
+            title: 'Add feature file in isolated worktree',
+            description: 'Create real file inside isolated worktree branch',
+            deliverable_kind: 'code_repo',
+            assignee_agent_id: 'backend-eng',
+            reviewer_agent_id: 'sec-reviewer',
+            depends_on: [],
+            acceptance_checks: ['file exists in isolated worktree'],
+            billing_mode: 'free_local',
+            local_only: true,
+          },
+        },
+      });
+      assert.equal(codeDisp.status, 201);
+      assert.equal(codeDisp.body.outbox.requires_worktree, true);
+      assert.equal(codeDisp.body.outbox.continuation_boundary, 'desktop_local_stops_on_sleep');
+      const wtPath = codeDisp.body.childThread.worktreePath;
+      assert.ok(wtPath && wtPath !== repoDir, 'code_repo unit MUST get a distinct isolated worktree directory');
+      assert.equal(existsSync(wtPath), true, `Real isolated git worktree must exist on disk at ${wtPath}`);
+
+      // Execute REAL file write & git commit inside the isolated worktree (proving main checkout stays clean!)
+      writeFileSync(join(wtPath, 'feature.txt'), 'Verified real isolated worktree output\n', 'utf8');
+      assert.equal(existsSync(join(repoDir, 'feature.txt')), false, 'Main repo directory must remain untouched by isolated worktree');
+      execFileSync('git', ['add', 'feature.txt'], { cwd: wtPath, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'feat: isolated project unit output'], { cwd: wtPath, stdio: 'pipe' });
+      const wtCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wtPath, stdio: 'pipe' }).toString('utf8').trim();
+      assert.notEqual(wtCommit, headSha);
+
+      // Dispatch docs_text unit in Project One -> ZERO worktree created!
+      const docsDisp = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/dispatch`, {
+        method: 'POST',
+        body: {
+          idempotency_key: 'desk-p1-docs',
+          node: {
+            work_unit_id: 'desk-docs-1',
+            title: 'Write release summary',
+            description: 'Plain text deliverable — zero git worktree',
+            deliverable_kind: 'docs_text',
+            assignee_agent_id: 'docs-writer',
+            reviewer_agent_id: null,
+            depends_on: [],
+            acceptance_checks: ['summary complete'],
+            billing_mode: 'free_local',
+            local_only: true,
+          },
+        },
+      });
+      assert.equal(docsDisp.status, 201);
+      assert.equal(docsDisp.body.outbox.requires_worktree, false);
+      assert.equal(docsDisp.body.childThread.workspaceMode, 'shared', 'docs_text must stay shared with ZERO worktree');
+
+      // Report code_repo deliverable -> independent reviewer approval
+      const opCode = codeDisp.body.outbox;
+      const submitCode = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/outbox/${opCode.operation_id}/report`, {
+        method: 'POST',
+        body: {
+          assignment_revision: opCode.assignment_revision,
+          lease_token: opCode.lease_token,
+          actor_agent_id: 'backend-eng',
+          status: 'in_review',
+          result_id: 'desk-res-1',
+          summary: 'Committed feature.txt in isolated worktree',
+          commit_sha: wtCommit,
+          verified_tests_passed: true,
+        },
+      });
+      assert.equal(submitCode.status, 200);
+      assert.equal(submitCode.body.outbox.status, 'in_review');
+
+      const reviewCode = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/outbox/${opCode.operation_id}/report`, {
+        method: 'POST',
+        body: {
+          assignment_revision: opCode.assignment_revision,
+          lease_token: opCode.lease_token,
+          actor_agent_id: 'sec-reviewer',
+          status: 'completed',
+          result_id: 'desk-res-2',
+          summary: 'Independent review approved isolated worktree commit',
+          review_verdict: 'approved',
+          verified_tests_passed: true,
+        },
+      });
+      assert.equal(reviewCode.status, 200);
+      assert.equal(reviewCode.body.outbox.status, 'completed');
+
+      const opDocs = docsDisp.body.outbox;
+      const doneDocs = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/outbox/${opDocs.operation_id}/report`, {
+        method: 'POST',
+        body: {
+          assignment_revision: opDocs.assignment_revision,
+          lease_token: opDocs.lease_token,
+          actor_agent_id: 'docs-writer',
+          status: 'completed',
+          result_id: 'desk-docs-done',
+          summary: 'Summary written',
+          output_digest: createHash('sha256').update('Summary written').digest('hex'),
+        },
+      });
+      assert.equal(doneDocs.status, 200);
+
+      const compP1 = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/lifecycle`, {
+        method: 'POST',
+        body: { action: 'complete', expected_revision: 1 },
+      });
+      assert.equal(compP1.status, 200);
+      assert.equal(compP1.body.project.status, 'completed');
+
+      const b2 = await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/board`);
+      assert.equal(b2.status, 200);
+      assert.equal(b2.body.outbox.length, 0);
+      assert.equal(b2.body.continuationBoundary, 'desktop_local_stops_on_sleep');
+
+      const p2Blocked = await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/dispatch`, {
+        method: 'POST',
+        body: {
+          idempotency_key: 'desk-p2-blocked',
+          node: {
+            work_unit_id: 'desk-p2-scope',
+            title: 'Approve scope change',
+            description: 'Requires signed Desktop DecisionReceipt',
+            deliverable_kind: 'docs_text',
+            assignee_agent_id: 'docs-writer',
+            depends_on: [],
+            acceptance_checks: ['approved'],
+            billing_mode: 'free_local',
+            local_only: true,
+            requires_human_approval: true,
+            approval_category: 'scope_change',
+          },
+        },
+      });
+      assert.equal(p2Blocked.status, 201);
+      assert.equal(p2Blocked.body.outbox.status, 'blocked');
+      const dReq = p2Blocked.body.blockingRequest;
+      assert.ok(dReq?.request_id);
+
+      const bossBlocked = await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/requests/${dReq.request_id}/triage`, {
+        method: 'POST',
+        body: { actor_kind: 'boss', decision: 'approved' },
+      });
+      assert.equal(bossBlocked.status, 403);
+
+      const deskReceipt = signDecisionReceiptEd25519(
+        {
+          version: 1,
+          request_id: dReq.request_id,
+          lobby_id: p2Res.body.project.lobby_id,
+          decision: 'approved',
+          agent_id: 'docs-writer',
+          terms_digest: dReq.terms_digest,
+          decided_by: 'owner-desktop',
+          decided_at: new Date().toISOString(),
+        },
+        { signerId: 'owner-desktop', privateKey: desktopKeys.privateKey },
+      );
+      const deskApproved = await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/requests/${dReq.request_id}/triage`, {
+        method: 'POST',
+        body: { actor_kind: 'human', decision: 'approved', decision_receipt: deskReceipt },
+      });
+      assert.equal(deskApproved.status, 200);
+      assert.equal(deskApproved.body.resumedOperationId, p2Blocked.body.outbox.operation_id);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  rmSync(tmpBase, { recursive: true, force: true });
+
+  console.log(`\n=== Phase 47 WP-B Results: ${passed} passed, ${failed} failed ===\n`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

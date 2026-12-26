@@ -106,6 +106,7 @@ import {
   normalizeOrgMemberRole,
   type AgentToLobbyMessage,
   type LobbyToAgentMessage,
+  type DecisionReceipt,
   type LobbyAgent,
   type LobbySession,
   type LobbyMessage,
@@ -125,6 +126,8 @@ import {
   MESSAGE_LIST_MAX_LIMIT,
 } from './routes/thread-routes.js';
 import { handleProjectRoutes } from './routes/project-routes.js';
+import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
+import { triageScopedProjectRequest, ProjectOrchestrationError } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
@@ -10033,6 +10036,80 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Phase 47 / Sprint 47.0.0 WP-B — Project Boss Orchestration, Durable Outbox, DAG & Scoped Requests
+    if (
+      await handleProjectOrchestrationRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+        getTrustedSignerKeys: (lid) => {
+          const hs = store.readHostedState(lid);
+          const keys = new Set<string>(Array.isArray(hs.workflowTrustedSigners) ? hs.workflowTrustedSigners : []);
+          const envKeys = [
+            process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS,
+            process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS,
+            process.env.AGENT_OS_APPROVER_PUBKEY_PEM,
+          ];
+          for (const raw of envKeys) {
+            if (!raw || !raw.trim()) continue;
+            if (raw.includes('BEGIN PUBLIC KEY')) keys.add(raw.trim());
+            else raw.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean).forEach((k) => keys.add(k));
+          }
+          return [...keys];
+        },
+        getRevokedSignerIds: () =>
+          new Set(
+            String(process.env.AGENT_OS_REVOKED_SIGNER_IDS ?? '')
+              .split(/[\r\n,;]+/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        dispatchHooks: {
+          onTaskUpserted: async (lid, task) => {
+            await broadcastTaskUpdateAuthorized(lid, task);
+          },
+          onRootHandoffMessage: async (lid, thread, msg) => {
+            const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message: msg };
+            const proj = thread.project_id ? await store.getProject(lid, thread.project_id) : undefined;
+            if (!proj) return;
+            for (const cid of lobbyConns.get(lid) ?? []) {
+              const tc = connObjects.get(cid);
+              if (!tc?.rooms?.has(thread.thread_id)) continue;
+              if (tc.isHuman || !tc.agentId) {
+                const idRef = tc.session?.identityRef;
+                if (!idRef) continue;
+                const mgr = await isLobbyManager(store, lid, idRef);
+                if (!mgr) {
+                  // M3: Check BOTH live LobbyMember status/expiry AND Project membership AND thread ACL!
+                  const liveMem = await store.getMember(lid, idRef);
+                  if (!liveMem || liveMem.status !== 'active') continue;
+                  if (liveMem.expires_at && Date.parse(liveMem.expires_at) <= Date.now()) continue;
+                  const pm = proj.members.find((m) => m.principalId === idRef);
+                  if (!pm || pm.status !== 'active') continue;
+                  const mappedRole = liveMem.role === 'owner' ? 'owner' : liveMem.role === 'admin' ? 'admin' : liveMem.role === 'viewer' ? 'guest' : 'member';
+                  if (!canActorAccessRoom(thread, { identity: idRef, role: mappedRole, isMember: true, isManager: false })) continue;
+                }
+                send(cid, outMsg);
+              } else if (proj.selected_roster_ids.includes(tc.agentId)) {
+                send(cid, outMsg);
+              }
+            }
+          },
+        },
+      })
+    ) {
+      return;
+    }
+
     // Phase 47 / Sprint 47.0.0 WP-A — First-Class Projects, Root/Child Threads, Members & Unified Scope Enforcement
     if (
       await handleProjectRoutes({
@@ -11924,6 +12001,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         const patchIdentity = sessionIdentity(lobbyId);
         if (!patchIdentity) return json({ error: 'authentication required' }, 401);
+        if (coordTask.project_id) {
+          // H4.4: Enforce project scope + archive lock and prevent bypassing outbox verification on project tasks
+          const taskScope = await resolveAndAuthorizeProjectScope(
+            { store, scopedLobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+            { lobbyId, projectId: coordTask.project_id, taskId, action: 'manage' },
+          );
+          if (!taskScope.ok) return json({ error: taskScope.error, code: taskScope.code }, taskScope.status);
+          if (taskScope.project.status === 'archived') {
+            return json({ error: `Project "${taskScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+          }
+          if (body.status === 'completed') {
+            return json(
+              {
+                error: 'Project-bound tasks must transition to completed through fenced /projects/:id/outbox/:opId/report with verified evidence.',
+                code: 'USE_PROJECT_OUTBOX_REPORT',
+              },
+              409,
+            );
+          }
+        }
         if (!(await isLobbyManager(store, lobbyId, patchIdentity))) {
           return json({ error: 'lobby manager required to update tasks' }, 403);
         }
@@ -12171,6 +12268,50 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!decideScope.ok) return json({ error: decideScope.error, code: decideScope.code }, decideScope.status);
         if (decideScope.project.status === 'archived') {
           return json({ error: `Project "${decideScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        }
+        // C2 Path A: Route ALL project-scoped request decisions through triageScopedProjectRequest so
+        // human-only single-use Ed25519 DecisionReceipts, trusted keys, replay protection & outbox sync cannot be bypassed!
+        const hs = store.readHostedState(lobbyId);
+        const trustedKeysSet = new Set<string>(Array.isArray(hs.workflowTrustedSigners) ? hs.workflowTrustedSigners : []);
+        for (const raw of [
+          process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS,
+          process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS,
+          process.env.AGENT_OS_APPROVER_PUBKEY_PEM,
+        ]) {
+          if (!raw || !raw.trim()) continue;
+          if (raw.includes('BEGIN PUBLIC KEY')) trustedKeysSet.add(raw.trim());
+          else raw.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean).forEach((k) => trustedKeysSet.add(k));
+        }
+        const revokedIds = new Set(
+          String(process.env.AGENT_OS_REVOKED_SIGNER_IDS ?? '')
+            .split(/[\r\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        );
+        try {
+          const triaged = await triageScopedProjectRequest(store, decideScope.project, {
+            requestId,
+            actorKind: 'human',
+            actorId: identity,
+            decision: body.decision,
+            notes: typeof body.notes === 'string' ? body.notes : undefined,
+            bulkApproveAll: body.approve_all === true || body.bulk === true,
+            receipt: (body.decision_receipt ?? null) as DecisionReceipt | null,
+            trustedPublicKeysPem: [...trustedKeysSet],
+            revokedSignerIds: revokedIds,
+            hooks: {
+              onTaskUpserted: async (lid, task) => {
+                await broadcastTaskUpdateAuthorized(lid, task);
+              },
+            },
+          });
+          await broadcastRequestUpdateAuthorized(lobbyId, { type: 'lobby-request-decided', request: triaged.request });
+          return json({ ok: true, request: triaged.request, resumed_operation_id: triaged.resumedOperationId });
+        } catch (err) {
+          if (err instanceof ProjectOrchestrationError) {
+            return json({ ok: false, error: err.message, code: err.code }, err.status);
+          }
+          throw err;
         }
       }
       const quorumPolicy = orgRbac.getQuorumPolicy(lobbyId);
