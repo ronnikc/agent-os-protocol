@@ -30,7 +30,7 @@ export function isNodeSqliteAvailable(): boolean {
   }
 }
 
-export const LOBBY_STORE_SCHEMA_VERSION = 2 as const;
+export const LOBBY_STORE_SCHEMA_VERSION = 3 as const;
 
 export type LobbyStoreBackendKind = 'sqlite' | 'postgres' | 'json';
 

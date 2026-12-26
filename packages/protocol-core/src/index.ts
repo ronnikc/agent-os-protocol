@@ -82,3 +82,4 @@ export * from './security-lab/index.js';
 export * from './service-eval-receipts.js';
 export * from './policy-hierarchy.js';
 export * from './agent-sre.js';
+export * from './desktop-project-store.js';

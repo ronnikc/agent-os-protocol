@@ -13,7 +13,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { isThreadBossMode, type ThreadBossMode, type ThreadTeamPresetProvenance } from './lobby-protocol.js';
+import {
+  isProjectThreadRole,
+  isThreadBossMode,
+  PROJECT_HARD_MAX_CHILD_DEPTH,
+  type ProjectThreadProvenance,
+  type ProjectThreadRole,
+  type ThreadBossMode,
+  type ThreadTeamPresetProvenance,
+} from './lobby-protocol.js';
 
 export type WorkbenchPermissionMode =
   | 'supervised'
@@ -134,6 +142,19 @@ export interface WorkbenchThread {
   linkedSprintId?: string | null;
   archived?: boolean;
   archivedAt?: string | null;
+  /**
+   * Phase 47 / Sprint 47.0.0 optional Project scope bindings.
+   * INVARIANT: `projectDir` remains the filesystem path and is NEVER overloaded as `projectId`.
+   */
+  projectId?: string | null;
+  parentThreadId?: string | null;
+  threadRole?: ProjectThreadRole;
+  threadDepth?: number;
+  linkedTaskId?: string | null;
+  linkedWorkUnitId?: string | null;
+  contextRevision?: number | null;
+  provenance?: ProjectThreadProvenance | null;
+  revision?: number;
   status: 'idle' | 'running' | 'awaiting_approval' | 'completed';
   messages: WorkbenchMessage[];
   diffFiles: WorkbenchDiffFile[];
@@ -235,6 +256,21 @@ function normalizeLoadedThread(raw: unknown): WorkbenchThread | null {
     ...(typeof r.linkedSprintId === 'string' || r.linkedSprintId === null ? { linkedSprintId: r.linkedSprintId as string | null } : {}),
     ...(typeof r.archived === 'boolean' ? { archived: r.archived } : {}),
     ...(typeof r.archivedAt === 'string' || r.archivedAt === null ? { archivedAt: r.archivedAt as string | null } : {}),
+    projectId: typeof r.projectId === 'string' && r.projectId.trim() ? r.projectId.trim() : null,
+    parentThreadId: typeof r.parentThreadId === 'string' && r.parentThreadId.trim() ? r.parentThreadId.trim() : null,
+    threadRole: isProjectThreadRole(r.threadRole)
+      ? r.threadRole
+      : typeof r.projectId === 'string' && r.projectId.trim()
+        ? (typeof r.parentThreadId === 'string' && r.parentThreadId.trim() ? 'project_child' : 'project_root')
+        : 'standalone',
+    threadDepth: typeof r.threadDepth === 'number' && Number.isFinite(r.threadDepth)
+      ? Math.max(0, Math.min(PROJECT_HARD_MAX_CHILD_DEPTH, Math.floor(r.threadDepth)))
+      : 0,
+    ...(typeof r.linkedTaskId === 'string' || r.linkedTaskId === null ? { linkedTaskId: r.linkedTaskId as string | null } : {}),
+    ...(typeof r.linkedWorkUnitId === 'string' || r.linkedWorkUnitId === null ? { linkedWorkUnitId: r.linkedWorkUnitId as string | null } : {}),
+    ...(typeof r.contextRevision === 'number' || r.contextRevision === null ? { contextRevision: r.contextRevision as number | null } : {}),
+    ...(r.provenance && typeof r.provenance === 'object' ? { provenance: r.provenance as ProjectThreadProvenance } : {}),
+    revision: typeof r.revision === 'number' && Number.isInteger(r.revision) && r.revision >= 1 ? r.revision : 1,
     // A thread that was running when the Panel stopped is not running any more.
     status: r.status === 'completed' ? 'completed' : 'idle',
     messages: Array.isArray(r.messages) ? (r.messages as WorkbenchMessage[]) : [],
@@ -321,6 +357,14 @@ export class ThreadWorkbenchManager {
     lobbyRoomId?: string;
     linkedPhaseId?: string | null;
     linkedSprintId?: string | null;
+    projectId?: string | null;
+    parentThreadId?: string | null;
+    threadRole?: ProjectThreadRole;
+    threadDepth?: number;
+    linkedTaskId?: string | null;
+    linkedWorkUnitId?: string | null;
+    contextRevision?: number | null;
+    provenance?: ProjectThreadProvenance | null;
   }): WorkbenchThread {
     if (input.threadId !== undefined && (!THREAD_ID_RE.test(input.threadId) || this.threads.has(input.threadId))) {
       throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Thread id "${input.threadId}" is invalid or already in use.`);
@@ -364,6 +408,24 @@ export class ThreadWorkbenchManager {
       linkedSprintId: input.linkedSprintId ?? null,
       archived: false,
       archivedAt: null,
+      projectId: typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : null,
+      parentThreadId: typeof input.parentThreadId === 'string' && input.parentThreadId.trim() ? input.parentThreadId.trim() : null,
+      threadRole: isProjectThreadRole(input.threadRole)
+        ? input.threadRole
+        : input.projectId
+          ? (input.parentThreadId ? 'project_child' : 'project_root')
+          : 'standalone',
+      threadDepth:
+        typeof input.threadDepth === 'number' && Number.isFinite(input.threadDepth)
+          ? Math.max(0, Math.min(PROJECT_HARD_MAX_CHILD_DEPTH, Math.floor(input.threadDepth)))
+          : input.parentThreadId
+            ? 1
+            : 0,
+      linkedTaskId: input.linkedTaskId ?? null,
+      linkedWorkUnitId: input.linkedWorkUnitId ?? null,
+      contextRevision: input.contextRevision ?? null,
+      provenance: input.provenance ?? null,
+      revision: 1,
       status: 'idle',
       messages: [],
       diffFiles: [],
@@ -390,6 +452,39 @@ export class ThreadWorkbenchManager {
     const removed = this.threads.delete(threadId);
     if (removed) this.persist();
     return removed;
+  }
+
+  /**
+   * Bind an existing standalone thread to a Project (explicit two-step migration only).
+   * Preserves `projectDir` (filesystem path) completely untouched and increments `revision`.
+   */
+  bindThreadToProject(
+    threadId: string,
+    binding: {
+      projectId: string;
+      parentThreadId: string;
+      threadDepth: number;
+      expectedRevision?: number;
+      provenance?: ProjectThreadProvenance | null;
+    },
+  ): WorkbenchThread {
+    const t = this.requireMutableThread(threadId);
+    const currentRev = t.revision ?? 1;
+    if (binding.expectedRevision !== undefined && currentRev !== binding.expectedRevision) {
+      throw new Error(`THREAD_REVISION_CONFLICT: Expected thread revision ${binding.expectedRevision}, found ${currentRev}.`);
+    }
+    if (t.projectId && t.projectId !== binding.projectId) {
+      throw new Error(`THREAD_ALREADY_IN_PROJECT: Thread "${threadId}" already belongs to project "${t.projectId}".`);
+    }
+    t.projectId = binding.projectId;
+    t.parentThreadId = binding.parentThreadId;
+    t.threadRole = 'project_child';
+    t.threadDepth = Math.max(1, Math.min(PROJECT_HARD_MAX_CHILD_DEPTH, Math.floor(binding.threadDepth)));
+    if (binding.provenance !== undefined) t.provenance = binding.provenance;
+    t.revision = currentRev + 1;
+    t.updatedAt = new Date().toISOString();
+    this.persist();
+    return t;
   }
 
   private requireMutableThread(threadId: string): WorkbenchThread {
@@ -682,6 +777,27 @@ export class ThreadWorkbenchManager {
   private requireThread(threadId: string): WorkbenchThread {
     const t = this.threads.get(threadId);
     if (!t) throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_NOT_FOUND}: Unknown thread "${threadId}".`);
+    return t;
+  }
+
+  /** Compensating rollback for a failed cross-store atomic project create/child creation. */
+  removeUncommittedThread(threadId: string): boolean {
+    if (!this.threads.delete(threadId)) return false;
+    this.persist();
+    return true;
+  }
+
+  /** Compensating rollback reverting a thread back to standalone if project persistence fails. */
+  rollbackProjectBinding(threadId: string, previousRevision?: number): WorkbenchThread | undefined {
+    const t = this.threads.get(threadId);
+    if (!t) return undefined;
+    t.projectId = null;
+    t.parentThreadId = null;
+    t.threadRole = 'standalone';
+    t.threadDepth = 0;
+    if (previousRevision !== undefined) t.revision = previousRevision;
+    t.updatedAt = new Date().toISOString();
+    this.persist();
     return t;
   }
 }

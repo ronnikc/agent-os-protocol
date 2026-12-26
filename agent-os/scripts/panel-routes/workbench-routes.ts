@@ -31,6 +31,7 @@ import {
   DELIVERY_TRACKS,
   DeliveryWorkflowError,
   DeliveryWorkflowStore,
+  DesktopProjectStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
   ThreadWorkbenchManager,
@@ -97,10 +98,13 @@ import {
 import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
   publisher: WorkbenchPublicationCoordinator;
+  /** Phase 47 WP-A: Transactional CAS Desktop Project Store (`desktop-projects.json`). */
+  projectStore?: DesktopProjectStore;
   policyStore?: ExecutionPolicyStore;
   companionGrants?: CompanionThreadGrantStore;
   ptyManager?: ScopedPtyManager;
@@ -716,14 +720,32 @@ export async function handleWorkbenchRoutes(
     return true;
   }
 
-  // Threads, workflows, worktrees and publication touch the local filesystem and Git remotes.
+  // Threads, projects, workflows, worktrees and publication touch the local filesystem and Git remotes.
   const isThreadRoute = path === '/api/workbench/workspace'
     || path === '/api/workbench/workflows'
     || path.startsWith('/api/workbench/workflows/')
+    || path === '/api/workbench/projects'
+    || path.startsWith('/api/workbench/projects/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
     sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
     return true;
+  }
+
+  // ── Phase 47 / Sprint 47.0.0 WP-A — Desktop Workbench Projects (`/api/workbench/projects*`) ──
+  if ((path === '/api/workbench/projects' || path.startsWith('/api/workbench/projects/')) && deps.projectStore) {
+    if (
+      await handleDesktopProjectRoutes(ctx, {
+        projectStore: deps.projectStore,
+        threadManager: deps.manager,
+        getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+        operator: deps.operator,
+        getOperatorIdentity: deps.getOperatorIdentity,
+        onEvent: deps.onEvent,
+      })
+    ) {
+      return true;
+    }
   }
 
   // ── Shared Execution Policy Grants ──
@@ -1285,6 +1307,34 @@ export async function handleWorkbenchRoutes(
       if (bossAgentId && assignedAgents) {
         assignedAgents = [...new Set([...assignedAgents, bossAgentId])];
       }
+      const existingThread = deps.manager.getThread(coordMatch.id);
+      if (existingThread?.projectId && deps.projectStore) {
+        const activeWs = deps.getActiveWorkspaceDir();
+        if (!samePath(existingThread.projectDir, activeWs)) {
+          throw new ExecutionPolicyError(403, 'SCOPE_MISMATCH', 'Thread belongs to a different workspace.');
+        }
+        const proj = deps.projectStore.getProject(activeWs, existingThread.projectId);
+        if (!proj) {
+          throw new WorkbenchHttpError(404, 'PROJECT_NOT_FOUND', 'Parent project not found in active workspace.');
+        }
+        if (proj.status === 'archived') {
+          throw new WorkbenchHttpError(409, 'PROJECT_ARCHIVED', `Project "${proj.project_id}" is archived and read-only.`);
+        }
+        const rosterSet = new Set(proj.selected_roster_ids);
+        if (bossAgentId && !rosterSet.has(bossAgentId)) {
+          throw new WorkbenchHttpError(403, 'PROJECT_BOSS_INELIGIBLE', `bossAgentId "${bossAgentId}" is not in project selected_roster_ids.`);
+        }
+        if (assignedAgents) {
+          const outside = assignedAgents.filter((a) => !rosterSet.has(a));
+          if (outside.length > 0) {
+            throw new WorkbenchHttpError(403, 'AGENT_NOT_IN_PROJECT_ROSTER', `Agents outside project roster: ${outside.join(', ')}`);
+          }
+        }
+        const reqLobbyRoom = optString(body, 'lobbyRoomId', 120);
+        if (reqLobbyRoom && reqLobbyRoom.toLowerCase() === 'general') {
+          throw new WorkbenchHttpError(400, 'CANNOT_MIGRATE_GENERAL', 'Cannot bind a project thread to #general.');
+        }
+      }
       const updated = deps.manager.updateThreadCoordination(coordMatch.id, {
         title: optString(body, 'title', 200),
         assignedAgents,
@@ -1307,6 +1357,14 @@ export async function handleWorkbenchRoutes(
   if (archiveMatch && method === 'POST') {
     try {
       await readStrictBody(ctx, []);
+      const targetThread = deps.manager.getThread(archiveMatch.id);
+      if (targetThread?.projectId && deps.projectStore) {
+        const activeWs = deps.getActiveWorkspaceDir();
+        const proj = deps.projectStore.getProject(activeWs, targetThread.projectId);
+        if (proj && proj.root_thread_id === targetThread.threadId) {
+          throw new WorkbenchHttpError(400, 'CANNOT_ARCHIVE_PROJECT_ROOT_THREAD', 'Cannot archive a project root thread directly; archive the project instead.');
+        }
+      }
       const archived = deps.manager.archiveThread(archiveMatch.id);
       deps.onEvent?.('workbench_thread_archived', { threadId: archived.threadId, auditPreserved: true });
       sendJson(res, { ok: true, archived: true, thread: threadView(archived) }, 200, req);

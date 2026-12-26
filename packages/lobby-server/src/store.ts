@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectRecord } from '@agent-os-protocol/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -53,6 +53,17 @@ export interface LobbyWorkSession {
 }
 
 export const CONFLICT_ROOM_PREFIX = '__conflict__:';
+
+export class ProjectStoreError extends Error {
+  readonly code: string;
+  readonly status: number;
+  constructor(code: string, message: string, status = 400) {
+    super(`${code}: ${message}`);
+    this.name = 'ProjectStoreError';
+    this.code = code;
+    this.status = status;
+  }
+}
 
 export interface CanonicalMessageThreadResolution {
   canonicalId: string;
@@ -216,6 +227,35 @@ export interface LobbyStore {
   getLobbyRequest(lobbyId: string, requestId: string): Promise<LobbyRequest | undefined>;
   listLobbyRequests(lobbyId: string): Promise<LobbyRequest[]>;
   updateLobbyRequest(lobbyId: string, requestId: string, patch: Partial<LobbyRequest>): Promise<LobbyRequest | undefined>;
+
+  // Phase 47 / Sprint 47.0.0 (WP-A) — Transactional Project operations
+  createProjectAtomic(
+    project: ProjectRecord,
+    rootThread: LobbyThread,
+    idempotencyKey?: string,
+  ): Promise<{ project: ProjectRecord; rootThread: LobbyThread; replayed: boolean }>;
+  getProject(lobbyId: string, projectId: string): Promise<ProjectRecord | undefined>;
+  listProjects(lobbyId: string): Promise<ProjectRecord[]>;
+  updateProjectCas(
+    lobbyId: string,
+    projectId: string,
+    expectedRevision: number,
+    updater: (current: ProjectRecord) => ProjectRecord,
+  ): Promise<ProjectRecord>;
+  createProjectChildThreadAtomic(
+    lobbyId: string,
+    projectId: string,
+    thread: LobbyThread,
+    expectedProjectRevision?: number,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }>;
+  attachThreadToProjectAtomic(
+    lobbyId: string,
+    projectId: string,
+    threadId: string,
+    expectedProjectRevision: number,
+    expectedThreadRevision: number,
+    updatedThread: LobbyThread,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }>;
 }
 
 interface LobbyBucket {
@@ -260,7 +300,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
   }
-  private lobbies = new Map<string, LobbyBucket>();
+  protected lobbies = new Map<string, LobbyBucket>();
 
   // New relation storage maps
   private members = new Map<string, LobbyMember>(); // memberId -> LobbyMember
@@ -282,6 +322,8 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected companionDecisions = new Set<string>();
   private requests = new Map<string, LobbyRequest>(); // requestId -> LobbyRequest
   private passkeyCredentials = new Map<string, PasskeyCredentialRecord>(); // credentialId -> PasskeyCredentialRecord
+  protected projects = new Map<string, ProjectRecord>(); // projectId -> ProjectRecord
+  protected projectIdempotency = new Map<string, { projectId: string; createdAt: string }>(); // `${lobbyId}::${scope}::${key}` -> entry
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -376,6 +418,8 @@ export class InMemoryLobbyStore implements LobbyStore {
       requests: Array.from(this.requests.entries()),
       companionDecisions: [...this.companionDecisions],
       passkeyCredentials: Array.from(this.passkeyCredentials.entries()),
+      projects: Array.from(this.projects.entries()),
+      projectIdempotency: Array.from(this.projectIdempotency.entries()),
     };
   }
 
@@ -443,6 +487,8 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
     if (Array.isArray(data.passkeyCredentials)) this.passkeyCredentials = new Map(data.passkeyCredentials);
+    if (Array.isArray(data.projects)) this.projects = new Map(data.projects);
+    if (Array.isArray(data.projectIdempotency)) this.projectIdempotency = new Map(data.projectIdempotency);
     return migratedLegacyThreads;
   }
 
@@ -612,6 +658,12 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     for (const [reqId, reqItem] of this.requests) {
       if (reqItem.context?.lobby_id === lobbyId) this.requests.delete(reqId);
+    }
+    for (const [pid, proj] of this.projects) {
+      if (proj.lobby_id === lobbyId) this.projects.delete(pid);
+    }
+    for (const key of this.projectIdempotency.keys()) {
+      if (key.startsWith(`${lobbyId}::`)) this.projectIdempotency.delete(key);
     }
     this.hosted.delete(lobbyId);
     this.marketplace.delete(lobbyId);
@@ -1152,7 +1204,10 @@ export class InMemoryLobbyStore implements LobbyStore {
 
   async getLobbyRequest(lobbyId: string, requestId: string): Promise<LobbyRequest | undefined> {
     const r = this.requests.get(requestId);
-    // Since request might not explicitly set lobbyId in some messages, we fetch it by requestId
+    if (!r) return undefined;
+    const reqLobbyId = typeof r.context?.lobby_id === 'string' && r.context.lobby_id.trim() ? r.context.lobby_id.trim() : null;
+    if (reqLobbyId && reqLobbyId !== lobbyId) return undefined;
+    if (r.project_id && reqLobbyId !== lobbyId) return undefined;
     return r;
   }
 
@@ -1168,5 +1223,194 @@ export class InMemoryLobbyStore implements LobbyStore {
     this.requests.set(requestId, updated);
     this.queueSave();
     return updated;
+  }
+
+  // ── Phase 47 / Sprint 47.0.0 (WP-A) — Transactional Project Persistence ──
+
+  async createProjectAtomic(
+    project: ProjectRecord,
+    rootThread: LobbyThread,
+    idempotencyKey?: string,
+  ): Promise<{ project: ProjectRecord; rootThread: LobbyThread; replayed: boolean }> {
+    const b = this.bucket(project.lobby_id);
+    if (!b) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${project.lobby_id}" not found.`, 404);
+    const trimmedKey = idempotencyKey?.trim();
+    const scopedKey = trimmedKey ? `${project.lobby_id}::create::${trimmedKey}` : null;
+    if (scopedKey) {
+      const hit = this.projectIdempotency.get(scopedKey);
+      if (hit) {
+        const existing = this.projects.get(hit.projectId);
+        const existingRoot = existing ? b.rooms.get(existing.root_thread_id) : undefined;
+        if (existing && existingRoot) {
+          return {
+            project: structuredClone(existing),
+            rootThread: normalizeLobbyThread(structuredClone(existingRoot), b.lobby.visibility),
+            replayed: true,
+          };
+        }
+      }
+    }
+    if (this.projects.has(project.project_id)) {
+      throw new ProjectStoreError('PROJECT_ALREADY_EXISTS', `Project "${project.project_id}" already exists.`, 409);
+    }
+    if (b.rooms.has(rootThread.thread_id)) {
+      throw new ProjectStoreError('ROOT_THREAD_CONFLICT', `Root thread "${rootThread.thread_id}" already exists.`, 409);
+    }
+    const normalizedRoot = normalizeLobbyThread(
+      { ...rootThread, lobby_id: project.lobby_id, project_id: project.project_id, thread_role: 'project_root', thread_depth: 0, parent_thread_id: null },
+      b.lobby.visibility,
+    );
+    const storedProject = structuredClone(project);
+    this.projects.set(storedProject.project_id, storedProject);
+    b.rooms.set(normalizedRoot.thread_id, normalizedRoot);
+    if (scopedKey) {
+      this.projectIdempotency.set(scopedKey, { projectId: storedProject.project_id, createdAt: storedProject.created_at });
+    }
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projects.delete(storedProject.project_id);
+      b.rooms.delete(normalizedRoot.thread_id);
+      if (scopedKey) this.projectIdempotency.delete(scopedKey);
+      throw err;
+    }
+    return { project: structuredClone(storedProject), rootThread: structuredClone(normalizedRoot), replayed: false };
+  }
+
+  async getProject(lobbyId: string, projectId: string): Promise<ProjectRecord | undefined> {
+    const p = this.projects.get(projectId);
+    if (!p || p.lobby_id !== lobbyId) return undefined;
+    return structuredClone(p);
+  }
+
+  async listProjects(lobbyId: string): Promise<ProjectRecord[]> {
+    return [...this.projects.values()]
+      .filter((p) => p.lobby_id === lobbyId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((p) => structuredClone(p));
+  }
+
+  async updateProjectCas(
+    lobbyId: string,
+    projectId: string,
+    expectedRevision: number,
+    updater: (current: ProjectRecord) => ProjectRecord,
+  ): Promise<ProjectRecord> {
+    const existing = this.projects.get(projectId);
+    if (!existing || existing.lobby_id !== lobbyId) {
+      throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+    }
+    if (existing.revision !== expectedRevision) {
+      throw new ProjectStoreError(
+        'PROJECT_CONFLICT_CAS',
+        `Stale project revision ${expectedRevision}; current revision is ${existing.revision}.`,
+        409,
+      );
+    }
+    const next = structuredClone(updater(structuredClone(existing)));
+    next.project_id = existing.project_id;
+    next.lobby_id = existing.lobby_id;
+    next.root_thread_id = existing.root_thread_id;
+    next.revision = existing.revision + 1;
+    next.updated_at = new Date().toISOString();
+    this.projects.set(projectId, next);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projects.set(projectId, existing);
+      throw err;
+    }
+    return structuredClone(next);
+  }
+
+  async createProjectChildThreadAtomic(
+    lobbyId: string,
+    projectId: string,
+    thread: LobbyThread,
+    expectedProjectRevision?: number,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }> {
+    const b = this.bucket(lobbyId);
+    if (!b) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${lobbyId}" not found.`, 404);
+    const existing = this.projects.get(projectId);
+    if (!existing || existing.lobby_id !== lobbyId) {
+      throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+    }
+    if (existing.status === 'archived') {
+      throw new ProjectStoreError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+    }
+    if (expectedProjectRevision !== undefined && existing.revision !== expectedProjectRevision) {
+      throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Stale project revision ${expectedProjectRevision}.`, 409);
+    }
+    if (b.rooms.has(thread.thread_id)) {
+      throw new ProjectStoreError('THREAD_ALREADY_EXISTS', `Thread "${thread.thread_id}" already exists.`, 409);
+    }
+    const normalized = normalizeLobbyThread(
+      { ...thread, lobby_id: lobbyId, project_id: projectId, thread_role: 'project_child' },
+      b.lobby.visibility,
+    );
+    const nextProject: ProjectRecord = {
+      ...existing,
+      revision: existing.revision + 1,
+      updated_at: new Date().toISOString(),
+    };
+    b.rooms.set(normalized.thread_id, normalized);
+    this.projects.set(projectId, nextProject);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      b.rooms.delete(normalized.thread_id);
+      this.projects.set(projectId, existing);
+      throw err;
+    }
+    return { project: structuredClone(nextProject), thread: structuredClone(normalized) };
+  }
+
+  async attachThreadToProjectAtomic(
+    lobbyId: string,
+    projectId: string,
+    threadId: string,
+    expectedProjectRevision: number,
+    expectedThreadRevision: number,
+    updatedThread: LobbyThread,
+  ): Promise<{ project: ProjectRecord; thread: LobbyThread }> {
+    const b = this.bucket(lobbyId);
+    if (!b) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Lobby "${lobbyId}" not found.`, 404);
+    const existingProject = this.projects.get(projectId);
+    if (!existingProject || existingProject.lobby_id !== lobbyId) {
+      throw new ProjectStoreError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+    }
+    if (existingProject.status === 'archived') {
+      throw new ProjectStoreError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+    }
+    if (existingProject.revision !== expectedProjectRevision) {
+      throw new ProjectStoreError('PROJECT_CONFLICT_CAS', `Stale project revision ${expectedProjectRevision}.`, 409);
+    }
+    const existingRoom = b.rooms.get(threadId);
+    if (!existingRoom) {
+      throw new ProjectStoreError('THREAD_NOT_FOUND', `Thread "${threadId}" not found.`, 404);
+    }
+    const existingThread = normalizeLobbyThread(existingRoom, b.lobby.visibility);
+    if (existingThread.revision !== expectedThreadRevision) {
+      throw new ProjectStoreError('THREAD_REVISION_CONFLICT', `Stale thread revision ${expectedThreadRevision}.`, 409);
+    }
+    const nextThread = normalizeLobbyThread(
+      { ...updatedThread, lobby_id: lobbyId, room_id: threadId, thread_id: threadId, revision: existingThread.revision + 1, updated_at: new Date().toISOString() },
+      b.lobby.visibility,
+    );
+    const nextProject: ProjectRecord = {
+      ...existingProject,
+      revision: existingProject.revision + 1,
+      updated_at: new Date().toISOString(),
+    };
+    b.rooms.set(threadId, nextThread);
+    this.projects.set(projectId, nextProject);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      b.rooms.set(threadId, existingRoom);
+      this.projects.set(projectId, existingProject);
+      throw err;
+    }
+    return { project: structuredClone(nextProject), thread: structuredClone(nextThread) };
   }
 }

@@ -144,6 +144,7 @@ import {
   CompanionThreadGrantStore,
   DEFAULT_ROOM_ID,
   DESKTOP_SESSION_COOKIE,
+  DesktopProjectStore,
   DesktopSecretVault,
   ExecutionGovernancePipeline,
   ExecutionPolicyStore,
@@ -387,8 +388,9 @@ const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
-// Threads persist (atomic JSON, 0600) so a Panel restart keeps them and their publication bindings.
+// Threads & Projects persist (atomic JSON, 0600, lockfile-fenced CAS) across Panel restarts.
 const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
+const desktopProjectStore = new DesktopProjectStore({ stateFile: join(USER_DATA_DIR, 'workbench', 'desktop-projects.json') });
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
 /**
@@ -3979,6 +3981,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     await handleWorkbenchRoutes(wave2RouteCtx, {
       manager: workbenchManager,
       publisher: workbenchPublisher,
+      projectStore: desktopProjectStore,
       policyStore: executionPolicyStore,
       companionGrants: companionThreadGrants,
       ptyManager: scopedPtyManager,
