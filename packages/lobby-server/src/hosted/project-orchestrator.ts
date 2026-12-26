@@ -812,6 +812,25 @@ export function startHostedProjectDraft(store: LobbyStore, project: ProjectRecor
           } catch {
             const state = await store.getProjectOutbox(lid, pid, attempt.operation_id);
             if (state?.status !== 'active' || state.lease_token !== attempt.lease_token) return;
+            if (latest.status === 'archived') {
+              const fenced = await store.updateProjectOutboxCas(lid, pid, state.operation_id, state.assignment_revision, (rec) => ({
+                ...rec,
+                assignment_revision: rec.assignment_revision + 1,
+                lease_token: `lease_${randomUUID().replace(/-/g, '')}`,
+                runtime_session_id: null,
+                approved_request_id: null,
+                status: 'blocked',
+                blocked_reason: 'project_archived',
+                last_error: 'Project archived while Hosted draft was in flight.',
+              }));
+              const linked = await store.getTask(lid, fenced.task_id);
+              if (linked) {
+                const synced: LobbyTask = { ...linked, ...assignedTaskState(fenced) };
+                await store.upsertTask(synced);
+                await hooks.onTaskUpserted?.(lid, synced);
+              }
+              return;
+            }
             await controlProjectOutboxUnitLocked(store, latest, {
               operationId: live.operation_id, expectedAssignmentRevision: live.assignment_revision,
               action: 'pause', reason: 'hosted_draft_interrupted', hooks,
@@ -1626,6 +1645,79 @@ async function triageScopedProjectRequestLocked(
   }
 
   return { request: updatedReq, resumedOperationId };
+}
+
+export async function transitionHostedProjectLifecycle(
+  store: LobbyStore,
+  project: ProjectRecord,
+  input: {
+    action: 'pause' | 'resume' | 'complete' | 'archive';
+    expectedRevision: number;
+    actorId: string;
+    hooks?: ProjectDispatchHooks;
+  },
+): Promise<{
+  project: ProjectRecord;
+  fencedOperationIds: string[];
+  cancelledRunIds: string[];
+}> {
+  return withProjectMutation(store, project, async (current) => {
+    const lid = current.lobby_id;
+    const pid = current.project_id;
+    const updated = await store.updateProjectCas(lid, pid, input.expectedRevision, (cur) => {
+      if (cur.status === 'archived' && input.action !== 'archive') {
+        throw new ProjectStoreError('PROJECT_ARCHIVED', `Archived project "${pid}" cannot transition via "${input.action}".`, 409);
+      }
+      const nextStatus =
+        input.action === 'pause'
+          ? 'paused'
+          : input.action === 'resume'
+            ? 'active'
+            : input.action === 'complete'
+              ? 'completed'
+              : 'archived';
+      const now = new Date().toISOString();
+      return {
+        ...cur,
+        status: nextStatus,
+        archived_at: nextStatus === 'archived' ? (cur.archived_at ?? now) : cur.archived_at ?? null,
+        archived_by: nextStatus === 'archived' ? input.actorId : cur.archived_by ?? null,
+      };
+    });
+
+    const fencedOperationIds: string[] = [];
+    const cancelledRunIds: string[] = [];
+    // Mirror Desktop parity: pausing or archiving a project MUST fence every active Hosted attempt
+    // and cancel its live provider run even if the operator immediately resumes the project.
+    if (input.action !== 'resume') {
+      const blockedReason = updated.status === 'archived' ? 'project_archived' : 'project_not_active';
+      const allOutbox = await store.listProjectOutbox(lid, pid);
+      for (const op of allOutbox) {
+        if (op.status !== 'active' || !op.runtime_session_id) continue;
+        const activeRunId = op.runtime_session_id;
+        const fenced = await store.updateProjectOutboxCas(lid, pid, op.operation_id, op.assignment_revision, (rec) => ({
+          ...rec,
+          status: 'blocked',
+          blocked_reason: blockedReason,
+          runtime_session_id: null,
+          approved_request_id: null,
+          assignment_revision: rec.assignment_revision + 1,
+          lease_token: `lease_${randomUUID().replace(/-/g, '')}`,
+        }));
+        fencedOperationIds.push(fenced.operation_id);
+        cancelledRunIds.push(activeRunId);
+        const task = await store.getTask(lid, fenced.task_id);
+        if (task) {
+          const synced: LobbyTask = { ...task, ...assignedTaskState(fenced) };
+          await store.upsertTask(synced);
+          await input.hooks?.onTaskUpserted?.(lid, synced);
+        }
+        input.hooks?.stopHostedRun?.(lid, activeRunId);
+      }
+    }
+
+    return { project: updated, fencedOperationIds, cancelledRunIds };
+  });
 }
 
 export function reconcileProjectOutboxState(

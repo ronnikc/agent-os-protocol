@@ -40,6 +40,11 @@ import {
   type ThreadTeamPresetProvenance,
 } from '@agent-os-protocol/protocol-core';
 import { ProjectStoreError, type LobbyStore } from '../store.js';
+import {
+  ProjectOrchestrationError,
+  transitionHostedProjectLifecycle,
+  type ProjectDispatchHooks,
+} from '../hosted/project-orchestrator.js';
 import { canActorAccessRoom } from './room-access.js';
 import {
   evaluateProjectVisibilityForActor,
@@ -78,6 +83,7 @@ export interface ProjectRouteDeps {
   onProjectMemberRevoked?: (lobbyId: string, projectId: string, principalId: string) => Promise<void> | void;
   onProjectArchived?: (lobbyId: string, projectId: string) => Promise<void> | void;
   onProjectThreadAttached?: (lobbyId: string, projectId: string, threadId: string) => Promise<void> | void;
+  dispatchHooks?: ProjectDispatchHooks;
   exportRateLimiter: Map<string, number[]>;
 }
 
@@ -626,19 +632,11 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       }
     }
     try {
-      const updated = await store.updateProjectCas(lobbyId, projectId, expectedRevision, (cur) => {
-        if (cur.status === 'archived' && action !== 'archive') {
-          throw new ProjectStoreError('PROJECT_ARCHIVED', `Archived project "${projectId}" cannot transition via "${action}".`, 409);
-        }
-        const nextStatus: ProjectStatus =
-          action === 'pause' ? 'paused' : action === 'resume' ? 'active' : action === 'complete' ? 'completed' : 'archived';
-        const now = new Date().toISOString();
-        return {
-          ...cur,
-          status: nextStatus,
-          archived_at: nextStatus === 'archived' ? (cur.archived_at ?? now) : cur.archived_at ?? null,
-          archived_by: nextStatus === 'archived' ? actorId : cur.archived_by ?? null,
-        };
+      const { project: updated } = await transitionHostedProjectLifecycle(store, scope.project, {
+        action: action as 'pause' | 'resume' | 'complete' | 'archive',
+        expectedRevision,
+        actorId,
+        hooks: deps.dispatchHooks,
       });
       if (updated.status === 'archived') {
         const rooms = await store.listRooms(lobbyId);
@@ -666,6 +664,10 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       });
       json({ project: updated });
     } catch (err) {
+      if (err instanceof ProjectOrchestrationError) {
+        json({ error: err.message, code: err.code }, err.status);
+        return true;
+      }
       handleProjectStoreError(err, json);
     }
     return true;

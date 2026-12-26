@@ -1390,6 +1390,193 @@ async function main(): Promise<void> {
     }
   });
 
+  await test('6c. Hosted lifecycle pause/archive cancels active runs, fences pause->resume races, and enforces child-thread ACL on /control & /reconcile', async () => {
+    const isolated = new SqliteLobbyStore(join(tmpBase, 'hosted-lifecycle-fencing.sqlite'));
+    const fetchSignals: AbortSignal[] = [];
+    const fetchResolvers: Array<() => void> = [];
+    const fetchStarted: Array<() => void> = [];
+    const makeWaiter = () => new Promise<void>((resolve) => { fetchStarted.push(resolve); });
+    const server = await startLobbyServer({
+      port: 0,
+      store: isolated,
+      apiRuntimeFetch: async (_url, init) => {
+        if (init?.signal) fetchSignals.push(init.signal);
+        fetchStarted.shift()?.();
+        await new Promise<void>((resolve) => { fetchResolvers.push(resolve); });
+        return Response.json({
+          id: 'late-stale-completion',
+          model: 'fixture-one',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'STALE_PRE_PAUSE_DRAFT_MUST_NOT_COMMIT' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        });
+      },
+    });
+    const lid = 'hosted_lifecycle_fencing';
+    const root = '/api/v1/agent-lobby/lobbies/' + lid;
+    const ownerTok = issueSessionToken(ownerDid, lid);
+    const pmDid = 'did:ccd:testnet:pm_scoped_manager';
+    const pmTok = issueSessionToken(pmDid, lid);
+    const call = (p: string, body?: unknown, method?: string, tok = ownerTok) =>
+      httpJson('http://127.0.0.1:' + server.port, root + p, { token: tok, method: method ?? (body === undefined ? 'GET' : 'POST'), body });
+    const oldFile = process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+    const oldGrants = process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+    try {
+      delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+      const date = new Date().toISOString();
+      await isolated.createLobby({
+        lobby_id: lid, org_id: 'org_lifecycle_fencing', name: 'Lifecycle Fencing', status: 'active', visibility: 'public',
+        join_policy: 'none', allowlist: [], connected_agent_ids: [], message_seq: 0,
+        created_by: ownerDid, created_at: date, updated_at: date,
+      });
+      await isolated.addMember({ id: 'owner_lf', lobby_id: lid, identity_ref: ownerDid, role: 'owner', status: 'active' });
+      await isolated.addMember({ id: 'pm_lf', lobby_id: lid, identity_ref: pmDid, role: 'contributor', status: 'active' });
+      assert.equal((await call('/hosted-controls', {
+        workspaceEnabled: false, computePerRun: 0, computePerPeriod: 0, periodHours: 24,
+        modelPerRun: 32_768, modelPerPeriod: 131_072, concurrency: 2, deadlineMs: 30_000,
+      }, 'PUT')).status, 200);
+      const credential = 'fixture-lifecycle-fencing-only';
+      assert.equal((await call('/provider-keys', { provider: 'openai', api_key: credential, model: 'fixture-one' })).status, 201);
+      const launched = await call('/hosted-agents', { name: 'Lifecycle Writer', provider: 'openai', model: 'fixture-one' });
+      assert.equal(launched.status, 201);
+      const agent = launched.body.agent_id;
+      const grantPath = join(tmpBase, 'included-lifecycle-fencing.json');
+      process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE = grantPath;
+      writeFileSync(grantPath, JSON.stringify([{
+        lobby_id: lid, agent_id: agent, provider: 'openai', model: 'fixture-one', endpoint: 'default',
+        credential_sha256: createHash('sha256').update(credential).digest('hex'),
+      }]));
+
+      // 1) Pause -> immediate Resume MUST cancel in-flight Hosted run AND fence stale pre-pause draft
+      const pPause = await call('/projects', {
+        name: 'Pause Fence Project', goal: 'Verify pause fencing', visibility: 'private', selected_roster_ids: [agent],
+        idempotency_key: 'p-pause-fence',
+      });
+      assert.equal(pPause.status, 201);
+      const pPauseId = pPause.body.project.project_id;
+      const pPausePath = '/projects/' + pPauseId;
+      const runtime = (await call(pPausePath + '/board')).body.hosted_runtimes[0];
+      assert.equal(runtime.billing_mode, 'included_plan');
+      const d1 = await call(pPausePath + '/dispatch', {
+        idempotency_key: 'u-pause-1',
+        node: {
+          work_unit_id: 'u-pause-1', title: 'Draft before pause', description: 'In-flight draft',
+          deliverable_kind: 'docs_text', assignee_agent_id: agent, provider_profile: runtime.provider_profile,
+          depends_on: [], acceptance_checks: ['Check draft'], billing_mode: 'included_plan', local_only: false, estimated_cost_usd: 0,
+        },
+      });
+      assert.equal(d1.status, 201);
+      const waitFetch1 = makeWaiter();
+      const start1 = await call(pPausePath + '/outbox/' + d1.body.outbox.operation_id + '/start', {
+        confirmed: true, expected_assignment_revision: d1.body.outbox.assignment_revision,
+      });
+      assert.equal(start1.status, 202);
+      await waitFetch1;
+      assert.equal(fetchSignals.length, 1);
+      assert.equal(fetchSignals[0]!.aborted, false);
+
+      // Pause project while fetch is in-flight -> MUST abort signal AND fence outbox attempt
+      const pauseRev = (await call(pPausePath + '/board')).body.project.revision;
+      const paused = await call(pPausePath + '/lifecycle', { action: 'pause', expected_revision: pauseRev });
+      assert.equal(paused.status, 200, JSON.stringify(paused.body));
+      assert.equal(paused.body.project.status, 'paused');
+      assert.equal(fetchSignals[0]!.aborted, true, 'Pausing Hosted project MUST cancel active provider fetch');
+      const opAfterPause = (await call(pPausePath + '/board')).body.outbox.find((o: any) => o.operation_id === d1.body.outbox.operation_id);
+      assert.equal(opAfterPause.status, 'blocked');
+      assert.equal(opAfterPause.blocked_reason, 'project_not_active');
+      assert.equal(opAfterPause.runtime_session_id, null);
+      assert.ok(opAfterPause.assignment_revision > start1.body.outbox.assignment_revision, 'Pause must bump assignment_revision');
+
+      // Immediately resume BEFORE stale fetch resolves -> late response MUST NOT commit draft!
+      const resumed = await call(pPausePath + '/lifecycle', { action: 'resume', expected_revision: paused.body.project.revision });
+      assert.equal(resumed.status, 200);
+      assert.equal(resumed.body.project.status, 'active');
+      fetchResolvers.shift()?.();
+      await new Promise((r) => setTimeout(r, 80));
+      const opAfterLateResolve = (await call(pPausePath + '/board')).body.outbox.find((o: any) => o.operation_id === d1.body.outbox.operation_id);
+      assert.equal(opAfterLateResolve.status, 'blocked', 'Stale pre-pause draft MUST NOT transition resumed unit to in_review');
+      const childMsgs1 = await isolated.listMessages(lid, d1.body.outbox.child_thread_id);
+      assert.ok(!childMsgs1.some((m) => m.content.includes('STALE_PRE_PAUSE_DRAFT')), 'Stale pre-pause draft MUST NOT append to child thread');
+
+      // 2) Archive while Hosted draft is in-flight MUST abort run and leave zero stuck active outbox records
+      const pArch = await call('/projects', {
+        name: 'Archive Fence Project', goal: 'Verify archive fencing', visibility: 'private', selected_roster_ids: [agent],
+        idempotency_key: 'p-arch-fence',
+      });
+      assert.equal(pArch.status, 201);
+      const pArchPath = '/projects/' + pArch.body.project.project_id;
+      const d2 = await call(pArchPath + '/dispatch', {
+        idempotency_key: 'u-arch-1',
+        node: {
+          work_unit_id: 'u-arch-1', title: 'Draft before archive', description: 'In-flight draft on archive',
+          deliverable_kind: 'docs_text', assignee_agent_id: agent, provider_profile: runtime.provider_profile,
+          depends_on: [], acceptance_checks: ['Check draft'], billing_mode: 'included_plan', local_only: false, estimated_cost_usd: 0,
+        },
+      });
+      assert.equal(d2.status, 201);
+      const waitFetch2 = makeWaiter();
+      const start2 = await call(pArchPath + '/outbox/' + d2.body.outbox.operation_id + '/start', {
+        confirmed: true, expected_assignment_revision: d2.body.outbox.assignment_revision,
+      });
+      assert.equal(start2.status, 202);
+      await waitFetch2;
+      assert.equal(fetchSignals.length, 2);
+      const archRev = (await call(pArchPath + '/board')).body.project.revision;
+      const archived = await call(pArchPath + '/lifecycle', { action: 'archive', expected_revision: archRev });
+      assert.equal(archived.status, 200, JSON.stringify(archived.body));
+      assert.equal(archived.body.project.status, 'archived');
+      assert.equal(fetchSignals[1]!.aborted, true, 'Archiving Hosted project MUST cancel active provider fetch');
+      fetchResolvers.shift()?.();
+      await new Promise((r) => setTimeout(r, 80));
+      const opAfterArch = await isolated.getProjectOutbox(lid, pArch.body.project.project_id, d2.body.outbox.operation_id);
+      assert.equal(opAfterArch?.status, 'blocked', 'Archived project must never leave stuck active outbox entry');
+      assert.equal(opAfterArch?.blocked_reason, 'project_archived');
+      assert.equal(opAfterArch?.runtime_session_id, null);
+
+      // 3) Non-Lobby-Manager project_manager excluded from private child thread cannot /control or leak via /reconcile
+      const addPm = await call(pPausePath + '/members', { principal_id: pmDid, role: 'project_manager' });
+      assert.equal(addPm.status, 201);
+      const secretChild = await call(pPausePath + '/dispatch', {
+        idempotency_key: 'u-secret-child',
+        node: {
+          work_unit_id: 'u-secret-child', title: 'Owner-only private unit', description: 'Restricted child thread',
+          deliverable_kind: 'docs_text', assignee_agent_id: agent, provider_profile: runtime.provider_profile,
+          depends_on: [], acceptance_checks: ['Private check'], billing_mode: 'included_plan', local_only: false, estimated_cost_usd: 0,
+        },
+      });
+      assert.equal(secretChild.status, 201);
+      const secretOpId = secretChild.body.outbox.operation_id;
+      const secretRoom = await isolated.getRoom(lid, secretChild.body.outbox.child_thread_id);
+      assert.ok(secretRoom);
+      await isolated.upsertRoom({ ...secretRoom, visibility: 'workspace', allowed_agents: [ownerDid] });
+      const pmControl = await call(
+        pPausePath + '/outbox/' + secretOpId + '/control',
+        { action: 'cancel', expected_assignment_revision: secretChild.body.outbox.assignment_revision, reason: 'unauthorized' },
+        'POST',
+        pmTok,
+      );
+      assert.equal(pmControl.status, 403, 'Excluded non-Lobby-Manager project_manager MUST be denied /control on hidden child thread');
+      assert.equal(pmControl.body.code, 'THREAD_ACL_DENIED');
+      const afterDenied = await isolated.getProjectOutbox(lid, pPauseId, secretOpId);
+      assert.notEqual(afterDenied?.status, 'cancelled', 'Denied /control MUST NOT mutate outbox');
+
+      // Reconcile as excluded project_manager MUST NOT leak hidden operation IDs
+      const pmReconcile = await call(pPausePath + '/reconcile', { active_runtime_session_ids: [] }, 'POST', pmTok);
+      assert.equal(pmReconcile.status, 200);
+      assert.ok(!pmReconcile.body.reconciledOrphans.includes(secretOpId));
+      assert.ok(!pmReconcile.body.prDriftDetected.includes(secretOpId));
+      assert.ok(!pmReconcile.body.promotedOperationIds.includes(secretOpId));
+    } finally {
+      while (fetchResolvers.length) fetchResolvers.shift()?.();
+      if (oldFile === undefined) delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+      else process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE = oldFile;
+      if (oldGrants === undefined) delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+      else process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS = oldGrants;
+      await server.close();
+      isolated.close();
+    }
+  });
+
   // ── 7. Real-Executing Disposable Two-Project Orchestration Exercise on Desktop (REAL git repo + REAL isolated worktree!) ──
   await test('7. Desktop Real-Executing Two-Project Exercise: REAL isolated git worktree for code_repo, ZERO worktree for docs_text, signed DecisionReceipt & completion gate', async () => {
     const repoDir = join(tmpBase, 'desktop-repo');

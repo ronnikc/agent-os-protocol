@@ -572,6 +572,7 @@ function renderSitemap(posts) {
     '/download/',
     '/resources/',
     '/trust/',
+    '/proof-pack/',
     '/verify/',
     '/mainnet-proof/',
     '/wallet/',

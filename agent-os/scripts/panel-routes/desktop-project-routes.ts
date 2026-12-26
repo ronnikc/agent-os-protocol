@@ -1072,12 +1072,17 @@ export async function handleDesktopProjectRoutes(
       return true;
     }
 
-    // Sibling desktop panels share the durable store. Read its current grants before every operation.
-    const latest = deps.projectStore.getForgeSnapshot();
-    if (latest) forgeController.importSnapshot(latest as unknown as ProjectForgeSnapshot);
-
-    const current = new Map(deps.projectStore.listContextItems(activeWs, projectId).map((it) => [it.item_id, it]));
-    const manifests = forgeController.listManifests(project.lobby_id, projectId);
+    // Sibling desktop panels share the durable store. Refresh grants/context/manifests
+    // immediately before every synchronous operation (including after async readJsonBody()).
+    let current = new Map<string, ReturnType<typeof deps.projectStore.listContextItems>[number]>();
+    let manifests: ProjectForgeDatasetManifest[] = [];
+    const reloadForgeState = () => {
+      const latest = deps.projectStore.getForgeSnapshot();
+      if (latest) forgeController.importSnapshot(latest as unknown as ProjectForgeSnapshot);
+      current = new Map(deps.projectStore.listContextItems(activeWs, projectId).map((it) => [it.item_id, it]));
+      manifests = forgeController.listManifests(project.lobby_id, projectId);
+    };
+    reloadForgeState();
     const accessible = (manifest: ProjectForgeDatasetManifest, agentId?: string) =>
       manifest.created_by === actorId && !manifest.withdrawn_sources.length && !manifest.revoked_grants?.length
       && manifest.source_refs.every((ref) => {
@@ -1128,6 +1133,7 @@ export async function handleDesktopProjectRoutes(
         }
         const body = await readJsonBody();
         if (!body) return true;
+        reloadForgeState();
         const callerIsBossOrAgent =
           body.actor_kind === 'boss'
           || typeof body.as_agent_id === 'string'
@@ -1196,6 +1202,7 @@ export async function handleDesktopProjectRoutes(
       }
       const body = await readJsonBody();
       if (!body) return true;
+      reloadForgeState();
       try {
         if (subAction === 'preview' || subAction === 'compile') {
           // C1: Never trust raw caller-supplied candidates array — resolve strictly from stored Desktop context items!
@@ -1287,6 +1294,7 @@ export async function handleDesktopProjectRoutes(
     if (subId === 'predict' && !subAction && method === 'POST') {
       const body = await readJsonBody();
       if (!body) return true;
+      reloadForgeState();
       const agentId = String(body.agent_id ?? '').trim();
       if (project.status !== 'active' || !project.selected_roster_ids.includes(agentId)) {
         sendJson(res, { ok: false, error: 'Select an agent in an active project.', code: 'FORGE_PERMISSION_DENIED' }, 403);
@@ -1311,6 +1319,7 @@ export async function handleDesktopProjectRoutes(
       }
       const body = await readJsonBody();
       if (!body) return true;
+      reloadForgeState();
       const targetAgentId = String(body.agent_id ?? '').trim();
       if (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId)) {
         sendJson(res, { ok: false, error: `Agent "${targetAgentId}" must be on project "${projectId}" selected_roster_ids.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
@@ -1352,6 +1361,7 @@ export async function handleDesktopProjectRoutes(
       }
       const body = await readJsonBody();
       if (!body) return true;
+      reloadForgeState();
       try {
         requireGeneration(subAction);
         const gen = forgeController.activateGeneration({
@@ -1375,6 +1385,7 @@ export async function handleDesktopProjectRoutes(
       }
       const body = await readJsonBody();
       if (!body) return true;
+      reloadForgeState();
       const targetAgentId = String(body.agent_id ?? '').trim();
       if (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId)) {
         sendJson(res, { ok: false, error: `Agent "${targetAgentId}" must be on project "${projectId}" selected_roster_ids.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
