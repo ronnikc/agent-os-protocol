@@ -30,6 +30,7 @@ import {
 import {
   extractErrorMessage,
   fetchJson,
+  listWorkbenchThreadsPage,
   type DesktopRuntimeProfile,
   type PermissionModeId,
   type ThreadBossMode,
@@ -54,6 +55,10 @@ interface ThreadTurn {
 export interface ThreadWorkspaceViewProps {
   workspace: WorkspaceInfo | null;
   threads: WorkbenchThreadSummary[];
+  threadsTotal?: number;
+  threadsHasMore?: boolean;
+  loadingMoreThreads?: boolean;
+  onLoadMoreThreads?: () => Promise<void>;
   activeThreadId: string;
   activeThread: WorkbenchThreadSummary | null;
   creatingThread: boolean;
@@ -86,6 +91,10 @@ const STARTER_PROMPTS = [
 export function ThreadWorkspaceView({
   workspace,
   threads,
+  threadsTotal,
+  threadsHasMore = false,
+  loadingMoreThreads = false,
+  onLoadMoreThreads,
   activeThreadId,
   activeThread,
   creatingThread,
@@ -144,6 +153,159 @@ export function ThreadWorkspaceView({
     };
   } | null>(null);
   const [savingSandbox, setSavingSandbox] = useState(false);
+  const [deliveryTrack, setDeliveryTrack] = useState<'express-fix' | 'prototype' | 'feature-bolt' | 'production-release'>('feature-bolt');
+  const [deliveryWorkflows, setDeliveryWorkflows] = useState<Array<any>>([]);
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
+  const wfRequestSeq = useRef(0);
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
+  const [showWorkflowDrawer, setShowWorkflowDrawer] = useState(false);
+  const [wfScopeDraft, setWfScopeDraft] = useState('');
+  const [wfPathsDraft, setWfPathsDraft] = useState('');
+  const [wfCmdsDraft, setWfCmdsDraft] = useState('');
+  const [wfReceiptDraft, setWfReceiptDraft] = useState('');
+  const [wfCommitShaDraft, setWfCommitShaDraft] = useState('');
+  const [wfBusyAction, setWfBusyAction] = useState<string | null>(null);
+
+  const [serverSearchItems, setServerSearchItems] = useState<WorkbenchThreadSummary[] | null>(null);
+  const [serverSearchTotal, setServerSearchTotal] = useState<number>(0);
+  const [serverSearchPage, setServerSearchPage] = useState<number>(1);
+  const [serverSearchHasMore, setServerSearchHasMore] = useState<boolean>(false);
+  const [searchingThreads, setSearchingThreads] = useState<boolean>(false);
+  const searchReqSeq = useRef(0);
+
+  const currentThreadLinkId = activeThread?.threadId ?? null;
+
+  const threadWorkflows = useMemo(
+    () => (currentThreadLinkId ? deliveryWorkflows.filter((w) => w.linkedThreadId === currentThreadLinkId) : []),
+    [deliveryWorkflows, currentThreadLinkId],
+  );
+  const workspaceOnlyWorkflows = useMemo(
+    () => deliveryWorkflows.filter((w) => !w.linkedThreadId),
+    [deliveryWorkflows],
+  );
+  const selectableWorkflows = useMemo(
+    () => (currentThreadLinkId ? [...threadWorkflows, ...workspaceOnlyWorkflows] : workspaceOnlyWorkflows),
+    [currentThreadLinkId, threadWorkflows, workspaceOnlyWorkflows],
+  );
+  const activeWorkflow = useMemo(() => {
+    if (selectedWorkflowId) {
+      const exact = selectableWorkflows.find((w) => w.workflowId === selectedWorkflowId);
+      if (exact) return exact;
+    }
+    return currentThreadLinkId ? (threadWorkflows[0] ?? null) : (workspaceOnlyWorkflows[0] ?? null);
+  }, [selectedWorkflowId, selectableWorkflows, currentThreadLinkId, threadWorkflows, workspaceOnlyWorkflows]);
+
+  const resetWorkflowFormDrafts = useCallback((wf: any | null) => {
+    setWfScopeDraft('');
+    setWfReceiptDraft('');
+    setWfCommitShaDraft('');
+    setWfPathsDraft((wf?.inception?.affectedPaths || []).join(', '));
+    setWfCmdsDraft((wf?.inception?.verificationCommands || []).join(', '));
+  }, []);
+
+  const loadDeliveryWorkflows = useCallback(async (preferredWorkflowId?: string | null) => {
+    const reqId = ++wfRequestSeq.current;
+    try {
+      const r = await fetchJson<{ workflows?: any[] }>('/api/workbench/workflows');
+      if (reqId !== wfRequestSeq.current) return;
+      const list = Array.isArray(r.workflows)
+        ? [...r.workflows].sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '0') - Date.parse(a.updatedAt || a.createdAt || '0'))
+        : [];
+      setDeliveryWorkflows(list);
+      if (preferredWorkflowId !== undefined) {
+        setSelectedWorkflowId(preferredWorkflowId);
+      }
+    } catch {
+      /* optional */
+    }
+  }, []);
+
+  useEffect(() => {
+    // Switching threads MUST immediately clear any prior thread's workflow selection and form inputs
+    // and invalidate any in-flight workflow fetch so reversed A -> B -> A responses are ignored.
+    ++wfRequestSeq.current;
+    setSelectedWorkflowId(null);
+    resetWorkflowFormDrafts(null);
+    void loadDeliveryWorkflows(null);
+    return () => {
+      ++wfRequestSeq.current;
+    };
+  }, [activeThreadId, loadDeliveryWorkflows, resetWorkflowFormDrafts]);
+
+  useEffect(() => {
+    resetWorkflowFormDrafts(activeWorkflow);
+  }, [activeWorkflow?.workflowId, activeWorkflow?.planRevision, resetWorkflowFormDrafts]);
+
+  const handleStartDeliveryWorkflow = async () => {
+    setCreatingWorkflow(true);
+    const createdForThreadId = activeThread?.threadId;
+    try {
+      const title = activeThread?.title || workspace?.name || 'Delivery Workflow';
+      // Load real repository-grounded brownfield inception preview first (never pass branch name as path!)
+      let preview: any = null;
+      try {
+        const pr = await fetchJson<{ preview?: any }>(
+          `/api/workbench/workflows/inception-preview?title=${encodeURIComponent(title)}&track=${encodeURIComponent(deliveryTrack)}`,
+        );
+        preview = pr.preview ?? null;
+      } catch {
+        preview = null;
+      }
+      const r = await fetchJson<{ workflow?: any; planApprovalTermsDigest?: string }>('/api/workbench/workflows', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: `${title} (${deliveryTrack})`,
+          track: deliveryTrack,
+          linkedThreadId: createdForThreadId,
+          repoSummary: preview?.repoSummary || `Brownfield delivery workflow on ${deliveryTrack} track.`,
+          affectedPaths: preview?.affectedPaths || [],
+          risks: preview?.risks || [],
+          acceptanceChecks: preview?.acceptanceChecks || [],
+          verificationCommands: preview?.verificationCommands || undefined,
+          units: preview?.units || [{ title: `Implement ${title}`, scopeSummary: `Scoped execution unit for ${title}` }],
+        }),
+      });
+      if (r.workflow) {
+        const enriched = { ...r.workflow, planApprovalTermsDigest: r.planApprovalTermsDigest };
+        setDeliveryWorkflows((prev) => [enriched, ...prev.filter((w) => w.workflowId !== enriched.workflowId)]);
+        setSelectedWorkflowId(enriched.workflowId);
+        resetWorkflowFormDrafts(enriched);
+        setShowWorkflowDrawer(true);
+        onStatus(`Started ${deliveryTrack} workflow "${enriched.title}" (stage: ${enriched.stage}, rev ${enriched.planRevision}).`);
+      }
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    } finally {
+      setCreatingWorkflow(false);
+    }
+  };
+
+  const handleDesktopWorkflowAction = async (wf: any, endpointAction: string, body: Record<string, unknown>, successMsg: string) => {
+    if (!wf || !activeWorkflow || activeWorkflow.workflowId !== wf.workflowId) {
+      onError('Select a current delivery workflow target before saving, approving, or dispatching.');
+      return;
+    }
+    if (currentThreadLinkId && wf.linkedThreadId && wf.linkedThreadId !== currentThreadLinkId) {
+      onError(`Refused workflow action: plan "${wf.workflowId}" belongs to another thread.`);
+      return;
+    }
+    setWfBusyAction(endpointAction);
+    try {
+      await fetchJson(`/api/workbench/workflows/${encodeURIComponent(wf.workflowId)}/${endpointAction}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, expectedStateRevision: wf.stateRevision }),
+      });
+      await loadDeliveryWorkflows(wf.workflowId);
+      onError('');
+      onStatus(successMsg);
+    } catch (err) {
+      onError(extractErrorMessage(err));
+    } finally {
+      setWfBusyAction(null);
+    }
+  };
 
   const loadSandboxPolicy = useCallback(async (tid: string) => {
     try {
@@ -269,13 +431,74 @@ export function ThreadWorkspaceView({
     return () => { ++turnRequest.current; };
   }, [activeThreadId, loadTurns]);
 
+  const totalThreadsCount = Math.max(threads.length, threadsTotal ?? threads.length);
+  const needsServerSearch = threadsHasMore || totalThreadsCount > threads.length;
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!q || !needsServerSearch) {
+      ++searchReqSeq.current;
+      setServerSearchItems(null);
+      setServerSearchTotal(0);
+      setServerSearchPage(1);
+      setServerSearchHasMore(false);
+      setSearchingThreads(false);
+      return;
+    }
+    const reqId = ++searchReqSeq.current;
+    const controller = new AbortController();
+    setSearchingThreads(true);
+    const timer = window.setTimeout(() => {
+      void listWorkbenchThreadsPage({ page: 1, pageSize: 200, q, signal: controller.signal })
+        .then((pageData) => {
+          if (reqId !== searchReqSeq.current) return;
+          setServerSearchItems(pageData.items);
+          setServerSearchTotal(pageData.total);
+          setServerSearchPage(pageData.page);
+          setServerSearchHasMore(pageData.hasMore);
+        })
+        .catch(() => {
+          if (reqId === searchReqSeq.current) setServerSearchItems(null);
+        })
+        .finally(() => {
+          if (reqId === searchReqSeq.current) setSearchingThreads(false);
+        });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [search, needsServerSearch]);
+
+  const handleLoadMoreSearchResults = async () => {
+    const q = search.trim();
+    if (!q || searchingThreads || !serverSearchHasMore) return;
+    const reqId = ++searchReqSeq.current;
+    setSearchingThreads(true);
+    try {
+      const pageData = await listWorkbenchThreadsPage({ page: serverSearchPage + 1, pageSize: 200, q });
+      if (reqId !== searchReqSeq.current) return;
+      setServerSearchItems((prev) => {
+        const base = prev ?? [];
+        const seen = new Set(base.map((t) => t.threadId));
+        return [...base, ...pageData.items.filter((i) => !seen.has(i.threadId))];
+      });
+      setServerSearchTotal(pageData.total);
+      setServerSearchPage(pageData.page);
+      setServerSearchHasMore(pageData.hasMore);
+    } finally {
+      if (reqId === searchReqSeq.current) setSearchingThreads(false);
+    }
+  };
+
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return threads;
+    if (serverSearchItems !== null) return serverSearchItems;
     return threads.filter((t) =>
-      `${t.title} ${t.branch ?? ''} ${t.provider} ${t.model} ${t.permissionMode}`.toLowerCase().includes(q),
+      `${t.threadId} ${t.title} ${t.branch ?? ''} ${t.provider} ${t.model} ${t.permissionMode}`.toLowerCase().includes(q),
     );
-  }, [search, threads]);
+  }, [search, threads, serverSearchItems]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     await onCreateThread(e);
@@ -476,7 +699,12 @@ export function ThreadWorkspaceView({
                   aria-selected={selected}
                   className="wb-btn wb-nav-item w-full flex-col items-start gap-1 py-2.5"
                   style={selected ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-                  onClick={() => onSelectThread(t.threadId)}
+                  onClick={() => {
+                    if (!threads.some((existing) => existing.threadId === t.threadId)) {
+                      onThreadUpdated(t);
+                    }
+                    onSelectThread(t.threadId);
+                  }}
                   data-testid={`thread-item-${t.threadId}`}
                 >
                   <div className="flex w-full items-center justify-between gap-1.5">
@@ -498,10 +726,44 @@ export function ThreadWorkspaceView({
               );
             })}
 
-            {threads.length === 0 && (
+            {threads.length === 0 && !searchingThreads && (
               <p className="wb-muted px-2 py-3 text-center text-[11px]">
                 No dedicated worktree threads yet. Click <strong>+ New</strong> above to create one.
               </p>
+            )}
+
+            {searchingThreads && (
+              <p className="wb-muted px-2 py-2 text-center text-[11px]" role="status">
+                Searching all {totalThreadsCount} threads…
+              </p>
+            )}
+
+            {!search.trim() && threadsHasMore && onLoadMoreThreads && (
+              <button
+                type="button"
+                className="wb-btn w-full min-h-[34px] justify-center text-xs"
+                disabled={loadingMoreThreads}
+                onClick={() => void onLoadMoreThreads()}
+                data-testid="load-more-threads-btn"
+              >
+                {loadingMoreThreads
+                  ? 'Loading more threads…'
+                  : `Load more threads (showing ${threads.length} of ${totalThreadsCount})`}
+              </button>
+            )}
+
+            {search.trim() && serverSearchHasMore && (
+              <button
+                type="button"
+                className="wb-btn w-full min-h-[34px] justify-center text-xs"
+                disabled={searchingThreads}
+                onClick={() => void handleLoadMoreSearchResults()}
+                data-testid="load-more-search-threads-btn"
+              >
+                {searchingThreads
+                  ? 'Loading more matches…'
+                  : `Load more matches (${filteredThreads.length} of ${serverSearchTotal})`}
+              </button>
             )}
           </div>
         </aside>
@@ -699,6 +961,247 @@ export function ThreadWorkspaceView({
                 )}
               </div>
             )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-adaptive-delivery-bar">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="wb-muted text-[11px]">Delivery Track:</span>
+                <select
+                  value={deliveryTrack}
+                  onChange={(e) => setDeliveryTrack(e.target.value as any)}
+                  className="wb-input min-h-[30px] text-xs"
+                  aria-label="Adaptive Delivery Track"
+                  data-testid="desktop-delivery-track-select"
+                >
+                  <option value="express-fix">Express Fix</option>
+                  <option value="prototype">Prototype</option>
+                  <option value="feature-bolt">Feature Bolt</option>
+                  <option value="production-release">Production Release</option>
+                </select>
+                <button
+                  type="button"
+                  className="wb-btn min-h-[30px] text-xs"
+                  disabled={creatingWorkflow}
+                  onClick={() => void handleStartDeliveryWorkflow()}
+                  data-testid="desktop-start-workflow-btn"
+                >
+                  {creatingWorkflow ? 'Starting…' : 'Start Delivery Workflow'}
+                </button>
+              </div>
+              {(threadWorkflows.length > 0 || workspaceOnlyWorkflows.length > 0) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {(threadWorkflows.length > 1 || workspaceOnlyWorkflows.length > 0) && (
+                    <select
+                      aria-label="Select Delivery Workflow Plan"
+                      className="wb-input min-h-[28px] max-w-[260px] text-[11px]"
+                      value={activeWorkflow?.workflowId ?? ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value || null;
+                        setSelectedWorkflowId(nextId);
+                        const nextWf = selectableWorkflows.find((w) => w.workflowId === nextId) ?? null;
+                        resetWorkflowFormDrafts(nextWf);
+                      }}
+                      data-testid="desktop-workflow-selector"
+                    >
+                      {!activeWorkflow && <option value="">No linked plan for this thread</option>}
+                      {threadWorkflows.length > 0 && (
+                        <optgroup label="Thread Plans">
+                          {threadWorkflows.map((w) => (
+                            <option key={w.workflowId} value={w.workflowId}>
+                              {w.title} (rev {w.planRevision})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {workspaceOnlyWorkflows.length > 0 && (
+                        <optgroup label="Workspace-Only Plans (Unlinked)">
+                          {workspaceOnlyWorkflows.map((w) => (
+                            <option key={w.workflowId} value={w.workflowId}>
+                              [Workspace] {w.title} (rev {w.planRevision})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  )}
+                  {activeWorkflow ? (
+                    <>
+                      <span className="wb-badge" data-testid="desktop-active-workflow-badge">
+                        {activeWorkflow.linkedThreadId ? '' : 'Workspace-Only · '}
+                        {activeWorkflow.track} · {activeWorkflow.stage} · rev {activeWorkflow.planRevision} ({activeWorkflow.planApproval?.status ?? 'pending'})
+                      </span>
+                      <button
+                        type="button"
+                        className="wb-btn min-h-[28px] text-[11px]"
+                        onClick={() => setShowWorkflowDrawer((v) => !v)}
+                        data-testid="desktop-toggle-workflow-drawer-btn"
+                      >
+                        {showWorkflowDrawer ? 'Hide Workflow Lifecycle' : 'Manage Workflow'}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="wb-muted text-[11px]" data-testid="desktop-no-thread-workflow-note">
+                      No delivery workflow linked to this thread yet.
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {showWorkflowDrawer && activeWorkflow && (() => {
+              const wf = activeWorkflow;
+              const approvalStatus = wf.planApproval?.status ?? 'pending';
+              return (
+                <div className="mt-2 space-y-2 rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--wb-border)', background: 'var(--wb-surface-2)' }} data-testid="desktop-workflow-lifecycle-panel" data-workflow-id={wf.workflowId}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <strong>{wf.title}</strong>
+                      <div className="wb-muted text-[11px]">
+                        {wf.inception?.repoSummary} · Grounded files: {wf.inception?.repoFilesSampled ?? 0} · Scope paths: {(wf.inception?.affectedPaths || []).join(', ') || 'none'}
+                      </div>
+                      {wf.planApprovalTermsDigest && (
+                        <div className="wb-muted font-mono text-[10px]">terms_digest: {wf.planApprovalTermsDigest}</div>
+                      )}
+                    </div>
+                    {wf.track === 'prototype' && <span className="wb-badge">Non-Production Prototype</span>}
+                  </div>
+                  {wf.planApproval?.invalidatedReason && (
+                    <div role="alert" className="rounded border px-2 py-1 text-[11px]" style={{ borderColor: 'var(--wb-danger)', color: 'var(--wb-danger)' }}>
+                      {wf.planApproval.invalidatedReason}
+                    </div>
+                  )}
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="space-y-1">
+                      <span className="wb-muted text-[11px]">Affected Paths (comma-separated)</span>
+                      <input className="wb-input w-full text-xs" value={wfPathsDraft} onChange={(e) => setWfPathsDraft(e.target.value)} data-testid="desktop-wf-paths-input" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="wb-muted text-[11px]">Verification Commands (comma-separated)</span>
+                      <input className="wb-input w-full text-xs" value={wfCmdsDraft} onChange={(e) => setWfCmdsDraft(e.target.value)} data-testid="desktop-wf-cmds-input" />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input className="wb-input min-h-[28px] flex-1 text-xs" placeholder="Scope change reason…" value={wfScopeDraft} onChange={(e) => setWfScopeDraft(e.target.value)} data-testid="desktop-wf-scope-reason" />
+                    <button
+                      type="button"
+                      className="wb-btn min-h-[28px] text-[11px]"
+                      disabled={wfBusyAction !== null}
+                      onClick={() => void handleDesktopWorkflowAction(wf, 'scope', {
+                        affectedPaths: wfPathsDraft.split(',').map((s) => s.trim()).filter(Boolean),
+                        verificationCommands: wfCmdsDraft.split(',').map((s) => s.trim()).filter(Boolean),
+                        reason: wfScopeDraft.trim() || 'Updated scope in Desktop Workbench',
+                      }, 'Updated workflow scope revision.')}
+                      data-testid="desktop-wf-save-scope-btn"
+                    >
+                      Save Scope Revision
+                    </button>
+                  </div>
+                  {approvalStatus !== 'approved' && (
+                    <div className="space-y-1 border-t pt-2" style={{ borderColor: 'var(--wb-border)' }}>
+                      <label className="block space-y-1">
+                        <span className="wb-muted text-[11px]">Approve Plan Rev {wf.planRevision} — Signed DecisionReceipt JSON</span>
+                        <textarea className="wb-input w-full font-mono text-[11px]" rows={2} value={wfReceiptDraft} onChange={(e) => setWfReceiptDraft(e.target.value)} placeholder='{"payload":{...},"payload_digest":"...","signer":{...},"signature":"..."}' data-testid="desktop-wf-receipt-input" />
+                      </label>
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-primary min-h-[28px] text-[11px]"
+                        disabled={wfBusyAction !== null}
+                        onClick={() => {
+                          try {
+                            const parsed = JSON.parse(wfReceiptDraft);
+                            void handleDesktopWorkflowAction(wf, 'approve', { decisionReceipt: parsed }, `Approved plan revision ${wf.planRevision}.`);
+                          } catch {
+                            onError('DecisionReceipt must be valid JSON.');
+                          }
+                        }}
+                        data-testid="desktop-wf-approve-btn"
+                      >
+                        Verify &amp; Approve Plan
+                      </button>
+                    </div>
+                  )}
+                  {approvalStatus === 'approved' && (
+                    <div className="space-y-2 border-t pt-2" style={{ borderColor: 'var(--wb-border)' }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-primary min-h-[28px] text-[11px]"
+                          disabled={wfBusyAction !== null}
+                          onClick={() => void handleDesktopWorkflowAction(wf, 'fanout', { retryFailedUnits: (wf.units || []).some((u: any) => u.status === 'failed') }, 'Construction fan-out executed.')}
+                          data-testid="desktop-wf-fanout-btn"
+                        >
+                          Dispatch Construction Fan-Out
+                        </button>
+                        <input className="wb-input min-h-[28px] w-64 font-mono text-[11px]" placeholder="40-char commit SHA (optional=HEAD)" value={wfCommitShaDraft} onChange={(e) => setWfCommitShaDraft(e.target.value)} data-testid="desktop-wf-commit-sha-input" />
+                        <button
+                          type="button"
+                          className="wb-btn min-h-[28px] text-[11px]"
+                          disabled={wfBusyAction !== null}
+                          onClick={() => void handleDesktopWorkflowAction(wf, 'operations', { ...(wfCommitShaDraft.trim() ? { commitSha: wfCommitShaDraft.trim() } : {}) }, 'Operations Gate evaluated.')}
+                          data-testid="desktop-wf-operations-btn"
+                        >
+                          Evaluate Operations Gate
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {(wf.units || []).map((u: any) => (
+                          <div key={u.unitId} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1" style={{ borderColor: 'var(--wb-border)' }} data-testid={`desktop-wf-unit-${u.unitId}`}>
+                            <span>
+                              <strong>{u.unitId}</strong>: {u.title} · <span className="wb-muted">{u.status}</span>
+                              {u.linkedThreadId ? ` · Thread ${u.linkedThreadId}` : ''}
+                              {u.worktreeBranch ? ` · ${u.worktreeBranch}` : ''}
+                              {u.providerId ? ` · ${u.providerId}` : ''}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {u.linkedThreadId && (
+                                <button type="button" className="wb-btn min-h-[24px] text-[10px]" onClick={() => onSelectThread(u.linkedThreadId)}>
+                                  Open Thread
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="wb-btn min-h-[24px] text-[10px]"
+                                disabled={wfBusyAction !== null}
+                                onClick={() => void handleDesktopWorkflowAction(wf, 'switch-provider', { unitId: u.unitId, providerId: u.providerId === 'meta-muse-compatible' ? 'xai-compatible' : 'meta-muse-compatible', modelId: u.providerId === 'meta-muse-compatible' ? 'grok-4' : 'muse-spark-1.3' }, `Switched ${u.unitId} provider.`)}
+                              >
+                                Switch Provider
+                              </button>
+                              {(u.status === 'dispatched' || u.status === 'in_progress') && (
+                                <button
+                                  type="button"
+                                  className="wb-btn min-h-[24px] text-[10px]"
+                                  disabled={wfBusyAction !== null}
+                                  onClick={() => void handleDesktopWorkflowAction(wf, 'complete-unit', { unitId: u.unitId }, `Verified completion of ${u.unitId}.`)}
+                                >
+                                  Complete Unit
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {wf.retrospective && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-wf-retro-card">
+                      <div>
+                        <strong>{wf.retrospective.title}</strong> ({wf.retrospective.decision} · {wf.retrospective.redactionsApplied ?? 0} redactions)
+                        <div className="wb-muted text-[11px]">{wf.retrospective.sanitizedSummary}</div>
+                      </div>
+                      {wf.retrospective.decision === 'pending' && (
+                        <div className="flex items-center gap-2">
+                          <button type="button" className="wb-btn wb-btn-primary min-h-[26px] text-[11px]" disabled={wfBusyAction !== null} onClick={() => void handleDesktopWorkflowAction(wf, 'accept-retrospective', {}, 'Sanitized retrospective accepted to Living Memory.')} data-testid="desktop-wf-accept-retro-btn">
+                            Accept to Memory
+                          </button>
+                          <button type="button" className="wb-btn min-h-[26px] text-[11px]" disabled={wfBusyAction !== null} onClick={() => void handleDesktopWorkflowAction(wf, 'reject-retrospective', { reason: 'Rejected in Desktop Workbench' }, 'Retrospective rejected.')} data-testid="desktop-wf-reject-retro-btn">
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--wb-border)' }} role="tablist" aria-label="Thread detail mode">
               <button

@@ -322,6 +322,82 @@ async function main() {
     assert.equal((await fetch(`${baseUrl}/api/v1/agent-lobby/lobbies/${pub25kId}/threads/assigned-boss/export`, { headers: { Authorization: `Bearer ${member25kTok}` } })).status, 403);
     console.log('  [PASS] 43.0.6-3: Aligned 6-role x Public/Private x Cross-Thread RBAC sweep verified');
 
+    // 4. H5 Performance Follow-Up: 10,000-message single-thread store-level pagination & aggregate stats
+    const heavyLobbyId = 'lob-h5-10k-thread';
+    const heavyThreadId = 'heavy-10k';
+    await store.createLobby({
+      lobby_id: heavyLobbyId,
+      org_id: 'default',
+      name: 'H5 10k Single-Thread Benchmark Lobby',
+      status: 'active',
+      visibility: 'private',
+      join_policy: 'allowlisted',
+      allowlist: [ownerDid],
+      connected_agent_ids: [],
+      message_seq: 0,
+      created_at: now,
+      updated_at: now,
+      created_by: ownerDid,
+    });
+    await store.addMember({ id: 'm-own-h5', lobby_id: heavyLobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
+    await store.upsertRoom({
+      room_id: heavyThreadId,
+      thread_id: heavyThreadId,
+      lobby_id: heavyLobbyId,
+      name: 'Heavy 10k Thread',
+      title: 'Heavy 10k Thread',
+      visibility: 'workspace',
+      assigned_agents: ['agent-1'],
+      boss_mode: 'inherit',
+      boss_agent_id: null,
+      status: 'active',
+      revision: 1,
+      created_at: now,
+      updated_at: now,
+    });
+    for (let i = 1; i <= 10_000; i += 1) {
+      await store.appendMessage(heavyLobbyId, {
+        message_id: `h5_msg_${i}`,
+        seq: i,
+        from_agent_id: 'LobbyOwner',
+        to_agent_id: 'all',
+        message_type: 'chat',
+        content: `Single-thread H5 message #${i} payload`,
+        created_at: new Date(baseTs + i * 1000).toISOString(),
+        delivered: true,
+        room_id: heavyThreadId,
+        thread_id: heavyThreadId,
+      });
+    }
+    const ownerH5Tok = issueSessionToken(ownerDid, heavyLobbyId);
+    const heapBeforeMb = Number((process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(2));
+    const wH5 = {
+      threadsAggregateStats: await measureEndpoint(`${baseUrl}/api/v1/agent-lobby/lobbies/${heavyLobbyId}/threads`, { Authorization: `Bearer ${ownerH5Tok}` }),
+      latestPage100: await measureEndpoint(`${baseUrl}/api/v1/agent-lobby/lobbies/${heavyLobbyId}/threads/${heavyThreadId}/messages?limit=100`, { Authorization: `Bearer ${ownerH5Tok}` }),
+      beforeCursor100: await measureEndpoint(`${baseUrl}/api/v1/agent-lobby/lobbies/${heavyLobbyId}/threads/${heavyThreadId}/messages?limit=100&before_seq=5000`, { Authorization: `Bearer ${ownerH5Tok}` }),
+      exportPage500: await measureEndpoint(`${baseUrl}/api/v1/agent-lobby/lobbies/${heavyLobbyId}/threads/${heavyThreadId}/export?limit=500&format=json&cursor=9000`, { Authorization: `Bearer ${ownerH5Tok}` }),
+    };
+    const heapAfterMb = Number((process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(2));
+    const heavySummary = wH5.threadsAggregateStats.parsed.threads.find((t: any) => t.thread_id === heavyThreadId);
+    assert.equal(heavySummary.message_count, 10_000);
+    assert.ok(String(heavySummary.latest_preview).includes('#10000'));
+    assert.equal(wH5.latestPage100.parsed.messages.length, 100);
+    assert.equal(wH5.latestPage100.parsed.total, 10_000);
+    assert.equal(wH5.latestPage100.parsed.messages[0].seq, 9901);
+    assert.equal(wH5.latestPage100.parsed.messages[99].seq, 10000);
+    assert.equal(wH5.beforeCursor100.parsed.messages[0].seq, 4900);
+    assert.equal(wH5.beforeCursor100.parsed.messages[99].seq, 4999);
+    assert.equal(wH5.exportPage500.parsed.messages.length, 500);
+    assert.equal(wH5.exportPage500.parsed.messages[0].seq, 9001);
+    assert.equal(wH5.exportPage500.parsed.messages[499].seq, 9500);
+    assert.equal(wH5.exportPage500.parsed.next_cursor, '9500');
+    assert.equal(wH5.exportPage500.parsed.truncated, true);
+    console.log(
+      `  [PASS] 43.0.6-4: H5 10,000-message single-thread store-level SQLite pagination & aggregate counts verified ` +
+        `(threads p50=${wH5.threadsAggregateStats.p50Ms}ms, page100 p50=${wH5.latestPage100.p50Ms}ms, ` +
+        `cursor100 p50=${wH5.beforeCursor100.p50Ms}ms, export500 p50=${wH5.exportPage500.p50Ms}ms, heap ${heapBeforeMb}->${heapAfterMb}MB)`,
+    );
+
     const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
     const report = {
       runner: {
@@ -330,12 +406,17 @@ async function main() {
         cpu: cpus()[0]?.model || 'unknown',
         cores: cpus().length,
         processRssMb: rssMb,
+        h5HeapBeforeMb: heapBeforeMb,
+        h5HeapAfterMb: heapAfterMb,
       },
       workloadA_25k: Object.fromEntries(
         Object.entries(wA).map(([k, v]) => [k, { coldMs: v.coldMs, p50Ms: v.p50Ms, p95Ms: v.p95Ms, rawKb: v.rawKb, gzKb: v.gzKb }]),
       ),
       workloadB_5k: Object.fromEntries(
         Object.entries(wB).map(([k, v]) => [k, { coldMs: v.coldMs, p50Ms: v.p50Ms, p95Ms: v.p95Ms, rawKb: v.rawKb, gzKb: v.gzKb }]),
+      ),
+      workloadH5_10kSingleThread: Object.fromEntries(
+        Object.entries(wH5).map(([k, v]) => [k, { coldMs: v.coldMs, p50Ms: v.p50Ms, p95Ms: v.p95Ms, rawKb: v.rawKb, gzKb: v.gzKb }]),
       ),
     };
     console.log('BENCHMARK_JSON:', JSON.stringify(report));

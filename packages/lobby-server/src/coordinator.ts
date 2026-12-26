@@ -670,12 +670,7 @@ export class LobbyCoordinator {
         return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${roomId}` } }] };
       }
       const senderAgent = await this.store.getAgent(conn.lobbyId, conn.agentId);
-      if (!connRooms.has(roomId) || !this.canAccessRoom(room, {
-        agentId: conn.agentId,
-        agentRole: senderAgent?.agent_role,
-        isHuman: Boolean(conn.isHuman),
-        capabilities: conn.capabilities ?? senderAgent?.capabilities,
-      })) {
+      if (!connRooms.has(roomId) || !(await this.canConnAccessRoom(conn, room, senderAgent))) {
         await this.event(conn.lobbyId, 'capability_denied', conn.agentId, { action: 'room_message', room_id: roomId });
         return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `not permitted to post in room: ${roomId}` } }] };
       }
@@ -740,22 +735,88 @@ export class LobbyCoordinator {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown room: ${roomId}` } }] };
     }
     const agent = await this.store.getAgent(conn.lobbyId, conn.agentId);
-    if (!this.canAccessRoom(room, {
-      agentId: conn.agentId,
-      agentRole: agent?.agent_role,
-      isHuman: Boolean(conn.isHuman),
-      capabilities: conn.capabilities ?? agent?.capabilities,
-    })) {
-      await this.event(conn.lobbyId, 'capability_denied', conn.agentId, { action: 'room_join', room_id: roomId });
+    if (!(await this.canConnAccessRoom(conn, room, agent))) {
+      await this.event(conn.lobbyId, 'capability_denied', conn.agentId, { action: 'room_join', room_id: roomId, ...(room.visibility && room.visibility !== 'public' ? { private: true } : {}) });
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `access denied to room: ${roomId}` } }] };
     }
     conn.rooms ??= new Set([DEFAULT_ROOM_ID]);
     conn.rooms.add(roomId);
     await this.store.updateAgent(conn.lobbyId, conn.agentId, { rooms: [...conn.rooms] });
-    await this.event(conn.lobbyId, 'room_joined', conn.agentId, { room_id: roomId });
+    const isPrivateRoom = Boolean(room.visibility && room.visibility !== 'public');
+    if (!isPrivateRoom) {
+      await this.event(conn.lobbyId, 'room_joined', conn.agentId, { room_id: roomId });
+    }
     return {
       out: [{ target: { kind: 'room', roomId }, message: { type: 'lobby-room-joined', room_id: roomId, agent_id: conn.agentId } }],
     };
+  }
+
+  private async canConnAccessRoom(
+    conn: Connection,
+    room: LobbyRoom,
+    agent?: LobbyAgent,
+  ): Promise<boolean> {
+    if (!conn.agentId) return false;
+    const isPrivateRoom = Boolean(room.visibility && room.visibility !== 'public');
+    if (conn.isHuman) {
+      const identity = conn.session?.identityRef;
+      const hasAgentAllowlist = Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0;
+      const hasRoleAllowlist = Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0;
+      if (!identity) {
+        if (!isPrivateRoom) return true;
+        // Legacy dev-only unowned test lobbies (created_by === 'system', zero members, no explicit agent ACL)
+        // permit human room-join in unit tests; every owned lobby, private-ACL room, or production server fails closed.
+        const lobbyObj = await this.store.getLobby(conn.lobbyId);
+        const unownedDevLobby =
+          !isProduction() &&
+          !hasAgentAllowlist &&
+          !lobbyOwnerRef(lobbyObj) &&
+          (await this.store.listMembers(conn.lobbyId)).length === 0;
+        return unownedDevLobby;
+      }
+      if (await isLobbyManager(this.store, conn.lobbyId, identity)) return true;
+      const member = await this.store.getMember(conn.lobbyId, identity);
+      const active = Boolean(
+        member &&
+        member.status === 'active' &&
+        (!member.expires_at || Date.parse(member.expires_at) > Date.now()),
+      );
+      if (!active) return false;
+      if (hasAgentAllowlist) return room.allowed_agents!.includes(identity);
+      if (hasRoleAllowlist) return Boolean(member?.role && room.allowed_roles!.includes(member.role));
+      return true;
+    }
+
+    const capabilities = conn.capabilities ?? agent?.capabilities;
+    const capRooms = capabilities?.allowed_rooms;
+    if (capRooms && capRooms.length > 0 && !capRooms.includes('*') && !capRooms.includes(room.room_id)) {
+      return false;
+    }
+    if (room.room_id === DEFAULT_ROOM_ID) return true;
+    if (agent?.identity_ref) {
+      const mem = await this.store.getMember(conn.lobbyId, agent.identity_ref);
+      if (mem && (mem.status === 'revoked' || (mem.expires_at && Date.parse(mem.expires_at) <= Date.now()))) {
+        return false;
+      }
+    }
+    const hasAgentAllowlist = Array.isArray(room.allowed_agents) && room.allowed_agents.length > 0;
+    const hasRoleAllowlist = Array.isArray(room.allowed_roles) && room.allowed_roles.length > 0;
+    if (hasAgentAllowlist) {
+      if (room.allowed_agents!.includes(conn.agentId)) return true;
+      if (agent?.identity_ref && room.allowed_agents!.includes(agent.identity_ref)) return true;
+      return false;
+    }
+    if (hasRoleAllowlist) {
+      return Boolean(agent?.agent_role && room.allowed_roles!.includes(agent.agent_role));
+    }
+    if (isPrivateRoom) {
+      if (Array.isArray(room.assigned_agents) && room.assigned_agents.length > 0) {
+        return room.assigned_agents.includes(conn.agentId) || Boolean(agent?.agent_role && room.assigned_agents.includes(agent.agent_role));
+      }
+      if (conn.trusted) return true;
+      return Boolean(room.created_by && (room.created_by === conn.agentId || room.created_by === agent?.identity_ref));
+    }
+    return true;
   }
 
   private async onRoomLeave(conn: Connection, rawRoomId: string): Promise<HandleResult> {
@@ -1078,9 +1139,27 @@ export class LobbyCoordinator {
       ...(msg.status === 'in_progress' || msg.status === 'accepted' ? { dag_state: 'running' as const } : {}),
     };
     await this.store.upsertTask(updated);
-    await this.event(conn.lobbyId, 'task_updated', conn.agentId, { task_id: msg.task_id, status: updated.status });
+    const taskRoom = updated.room_id ? await this.store.getRoom(conn.lobbyId, updated.room_id) : undefined;
+    const isPrivateTask = Boolean(
+      (updated.context && (updated.context as Record<string, unknown>).private_workflow === true) ||
+      (taskRoom && (
+        (taskRoom.visibility && taskRoom.visibility !== 'public') ||
+        (Array.isArray(taskRoom.allowed_agents) && taskRoom.allowed_agents.length > 0) ||
+        (Array.isArray(taskRoom.allowed_roles) && taskRoom.allowed_roles.length > 0)
+      )),
+    );
+    if (!isPrivateTask) {
+      await this.event(conn.lobbyId, 'task_updated', conn.agentId, { task_id: msg.task_id, status: updated.status });
+    }
     const out: Outbound[] = [
-      { target: { kind: engagement ? 'self' : 'lobby' }, message: { type: 'lobby-task-updated', task: updated } },
+      {
+        target: engagement
+          ? { kind: 'self' }
+          : isPrivateTask && updated.room_id
+            ? { kind: 'room', roomId: updated.room_id }
+            : { kind: 'lobby' },
+        message: { type: 'lobby-task-updated', task: updated },
+      },
     ];
 
     // Server-enforced DAG progression: auto-dispatch newly unblocked downstream tasks on completion,

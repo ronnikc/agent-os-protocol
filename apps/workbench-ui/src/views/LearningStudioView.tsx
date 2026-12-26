@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Flame } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
 import { ForgeStudio } from './ForgeStudio';
+import { GrpoGymPanel } from './GrpoGymPanel';
 
 interface LearningState {
   learningEnabled: boolean;
@@ -143,6 +144,8 @@ export function LearningStudioView({
           </div>
         </div>
       </section>
+
+      <GrpoGymPanel onStatus={onStatus} onError={onError} />
 
       {showAdvancedForge && <ForgeStudio onStatus={onStatus} onError={onError} />}
     </div>

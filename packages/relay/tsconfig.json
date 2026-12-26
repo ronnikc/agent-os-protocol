@@ -8,6 +8,7 @@
   "references": [
     { "path": "../protocol-core" },
     { "path": "../adapters" },
+    { "path": "../local-sandbox" },
     { "path": "../lobby-client" },
     { "path": "../providers" },
     { "path": "../memory" },

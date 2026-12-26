@@ -21,6 +21,7 @@ import {
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
+  subscribeLiveWalletChanges,
   unlockGlobalDevicePasskey,
 } from '/shared/wallet-session.js?v=6.0.0-wc3';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
@@ -132,8 +133,8 @@ function refreshIdentityBar() {
     if (saved.passkeyCredentialId) parts.push('Passkey ✓');
     pill.textContent = parts.length > 0 ? `✓ Connected: ${parts.join(' · ')}` : 'Wallet: Not connected yet';
   }
-  if (ccdBtn && addr) {
-    ccdBtn.textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
+  if (ccdBtn) {
+    ccdBtn.textContent = addr ? `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}` : 'Connect Concordium';
   }
   if (passBtn && isWebAuthnSupported()) {
     if (saved.passkeyCredentialId && !hasSignedSession) {
@@ -1061,6 +1062,28 @@ function initMarketplace() {
   refreshIdentityBar();
   void loadSignedPackages();
   void loadX402LiveCount();
+
+  // React immediately when the user switches active accounts in Concordium / EVM / Solana Wallet
+  subscribeLiveWalletChanges((ev) => {
+    const session = ev?.session || readGlobalWalletSession();
+    if (ev?.family === 'concordium' || ev?.family === 'storage') {
+      const nextAddr = String(session.concordiumAddress || '');
+      state.concordiumAddress = nextAddr;
+      state.concordiumDid = nextAddr ? (session.concordiumDid || `did:ccd:mainnet:${nextAddr}`) : '';
+      refreshIdentityBar();
+      if ($('mkt-workspace-status')) {
+        $('mkt-workspace-status').textContent = nextAddr
+          ? `↻ Active Concordium account switched to ${nextAddr.slice(0, 8)}…${nextAddr.slice(-6)}.`
+          : 'Concordium wallet disconnected.';
+      }
+      void refreshAdminRole(false);
+      if (state.concordiumDid) {
+        void loadUserWorkspaces('', false);
+      }
+      return;
+    }
+    refreshIdentityBar();
+  });
 
   // Silently auto-reconnect global wallet session shared with /launch/ & /services/
   void silentReconnectWallets().then(async (session) => {

@@ -72,6 +72,7 @@ async function main() {
       getActiveWorkspaceDir: () => workDir,
       mcpGatewayStateDir: stateDir,
       getSurface: () => 'desktop',
+      operator: { isOperatorBrowserRequest: () => true },
     });
     if (!handled) {
       res.writeHead(404);
@@ -176,6 +177,36 @@ async function main() {
       body: JSON.stringify({ prompt: 'Should fail 409' }),
     });
     assert.equal(turnAfterArchive.status, 409);
+
+    // H2 permanent regression: archived Desktop thread MUST refuse model handoff (409 THREAD_ARCHIVED)
+    // and keep saved provider, model, handoffHistory, and updatedAt byte-for-byte identical after reload!
+    const archivedBeforeHandoff = manager.getThread(created.thread.threadId)!;
+    const handoffAfterArchive = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/handoff`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ toProvider: 'two', toModel: 'second' }),
+    });
+    assert.equal(handoffAfterArchive.status, 409, 'Archived thread model handoff must return HTTP 409');
+    const handoffErr = (await handoffAfterArchive.json()) as { ok: boolean; code?: string };
+    assert.equal(handoffErr.code, 'THREAD_ARCHIVED');
+    assert.throws(
+      () => manager.setPermissionMode(created.thread.threadId, 'auto-accept-edits'),
+      /THREAD_ARCHIVED/,
+    );
+    assert.throws(
+      () => manager.appendMessage(created.thread.threadId, 'user', 'blocked'),
+      /THREAD_ARCHIVED/,
+    );
+    assert.throws(
+      () => manager.recordWorktreeDiff(created.thread.threadId, []),
+      /THREAD_ARCHIVED/,
+    );
+    const reloadedAfterHandoff = new ThreadWorkbenchManager({ stateFile: join(stateDir, 'threads.json') }).getThread(created.thread.threadId)!;
+    assert.equal(reloadedAfterHandoff.provider, archivedBeforeHandoff.provider);
+    assert.equal(reloadedAfterHandoff.model, archivedBeforeHandoff.model);
+    assert.equal(reloadedAfterHandoff.handoffHistory.length, 0);
+    assert.equal(reloadedAfterHandoff.updatedAt, archivedBeforeHandoff.updatedAt);
+
     const turnsPreserved = await fetch(`${baseUrl}/api/workbench/threads/${created.thread.threadId}/turns`).then((r) => r.json()) as { turns: any[] };
     assert.equal(turnsPreserved.turns.length, 100);
     assert.equal(turnsPreserved.turns[0].id, page.nextBefore);
@@ -192,14 +223,122 @@ async function main() {
     assert.equal(reloadedThread?.bossMode, 'none');
     assert.equal(reloadedThread?.archived, true);
     assert.equal(reloadedThread?.lobbyRoomId, 'sprint-ui');
-    console.log('  [PASS] 43.0.5-2: Desktop Thread preset provenance, Boss modes, non-destructive archive & restart recovery verified');
+    console.log('  [PASS] 43.0.5-2: Desktop Thread preset provenance, Boss modes, archived handoff/mutation refusal (H2) & restart recovery verified');
 
-    // 3. Verify Desktop UI source wires runtime profiles, Boss badge, Team/Boss controls & Open Thread from Lobby
+    // H3 permanent regression: Desktop pagination & server-backed multi-page search across 0, 200, 201, and 401 rows
+    const { listWorkbenchThreadsPage, loadWorkbenchSnapshot } = await import('../../apps/workbench-ui/src/api.js');
+    for (const totalRows of [0, 200, 201, 401]) {
+      const pMgr = new ThreadWorkbenchManager();
+      for (let i = 1; i <= totalRows; i++) {
+        pMgr.createThread({
+          title: `Row Thread ${String(i).padStart(3, '0')}`,
+          projectDir: workDir,
+          provider: 'acp',
+          model: 'local-model',
+          workspaceMode: 'shared',
+        });
+      }
+      const pSrv = createServer(async (req, res) => {
+        const u = new URL(req.url || '/', 'http://127.0.0.1');
+        const c: PanelRouteContext = {
+          req,
+          res,
+          url: u,
+          path: u.pathname,
+          method: req.method || 'GET',
+          parseBody: async () => ({}),
+          sendJson: (r, d, s = 200) => {
+            r.writeHead(s, { 'content-type': 'application/json' });
+            r.end(JSON.stringify(d));
+          },
+          isAllowedLocalMutation: () => true,
+          matchRoute: () => null,
+          broadcastWs: () => {},
+        };
+        if (
+          !(await handleWorkbenchRoutes(c, {
+            manager: pMgr,
+            publisher,
+            getActiveWorkspaceDir: () => workDir,
+            mcpGatewayStateDir: stateDir,
+            getSurface: () => 'desktop',
+          }))
+        ) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, surface: 'desktop', data: [] }));
+        }
+      });
+      await new Promise<void>((r) => pSrv.listen(0, '127.0.0.1', () => r()));
+      const pPort = (pSrv.address() as any).port;
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = ((input: any, init?: any) =>
+        prevFetch(typeof input === 'string' && input.startsWith('/') ? `http://127.0.0.1:${pPort}${input}` : input, init)) as typeof fetch;
+      try {
+        const snap = await loadWorkbenchSnapshot();
+        assert.equal(snap.threadsTotal, totalRows);
+        assert.equal(snap.threads.length, Math.min(200, totalRows));
+        assert.equal(snap.threadsHasMore, totalRows > 200);
+        if (totalRows > 200) {
+          const lastLabel = `Row Thread ${String(totalRows).padStart(3, '0')}`;
+          const firstLabel = 'Row Thread 001';
+          const searchLast = await listWorkbenchThreadsPage({ q: lastLabel });
+          const searchFirst = await listWorkbenchThreadsPage({ q: firstLabel });
+          assert.equal(searchLast.items.length, 1);
+          assert.equal(searchLast.items[0]!.title, lastLabel);
+          assert.equal(searchFirst.items.length, 1);
+          assert.equal(searchFirst.items[0]!.title, firstLabel);
+
+          // Paginate through all pages without duplicates
+          const seen = new Set<string>(snap.threads.map((t) => t.threadId));
+          let curPage = 1;
+          let hasMore = snap.threadsHasMore;
+          while (hasMore) {
+            curPage += 1;
+            const pg = await listWorkbenchThreadsPage({ page: curPage, pageSize: 200 });
+            for (const row of pg.items) seen.add(row.threadId);
+            hasMore = pg.hasMore;
+          }
+          assert.equal(seen.size, totalRows, `All ${totalRows} threads must be reachable via bounded pagination`);
+        }
+      } finally {
+        globalThis.fetch = prevFetch;
+        await new Promise<void>((r) => pSrv.close(() => r()));
+      }
+    }
+    console.log('  [PASS] 43.0.5-2b: Desktop pagination & server-backed multi-page search across 0, 200, 201 & 401 rows verified (H3)');
+
+    // H1 permanent regression: GET /api/workbench/workflows?linkedThreadId= scopes strictly by linked thread
+    const thrA = manager.createThread({ title: 'Thread A', projectDir: workDir, provider: 'acp', model: 'm1', workspaceMode: 'shared' });
+    const thrB = manager.createThread({ title: 'Thread B', projectDir: workDir, provider: 'acp', model: 'm1', workspaceMode: 'shared' });
+    const wfARes = await fetch(`${baseUrl}/api/workbench/workflows`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Plan A', track: 'feature-bolt', linkedThreadId: thrA.threadId, units: [{ title: 'Unit A', scopeSummary: 'A' }] }),
+    });
+    assert.equal(wfARes.status, 201);
+    const wfA = (await wfARes.json()) as { workflow: any };
+    const wfBRes = await fetch(`${baseUrl}/api/workbench/workflows`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Plan B', track: 'feature-bolt', linkedThreadId: thrB.threadId, units: [{ title: 'Unit B', scopeSummary: 'B' }] }),
+    });
+    assert.equal(wfBRes.status, 201);
+    const wfB = (await wfBRes.json()) as { workflow: any };
+    const onlyA = await fetch(`${baseUrl}/api/workbench/workflows?linkedThreadId=${encodeURIComponent(thrA.threadId)}`).then((r) => r.json()) as { workflows: any[] };
+    assert.equal(onlyA.workflows.length, 1);
+    assert.equal(onlyA.workflows[0]!.workflowId, wfA.workflow.workflowId);
+    assert.notEqual(onlyA.workflows[0]!.workflowId, wfB.workflow.workflowId);
+    console.log('  [PASS] 43.0.5-2c: Desktop delivery workflows route linkedThreadId scoping verified (H1)');
+
+    // 3. Verify Desktop UI source wires runtime profiles, Boss badge, Team/Boss controls, H1 workflow scoping, H3 load-more & H4 card binding
     const threadViewSrc = readFileSync(resolve(process.cwd(), 'apps/workbench-ui/src/views/ThreadWorkspaceView.tsx'), 'utf8');
+    const parityViewSrc = readFileSync(resolve(process.cwd(), 'apps/workbench-ui/src/views/SystemParityViews.tsx'), 'utf8');
     const appSrc = readFileSync(resolve(process.cwd(), 'apps/workbench-ui/src/App.tsx'), 'utf8');
     assert.ok(threadViewSrc.includes('desktop-thread-boss-badge') && threadViewSrc.includes('thread-runtime-profile-select') && threadViewSrc.includes('desktop-thread-archive-btn'));
+    assert.ok(threadViewSrc.includes('desktop-workflow-selector') && threadViewSrc.includes('load-more-threads-btn'));
+    assert.ok(parityViewSrc.includes('computeAgentCardBindingKey') && parityViewSrc.includes('agent-card-validation-result'));
     assert.ok(appSrc.includes('open-work-threads-from-lobby-btn'), 'Teams & Lobbies Messages view must link directly into unified Work & Threads');
-    console.log('  [PASS] 43.0.5-3: Desktop UI Thread/Boss controls & unified Lobby-to-Threads continuity verified\n');
+    console.log('  [PASS] 43.0.5-3: Desktop UI Thread/Boss, H1 workflow scoping, H3 pagination & H4 identity invalidation wiring verified\n');
   } finally {
     await new Promise<void>((r) => srv.close(() => r()));
     rmSync(workDir, { recursive: true, force: true });

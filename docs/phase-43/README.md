@@ -3,7 +3,7 @@
 
 # Phase 43 | Unified Threads & Full Operational Workspace Parity (`v6.6.0`)
 
-**Start here** · [Master Roadmap (`v6.6.0` → `v7.0.0`)](../roadmap-v6.6-to-v7.0.md) · [Provider Integration Checklist](provider-integration-checklist.md) · [Release Evidence Ledger](release-evidence-ledger.md) · CSVs: [Traceability Matrix (`T01`–`T19`)](traceability-matrix.csv) · [Evidence Register](evidence-register.csv)
+**Start here** · [Master Roadmap (`v6.6.0` → `v7.0.0`)](../roadmap-v6.6-to-v7.0.md) · [Phase 47 (`v7.0.0` Projects & Signing)](../phase-47/README.md) · [Provider Integration Checklist](provider-integration-checklist.md) · [Release Evidence Ledger](release-evidence-ledger.md) · CSVs: [Traceability Matrix (`T01`–`T20`)](traceability-matrix.csv) · [Evidence Register](evidence-register.csv)
 
 **Target Release:** `v6.6.0` (Documentation-only planning PR; **STOP** after planning review and checks — no product code changes, version bumps, tagging, publishing, or deployments are authorized here.)  
 **Verified `origin/main` Baseline:** `2514a5bfa71400c41dc0f074c86da567bb7bd795` (`v6.5.0` + merged PR `#795`)  

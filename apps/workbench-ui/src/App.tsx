@@ -58,6 +58,7 @@ import {
   getWorkbenchThread,
   loadWorkbenchPreferences,
   fetchJson,
+  listWorkbenchThreadsPage,
   loadWorkbenchSnapshot,
   saveWorkbenchPreferences,
   type AgentSummary,
@@ -116,6 +117,10 @@ import { DeviceAndModelView } from './views/DeviceAndModelView';
 import { MyAgentsView } from './views/MyAgentsView';
 import { WorkView } from './views/WorkView';
 import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
+import { SwarmBlackboardPanel } from './views/SwarmBlackboardPanel';
+import { SecurityLabView } from './views/SecurityLabView';
+import { AgentSreView } from './views/AgentSreView';
+import { ShootoutArenaView } from './views/ShootoutArenaView';
 import { LearningStudioView } from './views/LearningStudioView';
 import { MyServicesView } from './views/MyServicesView';
 import { ApprovalsView, WalletView } from './views/WalletAndApprovalsView';
@@ -128,7 +133,7 @@ import {
   useIsolationControl,
 } from './isolation/IsolationControl';
 
-type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'diagnostics';
+type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'security-lab' | 'agent-sre' | 'shootout-arena' | 'diagnostics';
 type ServicesSubTab = 'drafts' | 'console' | 'trials';
 
 const NAV_GROUPS: ReadonlyArray<{
@@ -225,7 +230,7 @@ function WorkbenchApp() {
   }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
-  const [workTab, setWorkTab] = useState<'threads' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [workTab, setWorkTab] = useState<'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
   const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
   const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
@@ -248,7 +253,15 @@ function WorkbenchApp() {
   const [recentJobs, setRecentJobs] = useState<TaskSummary[]>([]);
   const [pendingRequests, setPendingRequests] = useState<number | null>(null);
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
+  const [threadsTotal, setThreadsTotal] = useState<number>(0);
+  const [threadsPage, setThreadsPage] = useState<number>(1);
+  const [threadsHasMore, setThreadsHasMore] = useState<boolean>(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState<boolean>(false);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
+  const activeThreadIdRef = useRef<string>(ACTIVE_WORKSPACE_ID);
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
@@ -332,7 +345,18 @@ function WorkbenchApp() {
       setCapabilities(snap.capabilities);
       setAgents(snap.agents);
       setTasks(snap.tasks);
-      setThreads(snap.threads);
+      setThreadsTotal(snap.threadsTotal);
+      setThreadsPage(snap.threadsPage);
+      setThreadsHasMore(snap.threadsHasMore);
+      const selectedId = activeThreadIdRef.current;
+      let nextThreads = snap.threads;
+      if (selectedId && selectedId !== ACTIVE_WORKSPACE_ID && !nextThreads.some((t) => t.threadId === selectedId)) {
+        const fetchedSelected = await getWorkbenchThread(selectedId, controller.signal).catch(() => null);
+        if (fetchedSelected) {
+          nextThreads = [fetchedSelected, ...nextThreads];
+        }
+      }
+      setThreads(nextThreads);
       setWorkspace(snap.workspace);
       setLobby(snap.lobby);
       if (prefs) {
@@ -426,6 +450,7 @@ function WorkbenchApp() {
         workspaceMode: newThreadWorkspace ?? workspace?.defaultWorkspaceMode ?? 'shared',
       });
       setThreads((prev) => [created, ...prev.filter((t) => t.threadId !== created.threadId)]);
+      setThreadsTotal((prev) => prev + 1);
       setActiveThreadId(created.threadId);
       setNewThreadTitle('');
       setStatusNote(
@@ -525,6 +550,7 @@ function WorkbenchApp() {
       { id: 'adv-isolation', label: 'Advanced → Live Viewport & Isolation', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('isolation'); } },
       { id: 'adv-pty', label: 'Advanced → Terminal & Companion', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('pty'); } },
       { id: 'adv-uiassist', label: 'Advanced → UI Assist Sessions', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('uiassist'); } },
+      { id: 'adv-shootout', label: 'Advanced → Shootout Arena & Snapshot Pool', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('shootout-arena'); } },
       { id: 'adv-ops', label: 'Advanced → Ops Cockpit, FinOps & Secret-Free Backup', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('diagnostics'); } },
       { id: 'ws-settings', label: 'Open Settings & Device Controls', group: 'System', action: () => setActiveWorkspace('settings') },
       { id: 'act-sample', label: 'Try Offline Sample Task ($0)', group: 'Actions', action: () => { setActiveWorkspace('home'); runOfflineSample(); } },
@@ -926,6 +952,18 @@ function WorkbenchApp() {
                       <FolderOpen size={13} aria-hidden="true" />
                       Files
                     </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'blackboard'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'blackboard' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('blackboard')}
+                      data-testid="work-tab-blackboard"
+                    >
+                      <Users size={13} aria-hidden="true" />
+                      Swarm Blackboard
+                    </button>
                   </div>
                   <button
                     type="button"
@@ -941,6 +979,35 @@ function WorkbenchApp() {
                   <ThreadWorkspaceView
                     workspace={workspace}
                     threads={threads}
+                    threadsTotal={threadsTotal}
+                    threadsHasMore={threadsHasMore}
+                    loadingMoreThreads={loadingMoreThreads}
+                    onLoadMoreThreads={async () => {
+                      if (loadingMoreThreads || !threadsHasMore) return;
+                      setLoadingMoreThreads(true);
+                      try {
+                        const nextPage = threadsPage + 1;
+                        const pageData = await listWorkbenchThreadsPage({ page: nextPage, pageSize: 200 });
+                        setThreads((prev) => {
+                          const seen = new Set(prev.map((t) => t.threadId));
+                          const merged = [...prev];
+                          for (const item of pageData.items) {
+                            if (!seen.has(item.threadId)) {
+                              seen.add(item.threadId);
+                              merged.push(item);
+                            }
+                          }
+                          return merged;
+                        });
+                        setThreadsPage(pageData.page);
+                        setThreadsTotal(pageData.total);
+                        setThreadsHasMore(pageData.hasMore);
+                      } catch (err) {
+                        setErrorMsg(extractErrorMessage(err));
+                      } finally {
+                        setLoadingMoreThreads(false);
+                      }
+                    }}
                     activeThreadId={activeThreadId}
                     activeThread={activeThread}
                     creatingThread={creatingThread}
@@ -963,6 +1030,8 @@ function WorkbenchApp() {
                     onRecoverableCount={setRecoverableCount}
                     onNavigateWorkTab={(t) => setWorkTab(t)}
                   />
+                ) : workTab === 'blackboard' ? (
+                  <SwarmBlackboardPanel threadId={activeThreadId === ACTIVE_WORKSPACE_ID ? 'general' : activeThreadId} />
                 ) : workTab === 'jobs' ? (
                   <WorkView
                     legacyTasks={tasks}
@@ -1136,6 +1205,9 @@ function WorkbenchApp() {
                     { id: 'isolation', label: 'Live viewport & isolation', icon: <Monitor size={13} aria-hidden="true" /> },
                     { id: 'pty', label: 'Terminal & companion', icon: <Smartphone size={13} aria-hidden="true" /> },
                     { id: 'uiassist', label: 'UI Assist', icon: <MousePointerClick size={13} aria-hidden="true" /> },
+                    { id: 'security-lab', label: 'Security Lab', icon: <Lock size={13} aria-hidden="true" /> },
+                    { id: 'agent-sre', label: 'Agent SRE & OWASP', icon: <Activity size={13} aria-hidden="true" /> },
+                    { id: 'shootout-arena', label: 'Shootout Arena', icon: <Activity size={13} aria-hidden="true" /> },
                     { id: 'diagnostics', label: 'Ops Cockpit & Diagnostics', icon: <Activity size={13} aria-hidden="true" /> },
                   ] as const).map((tab) => (
                     <button
@@ -1282,6 +1354,12 @@ function WorkbenchApp() {
                 )}
 
                 {advancedTab === 'uiassist' && <UiAssistAndOpsView mode="uiassist" />}
+
+                {advancedTab === 'security-lab' && <SecurityLabView />}
+
+                {advancedTab === 'agent-sre' && <AgentSreView />}
+
+                {advancedTab === 'shootout-arena' && <ShootoutArenaView />}
 
                 {advancedTab === 'diagnostics' && (
                   <div className="space-y-4">

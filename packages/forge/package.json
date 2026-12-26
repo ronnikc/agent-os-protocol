@@ -12,6 +12,7 @@
   "dependencies": {
     "@agent-os-protocol/protocol-core": "*",
     "@agent-os/providers": "*",
-    "@agent-os/adapters": "*"
+    "@agent-os/adapters": "*",
+    "@agent-os/local-sandbox": "*"
   }
 }

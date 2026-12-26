@@ -594,7 +594,13 @@ async function executeReviewedCheckout({
         await reviewCheckout({ origin: cleanOrigin, slug, quote, rail, payer, priceAtomic });
         const field = rail.network.startsWith('ccd:') ? 'concordiumAddress'
           : rail.network.startsWith('eip155:') ? 'evmAddress' : 'solanaAddress';
-        if (!readGlobalWalletSession()[field]) saveGlobalWalletSession({ [field]: payer });
+        const curSaved = readGlobalWalletSession();
+        if (String(curSaved[field] || '').toLowerCase() !== String(payer || '').toLowerCase()) {
+          saveGlobalWalletSession({
+            [field]: payer,
+            ...(field === 'concordiumAddress' ? { concordiumDid: `did:ccd:${concordiumChainId(rail.network).slice(4)}:${payer}` } : {}),
+          });
+        }
         journal = beginOrder({ orderId: quote.paymentId, slug, network: rail.network, payer, origin: cleanOrigin });
       },
       onBroadcast: hash => journal.broadcast(hash),

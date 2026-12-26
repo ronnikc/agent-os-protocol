@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { SkillRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
+import type { AgentSreState, DeliveryWorkflowRecord, PolicyTierSpec, SecurityLabReport, SkillRecord, SwarmBlackboardRecord, WorkspaceAllocation, WorkspaceArtifacts, WorkspaceAttempt, WorkspaceCleanup, WorkspaceState } from '@agent-os-protocol/protocol-core';
 import type { IntegrationSecret, LobbyIntegration } from '../models.js';
 import type { AgentWalletRecord } from './agent-wallets.js';
 
@@ -151,6 +151,98 @@ export interface HostedWorkUnitClaim {
   completion_evidence?: string | null;
 }
 
+export interface HostedWorkflowDispatchRecord {
+  dispatchId: string;
+  workflowId: string;
+  unitId: string;
+  planRevision: number;
+  taskId: string;
+  threadId: string;
+  executorId: string;
+  transport: 'hosted-runner' | 'relay-ws';
+  executionState: 'queued' | 'acknowledged' | 'running' | 'succeeded' | 'failed';
+  hostedRunId?: string;
+  expectedRepository?: string;
+  expectedBranch?: string;
+  executorWorkspace?: string;
+  executorPermissionVerified: boolean;
+  privateWorkflow: boolean;
+  dispatchedAt: string;
+  acknowledgedAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  outputDigest?: string;
+  summary?: string;
+  error?: string;
+}
+
+export interface HostedAgentSrePolicyTiers {
+  organization?: Omit<PolicyTierSpec, 'tier'>;
+  workspace?: Omit<PolicyTierSpec, 'tier'>;
+  threads?: Record<string, Omit<PolicyTierSpec, 'tier'>>;
+}
+
+export interface HostedShootoutRunRecord {
+  runId: string;
+  lobbyId: string;
+  title: string;
+  prompt: string;
+  repoSha: string;
+  repositoryVisibility: 'public' | 'private' | 'synthetic';
+  publishAsPublicBenchmark: boolean;
+  executionModesPresent: Array<'model-only' | 'full-harness'>;
+  mixedExecutionModesWarning: boolean;
+  contenders: Array<{
+    contenderId: string;
+    label: string;
+    provider: string;
+    model: string;
+    executionMode: 'model-only' | 'full-harness';
+    billingMode: 'local-free' | 'subscription-entitled' | 'metered-api';
+    passedCount: number;
+    totalCount: number;
+    passRate: number;
+    elapsedMs: number;
+    securityLabStatus: 'passed' | 'failed' | 'skipped-unconfigured';
+    costStatus: 'metered' | 'estimated' | 'unavailable';
+    costAmountUsd: number | null;
+    linesAdded: number;
+    linesRemoved: number;
+    filesChanged: number;
+    patchDigestSha256: string;
+    summary: string;
+  }>;
+  recommendedContenderId: string | null;
+  autoMerged: false;
+  adopted: {
+    contenderId: string;
+    patchDigestSha256: string;
+    targetBranch: string;
+    reviewerId: string;
+    adoptedAt: string;
+  } | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface HostedHarnessMigrationBackup {
+  backupId: string;
+  createdAt: string;
+  actor: string;
+  previewDigestSha256: string;
+  previousFiles: Record<string, string | null>;
+  writtenFiles: string[];
+  rolledBackAt: string | null;
+  rolledBackBy: string | null;
+}
+
+export interface HostedHarnessMigrationState {
+  files: Record<string, string>;
+  backups: HostedHarnessMigrationBackup[];
+  lastPreviewDigestSha256: string | null;
+  lastPreviewAt: string | null;
+}
+
 export interface HostedState {
   rosterDrafts?: import('./roster-drafts.js').RosterDraft[];
   skills?: SkillRecord[];
@@ -159,8 +251,19 @@ export interface HostedState {
   agentWalletLocks?: HostedAgentWalletLock[];
   policy?: HostedPolicy;
   planning?: HostedPlanningState;
+  workflows?: DeliveryWorkflowRecord[];
+  workflowStateRevision?: number;
+  workflowConsumedReceiptDigests?: string[];
+  workflowTrustedSigners?: string[];
+  workflowDispatches?: HostedWorkflowDispatchRecord[];
   memories?: HostedMemoryEntry[];
   workUnitClaims?: Record<string, HostedWorkUnitClaim>;
+  swarmBlackboards?: Record<string, SwarmBlackboardRecord>;
+  securityLabRuns?: SecurityLabReport[];
+  agentSre?: AgentSreState;
+  agentSrePolicyTiers?: HostedAgentSrePolicyTiers;
+  shootoutRuns?: HostedShootoutRunRecord[];
+  harnessMigration?: HostedHarnessMigrationState;
   runs: HostedRun[];
   connections: HostedConnection[];
   audit: { at: number; actor: string; action: string; subject?: string; target?: string; lessonIds?: string[] }[];

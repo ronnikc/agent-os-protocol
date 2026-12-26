@@ -216,7 +216,45 @@ export function renderThreadsWorkspace(m) {
         `
         : `<aside class="p39-hosted-notice is-info"><span>Read-only thread view. Sign in as an active workspace member or owner to post messages.</span></aside>`;
 
-    const watercoolerHtml = subView === 'watercooler'
+    const blackboard = m.threadBlackboard || null;
+    const deadEndEval = m.threadDeadEndEvaluation || { active: [], historical: [] };
+    const blackboardHtml = subView === 'blackboard'
+      ? `
+        <div class="p43-watercooler-pane" data-testid="hosted-swarm-blackboard">
+          <div class="p39-hosted-banner">
+            <div>
+              <h3>Shared Context Blackboard · ${isGeneral ? '#general' : esc(activeThread.title || activeThread.thread_id)}</h3>
+              <p>Dual coordination mode (${esc(blackboard?.mode || 'boss-led')}), active claims, conflict-free file leases, independent verification findings, and revision-scoped dead-ends.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canManage && blackboard ? smBtn('set-blackboard-mode', blackboard.mode === 'self-organizing' ? 'Switch to Boss-Led' : 'Switch to Self-Organizing', 'primary', `data-thread-id="${esc(activeThread.thread_id)}" data-mode="${blackboard.mode === 'self-organizing' ? 'boss-led' : 'self-organizing'}" data-rev="${esc(String(blackboard.revision ?? 1))}"`) : ''}
+              ${smBtn('thread-subview', 'Back to Messages', 'secondary', 'data-subview="messages"')}
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-info" role="note">
+            <span><strong>Authority boundary:</strong> ${esc(blackboard?.authorityNotice || 'Peer blackboard entries are informational context only and never confer execution, repo, or financial authority.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Mode</span><span class="p39-kpi-value" style="font-size:18px;">${esc(blackboard?.mode === 'self-organizing' ? 'Self-Organizing' : 'Boss-Led')}</span><span class="p39-kpi-sub">Rev ${esc(String(blackboard?.revision ?? 1))} · Cap ${esc(String(blackboard?.maxConcurrentClaims ?? 4))}</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Active Claims</span><span class="p39-kpi-value">${esc(String((blackboard?.claims || []).filter((c) => c.status === 'active').length))}</span><span class="p39-kpi-sub">Unique owner + TTL</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">File Leases</span><span class="p39-kpi-value">${esc(String((blackboard?.leases || []).filter((l) => l.status === 'active').length))}</span><span class="p39-kpi-sub">Path reservations</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Verified Findings</span><span class="p39-kpi-value">${esc(String((blackboard?.findings || []).length))}</span><span class="p39-kpi-sub">Independent verifier</span></div>
+          </div>
+          <h4>Active Claims</h4>
+          ${(blackboard?.claims || []).filter((c) => c.status === 'active').length
+            ? (blackboard.claims || []).filter((c) => c.status === 'active').map((c) => `<article class="p43-msg-card"><div class="p39-hosted-banner"><strong>${esc(c.title)}</strong>${pill(c.ownerAgentId, 'p39-pill-info')}</div><p class="p39-mono">Unit ${esc(c.unitId)} · Branch ${esc(c.branchName)}${c.linkedTaskId ? ` · Task ${esc(c.linkedTaskId)}` : ''}${typeof c.fencingToken === 'number' ? ` · Fence #${esc(String(c.fencingToken))}` : ''} · TTL ${hostedTime(c.expiresAt)}</p></article>`).join('')
+            : '<p class="p39-empty">No active claims on this thread blackboard.</p>'}
+          <h4>Revision-Scoped Dead-Ends (Active: ${esc(String(deadEndEval.active?.length ?? 0))} · Historical: ${esc(String(deadEndEval.historical?.length ?? 0))})</h4>
+          ${(deadEndEval.active?.length || deadEndEval.historical?.length)
+            ? [...(deadEndEval.active || []), ...(deadEndEval.historical || [])].map((d) => `<article class="p43-msg-card"><div class="p39-hosted-banner"><strong>${esc(d.strategy)}</strong>${pill(d.activeForRevision ? `Active @ ${d.repoRevision}` : `Superseded (${d.repoRevision})`, d.activeForRevision ? 'p39-pill-warn' : '')}</div><p class="p39-mono">${esc(d.failingCommand)}</p><p>${esc(d.errorSummary)}</p></article>`).join('')
+            : '<p class="p39-empty">No dead-ends recorded for this thread yet.</p>'}
+        </div>
+      `
+      : '';
+
+    const watercoolerHtml = subView === 'blackboard'
+      ? blackboardHtml
+      : subView === 'watercooler'
       ? `
         <div class="p43-watercooler-pane">
           <div class="p39-hosted-banner">
@@ -265,6 +303,7 @@ export function renderThreadsWorkspace(m) {
               ${activeThread.goal ? `<p>${esc(activeThread.goal)}</p>` : activeThread.description ? `<p>${esc(activeThread.description)}</p>` : ''}
             </div>
             <div class="p39-hosted-actions">
+              ${smBtn('thread-subview', subView === 'blackboard' ? 'Messages' : 'Blackboard', 'secondary', `data-subview="${subView === 'blackboard' ? 'messages' : 'blackboard'}"`)}
               ${smBtn('thread-subview', subView === 'watercooler' ? 'Messages' : 'Watercooler', 'secondary', `data-subview="${subView === 'watercooler' ? 'messages' : 'watercooler'}"`)}
               ${canManage && !isArchived ? smBtn('edit-thread-team', 'Manage Team & Boss', 'secondary', `data-thread-id="${esc(activeThread.thread_id)}"`) : ''}
               ${m.permissions?.canCreateTask && !isArchived ? smBtn('new-task', 'Create Task', 'secondary') : ''}

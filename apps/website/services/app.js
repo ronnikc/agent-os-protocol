@@ -22,6 +22,8 @@ import {
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
+  subscribeLiveWalletChanges,
+  syncLiveWalletAccounts,
   unlockGlobalDevicePasskey,
 } from '/shared/wallet-session.js?v=6.0.0-wc3';
 
@@ -151,8 +153,9 @@ function refreshGlobalIdentityBar() {
   const ccdBtn = $('btn-global-connect-ccd');
   const passBtn = $('btn-global-passkey');
   const sellerPassBtn = $('btn-seller-passkey');
-  const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
-  const addr = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+  const savedAddr = String(saved.concordiumAddress || '').trim();
+  const formDid = String($('seller-publisher-did')?.value || '').trim();
+  const addr = savedAddr || formDid.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   const hasSignedSession = Boolean(addr && readSellerSessionToken(addr));
 
   if (pill) {
@@ -165,8 +168,8 @@ function refreshGlobalIdentityBar() {
     if (saved.passkeyCredentialId) parts.push(saved.passkeyServerBound ? 'Passkey ✓' : 'Passkey (Upgrade)');
     pill.textContent = parts.length > 0 ? `✓ Connected: ${parts.join(' · ')}` : 'Wallet: Not connected yet';
   }
-  if (ccdBtn && addr) {
-    ccdBtn.textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
+  if (ccdBtn) {
+    ccdBtn.textContent = addr ? `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}` : 'Connect Concordium';
   }
   if (isWebAuthnSupported()) {
     if (saved.passkeyCredentialId && !hasSignedSession) {
@@ -203,8 +206,9 @@ function getAdminSecurityInbox() {
 
 async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interactive = true) {
   const saved = readGlobalWalletSession();
-  const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
-  const account = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+  const savedAddr = String(saved.concordiumAddress || '').trim();
+  const formDid = String($('seller-publisher-did')?.value || '').trim();
+  const account = savedAddr || formDid.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   const buildHeaders = (token) => ({
     ...(options.headers || {}),
     ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -238,8 +242,9 @@ async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interac
 
 async function refreshAdminSessionRole(interactive = false) {
   const saved = readGlobalWalletSession();
-  const did = ($('seller-publisher-did')?.value || saved.concordiumDid || '').trim();
-  const account = did.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim() || saved.concordiumAddress || '';
+  const savedAddr = String(saved.concordiumAddress || '').trim();
+  const formDid = String($('seller-publisher-did')?.value || '').trim();
+  const account = savedAddr || formDid.replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   if (!account) {
     state.isPlatformAdmin = false;
     refreshGlobalIdentityBar();
@@ -622,6 +627,22 @@ function renderServicesGrid() {
       : svc.publisherVerified
         ? `<span class="svc-badge">Publisher Verified</span>`
         : '';
+    const evalInfo = svc.evaluationStatus && typeof svc.evaluationStatus === 'object'
+      ? svc.evaluationStatus
+      : { status: 'unscanned', label: 'Unscanned', testedScope: [] };
+    const evalStyle = evalInfo.status === 'verified_in_window'
+      ? 'background:rgba(16,185,129,0.14);border-color:rgba(16,185,129,0.45);color:#a7f3d0;'
+      : evalInfo.status === 'self_attested'
+        ? 'background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.4);color:#bae6fd;'
+        : evalInfo.status === 'expired' || evalInfo.status === 'invalidated'
+          ? 'background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.4);color:#fde68a;'
+          : evalInfo.status === 'unavailable'
+            ? 'background:rgba(248,113,113,0.12);border-color:rgba(248,113,113,0.45);color:#fecaca;'
+            : '';
+    const evalTitle = evalInfo.status === 'verified_in_window' || evalInfo.status === 'self_attested' || evalInfo.status === 'expired' || evalInfo.status === 'invalidated'
+      ? `Scoped Security Lab evaluation (${evalInfo.label}): scope [${(evalInfo.testedScope || []).join(', ')}], model ${evalInfo.modelId || svc.modelId || 'n/a'} (${evalInfo.modelVersion || 'n/a'}), mode ${evalInfo.targetExecutionMode || 'n/a'}, expires ${evalInfo.expiresAt || 'n/a'}. Separate from identity verification, financial authority, live payment, or independent certification.`
+      : `Scoped Security Lab evaluation status: ${evalInfo.label}. Separate from identity verification, financial authority, live payment, or independent certification.`;
+    const evalBadge = `<span class="svc-badge" data-eval-status="${escapeHtml(evalInfo.status || 'unscanned')}" title="${escapeHtml(evalTitle)}"${evalStyle ? ` style="${evalStyle}"` : ''}>Eval: ${escapeHtml(evalInfo.label || 'Unscanned')}</span>`;
     const adminBtns = state.isPlatformAdmin
       ? `<button type="button" class="mkt-btn secondary sm" data-admin-quarantine="${escapeHtml(svc.slug)}" style="border-color:rgba(251,191,36,0.5);color:#fde68a;">Admin: Unpublish</button>
          <button type="button" class="mkt-btn secondary sm" data-admin-delete="${escapeHtml(svc.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Delete</button>`
@@ -632,6 +653,7 @@ function renderServicesGrid() {
         <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
           ${mcpBadge}
           ${trustBadge}
+          ${evalBadge}
           ${liveBadge}
         </div>
       </div>
@@ -806,14 +828,16 @@ async function runDrawerLivePaid() {
 
   if (payBtn) payBtn.disabled = true;
   try {
-    const savedSession = readGlobalWalletSession();
-    const expectedPayerForRail = String(rail.chain || '').startsWith('ccd:')
-      ? savedSession?.concordiumAddress || undefined
+    // Sync with whichever account is currently active in the user's browser wallet before quoting/signing
+    // so switching accounts in Concordium / EVM / Solana Wallet never triggers a stale PAYER_MISMATCH.
+    const { session: liveSession } = await syncLiveWalletAccounts();
+    const preferredAccountForRail = String(rail.chain || '').startsWith('ccd:')
+      ? liveSession?.concordiumAddress || ''
       : String(rail.chain || '').startsWith('eip155:')
-        ? savedSession?.evmAddress || undefined
+        ? liveSession?.evmAddress || ''
         : String(rail.chain || '').startsWith('solana:')
-          ? savedSession?.solanaAddress || undefined
-          : undefined;
+          ? liveSession?.solanaAddress || ''
+          : '';
     const outcome = await executeLivePaidX402Service({
       lobbyOrigin: LOBBY_ORIGIN,
       slug: svc.slug,
@@ -821,7 +845,7 @@ async function runDrawerLivePaid() {
       selectedAsset: rail.asset,
       expectedAmountDisplay: rail.amountDisplay,
       expectedPayTo: rail.payTo,
-      expectedPayer: expectedPayerForRail,
+      preferredAccount: preferredAccountForRail,
       input,
       onStatus: (msg) => {
         if (statusEl) statusEl.textContent = msg;
@@ -2277,6 +2301,69 @@ function initServicesPage() {
 
   // Kick off async catalog refresh (fast same-origin mirror first, then live Lobby refresh in background)
   void loadMarketplaceCatalog({ preferFastSameOrigin: true });
+
+  // React immediately when the user switches active accounts in Concordium / EVM / Solana Wallet
+  subscribeLiveWalletChanges((ev) => {
+    const session = ev?.session || readGlobalWalletSession();
+    if (ev?.family === 'concordium' || ev?.family === 'storage') {
+      const prevAddr = String(ev?.previousAddress || '');
+      const nextAddr = String(session.concordiumAddress || '');
+      const didInput = $('seller-publisher-did');
+      if (didInput) {
+        const curVal = didInput.value.trim();
+        if (!curVal || (prevAddr && curVal.endsWith(prevAddr))) {
+          didInput.value = nextAddr ? (session.concordiumDid || `did:ccd:mainnet:${nextAddr}`) : '';
+        }
+      }
+      const ccdPayto = $('rail-ccd-payto');
+      if (ccdPayto && (!ccdPayto.value.trim() || (prevAddr && ccdPayto.value.trim() === prevAddr))) {
+        ccdPayto.value = nextAddr;
+      }
+      if ($('btn-seller-connect-ccd')) {
+        $('btn-seller-connect-ccd').textContent = nextAddr
+          ? `✓ Concordium: ${nextAddr.slice(0, 6)}…${nextAddr.slice(-4)}`
+          : 'Connect Concordium';
+      }
+      if ($('seller-wallet-status')) {
+        $('seller-wallet-status').textContent = nextAddr
+          ? `↻ Active Concordium account switched to ${nextAddr.slice(0, 8)}…${nextAddr.slice(-6)}.`
+          : 'Concordium wallet disconnected. Connect an account to publish or manage services.';
+      }
+      refreshGlobalIdentityBar();
+      void refreshAdminSessionRole(false);
+      if (nextAddr) {
+        void Promise.all([loadSellerLobbies('', false), renderMyPublishedServices(false)]);
+      }
+      return;
+    }
+    if (ev?.family === 'evm') {
+      const nextEvm = String(session.evmAddress || '');
+      const prevEvm = String(ev?.previousAddress || '');
+      for (const id of ['rail-eth-payto', 'rail-bnb-payto', 'rail-base-payto']) {
+        const el = $(id);
+        if (el && (!el.value.trim() || (prevEvm && el.value.trim().toLowerCase() === prevEvm.toLowerCase()))) {
+          el.value = nextEvm;
+        }
+      }
+      if ($('btn-seller-connect-evm')) {
+        $('btn-seller-connect-evm').textContent = nextEvm ? `✓ EVM: ${nextEvm.slice(0, 6)}…${nextEvm.slice(-4)}` : 'Connect EVM';
+      }
+      refreshGlobalIdentityBar();
+      return;
+    }
+    if (ev?.family === 'solana') {
+      const nextSol = String(session.solanaAddress || '');
+      const prevSol = String(ev?.previousAddress || '');
+      const solEl = $('rail-sol-payto');
+      if (solEl && (!solEl.value.trim() || (prevSol && solEl.value.trim() === prevSol))) {
+        solEl.value = nextSol;
+      }
+      if ($('btn-seller-connect-sol')) {
+        $('btn-seller-connect-sol').textContent = nextSol ? `✓ Solana: ${nextSol.slice(0, 5)}…${nextSol.slice(-4)}` : 'Connect Solana';
+      }
+      refreshGlobalIdentityBar();
+    }
+  });
 
   // Silently auto-reconnect already-authorized Concordium / EVM / Solana wallets in parallel (1.5s cap)
   void silentReconnectWallets().then(async (session) => {

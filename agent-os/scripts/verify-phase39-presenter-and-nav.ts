@@ -132,17 +132,15 @@ async function main(): Promise<void> {
   assert.equal(kEsc.action, 'exit');
   console.log('  [PASS] 39.0.5-3: Keyboard controls (Space/Arrows/Escape) & prefers-reduced-motion verified');
 
-  // 4. DOM hooks, chrome hiding CSS, deep-link safety & hosted vs local capability labeling
+  // 4. Public Lobby HTML cleanliness (Presenter Mode removed from live UI per explicit owner decision),
+  // deep-link safety & hosted vs local capability labeling
   const lobbyHtml = readFileSync(resolve(REPO_ROOT, 'apps/lobby-web/index.html'), 'utf8');
-  const lobbyCss = readFileSync(resolve(REPO_ROOT, 'apps/lobby-web/styles.css'), 'utf8');
-  assert.ok(lobbyHtml.includes('id="p39-presenter-overlay"'));
-  assert.ok(lobbyHtml.includes('id="btn-open-presenter-mode"'));
-  assert.ok(lobbyHtml.includes('presenter-mode.js'));
-  assert.ok(lobbyCss.includes('body.p39-presenting .header'), 'Presenter CSS must hide chrome while presenting');
+  assert.equal(lobbyHtml.includes('id="p39-presenter-overlay"'), false, 'Presenter overlay should remain removed from Public Lobby UI');
+  assert.equal(lobbyHtml.includes('id="btn-open-presenter-mode"'), false, 'Presenter trigger button should remain removed from Public Lobby UI');
   assert.ok(roleShell.HOSTED_CAPABILITY_LABELS.hostedModeBanner.includes('Desktop app'));
   assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyEscapePath, null);
   assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyRetired, true);
-  console.log('  [PASS] 39.0.4/39.0.5-4: Presenter overlay DOM, chrome-free CSS & hosted capability labels verified\n');
+  console.log('  [PASS] 39.0.4/39.0.5-4: Public Lobby HTML cleanliness & hosted capability labels verified\n');
   // Use the same combined response as GET /lobbies/:id/tasks, including a duplicate ID.
   const lobby = await import(pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/lobby-state.js')).href);
   const active = { task_id: 'CaseA', status: 'in_progress', title: 'Compare offers', description: 'Pending brief' };

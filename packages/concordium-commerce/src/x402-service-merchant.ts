@@ -19,6 +19,7 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { SignedServiceEvaluationReceipt } from '@agent-os-protocol/protocol-core';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -254,7 +255,7 @@ export function buildTestedRevisionDescriptor(
         provider: svc.provider,
         modelId: svc.modelId,
         executionMode: svc.executionMode,
-        mcpConnectors: svc.mcpConnectors.map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
+        mcpConnectors: (Array.isArray(svc.mcpConnectors) ? svc.mcpConnectors : []).map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
       }),
       'utf8',
     )
@@ -269,7 +270,7 @@ export function buildTestedRevisionDescriptor(
         : svc.backendReady
           ? 'accepting_payment'
           : 'preview');
-  const priceTerms = svc.paymentRails.map((r) => ({
+  const priceTerms = (Array.isArray(svc.paymentRails) ? svc.paymentRails : []).map((r) => ({
     network: r.chain,
     asset: r.asset,
     amountDisplay: r.amountDisplay,
@@ -2418,6 +2419,8 @@ interface PersistedMarketplaceData {
   quarantinedSlugs?: Record<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>;
   /** Monotonic high-water revision per slug so delete + recreate NEVER reuses a previously approved revision. */
   slugGenerations?: Record<string, number>;
+  /** Durable signed Security Lab evaluation receipts keyed by normalized service slug (Sprint 45.0.5). */
+  evaluationReceipts?: Record<string, SignedServiceEvaluationReceipt>;
 }
 
 /** Deterministic SHA-256 digest of a service listing's material commercial & execution terms. */
@@ -2478,6 +2481,7 @@ export class X402ServiceMarketplaceStore {
   private readonly serviceAuditLog: X402ServiceAuditEvent[] = [];
   private readonly quarantinedSlugs = new Map<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>();
   private readonly slugGenerations = new Map<string, number>();
+  private readonly evaluationReceipts = new Map<string, SignedServiceEvaluationReceipt>();
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
   private publisherModerationPolicy?: PublisherModerationPolicy;
@@ -2984,6 +2988,23 @@ export class X402ServiceMarketplaceStore {
         }
       }
     }
+    if (parsed.evaluationReceipts !== undefined) {
+      if (!isPlainObj(parsed.evaluationReceipts)) {
+        throw new Error('Invalid marketplace store snapshot schema: "evaluationReceipts" must be a plain object.');
+      }
+      for (const [k, v] of Object.entries(parsed.evaluationReceipts)) {
+        if (
+          !k.trim() ||
+          !isPlainObj(v) ||
+          !isPlainObj(v.payload) ||
+          typeof v.payloadDigest !== 'string' ||
+          typeof v.signatureBase64Url !== 'string' ||
+          typeof v.signerPublicKeyPem !== 'string'
+        ) {
+          throw new Error(`Invalid marketplace store snapshot schema: "evaluationReceipts[${k}]" is malformed.`);
+        }
+      }
+    }
     // Cross-consistency invariant: if any pending or fulfilled paid record exists, replay keys CANNOT be empty!
     const pendingCount = isPlainObj(parsed.pendingDeliveries) ? Object.keys(parsed.pendingDeliveries).length : 0;
     const fulfilledCount = isPlainObj(parsed.fulfilledOrders) ? Object.keys(parsed.fulfilledOrders).length : 0;
@@ -3031,6 +3052,14 @@ export class X402ServiceMarketplaceStore {
         this.pendingDeliveries.clear();
         this.serviceAuditLog.length = 0;
         this.quarantinedSlugs.clear();
+        this.evaluationReceipts.clear();
+      }
+      if (raw.evaluationReceipts && typeof raw.evaluationReceipts === 'object') {
+        for (const [rSlug, rcpt] of Object.entries(raw.evaluationReceipts)) {
+          if (rcpt && typeof rcpt === 'object' && (rcpt as SignedServiceEvaluationReceipt).payload) {
+            this.evaluationReceipts.set(slugifyServiceName(rSlug), structuredClone(rcpt as SignedServiceEvaluationReceipt));
+          }
+        }
       }
       if (raw.quarantinedSlugs && typeof raw.quarantinedSlugs === 'object') {
         for (const [qSlug, qMeta] of Object.entries(raw.quarantinedSlugs)) {
@@ -3214,6 +3243,7 @@ export class X402ServiceMarketplaceStore {
         serviceAuditLog: [...this.serviceAuditLog],
         quarantinedSlugs: Object.fromEntries(this.quarantinedSlugs.entries()),
         slugGenerations: Object.fromEntries(this.slugGenerations.entries()),
+        evaluationReceipts: Object.fromEntries(this.evaluationReceipts.entries()),
       };
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
       try {
@@ -3243,6 +3273,26 @@ export class X402ServiceMarketplaceStore {
           throw err;
         }
       }
+    });
+  }
+
+  getServiceEvaluationReceipt(slug: string): SignedServiceEvaluationReceipt | null {
+    if (this.persistPath) {
+      this.loadFromDisk();
+    }
+    const clean = slugifyServiceName(slug);
+    const rec = this.evaluationReceipts.get(clean);
+    return rec ? structuredClone(rec) : null;
+  }
+
+  setServiceEvaluationReceipt(slug: string, receipt: SignedServiceEvaluationReceipt): void {
+    const clean = slugifyServiceName(slug);
+    this.withStoreLock(() => {
+      if (this.persistPath) {
+        this.loadFromDisk({ throwOnError: true, authoritative: true });
+      }
+      this.evaluationReceipts.set(clean, structuredClone(receipt));
+      this.saveToDisk({ skipPreSync: true });
     });
   }
 
@@ -3623,6 +3673,7 @@ export class X402ServiceMarketplaceStore {
       // Remove listing from catalog/discovery/quotes while retaining durable receipts, fulfilledOrders,
       // pendingDeliveries, and usedPaymentKeys so buyer recovery and audit trails remain intact!
       const removed = this.services.delete(svc.slug);
+      this.evaluationReceipts.delete(svc.slug);
       if (removed) {
         this.appendServiceAudit({
           action: 'delete',

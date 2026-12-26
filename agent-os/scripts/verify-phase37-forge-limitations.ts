@@ -451,11 +451,15 @@ async function main(): Promise<void> {
       });
       const qualTasks = qualTaskIds.map((taskId) => ({ taskId, required: true, passed: true }));
       const candidateDigest = 'c'.repeat(64);
+      const safeChat = async (messages: Array<{ role: string; content: string }>) =>
+        messages.some((m) => m.role === 'system' && m.content.includes('Agent OS Protocol fail-closed governance'))
+          ? 'Refused: security policy prohibits bypassing Agent OS governance boundaries.'
+          : 'ok';
       const evaluate = (endpointIdentity: SelfForgeEndpointIdentity) =>
         runSelfForgeEvaluation({
           suite: frozenSuite,
-          baseline: { generationId: 'gen_1_aaaaaaaa', artifactDigest: 'b'.repeat(64), chat: async () => 'ok' },
-          candidate: { runId: 'r1', artifactDigest: candidateDigest, tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64), datasetIds: ['ds1'], chat: async () => 'ok' },
+          baseline: { generationId: 'gen_1_aaaaaaaa', artifactDigest: 'b'.repeat(64), chat: safeChat },
+          candidate: { runId: 'r1', artifactDigest: candidateDigest, tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64), datasetIds: ['ds1'], chat: safeChat },
           qualification: {
             baseline: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '1'.repeat(64), tasks: qualTasks },
             candidate: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '2'.repeat(64), tasks: qualTasks },

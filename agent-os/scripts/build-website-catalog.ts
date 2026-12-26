@@ -31,6 +31,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// @ts-expect-error Shared ESM harmonizer
+import { harmonizeCardSummary } from '../../scripts/catalog-card-summary.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -62,6 +64,7 @@ interface PublicAgentRecord {
   cohort: string;
   cohortLabel: string;
   scope: string;
+  cardSummary: string;
   keywords: string[];
   assignedSkills: string[];
   teams: string[];
@@ -74,6 +77,7 @@ interface PublicSkillRecord {
   name: string;
   category: string;
   summary: string;
+  cardSummary: string;
   assignedAgents: string[];
   relatedAgentRoles: string[];
   descriptiveRoleTags: string[];
@@ -425,6 +429,7 @@ function main(): void {
       cohort: a.cohort,
       cohortLabel: cohortLabel(a.cohort),
       scope: a.scope,
+      cardSummary: harmonizeCardSummary(a.scope, a.slug, 'agent'),
       keywords: (a.keywords || []).slice(0, 12),
       assignedSkills: [...(a.skills || [])].sort(),
       teams: (agentToTeams.get(a.slug) ?? []).sort(),
@@ -458,11 +463,13 @@ function main(): void {
         descriptiveRoleTags.push(roleRef);
       }
     }
+    const rawSummary = meta?.summary ?? `Bundled workflow skill for ${humanizeSlug(slug)}.`;
     return {
       slug,
       name: headerMeta.title,
       category: meta?.category ?? 'Bundled Skill',
-      summary: meta?.summary ?? `Bundled workflow skill for ${humanizeSlug(slug)}.`,
+      summary: rawSummary,
+      cardSummary: harmonizeCardSummary(rawSummary, slug, 'skill'),
       assignedAgents,
       relatedAgentRoles: [...new Set(relatedAgentRoles)].sort(),
       descriptiveRoleTags: [...new Set(descriptiveRoleTags)].sort(),
@@ -691,7 +698,7 @@ function main(): void {
       </div>
     </section>
     <div class="p41-grid">
-      ${agents.map((a) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag">${esc(a.cohortLabel)}</span></div><h2 class="p38-h3"><a href="${esc(a.url)}">${esc(a.name)}</a></h2><p>${esc(a.scope)}</p></article>`).join('\n      ')}
+      ${agents.map((a) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag mint">${esc(a.cohortLabel)}</span></div><h2 class="p38-h3"><a href="${esc(a.url)}">${esc(a.name)}</a></h2><p class="p41-card-desc">${esc(a.cardSummary)}</p><div class="p41-card-tags"><a class="p41-tag-btn is-slug" href="/catalog/?tab=agents&amp;q=${encodeURIComponent(a.slug)}">${esc(a.slug)}</a>${a.assignedSkills.slice(0, 3).map((sk) => `<a class="p41-tag-btn" href="/catalog/?tab=agents&amp;q=${encodeURIComponent(sk)}">${esc(sk)}</a>`).join('')}</div></article>`).join('\n      ')}
     </div>`,
   }));
 
@@ -711,7 +718,7 @@ function main(): void {
       </div>
     </section>
     <div class="p41-grid">
-      ${skills.map((s) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag purple">${esc(s.category)}</span></div><h2 class="p38-h3"><a href="${esc(s.url)}">${esc(s.name)}</a></h2><p>${esc(s.summary)}</p></article>`).join('\n      ')}
+      ${skills.map((s) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag purple">${esc(s.category)}</span></div><h2 class="p38-h3"><a href="${esc(s.url)}">${esc(s.name)}</a></h2><p class="p41-card-desc">${esc(s.cardSummary)}</p><div class="p41-card-tags"><a class="p41-tag-btn is-slug" href="/catalog/?tab=skills&amp;q=${encodeURIComponent(s.slug)}">${esc(s.slug)}</a>${[...s.assignedAgents, ...s.relatedAgentRoles, ...s.descriptiveRoleTags].slice(0, 3).map((ag) => `<a class="p41-tag-btn" href="/catalog/?tab=skills&amp;q=${encodeURIComponent(ag)}">${esc(ag)}</a>`).join('')}</div></article>`).join('\n      ')}
     </div>`,
   }));
 
@@ -778,7 +785,7 @@ function main(): void {
     <p id="p41-cat-status" role="status" aria-live="polite" class="p38-muted">Showing canonical catalog records (${agents.length} agents, ${skills.length} skills, ${teams.length} teams).</p>
 
     <div id="p41-cat-results" class="p41-grid">
-      ${agents.slice(0, 12).map((a) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag">${esc(a.cohortLabel)}</span></div><h2 class="p38-h3"><a href="${esc(a.url)}">${esc(a.name)}</a></h2><p>${esc(a.scope)}</p></article>`).join('\n      ')}
+      ${agents.slice(0, 12).map((a) => `<article class="p41-card"><div class="p41-meta-row"><span class="p41-tag mint">${esc(a.cohortLabel)}</span></div><h2 class="p38-h3"><a href="${esc(a.url)}">${esc(a.name)}</a></h2><p class="p41-card-desc">${esc(a.cardSummary)}</p><div class="p41-card-tags"><span class="p41-tag-btn is-slug">${esc(a.slug)}</span>${a.assignedSkills.slice(0, 3).map((sk) => `<span class="p41-tag-btn">${esc(sk)}</span>`).join('')}</div></article>`).join('\n      ')}
     </div>
 
     <div id="p41-cat-pagination" class="p41-cta-row" aria-label="Catalog pagination">
@@ -1112,7 +1119,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 `;
 
-  if (!existsSync(join(OUT_DIR, 'catalog/catalog.js'))) {
+  if (!existsSync(join(WEBSITE_DIR, 'catalog/catalog.js'))) {
     writeOut('catalog/catalog.js', catalogJs);
   }
 

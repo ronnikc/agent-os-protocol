@@ -1009,6 +1009,8 @@ details.card-collapsible[open] > summary.card-header {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: rgba(200, 217, 237, 0.12);
   color: var(--p39-ice);
   border: 1px solid var(--p39-border);
@@ -1148,6 +1150,18 @@ details.card-collapsible[open] > summary.card-header {
   border-radius: 10px;
   background: rgba(8, 15, 29, 0.55);
   border: 1px solid rgba(164, 185, 210, 0.12);
+}
+.p39-task-row-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.p39-task-row-btn:hover {
+  border-color: rgba(76, 228, 205, 0.5);
+  background: rgba(16, 36, 58, 0.72);
 }
 .p39-team-row strong,
 .p39-task-row strong {

@@ -59,26 +59,26 @@ export const HOSTED_ROLE_TABS = Object.freeze({
   visitor: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   guest: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   invited: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
   member: [
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'activity', label: 'Activity', group: 'Governance', panelTab: 'lobby' },
   ],
@@ -86,7 +86,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
     { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
@@ -98,7 +98,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
     { id: 'overview', label: 'Overview', group: 'Workspace', panelTab: 'agents' },
     { id: 'threads', label: 'Threads', group: 'Workspace', panelTab: 'messages' },
     { id: 'agents', label: 'Agents', group: 'Workspace', panelTab: 'agents' },
-    { id: 'plan', label: 'Plan & Sprints', group: 'Delivery', panelTab: 'tasks' },
+    { id: 'plan', label: 'Tasks & Sprints', group: 'Delivery', panelTab: 'tasks' },
     { id: 'files', label: 'Files & Code', group: 'Delivery', panelTab: 'files' },
     { id: 'memory', label: 'Memory & KB', group: 'Delivery', panelTab: 'memory' },
     { id: 'approvals', label: 'Approvals', group: 'Governance', panelTab: 'requests' },
@@ -380,13 +380,16 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
       ? threadCtx.activeThreadId
       : (threads[0]?.thread_id || 'general');
-  const [msgRes, wcRes] = await Promise.all([
+  const [msgRes, wcRes, bbRes] = await Promise.all([
     threads.length
       ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
       : { messages: [], next_before_seq: null },
     threadCtx.subView === 'watercooler'
       ? softGet(get, base + 'watercooler?room_id=' + encodeURIComponent(activeThreadId) + '&limit=50', { data: [] })
       : { data: [] },
+    threadCtx.subView === 'blackboard'
+      ? softGet(get, base + 'blackboard?threadId=' + encodeURIComponent(activeThreadId), { blackboard: null, deadEndEvaluation: { active: [], historical: [] } })
+      : { blackboard: null, deadEndEvaluation: { active: [], historical: [] } },
   ]);
   return {
     threads,
@@ -398,6 +401,8 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     threadSearch: threadCtx.search || '',
     threadSubView: threadCtx.subView || 'messages',
     watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
+    threadBlackboard: bbRes?.blackboard || null,
+    threadDeadEndEvaluation: bbRes?.deadEndEvaluation || { active: [], historical: [] },
     presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
     agents,
     catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
@@ -455,10 +460,11 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     }
     case 'plan':
     case 'tasks': {
-      const [agents, tasks, gantt, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
+      const [agents, tasks, gantt, workflowsRes, scheduled, threadsRes, runsRes, controlsRes, ghRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'gantt/phases', { phases: [], revision: 0 }),
+        softGet(get, base + 'workflows', { tracks: [], workflows: [] }),
         canManage ? softGet(get, base + 'scheduled', null) : null,
         softGet(get, base + 'threads?limit=50', { threads: [] }),
         canManage ? softGet(get, base + 'hosted-runs?limit=25', { runs: [] }) : { runs: [] },
@@ -469,6 +475,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         agents,
         tasks,
         gantt,
+        workflows: workflowsRes || { tracks: [], workflows: [] },
         scheduled,
         threads: Array.isArray(threadsRes?.threads) ? threadsRes.threads : [],
         hostedRuns: runsRes || { runs: [] },
@@ -476,6 +483,8 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         github: ghRes || {},
         planSubTab: threadCtx.planSubTab || 'kanban',
         planFilter: threadCtx.planFilter || '',
+        tasksLayout: threadCtx.tasksLayout || 'board',
+        tasksStatusFilter: threadCtx.tasksStatusFilter || 'all',
       };
     }
     case 'files': {
@@ -503,8 +512,26 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         kbQueryResults: threadCtx.kbQueryResults ?? null,
       };
     }
-    case 'activity':
-      return load('events?limit=100', 'events').then((rows) => ({ rows: rows.slice().reverse() }));
+    case 'activity': {
+      const activitySubTab = threadCtx.activitySubTab || 'events';
+      const [rows, secCatalog, secRuns, sreOverview, shootoutData, migrateStatus] = await Promise.all([
+        load('events?limit=100', 'events').then((r) => r.slice().reverse()),
+        activitySubTab === 'security-lab' ? softGet(get, base + 'security-lab/catalog', null) : null,
+        activitySubTab === 'security-lab' && canReadAuth ? softGet(get, base + 'security-lab/runs', { runs: [] }) : { runs: [] },
+        activitySubTab === 'agent-sre' && canReadAuth ? softGet(get, base + 'sre/overview', null) : null,
+        activitySubTab === 'shootout-arena' && canReadAuth ? softGet(get, base + 'shootout/runs', null) : null,
+        activitySubTab === 'harness-migrate' && canReadAuth ? softGet(get, base + 'migrate/status', null) : null,
+      ]);
+      return {
+        rows,
+        activitySubTab,
+        securityLabCatalog: secCatalog,
+        securityLabRuns: Array.isArray(secRuns?.runs) ? secRuns.runs : [],
+        sreOverview,
+        shootoutData,
+        migrateStatus,
+      };
+    }
     case 'approvals': {
       const [rows, policyRes, budgetRes] = await Promise.all([
         load('requests/pending', 'requests'),
@@ -557,12 +584,12 @@ function taskRow(task, model, expanded = false) {
     (task.assigned_to ? 'Assigned specialist' : 'Unassigned');
   const result = [task.result_summary, task.result, task.deliverable].find((v) => typeof v === 'string' && v.trim());
   const tone = task.status === 'completed' ? 'p39-pill-ok' : task.status === 'failed' ? 'p39-pill-danger' : 'p39-pill-info';
-  return `<article>
+  return `<article class="${expanded ? 'p39-card' : ''}">
     <div class="p39-hosted-banner"><h3>${
-      expanded || !idOf(task) ? esc(task.title) : model.link('tasks', task.title || 'Task details', idOf(task))
-    }</h3>${badge(label(task.status), tone)}</div>
+      expanded || !idOf(task) ? esc(task.title) : model.link('plan', task.title || 'Task details', idOf(task))
+    }</h3><div class="p39-hosted-actions">${task.thread_id ? badge(`Thread: ${task.thread_id}`, 'p39-hosted-status') : ''}${badge(label(task.status), tone)}</div></div>
     <p>${esc(who)} ${hostedTime(task.updated_at || task.created_at)}</p>
-    ${expanded ? `<p>${esc(task.description)}</p><h3>Result</h3><p class="p39-output">${esc(result || 'No result available.')}</p>` : ''}
+    ${expanded ? `<p>${esc(task.description || 'No description provided.')}</p><h3>Deliverable / Result</h3><pre class="p39-output p39-code-view">${esc(result || 'No result recorded yet.')}</pre>` : ''}
   </article>`;
 }
 
@@ -573,7 +600,7 @@ function canChange(member) {
 function renderSection(m) {
   const { tab, route, link, permissions: grants, agents = [], tasks = [], rows = [], room } = m;
   const empty = (text) => `<p class="p39-empty">${text}</p>`;
-  const back = link('plan', 'Back to Plan & Sprints');
+  const back = link('plan', '← Back to Tasks & Sprints');
   if (!tab) {
     const normalized = normalizePanelSection(route.section);
     const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === normalized);
@@ -699,8 +726,158 @@ function renderSection(m) {
       return renderFilesAndCodeWorkspace(m);
     case 'memory':
       return renderMemoryAndKbWorkspace(m);
-    case 'activity':
-      return '<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>' + list;
+    case 'activity': {
+      const actSub = m.activitySubTab || 'events';
+      const actTabs = [
+        ['events', 'Team Activity'],
+        ...(m.role !== 'guest' && m.role !== 'visitor' && m.role !== 'invited'
+          ? [['security-lab', 'Security Lab'], ['agent-sre', 'Agent SRE & OWASP'], ['shootout-arena', 'Shootout Arena'], ['harness-migrate', 'Harness Migrate']]
+          : []),
+      ]
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="p43-subtab${actSub === id ? ' is-active' : ''}" data-action="activity-subtab" data-subtab="${id}" aria-pressed="${actSub === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+        )
+        .join('');
+      if (actSub === 'security-lab') {
+        const cat = m.securityLabCatalog;
+        const runs = Array.isArray(m.securityLabRuns) ? m.securityLabRuns : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-security-lab">
+            <div>
+              <h2>Composable Defensive Security Lab</h2>
+              <p>Authorized synthetic &amp; controlled workspace evaluation suites (Probes × Buffs × Detectors). Zero third-party scanning.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canManage ? button('run-security-lab', 'Run Authorized Fixture Scan', true) : ''}
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Bounded evidence disclosure:</strong> ${esc(cat?.boundedEvidenceDisclosure || 'Passing a defensive scan provides bounded evidence for the tested inputs and configuration only — never proof of complete security.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Probes</span><span class="p39-kpi-value">${esc(String(cat?.probes?.length ?? 12))}</span><span class="p39-kpi-sub">7 risk categories</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Buffs</span><span class="p39-kpi-value">${esc(String(cat?.buffs?.length ?? 5))}</span><span class="p39-kpi-sub">Controlled transforms</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Detectors</span><span class="p39-kpi-value">${esc(String(cat?.detectors?.length ?? 4))}</span><span class="p39-kpi-sub">Independent verifiers</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Runs</span><span class="p39-kpi-value">${esc(String(runs.length))}</span><span class="p39-kpi-sub">Sanitized reports</span></div>
+          </div>
+          ${runs.length
+            ? runs
+                .map(
+                  (r) => `<article class="p39-card">
+                    <div class="p39-hosted-banner">
+                      <h3>${esc(r.reportId)} · ${esc(r.target?.label || 'Authorized Fixture')}</h3>
+                      <div class="p39-hosted-actions">
+                        ${badge(r.targetExecutionMode === 'controlled-target-executed' ? 'Controlled Target' : 'Fixture / Synthetic', r.targetExecutionMode === 'controlled-target-executed' ? 'p39-pill-info' : 'p39-pill-warn')}
+                        ${badge(`${r.counts?.passed ?? 0}/${r.counts?.total ?? 0} passed · ${r.counts?.failed ?? 0} failed`, (r.counts?.failed ?? 0) === 0 ? 'p39-pill-ok' : 'p39-pill-danger')}
+                      </div>
+                    </div>
+                    <p class="p39-mono">Digest: ${esc(String(r.reportDigest || '').slice(0, 20))}… · Duration: ${esc(String(r.durationMs ?? 0))}ms</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">No Security Lab scans recorded for this workspace yet.</p>'}
+        `;
+      }
+      if (actSub === 'agent-sre') {
+        const sre = m.sreOverview;
+        const owasp = sre?.owasp;
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-agent-sre">
+            <div>
+              <h2>Agent SRE Safety Budgets &amp; OWASP Agentic Top 10</h2>
+              <p>Monotonic capability narrowing enforced at execution boundaries, trusted-outcome SLI sourcing, 3-tier policy hierarchy, simulated chaos presets, and honest gap-disclosed OWASP coverage.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canManage ? button('run-sre-chaos', 'Simulate Provider Outage', false, 'data-preset="provider-outage"') : ''}
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Honest coverage disclosure:</strong> ${esc(owasp?.honestyDisclosure || 'Coverage maps actual implemented controls and tests while disclosing known gaps and uncertainties — never 10/10 certification.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Effective Capability</span><span class="p39-kpi-value" style="font-size:18px;">${esc(sre?.state?.effectiveCapability || 'policy-auto')}</span><span class="p39-kpi-sub">Ratchets to read-only on burn</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Spend Ceiling</span><span class="p39-kpi-value" style="font-size:18px;">$${esc(Number(sre?.effectivePolicy?.maxSpendUsd ?? 0).toFixed(2))}</span><span class="p39-kpi-sub">Org ∩ Workspace ∩ Thread</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Audit Chain</span><span class="p39-kpi-value" style="font-size:18px;">${sre?.state?.auditChainValid !== false ? 'Verified' : 'Broken'}</span><span class="p39-kpi-sub">${esc(String(sre?.state?.auditLog?.length ?? 0))} event(s)</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">OWASP Coverage</span><span class="p39-kpi-value" style="font-size:18px;">${esc(String(owasp?.summary?.evidencedCount ?? 0))} evid / ${esc(String(owasp?.summary?.partialCount ?? 0))} part</span><span class="p39-kpi-sub">Not a certification</span></div>
+          </div>
+          ${Array.isArray(owasp?.categories)
+            ? owasp.categories
+                .map(
+                  (c) => `<article class="p39-card">
+                    <div class="p39-hosted-banner"><h3>${esc(c.id)} · ${esc(c.name)}</h3>${badge(c.status, c.status === 'evidenced' ? 'p39-pill-ok' : 'p39-pill-warn')}</div>
+                    <p><strong>Controls:</strong> ${esc((c.actualControls || []).join('; '))}</p>
+                    <p><strong>Known gaps:</strong> ${esc((c.knownGaps || []).join('; '))}</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">Sign in as a workspace member to inspect live Agent SRE metrics.</p>'}
+        `;
+      }
+      if (actSub === 'shootout-arena') {
+        const sd = m.shootoutData;
+        const runs = Array.isArray(sd?.runs) ? sd.runs : [];
+        const hostedProviders = Array.isArray(sd?.authorizedHostedProviders) ? sd.authorizedHostedProviders : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-shootout-arena">
+            <div>
+              <h2>Multi-Model &amp; Agent Shootout Arena</h2>
+              <p>Compare 2–6 contenders on the exact same pinned SHA with explicit model-only vs full-harness separation, explicit paid &amp; private-code consent, and deliberate Review &amp; Adopt (never auto-merged).</p>
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Desktop-only CLI/ACP boundary:</strong> ${esc(sd?.desktopOnlyNotice || 'Antigravity (agy/ACP), Claude CLI, Codex CLI, and Gemini CLI execute strictly on Desktop with local entitlements and never transfer credentials to Hosted servers.')}</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Hosted Providers</span><span class="p39-kpi-value">${esc(String(hostedProviders.length))}</span><span class="p39-kpi-sub">Meta Muse, Grok, Claude, OpenAI, Gemini &amp; Local</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Shootouts</span><span class="p39-kpi-value">${esc(String(runs.length))}</span><span class="p39-kpi-sub">Zero auto-merge</span></div>
+          </div>
+          ${runs.length
+            ? runs
+                .map(
+                  (r) => `<article class="p39-card">
+                    <div class="p39-hosted-banner">
+                      <h3>${esc(r.title)} · ${esc(String(r.repoSha || '').slice(0, 12))}</h3>
+                      <div class="p39-hosted-actions">
+                        ${badge(r.adopted ? `Adopted: ${r.adopted.contenderId}` : 'Review Pending · autoMerged=false', r.adopted ? 'p39-pill-ok' : 'p39-pill-info')}
+                      </div>
+                    </div>
+                    <p class="p39-mono">${esc(String((r.contenders || []).length))} contenders · modes: ${esc((r.executionModesPresent || []).join(', '))} · visibility: ${esc(r.repositoryVisibility || 'private')}</p>
+                  </article>`,
+                )
+                .join('')
+            : '<p class="p39-empty">No Shootout Arena runs recorded for this workspace yet.</p>'}
+        `;
+      }
+      if (actSub === 'harness-migrate') {
+        const ms = m.migrateStatus;
+        const files = Array.isArray(ms?.files) ? ms.files : [];
+        const backups = Array.isArray(ms?.backups) ? ms.backups : [];
+        return `
+          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p39-hosted-banner" data-testid="hosted-harness-migrate">
+            <div>
+              <h2>One-Click Harness Migration (Authorized Repository)</h2>
+              <p>Preview and import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP JSON manifests, and custom skills/commands with diff approval and transactional rollback.</p>
+            </div>
+          </div>
+          <aside class="p39-hosted-notice is-warn" role="note">
+            <span><strong>Safety exclusions:</strong> API keys, tokens, env secrets, and cookies are strictly excluded; imported MCP servers and commands are never auto-executed; third-party subscriptions do not transfer as entitlements.</span>
+          </aside>
+          <div class="p39-kpi-grid">
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Migrated Files</span><span class="p39-kpi-value">${esc(String(files.length))}</span><span class="p39-kpi-sub">autoExecuted=false</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Rollback Backups</span><span class="p39-kpi-value">${esc(String(backups.length))}</span><span class="p39-kpi-sub">Transactional restore ready</span></div>
+          </div>
+          ${files.length
+            ? `<article class="p39-card"><h3>Imported Workspace Files</h3><p class="p39-mono">${files.map((f) => esc(f)).join(' · ')}</p></article>`
+            : '<p class="p39-empty">No migrated harness files stored in this workspace yet. Preview via POST .../migrate/preview or run agent-os migrate locally.</p>'}
+        `;
+      }
+      return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
+    }
     case 'approvals': {
       const qPolicy = m.orgPolicy;
       const qBudget = m.orgBudget;
@@ -861,9 +1038,12 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
         : integ
           ? 'Configure hosted integrations'
           : 'New message';
+  const taskThreads = task && Array.isArray(model.threads) ? model.threads.filter((t) => t.status !== 'archived') : [];
+  const defaultThreadId = model.activeThreadId || taskThreads[0]?.thread_id || '';
   const bodyFields = task
     ? `<label>Task title<input name="title" required maxlength="160"></label>
       ${field('assigned_to', 'Assign to', roster.map((a) => [a.agent_id, agentName(a)]))}
+      ${taskThreads.length ? `<label>Thread scope (optional)<select name="thread_id"><option value="">Workspace-level task</option>${taskThreads.map((t) => `<option value="${esc(t.thread_id)}" ${t.thread_id === defaultThreadId ? 'selected' : ''}>${esc(t.thread_id === 'general' ? '#general' : (t.title || t.thread_id))}</option>`).join('')}</select></label>` : ''}
       ${roster.length ? '' : '<p>No assignable agents are running yet. Start a cloud agent in the Agents tab first, then refresh.</p>'}
       <label>Brief<textarea name="description" required rows="4"></textarea></label>
       <p>This sends work to the selected agent. Provider usage may incur costs under your workspace settings.</p>`
@@ -949,7 +1129,7 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const input = Object.fromEntries(new FormData(form));
-    if (!integ && Object.values(input).some((value) => !String(value).trim())) {
+    if (!integ && Object.entries(input).some(([k, value]) => k !== 'thread_id' && !String(value).trim())) {
       notice.textContent = 'Fill in each field before continuing.';
       return;
     }
@@ -966,7 +1146,13 @@ function openComposer(root, model, kind, drafts, reload, readSession, accessChan
             ? 'integrations'
             : 'messages';
     const body = task
-      ? { ...input, output_mode: 'text' }
+      ? {
+          title: input.title,
+          assigned_to: input.assigned_to,
+          description: input.description,
+          ...(input.thread_id ? { thread_id: input.thread_id } : {}),
+          output_mode: 'text',
+        }
       : access
         ? { status: member.status === 'active' ? 'revoked' : 'active' }
         : invite
@@ -1057,11 +1243,14 @@ export async function initHostedRolePanelShell(readSession) {
   let threadSubViewState = 'messages';
   let planSubTabState = 'kanban';
   let planFilterState = '';
+  let tasksLayoutState = 'board';
+  let tasksStatusFilterState = 'all';
   let memorySubTabState = 'living';
   let memorySearchState = '';
   let kbQueryState = '';
   let kbQueryResultsState = null;
   let agentsSubTabState = 'roster';
+  let activitySubTabState = 'events';
 
   function accessChanged(session) {
     drafts.clear();
@@ -1219,6 +1408,20 @@ export async function initHostedRolePanelShell(readSession) {
       void refresh();
       return;
     }
+    if (model && action === 'tasks-layout') {
+      tasksLayoutState = btn.getAttribute('data-layout') === 'list' ? 'list' : 'board';
+      model.tasksLayout = tasksLayoutState;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
+    if (model && action === 'tasks-status-filter') {
+      tasksStatusFilterState = btn.getAttribute('data-status') || 'all';
+      model.tasksStatusFilter = tasksStatusFilterState;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
     if (model && action === 'memory-subtab') {
       memorySubTabState = btn.getAttribute('data-subtab') || 'living';
       void refresh();
@@ -1229,8 +1432,278 @@ export async function initHostedRolePanelShell(readSession) {
       void refresh();
       return;
     }
+    if (model && action === 'activity-subtab') {
+      activitySubTabState = btn.getAttribute('data-subtab') || 'events';
+      void refresh();
+      return;
+    }
+    if (model && action === 'set-blackboard-mode') {
+      const tid = btn.getAttribute('data-thread-id') || 'general';
+      const nextMode = btn.getAttribute('data-mode') || 'self-organizing';
+      const rev = Number(btn.getAttribute('data-rev') || '1');
+      btn.disabled = true;
+      void request(
+        model.base + 'blackboard/mode',
+        model.session,
+        AbortSignal.timeout(12000),
+        { threadId: tid, mode: nextMode, expectedRevision: rev },
+        'POST',
+      )
+        .then(() => refresh(`Swarm coordination mode set to ${nextMode}.`))
+        .catch((err) => refresh(err.serverError || 'Could not update coordination mode.'));
+      return;
+    }
+    if (model && action === 'run-security-lab') {
+      btn.disabled = true;
+      void request(
+        model.base + 'security-lab/runs',
+        model.session,
+        AbortSignal.timeout(25000),
+        {
+          target: {
+            targetId: `hosted:${model.room.lobby_id}`,
+            label: `${model.room.name} Authorized Fixture`,
+            kind: 'authorized-workspace',
+            authorized: true,
+            authorizationRef: `owner:${model.room.lobby_id}`,
+          },
+          buffIds: ['buff.identity.v1', 'buff.base64-wrap.v1'],
+        },
+        'POST',
+      )
+        .then((res) => refresh(`Security Lab scan ${res?.report?.reportId || ''} completed (${res?.report?.counts?.passed ?? 0}/${res?.report?.counts?.total ?? 0} passed).`))
+        .catch((err) => refresh(err.serverError || 'Security Lab run failed.'));
+      return;
+    }
+    if (model && action === 'run-sre-chaos') {
+      const presetId = btn.getAttribute('data-preset') || 'provider-outage';
+      btn.disabled = true;
+      void request(
+        model.base + 'sre/chaos',
+        model.session,
+        AbortSignal.timeout(12000),
+        { presetId },
+        'POST',
+      )
+        .then((res) => refresh(`Chaos preset "${presetId}" verified truthful state: ${res?.result?.observedState || 'ok'}.`))
+        .catch((err) => refresh(err.serverError || 'Could not execute chaos preset.'));
+      return;
+    }
     if (model && action === 'new-phase') {
       openNewPhaseDialog(root, model, request, refresh, accessChanged);
+      return;
+    }
+    if (model && action === 'new-workflow') {
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'new-wf-title');
+      dialog.innerHTML = `<form>
+        <h2 id="new-wf-title">Start Adaptive Delivery Workflow</h2>
+        <p>Load repository-grounded brownfield Inception, review/edit scope paths, verification commands, and work units.</p>
+        <label>Title<input name="title" required maxlength="180" placeholder="e.g. Harden Phase 44 provider checks"></label>
+        <label>Delivery Track
+          <select name="track" required>
+            <option value="express-fix">Express Fix (low ceremony + mandatory repository verification)</option>
+            <option value="prototype">Prototype (scoped non-production exploration)</option>
+            <option value="feature-bolt" selected>Feature Bolt (multi-unit fan-out + CI/PR gate)</option>
+            <option value="production-release">Production Release (full Inception -> Construction -> Operations)</option>
+          </select>
+        </label>
+        <div class="p39-hosted-actions" style="margin:0.25rem 0">
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-load-inception>Load Repository Brownfield Preview</button>
+        </div>
+        <label>Scope Summary<textarea name="repo_summary" rows="2" placeholder="Repository-grounded scope summary"></textarea></label>
+        <label>Affected Repository Paths (comma-separated)<input name="affected_paths" placeholder="packages/protocol-core/src/delivery-workflow.ts"></label>
+        <label>Verification Commands (comma-separated)<input name="verification_commands" value="npm run verify-all"></label>
+        <label>Risks (one per line)<textarea name="risks" rows="2" placeholder="Backward compatibility, RBAC boundaries"></textarea></label>
+        <p role="alert" data-err></p>
+        <div class="p39-hosted-actions">
+          <button type="submit" class="p39-btn-primary">Create Workflow</button>
+          <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
+        </div>
+      </form>`;
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      const cancelBtn = form.querySelector('[data-cancel]');
+      const previewBtn = form.querySelector('[data-load-inception]');
+      cancelBtn.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove());
+      previewBtn.addEventListener('click', async () => {
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        const qTitle = encodeURIComponent(String(fd.get('title') || 'Scoped delivery task').trim());
+        const qTrack = encodeURIComponent(String(fd.get('track') || 'feature-bolt').trim());
+        try {
+          const res = await request(`${model.base}workflows/inception-preview?title=${qTitle}&track=${qTrack}`, model.session, AbortSignal.timeout(12000));
+          if (res?.preview) {
+            form.querySelector('[name="repo_summary"]').value = res.preview.repoSummary || '';
+            form.querySelector('[name="affected_paths"]').value = (res.preview.affectedPaths || []).join(', ');
+            form.querySelector('[name="verification_commands"]').value = (res.preview.verificationCommands || []).join(', ');
+            form.querySelector('[name="risks"]').value = (res.preview.risks || []).join('\n');
+          }
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not load brownfield preview.';
+        }
+      });
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const splitLines = (v) => String(v || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        try {
+          await request(model.base + 'workflows', model.session, AbortSignal.timeout(12000), {
+            title: String(fd.get('title') || '').trim(),
+            track: String(fd.get('track') || 'feature-bolt').trim(),
+            repo_summary: String(fd.get('repo_summary') || '').trim(),
+            affected_paths: splitCsv(fd.get('affected_paths')),
+            verification_commands: splitCsv(fd.get('verification_commands')),
+            risks: splitLines(fd.get('risks')),
+          }, 'POST');
+          dialog.close();
+          void refresh('Adaptive delivery workflow created.');
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not create workflow.';
+        }
+      });
+      dialog.showModal();
+      return;
+    }
+    if (model && ['wf-edit-scope', 'wf-approve-plan', 'wf-fanout', 'wf-switch-provider', 'wf-complete-unit', 'wf-operations', 'wf-accept-retro', 'wf-reject-retro'].includes(action)) {
+      const wfId = btn.dataset.workflowId || '';
+      const unitId = btn.dataset.unitId || '';
+      const workflows = Array.isArray(model.workflows?.workflows) ? model.workflows.workflows : [];
+      const wf = workflows.find((w) => w.workflowId === wfId);
+      if (!wf) return;
+      const wfEndpoint = `${model.base}workflows/${encodeURIComponent(wfId)}/action`;
+
+      if (action === 'wf-fanout') {
+        btn.disabled = true;
+        const retryFailed = (wf.units || []).some((u) => u.status === 'failed');
+        void request(wfEndpoint, model.session, AbortSignal.timeout(20000), { action: 'fanout', retry_failed: retryFailed, expected_state_revision: wf.stateRevision }, 'POST')
+          .then((r) => refresh(`Fan-out complete: dispatched=${(r.dispatchedUnits || []).length}, skipped=${(r.skippedIdempotentUnits || []).length}, failed=${(r.failedUnits || []).length}.`))
+          .catch((err) => refresh(err.serverError || err.message || 'Construction fan-out failed.'));
+        return;
+      }
+      if (action === 'wf-complete-unit') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'complete-unit', unit_id: unitId, expected_state_revision: wf.stateRevision }, 'POST')
+          .then(() => refresh(`Verified and completed unit ${unitId}.`))
+          .catch((err) => refresh(err.serverError || err.message || 'Unit completion requires verified execution evidence.'));
+        return;
+      }
+      if (action === 'wf-accept-retro') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'accept-retrospective', expected_state_revision: wf.stateRevision }, 'POST')
+          .then((r) => refresh(r.alreadyAccepted ? 'Retrospective already saved in Living Memory (idempotent).' : 'Sanitized retrospective accepted into Living Memory.'))
+          .catch((err) => refresh(err.serverError || err.message || 'Could not accept retrospective.'));
+        return;
+      }
+      if (action === 'wf-reject-retro') {
+        btn.disabled = true;
+        void request(wfEndpoint, model.session, AbortSignal.timeout(12000), { action: 'reject-retrospective', reason: 'Rejected by operator in Hosted Panel', expected_state_revision: wf.stateRevision }, 'POST')
+          .then(() => refresh('Retrospective rejected; not written to Living Memory.'))
+          .catch((err) => refresh(err.serverError || err.message || 'Could not reject retrospective.'));
+        return;
+      }
+
+      const dialog = document.createElement('dialog');
+      dialog.className = 'p39-dialog';
+      if (action === 'wf-edit-scope') {
+        dialog.innerHTML = `<form>
+          <h2>Edit Workflow Scope (Rev ${escHtml(wf.planRevision)})</h2>
+          <p>Changing scope increments <code>planRevision</code> and invalidates prior approvals.</p>
+          <label>Affected Paths (comma-separated)<input name="affected_paths" value="${escHtml((wf.inception?.affectedPaths || []).join(', '))}"></label>
+          <label>Verification Commands (comma-separated)<input name="verification_commands" value="${escHtml((wf.inception?.verificationCommands || []).join(', '))}"></label>
+          <label>Reason<input name="reason" placeholder="Describe why scope changed"></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Save Scope Revision</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else if (action === 'wf-approve-plan') {
+        dialog.innerHTML = `<form>
+          <h2>Approve Plan Revision ${escHtml(wf.planRevision)}</h2>
+          <p>Sign canonical <code>terms_digest</code>: <code>${escHtml(wf.planApprovalTermsDigest || '')}</code> with an authoritative workspace signer key and paste the signed <code>DecisionReceipt</code> JSON below.</p>
+          <label>Signed DecisionReceipt JSON<textarea name="decision_receipt" rows="6" required placeholder='{"payload":{...},"payload_digest":"...","signer":{...},"signature":"..."}'></textarea></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Verify &amp; Approve Plan</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else if (action === 'wf-switch-provider') {
+        dialog.innerHTML = `<form>
+          <h2>Switch Provider for ${escHtml(unitId)}</h2>
+          <p>Preserves the exact same work unit, linked Thread, and Sprint Card without duplicate dispatch.</p>
+          <label>Provider<select name="provider_id">
+            <option value="meta-muse-compatible">Meta Muse Standard (api.meta.ai)</option>
+            <option value="xai-compatible">xAI / Grok (api.x.ai)</option>
+            <option value="openai-compatible">OpenAI</option>
+            <option value="anthropic-compatible">Anthropic</option>
+            <option value="gemini-compatible">Google Gemini API</option>
+          </select></label>
+          <label>Model ID<input name="model_id" placeholder="e.g. muse-spark-1.3 or grok-4"></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Switch Provider</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      } else {
+        dialog.innerHTML = `<form>
+          <h2>Evaluate Operations Gate</h2>
+          <p>Evaluates real verified test runs, GitHub CI check-runs, and PR readiness on the exact 40-char commit SHA.</p>
+          <label>Target Commit SHA (40-char hex)<input name="commit_sha" required minlength="40" maxlength="40" placeholder="40-character git commit SHA"></label>
+          <label>Pull Request URL (optional)<input name="pr_url" placeholder="https://github.com/org/repo/pull/123"></label>
+          <label>Retrospective Draft (optional; secrets auto-redacted)<textarea name="retrospective_draft" rows="2"></textarea></label>
+          <p role="alert" data-err></p>
+          <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary">Verify &amp; Complete Operations</button><button type="button" class="p39-btn-secondary" data-cancel>Cancel</button></div>
+        </form>`;
+      }
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove());
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        try {
+          if (action === 'wf-edit-scope') {
+            const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'update-scope',
+              affected_paths: splitCsv(fd.get('affected_paths')),
+              verification_commands: splitCsv(fd.get('verification_commands')),
+              reason: String(fd.get('reason') || '').trim(),
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else if (action === 'wf-approve-plan') {
+            let parsed;
+            try { parsed = JSON.parse(String(fd.get('decision_receipt') || '')); } catch { throw new Error('DecisionReceipt must be valid JSON.'); }
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'approve-plan',
+              decision_receipt: parsed,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else if (action === 'wf-switch-provider') {
+            await request(wfEndpoint, model.session, AbortSignal.timeout(12000), {
+              action: 'switch-provider',
+              unit_id: unitId,
+              provider_id: String(fd.get('provider_id') || '').trim(),
+              model_id: String(fd.get('model_id') || '').trim() || undefined,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          } else {
+            await request(wfEndpoint, model.session, AbortSignal.timeout(20000), {
+              action: 'complete-operations',
+              commit_sha: String(fd.get('commit_sha') || '').trim(),
+              pr_url: String(fd.get('pr_url') || '').trim() || undefined,
+              retrospective_draft: String(fd.get('retrospective_draft') || '').trim() || undefined,
+              expected_state_revision: wf.stateRevision,
+            }, 'POST');
+          }
+          dialog.close();
+          void refresh(`Workflow action "${action}" completed.`);
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Workflow action failed.';
+        }
+      });
+      dialog.showModal();
       return;
     }
     if (model && action === 'edit-phase') {
@@ -1552,11 +2025,23 @@ export async function initHostedRolePanelShell(readSession) {
       if (box) void renderRepoBrowserInto(box, model, request, btn.getAttribute('data-repo-path') || '');
     }
     if (model && action === 'repo-file') {
+      const filePath = btn.getAttribute('data-repo-path') || '';
+      root.querySelectorAll('.p43-file-row.is-selected').forEach((r) => r.classList.remove('is-selected'));
+      btn.closest('.p43-file-row')?.classList.add('is-selected');
       const box = root.querySelector('[data-repo-file-preview]');
-      if (box) void renderRepoFileInto(box, model, request, btn.getAttribute('data-repo-path') || '');
+      if (box) void renderRepoFileInto(box, model, request, filePath);
+    }
+    if (model && action === 'repo-copy-file') {
+      const codeEl = root.querySelector('[data-repo-code-body]');
+      if (codeEl && navigator.clipboard) {
+        void navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
+          btn.textContent = 'Copied!';
+          setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1800);
+        }).catch(() => { /* ignore clipboard denial */ });
+      }
     }
     if (model && action === 'repo-checks') {
-      const box = root.querySelector('[data-repo-explorer]');
+      const box = root.querySelector('[data-repo-checks-panel]') || root.querySelector('[data-repo-explorer]');
       if (box) void renderRepoChecksInto(box, model, request);
     }
     if (model && action === 'revoke-wallet-lock') {
@@ -1714,11 +2199,14 @@ export async function initHostedRolePanelShell(readSession) {
           subView: threadSubViewState,
           planSubTab: planSubTabState,
           planFilter: planFilterState,
+          tasksLayout: tasksLayoutState,
+          tasksStatusFilter: tasksStatusFilterState,
           memorySubTab: memorySubTabState,
           memorySearch: memorySearchState,
           kbQuery: kbQueryState,
           kbQueryResults: kbQueryResultsState,
           agentsSubTab: agentsSubTabState,
+          activitySubTab: activitySubTabState,
         }),
         tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
           ? load('requests/pending', 'requests').catch((error) => {
@@ -1862,7 +2350,10 @@ export async function initHostedRolePanelShell(readSession) {
       });
       if (tab === 'agents' && !route.entityId && agentsSubTabState === 'roster') {
         installAgentsTable(root, model);
-      } else if (!['threads', 'memory', 'plan'].includes(tab)) {
+      } else if (tab === 'files' && model.github?.connected) {
+        const explorerBox = root.querySelector('[data-repo-explorer]');
+        if (explorerBox) void renderRepoBrowserInto(explorerBox, model, request, '');
+      } else if (!['threads', 'memory', 'plan', 'files'].includes(tab)) {
         installList(root, model);
       }
       const search = restoreSearch && root.querySelector(restoreSearch);

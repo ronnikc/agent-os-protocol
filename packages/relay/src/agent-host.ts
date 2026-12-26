@@ -33,6 +33,8 @@ export interface AgentHostSessionSpec {
   systemPrompt?: string;
   identity?: string;
   headless?: boolean;
+  permissionMode?: 'supervised' | 'autonomous' | 'read-only';
+  allowedWorkspaces?: string[];
   mcpServers?: Record<string, McpServerConfig>;
   env?: Record<string, string>;
 }
@@ -48,9 +50,12 @@ export interface PersistedAgentSessionRecord {
 export interface AgentHostSessionSnapshot {
   slug: string;
   name: string;
+  cwd: string;
   runtime: RuntimeId;
   model?: string;
   identity?: string;
+  permissionMode?: 'supervised' | 'autonomous' | 'read-only';
+  allowedWorkspaces?: string[];
   status: 'running' | 'busy' | 'stopped';
   sessionId?: string;
   startedAt: string;
@@ -175,9 +180,12 @@ export class MultiplexedAgentHost {
     return {
       slug: s.spec.slug,
       name: s.spec.name || s.spec.slug,
+      cwd: s.spec.cwd,
       runtime: s.adapter.id,
       model: s.spec.model,
       identity: s.spec.identity,
+      permissionMode: s.spec.permissionMode,
+      allowedWorkspaces: s.spec.allowedWorkspaces ? [...s.spec.allowedWorkspaces] : undefined,
       status: s.status,
       sessionId: s.sessionId,
       startedAt: s.startedAt,

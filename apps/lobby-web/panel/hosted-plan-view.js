@@ -61,11 +61,13 @@ export function renderPlanAndSprintsWorkspace(m) {
   const phases = Array.isArray(m.gantt?.phases) ? m.gantt.phases : [];
   const schedTasks = Array.isArray(m.scheduled?.tasks) ? m.scheduled.tasks : [];
   const runs = Array.isArray(m.hostedRuns?.runs) ? m.hostedRuns.runs : Array.isArray(m.hostedRuns) ? m.hostedRuns : [];
+  const workflows = Array.isArray(m.workflows?.workflows) ? m.workflows.workflows : Array.isArray(m.workflows) ? m.workflows : [];
   const filterText = (m.planFilter || '').trim().toLowerCase();
 
   const subNav = [
-    ['kanban', `Sprint Board (${tasks.length})`],
+    ['kanban', `Tasks & Board (${tasks.length})`],
     ['gantt', `Phases & Gantt (${phases.length})`],
+    ['workflows', `Delivery Workflows (${workflows.length})`],
     ['scheduled', `Scheduled (${schedTasks.length})`],
     ['loop', `Hosted Loop & Runs (${runs.length})`],
   ]
@@ -78,9 +80,20 @@ export function renderPlanAndSprintsWorkspace(m) {
   let bodyHtml = '';
 
   if (subTab === 'kanban') {
-    const filtered = filterText
-      ? tasks.filter((t) => `${t.title || ''} ${t.description || ''} ${t.assigned_to || ''} ${t.status || ''}`.toLowerCase().includes(filterText))
-      : tasks;
+    const layout = m.tasksLayout === 'list' ? 'list' : 'board';
+    const statusFilter = m.tasksStatusFilter || 'all';
+    const filtered = tasks.filter((t) => {
+      if (statusFilter !== 'all') {
+        const b = kanbanBucket(t.status);
+        if (statusFilter === 'active' && !['backlog', 'in_progress'].includes(b)) return false;
+        if (statusFilter === 'review' && b !== 'review') return false;
+        if (statusFilter === 'complete' && b !== 'complete') return false;
+      }
+      if (!filterText) return true;
+      return `${t.title || ''} ${t.description || ''} ${t.assigned_to || ''} ${t.status || ''} ${t.thread_id || ''}`
+        .toLowerCase()
+        .includes(filterText);
+    });
     const cols = [
       { id: 'backlog', title: 'Backlog / Planned', items: [] },
       { id: 'in_progress', title: 'In Progress', items: [] },
@@ -92,48 +105,98 @@ export function renderPlanAndSprintsWorkspace(m) {
       const col = cols.find((c) => c.id === b) || cols[0];
       col.items.push(t);
     }
-    bodyHtml = `
-      <div class="p43-kanban-toolbar">
-        <label class="p43-search-label" style="max-width:360px;">
-          <span class="p39-sr-only">Filter tasks</span>
-          <input type="search" name="filter" data-plan-filter autocomplete="off" placeholder="Filter tasks by title, agent, status…" value="${esc(m.planFilter || '')}">
-        </label>
-        <span class="p43-composer-hint">1 active claim per work unit · Separate review authorization enforced server-side.</span>
-      </div>
-      <div class="p43-kanban-grid" data-kanban-board>
-        ${cols
-          .map(
-            (col) => `
-            <section class="p43-kanban-col" aria-label="${esc(col.title)}">
-              <header class="p43-kanban-col-head">
-                <h3>${esc(col.title)}</h3>
-                ${pill(String(col.items.length), col.id === 'complete' ? 'p39-pill-ok' : col.id === 'review' ? 'p39-pill-warn' : 'p39-pill-info')}
-              </header>
-              <div class="p43-kanban-cards">
+    const statusChips = [
+      ['all', `All (${tasks.length})`],
+      ['active', 'Active'],
+      ['review', 'Review / Blocked'],
+      ['complete', 'Completed'],
+    ]
+      .map(
+        ([id, txt]) =>
+          `<button type="button" class="p43-filter-chip${statusFilter === id ? ' is-active' : ''}" data-action="tasks-status-filter" data-status="${id}" aria-pressed="${statusFilter === id ? 'true' : 'false'}">${esc(txt)}</button>`,
+      )
+      .join('');
+
+    const contentView =
+      layout === 'list'
+        ? `<div class="p39-table-wrap" data-kanban-board>
+            <table class="p39-table">
+              <thead>
+                <tr><th>Task</th><th>Assignee</th><th>Status</th><th>Thread</th><th>Updated</th><th>Action</th></tr>
+              </thead>
+              <tbody>
                 ${
-                  col.items.length
-                    ? col.items
+                  filtered.length
+                    ? filtered
                         .map((t) => {
                           const tid = idOf(t);
-                          return `<article class="p43-kanban-card">
-                            <h4>${tid ? m.link('plan', t.title || 'Task', tid) : esc(t.title || 'Task')}</h4>
-                            <p class="p43-kanban-meta">${esc(agentNameOf(t.assigned_to, agents))}</p>
-                            <div class="p43-thread-badges">
-                              ${pill(label(t.status || 'assigned'))}
-                              ${t.thread_id ? pill(`Thread: ${t.thread_id}`, 'p39-hosted-status') : ''}
-                            </div>
-                            <div class="p43-kanban-time">${hostedTime(t.updated_at || t.created_at)}</div>
-                          </article>`;
+                          const bucket = kanbanBucket(t.status);
+                          const tone = bucket === 'complete' ? 'p39-pill-ok' : bucket === 'review' ? 'p39-pill-warn' : 'p39-pill-info';
+                          return `<tr>
+                            <td><strong>${tid ? m.link('plan', t.title || 'Task', tid) : esc(t.title || 'Task')}</strong>${t.description ? `<div class="p43-kanban-meta">${esc(String(t.description).slice(0, 110))}</div>` : ''}</td>
+                            <td>${esc(agentNameOf(t.assigned_to, agents))}</td>
+                            <td>${pill(label(t.status || 'assigned'), tone)}</td>
+                            <td class="p39-mono">${t.thread_id ? esc(t.thread_id) : '—'}</td>
+                            <td>${hostedTime(t.updated_at || t.created_at) || '—'}</td>
+                            <td>${tid ? m.link('plan', 'Inspect →', tid) : '—'}</td>
+                          </tr>`;
                         })
                         .join('')
-                    : '<p class="p39-empty">No cards</p>'
+                    : '<tr><td colspan="6">No tasks match the current filter.</td></tr>'
                 }
-              </div>
-            </section>
-          `,
-          )
-          .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="p43-kanban-grid" data-kanban-board>
+            ${cols
+              .map(
+                (col) => `
+                <section class="p43-kanban-col" aria-label="${esc(col.title)}">
+                  <header class="p43-kanban-col-head">
+                    <h3>${esc(col.title)}</h3>
+                    ${pill(String(col.items.length), col.id === 'complete' ? 'p39-pill-ok' : col.id === 'review' ? 'p39-pill-warn' : 'p39-pill-info')}
+                  </header>
+                  <div class="p43-kanban-cards">
+                    ${
+                      col.items.length
+                        ? col.items
+                            .map((t) => {
+                              const tid = idOf(t);
+                              return `<article class="p43-kanban-card">
+                                <h4>${tid ? m.link('plan', t.title || 'Task', tid) : esc(t.title || 'Task')}</h4>
+                                <p class="p43-kanban-meta">${esc(agentNameOf(t.assigned_to, agents))}</p>
+                                <div class="p43-thread-badges">
+                                  ${pill(label(t.status || 'assigned'))}
+                                  ${t.thread_id ? pill(`Thread: ${t.thread_id}`, 'p39-hosted-status') : ''}
+                                </div>
+                                <div class="p43-kanban-time">${hostedTime(t.updated_at || t.created_at)}</div>
+                              </article>`;
+                            })
+                            .join('')
+                        : '<p class="p39-empty">No cards</p>'
+                    }
+                  </div>
+                </section>
+              `,
+              )
+              .join('')}
+          </div>`;
+
+    bodyHtml = `
+      <div class="p43-kanban-toolbar">
+        <div class="p39-hosted-actions" style="flex:1 1 280px;">
+          <label class="p43-search-label" style="max-width:340px;">
+            <span class="p39-sr-only">Filter tasks</span>
+            <input type="search" name="filter" data-plan-filter autocomplete="off" placeholder="Filter tasks by title, agent, status…" value="${esc(m.planFilter || '')}">
+          </label>
+          <div class="p43-filter-chips" role="group" aria-label="Filter tasks by status">${statusChips}</div>
+        </div>
+        <div class="p43-layout-toggle" role="group" aria-label="Tasks view mode">
+          <button type="button" class="p43-filter-chip${layout === 'board' ? ' is-active' : ''}" data-action="tasks-layout" data-layout="board" aria-pressed="${layout === 'board' ? 'true' : 'false'}">Kanban Board</button>
+          <button type="button" class="p43-filter-chip${layout === 'list' ? ' is-active' : ''}" data-action="tasks-layout" data-layout="list" aria-pressed="${layout === 'list' ? 'true' : 'false'}">Task List</button>
+        </div>
       </div>
+      ${contentView}
     `;
   } else if (subTab === 'gantt') {
     bodyHtml = `
@@ -187,6 +250,110 @@ export function renderPlanAndSprintsWorkspace(m) {
                 })
                 .join('')
             : '<p class="p39-empty">No phases defined yet. Click <strong>+ New Phase / Sprint</strong> to create your first milestone.</p>'
+        }
+      </div>
+    `;
+  } else if (subTab === 'workflows') {
+    const trackBadges = [
+      ['express-fix', 'Express Fix'],
+      ['prototype', 'Prototype (Non-Production)'],
+      ['feature-bolt', 'Feature Bolt'],
+      ['production-release', 'Production Release'],
+    ]
+      .map(([id, text]) => `<span class="p39-hosted-pill" data-track-id="${id}">${esc(text)}</span>`)
+      .join(' ');
+    bodyHtml = `
+      <div class="p39-hosted-banner">
+        <div>
+          <h3>Adaptive Delivery Workflows</h3>
+          <p>Repository-grounded Inception → Signed Plan Approval (<code>DecisionReceipt</code>) → Real Thread &amp; Sprint Fan-Out → Evidence-Backed Operations Gate &amp; Opt-In Sanitized Retrospective.</p>
+          <div class="p39-hosted-actions" style="margin-top:0.5rem">${trackBadges}</div>
+        </div>
+        ${canCreate ? smBtn('new-workflow', '+ New Delivery Workflow', 'primary') : ''}
+      </div>
+      <div class="p43-gantt-list" data-workflows-list>
+        ${
+          workflows.length
+            ? workflows
+                .map((wf) => {
+                  if (wf.publicRedacted) {
+                    return `<article class="p43-phase-card" data-workflow-id="${esc(wf.workflowId)}" data-public-redacted="true">
+                      <div class="p43-phase-head">
+                        <div>
+                          <h4>Workflow ${esc(wf.workflowId)}</h4>
+                          <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · Units: ${esc(wf.completedUnitCount ?? 0)}/${esc(wf.unitCount ?? 0)}</p>
+                        </div>
+                        <div class="p39-hosted-actions">
+                          ${pill(label(wf.stage), wf.stage === 'completed' ? 'p39-pill-ok' : 'p39-pill-info')}
+                          ${pill('Public Summary (Redacted)', 'p39-pill-info')}
+                        </div>
+                      </div>
+                    </article>`;
+                  }
+                  const approvalStatus = wf.planApproval?.status || 'pending';
+                  const approvalTone =
+                    approvalStatus === 'approved'
+                      ? 'p39-pill-ok'
+                      : approvalStatus === 'invalidated'
+                        ? 'p39-pill-danger'
+                        : 'p39-pill-warn';
+                  const units = Array.isArray(wf.units) ? wf.units : [];
+                  const hasFailedUnits = units.some((u) => u.status === 'failed');
+                  const wfAttr = `data-workflow-id="${esc(wf.workflowId)}"`;
+                  return `<article class="p43-phase-card" ${wfAttr}>
+                    <div class="p43-phase-head">
+                      <div>
+                        <h4>${esc(wf.title)}</h4>
+                        <p class="p39-mono">Track: ${esc(wf.track)} · Stage: ${esc(wf.stage)} · Plan Rev ${esc(wf.planRevision)} · State Rev ${esc(wf.stateRevision ?? 1)} · Visibility: ${esc(wf.visibility || 'private')}</p>
+                        ${wf.planApprovalTermsDigest ? `<p class="p39-mono" style="font-size:11px">Approval terms_digest: <code>${esc(wf.planApprovalTermsDigest)}</code></p>` : ''}
+                      </div>
+                      <div class="p39-hosted-actions">
+                        ${wf.track === 'prototype' ? pill('Non-Production Prototype', 'p39-pill-warn') : ''}
+                        ${pill(label(wf.stage), wf.stage === 'completed' ? 'p39-pill-ok' : 'p39-pill-info')}
+                        ${pill(`Plan: ${approvalStatus}`, approvalTone)}
+                      </div>
+                    </div>
+                    ${wf.inception ? `<div class="p39-muted" style="margin:0.4rem 0">
+                      <p>${esc(wf.inception.repoSummary || '')}</p>
+                      ${wf.inception.affectedPaths?.length ? `<p class="p39-mono" style="font-size:11px">Paths: ${esc(wf.inception.affectedPaths.join(', '))}</p>` : ''}
+                      ${wf.inception.verificationCommands?.length ? `<p class="p39-mono" style="font-size:11px">Verify: ${esc(wf.inception.verificationCommands.join(' && '))}</p>` : ''}
+                    </div>` : ''}
+                    ${wf.planApproval?.invalidatedReason ? `<p role="alert" class="p39-muted"><strong>Scope Changed:</strong> ${esc(wf.planApproval.invalidatedReason)}</p>` : ''}
+                    <div class="p39-hosted-actions" style="margin:0.5rem 0;flex-wrap:wrap">
+                      ${canCreate ? smBtn('wf-edit-scope', 'Edit Scope', 'secondary', wfAttr) : ''}
+                      ${canManage && approvalStatus !== 'approved' ? smBtn('wf-approve-plan', 'Approve Plan (Receipt)', 'primary', wfAttr) : ''}
+                      ${canCreate && approvalStatus === 'approved' ? smBtn('wf-fanout', hasFailedUnits ? 'Retry / Dispatch Units' : 'Dispatch Fan-Out', 'primary', wfAttr) : ''}
+                      ${canCreate && approvalStatus === 'approved' ? smBtn('wf-operations', 'Evaluate Operations Gate', 'secondary', wfAttr) : ''}
+                    </div>
+                    ${units.length ? `<div class="p43-sprint-list" style="margin-top:0.4rem">
+                      ${units.map((u) => {
+                        const uAttr = `${wfAttr} data-unit-id="${esc(u.unitId)}"`;
+                        const uTone = u.status === 'completed' ? 'p39-pill-ok' : u.status === 'failed' || u.status === 'superseded' ? 'p39-pill-danger' : 'p39-pill-info';
+                        return `<div class="p43-sprint-row" data-unit-row="${esc(u.unitId)}">
+                          <span class="p39-mono">${esc(u.unitId)}</span>
+                          <span>${esc(u.title)}${u.linkedThreadId ? ` · Thread <code>${esc(u.linkedThreadId)}</code>` : ''}${u.linkedSprintCardId ? ` · Card <code>${esc(u.linkedSprintCardId)}</code>` : ''}${u.providerId ? ` · ${esc(u.providerId)}` : ''}</span>
+                          ${pill(label(u.status), uTone)}
+                          ${canCreate ? smBtn('wf-switch-provider', 'Switch Provider', 'secondary', uAttr) : ''}
+                          ${canCreate && (u.status === 'dispatched' || u.status === 'in_progress') ? smBtn('wf-complete-unit', 'Verify & Complete', 'secondary', uAttr) : ''}
+                        </div>`;
+                      }).join('')}
+                    </div>` : ''}
+                    ${wf.operations ? `<div class="p39-muted" style="margin-top:0.45rem;font-size:12px">
+                      <strong>Operations Gate (${esc(wf.operations.commitSha?.slice(0, 8) || 'unverified')}):</strong>
+                      ${wf.operations.passed ? 'PASSED' : `BLOCKED — ${esc((wf.operations.blockers || []).join(' '))}`}
+                    </div>` : ''}
+                    ${wf.retrospective ? `<div class="p39-card" style="margin-top:0.5rem;padding:0.65rem" data-workflow-retro="${esc(wf.workflowId)}">
+                      <p><strong>${esc(wf.retrospective.title)}</strong> (${esc(wf.retrospective.decision || (wf.retrospective.accepted ? 'accepted' : 'pending'))} · ${esc(wf.retrospective.redactionsApplied ?? 0)} secret redaction(s))</p>
+                      <p class="p39-muted">${esc(wf.retrospective.sanitizedSummary)}</p>
+                      ${canManage && wf.retrospective.decision === 'pending' ? `<div class="p39-hosted-actions" style="margin-top:0.4rem">
+                        ${smBtn('wf-accept-retro', 'Accept to Living Memory', 'primary', wfAttr)}
+                        ${smBtn('wf-reject-retro', 'Reject Retrospective', 'danger', wfAttr)}
+                      </div>` : ''}
+                    </div>` : ''}
+                  </article>`;
+                })
+                .join('')
+            : '<p class="p39-empty">No adaptive delivery workflows started yet. Pick Express Fix, Prototype, Feature Bolt, or Production Release to begin brownfield Inception.</p>'
         }
       </div>
     `;
@@ -259,14 +426,14 @@ export function renderPlanAndSprintsWorkspace(m) {
   return `
     <div class="p39-hosted-banner">
       <div>
-        <h2>Plan &amp; Sprints</h2>
-        <p>Track sprint deliverables on Kanban, manage Phases &amp; Gantt timelines, and supervise scheduled/loop runs.</p>
+        <h2>Tasks &amp; Sprints</h2>
+        <p>Track workspace tasks across Kanban Board and List views, manage Phases &amp; Gantt timelines, and supervise scheduled/loop runs.</p>
       </div>
       <div class="p39-hosted-actions">
         ${canCreate ? smBtn('new-task', '+ New Task', 'primary') : ''}
       </div>
     </div>
-    <div class="p43-subtabs" role="tablist" aria-label="Plan and Sprints sections">${subNav}</div>
+    <div class="p43-subtabs" role="tablist" aria-label="Tasks and Sprints sections">${subNav}</div>
     ${bodyHtml}
   `;
 }
@@ -281,27 +448,30 @@ export function renderFilesAndCodeWorkspace(m) {
         <p>Browse connected GitHub repository files, inspect live CI check runs, and set up UI Assist. Local disk editing and interactive terminal PTY require the Desktop app.</p>
       </div>
       <div class="p39-hosted-actions">
-        ${gh.connected ? smBtn('repo-browse', 'Load Repo Tree', 'primary') + smBtn('repo-checks', 'Live CI Checks') : m.link('integrations', 'Connect GitHub →')}
+        ${gh.connected ? smBtn('repo-browse', 'Reload Repo Tree', 'primary') + smBtn('repo-checks', 'Live CI Checks') : m.link('integrations', 'Connect GitHub →')}
         ${gh.connected && canManage ? smBtn('repo-ui-assist', 'Install UI Assist Embed') : ''}
       </div>
     </div>
     ${
       gh.connected
-        ? `<div class="p39-hosted-banner p39-card" style="padding:12px 14px;">
-            <div>
-              <strong>Connected Repository:</strong> <span class="p39-mono">${esc(gh.repo)}</span>
-              ${pill(`Branch: ${gh.branch || 'main'}`, 'p39-pill-info')}
-              ${gh.session?.pr_url ? `<a class="p39-hosted-pill p39-pill-ok" href="${esc(gh.session.pr_url)}" target="_blank" rel="noopener noreferrer">Active PR #${esc(gh.session.pr_number || '')}</a>` : ''}
+        ? `<div class="p39-card" style="padding:12px 16px;">
+            <div class="p39-hosted-banner">
+              <div class="p39-hosted-actions">
+                <strong>Connected Repository:</strong> <span class="p39-mono">${esc(gh.repo)}</span>
+                ${pill(`Branch: ${gh.branch || 'main'}`, 'p39-pill-info')}
+                ${gh.session?.pr_url ? `<a class="p39-hosted-pill p39-pill-ok" href="${esc(gh.session.pr_url)}" target="_blank" rel="noopener noreferrer">Active PR #${esc(gh.session.pr_number || '')}</a>` : ''}
+              </div>
+              ${canManage ? smBtn('repo-scaffold-ci', 'Scaffold CI') : ''}
             </div>
-            ${canManage ? smBtn('repo-scaffold-ci', 'Scaffold CI') : ''}
           </div>
+          <div data-repo-checks-panel></div>
           <div class="p43-files-split">
             <section class="p39-card" data-repo-explorer>
-              <p class="p39-empty">Click <strong>Load Repo Tree</strong> or <strong>Live CI Checks</strong> above to inspect <code class="p39-mono">${esc(gh.repo)}</code>.</p>
+              <p class="p39-empty">Loading repository tree for <code class="p39-mono">${esc(gh.repo)}</code>…</p>
             </section>
-            <section class="p39-card" data-repo-file-preview>
+            <section class="p39-card p43-code-viewer-pane" data-repo-file-preview>
               <h3>Code Viewer</h3>
-              <p class="p39-empty">Select any file from the repository tree to preview its contents.</p>
+              <p class="p39-empty">Select any file from the repository tree on the left to preview its contents here.</p>
             </section>
           </div>`
         : `<aside class="p39-hosted-notice is-info"><span>No GitHub repository connected yet. Connect a GitHub repository in Integrations to browse files, inspect CI check runs, and install UI Assist.</span>${m.link('integrations', 'Open Integrations →')}</aside>`

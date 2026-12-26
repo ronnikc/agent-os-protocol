@@ -20,7 +20,16 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { validateServiceInputAgainstContract, type JobTrialFieldSchema, type LobbyMessage, type LobbySession, type LobbyTask } from '@agent-os-protocol/protocol-core';
+import {
+  computeServiceConfigDigest,
+  validateServiceInputAgainstContract,
+  verifyServiceEvaluationReceipt,
+  type JobTrialFieldSchema,
+  type LobbyMessage,
+  type LobbySession,
+  type LobbyTask,
+  type SignedServiceEvaluationReceipt,
+} from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
@@ -180,6 +189,10 @@ export interface X402ServicesRouteContext {
   alertsStore?: PublicationAlertsStore;
   /** Optional `v5.6.0` Reusable Agent Services runtime for additive `jobServiceRef` readiness metadata. */
   jobServicesRuntime?: JobServicesRuntime;
+  /** Optional authoritative trusted public keys (PEM) for scoped Service Evaluation Receipts (Sprint 45.0.3). */
+  evalReceiptTrustedPublicKeys?: ReadonlyArray<string>;
+  /** Optional clock seam for deterministic evaluation-window expiry checks. */
+  nowMs?: () => number;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -211,6 +224,50 @@ function getInFlightPendingRecoveries(x402Store: X402ServiceMarketplaceStore): S
     X402_IN_FLIGHT_BY_STORE.set(x402Store, set);
   }
   return set;
+}
+
+function parseMultiPemTrustedKeys(raw: string | undefined): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const normalized = raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim();
+  const pemMatches = normalized.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g);
+  if (pemMatches && pemMatches.length > 0) {
+    return pemMatches.map((m) => m.trim()).filter(Boolean);
+  }
+  return normalized
+    .split(/[\r\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function resolveAuthoritativeEvalTrustedKeys(
+  ctx: Pick<X402ServicesRouteContext, 'evalReceiptTrustedPublicKeys'>,
+): string[] {
+  const fromCtx = Array.isArray(ctx.evalReceiptTrustedPublicKeys)
+    ? ctx.evalReceiptTrustedPublicKeys.flatMap((k) => parseMultiPemTrustedKeys(k))
+    : [];
+  const fromEnv = parseMultiPemTrustedKeys(process.env.AGENT_OS_EVAL_RECEIPT_TRUSTED_SIGNERS);
+  return [...new Set([...fromCtx, ...fromEnv])];
+}
+
+function resolveServiceEvalStatus(
+  x402Store: X402ServiceMarketplaceStore,
+  svc: NonNullable<ReturnType<X402ServiceMarketplaceStore['getService']>>,
+  ctx: Pick<X402ServicesRouteContext, 'evalReceiptTrustedPublicKeys' | 'nowMs'>,
+) {
+  const receipt = x402Store.getServiceEvaluationReceipt(svc.slug);
+  const trustedKeys = resolveAuthoritativeEvalTrustedKeys(ctx);
+  const expectedConfigDigest = computeServiceConfigDigest(svc);
+  return verifyServiceEvaluationReceipt(receipt, {
+    serviceSlug: svc.slug,
+    expectedPublisherDid: svc.publisherDid,
+    expectedConfigDigest,
+    expectedServiceRevision: svc.revision,
+    ...(svc.modelId ? { expectedModelId: svc.modelId } : {}),
+    trustedPublicKeys: trustedKeys,
+    allowSelfAttestationLabel: true,
+    requireControlledTargetExecution: true,
+    ...(ctx.nowMs ? { nowMs: ctx.nowMs() } : {}),
+  });
 }
 
 export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): Promise<boolean> {
@@ -1466,12 +1523,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       return true;
     }
     const spot = await getLiveX402SpotPrices().catch(() => null);
-    const enrichedServices = spot ? services.map((s) => applySpotPricesToListing(s, spot)) : services;
     const liveReady = allActive.filter((s) => s.backendReady);
     const concordiumCount = liveReady.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
     json({
       ok: true,
-      count: enrichedServices.length, total, page,
+      count: services.length, total, page,
       spotPrices: spot,
       stats: {
         totalActiveServices: allActive.length,
@@ -1480,11 +1536,15 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         supportedChainsCount: Object.keys(SUPPORTED_X402_MERCHANT_CHAINS).length,
       },
       directoryUrl: `${publicOrigin}/x402/directory.json`,
-      services: enrichedServices.map((s) => ({
-        ...(allowQuarantined ? s : publicListing(s)),
-        quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
-        invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}/invoke`,
-      })),
+      services: services.map((rawSvc) => {
+        const displaySvc = spot ? applySpotPricesToListing(rawSvc, spot) : rawSvc;
+        return {
+          ...(allowQuarantined ? displaySvc : publicListing(displaySvc)),
+          evaluationStatus: resolveServiceEvalStatus(x402Store, rawSvc, ctx),
+          quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(rawSvc.slug)}`,
+          invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(rawSvc.slug)}/invoke`,
+        };
+      }),
       templates: X402_SERVICE_TEMPLATES,
       supportedChains: SUPPORTED_X402_MERCHANT_CHAINS,
     });
@@ -2232,6 +2292,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         ok: true,
         service: {
           ...publicListing(svc),
+          evaluationStatus: resolveServiceEvalStatus(x402Store, svc, ctx),
           quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}`,
           invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}/invoke`,
         },
@@ -2239,6 +2300,81 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       },
       200,
     );
+    return true;
+  }
+
+  // 4.4. Phase 45 Sprint 45.0.3 + 45.0.5 — Durable, config-bound signed Security Lab evaluation receipts
+  const evalRcptMatch = path.match(/^\/api\/v1\/marketplace\/services\/([^/]+)\/evaluation-receipt$/);
+  if (evalRcptMatch) {
+    const slug = decodeURIComponent(evalRcptMatch[1]).trim().toLowerCase();
+    const svc = x402Store.getService(slug);
+    if (!svc) {
+      json({ ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` }, 404);
+      return true;
+    }
+    if (req.method === 'GET') {
+      const receipt = x402Store.getServiceEvaluationReceipt(slug);
+      const evaluationStatus = resolveServiceEvalStatus(x402Store, svc, ctx);
+      json({ ok: true, serviceConfigDigest: computeServiceConfigDigest(svc), evaluationStatus, receipt }, 200);
+      return true;
+    }
+    if (req.method === 'POST') {
+      const auth = requireVerifiedSellerPrincipal(req);
+      if (!auth.ok) {
+        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+        return true;
+      }
+      const isOwnerOrAdmin =
+        auth.principal.isPlatformAdmin ||
+        doesClaimedDidMatchPrincipal(svc.publisherDid, auth.principal);
+      if (!isOwnerOrAdmin) {
+        json(
+          {
+            ok: false,
+            code: 'EVAL_RECEIPT_PUBLISHER_MISMATCH',
+            error: 'Only the verified service publisher or Platform Admin may attach an evaluation receipt.',
+          },
+          403,
+        );
+        return true;
+      }
+      const body = await readBody(req);
+      const rawReceipt = (body.receipt ?? body) as SignedServiceEvaluationReceipt;
+      const trustedKeys = resolveAuthoritativeEvalTrustedKeys(ctx);
+      const expectedConfigDigest = computeServiceConfigDigest(svc);
+      const check = verifyServiceEvaluationReceipt(rawReceipt, {
+        serviceSlug: svc.slug,
+        expectedPublisherDid: svc.publisherDid,
+        expectedConfigDigest,
+        expectedServiceRevision: svc.revision,
+        ...(svc.modelId ? { expectedModelId: svc.modelId } : {}),
+        trustedPublicKeys: trustedKeys,
+        allowSelfAttestationLabel: true,
+        requireControlledTargetExecution: true,
+        ...(ctx.nowMs ? { nowMs: ctx.nowMs() } : {}),
+      });
+      if (check.status !== 'verified_in_window' && check.status !== 'self_attested') {
+        json(
+          {
+            ok: false,
+            code:
+              check.status === 'expired'
+                ? 'EVAL_RECEIPT_EXPIRED'
+                : check.status === 'invalidated'
+                  ? 'EVAL_RECEIPT_CONFIG_MISMATCH'
+                  : 'EVAL_RECEIPT_INVALID',
+            error: check.reason || 'Evaluation receipt failed cryptographic, scope, config-digest, or validity-window verification.',
+            evaluationStatus: check,
+          },
+          check.status === 'expired' || check.status === 'invalidated' ? 409 : 400,
+        );
+        return true;
+      }
+      x402Store.setServiceEvaluationReceipt(slug, rawReceipt);
+      json({ ok: true, evaluationStatus: check, receipt: rawReceipt }, 201);
+      return true;
+    }
+    json({ ok: false, error: 'Method not allowed.' }, 405);
     return true;
   }
 

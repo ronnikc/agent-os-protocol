@@ -7,6 +7,7 @@
       "name": "Accessibility Audit",
       "category": "Domain, Identity & Privacy",
       "summary": "Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.",
+      "cardSummary": "Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.",
       "assignedAgents": [
         "accessibility",
         "design-system-custodian",
@@ -24,6 +25,7 @@
       "name": "Accessibility Implementation",
       "category": "Domain, Identity & Privacy",
       "summary": "Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support.",
+      "cardSummary": "Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support.",
       "assignedAgents": [
         "accessibility",
         "frontend",
@@ -39,6 +41,7 @@
       "name": "Accessibility Testing",
       "category": "Domain, Identity & Privacy",
       "summary": "Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows.",
+      "cardSummary": "Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows.",
       "assignedAgents": [
         "accessibility"
       ],
@@ -54,6 +57,7 @@
       "name": "AesirX CMP Compliant Site Setup",
       "category": "Domain, Identity & Privacy",
       "summary": "Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.",
+      "cardSummary": "Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.",
       "assignedAgents": [
         "ad-campaign-manager",
         "mcp-architect",
@@ -75,6 +79,7 @@
       "name": "Age of Jarls Gameplay Strategy",
       "category": "Domain, Identity & Privacy",
       "summary": "Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server.",
+      "cardSummary": "Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server.",
       "assignedAgents": [
         "age-of-jarls-player"
       ],
@@ -90,6 +95,7 @@
       "name": "Age of Jarls Autonomous QA Audit",
       "category": "Domain, Identity & Privacy",
       "summary": "Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.",
+      "cardSummary": "Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.",
       "assignedAgents": [
         "age-of-jarls-player",
         "game-economy-and-mcp-architect",
@@ -109,6 +115,7 @@
       "name": "Age of Jarls Realm Deployment",
       "category": "Domain, Identity & Privacy",
       "summary": "Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm.",
+      "cardSummary": "Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm.",
       "assignedAgents": [
         "age-of-jarls-player",
         "game-economy-and-mcp-architect"
@@ -127,6 +134,7 @@
       "name": "Agent Harness Reliability, Stream Recovery & Idempotency",
       "category": "Quality & Security",
       "summary": "Harden agent harnesses for tool batching, prompt-cache stability, stream recovery, idempotency, turn steering, atomic SQLite boundaries, and exact-once accounting.",
+      "cardSummary": "Harden agent harnesses for tool batching, prompt-cache stability, stream recovery, idempotency, turn steering, and atomic SQLite boundaries.",
       "assignedAgents": [
         "harness-reliability-and-recovery-engineer"
       ],
@@ -144,6 +152,7 @@
       "name": "AgentPassport v2 & Open Protocol v2.0 Conformance",
       "category": "Domain, Identity & Privacy",
       "summary": "Issue and verify Hybrid PQ AgentPassport v2 credentials, run Open Protocol v2.0 conformance checks, and publish verifiable public trust badges.",
+      "cardSummary": "Issue and verify Hybrid PQ AgentPassport v2 credentials, run Open Protocol v2.0 conformance checks, and publish verifiable public trust badges.",
       "assignedAgents": [
         "autonomous-rfq-commerce-architect",
         "identity",
@@ -164,6 +173,7 @@
       "name": "Agent Registry Minting",
       "category": "Engineering & Integrations",
       "summary": "Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections.",
+      "cardSummary": "Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections.",
       "assignedAgents": [
         "age-of-jarls-player",
         "game-economy-and-mcp-architect",
@@ -184,6 +194,7 @@
       "name": "Agent Task Execution",
       "category": "Process & Swarm",
       "summary": "Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality.",
+      "cardSummary": "Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality.",
       "assignedAgents": [
         "code-review",
         "planning"
@@ -198,6 +209,7 @@
       "name": "AMD ROCm/Vulkan, CUDA & MLX Quantization & Local Tool Harness",
       "category": "Engineering & Integrations",
       "summary": "Profile AMD Strix Halo, CUDA, or MLX hosts, plan safe quantizations, constrain local tool calling with GBNF, repair 5 model dialects, or run 20-task qualification.",
+      "cardSummary": "Profile AMD Strix Halo, CUDA, MLX hosts, plan safe quantizations, constrain local tool calling with GBNF, and repair 5 model dialects.",
       "assignedAgents": [
         "local-gpu-inference-and-model-tuning-engineer"
       ],
@@ -211,6 +223,7 @@
       "name": "API Contract Validation",
       "category": "Engineering & Integrations",
       "summary": "Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes.",
+      "cardSummary": "Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes.",
       "assignedAgents": [
         "acp-ide-integration-engineer",
         "api",
@@ -232,6 +245,7 @@
       "name": "Asset Prototyping",
       "category": "Engineering & Integrations",
       "summary": "Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.",
+      "cardSummary": "Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.",
       "assignedAgents": [
         "demo-architect",
         "design",
@@ -247,6 +261,7 @@
       "name": "Audit Trail Verification",
       "category": "Domain, Identity & Privacy",
       "summary": "Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.",
+      "cardSummary": "Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.",
       "assignedAgents": [
         "eu-ai-act-compliance-auditor",
         "finops-steward",
@@ -270,6 +285,7 @@
       "name": "Authoritative Spend Control & Transactional Order Engine",
       "category": "Quality & Security",
       "summary": "Design or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile order engines, payer-wide holds, out-of-band approvals, and paired device PoP.",
+      "cardSummary": "Design or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile order engines, payer-wide holds, out-of-band approvals, and paired device PoP.",
       "assignedAgents": [
         "hosted-treasury-and-payout-security-engineer",
         "isolated-browser-wallet-signer-engineer",
@@ -289,6 +305,7 @@
       "name": "Autonomous RFQ Commerce, NL Policy & Red-Team Arena",
       "category": "Quality & Security",
       "summary": "Execute commit-reveal multi-agent RFQ trades with governed escrow, compile plain-English governance rules safely, and run 60-probe live Red-Team Resilience Certificates.",
+      "cardSummary": "Execute commit-reveal multi-agent RFQ trades with governed escrow and compile plain-English governance rules safely.",
       "assignedAgents": [
         "adversarial-redteam-engineer",
         "autonomous-rfq-commerce-architect",
@@ -306,6 +323,7 @@
       "name": "Autonomous Sub-Hiring, Reputation & Escrow Disputes",
       "category": "Domain, Identity & Privacy",
       "summary": "Coordinate proof-backed specialist sub-hiring, Spend Control reservations, five-observation escrow settlement, M-of-N dispute arbitration, and hybrid model provenance cards.",
+      "cardSummary": "Coordinate proof-backed specialist sub-hiring, Spend Control reservations, five-observation escrow settlement, and M-of-N dispute arbitration.",
       "assignedAgents": [
         "agent-labor-market-and-dispute-architect"
       ],
@@ -319,6 +337,7 @@
       "name": "Branch Completion",
       "category": "Process & Swarm",
       "summary": "Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup.",
+      "cardSummary": "Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup.",
       "assignedAgents": [
         "release"
       ],
@@ -332,6 +351,7 @@
       "name": "Brand Guidelines Alignment",
       "category": "Domain, Identity & Privacy",
       "summary": "Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards.",
+      "cardSummary": "Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards.",
       "assignedAgents": [
         "comms-specialist",
         "design",
@@ -348,6 +368,7 @@
       "name": "Build Validation",
       "category": "Engineering & Integrations",
       "summary": "Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing.",
+      "cardSummary": "Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing.",
       "assignedAgents": [
         "build-integrity",
         "pipeline-specialist",
@@ -364,6 +385,7 @@
       "name": "Campaign Metric Auditing",
       "category": "Delivery & Growth",
       "summary": "Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.",
+      "cardSummary": "Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.",
       "assignedAgents": [
         "ad-campaign-manager",
         "newsletter-strategist"
@@ -380,6 +402,7 @@
       "name": "Canvas Camera, Offscreen Caching & World-Locked Fog Architecture",
       "category": "Engineering & Integrations",
       "summary": "Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, decoupled Pause/Speed clocks, and flicker-free HUDs.",
+      "cardSummary": "Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, and decoupled Pause/Speed clocks.",
       "assignedAgents": [
         "game-canvas-and-rendering-engineer",
         "game-rpg-dungeon-and-combat-designer"
@@ -397,6 +420,7 @@
       "name": "CBOM Discovery & Quantum Risk Inventory",
       "category": "Quality & Security",
       "summary": "Discover cryptographic assets offline, generate CycloneDX 1.6 CBOMs with skipped-file coverage accounting, score HNDL quantum risk, and export SARIF reports.",
+      "cardSummary": "Discover cryptographic assets offline, generate CycloneDX 1.6 CBOMs with skipped-file coverage accounting, and score HNDL quantum risk.",
       "assignedAgents": [
         "crypto-asset-discovery-auditor",
         "pqc-pki-and-tls-migration-architect",
@@ -416,6 +440,7 @@
       "name": "Century Roster Orchestration & SmartDispatch-100",
       "category": "Process & Swarm",
       "summary": "Orchestrate squads across the 128-agent roster and 26 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.",
+      "cardSummary": "Orchestrate squads across the 128-agent roster and 26 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.",
       "assignedAgents": [
         "solutions-architect"
       ],
@@ -433,6 +458,7 @@
       "name": "Chaos Testing",
       "category": "Quality & Security",
       "summary": "Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.",
+      "cardSummary": "Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.",
       "assignedAgents": [
         "adversarial-red-teamer",
         "chaos-steward",
@@ -452,6 +478,7 @@
       "name": "Claim Evidence",
       "category": "Quality & Security",
       "summary": "Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements.",
+      "cardSummary": "Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements.",
       "assignedAgents": [
         "crypto-asset-discovery-auditor",
         "detection-engineering-architect",
@@ -474,6 +501,7 @@
       "name": "CMS Hook & Plugin Integration",
       "category": "Domain, Identity & Privacy",
       "summary": "Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries.",
+      "cardSummary": "Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries.",
       "assignedAgents": [
         "drupal-specialist",
         "joomla-specialist",
@@ -491,6 +519,7 @@
       "name": "Code Review and Quality",
       "category": "Quality & Security",
       "summary": "Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.",
+      "cardSummary": "Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.",
       "assignedAgents": [
         "api",
         "backend",
@@ -510,6 +539,7 @@
       "name": "Code Simplification",
       "category": "Quality & Security",
       "summary": "Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed.",
+      "cardSummary": "Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed.",
       "assignedAgents": [
         "api",
         "backend",
@@ -527,6 +557,7 @@
       "name": "Codebase Exploration",
       "category": "Engineering & Integrations",
       "summary": "Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly.",
+      "cardSummary": "Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly.",
       "assignedAgents": [
         "community-liaison",
         "graph-navigator",
@@ -546,6 +577,7 @@
       "name": "Codebase Graph Navigation",
       "category": "Engineering & Integrations",
       "summary": "Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.",
+      "cardSummary": "Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.",
       "assignedAgents": [
         "graph-navigator"
       ],
@@ -562,6 +594,7 @@
       "name": "Component Pattern",
       "category": "Engineering & Integrations",
       "summary": "Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.",
+      "cardSummary": "Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.",
       "assignedAgents": [
         "demo-architect",
         "design",
@@ -581,6 +614,7 @@
       "name": "Concordium Smart Contract Security & ABI Verification",
       "category": "Quality & Security",
       "summary": "Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity.",
+      "cardSummary": "Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity.",
       "assignedAgents": [
         "concordium-contract-auditor",
         "concordium-smart-contract-engineer"
@@ -598,6 +632,7 @@
       "name": "Concordium Identity Bridge & CIS-4 ZKPs",
       "category": "Domain, Identity & Privacy",
       "summary": "Bridge Persona KYC, EUDI PID, and Google or Apple mDL credentials into zero-PII Concordium CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium IdP handoffs.",
+      "cardSummary": "Bridge Persona KYC, EUDI PID, and Google or Apple mDL credentials into zero-PII Concordium CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium IdP handoffs.",
       "assignedAgents": [
         "concordium-identity-bridge-architect",
         "identity",
@@ -615,6 +650,7 @@
       "name": "Concordium PLL Escrow & Fizzl Delivery Proofs",
       "category": "Domain, Identity & Privacy",
       "summary": "Configure Concordium Protocol-Level Locking zero-contract escrow, verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos, and run M-of-N arbitration.",
+      "cardSummary": "Configure Concordium Protocol-Level Locking zero-contract escrow and verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos.",
       "assignedAgents": [
         "autonomous-rfq-commerce-architect",
         "commerce-payments",
@@ -633,6 +669,7 @@
       "name": "Concordium Smart Contract Development",
       "category": "Domain, Identity & Privacy",
       "summary": "Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow.",
+      "cardSummary": "Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow.",
       "assignedAgents": [
         "concordium-contract-auditor",
         "concordium-rust-sdk-specialist",
@@ -651,6 +688,7 @@
       "name": "Concordium Wallet Integration",
       "category": "Engineering & Integrations",
       "summary": "Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.",
+      "cardSummary": "Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.",
       "assignedAgents": [
         "commerce-payments",
         "concordium-smart-contract-engineer",
@@ -674,6 +712,7 @@
       "name": "Consent Negotiation Compliance",
       "category": "Domain, Identity & Privacy",
       "summary": "Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation.",
+      "cardSummary": "Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation.",
       "assignedAgents": [
         "ad-campaign-manager",
         "backend",
@@ -697,6 +736,7 @@
       "name": "Coverage Enforcement",
       "category": "Engineering & Integrations",
       "summary": "Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection.",
+      "cardSummary": "Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection.",
       "assignedAgents": [
         "test"
       ],
@@ -713,6 +753,7 @@
       "name": "Create Loop",
       "category": "Process & Swarm",
       "summary": "Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails.",
+      "cardSummary": "Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails.",
       "assignedAgents": [],
       "relatedAgentRoles": [
         "boss-agent",
@@ -728,6 +769,7 @@
       "name": "Create Phase",
       "category": "Process & Swarm",
       "summary": "Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically.",
+      "cardSummary": "Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically.",
       "assignedAgents": [
         "proposal-architect"
       ],
@@ -741,6 +783,7 @@
       "name": "Create Sprint",
       "category": "Process & Swarm",
       "summary": "Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria.",
+      "cardSummary": "Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria.",
       "assignedAgents": [
         "proposal-architect",
         "scrum-coordinator"
@@ -755,6 +798,7 @@
       "name": "Create Task",
       "category": "Process & Swarm",
       "summary": "Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks.",
+      "cardSummary": "Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks.",
       "assignedAgents": [
         "ad-campaign-manager",
         "demo-architect",
@@ -771,6 +815,7 @@
       "name": "Database Migration Audit",
       "category": "Engineering & Integrations",
       "summary": "Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.",
+      "cardSummary": "Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.",
       "assignedAgents": [
         "data-pipeline-engineer",
         "database-administrator",
@@ -790,6 +835,7 @@
       "name": "Deployment Verification",
       "category": "Delivery & Growth",
       "summary": "Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.",
+      "cardSummary": "Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.",
       "assignedAgents": [
         "game-launch-and-storefront-compliance-specialist",
         "infrastructure",
@@ -806,6 +852,7 @@
       "name": "Deprecation and Migration",
       "category": "Process & Swarm",
       "summary": "Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions.",
+      "cardSummary": "Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions.",
       "assignedAgents": [
         "api",
         "backend",
@@ -826,6 +873,7 @@
       "name": "Derived Identity & Agent Delegation",
       "category": "Domain, Identity & Privacy",
       "summary": "Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery.",
+      "cardSummary": "Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery.",
       "assignedAgents": [
         "age-of-jarls-player",
         "commerce-payments",
@@ -847,6 +895,7 @@
       "name": "Design Ideation",
       "category": "Process & Swarm",
       "summary": "Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist.",
+      "cardSummary": "Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist.",
       "assignedAgents": [
         "demo-architect",
         "design",
@@ -866,6 +915,7 @@
       "name": "Design Token Audit",
       "category": "Domain, Identity & Privacy",
       "summary": "Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.",
+      "cardSummary": "Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.",
       "assignedAgents": [
         "design-system-custodian"
       ],
@@ -881,6 +931,7 @@
       "name": "Detection-as-Code & SIEM Rule Engineering",
       "category": "Quality & Security",
       "summary": "Validate Sigma YAML and Elastic Security JSON detection rules offline, generate non-mutating exception diffs, and detect MITRE ATT&CK visibility and runbook gaps.",
+      "cardSummary": "Validate Sigma YAML and Elastic Security JSON detection rules offline and generate non-mutating exception diffs.",
       "assignedAgents": [
         "detection-engineering-architect",
         "soc-triage-and-cti-analyst"
@@ -898,6 +949,7 @@
       "name": "Deterministic Game Simulation Parity & Long-Horizon Soak Testing",
       "category": "Quality & Security",
       "summary": "Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests.",
+      "cardSummary": "Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests.",
       "assignedAgents": [
         "game-anti-cheat-and-replay-auditor",
         "game-economy-and-mcp-architect",
@@ -916,6 +968,7 @@
       "name": "Documentation Housekeeping",
       "category": "Delivery & Growth",
       "summary": "Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior.",
+      "cardSummary": "Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior.",
       "assignedAgents": [
         "comms-specialist",
         "devrel-advocate",
@@ -931,6 +984,7 @@
       "name": "Documentation and ADRs",
       "category": "Delivery & Growth",
       "summary": "Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change.",
+      "cardSummary": "Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change.",
       "assignedAgents": [
         "backend",
         "code-review",
@@ -956,6 +1010,7 @@
       "name": "Drop-In Framework Adapters & Approval Channels",
       "category": "Engineering & Integrations",
       "summary": "Wrap Vercel AI SDK, OpenAI Agents SDK, Claude, LangGraph, CrewAI, or Google ADK tools with non-custodial governance middleware and async Slack or Discord approval handoffs.",
+      "cardSummary": "Wrap Vercel AI SDK, OpenAI Agents SDK, Claude, LangGraph, CrewAI, or Google ADK with non-custodial governance and Slack or Discord approvals.",
       "assignedAgents": [
         "agent-os-framework-integrator",
         "python-ai-framework-specialist"
@@ -973,6 +1028,7 @@
       "name": "Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.",
+      "cardSummary": "Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.",
       "assignedAgents": [
         "desktop-packaging-engineer",
         "frontend",
@@ -996,6 +1052,7 @@
       "name": "Enterprise SaaS RLS, Dual-Rail Billing & Auditor Workspaces",
       "category": "Engineering & Integrations",
       "summary": "Operate zero-custody multi-tenant PostgreSQL RLS SaaS control planes, dual-rail Stripe and Concordium billing, read-only external auditor workspaces, and multi-region HA.",
+      "cardSummary": "Operate zero-custody multi-tenant PostgreSQL RLS SaaS control planes, dual-rail Stripe and Concordium billing, and read-only external auditor workspaces.",
       "assignedAgents": [
         "enterprise-saas-multitenancy-architect"
       ],
@@ -1013,6 +1070,7 @@
       "name": "Execution Attestations, Kill-Switch & Circuit Breakers",
       "category": "Quality & Security",
       "summary": "Issue Hybrid PQ ExecutionAttestation provenance proofs, enforce sub-second fleet Kill-Switches and zero-token behavioral circuit breakers, and stream live telemetry.",
+      "cardSummary": "Issue Hybrid PQ ExecutionAttestation provenance proofs and enforce sub-second fleet Kill-Switches and zero-token behavioral circuit breakers.",
       "assignedAgents": [
         "fleet-safety-and-killswitch-operator",
         "security",
@@ -1030,6 +1088,7 @@
       "name": "Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs & Rootless OS Sandbox",
       "category": "Domain, Identity & Privacy",
       "summary": "Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs.",
+      "cardSummary": "Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs.",
       "assignedAgents": [
         "commerce-payments",
         "enterprise-saas-multitenancy-architect",
@@ -1054,6 +1113,7 @@
       "name": "Figma Design Integration",
       "category": "Domain, Identity & Privacy",
       "summary": "Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.",
+      "cardSummary": "Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.",
       "assignedAgents": [
         "demo-architect",
         "design",
@@ -1071,6 +1131,7 @@
       "name": "Game Launch, Steam Rule 13 Separation & Static SEF OG Chronicles",
       "category": "Delivery & Growth",
       "summary": "Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, strict CSP, and Tauri v2 installers.",
+      "cardSummary": "Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, and strict CSP.",
       "assignedAgents": [
         "game-launch-and-storefront-compliance-specialist"
       ],
@@ -1088,6 +1149,7 @@
       "name": "GameMaster CCD Treasury, Zero-PII x401 Gate & PLL Escrow Settlement",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow.",
+      "cardSummary": "Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow.",
       "assignedAgents": [
         "game-economy-and-mcp-architect",
         "gamemaster-treasury-and-league-operator"
@@ -1106,6 +1168,7 @@
       "name": "Git Branch & Commit Management",
       "category": "Delivery & Growth",
       "summary": "Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows.",
+      "cardSummary": "Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows.",
       "assignedAgents": [
         "release",
         "scrum-coordinator"
@@ -1120,6 +1183,7 @@
       "name": "Governance Audit Bundles & OTel Receipt Attribution",
       "category": "Quality & Security",
       "summary": "Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores.",
+      "cardSummary": "Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores.",
       "assignedAgents": [
         "backend",
         "enterprise-saas-multitenancy-architect",
@@ -1142,6 +1206,7 @@
       "name": "Hardware FIDO2 Signing & Air-Gapped QR Ceremonies",
       "category": "Quality & Security",
       "summary": "Verify hardware WebAuthn/FIDO2 biometric DecisionReceipts across TS, Go, Rust, Python, and browsers, and run animated multi-frame air-gapped QR signing ceremonies.",
+      "cardSummary": "Verify hardware WebAuthn/FIDO2 biometric DecisionReceipts across TS, Go, Rust, and Python, and run multi-frame air-gapped QR signing.",
       "assignedAgents": [
         "hardware-signing-and-passkey-engineer",
         "security",
@@ -1157,6 +1222,7 @@
       "name": "Hosted App & Owner-Connected Integrations",
       "category": "Engineering & Integrations",
       "summary": "Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase.",
+      "cardSummary": "Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase.",
       "assignedAgents": [
         "backend",
         "client-onboarder",
@@ -1177,6 +1243,7 @@
       "name": "Hosted Sandbox Workspace Conformance",
       "category": "Engineering & Integrations",
       "summary": "Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.",
+      "cardSummary": "Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.",
       "assignedAgents": [
         "finops-steward",
         "infrastructure",
@@ -1194,6 +1261,7 @@
       "name": "Human + AI Authoritative Multiplayer Room Protocol",
       "category": "Engineering & Integrations",
       "summary": "Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers.",
+      "cardSummary": "Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, and AI Regent takeover.",
       "assignedAgents": [
         "multiplayer-netcode-and-ai-regent-engineer"
       ],
@@ -1210,6 +1278,7 @@
       "name": "Hybrid Frontier+Local Feast & Teacher-Student Distillation",
       "category": "Engineering & Integrations",
       "summary": "Coordinate frontier teachers (including xAI Grok) with local students, separate distillation permissions, or enforce ACL-isolated Watercooler beacons.",
+      "cardSummary": "Coordinate frontier teachers (including xAI Grok) with local students, separate distillation permissions, or enforce ACL-isolated Watercooler beacons.",
       "assignedAgents": [
         "multi-model-lobby-distillation-coordinator"
       ],
@@ -1223,6 +1292,7 @@
       "name": "Hybrid Post-Quantum Open Protocol",
       "category": "Quality & Security",
       "summary": "Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification.",
+      "cardSummary": "Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, and Concordium PQ memos.",
       "assignedAgents": [
         "concordium-go-sdk-specialist",
         "concordium-rust-sdk-specialist",
@@ -1242,6 +1312,7 @@
       "name": "Identity Verification",
       "category": "Domain, Identity & Privacy",
       "summary": "Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies.",
+      "cardSummary": "Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies.",
       "assignedAgents": [
         "concordium-identity-bridge-architect",
         "identity",
@@ -1263,6 +1334,7 @@
       "name": "Impact Analysis",
       "category": "Engineering & Integrations",
       "summary": "Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface.",
+      "cardSummary": "Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface.",
       "assignedAgents": [
         "graph-navigator",
         "research",
@@ -1280,6 +1352,7 @@
       "name": "Implementation Planning",
       "category": "Process & Swarm",
       "summary": "Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding.",
+      "cardSummary": "Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding.",
       "assignedAgents": [
         "client-onboarder",
         "planning",
@@ -1297,6 +1370,7 @@
       "name": "Incremental Implementation",
       "category": "Engineering & Integrations",
       "summary": "Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code.",
+      "cardSummary": "Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code.",
       "assignedAgents": [
         "api",
         "backend",
@@ -1314,6 +1388,7 @@
       "name": "Isolated-Origin Browser Dedicated Self-Custody Wallet Vault",
       "category": "Domain, Identity & Privacy",
       "summary": "Build, harden, or deploy the isolated-origin self-custody web wallet, WebCrypto AES-256-GCM vault, expiring scoped signing grants, and Return of Funds.",
+      "cardSummary": "Build, harden, or deploy the isolated-origin self-custody web wallet, WebCrypto AES-256-GCM vault, expiring scoped signing grants, and Return of Funds.",
       "assignedAgents": [
         "isolated-browser-wallet-signer-engineer"
       ],
@@ -1331,6 +1406,7 @@
       "name": "Isolated Treasury Signer & Hosted Double-Entry Ledger",
       "category": "Quality & Security",
       "summary": "Deploy or audit the Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, and VPS recovery runbook.",
+      "cardSummary": "Deploy or audit the Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, and VPS recovery runbook.",
       "assignedAgents": [
         "hosted-treasury-and-payout-security-engineer"
       ],
@@ -1348,6 +1424,7 @@
       "name": "Knowledge Base Ingestion & Provenance",
       "category": "Engineering & Integrations",
       "summary": "Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance.",
+      "cardSummary": "Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance.",
       "assignedAgents": [
         "data-pipeline-engineer",
         "privacy-engineer"
@@ -1365,6 +1442,7 @@
       "name": "Live Concordium Wallet Transport, Configurable Signing & Verifier-Gated Execution",
       "category": "Domain, Identity & Privacy",
       "summary": "Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.",
+      "cardSummary": "Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.",
       "assignedAgents": [
         "desktop-packaging-engineer",
         "frontend",
@@ -1389,6 +1467,7 @@
       "name": "Local API Runtime, Cross-Platform Tools & Adaptive Harness",
       "category": "Engineering & Integrations",
       "summary": "Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning.",
+      "cardSummary": "Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning.",
       "assignedAgents": [
         "finops-steward",
         "harness-optimization-engineer",
@@ -1411,6 +1490,7 @@
       "name": "Localization Verification",
       "category": "Domain, Identity & Privacy",
       "summary": "Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage.",
+      "cardSummary": "Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage.",
       "assignedAgents": [
         "content",
         "i18n-specialist",
@@ -1426,6 +1506,7 @@
       "name": "Loop Orchestrator",
       "category": "Process & Swarm",
       "summary": "Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints.",
+      "cardSummary": "Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints.",
       "assignedAgents": [
         "finops-steward"
       ],
@@ -1441,6 +1522,7 @@
       "name": "MCP Server Configuration",
       "category": "Engineering & Integrations",
       "summary": "Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor.",
+      "cardSummary": "Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor.",
       "assignedAgents": [
         "age-of-jarls-player",
         "agent-os-framework-integrator",
@@ -1469,6 +1551,7 @@
       "name": "Memory & Performance Profiling",
       "category": "Quality & Security",
       "summary": "Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections.",
+      "cardSummary": "Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections.",
       "assignedAgents": [
         "local-llm-inference-engineer",
         "performance-analyst",
@@ -1484,6 +1567,7 @@
       "name": "Mock API Specification",
       "category": "Engineering & Integrations",
       "summary": "Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs.",
+      "cardSummary": "Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs.",
       "assignedAgents": [
         "api",
         "crm-integration-engineer",
@@ -1500,6 +1584,7 @@
       "name": "Module Production Review",
       "category": "Process & Swarm",
       "summary": "Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable.",
+      "cardSummary": "Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable.",
       "assignedAgents": [
         "product-qa"
       ],
@@ -1516,6 +1601,7 @@
       "name": "Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents & Local Voice Control",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents.",
+      "cardSummary": "Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents.",
       "assignedAgents": [
         "enterprise-sso-rbac-architect",
         "frontend",
@@ -1539,6 +1625,7 @@
       "name": "Zero-Credential Isolation & 3-Controller Target Plane",
       "category": "Quality & Security",
       "summary": "Isolate agent sandboxes behind a zero-credential proxy, govern computer/browser/terminal controllers, or wire instant takeover and redacted audit replay.",
+      "cardSummary": "Isolate agent sandboxes behind a zero-credential proxy, govern computer/browser/terminal controllers, or wire instant takeover and redacted audit replay.",
       "assignedAgents": [
         "computer-use-and-sandbox-isolation-architect"
       ],
@@ -1552,6 +1639,7 @@
       "name": "Observability, Zero-Knowledge E2EE Sync, Live Marketplace & Multi-Facilitator Routing",
       "category": "Domain, Identity & Privacy",
       "summary": "Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows.",
+      "cardSummary": "Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows.",
       "assignedAgents": [
         "api",
         "commerce-payments",
@@ -1575,6 +1663,7 @@
       "name": "Open Protocol v1.0 Conformance, Hierarchical Delegation Chains & Enterprise Fleet Operations",
       "category": "Domain, Identity & Privacy",
       "summary": "Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline.",
+      "cardSummary": "Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline.",
       "assignedAgents": [
         "acp-ide-integration-engineer",
         "api",
@@ -1605,6 +1694,7 @@
       "name": "Pattern Compliance",
       "category": "Engineering & Integrations",
       "summary": "Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.",
+      "cardSummary": "Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.",
       "assignedAgents": [
         "code-review",
         "design-system-custodian",
@@ -1624,6 +1714,7 @@
       "name": "Performance Optimization",
       "category": "Quality & Security",
       "summary": "Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.",
+      "cardSummary": "Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.",
       "assignedAgents": [
         "ad-campaign-manager",
         "backend",
@@ -1650,6 +1741,7 @@
       "name": "Persona & Use-Case Validation",
       "category": "Process & Swarm",
       "summary": "Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out.",
+      "cardSummary": "Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out.",
       "assignedAgents": [
         "product-qa",
         "user-validation"
@@ -1667,6 +1759,7 @@
       "name": "Personal Agent Launcher & 5-Tool Governed Commerce Chain",
       "category": "Engineering & Integrations",
       "summary": "Build and verify /launch/, dual Hosted + Dedicated funding UX, zero-preset Spend Control signing, gasless <10082,0> minting, and zero-npm 5-tool runners.",
+      "cardSummary": "Build and verify /launch/, dual Hosted + Dedicated funding UX, zero-preset Spend Control signing, gasless <10082,0> minting, and zero-npm 5-tool runners.",
       "assignedAgents": [
         "isolated-browser-wallet-signer-engineer",
         "personal-agent-commerce-engineer",
@@ -1687,6 +1780,7 @@
       "name": "Pipeline Configuration",
       "category": "Delivery & Growth",
       "summary": "Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions.",
+      "cardSummary": "Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions.",
       "assignedAgents": [
         "desktop-packaging-engineer",
         "pipeline-specialist"
@@ -1703,6 +1797,7 @@
       "name": "Policy Simulation, Team Composer & SARIF CI Gates",
       "category": "Process & Swarm",
       "summary": "Simulate policy diffs before activation, compose acyclic maker-checker agent teams, emit OASIS SARIF 2.1.0 CI reports, and wire zero-config IDE connectors.",
+      "cardSummary": "Simulate policy diffs before activation, compose acyclic maker-checker agent teams, emit OASIS SARIF 2.1.0 CI reports, and wire zero-config IDE connectors.",
       "assignedAgents": [
         "fleet-safety-and-killswitch-operator"
       ],
@@ -1720,6 +1815,7 @@
       "name": "Polyglot Concordium & PQ SDKs",
       "category": "Engineering & Integrations",
       "summary": "Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, Rust, and Python.",
+      "cardSummary": "Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, and Rust.",
       "assignedAgents": [
         "concordium-go-sdk-specialist",
         "concordium-rust-sdk-specialist",
@@ -1739,6 +1835,7 @@
       "name": "PQC TLS, PKI & Crypto-Agility Migration",
       "category": "Domain, Identity & Privacy",
       "summary": "Migrate TLS 1.3, mTLS, SSH key exchange, hybrid Catalyst or Composite X.509 certificates, and HSM key rotation to post-quantum hybrid standards safely.",
+      "cardSummary": "Migrate TLS 1.3, mTLS, SSH key exchange, hybrid Catalyst or Composite X.509 certificates, and HSM key rotation to post-quantum hybrid standards safely.",
       "assignedAgents": [
         "pqc-pki-and-tls-migration-architect"
       ],
@@ -1757,6 +1854,7 @@
       "name": "Procedural RPG Dungeon, Torchlight Fog & Tactical Squad Combat",
       "category": "Engineering & Integrations",
       "summary": "Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors.",
+      "cardSummary": "Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, and crafting forges.",
       "assignedAgents": [
         "game-rpg-dungeon-and-combat-designer"
       ],
@@ -1773,6 +1871,7 @@
       "name": "Procedural Web Audio, Ergonomic Controls & Live Playtest QA",
       "category": "Quality & Security",
       "summary": "Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games.",
+      "cardSummary": "Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, and colorblind accessibility.",
       "assignedAgents": [
         "game-audio-ux-and-accessibility-engineer"
       ],
@@ -1790,6 +1889,7 @@
       "name": "Production Readiness Scan",
       "category": "Quality & Security",
       "summary": "Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.",
+      "cardSummary": "Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.",
       "assignedAgents": [
         "game-audio-ux-and-accessibility-engineer"
       ],
@@ -1808,6 +1908,7 @@
       "name": "Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay & Mobile Companion Signing",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing.",
+      "cardSummary": "Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing.",
       "assignedAgents": [
         "commerce-payments",
         "frontend",
@@ -1831,6 +1932,7 @@
       "name": "Property Testing, Formal Proofs & GRPO Rewards",
       "category": "Quality & Security",
       "summary": "Build deterministic property-based invariant checks, integrate optional user-installed Lean 4 / Z3 solvers, run budget-capped defensive Red/Blue sweeps, or score @agent-os/forge GRPO jobs.",
+      "cardSummary": "Build deterministic property-based invariant checks and integrate optional user-installed Lean 4 / Z3 solvers.",
       "assignedAgents": [
         "formal-verification-and-invariant-engineer"
       ],
@@ -1844,6 +1946,7 @@
       "name": "RBAC Verification",
       "category": "Domain, Identity & Privacy",
       "summary": "Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments.",
+      "cardSummary": "Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments.",
       "assignedAgents": [
         "enterprise-sso-rbac-architect",
         "reality-checker",
@@ -1861,6 +1964,7 @@
       "name": "Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP & Cooperative Steering",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.",
+      "cardSummary": "Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.",
       "assignedAgents": [
         "acp-ide-integration-engineer",
         "api",
@@ -1884,6 +1988,7 @@
       "name": "Release Checklist",
       "category": "Delivery & Growth",
       "summary": "Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.",
+      "cardSummary": "Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.",
       "assignedAgents": [
         "desktop-packaging-engineer",
         "game-launch-and-storefront-compliance-specialist",
@@ -1900,6 +2005,7 @@
       "name": "Release Notes",
       "category": "Delivery & Growth",
       "summary": "Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.",
+      "cardSummary": "Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.",
       "assignedAgents": [
         "comms-specialist",
         "documentation",
@@ -1915,6 +2021,7 @@
       "name": "Replay-Verified Ranked Leagues & Anti-Cheat Audit Trails",
       "category": "Quality & Security",
       "summary": "Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs.",
+      "cardSummary": "Build cheat-resistant ranked solo, multiplayer, AI agent leaderboards using headless replay verification, and HMAC match webhooks.",
       "assignedAgents": [
         "game-anti-cheat-and-replay-auditor",
         "game-economy-and-mcp-architect"
@@ -1932,6 +2039,7 @@
       "name": "Repo & Multi-Source Dataset Forging for Unsloth",
       "category": "Engineering & Integrations",
       "summary": "Compile repositories, git diffs, docs, diaries, and skill patches into redacted SFT/DPO/GRPO datasets, manage opt-in background capture, or export safe Colab/Kaggle notebooks.",
+      "cardSummary": "Compile repositories, git diffs, docs, diaries, skill patches into redacted SFT/DPO/GRPO datasets, and manage opt-in background capture.",
       "assignedAgents": [
         "dataset-curation-and-forge-engineer"
       ],
@@ -1945,6 +2053,7 @@
       "name": "Review Reception",
       "category": "Quality & Security",
       "summary": "Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions.",
+      "cardSummary": "Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions.",
       "assignedAgents": [
         "api",
         "backend",
@@ -1970,6 +2079,7 @@
       "name": "Review Request",
       "category": "Process & Swarm",
       "summary": "Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging.",
+      "cardSummary": "Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging.",
       "assignedAgents": [
         "api",
         "backend",
@@ -1986,6 +2096,7 @@
       "name": "Root Cause Debugging",
       "category": "Quality & Security",
       "summary": "Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests.",
+      "cardSummary": "Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests.",
       "assignedAgents": [
         "api",
         "backend",
@@ -2009,6 +2120,7 @@
       "name": "Runtime Verification",
       "category": "Quality & Security",
       "summary": "Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.",
+      "cardSummary": "Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.",
       "assignedAgents": [
         "harness-reliability-and-recovery-engineer"
       ],
@@ -2026,6 +2138,7 @@
       "name": "Security and Hardening",
       "category": "Quality & Security",
       "summary": "Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases.",
+      "cardSummary": "Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases.",
       "assignedAgents": [
         "adversarial-red-teamer",
         "adversarial-redteam-engineer",
@@ -2062,6 +2175,7 @@
       "name": "SEO Competitor Analysis",
       "category": "Delivery & Growth",
       "summary": "Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity.",
+      "cardSummary": "Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity.",
       "assignedAgents": [
         "ad-campaign-manager",
         "seo",
@@ -2077,6 +2191,7 @@
       "name": "Service Pattern",
       "category": "Engineering & Integrations",
       "summary": "Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability.",
+      "cardSummary": "Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability.",
       "assignedAgents": [
         "backend",
         "crm-integration-engineer",
@@ -2093,6 +2208,7 @@
       "name": "Skill Maintenance & Authoring",
       "category": "Engineering & Integrations",
       "summary": "Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy.",
+      "cardSummary": "Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy.",
       "assignedAgents": [
         "code-review",
         "documentation"
@@ -2107,6 +2223,7 @@
       "name": "SOC Alert Triage, IOC Defanging & Governed Case Response",
       "category": "Quality & Security",
       "summary": "Triage SIEM alerts across SOC1 and SOC2 tiers, extract and defang IOCs offline, issue user verification challenges, and gate EDR containment actions behind signed DecisionReceipts.",
+      "cardSummary": "Triage SIEM alerts across SOC1 and SOC2 tiers, extract and defang IOCs offline, and issue user verification challenges.",
       "assignedAgents": [
         "detection-engineering-architect",
         "soc-triage-and-cti-analyst"
@@ -2124,6 +2241,7 @@
       "name": "Solana fizzl-limits Policy v1/v2, Merkle Proofs & Squads v4 Audit",
       "category": "Quality & Security",
       "summary": "Read Solana fizzl-limits v1/v2 spending policies on-chain, verify PDA binding, Merkle seller proofs, mint owners, and Squads v4 upgrade posture directly from RPC.",
+      "cardSummary": "Read Solana fizzl-limits v1/v2 spending policies on-chain, verify PDA binding, Merkle seller proofs, and mint owners.",
       "assignedAgents": [
         "solana-onchain-policy-and-multisig-auditor"
       ],
@@ -2141,6 +2259,7 @@
       "name": "Source-Driven Development",
       "category": "Engineering & Integrations",
       "summary": "Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code.",
+      "cardSummary": "Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code.",
       "assignedAgents": [
         "accessibility",
         "api",
@@ -2160,6 +2279,7 @@
       "name": "Sprint Spec Linting",
       "category": "Engineering & Integrations",
       "summary": "Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity.",
+      "cardSummary": "Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity.",
       "assignedAgents": [
         "code-review",
         "open-standards-liaison",
@@ -2176,6 +2296,7 @@
       "name": "Sprint Decomposition",
       "category": "Engineering & Integrations",
       "summary": "Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments.",
+      "cardSummary": "Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments.",
       "assignedAgents": [
         "planning",
         "product",
@@ -2192,6 +2313,7 @@
       "name": "Sprint Gate Enforcement",
       "category": "Process & Swarm",
       "summary": "Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete.",
+      "cardSummary": "Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete.",
       "assignedAgents": [
         "planning",
         "sprint-gate-enforcer"
@@ -2206,6 +2328,7 @@
       "name": "Structured Data Analysis",
       "category": "Process & Swarm",
       "summary": "Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports.",
+      "cardSummary": "Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports.",
       "assignedAgents": [
         "data-pipeline-engineer",
         "database-administrator",
@@ -2223,6 +2346,7 @@
       "name": "Task Routing",
       "category": "Engineering & Integrations",
       "summary": "Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.",
+      "cardSummary": "Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.",
       "assignedAgents": [
         "lobby-dispatcher",
         "planning"
@@ -2237,6 +2361,7 @@
       "name": "Tauri Workbench UX, Exact-Tree Diff & Scoped Execution Ergonomics",
       "category": "Engineering & Integrations",
       "summary": "Build, audit, or verify the zero-CDN React 19 Desktop Workbench, strict CSP packaging, exact-tree hunk PR publication, unified MCP gateway, scoped PTY, and revocable companion grants.",
+      "cardSummary": "Build, audit, verify the zero-CDN React 19 Desktop Workbench, strict CSP packaging, exact-tree hunk PR publication, unified MCP gateway, and scoped PTY.",
       "assignedAgents": [
         "desktop-workbench-ux-architect"
       ],
@@ -2250,6 +2375,7 @@
       "name": "TDD Discipline",
       "category": "Quality & Security",
       "summary": "Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.",
+      "cardSummary": "Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.",
       "assignedAgents": [
         "api",
         "backend",
@@ -2271,6 +2397,7 @@
       "name": "Test Patterns",
       "category": "Engineering & Integrations",
       "summary": "Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards.",
+      "cardSummary": "Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards.",
       "assignedAgents": [
         "chaos-steward",
         "e2e-architect",
@@ -2289,6 +2416,7 @@
       "name": "Thread Workbench & Hosted Commerce MCP Apps",
       "category": "Engineering & Integrations",
       "summary": "Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery.",
+      "cardSummary": "Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery.",
       "assignedAgents": [
         "thread-workbench-and-commerce-mcp-engineer",
         "x402-merchant-and-marketplace-architect"
@@ -2306,6 +2434,7 @@
       "name": "Train",
       "category": "Process & Swarm",
       "summary": "Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent.",
+      "cardSummary": "Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent.",
       "assignedAgents": [],
       "relatedAgentRoles": [
         "domain-specialist",
@@ -2320,6 +2449,7 @@
       "name": "Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof & Hybrid PQ Receipts",
       "category": "Domain, Identity & Privacy",
       "summary": "Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts.",
+      "cardSummary": "Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts.",
       "assignedAgents": [
         "adversarial-red-teamer",
         "adversarial-redteam-engineer",
@@ -2346,6 +2476,7 @@
       "name": "Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine & Live Control Plane",
       "category": "Domain, Identity & Privacy",
       "summary": "Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls.",
+      "cardSummary": "Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls.",
       "assignedAgents": [
         "api",
         "backend",
@@ -2369,6 +2500,7 @@
       "name": "Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI & Supply-Chain Hardening",
       "category": "Domain, Identity & Privacy",
       "summary": "Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.",
+      "cardSummary": "Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.",
       "assignedAgents": [
         "agent-os-framework-integrator",
         "api",
@@ -2392,6 +2524,7 @@
       "name": "Unsloth/ROCm QLoRA, GRPO & SelfForge Zero-Regression Promotion",
       "category": "Quality & Security",
       "summary": "Configure MoE-safe LoRA/QLoRA/DPO/GRPO jobs, audit training dependency licenses, supervise local GPU training runs, or execute receipt-bound SelfForge model promotions and rollbacks.",
+      "cardSummary": "Configure MoE-safe LoRA/QLoRA/DPO/GRPO jobs, audit training dependency licenses, and supervise local GPU training runs.",
       "assignedAgents": [
         "local-llm-finetuning-and-eval-specialist"
       ],
@@ -2405,6 +2538,7 @@
       "name": "Verifiable Operator Decision Hooks & Receipts",
       "category": "Quality & Security",
       "summary": "Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.",
+      "cardSummary": "Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.",
       "assignedAgents": [
         "backend",
         "commerce-payments",
@@ -2433,6 +2567,7 @@
       "name": "Verification Gate",
       "category": "Quality & Security",
       "summary": "Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete.",
+      "cardSummary": "Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete.",
       "assignedAgents": [
         "harness-optimization-engineer",
         "runtime-adapter",
@@ -2464,6 +2599,7 @@
       "name": "Dependency Vulnerability Auditing",
       "category": "Quality & Security",
       "summary": "Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades.",
+      "cardSummary": "Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades.",
       "assignedAgents": [
         "concordium-contract-auditor",
         "crypto-asset-discovery-auditor",
@@ -2483,6 +2619,7 @@
       "name": "WalletConnect CAIP-397 & Multi-Chain Agent Wallets",
       "category": "Domain, Identity & Privacy",
       "summary": "Connect WalletConnect CAIP-397 and multi-chain EVM/Solana/Concordium wallets to an Agent ID with spend locks, 5-minute async approval, and freeze/revoke/drain controls.",
+      "cardSummary": "Connect WalletConnect CAIP-397 and multi-chain EVM/Solana/Concordium wallets to an Agent ID with spend locks and 5-minute async approval.",
       "assignedAgents": [
         "personal-agent-commerce-engineer",
         "thread-workbench-and-commerce-mcp-engineer",
@@ -2501,6 +2638,7 @@
       "name": "Workload Authorization Grant (WAG) & Deterministic Multi-Pass Security Auditing",
       "category": "Quality & Security",
       "summary": "Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors.",
+      "cardSummary": "Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors.",
       "assignedAgents": [
         "backend",
         "code-audit-falsifier",
@@ -2528,6 +2666,7 @@
       "name": "x402 Concordium Commerce & HTTP Proofs",
       "category": "Engineering & Integrations",
       "summary": "Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows.",
+      "cardSummary": "Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows.",
       "assignedAgents": [
         "backend",
         "commerce-payments",
@@ -2552,6 +2691,7 @@
       "name": "x402 Cross-Chain Buyer Proofs & EU VoP",
       "category": "Domain, Identity & Privacy",
       "summary": "Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards.",
+      "cardSummary": "Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards.",
       "assignedAgents": [
         "commerce-payments",
         "concordium-pll-and-x402-engineer",
@@ -2570,6 +2710,7 @@
       "name": "x402 Delivery Recovery, Multi-Runner Safety & Crash Reconciliation",
       "category": "Quality & Security",
       "summary": "Implement or audit paid-but-undelivered x402 recovery, publish-before-commit storage, atomic SQLite boundaries, expired-hold retry, and rollback mirrors.",
+      "cardSummary": "Implement or audit paid-but-undelivered x402 recovery, publish-before-commit storage, atomic SQLite boundaries, expired-hold retry, and rollback mirrors.",
       "assignedAgents": [
         "hosted-treasury-and-payout-security-engineer",
         "spend-control-and-order-engine-architect",
@@ -2588,6 +2729,7 @@
       "name": "x402 Service Merchant & Multi-Chain Marketplace",
       "category": "Domain, Identity & Privacy",
       "summary": "Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), on-chain settlement verification, pending recovery, and Avatar Studio.",
+      "cardSummary": "Build, publish, verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), and on-chain settlement verification.",
       "assignedAgents": [
         "thread-workbench-and-commerce-mcp-engineer",
         "x402-delivery-recovery-and-lifecycle-auditor",

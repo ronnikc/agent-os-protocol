@@ -14,6 +14,21 @@ export interface DesktopExecution {
     execute: (prompt: string, signal: AbortSignal, service: boolean) => Promise<{ content: string }>;
   }>;
   refuseUnpaired?: () => boolean;
+  /** Phase 45 (T14): Agent SRE + monotonic policy gate executed before running local Desktop work. */
+  authorizeExecution?: (input: {
+    action: string;
+    actionKind: 'dispatch' | 'mutate' | 'read';
+    phase?: 'new' | 'queued' | 'in_flight';
+    executionRef?: string;
+  }) => { allowed: boolean; status: number; code?: string; reason: string };
+  /** Phase 45 (T14): Trusted execution outcome reporter feeding real Desktop outcomes into Agent SRE SLIs. */
+  recordTrustedOutcome?: (input: {
+    sli: 'tool_stability' | 'verifier_pass_rate';
+    good: boolean;
+    source: 'trusted_executor';
+    executionRef: string;
+    note?: string;
+  }) => void;
 }
 
 export function readState<T>(path: string, initial: T): T {
@@ -99,6 +114,17 @@ export function binding(dir: string, agentId: string, deps: DesktopExecution) {
 
 export async function executeDesktop(dir: string, deps: DesktopExecution, id: string, agentId: string,
   revision: string, prompt: string, service: boolean) {
+  if (deps.authorizeExecution) {
+    const gate = deps.authorizeExecution({
+      action: service ? `desktop.service.run:${id}` : `desktop.job.run:${id}`,
+      actionKind: 'dispatch',
+      phase: 'new',
+      executionRef: `desktop-exec:${id}:${agentId}`,
+    });
+    if (!gate.allowed) {
+      throw new Error(`${gate.code ?? 'SRE_CAPABILITY_BLOCKED'}: ${gate.reason}`);
+    }
+  }
   const key = join(dir, id);
   const current = binding(dir, agentId, deps);
   if (!current || current.revision !== revision || paused(dir) || running.has(key)) throw new Error('Run unavailable');
@@ -122,7 +148,23 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
     }
     signal.throwIfAborted();
     if (!content.trim() || paused(dir) || binding(dir, agentId, deps)?.revision !== revision) throw new Error('Run invalidated');
+    deps.recordTrustedOutcome?.({
+      sli: 'tool_stability',
+      good: true,
+      source: 'trusted_executor',
+      executionRef: `desktop-exec:${id}:${agentId}`,
+      note: `Desktop ${service ? 'service' : 'job'} ${id} completed cleanly.`,
+    });
     return { content, source };
+  } catch (err) {
+    deps.recordTrustedOutcome?.({
+      sli: 'tool_stability',
+      good: false,
+      source: 'trusted_executor',
+      executionRef: `desktop-exec:${id}:${agentId}`,
+      note: `Desktop ${service ? 'service' : 'job'} ${id} failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    throw err;
   } finally {
     running.delete(key);
   }

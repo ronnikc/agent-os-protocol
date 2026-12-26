@@ -16,8 +16,10 @@
  * can send a provider key applies one SSRF rule.
  */
 
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 
 export const XAI_OFFICIAL_ORIGIN = 'https://api.x.ai' as const;
 export const XAI_OFFICIAL_HOST = 'api.x.ai' as const;
@@ -232,8 +234,13 @@ export function isNonPublicEndpointHost(host: string): boolean {
   return false;
 }
 
+export interface ResolvedPublicAddress {
+  address: string;
+  family: 4 | 6;
+}
+
 export type XaiBaseUrlCheck =
-  | { ok: true; baseUrl: string; official: boolean; host: string }
+  | { ok: true; baseUrl: string; official: boolean; host: string; resolvedAddresses?: ResolvedPublicAddress[] }
   | { ok: false; code: typeof XAI_BASE_URL_REFUSED_CODE; reason: string };
 
 function truthyEnv(v: string | undefined): boolean {
@@ -307,12 +314,16 @@ export async function resolveXaiBaseUrlSafely(
   if (!Array.isArray(addrs) || addrs.length === 0) {
     return refuse(`xAI custom base URL host ${checked.host} resolved to no addresses.`);
   }
+  const validated: ResolvedPublicAddress[] = [];
   for (const a of addrs) {
-    if (classifyEndpointIp(String(a?.address ?? '')) !== 'public') {
+    const addr = String(a?.address ?? '');
+    if (classifyEndpointIp(addr) !== 'public') {
       return refuse(`xAI custom base URL host ${checked.host} resolves to a non-public address.`);
     }
+    const fam = isIP(addr);
+    if (fam === 4 || fam === 6) validated.push({ address: addr, family: fam });
   }
-  return checked;
+  return { ...checked, resolvedAddresses: validated };
 }
 
 /**
@@ -325,7 +336,7 @@ export function isXaiProviderId(providerId: string): boolean {
 }
 
 export type MetaMuseBaseUrlCheck =
-  | { ok: true; baseUrl: string; official: boolean; host: string }
+  | { ok: true; baseUrl: string; official: boolean; host: string; resolvedAddresses?: ResolvedPublicAddress[] }
   | { ok: false; code: typeof META_BASE_URL_REFUSED_CODE; reason: string };
 
 function refuseMeta(reason: string): MetaMuseBaseUrlCheck {
@@ -389,12 +400,135 @@ export async function resolveMetaMuseBaseUrlSafely(
   if (!Array.isArray(addrs) || addrs.length === 0) {
     return refuseMeta(`Meta Muse custom base URL host ${checked.host} resolved to no addresses.`);
   }
+  const validated: ResolvedPublicAddress[] = [];
   for (const a of addrs) {
-    if (classifyEndpointIp(String(a?.address ?? '')) !== 'public') {
+    const addr = String(a?.address ?? '');
+    if (classifyEndpointIp(addr) !== 'public') {
       return refuseMeta(`Meta Muse custom base URL host ${checked.host} resolves to a non-public address.`);
     }
+    const fam = isIP(addr);
+    if (fam === 4 || fam === 6) validated.push({ address: addr, family: fam });
   }
-  return checked;
+  return { ...checked, resolvedAddresses: validated };
+}
+
+/**
+ * Creates a `fetch`-compatible HTTPS requester whose connect-time socket `lookup` is strictly
+ * pinned to the pre-validated public IP address(es) for `pinned.hostname` — preventing DNS
+ * rebinding TOCTOU between resolution and TCP/TLS connect while preserving TLS SNI + certificate
+ * verification (`servername: pinned.hostname`, `rejectUnauthorized: true`) and denying redirects.
+ */
+export function createPinnedHttpsFetch(pinned: {
+  hostname: string;
+  addresses: readonly ResolvedPublicAddress[];
+}): typeof fetch {
+  const expectedHost = normalizeEndpointHostname(pinned.hostname);
+  if (!expectedHost || pinned.addresses.length === 0) {
+    throw new Error('createPinnedHttpsFetch requires a non-empty hostname and at least one validated public IP.');
+  }
+  for (const a of pinned.addresses) {
+    if (classifyEndpointIp(a.address) !== 'public') {
+      throw new Error(`Refusing to pin non-public IP address ${a.address}.`);
+    }
+  }
+  const primary = pinned.addresses[0]!;
+  const pinnedLookup: LookupFunction = (hostname, opts, cb) => {
+    const reqHost = normalizeEndpointHostname(hostname);
+    if (reqHost !== expectedHost) {
+      cb(new Error(`Pinned fetch host mismatch: expected "${expectedHost}", got "${reqHost}".`), '', 4);
+      return;
+    }
+    if (opts && typeof opts === 'object' && opts.all) {
+      cb(
+        null,
+        pinned.addresses.map((a) => ({ address: a.address, family: a.family })),
+      );
+      return;
+    }
+    cb(null, primary.address, primary.family);
+  };
+
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const u = new URL(urlStr);
+    if (u.protocol !== 'https:') {
+      throw new TypeError(`Pinned HTTPS fetch refused non-https protocol: ${u.protocol}`);
+    }
+    if (normalizeEndpointHostname(u.hostname) !== expectedHost) {
+      throw new TypeError(`Pinned HTTPS fetch host mismatch: expected "${expectedHost}", got "${u.hostname}".`);
+    }
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const outHeaders: Record<string, string> = {};
+    if (init?.headers) {
+      const h = new Headers(init.headers);
+      h.forEach((v, k) => {
+        outHeaders[k] = v;
+      });
+    }
+    let bodyBuf: Buffer | undefined;
+    if (typeof init?.body === 'string') bodyBuf = Buffer.from(init.body, 'utf8');
+    else if (init?.body instanceof Uint8Array) bodyBuf = Buffer.from(init.body);
+    else if (init?.body instanceof ArrayBuffer) bodyBuf = Buffer.from(init.body);
+    if (bodyBuf && !Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+      outHeaders['content-length'] = String(bodyBuf.byteLength);
+    }
+
+    return await new Promise<Response>((resolveRes, rejectRes) => {
+      const req = httpsRequest(
+        {
+          protocol: 'https:',
+          hostname: expectedHost,
+          port: u.port ? Number(u.port) : 443,
+          path: `${u.pathname}${u.search}`,
+          method,
+          headers: outHeaders,
+          // Disable https.globalAgent socket pooling so every request dials through pinnedLookup
+          // and cannot reuse an unpinned keep-alive socket across DNS rotations.
+          agent: false,
+          lookup: pinnedLookup,
+          servername: expectedHost,
+          rejectUnauthorized: true,
+        },
+        (res) => {
+          const status = res.statusCode ?? 500;
+          if (status >= 300 && status < 400) {
+            res.resume();
+            rejectRes(new TypeError(`Redirect refused by pinned HTTPS fetch (HTTP ${status}).`));
+            return;
+          }
+          const respHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (Array.isArray(v)) {
+              for (const item of v) respHeaders.append(k, item);
+            } else if (typeof v === 'string') {
+              respHeaders.set(k, v);
+            }
+          }
+          const webBody = Readable.toWeb(res) as ReadableStream<Uint8Array>;
+          resolveRes(new Response(webBody, { status, statusText: res.statusMessage ?? '', headers: respHeaders }));
+        },
+      );
+      const onAbort = () => {
+        const err = init?.signal?.reason instanceof Error ? init.signal.reason : new DOMException('Aborted', 'AbortError');
+        req.destroy(err);
+        rejectRes(err);
+      };
+      if (init?.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      init?.signal?.addEventListener('abort', onAbort, { once: true });
+      req.on('error', (err) => {
+        init?.signal?.removeEventListener('abort', onAbort);
+        rejectRes(err);
+      });
+      req.on('close', () => {
+        init?.signal?.removeEventListener('abort', onAbort);
+      });
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+    });
+  }) as typeof fetch;
 }
 
 /**

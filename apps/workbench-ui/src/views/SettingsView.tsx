@@ -15,6 +15,7 @@ import { nativeDesktop } from '../lib/native-desktop';
 import { useState } from 'react';
 import { Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { DesktopPreferences, DesktopWorkspaceId } from '../api';
+import { HarnessMigratePanel } from './HarnessMigratePanel';
 
 export interface SettingsViewProps {
   preferences: DesktopPreferences;
@@ -219,6 +220,8 @@ export function SettingsView({
           </p>
         )}
       </section>
+
+      <HarnessMigratePanel />
     </div>
   );
 }

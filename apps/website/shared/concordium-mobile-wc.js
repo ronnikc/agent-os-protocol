@@ -227,8 +227,22 @@ function retire(topic) {
 function watchSessions(client) {
   if (monitored.has(client)) return;
   monitored.add(client);
-  for (const event of ['session_delete', 'session_expire', 'session_update', 'session_event']) {
+  for (const event of ['session_delete', 'session_expire']) {
     client.on(event, ({ topic }) => retire(topic));
+  }
+  for (const event of ['session_update', 'session_event']) {
+    client.on(event, ({ topic }) => {
+      // Account or chain changed inside the live mobile session: drop cached binding so the next
+      // call re-reads the updated live account rather than permanently retiring the topic.
+      if (active?.session.topic === topic) active = null;
+      if (typeof window !== 'undefined') {
+        try {
+          window.dispatchEvent(new CustomEvent('wallet-account-changed', {
+            detail: { family: 'concordium', transport: 'walletconnect', topic },
+          }));
+        } catch {}
+      }
+    });
   }
 }
 
