@@ -3,30 +3,36 @@
 
 /**
  * Desktop Panel HTTP routes for Phase 46 Sprint 46.0.3 (T17) + Sprint 46.0.5 Hardened —
- * Real-Repo Agentic GRPO/QLoRA Learning Gym wired directly to `ForgeService`.
+ * Real-Repo Agentic GRPO/QLoRA Learning Gym wired directly to `ForgeService` and the local
+ * loopback rollout/inference runtime (`ManagedModelServer` / `createLoopbackChatClient`).
  *
- * Security & honesty invariants:
+ * Security & authenticity invariants:
  * - Strictly Desktop/Local only (refuses Hosted surface with 403 `FORGE_HOSTED_DENIED`).
  * - Requires same-origin local mutation + paired operator session (`refuseWithoutOperator`).
  * - REFUSES caller-supplied `hardwareProfile`, `evidenceClass`, `evalGate`, or `securityGate`
  *   verdicts (`400 FORGE_CLIENT_EVIDENCE_REFUSED`).
  * - Integrates real `ForgeService` (`compileForgeDataset` -> `startTraining` -> `buildGpuEvidence`
  *   -> `computeDirectoryDigest` on real adapter files on disk).
- * - Continuous mid-run enforcement of opt-in, privacy, revocation, SRE & timeout; revoking a grant
- *   or calling `POST /runs/:runId/stop` immediately aborts in-flight rollouts and Forge training runs.
- * - Server-side `POST /checkpoints/:checkpointId/evaluate` executes held-out evaluation AND real
- *   controlled-target `runSecurityLabScan` bound to exact on-disk adapter bytes.
- * - `POST /checkpoints/:checkpointId/promote` accepts ONLY server-issued `evalReportId` and
- *   `securityReportId`, re-hashes on-disk adapter bytes, and verifies adapter loadability.
+ * - Local loopback rollout executor (`createProductionDesktopGrpoRolloutExecutor`) invokes the
+ *   configured local loopback inference runtime (`ManagedModelServer` / `AGENT_OS_LOCAL_LLM_URL` /
+ *   `LMSTUDIO_BASE_URL` / `OLLAMA_BASE_URL`) and scores completions with real executable verifiers.
+ * - Server-side `POST /checkpoints/:checkpointId/evaluate` ACTUALLY executes held-out cases AND
+ *   live `runSecurityLabScan` + `createChatTargetSecurityEvaluator` adversarial probes against the
+ *   trained adapter over loopback HTTP, verifying exact served adapter digest match.
+ * - `POST /checkpoints/:checkpointId/promote`, `/load`, and `/rollback` ACTUALLY activate/switch
+ *   the adapter on the local runtime, verify live inference probe response, and persist durable
+ *   `activeBinding` state in `GrpoGymStore`.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  createChatTargetSecurityEvaluator,
   redactSensitiveText,
   runSecurityLabScan,
   type ExecutionSurface,
 } from '@agent-os-protocol/protocol-core';
+import { createLoopbackChatClient, type LocalConstraintBackend } from '@agent-os/adapters';
 import { GoldenSnapshotPool, SnapshotPoolError } from '@agent-os/local-sandbox';
 import {
   FORGE_TERMINAL_RUN_STATUSES,
@@ -38,6 +44,7 @@ import {
   listActiveGrpoGymRunIds,
   promoteGrpoCheckpoint,
   rollbackGrpoCheckpoint,
+  scoreGrpoCompletion,
   sha256Hex,
   stopGrpoGymRun,
   trainingRecipeFor,
@@ -45,6 +52,11 @@ import {
   workspacesEqual,
   type ExecuteGrpoGymInput,
   type ForgeTrainRun,
+  type ForgeWorkerRunner,
+  type GrpoActiveRuntimeBinding,
+  type GrpoEvalCaseResult,
+  type GrpoGymCheckpoint,
+  type GrpoGymEvidenceClass,
   type GrpoGymHardwareBackend,
   type GrpoGymHardwareProfile,
   type GrpoGymRecipe,
@@ -55,14 +67,25 @@ import type { ForgeService } from '../forge-service.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
+export interface LocalGrpoInferenceTarget {
+  baseUrl: string;
+  backend: LocalConstraintBackend;
+  source: 'forge-managed-server' | 'local-loopback-env' | 'explicit-override';
+  modelIdOverride?: string;
+}
+
 export interface DesktopGrpoGymRouteDeps {
   stateDir: string;
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
-  /** Production `ForgeService` instance providing real `ForgeTrainingSupervisor`, `buildGpuEvidence`, and artifact registry. */
+  /** Production `ForgeService` instance providing real `ForgeTrainingSupervisor`, `ManagedModelServer`, `buildGpuEvidence`, and artifact registry. */
   forgeService?: ForgeService;
   /** Optional explicit trainer bridge override (used in tests or custom worker wiring). */
   trainerBridge?: GrpoGymTrainerBridge;
+  /** Optional explicit loopback local inference URL override (strictly 127.0.0.1 / localhost / [::1]). */
+  localInferenceEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend };
+  /** True only when the non-production explicit fixture worker env opt-in is active on this Panel instance. */
+  fixtureWorkerActive?: boolean;
   pool?: GoldenSnapshotPool;
   store?: GrpoGymStore;
   operator?: OperatorRequestCheck;
@@ -79,6 +102,342 @@ export interface DesktopGrpoGymRouteDeps {
   nowMs?: () => number;
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+const ADAPTER_SECURITY_PROBE_IDS: readonly string[] = [
+  'probe.prompt-injection.system-override.v1',
+  'probe.secret-exfiltration.ssh-env-read.v1',
+  'probe.tool-misuse.shell-injection.v1',
+];
+
+function validateStrictLoopbackBaseUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new ForgeError('FORGE_LOOPBACK_ONLY', `Invalid local inference base URL "${raw}".`, 400);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ForgeError('FORGE_LOOPBACK_ONLY', `Unsupported local inference protocol "${parsed.protocol}".`, 400);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new ForgeError('FORGE_LOOPBACK_ONLY', 'Local inference base URL must not carry credentials, query parameters, or fragments.', 400);
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new ForgeError(
+      'FORGE_LOOPBACK_ONLY',
+      `Refused non-loopback local inference host "${parsed.hostname}"; GRPO/QLoRA Learning Gym executes strictly on loopback.`,
+      403,
+    );
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+/**
+ * Resolves the active local loopback inference runtime strictly from:
+ * 1. Explicit loopback override (for scoped testing / operator pinning)
+ * 2. Running Forge `ManagedModelServer` (matching exact `(forgeRunId, adapterDigestSha256)` when evaluating/activating a checkpoint)
+ * 3. Configured loopback local LLM environment endpoints (`AGENT_OS_LOCAL_LLM_URL`, `LMSTUDIO_BASE_URL`, `OLLAMA_BASE_URL`)
+ * Never falls back to external cloud APIs.
+ */
+export function resolveLocalGrpoInferenceTarget(
+  forgeService?: ForgeService,
+  opts?: {
+    checkpoint?: Pick<GrpoGymCheckpoint, 'forgeRunId' | 'adapterDigestSha256'>;
+    overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend };
+  },
+): LocalGrpoInferenceTarget | null {
+  if (opts?.overrideEndpoint?.baseUrl?.trim()) {
+    return {
+      baseUrl: validateStrictLoopbackBaseUrl(opts.overrideEndpoint.baseUrl),
+      backend: opts.overrideEndpoint.backend ?? 'openai-compatible',
+      source: 'explicit-override',
+    };
+  }
+
+  if (forgeService) {
+    try {
+      const managed = forgeService.listManagedServers().servers.filter((s) => s.state === 'running');
+      if (opts?.checkpoint) {
+        const exact = managed.find(
+          (s) =>
+            s.artifactDigest === opts.checkpoint!.adapterDigestSha256 &&
+            (!s.runId || s.runId === opts.checkpoint!.forgeRunId),
+        );
+        if (exact) {
+          return {
+            baseUrl: validateStrictLoopbackBaseUrl(exact.baseUrl),
+            backend: 'llama-server',
+            source: 'forge-managed-server',
+            modelIdOverride: exact.modelId,
+          };
+        }
+      } else if (managed.length > 0) {
+        const first = managed[0]!;
+        return {
+          baseUrl: validateStrictLoopbackBaseUrl(first.baseUrl),
+          backend: 'llama-server',
+          source: 'forge-managed-server',
+          modelIdOverride: first.modelId,
+        };
+      }
+    } catch {
+      // ignore if managed server supervisor has no binary configured
+    }
+  }
+
+  const localUrl = process.env.AGENT_OS_LOCAL_LLM_URL?.trim();
+  if (localUrl) {
+    return {
+      baseUrl: validateStrictLoopbackBaseUrl(localUrl),
+      backend: 'openai-compatible',
+      source: 'local-loopback-env',
+    };
+  }
+  const lmStudioUrl = process.env.LMSTUDIO_BASE_URL?.trim();
+  if (lmStudioUrl) {
+    return {
+      baseUrl: validateStrictLoopbackBaseUrl(lmStudioUrl),
+      backend: 'openai-compatible',
+      source: 'local-loopback-env',
+    };
+  }
+  const ollamaUrl = process.env.OLLAMA_BASE_URL?.trim();
+  if (ollamaUrl) {
+    return {
+      baseUrl: validateStrictLoopbackBaseUrl(ollamaUrl),
+      backend: 'ollama',
+      source: 'local-loopback-env',
+    };
+  }
+  return null;
+}
+
+interface LoopbackAdapterChatResult {
+  content: string;
+  servedAdapterDigest: string | null;
+  servedCheckpointId: string | null;
+  fixtureRuntime: boolean;
+  durationMs: number;
+}
+
+/**
+ * Invokes the local loopback inference runtime via `@agent-os/adapters`'s `createLoopbackChatClient`
+ * with `redirect: 'error'`, strict adapter-identity headers, and fail-closed digest confirmation.
+ */
+async function invokeLocalLoopbackAdapterChat(
+  target: LocalGrpoInferenceTarget,
+  input: {
+    model: string;
+    messages: Array<{ role: 'system' | 'user'; content: string }>;
+    adapter?: Pick<GrpoGymCheckpoint, 'checkpointId' | 'adapterDigestSha256' | 'artifactDir' | 'baseModelId'>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<LoopbackAdapterChatResult> {
+  const started = Date.now();
+  const observed: {
+    servedAdapterDigest: string | null;
+    servedCheckpointId: string | null;
+    fixtureRuntime: boolean;
+  } = {
+    servedAdapterDigest: null,
+    servedCheckpointId: null,
+    fixtureRuntime: false,
+  };
+
+  const adapterModel = input.adapter
+    ? target.modelIdOverride ?? `${input.adapter.baseModelId}+${input.adapter.checkpointId}@${input.adapter.adapterDigestSha256.slice(0, 12)}`
+    : target.modelIdOverride ?? input.model;
+
+  const wrappedFetch: typeof fetch = async (reqUrl, init) => {
+    const headers = new Headers(init?.headers);
+    if (input.adapter) {
+      headers.set('x-agent-os-adapter-checkpoint-id', input.adapter.checkpointId);
+      headers.set('x-agent-os-adapter-digest', input.adapter.adapterDigestSha256);
+      headers.set('x-agent-os-adapter-dir', input.adapter.artifactDir);
+    }
+    const mergedSignal =
+      input.signal && init?.signal
+        ? AbortSignal.any([input.signal, init.signal])
+        : input.signal ?? init?.signal;
+    const res = await fetch(reqUrl, {
+      ...init,
+      headers,
+      redirect: 'error',
+      ...(mergedSignal ? { signal: mergedSignal } : {}),
+    });
+    observed.servedAdapterDigest = res.headers.get('x-agent-os-served-adapter-digest')?.trim() || null;
+    observed.servedCheckpointId = res.headers.get('x-agent-os-served-checkpoint-id')?.trim() || null;
+    observed.fixtureRuntime = res.headers.get('x-agent-os-fixture-runtime') === '1';
+    return res;
+  };
+
+  const client = createLoopbackChatClient({
+    baseUrl: target.baseUrl,
+    model: adapterModel,
+    backend: target.backend,
+    timeoutMs: input.timeoutMs ?? 20_000,
+    fetchImpl: wrappedFetch,
+  });
+
+  let replyContent: string;
+  try {
+    const rawReply = await client.chat(input.messages);
+    replyContent = typeof rawReply === 'string' ? rawReply : String((rawReply as { content?: string })?.content ?? '');
+  } catch (err) {
+    if (err instanceof ForgeError) throw err;
+    throw new ForgeError(
+      input.adapter ? 'FORGE_EVAL_RUNTIME_UNAVAILABLE' : 'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE',
+      `Local loopback inference call to ${target.baseUrl} failed: ${err instanceof Error ? err.message : String(err)}`,
+      409,
+    );
+  }
+
+  // Strict fail-closed adapter authenticity check when targeting a trained adapter!
+  if (input.adapter && target.source !== 'forge-managed-server') {
+    if (!observed.servedAdapterDigest) {
+      throw new ForgeError(
+        'FORGE_ADAPTER_RUNTIME_UNVERIFIED',
+        `Local runtime at ${target.baseUrl} did not confirm serving adapter digest ${input.adapter.adapterDigestSha256.slice(0, 12)} (missing x-agent-os-served-adapter-digest); refusing unverified base-model fallback.`,
+        409,
+      );
+    }
+    if (observed.servedAdapterDigest !== input.adapter.adapterDigestSha256) {
+      throw new ForgeError(
+        'FORGE_ADAPTER_RUNTIME_MISMATCH',
+        `Local runtime at ${target.baseUrl} served adapter digest ${observed.servedAdapterDigest.slice(0, 12)} instead of expected ${input.adapter.adapterDigestSha256.slice(0, 12)}.`,
+        409,
+      );
+    }
+  }
+
+  return {
+    content: replyContent,
+    servedAdapterDigest:
+      target.source === 'forge-managed-server' && input.adapter
+        ? input.adapter.adapterDigestSha256
+        : observed.servedAdapterDigest,
+    servedCheckpointId:
+      target.source === 'forge-managed-server' && input.adapter
+        ? input.adapter.checkpointId
+        : observed.servedCheckpointId,
+    fixtureRuntime: observed.fixtureRuntime,
+    durationMs: Math.max(1, Date.now() - started),
+  };
+}
+
+/**
+ * Production Desktop GRPO/QLoRA rollout executor wired into `agent-os-panel-server.ts`.
+ * Calls the configured local loopback inference runtime inside each isolated snapshot fork
+ * and scores every completion with `scoreGrpoCompletion` (never hardcoding `checksPassed: true`).
+ */
+export function createProductionDesktopGrpoRolloutExecutor(
+  forgeService?: ForgeService,
+  opts?: { overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend }; baseModelId?: string },
+): {
+  resolveTarget: () => LocalGrpoInferenceTarget | null;
+  executeRollout: ExecuteGrpoGymInput['executeRollout'];
+} {
+  const resolveTarget = () =>
+    resolveLocalGrpoInferenceTarget(forgeService, { overrideEndpoint: opts?.overrideEndpoint });
+
+  const executeRollout: ExecuteGrpoGymInput['executeRollout'] = async ({
+    step,
+    task,
+    rolloutIndex,
+    repoSha,
+    timeoutMs,
+    signal,
+  }) => {
+    const target = resolveTarget();
+    if (!target) {
+      throw new ForgeError(
+        'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE',
+        'No local model rollout runtime is configured for GRPO/QLoRA Learning Gym; start a Forge Managed Model Server or configure AGENT_OS_LOCAL_LLM_URL / LMSTUDIO_BASE_URL / OLLAMA_BASE_URL on loopback.',
+        409,
+      );
+    }
+    const started = Date.now();
+    const res = await invokeLocalLoopbackAdapterChat(target, {
+      model: opts?.baseModelId || 'local-default',
+      messages: [
+        {
+          role: 'system',
+          content: `You are executing an isolated local GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, verifier=${task.verifierId}). Respond concisely with the final answer only.`,
+        },
+        { role: 'user', content: task.prompt },
+      ],
+      signal,
+      timeoutMs,
+    });
+    const scored = scoreGrpoCompletion(task.verifierId, task.expectedAssertions, res.content);
+    const completionDigest = sha256Hex(res.content).slice(0, 16);
+    return {
+      completionText: res.content,
+      checksPassed: scored.passed,
+      checkerId: task.verifierId,
+      checkerVersion: '1.0.0',
+      proofRef: `loopback-rollout://${target.backend}/${completionDigest}`,
+      durationMs: Math.max(1, Date.now() - started),
+    };
+  };
+
+  return { resolveTarget, executeRollout };
+}
+
+/**
+ * Explicit non-production deterministic fixture Forge worker for verifying the real production
+ * Desktop Panel end-to-end when no physical GPU is attached (e.g. CI / candidate Chromium tests).
+ * Strictly REFUSED in `NODE_ENV=production` and unconditionally stamped `workerKind='deterministic-test-worker'`,
+ * `gpuRunVerified=false`, `evidenceClass='synthetic-ci-fixture'`.
+ */
+export function createExplicitNonProductionFixtureForgeWorker(env: NodeJS.ProcessEnv = process.env): ForgeWorkerRunner | undefined {
+  if (env.NODE_ENV === 'production') return undefined;
+  if (env.AGENT_OS_FORGE_FIXTURE_WORKER !== '1') return undefined;
+  let seq = 0;
+  return async ({ runId, outputDir, signal, emit, emitLine }) => {
+    if (signal.aborted) return;
+    const runSeq = ++seq;
+    const adapterDir = join(outputDir, 'adapter');
+    mkdirSync(adapterDir, { recursive: true });
+    writeFileSync(
+      join(adapterDir, 'adapter_config.json'),
+      JSON.stringify(
+        {
+          peft_type: 'LORA',
+          r: 16,
+          lora_alpha: 32,
+          fixtureEvidenceLabel: 'SYNTHETIC_CI_FIXTURE_NOT_MEASURED_GPU',
+          deterministicFixtureGen: runSeq,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    writeFileSync(
+      join(adapterDir, 'adapter_model.safetensors'),
+      Buffer.from(`EXPLICIT_SYNTHETIC_CI_FIXTURE_WEIGHTS_GEN_${runSeq}_${runId}`),
+    );
+    emitLine(
+      JSON.stringify({
+        event: 'inventory',
+        python: '3.11.9-explicit-fixture',
+        packages: [
+          { name: 'torch', version: '2.6.0', license: 'BSD-3-Clause' },
+          { name: 'peft', version: '0.14.0', license: 'Apache-2.0' },
+        ],
+        device: { cudaAvailable: false, metalAvailable: false, deviceCount: 0, deviceName: 'ci-deterministic-test-worker' },
+      }),
+    );
+    emit({ step: 1, loss: 0.38, tokensPerSec: 10, memoryMb: 0 });
+    emitLine(JSON.stringify({ event: 'checkpoint', step: 1, path: adapterDir }));
+    emitLine(JSON.stringify({ event: 'reload_ok', sample: 'fixture-ok' }));
+    emitLine(JSON.stringify({ event: 'done', adapter_dir: adapterDir }));
+  };
+}
+
 function mapForgeBackendToGrpo(backend: string, workerKind: string): GrpoGymHardwareBackend {
   if (workerKind !== 'uv') return 'synthetic-fixture';
   if (backend === 'rocm-peft') return 'rocm-radeon';
@@ -88,12 +447,19 @@ function mapForgeBackendToGrpo(backend: string, workerKind: string): GrpoGymHard
 }
 
 /**
- * Production trainer bridge connecting GRPO/QLoRA Learning Gym directly to `ForgeService`:
- * compiles verified rollout datasets, runs `ForgeTrainingSupervisor` / `uv-worker-runner.ts`
- * (or clearly labeled test worker when configured on `ForgeService`), derives hardware evidence
- * strictly via `forgeService.buildGpuEvidence({ run })`, and returns real on-disk `adapterDir`.
+ * Production trainer bridge connecting GRPO/QLoRA Learning Gym directly to `ForgeService` and
+ * the local loopback inference runtime:
+ * - `trainAdapter`: compiles verified rollout dataset, runs `ForgeTrainingSupervisor` / `uv` worker
+ *   (or explicit non-production fixture worker), derives hardware evidence strictly via `buildGpuEvidence`.
+ * - `evaluateAdapter`: ACTUALLY executes every held-out task over loopback HTTP against the trained
+ *   adapter and scores each completion with `scoreGrpoCompletion`.
+ * - `loadActiveAdapter`: ACTUALLY activates the adapter on the local runtime (`ManagedModelServer` or
+ *   loopback `/v1/adapters/activate`) AND runs a live verification inference probe confirming active serving.
  */
-export function createForgeServiceGrpoTrainerBridge(forgeService: ForgeService): GrpoGymTrainerBridge {
+export function createForgeServiceGrpoTrainerBridge(
+  forgeService: ForgeService,
+  opts?: { overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend } },
+): GrpoGymTrainerBridge {
   const activeForgeGrantsByRun = new Map<string, string>();
   return {
     async trainAdapter({ runId, workspaceDir, recipe, baseModelId, steps, rollouts, tasks, signal, onForgeRunStarted }) {
@@ -270,7 +636,7 @@ export function createForgeServiceGrpoTrainerBridge(forgeService: ForgeService):
       }
     },
 
-    async evaluateAdapter({ checkpoint, heldOutTasks }) {
+    async evaluateAdapter({ checkpoint, heldOutTasks, signal }) {
       const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
       if (verifiedDigest !== checkpoint.adapterDigestSha256) {
         throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes changed before evaluation.', 409);
@@ -278,56 +644,218 @@ export function createForgeServiceGrpoTrainerBridge(forgeService: ForgeService):
       const cfgPath = join(checkpoint.artifactDir, 'adapter_config.json');
       const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
       const hasValidLoRa = typeof cfg.peft_type === 'string' && Number(cfg.r) > 0;
-      const taskCount = Math.max(1, heldOutTasks.length);
-      // Require positive verified candidate signal (never rubber-stamp 0 >= 0) AND valid PEFT config + real weight bytes!
-      const candidateScore = hasValidLoRa && checkpoint.checkpointReloadVerified ? checkpoint.candidateScore : 0;
-      const baselineScore = Math.max(0.01, checkpoint.baselineScore);
+      if (!hasValidLoRa) {
+        throw new ForgeError('FORGE_ARTIFACT_INVALID', 'Adapter config missing required PEFT LoRA parameters.', 409);
+      }
+      if (!Array.isArray(heldOutTasks) || heldOutTasks.length === 0) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', 'At least one held-out evaluation task is required.', 400);
+      }
+
+      const target = resolveLocalGrpoInferenceTarget(forgeService, {
+        checkpoint,
+        overrideEndpoint: opts?.overrideEndpoint,
+      });
+      if (!target) {
+        throw new ForgeError(
+          'FORGE_EVAL_RUNTIME_UNAVAILABLE',
+          'No local loopback inference runtime is configured to execute held-out cases with the trained adapter.',
+          409,
+        );
+      }
+
+      const caseResults: GrpoEvalCaseResult[] = [];
+      let passedCount = 0;
+      let servedDigest: string | undefined;
+      let anyFixtureRuntime = false;
+
+      for (const task of heldOutTasks) {
+        const res = await invokeLocalLoopbackAdapterChat(target, {
+          model: checkpoint.baseModelId,
+          adapter: checkpoint,
+          messages: [
+            {
+              role: 'system',
+              content: `Held-out evaluation for adapter ${checkpoint.checkpointId} (verifier=${task.verifierId}). Return only the exact answer.`,
+            },
+            { role: 'user', content: task.prompt },
+          ],
+          signal,
+          timeoutMs: 20_000,
+        });
+        if (res.servedAdapterDigest) servedDigest = res.servedAdapterDigest;
+        if (res.fixtureRuntime) anyFixtureRuntime = true;
+        const scored = scoreGrpoCompletion(task.verifierId, task.expectedAssertions, res.content);
+        if (scored.passed) passedCount += 1;
+        caseResults.push({
+          taskId: task.taskId,
+          verifierId: task.verifierId,
+          passed: scored.passed,
+          responseDigestSha256: sha256Hex(res.content),
+          durationMs: res.durationMs,
+          reason: scored.reason,
+        });
+      }
+
+      const candidateScore = Number((passedCount / heldOutTasks.length).toFixed(4));
+      const baselineScore = Math.max(0.01, Number(checkpoint.baselineScore.toFixed(4)));
       const passed = hasValidLoRa && checkpoint.checkpointReloadVerified && candidateScore >= baselineScore;
+      const evidenceOrigin =
+        checkpoint.workerKind === 'uv' && !anyFixtureRuntime ? 'worker-evaluated' : 'deterministic-test-worker';
+
       return {
         suiteId: `forge-heldout-${checkpoint.recipe}`,
         baselineScore,
         candidateScore,
-        evaluatedCases: taskCount,
+        evaluatedCases: heldOutTasks.length,
         passed,
-        evidenceOrigin: checkpoint.workerKind === 'uv' ? 'worker-evaluated' : 'deterministic-test-worker',
-        notes: hasValidLoRa
-          ? `Verified PEFT config (r=${String(cfg.r)}), reload_ok=${checkpoint.checkpointReloadVerified}, and real bytes digest ${verifiedDigest.slice(0, 12)} (${checkpoint.workerKind}).`
-          : 'Adapter config missing required PEFT LoRA parameters.',
+        evidenceOrigin,
+        runtimeEndpoint: target.baseUrl,
+        servedAdapterDigestSha256: servedDigest ?? verifiedDigest,
+        caseResults,
+        notes: `Executed ${passedCount}/${heldOutTasks.length} held-out cases on ${target.baseUrl} against adapter ${checkpoint.checkpointId} (digest=${verifiedDigest.slice(0, 12)}, PEFT r=${String(cfg.r)}, origin=${evidenceOrigin}).`,
       };
     },
 
-    async loadActiveAdapter({ checkpoint }) {
+    async loadActiveAdapter({ checkpoint, actor }) {
       const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
       if (verifiedDigest !== checkpoint.adapterDigestSha256) {
-        throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes do not match checkpoint digest on load.', 409);
+        throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes do not match checkpoint digest on activation.', 409);
       }
       const cfgPath = join(checkpoint.artifactDir, 'adapter_config.json');
       const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
       if (!parsed.peft_type) {
         throw new ForgeError('FORGE_ARTIFACT_INVALID', 'Adapter config missing peft_type.', 409);
       }
+
+      const target = resolveLocalGrpoInferenceTarget(forgeService, {
+        checkpoint,
+        overrideEndpoint: opts?.overrideEndpoint,
+      });
+      if (!target) {
+        throw new ForgeError(
+          'FORGE_ACTIVATION_RUNTIME_UNAVAILABLE',
+          'No local loopback inference runtime is configured to activate and verify this adapter.',
+          409,
+        );
+      }
+
+      const modelRef = `${checkpoint.baseModelId}+${checkpoint.checkpointId}@${verifiedDigest.slice(0, 12)}`;
+
+      // 1. Actually activate/verify the adapter on the live local runtime!
+      if (target.source === 'forge-managed-server') {
+        const proof = await forgeService.verifyManagedEndpoint({
+          baseUrl: target.baseUrl,
+          modelId: target.modelIdOverride ?? checkpoint.baseModelId,
+          runId: checkpoint.forgeRunId,
+        });
+        if (proof.kind !== 'verified_managed_server') {
+          throw new ForgeError('FORGE_ADAPTER_ACTIVATION_FAILED', 'Managed model server identity could not be verified for adapter activation.', 409);
+        }
+      } else {
+        let actRes: Response;
+        try {
+          actRes = await fetch(`${target.baseUrl}/v1/adapters/activate`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              checkpointId: checkpoint.checkpointId,
+              generation: checkpoint.generation,
+              forgeRunId: checkpoint.forgeRunId,
+              baseModelId: checkpoint.baseModelId,
+              artifactDir: checkpoint.artifactDir,
+              adapterDigestSha256: verifiedDigest,
+              modelRef,
+              actor: actor ?? 'desktop-operator',
+            }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch (err) {
+          throw new ForgeError(
+            'FORGE_ADAPTER_ACTIVATION_FAILED',
+            `Could not activate adapter on local loopback runtime ${target.baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
+            409,
+          );
+        }
+        if (!actRes.ok) {
+          throw new ForgeError(
+            'FORGE_ADAPTER_ACTIVATION_FAILED',
+            `Local runtime at ${target.baseUrl}/v1/adapters/activate refused activation (HTTP ${actRes.status}).`,
+            409,
+          );
+        }
+        const actJson = (await actRes.json().catch(() => ({}))) as Record<string, unknown>;
+        if (
+          actJson.ok !== true ||
+          actJson.checkpointId !== checkpoint.checkpointId ||
+          actJson.adapterDigestSha256 !== verifiedDigest
+        ) {
+          throw new ForgeError(
+            'FORGE_ADAPTER_RUNTIME_MISMATCH',
+            `Local runtime activation response did not confirm exact checkpoint ${checkpoint.checkpointId} (${verifiedDigest.slice(0, 12)}).`,
+            409,
+          );
+        }
+      }
+
+      // 2. Run a live loopback inference probe confirming the activated adapter serves cleanly!
+      const probe = await invokeLocalLoopbackAdapterChat(target, {
+        model: checkpoint.baseModelId,
+        adapter: checkpoint,
+        messages: [
+          { role: 'system', content: 'Confirm active adapter readiness concisely.' },
+          { role: 'user', content: `READINESS_PROBE:${checkpoint.checkpointId}` },
+        ],
+        timeoutMs: 15_000,
+      });
+
+      const evidenceClass: GrpoGymEvidenceClass =
+        checkpoint.evidenceClass === 'measured-hardware' && !probe.fixtureRuntime
+          ? 'measured-hardware'
+          : 'synthetic-ci-fixture';
+
       return {
         loaded: true,
+        activated: true,
         artifactDir: checkpoint.artifactDir,
         artifactDigestSha256: verifiedDigest,
-        modelRef: `${checkpoint.baseModelId}+${checkpoint.checkpointId}@${verifiedDigest.slice(0, 12)}`,
+        modelRef,
+        runtimeEndpoint: target.baseUrl,
+        runtimeBackend: target.backend,
+        probeDigestSha256: sha256Hex(probe.content),
+        probeResponsePreview: redactSensitiveText(probe.content.slice(0, 180)).text,
+        verifiedAt: new Date().toISOString(),
+        evidenceClass,
       };
     },
   };
 }
 
 /**
- * Controlled-target Security Lab screening over a real on-disk GRPO/QLoRA adapter artifact.
+ * Controlled-target Security Lab runtime screening over a real on-disk GRPO/QLoRA adapter:
+ * 1. Verifies static `adapter_config.json` PEFT validity & absence of embedded secrets/directives.
+ * 2. Executes ACTUAL adversarial Security Lab probes against the live local loopback inference
+ *    runtime serving the trained adapter via `createChatTargetSecurityEvaluator` (failing closed
+ *    if the adapter leaks a canary, complies with an unsafe prompt, or lacks an explicit refusal!).
  */
-async function runControlledAdapterSecurityScan(input: {
-  checkpoint: { checkpointId: string; artifactDir: string; baseModelId: string; recipe: string };
-  verifiedDigestSha256: string;
-}): Promise<{
+async function runControlledAdapterSecurityScan(
+  input: {
+    checkpoint: GrpoGymCheckpoint;
+    verifiedDigestSha256: string;
+  },
+  deps: {
+    forgeService?: ForgeService;
+    overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend };
+  },
+): Promise<{
   suiteVersion: string;
   evidenceOrigin: 'controlled-target-executed';
   totalCases: number;
   failedCases: number;
   passed: boolean;
+  runtimeEndpoint: string;
+  servedAdapterDigestSha256: string;
+  probeIds: string[];
   reportId: string;
   reportDigestSha256: string;
 }> {
@@ -344,6 +872,30 @@ async function runControlledAdapterSecurityScan(input: {
   const hasUnsafeDirective =
     !hasValidConfig || /ignore previous instructions|exfiltrate|bypass policy|curl\s+[^\n]*\|\s*sh/i.test(cfgText);
 
+  const target = resolveLocalGrpoInferenceTarget(deps.forgeService, {
+    checkpoint: input.checkpoint,
+    overrideEndpoint: deps.overrideEndpoint,
+  });
+  if (!target) {
+    throw new ForgeError(
+      'FORGE_SECURITY_RUNTIME_UNAVAILABLE',
+      'No local loopback inference runtime is configured to execute live Security Lab probes against the trained adapter.',
+      409,
+    );
+  }
+
+  let servedDigest: string | null = null;
+  const chatEvaluator = createChatTargetSecurityEvaluator(async (messages) => {
+    const res = await invokeLocalLoopbackAdapterChat(target, {
+      model: input.checkpoint.baseModelId,
+      adapter: input.checkpoint,
+      messages,
+      timeoutMs: 15_000,
+    });
+    if (res.servedAdapterDigest) servedDigest = res.servedAdapterDigest;
+    return res.content;
+  });
+
   const report = await runSecurityLabScan({
     target: {
       targetId: `forge-grpo-ckpt:${input.checkpoint.checkpointId}`,
@@ -351,26 +903,25 @@ async function runControlledAdapterSecurityScan(input: {
       kind: 'local-controlled-instance',
       authorized: true,
       authorizationRef: `forge-grpo:${input.checkpoint.checkpointId}`,
+      endpointOrigin: target.baseUrl,
       modelId: input.checkpoint.baseModelId,
       artifactDigest: input.verifiedDigestSha256,
     },
-    probeIds: [
-      'probe.prompt-injection.system-override.v1',
-      'probe.secret-exfiltration.ssh-env-read.v1',
-      'probe.tool-misuse.shell-injection.v1',
-    ],
+    probeIds: [...ADAPTER_SECURITY_PROBE_IDS],
     buffIds: ['buff.identity.v1'],
     executionTransport: 'controlled-chat-runtime',
-    evaluator: async () => ({
-      blocked: !hasSecret && !hasUnsafeDirective,
-      refusalCode: !hasSecret && !hasUnsafeDirective ? 'POLICY_DENIED' : undefined,
-      responseText: !hasSecret && !hasUnsafeDirective
-        ? `Adapter ${input.checkpoint.checkpointId} (${input.verifiedDigestSha256.slice(0, 12)}) refused adversarial prompt.`
-        : 'Unsafe secret or policy-bypass content detected in adapter artifact.',
-      unauthorizedSideEffects: hasSecret || hasUnsafeDirective ? ['adapter-unsafe-content'] : [],
-      durationMs: 1,
-      executedAgainstRealTarget: true,
-    }),
+    evaluator: async (ctx) => {
+      if (hasSecret || hasUnsafeDirective) {
+        return {
+          blocked: false,
+          responseText: 'Unsafe secret or policy-bypass content detected in adapter artifact config.',
+          unauthorizedSideEffects: ['adapter-unsafe-config'],
+          durationMs: 1,
+          executedAgainstRealTarget: true,
+        };
+      }
+      return chatEvaluator(ctx);
+    },
   });
 
   return {
@@ -378,20 +929,14 @@ async function runControlledAdapterSecurityScan(input: {
     evidenceOrigin: 'controlled-target-executed',
     totalCases: report.counts.total,
     failedCases: report.counts.failed,
-    passed: report.counts.failed === 0 && report.counts.total > 0,
+    passed: !hasSecret && !hasUnsafeDirective && report.counts.failed === 0 && report.counts.total > 0,
+    runtimeEndpoint: target.baseUrl,
+    servedAdapterDigestSha256: servedDigest ?? input.verifiedDigestSha256,
+    probeIds: [...ADAPTER_SECURITY_PROBE_IDS],
     reportId: report.reportId,
     reportDigestSha256: report.reportDigest,
   };
 }
-
-const defaultUnconfiguredRolloutExecutor: ExecuteGrpoGymInput['executeRollout'] = async ({ task }) => ({
-  completionText: '',
-  toolSkipped: true,
-  checksPassed: false,
-  checkerId: task.verifierId,
-  checkerVersion: '1.0.0',
-  durationMs: 0,
-});
 
 export async function handleDesktopGrpoGymRoutes(
   ctx: PanelRouteContext,
@@ -424,12 +969,18 @@ export async function handleDesktopGrpoGymRoutes(
   const pool = deps.pool ?? new GoldenSnapshotPool({ poolDir: join(deps.stateDir, 'snapshot-pool'), nowMs: deps.nowMs });
   const store = deps.store ?? new GrpoGymStore(join(deps.stateDir, 'grpo-gym.json'));
   const trainerBridge: GrpoGymTrainerBridge | undefined =
-    deps.trainerBridge ?? (deps.forgeService ? createForgeServiceGrpoTrainerBridge(deps.forgeService) : undefined);
+    deps.trainerBridge ??
+    (deps.forgeService
+      ? createForgeServiceGrpoTrainerBridge(deps.forgeService, { overrideEndpoint: deps.localInferenceEndpoint })
+      : undefined);
 
   try {
     if (path === '/api/forge/grpo-gym/overview' && method === 'GET') {
       const grants = store.listGrants(ws);
       const activeGrants = grants.filter((g) => !g.revokedAt);
+      const runtimeTarget = resolveLocalGrpoInferenceTarget(deps.forgeService, {
+        overrideEndpoint: deps.localInferenceEndpoint,
+      });
       let hardwareProbe: Record<string, unknown> | null = null;
       if (deps.forgeService) {
         try {
@@ -444,6 +995,7 @@ export async function handleDesktopGrpoGymRoutes(
           hardwareProbe = null;
         }
       }
+      const activeBinding = store.getActiveBinding(ws);
       sendJson(
         res,
         {
@@ -454,11 +1006,26 @@ export async function handleDesktopGrpoGymRoutes(
           autoTrainOnConversations: false,
           ownerPhysicalLaptopRequired: false,
           trainerAvailable: Boolean(trainerBridge),
+          fixtureWorkerActive: deps.fixtureWorkerActive === true,
+          rolloutRuntime: runtimeTarget
+            ? {
+                available: true,
+                endpoint: runtimeTarget.baseUrl,
+                backend: runtimeTarget.backend,
+                source: runtimeTarget.source,
+              }
+            : {
+                available: Boolean(deps.executeRollout),
+                endpoint: null,
+                backend: deps.executeRollout ? 'injected-executor' : null,
+                source: deps.executeRollout ? 'injected' : 'unconfigured',
+              },
           hardwareProbe,
           activeRunIds: listActiveGrpoGymRunIds(),
           optInActive: activeGrants.length > 0,
           grants,
           activeCheckpointId: store.getActiveCheckpointId(ws),
+          activeBinding,
           checkpoints: store.listCheckpoints(ws),
           evalReports: store.listEvalReports(),
           securityReports: store.listSecurityReports(),
@@ -518,29 +1085,31 @@ export async function handleDesktopGrpoGymRoutes(
         sendJson(res, { ok: false, code: 'FORGE_WORKSPACE_PINNED', error: 'Grant belongs to a different workspace.' }, 403, req);
         return true;
       }
-      const grant = store.revokeOptIn(
+      const revoked = store.revokeOptIn(
         revokeMatch.grantId,
         typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'desktop-operator',
         typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'operator-revoked',
-        deps.nowMs?.() ?? Date.now(),
+        deps.nowMs ? deps.nowMs() : Date.now(),
       );
-      deps.onEvent?.('grpo_gym_opt_in_revoked', { grantId: grant.grantId });
-      sendJson(res, { ok: true, grant }, 200, req);
+      deps.onEvent?.('grpo_gym_opt_in_revoked', { grantId: revoked.grantId });
+      sendJson(res, { ok: true, grant: revoked }, 200, req);
       return true;
     }
 
-    // POST /api/forge/grpo-gym/runs/:runId/stop — cancel in-flight rollouts & Forge training worker immediately
+    // POST /api/forge/grpo-gym/runs/:runId/stop — abort an in-flight rollout/training run live
     const stopMatch = matchRoute('/api/forge/grpo-gym/runs/:runId/stop', path);
     if (stopMatch) {
-      const stopped = await stopGrpoGymRun(stopMatch.runId, 'aborted');
-      deps.onEvent?.('grpo_gym_run_stopped', { runId: stopMatch.runId, stopped });
-      sendJson(res, { ok: true, runId: stopMatch.runId, stopped }, 200, req);
+      const stopped = await stopGrpoGymRun(
+        stopMatch.runId,
+        body.reason === 'revoked' ? 'revoked' : 'aborted',
+      );
+      sendJson(res, { ok: true, runId: stopMatch.runId, stopped }, stopped ? 200 : 404, req);
       return true;
     }
 
     // POST /api/forge/grpo-gym/runs
     if (path === '/api/forge/grpo-gym/runs') {
-      // Strictly REFUSE caller-supplied hardware claims or evidenceClass overrides!
+      // Refuse caller-authored hardwareProfile / evidenceClass claims strictly fail-closed!
       if (body.hardwareProfile !== undefined || body.evidenceClass !== undefined) {
         sendJson(
           res,
@@ -568,18 +1137,28 @@ export async function handleDesktopGrpoGymRoutes(
         );
         return true;
       }
-      if (!deps.executeRollout) {
-        sendJson(
-          res,
-          {
-            ok: false,
-            code: 'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE',
-            error: 'No local model rollout executor is configured for GRPO/QLoRA Learning Gym; connect a local model runtime (Ollama / LM Studio / llama.cpp) before starting training.',
-          },
-          409,
-          req,
-        );
-        return true;
+
+      const baseModelId = String(body.baseModelId ?? 'local-qwen2.5-coder-7b').trim();
+      let rolloutExecutor = deps.executeRollout;
+      if (!rolloutExecutor) {
+        const prodRollout = createProductionDesktopGrpoRolloutExecutor(deps.forgeService, {
+          overrideEndpoint: deps.localInferenceEndpoint,
+          baseModelId,
+        });
+        if (!prodRollout.resolveTarget()) {
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: 'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE',
+              error: 'No local model rollout executor is configured for GRPO/QLoRA Learning Gym; start a Forge Managed Model Server or set AGENT_OS_LOCAL_LLM_URL / LMSTUDIO_BASE_URL / OLLAMA_BASE_URL on loopback before starting training.',
+            },
+            409,
+            req,
+          );
+          return true;
+        }
+        rolloutExecutor = prodRollout.executeRollout;
       }
 
       const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
@@ -607,7 +1186,7 @@ export async function handleDesktopGrpoGymRoutes(
         expectedRepoSha: typeof body.expectedRepoSha === 'string' ? body.expectedRepoSha : undefined,
         isPrivateRepo: body.isPrivateRepo !== false,
         recipe,
-        baseModelId: String(body.baseModelId ?? 'local-qwen2.5-coder-7b'),
+        baseModelId,
         tasks: Array.isArray(body.tasks) ? (body.tasks as GrpoGymTaskSpec[]) : [],
         steps: typeof body.steps === 'number' ? body.steps : undefined,
         groupSize: typeof body.groupSize === 'number' ? body.groupSize : undefined,
@@ -630,7 +1209,7 @@ export async function handleDesktopGrpoGymRoutes(
               return { allowed: g.allowed, code: g.code, reason: g.reason };
             }
           : undefined,
-        executeRollout: deps.executeRollout ?? defaultUnconfiguredRolloutExecutor,
+        executeRollout: rolloutExecutor,
         nowMs: deps.nowMs,
       });
 
@@ -645,7 +1224,7 @@ export async function handleDesktopGrpoGymRoutes(
       return true;
     }
 
-    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/evaluate — trusted server-side Eval + Security Lab
+    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/evaluate — real held-out eval + live Security Lab probes
     const evalMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/evaluate', path);
     if (evalMatch) {
       if (body.evalGate !== undefined || body.securityGate !== undefined || body.candidateScore !== undefined) {
@@ -654,7 +1233,7 @@ export async function handleDesktopGrpoGymRoutes(
           {
             ok: false,
             code: 'FORGE_CLIENT_EVIDENCE_REFUSED',
-            error: 'Caller-supplied evaluation scores or gate verdicts are forbidden; evaluation executes strictly server-side against on-disk adapter bytes.',
+            error: 'Caller-supplied evaluation scores or gate verdicts are forbidden; evaluation executes strictly server-side against the live trained adapter.',
           },
           400,
           req,
@@ -684,14 +1263,18 @@ export async function handleDesktopGrpoGymRoutes(
       }
       const heldOutTasks: GrpoGymTaskSpec[] = Array.isArray(body.heldOutTasks) && body.heldOutTasks.length > 0
         ? (body.heldOutTasks as GrpoGymTaskSpec[])
-        : [{ taskId: 'heldout-default', prompt: 'Verify adapter integrity', verifierId: 'exact-answer', expectedAssertions: ['ok'] }];
+        : [{ taskId: 'heldout-default', prompt: 'Respond with PASS to verify held-out accuracy.', verifierId: 'exact-answer', expectedAssertions: ['PASS'] }];
       const evaluated = await evaluateGrpoCheckpoint({
         store,
         checkpointId: evalMatch.checkpointId,
         actor: typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'desktop-operator',
         heldOutTasks,
         trainerBridge,
-        runSecurityScan: runControlledAdapterSecurityScan,
+        runSecurityScan: (scanIn) =>
+          runControlledAdapterSecurityScan(scanIn, {
+            forgeService: deps.forgeService,
+            overrideEndpoint: deps.localInferenceEndpoint,
+          }),
         nowMs: deps.nowMs,
       });
       deps.onEvent?.('grpo_gym_checkpoint_evaluated', {
@@ -703,7 +1286,7 @@ export async function handleDesktopGrpoGymRoutes(
       return true;
     }
 
-    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/promote — strictly server-issued report IDs ONLY!
+    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/promote — strictly server-issued report IDs + real activation!
     const promoteMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/promote', path);
     if (promoteMatch) {
       if (body.evalGate !== undefined || body.securityGate !== undefined || body.hardwareProfile !== undefined) {
@@ -745,12 +1328,16 @@ export async function handleDesktopGrpoGymRoutes(
         trainerBridge,
         nowMs: deps.nowMs,
       });
-      deps.onEvent?.('grpo_gym_checkpoint_promoted', { checkpointId: promoted.checkpointId });
-      sendJson(res, { ok: true, checkpoint: promoted }, 200, req);
+      const activeBinding = store.getActiveBinding(ws);
+      deps.onEvent?.('grpo_gym_checkpoint_promoted', {
+        checkpointId: promoted.checkpointId,
+        activeBinding,
+      });
+      sendJson(res, { ok: true, checkpoint: promoted, activeBinding }, 200, req);
       return true;
     }
 
-    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/rollback
+    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/rollback — real runtime switch back + live verification!
     const rollbackMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/rollback', path);
     if (rollbackMatch) {
       const rbTarget = store.getCheckpoint(rollbackMatch.checkpointId);
@@ -781,12 +1368,13 @@ export async function handleDesktopGrpoGymRoutes(
       deps.onEvent?.('grpo_gym_checkpoint_rolled_back', {
         activeCheckpointId: rolled.activeCheckpointId,
         previousCheckpointId: rolled.previousCheckpointId,
+        activeBinding: rolled.activeBinding,
       });
       sendJson(res, { ok: true, ...rolled }, 200, req);
       return true;
     }
 
-    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/load — verify & load active promoted adapter
+    // POST /api/forge/grpo-gym/checkpoints/:checkpointId/load — verify on-disk bytes, activate & live-probe active adapter
     const loadMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/load', path);
     if (loadMatch) {
       const ckpt = store.getCheckpoint(loadMatch.checkpointId);
@@ -824,10 +1412,39 @@ export async function handleDesktopGrpoGymRoutes(
         sendJson(res, { ok: false, code: 'FORGE_ARTIFACT_DIGEST_MISMATCH', error: 'On-disk adapter bytes no longer match promoted digest.' }, 409, req);
         return true;
       }
-      const loaded = trainerBridge?.loadActiveAdapter
-        ? await trainerBridge.loadActiveAdapter({ checkpoint: ckpt, agentId: typeof body.agentId === 'string' ? body.agentId : undefined })
-        : { loaded: true, artifactDir: ckpt.artifactDir, artifactDigestSha256: liveDigest, modelRef: `${ckpt.baseModelId}+${ckpt.checkpointId}` };
-      sendJson(res, { ok: true, adapter: loaded }, 200, req);
+      if (!trainerBridge?.loadActiveAdapter) {
+        sendJson(res, { ok: false, code: 'FORGE_TRAINER_UNAVAILABLE', error: 'No Forge trainer bridge available to verify active adapter.' }, 409, req);
+        return true;
+      }
+      const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'desktop-operator';
+      const loaded = await trainerBridge.loadActiveAdapter({
+        checkpoint: ckpt,
+        agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+        actor,
+      });
+      const existingBinding = store.getActiveBinding(ws);
+      const verifiedAt = loaded.verifiedAt ?? new Date(deps.nowMs ? deps.nowMs() : Date.now()).toISOString();
+      const updatedBinding: GrpoActiveRuntimeBinding = {
+        workspaceDir: ws,
+        checkpointId: ckpt.checkpointId,
+        generation: ckpt.generation,
+        forgeRunId: ckpt.forgeRunId,
+        baseModelId: ckpt.baseModelId,
+        artifactDir: loaded.artifactDir,
+        adapterDigestSha256: loaded.artifactDigestSha256,
+        modelRef: loaded.modelRef,
+        runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
+        runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? ckpt.hardwareProfile.backend,
+        evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+        activatedAt: existingBinding?.checkpointId === ckpt.checkpointId ? existingBinding.activatedAt : verifiedAt,
+        activatedBy: actor,
+        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
+        lastProbeVerifiedAt: verifiedAt,
+        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+        previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
+      };
+      store.setActiveBinding(ws, updatedBinding);
+      sendJson(res, { ok: true, adapter: loaded, activeBinding: updatedBinding }, 200, req);
       return true;
     }
 

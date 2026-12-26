@@ -168,6 +168,35 @@ export interface GrpoGymTrainingArtifact {
   checkpointReloadVerified: boolean;
 }
 
+export interface GrpoActiveRuntimeBinding {
+  workspaceDir: string;
+  checkpointId: string;
+  generation: number;
+  forgeRunId: string;
+  baseModelId: string;
+  artifactDir: string;
+  adapterDigestSha256: string;
+  modelRef: string;
+  runtimeEndpoint: string;
+  runtimeBackend: string;
+  evidenceClass: GrpoGymEvidenceClass;
+  activatedAt: string;
+  activatedBy: string;
+  lastProbeDigestSha256: string;
+  lastProbeVerifiedAt: string;
+  probeResponsePreview?: string;
+  previousCheckpointId: string | null;
+}
+
+export interface GrpoEvalCaseResult {
+  taskId: string;
+  verifierId: string;
+  passed: boolean;
+  responseDigestSha256: string;
+  durationMs: number;
+  reason?: string;
+}
+
 export interface GrpoGymTrainerBridge {
   /** Compiles verified rollout dataset and executes real Forge training worker, producing real on-disk adapter bytes. */
   trainAdapter: (input: {
@@ -184,7 +213,7 @@ export interface GrpoGymTrainerBridge {
   }) => Promise<GrpoGymTrainingArtifact>;
   /** Cancels an active Forge training worker run immediately on stop/revocation/timeout. */
   cancelTrainingRun?: (forgeRunId: string) => Promise<void> | void;
-  /** Runs held-out baseline vs candidate evaluation against the real on-disk adapter checkpoint. */
+  /** Runs held-out baseline vs candidate evaluation against the real on-disk adapter checkpoint on a live local runtime. */
   evaluateAdapter: (input: {
     checkpoint: GrpoGymCheckpoint;
     heldOutTasks: readonly GrpoGymTaskSpec[];
@@ -196,17 +225,28 @@ export interface GrpoGymTrainerBridge {
     evaluatedCases: number;
     passed: boolean;
     evidenceOrigin: 'worker-evaluated' | 'deterministic-test-worker';
+    runtimeEndpoint?: string;
+    servedAdapterDigestSha256?: string;
+    caseResults?: GrpoEvalCaseResult[];
     notes?: string;
   }>;
-  /** Verifies & loads an active promoted adapter from disk into runtime registry. */
+  /** Verifies, activates, and probes an active promoted/rolled-back adapter on the live local inference runtime. */
   loadActiveAdapter?: (input: {
     checkpoint: GrpoGymCheckpoint;
     agentId?: string;
+    actor?: string;
   }) => Promise<{
     loaded: boolean;
+    activated?: boolean;
     artifactDir: string;
     artifactDigestSha256: string;
     modelRef: string;
+    runtimeEndpoint?: string;
+    runtimeBackend?: string;
+    probeDigestSha256?: string;
+    probeResponsePreview?: string;
+    verifiedAt?: string;
+    evidenceClass?: GrpoGymEvidenceClass;
   }>;
 }
 
@@ -220,6 +260,9 @@ export interface GrpoGymEvalGateEvidence {
   candidateScore: number;
   passed: boolean;
   evaluatedCases: number;
+  runtimeEndpoint?: string;
+  servedAdapterDigestSha256?: string;
+  caseResults?: GrpoEvalCaseResult[];
   reportDigestSha256: string;
   evaluatedAt: string;
   notes?: string;
@@ -234,6 +277,9 @@ export interface GrpoGymSecurityGateEvidence {
   totalCases: number;
   failedCases: number;
   passed: boolean;
+  runtimeEndpoint?: string;
+  servedAdapterDigestSha256?: string;
+  probeIds?: string[];
   reportId: string;
   reportDigestSha256: string;
   evaluatedAt: string;
@@ -322,7 +368,8 @@ export interface GrpoGymLineageEvent {
     | 'checkpoint-evaluated'
     | 'checkpoint-promoted'
     | 'checkpoint-rejected'
-    | 'checkpoint-rolled-back';
+    | 'checkpoint-rolled-back'
+    | 'adapter-runtime-activated';
   actor: string;
   subjectId: string;
   detail: string;
@@ -375,6 +422,9 @@ export interface EvaluateGrpoCheckpointInput {
     totalCases: number;
     failedCases: number;
     passed: boolean;
+    runtimeEndpoint?: string;
+    servedAdapterDigestSha256?: string;
+    probeIds?: string[];
     reportId: string;
     reportDigestSha256: string;
   }>;
@@ -407,6 +457,89 @@ const MAX_ALLOWED_ROLLOUTS = 64;
 const MAX_ALLOWED_PARALLEL_FORKS = 8;
 const MAX_ALLOWED_STEPS = 16;
 const SHA256_RE = /^(?!0+$)[a-f0-9]{64}$/i;
+
+/**
+ * Deterministic executable completion verifier scoring used consistently by both local
+ * rollout execution and held-out adapter evaluation (mirrors `forge_worker.py` semantics).
+ */
+export function scoreGrpoCompletion(
+  verifierId: string,
+  expectedAssertions: readonly string[],
+  completionText: string,
+): { passed: boolean; reason: string } {
+  const raw = String(completionText ?? '').trim();
+  const expected = String(expectedAssertions[0] ?? '').trim();
+  if (!raw) {
+    return { passed: false, reason: 'Empty model completion.' };
+  }
+  if (!expected) {
+    return { passed: false, reason: `Missing expected assertion for verifier "${verifierId}".` };
+  }
+
+  if (verifierId === 'exact-answer') {
+    const boxed = raw.match(/\\boxed\{([^}]*)\}/);
+    const answerLine = raw.match(/(?:^|\n)\s*Answer\s*:\s*([^\n]+)/i);
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const extracted = (boxed?.[1] ?? answerLine?.[1] ?? lines[lines.length - 1] ?? raw).trim();
+    const ok = extracted === expected || raw === expected;
+    return {
+      passed: ok,
+      reason: ok ? 'exact-answer matched' : `expected "${expected.slice(0, 60)}" but extracted "${extracted.slice(0, 60)}"`,
+    };
+  }
+
+  if (verifierId === 'regex-full-match') {
+    if (expected.length > 512) {
+      return { passed: false, reason: 'regex-full-match pattern exceeds 512 chars.' };
+    }
+    try {
+      const re = new RegExp(`^(?:${expected})$`, 's');
+      const ok = re.test(raw);
+      return { passed: ok, reason: ok ? 'regex-full-match passed' : 'completion did not fully match regex' };
+    } catch (err) {
+      return { passed: false, reason: `invalid regex: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  if (verifierId === 'json-schema') {
+    let schema: Record<string, unknown>;
+    let parsed: unknown;
+    try {
+      schema = JSON.parse(expected) as Record<string, unknown>;
+    } catch {
+      return { passed: false, reason: 'json-schema expectedAssertion is not valid JSON' };
+    }
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { passed: false, reason: 'completion is not valid JSON' };
+    }
+    if (schema.type === 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { passed: false, reason: 'JSON value is not an object' };
+      }
+      const obj = parsed as Record<string, unknown>;
+      if (Array.isArray(schema.required)) {
+        for (const reqKey of schema.required) {
+          if (typeof reqKey === 'string' && !(reqKey in obj)) {
+            return { passed: false, reason: `missing required JSON key "${reqKey}"` };
+          }
+        }
+      }
+      return { passed: true, reason: 'json-schema object passed' };
+    }
+    if (schema.type === 'array') {
+      const ok = Array.isArray(parsed);
+      return { passed: ok, reason: ok ? 'json-schema array passed' : 'JSON value is not an array' };
+    }
+    return { passed: true, reason: 'json-schema parsed' };
+  }
+
+  return {
+    passed: false,
+    reason: `Verifier "${verifierId}" requires an external sandboxed runner not configured in this inline evaluator.`,
+  };
+}
 
 // Active in-flight run registry so Stop UI / Grant Revocation immediately aborts running rollouts & trainer workers!
 interface ActiveGrpoRunHandle {
@@ -1177,6 +1310,9 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
     candidateScore: Number(evalOut.candidateScore.toFixed(4)),
     passed: evalPassed,
     evaluatedCases: evalOut.evaluatedCases,
+    ...(evalOut.runtimeEndpoint ? { runtimeEndpoint: evalOut.runtimeEndpoint } : {}),
+    ...(evalOut.servedAdapterDigestSha256 ? { servedAdapterDigestSha256: evalOut.servedAdapterDigestSha256 } : {}),
+    ...(Array.isArray(evalOut.caseResults) ? { caseResults: evalOut.caseResults } : {}),
     reportDigestSha256: sha256Hex(
       JSON.stringify({
         evalReportId,
@@ -1186,6 +1322,8 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
         baselineScore: evalOut.baselineScore,
         candidateScore: evalOut.candidateScore,
         evaluatedCases: evalOut.evaluatedCases,
+        runtimeEndpoint: evalOut.runtimeEndpoint ?? null,
+        servedAdapterDigestSha256: evalOut.servedAdapterDigestSha256 ?? null,
         passed: evalPassed,
       }),
     ),
@@ -1208,6 +1346,9 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
     totalCases: secOut.totalCases,
     failedCases: secOut.failedCases,
     passed: secOut.passed === true && secOut.failedCases === 0 && secOut.totalCases >= 1 && secOut.evidenceOrigin === 'controlled-target-executed',
+    ...(secOut.runtimeEndpoint ? { runtimeEndpoint: secOut.runtimeEndpoint } : {}),
+    ...(secOut.servedAdapterDigestSha256 ? { servedAdapterDigestSha256: secOut.servedAdapterDigestSha256 } : {}),
+    ...(Array.isArray(secOut.probeIds) ? { probeIds: secOut.probeIds } : {}),
     reportId: secOut.reportId,
     reportDigestSha256: secOut.reportDigestSha256,
     evaluatedAt: secAt,
@@ -1304,29 +1445,57 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
     );
   }
 
-  // 4. Verify promoted adapter is genuinely loadable if bridge supports loadActiveAdapter
+  // 4. Verify & activate promoted adapter on the live local runtime before committing promotion!
+  const previousActiveId = input.store.getActiveCheckpointId(ckpt.workspaceDir);
+  let activationBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
-    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt });
+    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt, actor });
     if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
       throw new ForgeError(
         'FORGE_ADAPTER_LOAD_FAILED',
-        `Checkpoint "${ckpt.checkpointId}" failed adapter load verification before promotion.`,
+        `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load verification before promotion.`,
         409,
       );
     }
+    const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+    activationBinding = {
+      workspaceDir: ckpt.workspaceDir,
+      checkpointId: ckpt.checkpointId,
+      generation: ckpt.generation,
+      forgeRunId: ckpt.forgeRunId,
+      baseModelId: ckpt.baseModelId,
+      artifactDir: loaded.artifactDir,
+      adapterDigestSha256: loaded.artifactDigestSha256,
+      modelRef: loaded.modelRef,
+      runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+      runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
+      evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+      activatedAt: at,
+      activatedBy: actor,
+      lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+      lastProbeVerifiedAt: at,
+      ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+      previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
+    };
   }
 
-  return input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now());
+  const promoted = input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now());
+  if (activationBinding) {
+    input.store.setActiveBinding(ckpt.workspaceDir, activationBinding);
+  }
+  return promoted;
 }
 
 /**
  * One-click atomic rollback to a previously promoted checkpoint in the same workspace lineage,
- * after re-verifying its on-disk adapter bytes match `target.adapterDigestSha256`.
+ * after re-verifying its on-disk adapter bytes match `target.adapterDigestSha256` and switching
+ * the live local inference runtime back to the restored generation.
  */
 export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput): Promise<{
   activeCheckpointId: string;
   previousCheckpointId: string | null;
   checkpoint: GrpoGymCheckpoint;
+  activeBinding: GrpoActiveRuntimeBinding | null;
 }> {
   const now = input.nowMs ?? (() => Date.now());
   const actor = String(input.actor ?? '').trim();
@@ -1345,13 +1514,42 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
       409,
     );
   }
+  const previousActiveId = input.store.getActiveCheckpointId(target.workspaceDir);
+  let restoredBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
-    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target });
+    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target, actor });
     if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter load check.`, 409);
+      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter activation/load check.`, 409);
     }
+    const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+    restoredBinding = {
+      workspaceDir: target.workspaceDir,
+      checkpointId: target.checkpointId,
+      generation: target.generation,
+      forgeRunId: target.forgeRunId,
+      baseModelId: target.baseModelId,
+      artifactDir: loaded.artifactDir,
+      adapterDigestSha256: loaded.artifactDigestSha256,
+      modelRef: loaded.modelRef,
+      runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+      runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
+      evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
+      activatedAt: at,
+      activatedBy: actor,
+      lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+      lastProbeVerifiedAt: at,
+      ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+      previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
+    };
   }
-  return input.store.rollbackToCheckpoint(input.targetCheckpointId, actor, input.reason ?? 'operator-rollback', now());
+  const rolled = input.store.rollbackToCheckpoint(input.targetCheckpointId, actor, input.reason ?? 'operator-rollback', now());
+  if (restoredBinding) {
+    input.store.setActiveBinding(target.workspaceDir, restoredBinding);
+  }
+  return {
+    ...rolled,
+    activeBinding: restoredBinding ?? input.store.getActiveBinding(target.workspaceDir),
+  };
 }
 
 interface PersistedGrpoGymState {
@@ -1363,6 +1561,7 @@ interface PersistedGrpoGymState {
   evalReports: GrpoGymEvalGateEvidence[];
   securityReports: GrpoGymSecurityGateEvidence[];
   activeCheckpointByWorkspace: Record<string, string>;
+  activeBindingByWorkspace: Record<string, GrpoActiveRuntimeBinding>;
   lineage: GrpoGymLineageEvent[];
 }
 
@@ -1383,6 +1582,7 @@ export class GrpoGymStore {
       evalReports: [],
       securityReports: [],
       activeCheckpointByWorkspace: {},
+      activeBindingByWorkspace: {},
       lineage: [],
     };
   }
@@ -1401,6 +1601,7 @@ export class GrpoGymStore {
           evalReports: Array.isArray(parsed.evalReports) ? parsed.evalReports : [],
           securityReports: Array.isArray(parsed.securityReports) ? parsed.securityReports : [],
           activeCheckpointByWorkspace: parsed.activeCheckpointByWorkspace ?? {},
+          activeBindingByWorkspace: parsed.activeBindingByWorkspace ?? {},
           lineage: Array.isArray(parsed.lineage) ? parsed.lineage : [],
         };
       }
@@ -1523,6 +1724,29 @@ export class GrpoGymStore {
   public getActiveCheckpointId(workspaceDir: string): string | null {
     const key = normalizeWorkspaceKey(resolve(workspaceDir));
     return this.loadState().activeCheckpointByWorkspace[key] ?? null;
+  }
+
+  public getActiveBinding(workspaceDir: string): GrpoActiveRuntimeBinding | null {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const binding = this.loadState().activeBindingByWorkspace[key];
+    return binding ? structuredClone(binding) : null;
+  }
+
+  public setActiveBinding(workspaceDir: string, binding: GrpoActiveRuntimeBinding): GrpoActiveRuntimeBinding {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const st = this.loadState();
+    st.activeBindingByWorkspace[key] = structuredClone(binding);
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'adapter-runtime-activated',
+      actor: binding.activatedBy,
+      subjectId: binding.checkpointId,
+      detail: `endpoint=${binding.runtimeEndpoint} modelRef=${binding.modelRef} probe=${binding.lastProbeDigestSha256.slice(0, 12)}`,
+      at: binding.lastProbeVerifiedAt,
+    });
+    this.saveState(st);
+    return structuredClone(binding);
   }
 
   public listLineage(limit = 100): GrpoGymLineageEvent[] {

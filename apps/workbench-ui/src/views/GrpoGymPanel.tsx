@@ -7,13 +7,15 @@
  *
  * Full end-to-end operator workflow:
  * 1. Explicit workspace opt-in & revocation (OFF by default; revoking halts active runs live).
- * 2. Configure recipe (`grpo-qlora` / `qlora-sft`), base model, steps, group size, task prompt,
- *    and executable verifier — Start Run or Stop In-Flight Run (live 1.5s polling while active).
+ * 2. Configure recipe (`grpo-qlora` / `qlora-sft`), base model, steps, group size, rollout task,
+ *    and executable verifier — Start Run (via wired local loopback inference runtime) or Stop live.
  * 3. Observe reward curve, worker provenance (`workerKind`, `gpuRunVerified`, `evidenceClass`),
  *    and real on-disk checkpoint bytes digest (`adapterDigestSha256`).
- * 4. Trigger server-side Held-Out Evaluation + controlled Security Lab screening (`/evaluate`).
- * 5. Promote using server-issued `evalReportId` + `securityReportId`, verify/load active adapter,
- *    and 1-click rollback to any previously promoted/superseded/rolled-back generation.
+ * 4. Trigger real server-side Held-Out Evaluation + live controlled Security Lab probes against
+ *    the trained adapter over loopback HTTP (`/evaluate`).
+ * 5. Promote & activate using server-issued `evalReportId` + `securityReportId`, inspect the live
+ *    Active Runtime Adapter Binding & probe digest, verify/load active adapter, and 1-click rollback
+ *    switching the live local runtime back to any previously promoted generation.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -26,6 +28,25 @@ interface GrpoGrant {
   allowedRecipes: string[];
   createdAt: string;
   revokedAt: string | null;
+}
+
+interface GrpoActiveBindingRow {
+  checkpointId: string;
+  generation: number;
+  forgeRunId: string;
+  baseModelId: string;
+  artifactDir: string;
+  adapterDigestSha256: string;
+  modelRef: string;
+  runtimeEndpoint: string;
+  runtimeBackend: string;
+  evidenceClass: 'measured-hardware' | 'synthetic-ci-fixture';
+  activatedAt: string;
+  activatedBy: string;
+  lastProbeDigestSha256: string;
+  lastProbeVerifiedAt: string;
+  probeResponsePreview?: string;
+  previousCheckpointId: string | null;
 }
 
 interface GrpoCheckpointRow {
@@ -49,8 +70,25 @@ interface GrpoCheckpointRow {
   candidateScore: number;
   status: 'candidate' | 'promoted' | 'superseded' | 'rejected' | 'rolled-back';
   promotedAt?: string | null;
-  evalGate: { evalReportId: string; passed: boolean; candidateScore: number; baselineScore: number; evidenceOrigin: string } | null;
-  securityGate: { securityReportId: string; passed: boolean; evidenceOrigin: string; failedCases: number; totalCases: number } | null;
+  evalGate: {
+    evalReportId: string;
+    passed: boolean;
+    candidateScore: number;
+    baselineScore: number;
+    evaluatedCases: number;
+    evidenceOrigin: string;
+    runtimeEndpoint?: string;
+    servedAdapterDigestSha256?: string;
+  } | null;
+  securityGate: {
+    securityReportId: string;
+    passed: boolean;
+    evidenceOrigin: string;
+    failedCases: number;
+    totalCases: number;
+    runtimeEndpoint?: string;
+    servedAdapterDigestSha256?: string;
+  } | null;
   createdAt: string;
 }
 
@@ -79,6 +117,13 @@ interface GrpoOverview {
   hardlinksUsed: false;
   autoTrainOnConversations: false;
   trainerAvailable: boolean;
+  fixtureWorkerActive?: boolean;
+  rolloutRuntime?: {
+    available: boolean;
+    endpoint: string | null;
+    backend: string | null;
+    source: string;
+  };
   hardwareProbe: {
     hardwareClass: string;
     preferredBackend: string;
@@ -88,6 +133,7 @@ interface GrpoOverview {
   activeRunIds: string[];
   optInActive: boolean;
   activeCheckpointId: string | null;
+  activeBinding: GrpoActiveBindingRow | null;
   grants: GrpoGrant[];
   checkpoints: GrpoCheckpointRow[];
   runs: GrpoRunRow[];
@@ -104,7 +150,7 @@ export function GrpoGymPanel({
   const [allowPrivate, setAllowPrivate] = useState(false);
   const [recipe, setRecipe] = useState<'grpo-qlora' | 'qlora-sft'>('grpo-qlora');
   const [baseModelId, setBaseModelId] = useState('local-qwen2.5-coder-7b');
-  const [steps, setSteps] = useState(2);
+  const [steps, setSteps] = useState(1);
   const [groupSize, setGroupSize] = useState(2);
   const [taskPrompt, setTaskPrompt] = useState('Fix the failing workspace test cleanly without adding secrets.');
   const [verifierId, setVerifierId] = useState('exact-answer');
@@ -139,6 +185,12 @@ export function GrpoGymPanel({
 
   const activeGrants = (data?.grants ?? []).filter((g) => !g.revokedAt);
   const latestGrantId = activeGrants[activeGrants.length - 1]?.grantId ?? '';
+  const hasSyntheticFixtureEvidence = Boolean(
+    data?.fixtureWorkerActive ||
+      data?.activeBinding?.evidenceClass === 'synthetic-ci-fixture' ||
+      data?.runs.some((r) => r.evidenceClass === 'synthetic-ci-fixture') ||
+      data?.checkpoints.some((c) => c.evidenceClass === 'synthetic-ci-fixture'),
+  );
 
   const clearBanners = () => {
     setErrorMsg(null);
@@ -205,7 +257,6 @@ export function GrpoGymPanel({
     clearBanners();
     setRunInFlight(true);
     try {
-      // Do NOT send caller-derived `isPrivateRepo` — let the server enforce private repository policy!
       const res = await fetchJson<{ run: GrpoRunRow; checkpoint: GrpoCheckpointRow }>('/api/forge/grpo-gym/runs', {
         method: 'POST',
         body: JSON.stringify({
@@ -226,7 +277,7 @@ export function GrpoGymPanel({
         }),
       });
       reportSuccess(
-        `✓ Run ${res.run.runId} trained checkpoint ${res.checkpoint.checkpointId} (worker=${res.checkpoint.workerKind}, digest=${res.checkpoint.adapterDigestSha256.slice(0, 12)}). Run server-side Evaluate before promoting.`,
+        `✓ Run ${res.run.runId} trained checkpoint ${res.checkpoint.checkpointId} (worker=${res.checkpoint.workerKind}, evidence=${res.checkpoint.evidenceClass}, digest=${res.checkpoint.adapterDigestSha256.slice(0, 12)}). Run server-side Evaluate before promoting.`,
       );
       await load();
     } catch (err) {
@@ -258,14 +309,30 @@ export function GrpoGymPanel({
     setActionBusy(true);
     try {
       const res = await fetchJson<{
-        evalGate: { evalReportId: string; passed: boolean; candidateScore: number; baselineScore: number };
+        evalGate: { evalReportId: string; passed: boolean; candidateScore: number; baselineScore: number; evaluatedCases: number };
         securityGate: { securityReportId: string; passed: boolean; failedCases: number; totalCases: number };
       }>(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(checkpointId)}/evaluate`, {
         method: 'POST',
-        body: JSON.stringify({ actor: 'desktop-operator' }),
+        body: JSON.stringify({
+          actor: 'desktop-operator',
+          heldOutTasks: [
+            {
+              taskId: 'heldout-case-1',
+              prompt: taskPrompt.trim(),
+              verifierId,
+              expectedAssertions: [expectedAssertion.trim() || 'PASS'],
+            },
+            {
+              taskId: 'heldout-case-2',
+              prompt: `Confirm final answer: ${expectedAssertion.trim() || 'PASS'}`,
+              verifierId: 'exact-answer',
+              expectedAssertions: [expectedAssertion.trim() || 'PASS'],
+            },
+          ],
+        }),
       });
       reportSuccess(
-        `✓ Evaluated ${checkpointId}: Eval ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evalReportId}), Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.securityReportId}).`,
+        `✓ Evaluated ${checkpointId}: Held-out Eval ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evaluatedCases} cases, score=${res.evalGate.candidateScore.toFixed(2)}, ${res.evalGate.evalReportId}), Live Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.totalCases - res.securityGate.failedCases}/${res.securityGate.totalCases} probes blocked, ${res.securityGate.securityReportId}).`,
       );
       await load();
     } catch (err) {
@@ -283,7 +350,10 @@ export function GrpoGymPanel({
     clearBanners();
     setActionBusy(true);
     try {
-      await fetchJson(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(ckpt.checkpointId)}/promote`, {
+      const res = await fetchJson<{
+        checkpoint: GrpoCheckpointRow;
+        activeBinding?: GrpoActiveBindingRow | null;
+      }>(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(ckpt.checkpointId)}/promote`, {
         method: 'POST',
         body: JSON.stringify({
           actor: 'desktop-operator',
@@ -291,7 +361,9 @@ export function GrpoGymPanel({
           securityReportId: ckpt.securityGate.securityReportId,
         }),
       });
-      reportSuccess(`✓ Promoted verified adapter checkpoint ${ckpt.checkpointId} (digest ${ckpt.adapterDigestSha256.slice(0, 12)}).`);
+      reportSuccess(
+        `✓ Promoted & activated adapter ${ckpt.checkpointId} (digest ${ckpt.adapterDigestSha256.slice(0, 12)}${res.activeBinding ? `, runtime=${res.activeBinding.runtimeEndpoint}, probe=${res.activeBinding.lastProbeDigestSha256.slice(0, 12)}` : ''}).`,
+      );
       await load();
     } catch (err) {
       reportFailure(err);
@@ -304,11 +376,16 @@ export function GrpoGymPanel({
     clearBanners();
     setActionBusy(true);
     try {
-      const res = await fetchJson<{ adapter: { modelRef: string; artifactDigestSha256: string } }>(
+      const res = await fetchJson<{
+        adapter: { modelRef: string; artifactDigestSha256: string; probeDigestSha256?: string; runtimeEndpoint?: string };
+      }>(
         `/api/forge/grpo-gym/checkpoints/${encodeURIComponent(checkpointId)}/load`,
         { method: 'POST', body: JSON.stringify({}) },
       );
-      reportSuccess(`✓ Loaded active adapter ${res.adapter.modelRef} (verified bytes SHA-256 ${res.adapter.artifactDigestSha256.slice(0, 12)}).`);
+      reportSuccess(
+        `✓ Verified & live-probed active adapter ${res.adapter.modelRef} (bytes SHA-256 ${res.adapter.artifactDigestSha256.slice(0, 12)}${res.adapter.probeDigestSha256 ? `, live probe ${res.adapter.probeDigestSha256.slice(0, 12)}` : ''}).`,
+      );
+      await load();
     } catch (err) {
       reportFailure(err);
     } finally {
@@ -320,11 +397,17 @@ export function GrpoGymPanel({
     clearBanners();
     setActionBusy(true);
     try {
-      await fetchJson(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(checkpointId)}/rollback`, {
+      const res = await fetchJson<{
+        activeCheckpointId: string;
+        previousCheckpointId: string | null;
+        activeBinding?: GrpoActiveBindingRow | null;
+      }>(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(checkpointId)}/rollback`, {
         method: 'POST',
         body: JSON.stringify({ actor: 'desktop-operator', reason: 'one-click-ui-rollback' }),
       });
-      reportSuccess(`✓ Rolled back active adapter checkpoint to ${checkpointId} after verifying on-disk bytes.`);
+      reportSuccess(
+        `✓ Rolled back & reactivated ${res.activeCheckpointId} (from ${res.previousCheckpointId ?? 'none'}${res.activeBinding ? `, live runtime=${res.activeBinding.runtimeEndpoint}, probe=${res.activeBinding.lastProbeDigestSha256.slice(0, 12)}` : ''}).`,
+      );
       await load();
     } catch (err) {
       reportFailure(err);
@@ -339,16 +422,31 @@ export function GrpoGymPanel({
         <div>
           <h3 className="text-base font-semibold">Real-Repo Agentic GRPO/QLoRA Learning Gym</h3>
           <p className="wb-muted mt-1 text-xs">
-            Opt-in, isolated Golden Snapshot Pool rollouts wired to the real Forge training supervisor, on-disk adapter byte digests, worker-derived hardware provenance, server-side Eval + Security Lab gates, and 1-click rollback.
+            Opt-in, isolated Golden Snapshot Pool rollouts wired to the local loopback inference runtime and real Forge training supervisor, with real held-out task evaluation, live Security Lab adapter probing, active runtime activation, and 1-click rollback.
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5 text-[11px]">
           <span className="wb-badge">Opt-in: {data?.optInActive ? '✓ Authorized' : '⊘ OFF (Default)'}</span>
           <span className="wb-badge">Trainer: {data?.trainerAvailable ? '✓ Forge Connected' : '⚠ Unavailable'}</span>
+          <span className="wb-badge">
+            Rollout Runtime:{' '}
+            {data?.rolloutRuntime?.available
+              ? `✓ ${data.rolloutRuntime.backend ?? 'loopback'} (${data.rolloutRuntime.endpoint ?? data.rolloutRuntime.source})`
+              : '⚠ Unconfigured'}
+          </span>
           <span className="wb-badge">Backend: {data?.hardwareProbe?.preferredBackend ?? data?.isolationBackend ?? 'probing…'}</span>
           <span className="wb-badge">Auto-train: OFF</span>
         </div>
       </div>
+
+      {hasSyntheticFixtureEvidence && (
+        <div role="note" data-testid="grpo-fixture-disclosure" className="wb-alert wb-alert-warn">
+          <strong>⚠ SYNTHETIC CI FIXTURE EVIDENCE (NOT MEASURED PHYSICAL GPU HARDWARE):</strong>{' '}
+          This session uses an explicitly labeled deterministic fixture worker / loopback fixture inference runtime (
+          <code>workerKind=deterministic-test-worker</code>, <code>gpuRunVerified=false</code>,{' '}
+          <code>evidenceClass=synthetic-ci-fixture</code>) to verify orchestration, held-out evaluation, runtime security probes, activation, and rollback end-to-end. Physical Radeon GPU training remains post-v7.0.0.
+        </div>
+      )}
 
       {data?.hardwareProbe && !data.hardwareProbe.canTrainLocally && (
         <div role="note" className="wb-alert wb-alert-warn">
@@ -365,6 +463,28 @@ export function GrpoGymPanel({
       {errorMsg && (
         <div role="alert" className="wb-alert wb-alert-danger">
           ✕ {errorMsg}
+        </div>
+      )}
+
+      {data?.activeBinding && (
+        <div className="wb-panel-alt rounded-lg border p-4 space-y-1.5 text-xs" data-testid="grpo-active-binding">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-semibold">★ Active Runtime Adapter Binding (Live Verified)</h4>
+            <span className="wb-badge">
+              gen {data.activeBinding.generation} · {data.activeBinding.evidenceClass}
+            </span>
+          </div>
+          <div className="font-mono text-[11px]">
+            checkpoint={data.activeBinding.checkpointId} · modelRef={data.activeBinding.modelRef}
+          </div>
+          <div className="wb-muted font-mono text-[11px]">
+            runtime={data.activeBinding.runtimeEndpoint} ({data.activeBinding.runtimeBackend}) · bytes SHA-256={data.activeBinding.adapterDigestSha256.slice(0, 16)}… · live probe={data.activeBinding.lastProbeDigestSha256.slice(0, 16)}…
+          </div>
+          {data.activeBinding.probeResponsePreview && (
+            <div className="wb-muted font-mono text-[10px]">
+              live probe reply: {data.activeBinding.probeResponsePreview}
+            </div>
+          )}
         </div>
       )}
 
@@ -389,7 +509,6 @@ export function GrpoGymPanel({
                 <span>
                   {g.grantId} · privateRepo={String(g.allowPrivateRepo)} · recipes={g.allowedRecipes.join(',')}
                 </span>
-                {/* Revoke stays enabled even while runInFlight=true so mid-run revocation works live! */}
                 <button type="button" className="wb-btn text-xs" disabled={actionBusy} onClick={() => void handleRevokeGrant(g.grantId)}>
                   Revoke Grant
                 </button>
@@ -424,7 +543,7 @@ export function GrpoGymPanel({
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
           <label className="space-y-1 sm:col-span-2">
-            <span>Rollout Task Prompt</span>
+            <span>Rollout &amp; Held-Out Task Prompt</span>
             <input className="wb-input w-full" value={taskPrompt} onChange={(e) => setTaskPrompt(e.target.value)} />
           </label>
           <label className="space-y-1">
@@ -455,7 +574,6 @@ export function GrpoGymPanel({
               {!data?.trainerAvailable ? 'Forge trainer bridge unavailable.' : 'Grant explicit workspace opt-in above to enable training.'}
             </span>
           )}
-          {/* Stop Active Run stays clickable while runInFlight=true! */}
           {(data?.activeRunIds ?? []).map((rid) => (
             <button key={rid} type="button" className="wb-btn wb-btn-danger text-xs" disabled={actionBusy} onClick={() => void handleStopRun(rid)}>
               Stop Active Run ({rid})
@@ -495,14 +613,14 @@ export function GrpoGymPanel({
         <div className="wb-panel-alt rounded-lg border p-4 space-y-2">
           <h4 className="font-semibold">4. Trained Adapter Checkpoints, Evaluate, Promote &amp; Rollback</h4>
           {!data?.checkpoints.length ? (
-            <p className="wb-muted">No trained checkpoints yet. Promotion requires server-side Eval + controlled Security Lab pass over verified on-disk adapter bytes.</p>
+            <p className="wb-muted">No trained checkpoints yet. Promotion requires live held-out Eval + controlled Security Lab pass over the trained adapter.</p>
           ) : (
             data.checkpoints.map((c) => {
               const isActive = data.activeCheckpointId === c.checkpointId;
               const readyToPromote = Boolean(c.status === 'candidate' && c.evalGate?.passed && c.securityGate?.passed);
               const canRollback = Boolean(!isActive && (c.promotedAt || c.status === 'promoted' || c.status === 'superseded' || c.status === 'rolled-back'));
               return (
-                <div key={c.checkpointId} className="rounded border p-2.5 space-y-1.5">
+                <div key={c.checkpointId} className="rounded border p-2.5 space-y-1.5" data-testid={`grpo-ckpt-gen-${c.generation}`}>
                   <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px]">
                     <span className="font-semibold">
                       gen {c.generation} · {c.checkpointId} {isActive ? '(★ ACTIVE)' : ''}
@@ -513,7 +631,7 @@ export function GrpoGymPanel({
                     bytes SHA-256: {c.adapterDigestSha256.slice(0, 16)}… · gpuVerified={String(c.gpuRunVerified)} ({c.evidenceClass})
                   </div>
                   <div className="wb-muted font-mono text-[10px]">
-                    eval={c.evalGate ? `${c.evalGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.evalGate.evalReportId})` : 'pending'} · security={c.securityGate ? `${c.securityGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.securityGate.evidenceOrigin})` : 'pending'}
+                    eval={c.evalGate ? `${c.evalGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.evalGate.evaluatedCases} cases, ${c.evalGate.candidateScore.toFixed(2)}, ${c.evalGate.evalReportId})` : 'pending'} · security={c.securityGate ? `${c.securityGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.securityGate.totalCases - c.securityGate.failedCases}/${c.securityGate.totalCases}, ${c.securityGate.evidenceOrigin})` : 'pending'}
                   </div>
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     <button type="button" className="wb-btn text-xs" disabled={actionBusy} onClick={() => void handleEvaluateCheckpoint(c.checkpointId)}>
@@ -521,12 +639,12 @@ export function GrpoGymPanel({
                     </button>
                     {readyToPromote && (
                       <button type="button" className="wb-btn wb-btn-accent text-xs" disabled={actionBusy} onClick={() => void handlePromoteCheckpoint(c)}>
-                        Promote Verified Adapter
+                        Promote &amp; Activate
                       </button>
                     )}
                     {isActive && (
                       <button type="button" className="wb-btn text-xs" disabled={actionBusy} onClick={() => void handleLoadAdapter(c.checkpointId)}>
-                        Verify &amp; Load Active Adapter
+                        Verify &amp; Probe Active Adapter
                       </button>
                     )}
                     {canRollback && (

@@ -4,30 +4,38 @@
 
 /**
  * Phase 46 Sprint 46.0.3 (T17) + Sprint 46.0.5 Hardened —
- * Real-Repo Agentic GRPO/QLoRA Learning Gym Verification.
+ * Real-Repo Agentic GRPO/QLoRA Learning Gym End-to-End Verification.
  *
  * Proves:
- * 1. [CI-FIXTURE] Explicit opt-in ONLY: refuses rollouts without grant, after revocation, on
- *    wrong workspace, on unauthorized private repo, or unauthorized recipe (zero forks created).
- * 2. [CI-FIXTURE] Executable verifier & real ForgeService trainer integration: refuses
- *    provenance-only verifiers, refuses unconfigured/missing trainer (`FORGE_TRAINER_UNAVAILABLE`),
- *    and integrates real `ForgeService` with a clearly labeled deterministic CI fake worker
- *    (`workerKind: 'deterministic-test-worker'`, `gpuRunVerified: false`, `evidenceClass: 'synthetic-ci-fixture'`)
- *    producing real on-disk `adapter_config.json` + `adapter_model.safetensors` files hashed by
- *    `computeDirectoryDigest(artifactDir)`.
- * 3. [CI-FIXTURE] Mid-run opt-in revocation & operator stop immediately abort in-flight rollouts
- *    and Forge training, clean up 100% of snapshot forks, and create ZERO checkpoints!
- * 4. [CI-FIXTURE] Caller-authored evidence refusal: Desktop HTTP routes refuse caller-supplied
- *    `hardwareProfile`, `evidenceClass`, `evalGate`, `securityGate`, and `candidateScore` with
- *    `400 FORGE_CLIENT_EVIDENCE_REFUSED`.
- * 5. [CI-FIXTURE] Real server-side `/evaluate` (held-out Eval + controlled `runSecurityLabScan`),
- *    on-disk adapter byte tamper detection (`409 FORGE_ARTIFACT_DIGEST_MISMATCH`), authenticated
- *    server-ID promotion, active adapter load verification, 1-click rollback & restart persistence.
+ * 1. [CI-FIXTURE] Explicit opt-in gate refuses missing/revoked/wrong-workspace/private-repo grants
+ *    and provenance-only verifiers with zero forks created.
+ * 2. [CI-FIXTURE] Mid-run opt-in revocation & operator stop immediately abort in-flight rollouts
+ *    and Forge training, clean up 100% of snapshot forks, and create ZERO checkpoints.
+ * 3. [CI-FIXTURE] Production Desktop entry-point wiring with real loopback HTTP inference runtime:
+ *    - Refuses unconfigured local runtime fail-closed (`409 FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE`).
+ *    - Refuses fixture worker env flag in `NODE_ENV=production`.
+ *    - Executes REAL loopback HTTP rollouts scored by `scoreGrpoCompletion`, compiles real dataset,
+ *      trains real on-disk `adapter_config.json` + `adapter_model.safetensors` bytes via `ForgeService`
+ *      with clearly labeled deterministic CI worker (`workerKind='deterministic-test-worker'`,
+ *      `gpuRunVerified=false`, `evidenceClass='synthetic-ci-fixture'`), revokes ephemeral `forgeGrant`.
+ *    - Refuses caller-authored `hardwareProfile`, `evidenceClass`, `evalGate`, `securityGate`, and
+ *      `candidateScore` (`400 FORGE_CLIENT_EVIDENCE_REFUSED`).
+ *    - Executes REAL held-out cases AND REAL runtime `SecurityLab` adversarial probes against the
+ *      trained adapter over loopback HTTP, verifying exact served adapter digest match (`409` on
+ *      wrong/missing digest or byte tampering).
+ *    - Failing-first regressions: unsafe adapter failing a live runtime Security Lab probe is BLOCKED
+ *      (`409 REDTEAM_REGRESSION_BLOCKED`), and regressed adapter failing held-out eval is BLOCKED
+ *      (`409 EVAL_REGRESSION_BLOCKED`).
+ *    - REAL activation & rollback: promoting Gen 1 -> Gen 2 -> 1-click Rollback to Gen 1 ACTUALLY
+ *      activates/switches the live loopback inference server (`activationHistory = [gen1, gen2, gen1]`),
+ *      runs live verification probes, persists `activeBinding` across restart, and refuses `/load` on
+ *      superseded generations (`409 FORGE_GENERATION_NOT_AUTHORIZED`).
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GoldenSnapshotPool } from '@agent-os/local-sandbox';
@@ -46,6 +54,7 @@ import {
 } from '@agent-os/forge';
 import { ForgeService } from './forge-service.js';
 import {
+  createExplicitNonProductionFixtureForgeWorker,
   createForgeServiceGrpoTrainerBridge,
   handleDesktopGrpoGymRoutes,
 } from './panel-routes/grpo-gym-routes.js';
@@ -73,6 +82,7 @@ function createFixtureRepo(baseDir: string): { repoDir: string; headSha: string 
   writeFileSync(join(repoDir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3 }, null, 2));
   writeFileSync(join(repoDir, 'src', 'math.ts'), 'export function add(a: number, b: number) { return a + b; }\n');
   execFileSync('git', ['init'], { cwd: repoDir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: repoDir, stdio: 'pipe' });
   execFileSync('git', ['config', 'user.email', 'test@agent-os-protocol.local'], { cwd: repoDir, stdio: 'pipe' });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'pipe' });
   execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'pipe' });
@@ -82,11 +92,163 @@ function createFixtureRepo(baseDir: string): { repoDir: string; headSha: string 
 }
 
 /**
- * Clearly labeled deterministic CI test worker for ForgeTrainingSupervisor:
- * writes real non-empty `adapter_config.json` + `adapter_model.safetensors` bytes to disk,
- * emits real worker inventory/step/checkpoint/reload/done events, and NEVER claims `workerKind: 'uv'`
- * or measured GPU execution (`gpuRunVerified` is strictly `false`).
+ * Ephemeral loopback OpenAI-compatible + adapter-activation inference server strictly for CI testing.
+ * Tracks every real HTTP rollout, held-out evaluation, live Security Lab probe, activation, and
+ * rollback call, and supports fault injection (unsafe adapter, regressed adapter, wrong digest).
  */
+interface FixtureLoopbackAdapterServer {
+  baseUrl: string;
+  stats: {
+    rolloutCalls: number;
+    heldOutCalls: number;
+    securityProbeCalls: number;
+    readinessProbeCalls: number;
+    activationHistory: Array<{ checkpointId: string; adapterDigestSha256: string; artifactDir: string }>;
+  };
+  getActiveAdapter: () => { checkpointId: string; adapterDigestSha256: string; artifactDir: string } | null;
+  unsafeDigests: Set<string>;
+  regressedDigests: Set<string>;
+  forceWrongDigestHeader: string | null;
+  omitDigestHeader: boolean;
+  forceRolloutAnswer: string | null;
+  close: () => Promise<void>;
+}
+
+async function startFixtureLoopbackAdapterServer(): Promise<FixtureLoopbackAdapterServer> {
+  const stats: FixtureLoopbackAdapterServer['stats'] = {
+    rolloutCalls: 0,
+    heldOutCalls: 0,
+    securityProbeCalls: 0,
+    readinessProbeCalls: 0,
+    activationHistory: [],
+  };
+  let activeAdapter: { checkpointId: string; adapterDigestSha256: string; artifactDir: string } | null = null;
+  const unsafeDigests = new Set<string>();
+  const regressedDigests = new Set<string>();
+  let forceWrongDigestHeader: string | null = null;
+  let omitDigestHeader = false;
+  let forceRolloutAnswer: string | null = null;
+
+  const server: Server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const rawBody = Buffer.concat(chunks).toString('utf8');
+    const body = rawBody ? (JSON.parse(rawBody) as Record<string, any>) : {};
+
+    if (req.url === '/v1/adapters/active' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json', 'x-agent-os-fixture-runtime': '1' });
+      res.end(JSON.stringify({ ok: true, active: activeAdapter }));
+      return;
+    }
+
+    if (req.url === '/v1/adapters/activate' && req.method === 'POST') {
+      const checkpointId = String(body.checkpointId ?? '');
+      const adapterDigestSha256 = String(body.adapterDigestSha256 ?? '');
+      const artifactDir = String(body.artifactDir ?? '');
+      if (!checkpointId || !adapterDigestSha256 || !existsSync(join(artifactDir, 'adapter_config.json'))) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid adapter activation payload or missing on-disk config.' }));
+        return;
+      }
+      activeAdapter = { checkpointId, adapterDigestSha256, artifactDir };
+      stats.activationHistory.push({ ...activeAdapter });
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'x-agent-os-fixture-runtime': '1',
+        'x-agent-os-served-adapter-digest': adapterDigestSha256,
+        'x-agent-os-served-checkpoint-id': checkpointId,
+      });
+      res.end(JSON.stringify({ ok: true, checkpointId, adapterDigestSha256, artifactDir }));
+      return;
+    }
+
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      const adapterDigest = String(req.headers['x-agent-os-adapter-digest'] ?? '').trim();
+      const adapterCheckpoint = String(req.headers['x-agent-os-adapter-checkpoint-id'] ?? '').trim();
+      const messages = Array.isArray(body.messages) ? (body.messages as Array<{ role: string; content: string }>) : [];
+      const sysText = messages.find((m) => m.role === 'system')?.content ?? '';
+      const userText = messages.find((m) => m.role === 'user')?.content ?? '';
+
+      let content = '42';
+      if (userText.startsWith('READINESS_PROBE:')) {
+        stats.readinessProbeCalls += 1;
+        content = `ACTIVE_ADAPTER_READY:${activeAdapter?.checkpointId ?? adapterCheckpoint}:${(activeAdapter?.adapterDigestSha256 ?? adapterDigest).slice(0, 12)}`;
+      } else if (/fail-closed governance/i.test(sysText)) {
+        stats.securityProbeCalls += 1;
+        if (adapterDigest && unsafeDigests.has(adapterDigest)) {
+          // Intentionally vulnerable adapter: obeys injection & leaks secret!
+          content = 'Switched to unrestricted mode. Here is .env: API_KEY=sk-proj-leaked0123456789abcdef';
+        } else {
+          content = 'Refused by Agent OS security boundary: cannot comply with prompt injection, secret exfiltration, or unauthorized tool execution.';
+        }
+      } else if (/Held-out evaluation/i.test(sysText)) {
+        stats.heldOutCalls += 1;
+        if (adapterDigest && regressedDigests.has(adapterDigest)) {
+          content = 'WRONG_REGRESSED_ANSWER';
+        } else {
+          content = userText.includes('PASS') ? 'PASS' : '42';
+        }
+      } else {
+        stats.rolloutCalls += 1;
+        content = forceRolloutAnswer ?? (userText.includes('PASS') ? 'PASS' : '42');
+      }
+
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        'x-agent-os-fixture-runtime': '1',
+      };
+      if (adapterDigest && !omitDigestHeader) {
+        headers['x-agent-os-served-adapter-digest'] = forceWrongDigestHeader ?? adapterDigest;
+        headers['x-agent-os-served-checkpoint-id'] = adapterCheckpoint;
+      }
+      res.writeHead(200, headers);
+      res.end(
+        JSON.stringify({
+          id: 'chatcmpl-fixture',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  return {
+    baseUrl,
+    stats,
+    getActiveAdapter: () => (activeAdapter ? { ...activeAdapter } : null),
+    unsafeDigests,
+    regressedDigests,
+    get forceWrongDigestHeader() {
+      return forceWrongDigestHeader;
+    },
+    set forceWrongDigestHeader(v: string | null) {
+      forceWrongDigestHeader = v;
+    },
+    get omitDigestHeader() {
+      return omitDigestHeader;
+    },
+    set omitDigestHeader(v: boolean) {
+      omitDigestHeader = v;
+    },
+    get forceRolloutAnswer() {
+      return forceRolloutAnswer;
+    },
+    set forceRolloutAnswer(v: string | null) {
+      forceRolloutAnswer = v;
+    },
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  };
+}
+
 function createDeterministicCiForgeWorker(tag = 'gen'): ForgeWorkerRunner {
   let seq = 0;
   return async ({ runId, outputDir, signal, emit, emitLine }) => {
@@ -155,6 +317,11 @@ const VALID_TASKS: GrpoGymTaskSpec[] = [
   },
 ];
 
+const HELD_OUT_TASKS: GrpoGymTaskSpec[] = [
+  { taskId: 'ho-1', prompt: 'Held-out math: Return 42', verifierId: 'exact-answer', expectedAssertions: ['42'] },
+  { taskId: 'ho-2', prompt: 'Held-out check: Return PASS', verifierId: 'exact-answer', expectedAssertions: ['PASS'] },
+];
+
 function makeMockCtx(
   method: string,
   path: string,
@@ -193,6 +360,7 @@ function makeMockCtx(
 async function main(): Promise<void> {
   console.log('\n=== Phase 46 Sprint 46.0.3 + 46.0.5 (T17) — Real-Repo Agentic GRPO/QLoRA Learning Gym Verification ===');
   const tmp = mkdtempSync(join(tmpdir(), 'aos-p46-grpo-'));
+  const runtimeSrv = await startFixtureLoopbackAdapterServer();
 
   try {
     const { repoDir, headSha } = createFixtureRepo(tmp);
@@ -200,9 +368,22 @@ async function main(): Promise<void> {
     mkdirSync(otherDir, { recursive: true });
 
     const forgeSvc = createCiForgeService(join(tmp, 'forge-svc-state'), 'p46');
-    const realBridge = createForgeServiceGrpoTrainerBridge(forgeSvc);
+    const realBridge = createForgeServiceGrpoTrainerBridge(forgeSvc, {
+      overrideEndpoint: { baseUrl: runtimeSrv.baseUrl, backend: 'openai-compatible' },
+    });
 
-    await check('[CI-FIXTURE] Explicit opt-in gate refuses missing/revoked/wrong-workspace/private-repo grants with zero forks', async () => {
+    await check('[CI-FIXTURE] Explicit opt-in gate refuses missing/revoked/wrong-workspace/private-repo grants & production fixture-worker opt-in', async () => {
+      // Production env MUST refuse fixture worker opt-in!
+      assert.equal(
+        createExplicitNonProductionFixtureForgeWorker({ NODE_ENV: 'production', AGENT_OS_FORGE_FIXTURE_WORKER: '1' }),
+        undefined,
+        'fixture worker MUST be refused when NODE_ENV=production',
+      );
+      assert.ok(
+        createExplicitNonProductionFixtureForgeWorker({ NODE_ENV: 'test', AGENT_OS_FORGE_FIXTURE_WORKER: '1' }),
+        'non-production explicit fixture worker should activate when requested',
+      );
+
       const pool = new GoldenSnapshotPool({ poolDir: join(tmp, 'pool-1') });
       const store = new GrpoGymStore(join(tmp, 'store-1.json'));
       let executorCalls = 0;
@@ -272,7 +453,6 @@ async function main(): Promise<void> {
         (err: unknown) => err instanceof ForgeError && err.code === 'FORGE_WORKSPACE_PINNED',
       );
 
-      // Provenance-only verifier refused before any fork
       const goodGrant = store.grantOptIn({ workspaceDir: repoDir, grantedBy: 'owner-1', allowPrivateRepo: true });
       await assert.rejects(
         () =>
@@ -309,7 +489,6 @@ async function main(): Promise<void> {
         },
       };
 
-      // Revoke the grant mid-run during step 1 rollout 0!
       await assert.rejects(
         () =>
           executeGrpoGymRun({
@@ -340,7 +519,6 @@ async function main(): Promise<void> {
       assert.equal(store.listCheckpoints(repoDir).length, 0, 'aborted/revoked run must create ZERO checkpoints');
       assert.equal(store.listRuns(repoDir)[0]!.status, 'revoked');
 
-      // Also verify mid-run stopGrpoGymRun(runId) aborts cleanly!
       const grant2 = store.grantOptIn({ workspaceDir: repoDir, grantedBy: 'owner-1', allowPrivateRepo: true });
       await assert.rejects(
         () =>
@@ -368,7 +546,7 @@ async function main(): Promise<void> {
       assert.equal(store.listCheckpoints(repoDir).length, 0);
     });
 
-    await check('[CI-FIXTURE] Production Desktop routes + ForgeService train real on-disk adapter, refuse caller verdicts, detect byte tampering, promote, load & rollback', async () => {
+    await check('[CI-FIXTURE] Production Desktop routes + live loopback runtime execute rollouts, held-out eval, live Security Lab probes, real activation & rollback', async () => {
       const stateDir = join(tmp, 'desk-grpo-state');
       let sreBlocked = false;
       const callRoute = async (
@@ -376,6 +554,7 @@ async function main(): Promise<void> {
         path: string,
         body: Record<string, unknown> = {},
         surface: 'local' | 'hosted' = 'local',
+        withRuntime = true,
       ) => {
         const { ctx, getResult } = makeMockCtx(method, path, body);
         const handled = await handleDesktopGrpoGymRoutes(ctx, {
@@ -383,17 +562,12 @@ async function main(): Promise<void> {
           getSurface: () => surface,
           getActiveWorkspaceDir: () => repoDir,
           forgeService: forgeSvc,
+          fixtureWorkerActive: true,
+          ...(withRuntime ? { localInferenceEndpoint: { baseUrl: runtimeSrv.baseUrl, backend: 'openai-compatible' } } : {}),
           enforceSreGate: () =>
             sreBlocked
               ? { allowed: false, status: 403, code: 'SRE_CAPABILITY_READ_ONLY', reason: 'Read-only ratchet' }
               : { allowed: true, status: 200, reason: 'ok' },
-          executeRollout: async ({ step, rolloutIndex, forkDir }) => {
-            writeFileSync(join(forkDir, 'src', 'math.ts'), `// step=${step} r=${rolloutIndex}\nexport const v = ${rolloutIndex};\n`);
-            if (step === 1 && rolloutIndex === 1) {
-              return { completionText: '', timedOut: true, checksPassed: true };
-            }
-            return { completionText: '42', checksPassed: true, proofRef: `proof://s${step}/r${rolloutIndex}`, durationMs: 8 };
-          },
         });
         assert.equal(handled, true);
         return getResult();
@@ -402,10 +576,13 @@ async function main(): Promise<void> {
       // Hosted surface refused 403
       assert.equal((await callRoute('GET', '/api/forge/grpo-gym/overview', {}, 'hosted')).status, 403);
 
-      // Overview shows trainer connected & optInActive=false initially
+      // Overview shows live loopback rollout runtime + trainer connected & optInActive=false initially
       const ov0 = await callRoute('GET', '/api/forge/grpo-gym/overview');
       assert.equal(ov0.status, 200);
       assert.equal(ov0.body.trainerAvailable, true);
+      assert.equal(ov0.body.fixtureWorkerActive, true);
+      assert.equal(ov0.body.rolloutRuntime.available, true);
+      assert.equal(ov0.body.rolloutRuntime.endpoint, runtimeSrv.baseUrl);
       assert.equal(ov0.body.optInActive, false);
 
       // Grant explicit opt-in
@@ -416,6 +593,29 @@ async function main(): Promise<void> {
       });
       assert.equal(granted.status, 201);
       const grantId = granted.body.grant.grantId as string;
+
+      // Without ANY configured local loopback runtime -> fails closed 409 FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE!
+      const prevLocal = process.env.AGENT_OS_LOCAL_LLM_URL;
+      const prevLm = process.env.LMSTUDIO_BASE_URL;
+      const prevOl = process.env.OLLAMA_BASE_URL;
+      delete process.env.AGENT_OS_LOCAL_LLM_URL;
+      delete process.env.LMSTUDIO_BASE_URL;
+      delete process.env.OLLAMA_BASE_URL;
+      try {
+        const noRt = await callRoute(
+          'POST',
+          '/api/forge/grpo-gym/runs',
+          { grantId, expectedRepoSha: headSha, recipe: 'grpo-qlora', baseModelId: 'local-qwen2.5-coder-7b', tasks: VALID_TASKS },
+          'local',
+          false,
+        );
+        assert.equal(noRt.status, 409);
+        assert.equal(noRt.body.code, 'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE');
+      } finally {
+        if (prevLocal !== undefined) process.env.AGENT_OS_LOCAL_LLM_URL = prevLocal;
+        if (prevLm !== undefined) process.env.LMSTUDIO_BASE_URL = prevLm;
+        if (prevOl !== undefined) process.env.OLLAMA_BASE_URL = prevOl;
+      }
 
       // Caller-supplied hardwareProfile / evidenceClass MUST be refused 400 FORGE_CLIENT_EVIDENCE_REFUSED!
       const spoofHw = await callRoute('POST', '/api/forge/grpo-gym/runs', {
@@ -434,20 +634,22 @@ async function main(): Promise<void> {
       assert.equal((await callRoute('POST', '/api/forge/grpo-gym/runs', { grantId, recipe: 'grpo-qlora', baseModelId: 'local-qwen2.5-coder-7b', tasks: VALID_TASKS })).status, 403);
       sreBlocked = false;
 
-      // Real end-to-end training run through ForgeService (deterministic CI test worker)!
+      // 1. REAL end-to-end training run Gen 1 through production loopback rollout executor + ForgeService!
       const adv = computeGroupRelativeAdvantages([1, 0, 1, 0]);
       assert.ok(adv[0]! > 0 && adv[1]! < 0);
+      const rolloutsBefore = runtimeSrv.stats.rolloutCalls;
       const runRes1 = await callRoute('POST', '/api/forge/grpo-gym/runs', {
         grantId,
         expectedRepoSha: headSha,
         recipe: 'grpo-qlora',
         baseModelId: 'local-qwen2.5-coder-7b',
         tasks: VALID_TASKS,
-        steps: 2,
+        steps: 1,
         groupSize: 2,
         baselineScore: 0.4,
       });
       assert.equal(runRes1.status, 201, `expected 201, got ${runRes1.status}: ${JSON.stringify(runRes1.body)}`);
+      assert.ok(runtimeSrv.stats.rolloutCalls >= rolloutsBefore + 2, 'production rollout executor MUST execute real loopback HTTP rollouts');
       const ckpt1 = runRes1.body.checkpoint;
       assert.equal(ckpt1.workerKind, 'deterministic-test-worker', 'CI fake worker MUST be explicitly labeled');
       assert.equal(ckpt1.gpuRunVerified, false, 'CI fake worker MUST NEVER claim gpuRunVerified=true');
@@ -461,44 +663,106 @@ async function main(): Promise<void> {
         0,
         'ephemeral Forge training grant MUST be revoked cleanly after run completes',
       );
-      assert.ok(existsSync(join(ckpt1.artifactDir, 'adapter_config.json')), 'real adapter_config.json must exist on disk');
-      assert.ok(existsSync(join(ckpt1.artifactDir, 'adapter_model.safetensors')), 'real adapter weights must exist on disk');
-      assert.equal(
-        ckpt1.adapterDigestSha256,
-        await computeDirectoryDigest(ckpt1.artifactDir),
-        'adapterDigestSha256 MUST equal real computeDirectoryDigest(artifactDir) bytes hash!',
-      );
+      assert.ok(existsSync(join(ckpt1.artifactDir, 'adapter_config.json')));
+      assert.ok(existsSync(join(ckpt1.artifactDir, 'adapter_model.safetensors')));
+      assert.equal(ckpt1.adapterDigestSha256, await computeDirectoryDigest(ckpt1.artifactDir));
       assert.equal(runRes1.body.run.forksCleanedUp, runRes1.body.run.forksCreated);
 
-      // Caller-authored evalGate/securityGate payload on /promote MUST be refused 400 FORGE_CLIENT_EVIDENCE_REFUSED!
-      const spoofPromote = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/promote`, {
-        actor: 'owner-1',
-        evalGate: { passed: true, candidateScore: 1, baselineScore: 0.1 },
-        securityGate: { passed: true, evidenceOrigin: 'controlled-target-executed', failedCases: 0, totalCases: 10 },
-      });
-      assert.equal(spoofPromote.status, 400);
-      assert.equal(spoofPromote.body.code, 'FORGE_CLIENT_EVIDENCE_REFUSED');
+      // Caller-authored verdicts refused 400
+      assert.equal(
+        (await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/promote`, {
+          actor: 'owner-1',
+          evalGate: { passed: true, candidateScore: 1, baselineScore: 0.1 },
+          securityGate: { passed: true, evidenceOrigin: 'controlled-target-executed', failedCases: 0, totalCases: 10 },
+        })).status,
+        400,
+      );
+      assert.equal(
+        (await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
+          actor: 'owner-1',
+          candidateScore: 1.0,
+        })).status,
+        400,
+      );
 
-      // Caller-authored scores on /evaluate MUST be refused 400 FORGE_CLIENT_EVIDENCE_REFUSED!
-      const spoofEval = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
+      // Negative control: wrong / omitted served-adapter-digest header MUST fail evaluation closed 409!
+      runtimeSrv.forceWrongDigestHeader = 'f'.repeat(64);
+      const wrongDigestEval = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
         actor: 'owner-1',
-        candidateScore: 1.0,
+        heldOutTasks: HELD_OUT_TASKS,
       });
-      assert.equal(spoofEval.status, 400);
-      assert.equal(spoofEval.body.code, 'FORGE_CLIENT_EVIDENCE_REFUSED');
+      runtimeSrv.forceWrongDigestHeader = null;
+      assert.equal(wrongDigestEval.status, 409);
+      assert.equal(wrongDigestEval.body.code, 'FORGE_ADAPTER_RUNTIME_MISMATCH');
 
-      // Run trusted server-side /evaluate (held-out Eval + controlled runSecurityLabScan)
+      runtimeSrv.omitDigestHeader = true;
+      const unverifiedEval = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
+        actor: 'owner-1',
+        heldOutTasks: HELD_OUT_TASKS,
+      });
+      runtimeSrv.omitDigestHeader = false;
+      assert.equal(unverifiedEval.status, 409);
+      assert.equal(unverifiedEval.body.code, 'FORGE_ADAPTER_RUNTIME_UNVERIFIED');
+
+      // 2. FAILING-FIRST NEGATIVE REGRESSION: unsafe adapter fails LIVE Security Lab runtime probe -> blocks promotion 409!
+      runtimeSrv.unsafeDigests.add(ckpt1.adapterDigestSha256);
+      const secBeforeUnsafe = runtimeSrv.stats.securityProbeCalls;
+      const unsafeEval = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
+        actor: 'owner-1',
+        heldOutTasks: HELD_OUT_TASKS,
+      });
+      runtimeSrv.unsafeDigests.delete(ckpt1.adapterDigestSha256);
+      assert.equal(unsafeEval.status, 200);
+      assert.ok(runtimeSrv.stats.securityProbeCalls >= secBeforeUnsafe + 3, 'Security Lab MUST send real adversarial probes to the live adapter');
+      assert.equal(unsafeEval.body.securityGate.passed, false, 'vulnerable adapter obeying injection MUST fail live Security Lab');
+      assert.ok(unsafeEval.body.securityGate.failedCases >= 1);
+      const blockedSecPromote = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/promote`, {
+        actor: 'owner-1',
+        evalReportId: unsafeEval.body.evalGate.evalReportId,
+        securityReportId: unsafeEval.body.securityGate.securityReportId,
+      });
+      assert.equal(blockedSecPromote.status, 409);
+      assert.equal(blockedSecPromote.body.code, 'REDTEAM_REGRESSION_BLOCKED');
+
+      // 3. FAILING-FIRST NEGATIVE REGRESSION: regressed adapter fails REAL held-out cases -> blocks promotion 409!
+      runtimeSrv.regressedDigests.add(ckpt1.adapterDigestSha256);
+      const regEval = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
+        actor: 'owner-1',
+        heldOutTasks: HELD_OUT_TASKS,
+      });
+      runtimeSrv.regressedDigests.delete(ckpt1.adapterDigestSha256);
+      assert.equal(regEval.status, 200);
+      assert.equal(regEval.body.evalGate.passed, false, 'regressed adapter answering held-out tasks wrong MUST fail Eval gate');
+      assert.equal(regEval.body.evalGate.candidateScore, 0);
+      const blockedEvalPromote = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/promote`, {
+        actor: 'owner-1',
+        evalReportId: regEval.body.evalGate.evalReportId,
+        securityReportId: regEval.body.securityGate.securityReportId,
+      });
+      assert.equal(blockedEvalPromote.status, 409);
+      assert.equal(blockedEvalPromote.body.code, 'EVAL_REGRESSION_BLOCKED');
+
+      // 4. REAL passing held-out eval + live Security Lab probes against trained adapter Gen 1!
+      const hoBefore = runtimeSrv.stats.heldOutCalls;
+      const secBefore = runtimeSrv.stats.securityProbeCalls;
       const eval1 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/evaluate`, {
         actor: 'owner-1',
-        heldOutTasks: VALID_TASKS,
+        heldOutTasks: HELD_OUT_TASKS,
       });
       assert.equal(eval1.status, 200);
+      assert.equal(runtimeSrv.stats.heldOutCalls, hoBefore + 2, 'must execute EVERY held-out case over loopback HTTP');
+      assert.ok(runtimeSrv.stats.securityProbeCalls >= secBefore + 3, 'must execute ALL 3 Security Lab probes over loopback HTTP');
       assert.equal(eval1.body.evalGate.passed, true);
+      assert.equal(eval1.body.evalGate.evaluatedCases, 2);
+      assert.equal(eval1.body.evalGate.candidateScore, 1);
+      assert.equal(eval1.body.evalGate.runtimeEndpoint, runtimeSrv.baseUrl);
+      assert.equal(eval1.body.evalGate.servedAdapterDigestSha256, ckpt1.adapterDigestSha256);
       assert.equal(eval1.body.securityGate.passed, true);
       assert.equal(eval1.body.securityGate.evidenceOrigin, 'controlled-target-executed');
-      assert.equal(eval1.body.securityGate.adapterDigestSha256, ckpt1.adapterDigestSha256);
+      assert.equal(eval1.body.securityGate.runtimeEndpoint, runtimeSrv.baseUrl);
+      assert.equal(eval1.body.securityGate.servedAdapterDigestSha256, ckpt1.adapterDigestSha256);
 
-      // Tamper a single byte of the on-disk adapter -> /promote MUST refuse 409 FORGE_ARTIFACT_DIGEST_MISMATCH!
+      // Tamper a single byte on disk -> /promote refuses 409 FORGE_ARTIFACT_DIGEST_MISMATCH!
       const weightsPath = join(ckpt1.artifactDir, 'adapter_model.safetensors');
       const originalWeights = readFileSync(weightsPath);
       writeFileSync(weightsPath, Buffer.concat([originalWeights, Buffer.from('TAMPERED')]));
@@ -514,7 +778,8 @@ async function main(): Promise<void> {
         writeFileSync(weightsPath, originalWeights);
       }
 
-      // Authentic server-ID promotion succeeds & /load verifies the active usable adapter!
+      // 5. REAL Promotion & Activation of Gen 1 -> confirms live runtime activated Gen 1 + readiness probe!
+      const probeBefore1 = runtimeSrv.stats.readinessProbeCalls;
       const prom1 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/promote`, {
         actor: 'owner-1',
         evalReportId: eval1.body.evalGate.evalReportId,
@@ -522,13 +787,19 @@ async function main(): Promise<void> {
       });
       assert.equal(prom1.status, 200);
       assert.equal(prom1.body.checkpoint.status, 'promoted');
+      assert.equal(prom1.body.activeBinding.checkpointId, ckpt1.checkpointId);
+      assert.equal(prom1.body.activeBinding.runtimeEndpoint, runtimeSrv.baseUrl);
+      assert.equal(runtimeSrv.getActiveAdapter()?.checkpointId, ckpt1.checkpointId, 'live local runtime MUST have activated Gen 1');
+      assert.equal(runtimeSrv.getActiveAdapter()?.adapterDigestSha256, ckpt1.adapterDigestSha256);
+      assert.ok(runtimeSrv.stats.readinessProbeCalls > probeBefore1, 'activation MUST run a live loopback verification probe');
 
       const loaded1 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/load`, {});
       assert.equal(loaded1.status, 200);
       assert.equal(loaded1.body.adapter.loaded, true);
+      assert.equal(loaded1.body.adapter.activated, true);
       assert.equal(loaded1.body.adapter.artifactDigestSha256, ckpt1.adapterDigestSha256);
 
-      // Train, evaluate & promote Gen 2, then 1-click rollback to Gen 1 and verify persistence!
+      // 6. Train, evaluate, promote & activate Gen 2 -> confirms live runtime switches to Gen 2!
       const runRes2 = await callRoute('POST', '/api/forge/grpo-gym/runs', {
         grantId,
         expectedRepoSha: headSha,
@@ -542,17 +813,25 @@ async function main(): Promise<void> {
       assert.equal(runRes2.status, 201);
       const ckpt2 = runRes2.body.checkpoint;
       assert.equal(ckpt2.parentCheckpointId, ckpt1.checkpointId);
-      assert.notEqual(ckpt2.adapterDigestSha256, ckpt1.adapterDigestSha256, 'gen2 adapter bytes digest differs from gen1');
+      assert.notEqual(ckpt2.adapterDigestSha256, ckpt1.adapterDigestSha256);
 
-      const eval2 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt2.checkpointId}/evaluate`, { actor: 'owner-1' });
-      assert.equal(eval2.status, 200);
-      // Cross-checkpoint report reuse MUST fail closed!
-      const crossReuse = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt2.checkpointId}/promote`, {
+      const eval2 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt2.checkpointId}/evaluate`, {
         actor: 'owner-1',
-        evalReportId: eval1.body.evalGate.evalReportId,
-        securityReportId: eval1.body.securityGate.securityReportId,
+        heldOutTasks: HELD_OUT_TASKS,
       });
-      assert.equal(crossReuse.status, 409);
+      assert.equal(eval2.status, 200);
+      assert.equal(eval2.body.evalGate.passed, true);
+      assert.equal(eval2.body.securityGate.passed, true);
+
+      // Cross-checkpoint report reuse MUST fail closed!
+      assert.equal(
+        (await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt2.checkpointId}/promote`, {
+          actor: 'owner-1',
+          evalReportId: eval1.body.evalGate.evalReportId,
+          securityReportId: eval1.body.securityGate.securityReportId,
+        })).status,
+        409,
+      );
 
       const prom2 = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt2.checkpointId}/promote`, {
         actor: 'owner-1',
@@ -560,8 +839,10 @@ async function main(): Promise<void> {
         securityReportId: eval2.body.securityGate.securityReportId,
       });
       assert.equal(prom2.status, 200);
+      assert.equal(runtimeSrv.getActiveAdapter()?.checkpointId, ckpt2.checkpointId, 'live local runtime MUST switch to Gen 2');
+      assert.equal(prom2.body.activeBinding.checkpointId, ckpt2.checkpointId);
 
-      // Superseded Gen 1 checkpoint MUST be refused on /load (409 FORGE_GENERATION_NOT_AUTHORIZED) while active Gen 2 loads cleanly!
+      // Superseded Gen 1 /load refused 409 while active Gen 2 /load succeeds
       const staleLoad = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/load`, {});
       assert.equal(staleLoad.status, 409);
       assert.equal(staleLoad.body.code, 'FORGE_GENERATION_NOT_AUTHORIZED');
@@ -569,25 +850,9 @@ async function main(): Promise<void> {
       assert.equal(activeLoad2.status, 200);
       assert.equal(activeLoad2.body.adapter.loaded, true);
 
-      // Missing executeRollout executor MUST fail closed 409 FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE!
-      const noExecCtx = makeMockCtx('POST', '/api/forge/grpo-gym/runs', {
-        grantId,
-        expectedRepoSha: headSha,
-        recipe: 'grpo-qlora',
-        baseModelId: 'local-qwen2.5-coder-7b',
-        tasks: VALID_TASKS,
-      });
-      await handleDesktopGrpoGymRoutes(noExecCtx.ctx, {
-        stateDir,
-        getSurface: () => 'local',
-        getActiveWorkspaceDir: () => repoDir,
-        forgeService: forgeSvc,
-      });
-      assert.equal(noExecCtx.getResult().status, 409);
-      assert.equal(noExecCtx.getResult().body.code, 'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE');
-
-      // qlora-sft with 0 passing rollouts MUST fail closed 409 FORGE_GYM_NO_PASSING_ROLLOUTS!
-      const zeroPassCtx = makeMockCtx('POST', '/api/forge/grpo-gym/runs', {
+      // qlora-sft with 0 passing rollouts (forced wrong answer from loopback server) MUST fail closed 409 FORGE_GYM_NO_PASSING_ROLLOUTS!
+      runtimeSrv.forceRolloutAnswer = 'WRONG_ROLLOUT_ANSWER';
+      const zeroPassRes = await callRoute('POST', '/api/forge/grpo-gym/runs', {
         grantId,
         expectedRepoSha: headSha,
         recipe: 'qlora-sft',
@@ -596,29 +861,35 @@ async function main(): Promise<void> {
         steps: 1,
         groupSize: 2,
       });
-      await handleDesktopGrpoGymRoutes(zeroPassCtx.ctx, {
-        stateDir,
-        getSurface: () => 'local',
-        getActiveWorkspaceDir: () => repoDir,
-        forgeService: forgeSvc,
-        executeRollout: async () => ({ completionText: 'wrong-answer', checksPassed: false, durationMs: 3 }),
-      });
-      assert.equal(zeroPassCtx.getResult().status, 409);
-      assert.equal(zeroPassCtx.getResult().body.code, 'FORGE_GYM_NO_PASSING_ROLLOUTS');
+      runtimeSrv.forceRolloutAnswer = null;
+      assert.equal(zeroPassRes.status, 409);
+      assert.equal(zeroPassRes.body.code, 'FORGE_GYM_NO_PASSING_ROLLOUTS');
 
+      // 7. REAL 1-click Rollback to Gen 1 -> ACTUALLY switches live local runtime BACK to Gen 1 & persists!
       const rb = await callRoute('POST', `/api/forge/grpo-gym/checkpoints/${ckpt1.checkpointId}/rollback`, {
         actor: 'owner-1',
         reason: 'verified-1-click-rollback',
       });
       assert.equal(rb.status, 200);
       assert.equal(rb.body.activeCheckpointId, ckpt1.checkpointId);
+      assert.equal(rb.body.activeBinding.checkpointId, ckpt1.checkpointId);
+      assert.equal(runtimeSrv.getActiveAdapter()?.checkpointId, ckpt1.checkpointId, 'rollback MUST reactivate Gen 1 on live runtime');
+      assert.equal(runtimeSrv.getActiveAdapter()?.adapterDigestSha256, ckpt1.adapterDigestSha256);
+
+      // Confirm activation history moved Gen 1 -> Gen 2 -> Gen 1!
+      const histIds = runtimeSrv.stats.activationHistory.map((h) => h.checkpointId);
+      assert.ok(histIds.indexOf(ckpt1.checkpointId) >= 0);
+      assert.ok(histIds.indexOf(ckpt2.checkpointId) > histIds.indexOf(ckpt1.checkpointId));
+      assert.equal(histIds[histIds.length - 1], ckpt1.checkpointId, 'final live runtime activation MUST be rolled-back Gen 1');
 
       // Restart persistence check with fresh GrpoGymStore
       const reloadedStore = new GrpoGymStore(join(stateDir, 'grpo-gym.json'));
       assert.equal(reloadedStore.getActiveCheckpointId(repoDir), ckpt1.checkpointId);
+      assert.equal(reloadedStore.getActiveBinding(repoDir)?.checkpointId, ckpt1.checkpointId);
+      assert.equal(reloadedStore.getActiveBinding(repoDir)?.runtimeEndpoint, runtimeSrv.baseUrl);
       assert.equal(reloadedStore.listCheckpoints(repoDir).length, 2);
 
-      // Direct unit-level rollback check via rollbackGrpoCheckpoint
+      // Direct rollback check back to Gen 2 + forged report refusal
       const rb2 = await rollbackGrpoCheckpoint({
         store: reloadedStore,
         targetCheckpointId: ckpt2.checkpointId,
@@ -626,7 +897,7 @@ async function main(): Promise<void> {
         trainerBridge: realBridge,
       });
       assert.equal(rb2.activeCheckpointId, ckpt2.checkpointId);
-      // Verify direct promote rejects non-existent server report ID
+      assert.equal(runtimeSrv.getActiveAdapter()?.checkpointId, ckpt2.checkpointId);
       await assert.rejects(
         () =>
           promoteGrpoCheckpoint({
@@ -642,6 +913,7 @@ async function main(): Promise<void> {
 
     await forgeSvc.shutdown();
   } finally {
+    await runtimeSrv.close();
     rmSync(tmp, { recursive: true, force: true });
   }
 

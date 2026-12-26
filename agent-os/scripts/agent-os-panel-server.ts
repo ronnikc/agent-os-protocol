@@ -39,7 +39,11 @@ import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleDesktopSecurityLabRoutes } from './panel-routes/security-lab-routes.js';
 import { DesktopAgentSreController, handleDesktopAgentSreRoutes } from './panel-routes/agent-sre-routes.js';
 import { handleDesktopShootoutRoutes } from './panel-routes/shootout-routes.js';
-import { handleDesktopGrpoGymRoutes } from './panel-routes/grpo-gym-routes.js';
+import {
+  createExplicitNonProductionFixtureForgeWorker,
+  createProductionDesktopGrpoRolloutExecutor,
+  handleDesktopGrpoGymRoutes,
+} from './panel-routes/grpo-gym-routes.js';
 import { handleDesktopMigrateRoutes } from './panel-routes/migrate-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import {
@@ -420,14 +424,29 @@ function resolveForgeWorkerScriptPath(): string | undefined {
   return existsSync(source) ? source : undefined;
 }
 const forgeWorkerScriptPath = resolveForgeWorkerScriptPath();
+const explicitNonProdFixtureForgeWorker = createExplicitNonProductionFixtureForgeWorker(process.env);
 // Sprint 37.2.0 — Local LLM Forge (datasets, capture, training, qualification, SelfForge promotion)
 const forgeService = new ForgeService({
   stateDir: join(USER_DATA_DIR, 'forge'),
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
   onEvent: (type, payload) => panelEventBus.publish('forge_updated', { event: type, ...payload }),
   ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
+  ...(explicitNonProdFixtureForgeWorker
+    ? {
+        trainingWorkerRunner: explicitNonProdFixtureForgeWorker,
+        hardwareProbeInput: {
+          platform: process.platform as 'linux' | 'win32' | 'darwin',
+          arch: process.arch as 'x64' | 'arm64',
+          totalRamMb: 65536,
+          uvAvailable: true,
+          gpus: [{ vendor: 'nvidia', model: 'EXPLICIT SYNTHETIC FIXTURE PROBE ONLY (NOT MEASURED GPU)', vramMb: 24576, cudaAvailable: true, driverVersion: 'fixture-0.0' }],
+          evidence: { cuda: { nvidiaSmi: true } },
+        },
+      }
+    : {}),
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
 });
+const desktopGrpoRolloutRuntime = createProductionDesktopGrpoRolloutExecutor(forgeService);
 // Phase 46 singleton snapshot pool & stores (probed once at startup instead of per-request)
 const desktopShootoutSnapshotPool = new GoldenSnapshotPool({ poolDir: join(USER_DATA_DIR, 'shootout-arena', 'snapshot-pool') });
 const desktopShootoutStore = new ShootoutArenaStore(join(USER_DATA_DIR, 'shootout-arena', 'shootout-arena.json'));
@@ -3846,6 +3865,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       forgeService,
+      fixtureWorkerActive: Boolean(explicitNonProdFixtureForgeWorker),
+      executeRollout: desktopGrpoRolloutRuntime.resolveTarget() ? desktopGrpoRolloutRuntime.executeRollout : undefined,
       operator: operatorAuthority,
       enforceSreGate: (gateIn) =>
         desktopAgentSreController.authorizeExecution({
@@ -3912,6 +3933,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   // Desktop execution shares the existing workspace's Forge runner and authority.
   const desktopRuntime = {
     boundGeneration: (id: string) => forgeService.selfForgeSummary().agentBindings[id]?.generationId,
+    grpoActiveBinding: () => desktopGrpoGymStore.getActiveBinding(activeWorkspaceDir),
     resolveRunner: (id: string) => forgeService.resolveAgentRunner(activeWorkspaceDir, id),
     refuseUnpaired: () => refuseWithoutOperator(wave2RouteCtx, operatorAuthority, 'Running local desktop work'),
     authorizeExecution: (gateIn: { action: string; actionKind: 'dispatch' | 'mutate' | 'read'; phase?: 'new' | 'queued' | 'in_flight'; executionRef?: string }) =>
