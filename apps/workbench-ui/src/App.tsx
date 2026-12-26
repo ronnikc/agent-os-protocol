@@ -58,6 +58,7 @@ import {
   getWorkbenchThread,
   loadWorkbenchPreferences,
   fetchJson,
+  listWorkbenchThreadsPage,
   loadWorkbenchSnapshot,
   saveWorkbenchPreferences,
   type AgentSummary,
@@ -252,7 +253,15 @@ function WorkbenchApp() {
   const [recentJobs, setRecentJobs] = useState<TaskSummary[]>([]);
   const [pendingRequests, setPendingRequests] = useState<number | null>(null);
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
+  const [threadsTotal, setThreadsTotal] = useState<number>(0);
+  const [threadsPage, setThreadsPage] = useState<number>(1);
+  const [threadsHasMore, setThreadsHasMore] = useState<boolean>(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState<boolean>(false);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
+  const activeThreadIdRef = useRef<string>(ACTIVE_WORKSPACE_ID);
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
@@ -336,7 +345,18 @@ function WorkbenchApp() {
       setCapabilities(snap.capabilities);
       setAgents(snap.agents);
       setTasks(snap.tasks);
-      setThreads(snap.threads);
+      setThreadsTotal(snap.threadsTotal);
+      setThreadsPage(snap.threadsPage);
+      setThreadsHasMore(snap.threadsHasMore);
+      const selectedId = activeThreadIdRef.current;
+      let nextThreads = snap.threads;
+      if (selectedId && selectedId !== ACTIVE_WORKSPACE_ID && !nextThreads.some((t) => t.threadId === selectedId)) {
+        const fetchedSelected = await getWorkbenchThread(selectedId, controller.signal).catch(() => null);
+        if (fetchedSelected) {
+          nextThreads = [fetchedSelected, ...nextThreads];
+        }
+      }
+      setThreads(nextThreads);
       setWorkspace(snap.workspace);
       setLobby(snap.lobby);
       if (prefs) {
@@ -430,6 +450,7 @@ function WorkbenchApp() {
         workspaceMode: newThreadWorkspace ?? workspace?.defaultWorkspaceMode ?? 'shared',
       });
       setThreads((prev) => [created, ...prev.filter((t) => t.threadId !== created.threadId)]);
+      setThreadsTotal((prev) => prev + 1);
       setActiveThreadId(created.threadId);
       setNewThreadTitle('');
       setStatusNote(
@@ -958,6 +979,35 @@ function WorkbenchApp() {
                   <ThreadWorkspaceView
                     workspace={workspace}
                     threads={threads}
+                    threadsTotal={threadsTotal}
+                    threadsHasMore={threadsHasMore}
+                    loadingMoreThreads={loadingMoreThreads}
+                    onLoadMoreThreads={async () => {
+                      if (loadingMoreThreads || !threadsHasMore) return;
+                      setLoadingMoreThreads(true);
+                      try {
+                        const nextPage = threadsPage + 1;
+                        const pageData = await listWorkbenchThreadsPage({ page: nextPage, pageSize: 200 });
+                        setThreads((prev) => {
+                          const seen = new Set(prev.map((t) => t.threadId));
+                          const merged = [...prev];
+                          for (const item of pageData.items) {
+                            if (!seen.has(item.threadId)) {
+                              seen.add(item.threadId);
+                              merged.push(item);
+                            }
+                          }
+                          return merged;
+                        });
+                        setThreadsPage(pageData.page);
+                        setThreadsTotal(pageData.total);
+                        setThreadsHasMore(pageData.hasMore);
+                      } catch (err) {
+                        setErrorMsg(extractErrorMessage(err));
+                      } finally {
+                        setLoadingMoreThreads(false);
+                      }
+                    }}
                     activeThreadId={activeThreadId}
                     activeThread={activeThread}
                     creatingThread={creatingThread}

@@ -52,6 +52,19 @@ export interface LobbyWorkSession {
   pr_number: number | null;
 }
 
+export interface ThreadMessageStats {
+  messageCount: number;
+  latestPreview?: string;
+  latestAt?: string;
+}
+
+export interface ThreadMessagePageResult {
+  messages: LobbyMessage[];
+  total: number;
+  hasOlder: boolean;
+  hasNewer: boolean;
+}
+
 export interface LobbyStore {
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
@@ -76,6 +89,12 @@ export interface LobbyStore {
 
   appendMessage(lobbyId: string, message: LobbyMessage): Promise<void>;
   listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]>;
+  getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>>;
+  listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult>;
   clearMessages(lobbyId: string, roomId?: string): Promise<void>;
 
   upsertRoom(room: LobbyRoom): Promise<LobbyRoom>;
@@ -629,6 +648,71 @@ export class InMemoryLobbyStore implements LobbyStore {
     const all = this.bucket(lobbyId)?.messages ?? [];
     if (!roomId) return all;
     return all.filter((m) => (m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID) === roomId);
+  }
+
+  async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {
+    const all = this.bucket(lobbyId)?.messages ?? [];
+    const stats = new Map<string, ThreadMessageStats & { latestSeq: number }>();
+    for (const m of all) {
+      const tid = m.thread_id || m.room_id || DEFAULT_ROOM_ID;
+      const cur = stats.get(tid);
+      if (!cur) {
+        stats.set(tid, {
+          messageCount: 1,
+          latestSeq: m.seq,
+          latestPreview: String(m.content || '').slice(0, 140),
+          latestAt: m.created_at,
+        });
+      } else {
+        cur.messageCount += 1;
+        if (m.seq >= cur.latestSeq) {
+          cur.latestSeq = m.seq;
+          cur.latestPreview = String(m.content || '').slice(0, 140);
+          cur.latestAt = m.created_at;
+        }
+      }
+    }
+    const out = new Map<string, ThreadMessageStats>();
+    for (const [tid, s] of stats) {
+      out.set(tid, { messageCount: s.messageCount, latestPreview: s.latestPreview, latestAt: s.latestAt });
+    }
+    return out;
+  }
+
+  async listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult> {
+    const limit = Math.max(1, Math.floor(opts.limit));
+    const beforeSeq = opts.beforeSeq ?? null;
+    const afterSeq = opts.afterSeq ?? null;
+    const raw = this.bucket(lobbyId)?.messages ?? [];
+    const threadMsgs: LobbyMessage[] = [];
+    let isSorted = true;
+    let prevSeq = -Infinity;
+    for (const m of raw) {
+      if ((m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID) !== threadId) continue;
+      if (m.seq < prevSeq) isSorted = false;
+      prevSeq = m.seq;
+      threadMsgs.push(m);
+    }
+    if (!isSorted) threadMsgs.sort((a, b) => a.seq - b.seq);
+    const total = threadMsgs.length;
+    let slice = threadMsgs;
+    if (beforeSeq !== null) slice = slice.filter((m) => m.seq < beforeSeq);
+    if (afterSeq !== null) slice = slice.filter((m) => m.seq > afterSeq);
+
+    if (afterSeq !== null && beforeSeq === null) {
+      const page = slice.slice(0, limit);
+      const hasNewer = slice.length > page.length;
+      const hasOlder = total > 0 && page.length > 0 && page[0]!.seq > threadMsgs[0]!.seq;
+      return { messages: page, total, hasOlder, hasNewer };
+    }
+    const page = slice.length > limit ? slice.slice(-limit) : slice;
+    const hasOlder = slice.length > page.length;
+    const hasNewer = beforeSeq !== null && total > 0 && threadMsgs[total - 1]!.seq >= beforeSeq;
+    return { messages: page, total, hasOlder, hasNewer };
   }
 
   async clearMessages(lobbyId: string, roomId?: string): Promise<void> {

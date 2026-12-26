@@ -343,16 +343,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       const offset = /^\d+$/.test(rawOffset) ? Number.parseInt(rawOffset, 10) : 0;
 
       const rooms = await store.listRooms(lobbyId);
-      const allMsgs = await store.listMessages(lobbyId);
-      const msgStats = new Map<string, { messageCount: number; latestPreview?: string; latestAt?: string }>();
-      for (const m of allMsgs) {
-        const tid = m.thread_id || m.room_id || DEFAULT_ROOM_ID;
-        const cur = msgStats.get(tid) ?? { messageCount: 0 };
-        cur.messageCount += 1;
-        cur.latestPreview = String(m.content || '').slice(0, 140);
-        cur.latestAt = m.created_at;
-        msgStats.set(tid, cur);
-      }
+      const msgStats = await store.getThreadMessageStats(lobbyId);
 
       let threads = rooms.map((r) => normalizeLobbyThread(r, lobby.visibility));
 
@@ -641,18 +632,20 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
 
     const rawCursor = url.searchParams.get('cursor') ?? url.searchParams.get('after_seq');
     const afterSeq = rawCursor && /^\d+$/.test(rawCursor) ? Number.parseInt(rawCursor, 10) : 0;
-    const allThreadMsgs = (await store.listMessages(lobbyId, thread.thread_id)).sort((a, b) => a.seq - b.seq);
-    const filtered = afterSeq > 0 ? allThreadMsgs.filter((m) => m.seq > afterSeq) : allThreadMsgs;
-    const page = filtered.slice(0, limitCheck.limit);
-    const hasMore = filtered.length > page.length;
-    const nextCursor = hasMore && page.length > 0 ? String(page[page.length - 1].seq) : null;
+    const pageResult = await store.listThreadMessagesPage(lobbyId, thread.thread_id, {
+      limit: limitCheck.limit,
+      afterSeq,
+    });
+    const page = pageResult.messages;
+    const hasMore = pageResult.hasNewer;
+    const nextCursor = hasMore && page.length > 0 ? String(page[page.length - 1]!.seq) : null;
 
     await recordEvent(lobbyId, 'thread_exported', actor.identity ?? 'owner', {
       thread_id: thread.thread_id,
       format,
       cursor: afterSeq,
       returned: page.length,
-      total: allThreadMsgs.length,
+      total: pageResult.total,
       has_more: hasMore,
     });
 
@@ -662,7 +655,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       lobby_id: lobbyId,
       thread: formatFullThread(thread, lobby.boss_agent_id),
       messages: page,
-      total: allThreadMsgs.length,
+      total: pageResult.total,
       returned: page.length,
       truncated: hasMore,
       next_cursor: nextCursor,
@@ -686,32 +679,22 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       const beforeSeq = rawBefore && /^\d+$/.test(rawBefore) ? Number.parseInt(rawBefore, 10) : null;
       const afterSeq = rawAfter && /^\d+$/.test(rawAfter) ? Number.parseInt(rawAfter, 10) : null;
 
-      const allMsgs = (await store.listMessages(lobbyId, thread.thread_id)).sort((a, b) => a.seq - b.seq);
-      let slice = allMsgs;
-      if (beforeSeq !== null) slice = slice.filter((m) => m.seq < beforeSeq);
-      if (afterSeq !== null) slice = slice.filter((m) => m.seq > afterSeq);
-
-      let page: LobbyMessage[];
-      let hasOlder = false;
-      let hasNewer = false;
-      if (afterSeq !== null && beforeSeq === null) {
-        page = slice.slice(0, limitCheck.limit);
-        hasNewer = slice.length > page.length;
-        hasOlder = allMsgs.length > 0 && page.length > 0 && page[0].seq > allMsgs[0].seq;
-      } else {
-        page = slice.length > limitCheck.limit ? slice.slice(-limitCheck.limit) : slice;
-        hasOlder = slice.length > page.length;
-        hasNewer = beforeSeq !== null && allMsgs.some((m) => m.seq >= beforeSeq);
-      }
+      const pageResult = await store.listThreadMessagesPage(lobbyId, thread.thread_id, {
+        limit: limitCheck.limit,
+        beforeSeq,
+        afterSeq,
+      });
+      const page = pageResult.messages;
+      const { hasOlder, hasNewer } = pageResult;
 
       const redactedMode = isPublicReadOnlyRole(actor.role);
       json({
         thread_id: thread.thread_id,
         messages: redactedMode ? page.map(redactMessageForPublic) : page,
-        total: allMsgs.length,
+        total: pageResult.total,
         truncated: hasOlder || hasNewer,
-        next_before_seq: hasOlder && page.length > 0 ? page[0].seq : null,
-        next_after_seq: hasNewer && page.length > 0 ? page[page.length - 1].seq : null,
+        next_before_seq: hasOlder && page.length > 0 ? page[0]!.seq : null,
+        next_after_seq: hasNewer && page.length > 0 ? page[page.length - 1]!.seq : null,
       });
       return true;
     }

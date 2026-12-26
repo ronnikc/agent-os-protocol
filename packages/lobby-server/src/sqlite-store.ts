@@ -20,7 +20,7 @@ import {
   type LobbyRequest,
   type LobbyTask,
 } from '@agent-os-protocol/protocol-core';
-import { InMemoryLobbyStore, type LobbyStore } from './store.js';
+import { InMemoryLobbyStore, type LobbyStore, type ThreadMessagePageResult, type ThreadMessageStats } from './store.js';
 
 interface SqliteStatementLike {
   run(...params: unknown[]): unknown;
@@ -195,22 +195,98 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   }
 
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
-    await super.appendMessage(lobbyId, message);
+    const scope = message.thread_id || message.room_id || DEFAULT_ROOM_ID;
+    const normalized = { ...message, room_id: scope, thread_id: scope };
+    await super.appendMessage(lobbyId, normalized);
     if (this.closed) return;
     this.db.prepare(
       `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      message.message_id,
+      normalized.message_id,
       lobbyId,
-      message.room_id || DEFAULT_ROOM_ID,
-      message.seq,
-      message.from_agent_id,
-      message.to_agent_id,
-      message.content,
-      message.created_at,
-      JSON.stringify(message),
+      scope,
+      normalized.seq,
+      normalized.from_agent_id,
+      normalized.to_agent_id,
+      normalized.content,
+      normalized.created_at,
+      JSON.stringify(normalized),
     );
+  }
+
+  override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {
+    if (this.closed) return new Map();
+    const rows = this.db.prepare(
+      `SELECT agg.room_id AS room_id, agg.cnt AS cnt, latest.content AS content, latest.created_at AS created_at
+       FROM (
+         SELECT room_id, COUNT(*) AS cnt, MAX(seq) AS max_seq
+         FROM messages
+         WHERE lobby_id = ?
+         GROUP BY room_id
+       ) agg
+       LEFT JOIN messages latest
+         ON latest.lobby_id = ? AND latest.room_id = agg.room_id AND latest.seq = agg.max_seq`,
+    ).all(lobbyId, lobbyId);
+    const out = new Map<string, ThreadMessageStats>();
+    for (const row of rows) {
+      const tid = String(row.room_id || DEFAULT_ROOM_ID);
+      out.set(tid, {
+        messageCount: Number(row.cnt ?? 0),
+        latestPreview: typeof row.content === 'string' ? row.content.slice(0, 140) : undefined,
+        latestAt: typeof row.created_at === 'string' ? row.created_at : undefined,
+      });
+    }
+    return out;
+  }
+
+  override async listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult> {
+    if (this.closed) return { messages: [], total: 0, hasOlder: false, hasNewer: false };
+    const limit = Math.max(1, Math.floor(opts.limit));
+    const beforeSeq = opts.beforeSeq ?? null;
+    const afterSeq = opts.afterSeq ?? null;
+
+    const countRow = this.db.prepare(
+      'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE lobby_id = ? AND room_id = ?',
+    ).get(lobbyId, threadId);
+    const total = Number(countRow?.cnt ?? 0);
+    if (total === 0) return { messages: [], total: 0, hasOlder: false, hasNewer: false };
+    const minSeq = Number(countRow?.min_seq ?? 0);
+    const maxSeq = Number(countRow?.max_seq ?? 0);
+
+    if (afterSeq !== null && beforeSeq === null) {
+      const rows = this.db.prepare(
+        'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
+      ).all(lobbyId, threadId, afterSeq, limit + 1);
+      const hasNewer = rows.length > limit;
+      const pageRows = hasNewer ? rows.slice(0, limit) : rows;
+      const messages = pageRows.map((r) => JSON.parse(String(r.payload)) as LobbyMessage);
+      const hasOlder = messages.length > 0 && messages[0]!.seq > minSeq;
+      return { messages, total, hasOlder, hasNewer };
+    }
+
+    const rows =
+      beforeSeq !== null && afterSeq !== null
+        ? this.db.prepare(
+            'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq < ? AND seq > ? ORDER BY seq DESC LIMIT ?',
+          ).all(lobbyId, threadId, beforeSeq, afterSeq, limit + 1)
+        : beforeSeq !== null
+          ? this.db.prepare(
+              'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
+            ).all(lobbyId, threadId, beforeSeq, limit + 1)
+          : this.db.prepare(
+              'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? ORDER BY seq DESC LIMIT ?',
+            ).all(lobbyId, threadId, limit + 1);
+
+    const hasOlder = rows.length > limit;
+    const pageRows = (hasOlder ? rows.slice(0, limit) : rows).reverse();
+    const messages = pageRows.map((r) => JSON.parse(String(r.payload)) as LobbyMessage);
+    const hasNewer = beforeSeq !== null && maxSeq >= beforeSeq;
+    return { messages, total, hasOlder, hasNewer };
   }
 
   override async clearMessages(lobbyId: string, roomId?: string): Promise<void> {

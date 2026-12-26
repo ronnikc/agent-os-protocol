@@ -403,7 +403,7 @@ function sendRouteError(ctx: PanelRouteContext, err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
   const codeMatch = msg.match(/^([A-Z][A-Z0-9_]{2,}):/);
   const status = msg.includes('THREAD_NOT_FOUND') ? 404
-    : msg.includes('CONFLICT') ? 409
+    : msg.includes('CONFLICT') || msg.includes('THREAD_ARCHIVED') ? 409
     : msg.includes('GOVERNANCE_RECEIPT') || msg.includes('FORBIDDEN') || msg.includes('DENIED') ? 403
     : 400;
   ctx.sendJson(ctx.res, { ok: false, error: msg, ...(codeMatch ? { code: codeMatch[1] } : {}) }, status, ctx.req);
@@ -1105,20 +1105,30 @@ export async function handleWorkbenchRoutes(
     try {
       const pageRaw = url.searchParams.get('page');
       const sizeRaw = url.searchParams.get('page_size');
+      const queryRaw = (url.searchParams.get('q') ?? '').trim().toLowerCase();
       if (pageRaw !== null && !/^\d{1,9}$/.test(pageRaw)) invalid('page must be a positive integer.');
       if (sizeRaw !== null && !/^\d{1,9}$/.test(sizeRaw)) invalid('page_size must be a positive integer.');
       const page = Math.max(1, Number(pageRaw ?? 1) || 1);
       const pageSize = Math.min(200, Math.max(1, Number(sizeRaw ?? 50) || 50));
-      const all = deps.manager.listThreads();
+      let all = deps.manager.listThreads();
+      if (queryRaw) {
+        all = all.filter((t) =>
+          `${t.threadId} ${t.title} ${t.branch ?? ''} ${t.provider} ${t.model} ${t.permissionMode}`
+            .toLowerCase()
+            .includes(queryRaw),
+        );
+      }
       const start = (page - 1) * pageSize;
+      const slice = all.slice(start, start + pageSize);
       sendJson(
         res,
         {
           ok: true,
-          data: all.slice(start, start + pageSize).map(threadView),
+          data: slice.map(threadView),
           total: all.length,
           page,
           page_size: pageSize,
+          hasMore: start + slice.length < all.length,
         },
         200,
         req,
@@ -1807,7 +1817,12 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       const wsDir = activeWorkspaceScope();
       const wfStore = new DeliveryWorkflowStore({ stateFilePath: workflowStateFile() });
       if (method === 'GET') {
-        const scoped = wfStore.listWorkflows({ workspaceScope: wsDir }).map((w) => ({
+        const linkedThreadFilter = (url.searchParams.get('linkedThreadId') ?? '').trim();
+        const rawList = wfStore.listWorkflows({ workspaceScope: wsDir });
+        const filteredList = linkedThreadFilter
+          ? rawList.filter((w) => w.linkedThreadId === linkedThreadFilter)
+          : rawList;
+        const scoped = filteredList.map((w) => ({
           ...w,
           planApprovalTermsDigest: computeWorkflowPlanApprovalTermsDigest(w),
         }));
