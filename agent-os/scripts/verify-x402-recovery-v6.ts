@@ -7659,7 +7659,7 @@ try {
     const got = evaluateTransferAmountVsAuthorizationBinding(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up A2 transfer-vs-auth mismatch on ${sc.id}`);
   }
-  assert.equal(followupPack.multiProviderQuorumCases.length, 17);
+  assert.equal(followupPack.multiProviderQuorumCases.length, 19);
   for (const sc of followupPack.multiProviderQuorumCases) {
     const got = evaluateMultiProviderQuorum(sc.given);
     assert.deepEqual(got, sc.expect, `Follow-up B multi-provider quorum mismatch on ${sc.id}`);
@@ -7768,6 +7768,115 @@ try {
     followupNegativeControls.push('nc-b-step2-distinct-quorum-finality-and-redaction');
   }
   {
+    // Step 2 Follow-up permanent permutation tests: decision fields MUST be 100% independent of provider input order!
+    const baseQuorum = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-two-providers-agree-settled-finalized',
+    )!.given;
+    const finalObs = baseQuorum.observations;
+    const latestObs = finalObs.map((o, i) => ({ ...o, providerId: `rpc-other-${i}`, blockTag: 'latest' as const }));
+    const olderObs = latestObs.map((o) => ({
+      ...o,
+      blockTag: 'finalized' as const,
+      blockHeight: (o.blockHeight as number) - 1,
+      blockHash: `0x${'1'.repeat(64)}`,
+      observedVerdict: 'pending' as const,
+      transferDigest: null,
+    }));
+    const conflictObs = { ...finalObs[1]!, providerId: 'rpc-conflict', transferDigest: 'sha256:other-transfer' };
+    const terminalConflictObs = { ...latestObs[0]!, providerId: 'rpc-term-conflict', observedVerdict: 'rejected' as const, transferDigest: null };
+
+    const permuteObs = <T>(rows: T[]): T[][] => {
+      if (rows.length === 0) return [[]];
+      const out: T[][] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const rest = rows.filter((_, j) => j !== i);
+        for (const p of permuteObs(rest)) out.push([rows[i]!, ...p]);
+      }
+      return out;
+    };
+    const extractDecision = (r: ReturnType<typeof evaluateMultiProviderQuorum>) => ({
+      verdict: r.verdict,
+      agreedObservedVerdict: r.agreedObservedVerdict,
+      reason: r.reason,
+      reservationAction: r.reservationAction,
+      effectiveSettlementState: r.effectiveSettlementState,
+      downgradePrevented: r.downgradePrevented,
+      differentHeightProgressDetected: r.differentHeightProgressDetected,
+      providerIdsSanitized: r.providerIdsSanitized,
+      usableCompletedCount: r.usableCompletedCount,
+      failureCount: r.failureCount,
+      wrongNetworkCount: r.wrongNetworkCount,
+    });
+    const assertAllPermutations = (
+      label: string,
+      rows: typeof finalObs,
+      priorConfirmed: boolean,
+      expectedCount: number,
+      expectedDecision: ReturnType<typeof extractDecision>,
+    ): void => {
+      const perms = permuteObs(rows);
+      assert.equal(perms.length, expectedCount, `${label} permutation count`);
+      for (const observations of perms) {
+        const res = evaluateMultiProviderQuorum({
+          ...baseQuorum,
+          priorConfirmedReceiptPresent: priorConfirmed,
+          observations,
+        });
+        assert.deepEqual(extractDecision(res), expectedDecision, `${label} order-dependence failure`);
+      }
+    };
+
+    assertAllPermutations('finalized-alone', finalObs, false, 2, {
+      verdict: 'agreed', agreedObservedVerdict: 'settled', reason: 'quorum_agreed_like_for_like',
+      reservationAction: 'release_or_apply_agreed', effectiveSettlementState: 'settled',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 2, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('latest-alone', latestObs, false, 2, {
+      verdict: 'agreed', agreedObservedVerdict: 'settled', reason: 'quorum_agreed_non_finalized_retains_reservation',
+      reservationAction: 'retain', effectiveSettlementState: 'could_not_check',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 2, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('compatible-finalized-and-latest', [...finalObs, ...latestObs], false, 24, {
+      verdict: 'agreed', agreedObservedVerdict: 'settled', reason: 'quorum_agreed_like_for_like',
+      reservationAction: 'release_or_apply_agreed', effectiveSettlementState: 'settled',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 4, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('earlier-pending-and-later-finalized', [...finalObs, ...olderObs], false, 24, {
+      verdict: 'agreed', agreedObservedVerdict: 'settled', reason: 'quorum_agreed_like_for_like',
+      reservationAction: 'release_or_apply_agreed', effectiveSettlementState: 'settled',
+      downgradePrevented: false, differentHeightProgressDetected: true, providerIdsSanitized: true,
+      usableCompletedCount: 4, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('prior-confirmed-with-both-groups', [...finalObs, ...latestObs], true, 24, {
+      verdict: 'agreed', agreedObservedVerdict: 'settled', reason: 'quorum_agreed_like_for_like',
+      reservationAction: 'preserve_confirmed_receipt', effectiveSettlementState: 'settled',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 4, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('one-per-group-cannot-pool', [finalObs[0]!, latestObs[1]!], false, 2, {
+      verdict: 'pending', agreedObservedVerdict: null, reason: 'insufficient_like_for_like_quorum',
+      reservationAction: 'retain', effectiveSettlementState: 'could_not_check',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 2, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('same-position-conflict-precedence', [...finalObs, conflictObs], false, 6, {
+      verdict: 'contradictory', agreedObservedVerdict: null, reason: 'same_position_provider_disagreement',
+      reservationAction: 'retain', effectiveSettlementState: 'could_not_check',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 3, failureCount: 0, wrongNetworkCount: 0,
+    });
+    assertAllPermutations('dual-conflict-reason-order-independent', [...finalObs, conflictObs, terminalConflictObs], false, 24, {
+      verdict: 'contradictory', agreedObservedVerdict: null, reason: 'same_position_provider_disagreement',
+      reservationAction: 'retain', effectiveSettlementState: 'could_not_check',
+      downgradePrevented: false, differentHeightProgressDetected: false, providerIdsSanitized: true,
+      usableCompletedCount: 4, failureCount: 0, wrongNetworkCount: 0,
+    });
+    followupNegativeControls.push('nc-b-step2-quorum-permutation-order-invariance');
+  }
+  {
     const fizzl61 = followupPack.releasePolicyComparisonCases.find(
       (c) => c.id === 'release-fizzl-latest-at-plus-61s-margin-met-not-finality',
     )!;
@@ -7858,7 +7967,7 @@ try {
     assert.throws(() => assert.equal(unavailGot.httpStatus, 200));
     followupNegativeControls.push('nc-d-step2-blank-scope-and-unavailable-stored-answer-202');
   }
-  assert.equal(followupNegativeControls.length, 10);
+  assert.equal(followupNegativeControls.length, 11);
 
   // Live TS loopback HTTP check (§1.3 D + Step 2 Finding A): explicit POST /poll `{}` requires COMPLETE explicit scope
   // (zero default tenant/merchant fallbacks, zero skipped/blank operationId) & 0 side-effects, while POST /purchase `{}` fails closed!

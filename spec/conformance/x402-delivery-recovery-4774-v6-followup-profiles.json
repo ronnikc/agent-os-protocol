@@ -2164,6 +2164,208 @@
           }
         ]
       }
+    },
+    {
+      "id": "quorum-compatible-finalized-and-latest-groups-select-finalized-settlement",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "rpc-other-0",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "providerId": "rpc-other-1",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "agreed",
+        "agreedObservedVerdict": "settled",
+        "reason": "quorum_agreed_like_for_like",
+        "reservationAction": "release_or_apply_agreed",
+        "effectiveSettlementState": "settled",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": false,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 4,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "rpc-other-0",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "rpc-other-1",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "latest",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          }
+        ]
+      }
+    },
+    {
+      "id": "quorum-earlier-pending-and-later-finalized-settlement-groups-select-finalized",
+      "sourceComment": "#8069582763",
+      "given": {
+        "expectedNetwork": "eip155:8453",
+        "requiredQuorum": 2,
+        "conflictPolicy": "fail_closed_on_any_completed_conflict",
+        "priorConfirmedReceiptPresent": false,
+        "observations": [
+          {
+            "providerId": "rpc-other-0",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063153,
+            "blockHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "observedVerdict": "pending",
+            "transferDigest": null
+          },
+          {
+            "providerId": "rpc-other-1",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063153,
+            "blockHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "observedVerdict": "pending",
+            "transferDigest": null
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "blockHash": "0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653",
+            "observedVerdict": "settled",
+            "transferDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "agreed",
+        "agreedObservedVerdict": "settled",
+        "reason": "quorum_agreed_like_for_like",
+        "reservationAction": "release_or_apply_agreed",
+        "effectiveSettlementState": "settled",
+        "downgradePrevented": false,
+        "differentHeightProgressDetected": true,
+        "providerIdsSanitized": true,
+        "independenceProven": false,
+        "hostnameOnlyNotProofOfIndependentBackend": true,
+        "usableCompletedCount": 4,
+        "failureCount": 0,
+        "wrongNetworkCount": 0,
+        "recordedProviders": [
+          {
+            "providerId": "rpc-other-0",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063153,
+            "observedVerdict": "pending"
+          },
+          {
+            "providerId": "rpc-other-1",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063153,
+            "observedVerdict": "pending"
+          },
+          {
+            "providerId": "base-rpc-publicnode",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          },
+          {
+            "providerId": "base-mainnet-public",
+            "status": "completed",
+            "reportedNetwork": "eip155:8453",
+            "blockTag": "finalized",
+            "blockHeight": 75063154,
+            "observedVerdict": "settled"
+          }
+        ]
+      }
     }
   ],
   "releasePolicyComparisonCases": [

@@ -5014,16 +5014,15 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 	}
 	distinctUsableCount := len(distinctUsableSet)
 
-	contradiction := false
-	contradictionReason := ""
+	samePositionConflict := false
+	terminalConflict := false
 	diffProg := false
 	for i := 0; i < len(usable); i++ {
 		for j := i + 1; j < len(usable); j++ {
 			a, b := usable[i], usable[j]
 			if a.blockTag == b.blockTag && a.blockHeight == b.blockHeight {
 				if !strings.EqualFold(a.blockHash, b.blockHash) || a.verdict != b.verdict || a.transferDigest != b.transferDigest {
-					contradiction = true
-					contradictionReason = "same_position_provider_disagreement"
+					samePositionConflict = true
 				}
 			} else if a.blockTag == b.blockTag && a.blockHeight != b.blockHeight {
 				low, high := a, b
@@ -5033,13 +5032,11 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 				if low.verdict == "pending" && high.verdict != "pending" {
 					diffProg = true
 				} else if low.verdict != high.verdict {
-					contradiction = true
-					contradictionReason = "conflicting_terminal_observations"
+					terminalConflict = true
 				}
 			} else {
 				if a.verdict != "pending" && b.verdict != "pending" && a.verdict != b.verdict {
-					contradiction = true
-					contradictionReason = "conflicting_terminal_observations"
+					terminalConflict = true
 				} else if a.verdict == "pending" || b.verdict == "pending" {
 					diffProg = true
 				}
@@ -5047,7 +5044,11 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 		}
 	}
 
-	if contradiction {
+	if samePositionConflict || terminalConflict {
+		contradictionReason := "conflicting_terminal_observations"
+		if samePositionConflict {
+			contradictionReason = "same_position_provider_disagreement"
+		}
 		return buildRes("contradictory", nil, contradictionReason, holdAction, holdState, priorConf, diffProg, true, distinctUsableCount, failCnt, wrongNetCnt)
 	}
 	if int64(distinctUsableCount) < reqQuorum {
@@ -5063,6 +5064,7 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 	}
 
 	type quorumGroup struct {
+		key               string
 		sample            usableObs
 		distinctProviders map[string]struct{}
 	}
@@ -5071,18 +5073,51 @@ func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
 		k := fmt.Sprintf("%s|%d|%s|%s|%s", u.blockTag, u.blockHeight, strings.ToLower(u.blockHash), u.verdict, u.transferDigest)
 		grp, ok := groups[k]
 		if !ok {
-			grp = &quorumGroup{sample: u, distinctProviders: map[string]struct{}{}}
+			grp = &quorumGroup{key: k, sample: u, distinctProviders: map[string]struct{}{}}
 			groups[k] = grp
 		}
 		grp.distinctProviders[u.providerNorm] = struct{}{}
 	}
+	quorumGroupAuthorityRank := func(s usableObs) int {
+		hasTransferDigest := strings.TrimSpace(s.transferDigest) != ""
+		if s.blockTag == "finalized" && s.verdict == "settled" && hasTransferDigest {
+			return 4
+		}
+		if s.blockTag == "finalized" && s.verdict != "pending" {
+			return 3
+		}
+		if s.blockTag == "latest" && s.verdict != "pending" {
+			return 2
+		}
+		if s.blockTag == "finalized" {
+			return 1
+		}
+		return 0
+	}
+	isBetterQualifyingGroup := func(cand, curr *quorumGroup) bool {
+		candRank := quorumGroupAuthorityRank(cand.sample)
+		currRank := quorumGroupAuthorityRank(curr.sample)
+		if candRank != currRank {
+			return candRank > currRank
+		}
+		if cand.sample.blockHeight != curr.sample.blockHeight {
+			return cand.sample.blockHeight > curr.sample.blockHeight
+		}
+		if len(cand.distinctProviders) != len(curr.distinctProviders) {
+			return len(cand.distinctProviders) > len(curr.distinctProviders)
+		}
+		return cand.key < curr.key
+	}
 	var best *quorumGroup
 	for _, grp := range groups {
-		if best == nil || len(grp.distinctProviders) > len(best.distinctProviders) {
+		if int64(len(grp.distinctProviders)) < reqQuorum {
+			continue
+		}
+		if best == nil || isBetterQualifyingGroup(grp, best) {
 			best = grp
 		}
 	}
-	if best != nil && int64(len(best.distinctProviders)) >= reqQuorum {
+	if best != nil {
 		agreed := best.sample.verdict
 		agreedBlockTag := best.sample.blockTag
 		hasTransferDigest := strings.TrimSpace(best.sample.transferDigest) != ""
@@ -5503,7 +5538,7 @@ func verifyFollowupProfilesGo(t *testing.T, specDir string) {
 		}
 	}
 
-	if len(fp.DualNonceCases) != 13 || len(fp.TransferAmountCases) != 10 || len(fp.MultiProviderCases) != 17 ||
+	if len(fp.DualNonceCases) != 13 || len(fp.TransferAmountCases) != 10 || len(fp.MultiProviderCases) != 19 ||
 		len(fp.ReleasePolicyCases) != 10 || len(fp.BuyerConsentCases) != 11 || len(fp.RetrievalPollCases) != 16 {
 		t.Fatalf("unexpected followup-profiles case counts")
 	}
@@ -5563,6 +5598,146 @@ func verifyFollowupProfilesGo(t *testing.T, specDir string) {
 	}
 	if unsanJson, err := canonicalJsonV6Go(evalMultiProviderQuorumGo(findCase(fp.MultiProviderCases, "quorum-unsanitized-provider-url-with-apikey-rejected"))); err != nil || strings.Contains(unsanJson, "secret") || strings.Contains(unsanJson, "://") {
 		t.Fatalf("NC B-Step2 failed: unsanitized provider URL leaked into output: %s (err=%v)", unsanJson, err)
+	}
+
+	// Step 2 Follow-up permanent permutation tests in Go (all 7 review groups + dual-conflict order invariance)
+	{
+		baseQ := findCase(fp.MultiProviderCases, "quorum-two-providers-agree-settled-finalized")
+		finalObs := baseQ["observations"].([]any)
+		cloneObj := func(m map[string]any) map[string]any {
+			cp := make(map[string]any, len(m))
+			for k, v := range m {
+				cp[k] = v
+			}
+			return cp
+		}
+		latestObs := make([]any, len(finalObs))
+		olderObs := make([]any, len(finalObs))
+		for i, item := range finalObs {
+			m := item.(map[string]any)
+			lm := cloneObj(m)
+			lm["providerId"] = fmt.Sprintf("rpc-other-%d", i)
+			lm["blockTag"] = "latest"
+			latestObs[i] = lm
+
+			om := cloneObj(lm)
+			bh, _ := asInt64MapGo(m, "blockHeight")
+			om["blockTag"] = "finalized"
+			om["blockHeight"] = float64(bh - 1)
+			om["blockHash"] = "0x" + strings.Repeat("1", 64)
+			om["observedVerdict"] = "pending"
+			om["transferDigest"] = nil
+			olderObs[i] = om
+		}
+		conflictObs := cloneObj(finalObs[1].(map[string]any))
+		conflictObs["providerId"] = "rpc-conflict"
+		conflictObs["transferDigest"] = "sha256:other-transfer"
+
+		termConflictObs := cloneObj(latestObs[0].(map[string]any))
+		termConflictObs["providerId"] = "rpc-term-conflict"
+		termConflictObs["observedVerdict"] = "rejected"
+		termConflictObs["transferDigest"] = nil
+
+		var permuteObs func([]any) [][]any
+		permuteObs = func(rows []any) [][]any {
+			if len(rows) == 0 {
+				return [][]any{{}}
+			}
+			var out [][]any
+			for i := range rows {
+				rest := make([]any, 0, len(rows)-1)
+				rest = append(rest, rows[:i]...)
+				rest = append(rest, rows[i+1:]...)
+				for _, p := range permuteObs(rest) {
+					row := make([]any, 0, len(rows))
+					row = append(row, rows[i])
+					row = append(row, p...)
+					out = append(out, row)
+				}
+			}
+			return out
+		}
+		decisionFields := func(res map[string]any) map[string]any {
+			return map[string]any{
+				"verdict":                         res["verdict"],
+				"agreedObservedVerdict":           res["agreedObservedVerdict"],
+				"reason":                          res["reason"],
+				"reservationAction":               res["reservationAction"],
+				"effectiveSettlementState":        res["effectiveSettlementState"],
+				"downgradePrevented":              res["downgradePrevented"],
+				"differentHeightProgressDetected": res["differentHeightProgressDetected"],
+				"providerIdsSanitized":            res["providerIdsSanitized"],
+				"usableCompletedCount":            res["usableCompletedCount"],
+				"failureCount":                    res["failureCount"],
+				"wrongNetworkCount":               res["wrongNetworkCount"],
+			}
+		}
+		assertPerms := func(label string, rows []any, prior bool, expCount int, want map[string]any) {
+			perms := permuteObs(rows)
+			if len(perms) != expCount {
+				t.Fatalf("%s permutation count got %d want %d", label, len(perms), expCount)
+			}
+			for _, obs := range perms {
+				g := cloneObj(baseQ)
+				g["priorConfirmedReceiptPresent"] = prior
+				g["observations"] = obs
+				assertCanonEq("quorum-perm:"+label, decisionFields(evalMultiProviderQuorumGo(g)), want)
+			}
+		}
+
+		bothFinalLatest := append(append([]any{}, finalObs...), latestObs...)
+		bothFinalOlder := append(append([]any{}, finalObs...), olderObs...)
+		withConflict := append(append([]any{}, finalObs...), conflictObs)
+		withDualConflict := append(append([]any{}, withConflict...), termConflictObs)
+
+		assertPerms("finalized-alone", finalObs, false, 2, map[string]any{
+			"verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+			"reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(2), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("latest-alone", latestObs, false, 2, map[string]any{
+			"verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_non_finalized_retains_reservation",
+			"reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(2), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("compatible-finalized-and-latest", bothFinalLatest, false, 24, map[string]any{
+			"verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+			"reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(4), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("earlier-pending-and-later-finalized", bothFinalOlder, false, 24, map[string]any{
+			"verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+			"reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+			"downgradePrevented": false, "differentHeightProgressDetected": true, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(4), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("prior-confirmed-with-both-groups", bothFinalLatest, true, 24, map[string]any{
+			"verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+			"reservationAction": "preserve_confirmed_receipt", "effectiveSettlementState": "settled",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(4), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("one-per-group-cannot-pool", []any{finalObs[0], latestObs[1]}, false, 2, map[string]any{
+			"verdict": "pending", "agreedObservedVerdict": nil, "reason": "insufficient_like_for_like_quorum",
+			"reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(2), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("same-position-conflict-precedence", withConflict, false, 6, map[string]any{
+			"verdict": "contradictory", "agreedObservedVerdict": nil, "reason": "same_position_provider_disagreement",
+			"reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(3), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
+		assertPerms("dual-conflict-reason-order-independent", withDualConflict, false, 24, map[string]any{
+			"verdict": "contradictory", "agreedObservedVerdict": nil, "reason": "same_position_provider_disagreement",
+			"reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+			"downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+			"usableCompletedCount": float64(4), "failureCount": float64(0), "wrongNetworkCount": float64(0),
+		})
 	}
 	if evalReleasePolicyComparisonGo(findCase(fp.ReleasePolicyCases, "release-fizzl-latest-at-plus-61s-margin-met-not-finality"))["provesChainFinality"] == true ||
 		evalReleasePolicyComparisonGo(findCase(fp.ReleasePolicyCases, "release-expired-unknown-after-7d-never-proves-non-settlement"))["denominatorBucket"] == "expired" {

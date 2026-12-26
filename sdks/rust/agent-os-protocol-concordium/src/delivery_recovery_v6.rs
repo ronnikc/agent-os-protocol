@@ -3949,8 +3949,8 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
         .collect::<BTreeSet<_>>()
         .len();
 
-    let mut contradiction = false;
-    let mut contradiction_reason = "";
+    let mut same_position_conflict = false;
+    let mut terminal_conflict = false;
     let mut diff_prog = false;
     for i in 0..usable.len() {
         for j in (i + 1)..usable.len() {
@@ -3958,27 +3958,29 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
             let b = &usable[j];
             if a.block_tag == b.block_tag && a.block_height == b.block_height {
                 if !a.block_hash.eq_ignore_ascii_case(b.block_hash) || a.verdict != b.verdict || a.transfer_digest != b.transfer_digest {
-                    contradiction = true;
-                    contradiction_reason = "same_position_provider_disagreement";
+                    same_position_conflict = true;
                 }
             } else if a.block_tag == b.block_tag && a.block_height != b.block_height {
                 let (low, high) = if a.block_height < b.block_height { (a, b) } else { (b, a) };
                 if low.verdict == "pending" && high.verdict != "pending" {
                     diff_prog = true;
                 } else if low.verdict != high.verdict {
-                    contradiction = true;
-                    contradiction_reason = "conflicting_terminal_observations";
+                    terminal_conflict = true;
                 }
             } else if a.verdict != "pending" && b.verdict != "pending" && a.verdict != b.verdict {
-                contradiction = true;
-                contradiction_reason = "conflicting_terminal_observations";
+                terminal_conflict = true;
             } else if a.verdict == "pending" || b.verdict == "pending" {
                 diff_prog = true;
             }
         }
     }
 
-    if contradiction {
+    if same_position_conflict || terminal_conflict {
+        let contradiction_reason = if same_position_conflict {
+            "same_position_provider_disagreement"
+        } else {
+            "conflicting_terminal_observations"
+        };
         return build("contradictory", Value::Null, contradiction_reason, hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
     }
     if distinct_usable_count < req_quorum {
@@ -4000,38 +4002,76 @@ fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
         let entry = groups.entry(key).or_insert_with(|| (u, BTreeSet::new()));
         entry.1.insert(u.provider_norm.as_str());
     }
-    if let Some((sample, distinct_set)) = groups.values().max_by_key(|entry| entry.1.len()) {
-        if distinct_set.len() >= req_quorum {
-            let agreed = sample.verdict;
-            let agreed_block_tag = sample.block_tag;
-            let has_transfer_digest = !sample.transfer_digest.trim().is_empty();
-            if agreed == "pending" {
-                return build("pending", Value::String("pending".to_string()), "finality_pending_at_quorum", hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
-            }
-            let can_apply_finalized_settlement = agreed_block_tag == "finalized" && agreed == "settled" && has_transfer_digest;
-            let eff_st = if prior_conf || can_apply_finalized_settlement {
-                "settled"
-            } else {
-                "could_not_check"
-            };
-            let res_act = if prior_conf {
-                "preserve_confirmed_receipt"
-            } else if can_apply_finalized_settlement {
-                "release_or_apply_agreed"
-            } else {
-                "retain"
-            };
-            let reason = if can_apply_finalized_settlement {
-                "quorum_agreed_like_for_like"
-            } else if agreed_block_tag != "finalized" {
-                "quorum_agreed_non_finalized_retains_reservation"
-            } else if agreed == "rejected" {
-                "quorum_agreed_rejected_retains_reservation"
-            } else {
-                "quorum_agreed_requires_bound_finalized_proof_to_release"
-            };
-            return build("agreed", Value::String(agreed.to_string()), reason, res_act, eff_st, prior_conf && !can_apply_finalized_settlement, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
+    let quorum_group_authority_rank = |s: &UsableObs| -> u8 {
+        let has_transfer_digest = !s.transfer_digest.trim().is_empty();
+        if s.block_tag == "finalized" && s.verdict == "settled" && has_transfer_digest {
+            4
+        } else if s.block_tag == "finalized" && s.verdict != "pending" {
+            3
+        } else if s.block_tag == "latest" && s.verdict != "pending" {
+            2
+        } else if s.block_tag == "finalized" {
+            1
+        } else {
+            0
         }
+    };
+    let mut best: Option<(&str, &UsableObs, usize)> = None;
+    for (key, (sample, distinct_set)) in &groups {
+        let cnt = distinct_set.len();
+        if cnt < req_quorum {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_key, best_sample, best_cnt)) => {
+                let cand_rank = quorum_group_authority_rank(*sample);
+                let best_rank = quorum_group_authority_rank(best_sample);
+                if cand_rank != best_rank {
+                    cand_rank > best_rank
+                } else if sample.block_height != best_sample.block_height {
+                    sample.block_height > best_sample.block_height
+                } else if cnt != best_cnt {
+                    cnt > best_cnt
+                } else {
+                    key.as_str() < best_key
+                }
+            }
+        };
+        if better {
+            best = Some((key.as_str(), *sample, cnt));
+        }
+    }
+    if let Some((_, sample, _)) = best {
+        let agreed = sample.verdict;
+        let agreed_block_tag = sample.block_tag;
+        let has_transfer_digest = !sample.transfer_digest.trim().is_empty();
+        if agreed == "pending" {
+            return build("pending", Value::String("pending".to_string()), "finality_pending_at_quorum", hold_act, hold_st, prior_conf, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
+        }
+        let can_apply_finalized_settlement = agreed_block_tag == "finalized" && agreed == "settled" && has_transfer_digest;
+        let eff_st = if prior_conf || can_apply_finalized_settlement {
+            "settled"
+        } else {
+            "could_not_check"
+        };
+        let res_act = if prior_conf {
+            "preserve_confirmed_receipt"
+        } else if can_apply_finalized_settlement {
+            "release_or_apply_agreed"
+        } else {
+            "retain"
+        };
+        let reason = if can_apply_finalized_settlement {
+            "quorum_agreed_like_for_like"
+        } else if agreed_block_tag != "finalized" {
+            "quorum_agreed_non_finalized_retains_reservation"
+        } else if agreed == "rejected" {
+            "quorum_agreed_rejected_retains_reservation"
+        } else {
+            "quorum_agreed_requires_bound_finalized_proof_to_release"
+        };
+        return build("agreed", Value::String(agreed.to_string()), reason, res_act, eff_st, prior_conf && !can_apply_finalized_settlement, diff_prog, true, distinct_usable_count, fail_cnt, wrong_net_cnt);
     }
 
     let reason = if diff_prog {
@@ -4399,7 +4439,7 @@ fn verify_followup_profiles_v6(spec_dir: &PathBuf) {
     let c1 = fp["releasePolicyComparisonCases"].as_array().unwrap();
     let c2 = fp["buyerConsentAndNoteCases"].as_array().unwrap();
     let d = fp["retrievalPollAndLegacyDigestCases"].as_array().unwrap();
-    assert_eq!((a1.len(), a2.len(), b.len(), c1.len(), c2.len(), d.len()), (13, 10, 17, 10, 11, 16));
+    assert_eq!((a1.len(), a2.len(), b.len(), c1.len(), c2.len(), d.len()), (13, 10, 19, 10, 11, 16));
 
     for sc in a1 {
         assert_eq!(eval_dual_nonce_v6(&sc["given"]), sc["expect"], "followup-A1 {}", sc["id"]);
@@ -4455,6 +4495,146 @@ fn verify_followup_profiles_v6(spec_dir: &PathBuf) {
     let unsan_str = eval_multi_provider_quorum_v6(&find_case(b, "quorum-unsanitized-provider-url-with-apikey-rejected")["given"]).to_string();
     assert!(!unsan_str.contains("secret"), "unsanitized provider URL leaked into Rust output");
     assert!(!unsan_str.contains("://"), "unsanitized provider scheme leaked into Rust output");
+
+    // Step 2 Follow-up permanent permutation tests in Rust (all 7 review groups + dual-conflict order invariance)
+    {
+        fn permute_values_v6(rows: &[Value]) -> Vec<Vec<Value>> {
+            if rows.is_empty() {
+                return vec![Vec::new()];
+            }
+            let mut out = Vec::new();
+            for i in 0..rows.len() {
+                let mut rest = Vec::with_capacity(rows.len() - 1);
+                rest.extend_from_slice(&rows[..i]);
+                rest.extend_from_slice(&rows[i + 1..]);
+                for mut p in permute_values_v6(&rest) {
+                    let mut row = Vec::with_capacity(rows.len());
+                    row.push(rows[i].clone());
+                    row.append(&mut p);
+                    out.push(row);
+                }
+            }
+            out
+        }
+        let base_q = &find_case(b, "quorum-two-providers-agree-settled-finalized")["given"];
+        let final_obs = base_q["observations"].as_array().unwrap().clone();
+        let latest_obs: Vec<Value> = final_obs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let mut m = o.clone();
+                m["providerId"] = Value::String(format!("rpc-other-{}", i));
+                m["blockTag"] = Value::String("latest".to_string());
+                m
+            })
+            .collect();
+        let older_obs: Vec<Value> = latest_obs
+            .iter()
+            .map(|o| {
+                let mut m = o.clone();
+                let bh = m["blockHeight"].as_i64().unwrap();
+                m["blockTag"] = Value::String("finalized".to_string());
+                m["blockHeight"] = serde_json::json!(bh - 1);
+                m["blockHash"] = Value::String(format!("0x{}", "1".repeat(64)));
+                m["observedVerdict"] = Value::String("pending".to_string());
+                m["transferDigest"] = Value::Null;
+                m
+            })
+            .collect();
+        let mut conflict_obs = final_obs[1].clone();
+        conflict_obs["providerId"] = Value::String("rpc-conflict".to_string());
+        conflict_obs["transferDigest"] = Value::String("sha256:other-transfer".to_string());
+
+        let mut term_conflict_obs = latest_obs[0].clone();
+        term_conflict_obs["providerId"] = Value::String("rpc-term-conflict".to_string());
+        term_conflict_obs["observedVerdict"] = Value::String("rejected".to_string());
+        term_conflict_obs["transferDigest"] = Value::Null;
+
+        let decision_fields = |res: &Value| -> Value {
+            serde_json::json!({
+                "verdict": res["verdict"],
+                "agreedObservedVerdict": res["agreedObservedVerdict"],
+                "reason": res["reason"],
+                "reservationAction": res["reservationAction"],
+                "effectiveSettlementState": res["effectiveSettlementState"],
+                "downgradePrevented": res["downgradePrevented"],
+                "differentHeightProgressDetected": res["differentHeightProgressDetected"],
+                "providerIdsSanitized": res["providerIdsSanitized"],
+                "usableCompletedCount": res["usableCompletedCount"],
+                "failureCount": res["failureCount"],
+                "wrongNetworkCount": res["wrongNetworkCount"],
+            })
+        };
+        let assert_perms = |label: &str, rows: &[Value], prior: bool, exp_count: usize, want: Value| {
+            let perms = permute_values_v6(rows);
+            assert_eq!(perms.len(), exp_count, "{} permutation count", label);
+            for obs in perms {
+                let mut g = base_q.clone();
+                g["priorConfirmedReceiptPresent"] = Value::Bool(prior);
+                g["observations"] = Value::Array(obs);
+                let got = decision_fields(&eval_multi_provider_quorum_v6(&g));
+                assert_eq!(got, want, "quorum-perm {}", label);
+            }
+        };
+
+        let mut both_final_latest = final_obs.clone();
+        both_final_latest.extend(latest_obs.iter().cloned());
+        let mut both_final_older = final_obs.clone();
+        both_final_older.extend(older_obs.iter().cloned());
+        let mut with_conflict = final_obs.clone();
+        with_conflict.push(conflict_obs.clone());
+        let mut with_dual_conflict = with_conflict.clone();
+        with_dual_conflict.push(term_conflict_obs);
+
+        assert_perms("finalized-alone", &final_obs, false, 2, serde_json::json!({
+            "verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+            "reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 2, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("latest-alone", &latest_obs, false, 2, serde_json::json!({
+            "verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_non_finalized_retains_reservation",
+            "reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 2, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("compatible-finalized-and-latest", &both_final_latest, false, 24, serde_json::json!({
+            "verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+            "reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 4, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("earlier-pending-and-later-finalized", &both_final_older, false, 24, serde_json::json!({
+            "verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+            "reservationAction": "release_or_apply_agreed", "effectiveSettlementState": "settled",
+            "downgradePrevented": false, "differentHeightProgressDetected": true, "providerIdsSanitized": true,
+            "usableCompletedCount": 4, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("prior-confirmed-with-both-groups", &both_final_latest, true, 24, serde_json::json!({
+            "verdict": "agreed", "agreedObservedVerdict": "settled", "reason": "quorum_agreed_like_for_like",
+            "reservationAction": "preserve_confirmed_receipt", "effectiveSettlementState": "settled",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 4, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("one-per-group-cannot-pool", &[final_obs[0].clone(), latest_obs[1].clone()], false, 2, serde_json::json!({
+            "verdict": "pending", "agreedObservedVerdict": Value::Null, "reason": "insufficient_like_for_like_quorum",
+            "reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 2, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("same-position-conflict-precedence", &with_conflict, false, 6, serde_json::json!({
+            "verdict": "contradictory", "agreedObservedVerdict": Value::Null, "reason": "same_position_provider_disagreement",
+            "reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 3, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+        assert_perms("dual-conflict-reason-order-independent", &with_dual_conflict, false, 24, serde_json::json!({
+            "verdict": "contradictory", "agreedObservedVerdict": Value::Null, "reason": "same_position_provider_disagreement",
+            "reservationAction": "retain", "effectiveSettlementState": "could_not_check",
+            "downgradePrevented": false, "differentHeightProgressDetected": false, "providerIdsSanitized": true,
+            "usableCompletedCount": 4, "failureCount": 0, "wrongNetworkCount": 0,
+        }));
+    }
 
     assert_ne!(eval_release_policy_comparison_v6(&find_case(c1, "release-fizzl-latest-at-plus-61s-margin-met-not-finality")["given"])["provesChainFinality"].as_bool(), Some(true));
     assert_ne!(eval_release_policy_comparison_v6(&find_case(c1, "release-expired-unknown-after-7d-never-proves-non-settlement")["given"])["denominatorBucket"].as_str(), Some("expired"));

@@ -7570,8 +7570,9 @@ export function evaluateMultiProviderQuorum(
   const distinctUsableCount = distinctUsableProviders.size;
 
   // Check ALL pairs (including repeated normalized provider IDs) so conflicts between repeated observations are preserved!
-  let contradiction = false;
-  let contradictionReason = '';
+  // Track same-position and terminal conflicts separately so contradictionReason is independent of input order.
+  let samePositionConflict = false;
+  let terminalConflict = false;
   let differentHeightProgressDetected = false;
 
   for (let i = 0; i < usable.length; i++) {
@@ -7584,8 +7585,7 @@ export function evaluateMultiProviderQuorum(
           a.observedVerdict !== b.observedVerdict ||
           (a.transferDigest ?? '') !== (b.transferDigest ?? '')
         ) {
-          contradiction = true;
-          contradictionReason = 'same_position_provider_disagreement';
+          samePositionConflict = true;
         }
       } else if (a.blockTag === b.blockTag && a.blockHeight !== b.blockHeight) {
         const low = a.blockHeight < b.blockHeight ? a : b;
@@ -7593,13 +7593,11 @@ export function evaluateMultiProviderQuorum(
         if (low.observedVerdict === 'pending' && high.observedVerdict !== 'pending') {
           differentHeightProgressDetected = true;
         } else if (low.observedVerdict !== high.observedVerdict) {
-          contradiction = true;
-          contradictionReason = 'conflicting_terminal_observations';
+          terminalConflict = true;
         }
       } else {
         if (a.observedVerdict !== 'pending' && b.observedVerdict !== 'pending' && a.observedVerdict !== b.observedVerdict) {
-          contradiction = true;
-          contradictionReason = 'conflicting_terminal_observations';
+          terminalConflict = true;
         } else if (a.observedVerdict === 'pending' || b.observedVerdict === 'pending') {
           differentHeightProgressDetected = true;
         }
@@ -7607,7 +7605,10 @@ export function evaluateMultiProviderQuorum(
     }
   }
 
-  if (contradiction) {
+  if (samePositionConflict || terminalConflict) {
+    const contradictionReason = samePositionConflict
+      ? 'same_position_provider_disagreement'
+      : 'conflicting_terminal_observations';
     return {
       verdict: 'contradictory',
       agreedObservedVerdict: null,
@@ -7653,22 +7654,47 @@ export function evaluateMultiProviderQuorum(
     };
   }
 
-  // Group by exact like-for-like chain position & observed verdict/transfer data, counting each normalized provider ONCE per position
-  const groups = new Map<string, { sample: typeof usable[number]; distinctProviders: Set<string> }>();
+  // Group by exact like-for-like chain position & observed verdict/transfer data, counting each normalized provider ONCE per position.
+  // Never pool votes across distinct positions. Evaluate ALL groups meeting requiredQuorum using a deterministic,
+  // order-independent local comparison policy (authority rank -> blockHeight desc -> distinct provider count desc -> canonical key asc).
+  type QuorumGroup = { key: string; sample: typeof usable[number]; distinctProviders: Set<string> };
+  const groups = new Map<string, QuorumGroup>();
   for (const u of usable) {
     const key = `${u.blockTag}|${u.blockHeight}|${u.blockHash.toLowerCase()}|${u.observedVerdict}|${u.transferDigest ?? ''}`;
-    const entry = groups.get(key) ?? { sample: u, distinctProviders: new Set<string>() };
+    const entry = groups.get(key) ?? { key, sample: u, distinctProviders: new Set<string>() };
     entry.distinctProviders.add(u.providerId.trim().toLowerCase());
     groups.set(key, entry);
   }
-  let bestGroup: { sample: typeof usable[number]; distinctProviders: Set<string> } | null = null;
+  const quorumGroupAuthorityRank = (sample: typeof usable[number]): number => {
+    const hasTransferDigest =
+      typeof sample.transferDigest === 'string' && sample.transferDigest.trim().length > 0;
+    if (sample.blockTag === 'finalized' && sample.observedVerdict === 'settled' && hasTransferDigest) return 4;
+    if (sample.blockTag === 'finalized' && sample.observedVerdict !== 'pending') return 3;
+    if (sample.blockTag === 'latest' && sample.observedVerdict !== 'pending') return 2;
+    if (sample.blockTag === 'finalized') return 1;
+    return 0;
+  };
+  const isBetterQualifyingGroup = (cand: QuorumGroup, curr: QuorumGroup): boolean => {
+    const rankDiff = quorumGroupAuthorityRank(cand.sample) - quorumGroupAuthorityRank(curr.sample);
+    if (rankDiff !== 0) return rankDiff > 0;
+    if (cand.sample.blockHeight !== curr.sample.blockHeight) {
+      return cand.sample.blockHeight > curr.sample.blockHeight;
+    }
+    if (cand.distinctProviders.size !== curr.distinctProviders.size) {
+      return cand.distinctProviders.size > curr.distinctProviders.size;
+    }
+    return cand.key < curr.key;
+  };
+
+  let bestGroup: QuorumGroup | null = null;
   for (const entry of groups.values()) {
-    if (!bestGroup || entry.distinctProviders.size > bestGroup.distinctProviders.size) {
+    if (entry.distinctProviders.size < given.requiredQuorum) continue;
+    if (!bestGroup || isBetterQualifyingGroup(entry, bestGroup)) {
       bestGroup = entry;
     }
   }
 
-  if (bestGroup && bestGroup.distinctProviders.size >= given.requiredQuorum) {
+  if (bestGroup) {
     const agreed = bestGroup.sample.observedVerdict;
     const agreedBlockTag = bestGroup.sample.blockTag;
     const hasTransferDigest =
