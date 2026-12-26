@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.9.0',
+    slug: 'v6.9.0',
+    date: '2026-12-26',
+    phase: 'Phase 46 (Sprints 46.0.1–46.0.5) — Golden Snapshot Pool, Multi-Model Shootout Arena (2–6 Contenders), Snapshot-Backed Real-Repo GRPO/QLoRA Learning Gym with Cross-Panel Recovery, One-Click Harness Migration (agent-os migrate) & Prior-Release Hardening',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym & One-Click Harness Migration',
+    summary:
+      'v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent source-mutation aborts, zero mutable hardlinks (nlink=1), POSIX executable mode preservation, symlink and Windows NTFS junction escape prevention, inline secret scanning and diffFork/suspend/restore credential rechecks, consistent UTF-16 sorting, and stable shootout snapshot reuse (#815, #817); launches the 2–6 contender Multi-Model and Agent Shootout Arena wired into production Desktop and Hosted runners with server-resolved repository identity, visibility, billing, and cumulative spend reservation, static diff and secret-hygiene scanning before stripped-env acceptance tests execute on disposable fork copies, strict non-adoptability when acceptance tests fail or run 0/0, local full-harness tools and workspace file context, Desktop-only Antigravity and local-* Hosted boundaries, and real isolated Git worktree or GitHub branch adoption with atomic rollback (#815, #817); delivers the opt-in Snapshot-Backed Real-Repo Agentic GRPO/QLoRA Learning Gym with immutable Golden Snapshot manifest parity across Stage 1 and Python forge_worker.py, UTF-16BE Unicode sort-key and ./ path canonicalization, final-vs-original net-change checks, canonical held-out (forge-heldout-canonical/v2) and live Security Lab gates, coordinated cross-panel promote/rollback/load/reconcile recovery with atomic post-restore ownership re-checks, single-lock claimIfIdle bounded retry limits (3 attempts) and durable compensation-failed dispatch pause, explicit Desktop x-agent-os-served-checkpoint-id enforcement, and automatic Learning Studio UI status refresh clearing stale badges after failed runtime transitions (#816, #817, #819); adds safe One-Click Harness Migration (agent-os migrate) across .cursor/rules, CLAUDE.md, AGENTS.md, skills, commands, and MCP configs with deterministic collision disambiguation, full non-truncated diff previews, Hosted 422 oversized-artifact refusal, CLI --on-conflict, airtight secret scrubbing, and drift-protected rollback (#816, #817); and resolves prior-release 6.6.0/6.7.0 findings H1–H5 across Desktop pagination, archived-thread handoff refusal, Agent ID refresh, workflow thread-switching, and Hosted SQLite cursor paging (#818). CI and local GRPO verification uses explicitly labeled synthetic-ci-fixture workers (gpuRunVerified=false) with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled strictly post-v7.0.0; SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows); and opt-in live provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Isolating every comparison and learning run on verified non-hardlinked snapshots, making multi-model shootouts prove passing acceptance tests before adoption, closing cross-panel runtime recovery races in Learning Studio, and enabling reversible secret-scrubbed migration from existing harnesses bring Agent OS Protocol to the doorstep of v7.0.0.',
+    highlights: [
+      {
+        title: 'Golden Snapshot Pool — Exact Git Pins, Byte Verification & Zero Hardlinks (#815, #817)',
+        body: 'Materializes exact committed Git revisions (or explicitly digested dirty trees) with copy-time verification, symlink/NTFS-junction blocking, POSIX +x preservation, credential rechecks across fork/suspend/restore/adoption, and stable snapshot reuse across repeated runs.',
+      },
+      {
+        title: 'Multi-Model & Agent Shootout Arena (2–6 Contenders) (#815, #817)',
+        body: 'Compares 2–6 contenders on disposable isolated fork copies with stripped-env acceptance tests, static diff and secret scans prior to test side effects, strict non-adoptability on failed or 0/0 runs, full-harness local tools, and atomic Git worktree/branch adoption.',
+      },
+      {
+        title: 'Real-Repo GRPO/QLoRA Learning Gym & Cross-Panel Runtime Recovery (#816, #817, #819)',
+        body: 'Wires opt-in Forge training with immutable snapshot-manifest parity in TypeScript and Python forge_worker.py, canonical held-out plus live Security Lab gates, atomic single-lock post-restore ownership re-checks, explicit served-checkpoint-id validation, and automatic Learning Studio status refresh.',
+      },
+      {
+        title: 'One-Click Harness Migration & Prior-Release Hardening (#816–#818)',
+        body: 'Imports existing Cursor, Claude, and AGENTS.md harnesses safely with collision disambiguation, full diff previews, 422 oversized-artifact protection, airtight secret scrubbing, and drift-protected rollback alongside 6.6.0/6.7.0 thread/workflow/identity fixes.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase46 && npm run verify-phase45 && npm run verify-phase44 && npm run verify-phase43',
+    tags: ['v6.9.0', 'Minor Release', 'Phase 46', 'Golden Snapshots', 'Shootout Arena', 'GRPO Gym', 'Harness Migration', 'Learning Studio'],
+  },
+  {
     version: '6.8.0',
     slug: 'v6.8.0',
     date: '2026-12-25',

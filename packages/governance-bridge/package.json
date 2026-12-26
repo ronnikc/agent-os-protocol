@@ -1,6 +1,6 @@
 {
   "name": "@agent-os-protocol/governance-bridge",
-  "version": "6.8.0",
+  "version": "6.9.0",
   "publishConfig": {
     "access": "public"
   },
@@ -35,7 +35,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@agent-os-protocol/protocol-core": "^6.8.0",
-    "@agent-os-protocol/concordium-commerce": "^6.8.0"
+    "@agent-os-protocol/protocol-core": "^6.9.0",
+    "@agent-os-protocol/concordium-commerce": "^6.9.0"
   }
 }

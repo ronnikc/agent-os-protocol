@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym &amp; One-Click Harness Migration | Agent OS Protocol</title>
+  <meta name="description" content="v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v6.9.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v6.9.0.html">
+  <meta property="og:title" content="Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo…">
+  <meta property="og:description" content="v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2026-12-26T12:00:00Z">
+  <meta property="article:modified_time" content="2026-12-26T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v6.9.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 46">
+  <meta property="article:tag" content="Golden Snapshots">
+  <meta property="article:tag" content="Shootout Arena">
+  <meta property="article:tag" content="GRPO Gym">
+  <meta property="article:tag" content="Harness Migration">
+  <meta property="article:tag" content="Learning Studio">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo…">
+  <meta name="twitter:description" content="v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v6.9.0.html"
+  },
+  "headline": "Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym & One-Click Harness Migration",
+  "description": "v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent source-mutation aborts, zero mutable hardlinks (nlink=1), POSIX executable mode preservation, symlink and Windows NTFS junction escape prevention, inline secret scanning and diffFork/suspend/restore credential rechecks, consistent UTF-16 sorting, and stable shootout snapshot reuse (#815, #817); launches the 2–6 contender Multi-Model and Agent Shootout Arena wired into production Desktop and Hosted runners with server-resolved repository identity, visibility, billing, and cumulative spend reservation, static diff and secret-hygiene scanning before stripped-env acceptance tests execute on disposable fork copies, strict non-adoptability when acceptance tests fail or run 0/0, local full-harness tools and workspace file context, Desktop-only Antigravity and local-* Hosted boundaries, and real isolated Git worktree or GitHub branch adoption with atomic rollback (#815, #817); delivers the opt-in Snapshot-Backed Real-Repo Agentic GRPO/QLoRA Learning Gym with immutable Golden Snapshot manifest parity across Stage 1 and Python forge_worker.py, UTF-16BE Unicode sort-key and ./ path canonicalization, final-vs-original net-change checks, canonical held-out (forge-heldout-canonical/v2) and live Security Lab gates, coordinated cross-panel promote/rollback/load/reconcile recovery with atomic post-restore ownership re-checks, single-lock claimIfIdle bounded retry limits (3 attempts) and durable compensation-failed dispatch pause, explicit Desktop x-agent-os-served-checkpoint-id enforcement, and automatic Learning Studio UI status refresh clearing stale badges after failed runtime transitions (#816, #817, #819); adds safe One-Click Harness Migration (agent-os migrate) across .cursor/rules, CLAUDE.md, AGENTS.md, skills, commands, and MCP configs with deterministic collision disambiguation, full non-truncated diff previews, Hosted 422 oversized-artifact refusal, CLI --on-conflict, airtight secret scrubbing, and drift-protected rollback (#816, #817); and resolves prior-release 6.6.0/6.7.0 findings H1–H5 across Desktop pagination, archived-thread handoff refusal, Agent ID refresh, workflow thread-switching, and Hosted SQLite cursor paging (#818). CI and local GRPO verification uses explicitly labeled synthetic-ci-fixture workers (gpuRunVerified=false) with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled strictly post-v7.0.0; SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows); and opt-in live provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2026-12-26T12:00:00Z",
+  "dateModified": "2026-12-26T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v6.9.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v6.9.0, Minor Release, Phase 46, Golden Snapshots, Shootout Arena, GRPO Gym, Harness Migration, Learning Studio"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v6.9.0</span>
+    </nav>
+
+    <article class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v6.9.0</span>
+        <span class="p41-tag">Phase 46 (Sprints 46.0.1–46.0.5) — Golden Snapshot Pool, Multi-Model Shootout Arena (2–6 Contenders), Snapshot-Backed Real-Repo GRPO/QLoRA Learning Gym with Cross-Panel Recovery, One-Click Harness Migration (agent-os migrate) &amp; Prior-Release Hardening</span>
+        <time class="p41-tag" datetime="2026-12-26">December 26, 2026</time>
+        <span class="p41-tag">4 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym &amp; One-Click Harness Migration</h1>
+      <p>v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent source-mutation aborts, zero mutable hardlinks (nlink=1), POSIX executable mode preservation, symlink and Windows NTFS junction escape prevention, inline secret scanning and diffFork/suspend/restore credential rechecks, consistent UTF-16 sorting, and stable shootout snapshot reuse (#815, #817); launches the 2–6 contender Multi-Model and Agent Shootout Arena wired into production Desktop and Hosted runners with server-resolved repository identity, visibility, billing, and cumulative spend reservation, static diff and secret-hygiene scanning before stripped-env acceptance tests execute on disposable fork copies, strict non-adoptability when acceptance tests fail or run 0/0, local full-harness tools and workspace file context, Desktop-only Antigravity and local-* Hosted boundaries, and real isolated Git worktree or GitHub branch adoption with atomic rollback (#815, #817); delivers the opt-in Snapshot-Backed Real-Repo Agentic GRPO/QLoRA Learning Gym with immutable Golden Snapshot manifest parity across Stage 1 and Python forge_worker.py, UTF-16BE Unicode sort-key and ./ path canonicalization, final-vs-original net-change checks, canonical held-out (forge-heldout-canonical/v2) and live Security Lab gates, coordinated cross-panel promote/rollback/load/reconcile recovery with atomic post-restore ownership re-checks, single-lock claimIfIdle bounded retry limits (3 attempts) and durable compensation-failed dispatch pause, explicit Desktop x-agent-os-served-checkpoint-id enforcement, and automatic Learning Studio UI status refresh clearing stale badges after failed runtime transitions (#816, #817, #819); adds safe One-Click Harness Migration (agent-os migrate) across .cursor/rules, CLAUDE.md, AGENTS.md, skills, commands, and MCP configs with deterministic collision disambiguation, full non-truncated diff previews, Hosted 422 oversized-artifact refusal, CLI --on-conflict, airtight secret scrubbing, and drift-protected rollback (#816, #817); and resolves prior-release 6.6.0/6.7.0 findings H1–H5 across Desktop pagination, archived-thread handoff refusal, Agent ID refresh, workflow thread-switching, and Hosted SQLite cursor paging (#818). CI and local GRPO verification uses explicitly labeled synthetic-ci-fixture workers (gpuRunVerified=false) with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled strictly post-v7.0.0; SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows); and opt-in live provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.</p>
+      <div class="p41-meta-row">
+        <span class="p41-tag">v6.9.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 46</span><span class="p41-tag">Golden Snapshots</span><span class="p41-tag">Shootout Arena</span><span class="p41-tag">GRPO Gym</span><span class="p41-tag">Harness Migration</span><span class="p41-tag">Learning Studio</span>
+      </div>
+    </article>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Isolating every comparison and learning run on verified non-hardlinked snapshots, making multi-model shootouts prove passing acceptance tests before adoption, closing cross-panel runtime recovery races in Learning Studio, and enabling reversible secret-scrubbed migration from existing harnesses bring Agent OS Protocol to the doorstep of v7.0.0.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2">What Shipped in v6.9.0</h2>
+      <div class="p41-grid">
+          <article class="p41-card">
+            <h3 class="p38-h3">Golden Snapshot Pool — Exact Git Pins, Byte Verification &amp; Zero Hardlinks (#815, #817)</h3>
+            <p>Materializes exact committed Git revisions (or explicitly digested dirty trees) with copy-time verification, symlink/NTFS-junction blocking, POSIX +x preservation, credential rechecks across fork/suspend/restore/adoption, and stable snapshot reuse across repeated runs.</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">Multi-Model &amp; Agent Shootout Arena (2–6 Contenders) (#815, #817)</h3>
+            <p>Compares 2–6 contenders on disposable isolated fork copies with stripped-env acceptance tests, static diff and secret scans prior to test side effects, strict non-adoptability on failed or 0/0 runs, full-harness local tools, and atomic Git worktree/branch adoption.</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">Real-Repo GRPO/QLoRA Learning Gym &amp; Cross-Panel Runtime Recovery (#816, #817, #819)</h3>
+            <p>Wires opt-in Forge training with immutable snapshot-manifest parity in TypeScript and Python forge_worker.py, canonical held-out plus live Security Lab gates, atomic single-lock post-restore ownership re-checks, explicit served-checkpoint-id validation, and automatic Learning Studio status refresh.</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">One-Click Harness Migration &amp; Prior-Release Hardening (#816–#818)</h3>
+            <p>Imports existing Cursor, Claude, and AGENTS.md harnesses safely with collision disambiguation, full diff previews, 422 oversized-artifact protection, airtight secret scrubbing, and drift-protected rollback alongside 6.6.0/6.7.0 thread/workflow/identity fixes.</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v6.9.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase46 &amp;&amp; npm run verify-phase45 &amp;&amp; npm run verify-phase44 &amp;&amp; npm run verify-phase43</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v6.9.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v6.9.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v6.8.0.html">← Previous: v6.8.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>
