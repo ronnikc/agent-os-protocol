@@ -46,7 +46,7 @@ import {
 } from '@agent-os/forge';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import { isRunning, stopRuns } from './desktop-execution.js';
-import { startProjectDraft, type ProjectDraftRuntime } from './desktop-project-execution.js';
+import { startProjectDraft, reviewProjectDraft, type ProjectDraftRuntime } from './desktop-project-execution.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -683,7 +683,7 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
-  if (projectId && sub === 'outbox' && subId && (subAction === 'start' || subAction === 'accept') && method === 'POST') {
+  if (projectId && sub === 'outbox' && subId && (subAction === 'start' || subAction === 'accept' || subAction === 'review') && method === 'POST') {
     if (!requirePairedOperator(`workbench.projects.${subAction}`)) return true;
     const body = await readJsonBody();
     if (!body) return true;
@@ -699,7 +699,12 @@ export async function handleDesktopProjectRoutes(
         sendJson(res, { ok: true, outbox: redactOutboxForBoard(report.outbox) });
       } else {
         if (!deps.projectDraftRuntime) throw new DesktopProjectError('LOCAL_AGENT_UNAVAILABLE', 'Open Desktop with a bound local agent.', 409);
-        const outbox = await startProjectDraft({
+        if (subAction === 'review' && (body.review_verdict !== undefined || body.reviewVerdict !== undefined || body.verdict !== undefined)) {
+          throw new DesktopProjectError('REVIEWER_VERDICT_REQUIRED', 'Only the assigned local reviewer can return a verdict.', 400);
+        }
+        const runDraft = subAction === 'review' ? reviewProjectDraft : startProjectDraft;
+        const outbox = await runDraft({
+          digest: typeof body.output_digest === 'string' ? body.output_digest : '',
           workspaceDir: activeWs, projectId, operationId: subId, expectedRevision: revision,
           runtime: deps.projectDraftRuntime, store: deps.projectStore, manager: deps.threadManager,
           getWorkspace: deps.getActiveWorkspaceDir, onEvent: deps.onEvent,
@@ -1074,21 +1079,27 @@ export async function handleDesktopProjectRoutes(
     const current = new Map(deps.projectStore.listContextItems(activeWs, projectId).map((it) => [it.item_id, it]));
     const manifests = forgeController.listManifests(project.lobby_id, projectId);
     const accessible = (manifest: ProjectForgeDatasetManifest, agentId?: string) =>
-      manifest.created_by === actorId && manifest.source_refs.every((ref) => {
+      manifest.created_by === actorId && !manifest.withdrawn_sources.length && !manifest.revoked_grants?.length
+      && manifest.source_refs.every((ref) => {
         const item = current.get(ref.source_id);
         return item && item.revision === ref.source_revision && !item.withdrawn_at && item.conflict_status === 'clean'
+          && (item.approval_state === 'reviewed' || item.approval_state === 'approved')
+          && item.rights_classification === ref.rights_status
           && canReadDesktopContextItem(item, actorId, project.lobby_id)
           && (!agentId || canReadDesktopContextItem(item, agentId, project.lobby_id));
       });
-    const requireDataset = (datasetId: string, agentId?: string) => {
+    const requireDataset = (datasetId: string, agentId?: string, digest?: string) => {
       const manifest = manifests.find((m) => m.dataset_id === datasetId);
-      if (manifest && !accessible(manifest, agentId)) {
+      if (!manifest) throw new ForgeError('DATASET_NOT_FOUND', 'Dataset not found in this project.');
+      if (!accessible(manifest, agentId) || (digest !== undefined && manifest.dataset_digest !== digest)) {
         throw new ForgeError('FORGE_PERMISSION_DENIED', 'Dataset sources are no longer available to this operator or agent.');
       }
     };
     const requireGeneration = (generationId: string | null) => {
+      if (!generationId) return;
       const gen = forgeController.listGenerations(project.lobby_id, projectId).find((g) => g.generation_id === generationId);
-      if (!gen || gen.status === 'quarantined') return;
+      if (!gen) throw new ForgeError('GENERATION_NOT_FOUND', 'Generation not found in this project.');
+      if (gen.status === 'quarantined') throw new ForgeError('GENERATION_QUARANTINED', 'This generation has been quarantined.');
       if (!project.selected_roster_ids.includes(gen.agent_id)) {
         throw new ForgeError('FORGE_PERMISSION_DENIED', 'Generation agent is no longer in the project roster.');
       }
@@ -1100,7 +1111,10 @@ export async function handleDesktopProjectRoutes(
         sendJson(res, {
           ok: true,
           grants: forgeController.listGrants(project.lobby_id, projectId),
-          manifests: manifests.map((m) => accessible(m) ? m : { ...m, sample_redacted_preview: [] }),
+          manifests: manifests.map((m) => {
+            const available = project.status !== 'archived' && accessible(m);
+            return { ...m, available, sample_redacted_preview: available ? m.sample_redacted_preview : [] };
+          }),
           generations: forgeController.listGenerations(project.lobby_id, projectId),
           hardware: forgeController.localTrainingCapability(),
           default_capture_enabled: false,
@@ -1128,6 +1142,13 @@ export async function handleDesktopProjectRoutes(
           if (body.purpose === 'project:local_train' && (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId))) {
             sendJson(res, { ok: false, error: 'Choose a roster agent for this training run.', code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
             return true;
+          }
+          if (typeof body.dataset_id === 'string' && body.dataset_id) {
+            requireDataset(body.dataset_id, body.purpose === 'project:local_train' ? targetAgentId : undefined,
+              typeof body.dataset_digest === 'string' ? body.dataset_digest : undefined);
+          }
+          if (body.purpose === 'project:model_activate' && typeof body.target_generation_id === 'string') {
+            requireGeneration(body.target_generation_id);
           }
           const grant = forgeController.issueGrant({
             targetAgentId,

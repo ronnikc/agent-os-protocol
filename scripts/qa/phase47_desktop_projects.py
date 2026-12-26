@@ -20,6 +20,7 @@ ARCHIVE = '{"dataset_id":"fixture","files":{"example":"✓"}}\n'
 DIGEST = hashlib.sha256(ARCHIVE.encode()).hexdigest()
 COMPILE = {
     "dataset_id": "fixture", "dataset_digest": "b" * 64, "row_counts": {"total": 3},
+    "available": True,
     "split_counts": {"train": 2, "validation": 0, "held_out": 1}, "exclusions": [],
 }
 AGENT = "local-test-agent"
@@ -54,7 +55,7 @@ await build({root:process.argv[1],configFile:false,plugins:[react(),tailwindcss(
 def run(browser, dist, width, height):
     page = browser.new_page(viewport={"width": width, "height": height})
     errors, posts, held = [], [], []
-    flags = {"hold": False, "fail": False, "bad_digest": False}
+    flags = {"hold": False, "fail": False, "bad_digest": False, "withdrawn": False}
     page.set_default_timeout(5000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.on("console", lambda msg: errors.append(msg.text)
@@ -77,9 +78,21 @@ def run(browser, dist, width, height):
                 return route.fulfill(status=503, json={"error": "Offline for test"})
             data = {"project": project, "rootThread": {"threadId": "thread-" + pid},
                     "childThreads": [], "completionReadiness": {"ready": False}, "requests": [], "outbox": []}
+            if pid == "B":
+                data["childThreads"] = [{"threadId": "child", "messages": [
+                    {"id": "old", "content": "Superseded draft"}, {"id": "new", "content": "Current specialist draft"}]}]
+                data["outbox"] = [{"operation_id": "task", "child_thread_id": "child", "work_unit_id": "intro",
+                                   "assignee_agent_id": AGENT, "reviewer_agent_id": "reviewer",
+                                   "deliverable_kind": "docs_text", "assignment_revision": 3,
+                                   "billing_mode": "free_local", "estimated_cost_usd": 0,
+                                   "runtime_session_id": "run-1", "status": "in_review",
+                                   "evidence": {"artifact_refs": ["thread:child#new"], "summary": "Ready",
+                                                "output_digest": "d" * 64}}]
             if pid == "B" and flags["hold"]:
                 held.append((route, data))
                 return
+        elif path.endswith("/task/review"):
+            data = {"ok": True}
         elif path.endswith("/turns"):
             data = {"turns": [{"id": "1", "role": "user", "content": "Private " + pid, "createdAt": "2026-12-01"}]}
         elif path.endswith("/context"):
@@ -90,7 +103,9 @@ def run(browser, dist, width, height):
                                "tier": "reviewed_knowledge", "content_sha256": "c" * 64, "revision": 1,
                                "rights_classification": "owned_permitted"} for i in ([2] if next_page else [1])]}
         elif path.endswith("/grants"):
-            data = {"grant": {"grant_id": "g"}, "grants": [], "generations": [], "manifests": [COMPILE]}
+            manifest = {**COMPILE, "available": False} if flags["withdrawn"] else COMPILE
+            data = {"grant": {"grant_id": "g"}, "grants": [], "generations": [], "manifests": [manifest],
+                    "hardware": {"supportedBackends": ["cpu_sft"]}}
         elif path.endswith("/preview") or path.endswith("/compile"):
             data = {"manifest": COMPILE}
         elif path.endswith("/export"):
@@ -133,6 +148,15 @@ def run(browser, dist, width, height):
     page.get_by_test_id("desktop-project-item-B").click()
     expect(board).to_contain_text("Private B")
     expect(page.get_by_label("Message Project Root Thread")).to_have_value("")
+    page.get_by_role("tab", name="Tasks & Outbox", exact=False).click()
+    expect(board).to_contain_text("Current specialist draft")
+    expect(board).not_to_contain_text("Superseded draft")
+    expect(page.get_by_role("button", name="Accept reviewed draft")).to_have_count(0)
+    page.get_by_role("button", name="Run independent review").click()
+    expect(page.get_by_role("button", name="Run independent review")).to_be_enabled()
+    assert posts[-1][0].endswith("/B/outbox/task/review")
+    assert posts[-1][1] == {"confirmed": True, "expected_assignment_revision": 3, "output_digest": "d" * 64}
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
     page.get_by_test_id("desktop-project-context-tab").click()
     expect(page.get_by_placeholder("Decision or rule title")).to_have_value("")
     preview = page.get_by_role("button", name="Run Redacted Preview")
@@ -155,6 +179,9 @@ def run(browser, dist, width, height):
                             "expected_dataset_digest": COMPILE["dataset_digest"]}, posts
     assert all("/B/" in url for url, _ in posts)
     export = page.get_by_role("button", name="Export private archive")
+    train = page.get_by_role("button", name="Train locally")
+    page.get_by_label("Local training target").select_option(AGENT)
+    expect(train).to_be_enabled()
     with page.expect_download() as download:
         export.click()
     assert download.value.path().read_bytes() == ARCHIVE.encode()
@@ -167,8 +194,13 @@ def run(browser, dist, width, height):
     expect(board).to_contain_text("Project unavailable")
     expect(board).not_to_contain_text("B source 1")
     flags["fail"] = False
+    flags["withdrawn"] = True
     page.get_by_label("Refresh projects").click()
     expect(board).to_contain_text("B source 1")
+    expect(board).to_contain_text("Dataset unavailable")
+    page.get_by_label("Local training target").select_option(AGENT)
+    expect(export).to_be_disabled()
+    expect(train).to_be_disabled()
     assert not errors, errors
     page.close()
     print(f"PASS {width}x{height} | isolation, stale response, drafts, consent, exact export, integrity refusal, recovery")

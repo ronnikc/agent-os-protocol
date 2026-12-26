@@ -1527,6 +1527,13 @@ export class DesktopProjectStore {
     });
   }
 
+  private draftTaskDigest(op: ProjectOutboxRecord, title: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      op.project_id, op.task_id, op.child_thread_id, op.work_unit_id, title, op.instruction,
+      op.acceptance_checks, op.target_paths, op.assignee_agent_id, op.reviewer_agent_id,
+    ])).digest('hex');
+  }
+
   private pinnedDraftContext(project: ProjectRecord, op: ProjectOutboxRecord, manager: ThreadWorkbenchManager): string {
     const pinned = buildProjectDispatchContext(project, [...this.contextItems.values()], op, (threadId) => {
       const thread = manager.getThread(threadId);
@@ -1582,12 +1589,134 @@ export class DesktopProjectStore {
       const runId = `project-draft-${randomUUID()}`;
       const claimed: ProjectOutboxRecord = {
         ...op, runtime_session_id: runId, runtime_model: profile.model, runtime_model_revision: profile.revision,
+        task_input_digest: this.draftTaskDigest(op, child.title),
         assignment_revision: op.assignment_revision + 1, lease_token: `dlease_${randomUUID()}`,
         updated_at: new Date().toISOString(),
       };
       this.outbox.set(operationId, claimed);
       this.persistNoLock();
       return { op: structuredClone(claimed), runId, revision: profile.revision, prompt };
+    });
+  }
+
+  /** Read the referenced assistant message, never the last message or a client-supplied copy. */
+  private currentDraft(project: ProjectRecord, op: ProjectOutboxRecord, digest: string, manager: ThreadWorkbenchManager) {
+    const child = manager.getThread(op.child_thread_id);
+    const ref = op.evidence?.artifact_refs?.[0];
+    const matches = child?.messages.filter((m) => ref === `thread:${op.child_thread_id}#${m.id}`);
+    const draft = matches?.length === 1 ? matches[0] : undefined;
+    if (project.status !== 'active' || !op.local_only || op.billing_mode !== 'free_local' || op.estimated_cost_usd !== 0
+        || op.blocked_reason || op.blocked_by_request_id || op.requires_worktree || op.deliverable_kind === 'code_repo'
+        || !child || child.projectId !== project.project_id || child.linkedTaskId !== op.task_id
+        || child.linkedWorkUnitId !== op.work_unit_id || child.parentThreadId !== project.root_thread_id
+        || canonicalWorkspaceLobbyId(child.projectDir) !== project.lobby_id || child.archived
+        || !project.selected_roster_ids.includes(op.assignee_agent_id) || !child.assignedAgents?.includes(op.assignee_agent_id)
+        || (op.task_input_digest && op.task_input_digest !== this.draftTaskDigest(op, child.title))
+        || !draft || draft.role !== 'assistant' || !digest || op.evidence?.output_digest !== digest
+        || createHash('sha256').update(draft.content).digest('hex') !== digest) {
+      throw new DesktopProjectError('DRAFT_NOT_ACCEPTABLE', 'Refresh the project and check the original draft and assignment.', 409);
+    }
+    this.pinnedDraftContext(project, op, manager);
+    const reviewer = op.reviewer_agent_id;
+    if (reviewer && (reviewer === op.assignee_agent_id || !project.selected_roster_ids.includes(reviewer)
+        || !child.assignedAgents.includes(reviewer))) {
+      throw new DesktopProjectError('REVIEWER_MISMATCH', 'A separate eligible reviewer must still be assigned to this thread.', 409);
+    }
+    // Context visible to the author is not necessarily visible to the reviewer.
+    const context = reviewer ? this.pinnedDraftContext(project, { ...op, assignee_agent_id: reviewer }, manager) : '';
+    return { text: draft.content, title: child.title, context };
+  }
+
+  claimLocalReview(
+    workspaceDir: string, projectId: string, operationId: string, expectedRevision: number, digest: string,
+    manager: ThreadWorkbenchManager, profile: (id: string) => { model: string; revision: string },
+  ) {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const project = this.projects.get(projectId);
+      const op = this.outbox.get(operationId);
+      if (!project || !op || op.project_id !== projectId || op.lobby_id !== canonicalWorkspaceLobbyId(workspaceDir)
+          || project.lobby_id !== op.lobby_id || op.assignment_revision !== expectedRevision
+          || op.status !== 'in_review' || !op.reviewer_agent_id || !op.runtime_session_id?.startsWith('project-draft-')
+          || op.evidence?.result_id !== op.runtime_session_id) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Select a current local draft assigned to an independent reviewer.', 409);
+      }
+      const original = this.currentDraft(project, op, digest, manager);
+      const reviewer = op.reviewer_agent_id;
+      const writer = profile(op.assignee_agent_id);
+      const bound = profile(reviewer);
+      if (writer.revision !== op.runtime_model_revision || writer.revision === bound.revision) {
+        throw new DesktopProjectError('LOCAL_PROFILE_CHANGED', 'Check the author and independent reviewer profiles.', 409);
+      }
+      const siblings = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === project.lobby_id);
+      const reason = projectActivationBlock(project, op, siblings);
+      if (reason) throw new DesktopProjectError('WORK_UNIT_BLOCKED', reason, 409);
+      const runId = 'project-review-' + randomUUID();
+      const claimed: ProjectOutboxRecord = {
+        ...op, status: 'active', runtime_session_id: runId,
+        runtime_model: bound.model, runtime_model_revision: bound.revision,
+        assignment_revision: expectedRevision + 1, lease_token: 'dlease_' + randomUUID(), last_error: null,
+        updated_at: new Date().toISOString(),
+      };
+      this.outbox.set(operationId, claimed);
+      this.persistNoLock();
+      return {
+        op: structuredClone(claimed), runId, reviewer, digest,
+        writer, originalRunId: op.runtime_session_id, original,
+      };
+    });
+  }
+
+  finishLocalReview(
+    workspaceDir: string, projectId: string, manager: ThreadWorkbenchManager,
+    claim: ReturnType<DesktopProjectStore['claimLocalReview']>,
+    verdict: 'approved' | 'changes_requested' | undefined,
+  ) {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const { op, reviewer, digest, runId } = claim;
+      const project = this.projects.get(projectId);
+      const live = this.outbox.get(op.operation_id);
+      if (!project || !live || live.project_id !== projectId || live.lobby_id !== canonicalWorkspaceLobbyId(workspaceDir)
+          || project.lobby_id !== live.lobby_id || live.status !== 'active' || live.runtime_session_id !== runId
+          || live.assignment_revision !== op.assignment_revision || live.lease_token !== op.lease_token
+          || live.assignee_agent_id !== op.assignee_agent_id || live.reviewer_agent_id !== reviewer
+          || live.runtime_model_revision !== op.runtime_model_revision || !live.evidence
+          || live.evidence.result_id !== claim.originalRunId || live.evidence.output_digest !== digest) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'This review was cancelled or replaced.', 409);
+      }
+      // A refusal or interruption may only release this claim. No stale review decision is persisted.
+      if (verdict) {
+        const fresh = this.currentDraft(project, live, digest, manager);
+        if (fresh.title !== claim.original.title || fresh.context !== claim.original.context
+            || live.evidence.artifact_refs?.[0] !== op.evidence?.artifact_refs?.[0]) {
+          throw new DesktopProjectError('DRAFT_NOT_ACCEPTABLE', 'Draft or pinned context changed during review.', 409);
+        }
+      }
+      const now = new Date().toISOString();
+      const approved = verdict === 'approved';
+      const summary = approved ? 'Independent local reviewer approved the exact draft.'
+        : verdict ? 'Independent local reviewer requested changes. Revise the draft before acceptance.'
+        : 'Review interrupted or response invalid. Check the assignment and retry.';
+      const updated: ProjectOutboxRecord = {
+        ...live, status: approved ? 'completed' : 'in_review',
+        runtime_session_id: approved ? runId : claim.originalRunId,
+        runtime_model: approved ? live.runtime_model : claim.writer.model,
+        runtime_model_revision: approved ? live.runtime_model_revision : claim.writer.revision,
+        evidence: {
+          ...live.evidence, summary, review_verdict: verdict, reviewer_agent_id: verdict ? reviewer : undefined,
+          reported_at: now,
+        },
+        seen_result_ids: [...live.seen_result_ids, runId].slice(-1000),
+        last_error: verdict ? null : summary, completed_at: approved ? now : null, updated_at: now,
+      };
+      this.outbox.set(op.operation_id, updated);
+      const promoted = approved ? this.promoteReadyNoLock(project, now) : [];
+      this.persistNoLock();
+      try {
+        manager.appendMessage(project.root_thread_id, 'assistant', `[PROJECT REVIEW · ${live.work_unit_id}] ${summary} (digest=${digest.slice(0, 12)})`);
+      } catch { /* the durable verdict is authoritative */ }
+      return { outbox: structuredClone(updated), promotedOperationIds: promoted };
     });
   }
 
@@ -1701,6 +1830,9 @@ export class DesktopProjectStore {
       if (input.localDraft && (cur.runtime_session_id !== input.localDraft.runId || cur.status !== 'active')) {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'This run has been superseded.', 409);
       }
+      if (cur.runtime_session_id && !cur.requires_worktree && !input.localDraft && !input.acceptedDraftDigest) {
+        throw new DesktopProjectError('LOCAL_DRAFT_RESERVED', 'Use the local draft acceptance or independent review action.', 409);
+      }
       if (cur.status === 'active' && cur.runtime_session_id && !input.localDraft) {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'A local run already holds this assignment.', 409);
       }
@@ -1708,9 +1840,8 @@ export class DesktopProjectStore {
           || cur.evidence?.result_id !== cur.runtime_session_id)) {
         throw new DesktopProjectError('DRAFT_NOT_ACCEPTABLE', 'This draft changed. Review the current output.', 409);
       }
-      if (input.localDraft?.content || input.acceptedDraftDigest) {
-        this.pinnedDraftContext(project, cur, threadManager);
-      }
+      if (input.acceptedDraftDigest) this.currentDraft(project, cur, input.acceptedDraftDigest, threadManager);
+      if (input.localDraft?.content) this.pinnedDraftContext(project, cur, threadManager);
       if (cur.requires_worktree && !cur.worktree_path) {
         throw new DesktopProjectError('WORKTREE_REQUIRED', 'Wait for an isolated worktree before reporting results.', 409);
       }
@@ -1936,7 +2067,7 @@ export class DesktopProjectStore {
         runtime_session_id: null,
         runtime_model: undefined,
         runtime_model_revision: undefined,
-        ...(retrying ? { evidence: null, completed_at: null, attempt_id: `datt_${randomUUID().slice(0, 8)}` } : {}),
+        ...(retrying ? { evidence: null, completed_at: null, last_error: null, task_input_digest: undefined, attempt_id: `datt_${randomUUID().slice(0, 8)}` } : {}),
         ...(cancelling ? { blocked_by_request_id: null } : {}),
         ...(input.action === 'reassign'
           ? { assignee_agent_id: input.nextAssigneeAgentId!.trim(), billing_mode: input.nextBillingMode ?? cur.billing_mode, status: preservedStatus, blocked_reason: preservedReason }

@@ -76,7 +76,9 @@ export interface DesktopProjectBoard {
     local_only: boolean;
     estimated_cost_usd: number;
     blocked_reason?: string | null;
-    evidence?: { summary: string; output_digest: string; verified_tests_passed?: boolean; review_verdict?: string } | null;
+    disposition?: string;
+    requires_human_approval?: boolean;
+    evidence?: { artifact_refs?: string[]; summary: string; output_digest: string; verified_tests_passed?: boolean; review_verdict?: string } | null;
   }>;
   requests: Array<{
     request_id: string;
@@ -152,7 +154,7 @@ export function ProjectsWorkspaceView({
   const [contextResidency, setContextResidency] = useState<string>('local-device-only');
   const [forgeInfo, setForgeInfo] = useState<{
     grants: Array<{ grant_id: string; purpose: string; consumed_at?: string | null; target_agent_id?: string | null; expires_at?: string; revoked_at?: string | null }>;
-    manifests: Array<{ dataset_id: string; dataset_digest: string; row_counts: { total: number }; split_counts: { train: number; held_out: number }; exclusions: Array<{ source_id: string; reason: string; detail: string }> }>;
+    manifests: Array<{ available: boolean; dataset_id: string; dataset_digest: string; row_counts: { total: number }; split_counts: { train: number; held_out: number }; exclusions: Array<{ source_id: string; reason: string; detail: string }> }>;
     generations: Array<{ generation_id: string; agent_id: string; status: string; eval_gate_passed: boolean; redteam_gate_passed: boolean; backend: string; evidence_class: string; held_out_score: number; baseline_score: number }>;
     hardware?: { modelId: string; modelDigest: string; platform: string; arch: string; totalRamGb: number; supportedBackends: string[]; disclosure: string };
   }>({ grants: [], manifests: [], generations: [] });
@@ -429,18 +431,22 @@ export function ProjectsWorkspaceView({
     }
   };
 
-  const handleRun = async (unit: DesktopProjectBoard['outbox'][number], action: 'start' | 'accept' | 'control') => {
+  const handleRun = async (unit: DesktopProjectBoard['outbox'][number], action: 'start' | 'accept' | 'review' | 'control' | 'cancel' | 'skip') => {
     if (!board || busy) return;
+    if (action === 'control' && unit.status === 'in_review' &&
+        !window.confirm('Return this draft to the assignment queue? The prior message stays in the child thread.')) return;
+    if (action === 'skip' && !window.confirm('Exclude this cancelled task from the completion gate? It stays recorded as skipped and supplies no evidence.')) return;
+    if (action === 'cancel' && !window.confirm('Cancel this assignment and stop any active local run?')) return;
     const pid = board.project.project_id;
     setBusy(true);
     setLocalError(null);
     try {
-      await fetchJson(`/api/workbench/projects/${encodeURIComponent(pid)}/outbox/${encodeURIComponent(unit.operation_id)}/${action}`, {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(pid)}/outbox/${encodeURIComponent(unit.operation_id)}/${action === 'cancel' || action === 'skip' ? 'control' : action}`, {
         method: 'POST',
         body: JSON.stringify({
           confirmed: true, expected_assignment_revision: unit.assignment_revision,
-          ...(action === 'accept' ? { output_digest: unit.evidence?.output_digest } : {}),
-          ...(action === 'control' ? { action: 'resume' } : {}),
+          ...(action === 'accept' || action === 'review' ? { output_digest: unit.evidence?.output_digest } : {}),
+          ...(action === 'control' ? { action: 'resume' } : action === 'cancel' ? { action: 'cancel' } : action === 'skip' ? { action: 'skip_disposition' } : {}),
         }),
       });
     } catch (err) {
@@ -630,7 +636,7 @@ export function ProjectsWorkspaceView({
   };
 
   const handleExport = async (mf: typeof forgeInfo.manifests[number]) => {
-    if (!board || busy || !window.confirm(`Authorize a private export of ${mf.dataset_id} (${mf.row_counts.total} rows, SHA-256 ${mf.dataset_digest}) to this device?`)) return;
+    if (!board || busy || !mf.available || !window.confirm(`Authorize a private export of ${mf.dataset_id} (${mf.row_counts.total} rows, SHA-256 ${mf.dataset_digest}) to this device?`)) return;
     const pid = board.project.project_id;
     const base = `/api/workbench/projects/${encodeURIComponent(pid)}/forge`;
     setBusy(true);
@@ -696,7 +702,7 @@ export function ProjectsWorkspaceView({
       if (intent.kind === 'train') {
         const hw = forgeInfo.hardware;
         const { dataset_id, dataset_digest } = intent.dataset;
-        if (!trainTarget || !hw?.supportedBackends.includes('cpu_sft')) return;
+        if (!intent.dataset.available || !trainTarget || !hw?.supportedBackends.includes('cpu_sft')) return;
         if (!window.confirm(`Authorize one local CPU training run on ${dataset_id} (${dataset_digest}) for ${trainTarget}? Activation requires separate approval.`)) return;
         const grant = await issue('project:local_train', { dataset_id, dataset_digest, target_agent_id: trainTarget });
         await post('train', {
@@ -924,7 +930,7 @@ export function ProjectsWorkspaceView({
               <div className="flex flex-wrap gap-1.5 text-[11px]">
                 <span className="wb-badge">Status: {activeProject.status}</span>
                 <span className="wb-badge">{activeProject.boss_agent_id ? `Boss: ${activeProject.boss_agent_id}` : 'No Boss (Direct)'}</span>
-                <span className="wb-badge">Workers: {activeWorkers}/{activeProject.limits.maxActiveWorkers}</span>
+                <span className="wb-badge">Assigned slots: {activeWorkers}/{activeProject.limits.maxActiveWorkers}</span>
                 <span className="wb-badge">Local · $0 default</span>
                 <span className="wb-badge" data-testid="desktop-continuation-boundary">Desktop local · stops on close/sleep</span>
               </div>
@@ -1089,12 +1095,17 @@ export function ProjectsWorkspaceView({
                 {board.outbox.length === 0 ? (
                   <p className="text-xs opacity-70">No work units dispatched yet.</p>
                 ) : (
-                  board.outbox.map((o) => (
+                  board.outbox.map((o) => {
+                    const draft = o.runtime_session_id && o.evidence && board.childThreads
+                      .find((child) => child.threadId === o.child_thread_id)?.messages
+                      ?.find((msg) => o.evidence?.artifact_refs?.[0] === `thread:${o.child_thread_id}#${msg.id}`);
+                    const reviewing = o.runtime_session_id?.startsWith('project-review-');
+                    return (
                     <div key={o.operation_id} className="wb-panel border rounded-xl p-3 space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong>{o.work_unit_id}</strong>
                         <div className="flex flex-wrap gap-1">
-                          <span className="wb-badge">{o.status}</span>
+                          <span className="wb-badge">{o.status === 'active' ? (o.runtime_session_id ? 'Running' : 'Assigned') : o.status.replaceAll('_', ' ')}</span>
                           <span className="wb-badge">{o.deliverable_kind}</span>
                           <span className="wb-badge">rev {o.assignment_revision}</span>
                         </div>
@@ -1107,7 +1118,7 @@ export function ProjectsWorkspaceView({
                       </div>
                       {o.blocked_reason && <div className="text-[11px] text-[var(--wb-warn)]">Blocked: {o.blocked_reason}</div>}
                       {activeProject.status === 'active' && o.status === 'active' && !o.blocked_reason && (
-                        o.runtime_session_id ? <p role="status">Running locally</p> :
+                        o.runtime_session_id ? <p role="status">{reviewing ? 'Independent review in progress' : 'Running locally'}</p> :
                           <div className="flex flex-wrap items-center gap-2">
                             <span>Awaiting start</span>
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleRun(o, 'start')}>Run local draft</button>
@@ -1119,16 +1130,39 @@ export function ProjectsWorkspaceView({
                         <div className="text-[11px] opacity-80">
                           Evidence ({o.evidence.output_digest.slice(0, 12)}): {o.evidence.summary}
                           {o.evidence.verified_tests_passed ? ' · Tests verified' : ''}
-                          {o.runtime_session_id && o.status === 'in_review' && board.childThreads.find((child) => child.threadId === o.child_thread_id)?.messages?.map((msg) => (
-                            <p className="my-2 whitespace-pre-wrap" key={msg.id}>{msg.content}</p>
-                          ))}
-                          {o.runtime_session_id && o.status === 'in_review' && activeProject.status === 'active' && !o.reviewer_agent_id && !o.requires_worktree &&
-                            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'accept')}>Accept reviewed draft</button>}
+                          {o.runtime_session_id && o.status === 'in_review' && (draft ? (
+                            <div className="my-2 space-y-2 text-sm">
+                              <p className="whitespace-pre-wrap">{draft.content}</p>
+                              {o.requires_worktree ? (
+                                <p>Code proposal only. Complete the work in the isolated worktree and submit test evidence.</p>
+                              ) : activeProject.status === 'active' && (
+                                <div className="flex flex-wrap gap-2 items-center">
+                                  {o.reviewer_agent_id ? (
+                                    <>
+                                      <p className="w-full">Approval by {o.reviewer_agent_id} will complete this task.</p>
+                                      <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'review')}>Run independent review</button>
+                                    </>
+                                  ) : (
+                                    <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'accept')}>Accept reviewed draft</button>
+                                  )}
+                                  {!o.requires_human_approval && <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'control')}>Return for revision</button>}
+                                </div>
+                              )}
+                            </div>
+                          ) : <p>Draft unavailable. Refresh the project before reviewing.</p>)}
                           {o.evidence.review_verdict ? ` · Review: ${o.evidence.review_verdict}` : ''}
                         </div>
                       )}
+                      {o.status === 'cancelled' && activeProject.status === 'active' && (o.disposition === 'explicitly_skipped'
+                        ? <p>Skipped. No completion evidence.</p>
+                        : board.completionReadiness.blocking_work_units?.includes(o.work_unit_id) &&
+                          <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'skip')}>Mark cancelled task as skipped</button>)}
+                      {activeProject.status === 'active' && !['completed', 'cancelled'].includes(o.status) && (
+                        <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'cancel')}>Cancel assignment</button>
+                      )}
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}
@@ -1313,9 +1347,10 @@ export function ProjectsWorkspaceView({
                       {forgeInfo.manifests.map((mf) => (
                         <div key={mf.dataset_id} className="p-2 rounded border text-[11px] flex flex-wrap justify-between gap-2">
                           <span><code>{mf.dataset_id}</code> · {mf.row_counts.total} rows · SHA {mf.dataset_digest.slice(0, 12)}</span>
-                          <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleExport(mf)}>Export private archive</button>
+                          {!mf.available && <span>Dataset unavailable. Review current sources and compile a new dataset.</span>}
+                          <button type="button" className="wb-btn text-xs" disabled={busy || !mf.available} onClick={() => void handleExport(mf)}>Export private archive</button>
                           {activeProject.status === 'active' && forgeInfo.hardware?.supportedBackends.includes('cpu_sft') &&
-                            <button type="button" className="wb-btn text-xs" disabled={busy || !trainTarget || mf.split_counts.train < 2 || !mf.split_counts.held_out}
+                            <button type="button" className="wb-btn text-xs" disabled={busy || !mf.available || !trainTarget || mf.split_counts.train < 2 || !mf.split_counts.held_out}
                               onClick={() => void runForgeAction({ kind: 'train', dataset: mf })}>Train locally</button>}
                           <span>train={mf.split_counts.train} / held_out={mf.split_counts.held_out}</span>
                         </div>

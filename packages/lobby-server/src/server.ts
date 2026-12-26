@@ -130,7 +130,7 @@ import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
-import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding } from './hosted/project-orchestrator.js';
+import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
@@ -2632,7 +2632,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedAgents = new Map<string, { runner: HostedAgentRunner; connId: string; conn: Connection; role?: string; heartbeatInterval?: NodeJS.Timeout; repoClient?: GitHubRepoClient; taskRepository?: TaskRepository; workingBranch?: string;
     review: (prompt: string) => Promise<string>;
     projectBinding: () => HostedDraftBinding | undefined;
-    projectDraft: (task: LobbyTask, binding: HostedDraftBinding, admit: (id: string) => Promise<string>) => Promise<string>;
+    projectDraft: (task: LobbyTask, binding: HostedDraftAdmission, admit: (id: string) => Promise<string>) => Promise<string>;
     runWorkspace: (id: string, task: LobbyTask, tools: WorkspaceFileTools, signal: AbortSignal) => Promise<void> }>();
   const projectRuns = new Map<string, { lobbyId: string; agentId: string }>();
   const hostedProjectBinding = (lobbyId: string, agentId: string) => {
@@ -3807,22 +3807,42 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         };
       },
       async projectDraft(task, binding, admit) {
-        const ensureAuthorized = async () => {
+        // Match the provider adapter's configured target without replacing its
+        // transport, credential or DNS guards. Unknown providers fail closed.
+        const defaults: Partial<Record<ProviderId, string>> = {
+          'openai-compatible': 'https://api.openai.com',
+          'anthropic-compatible': 'https://api.anthropic.com',
+          'gemini-compatible': 'https://generativelanguage.googleapis.com',
+          'xai-compatible': 'https://api.x.ai',
+          'meta-muse-compatible': 'https://api.meta.ai',
+        };
+        const target = new URL(params.baseUrl ?? defaults[params.providerId] ?? '');
+        if (target.protocol !== 'https:' || target.username || target.password || !target.hostname) {
+          throw new ProjectOrchestrationError('HOSTED_DESTINATION_DENIED', 'Hosted project drafts require an HTTPS provider endpoint.', 403);
+        }
+        const ensureAuthorized = async (phase: 'queued' | 'in_flight') => {
           const credential = await resolveProviderKey(store, params.lobbyId, params.providerName, params.agentRef);
           const live = hostedProjectBinding(params.lobbyId, agentId);
-          const gate = enforceHostedSreExecutionGate(store, params.lobbyId, {
-            action: 'hosted.project.draft:' + task.task_id, actionKind: 'dispatch', phase: 'queued',
-            threadId: task.room_id, executionRef: 'hosted-project:' + task.task_id,
-          });
-          if (!gate.allowed || !credential || credential.apiKey !== params.apiKey || credential.baseUrl !== params.baseUrl
+          if (!credential || credential.apiKey !== params.apiKey || credential.baseUrl !== params.baseUrl
               || live?.provider_profile !== binding.provider_profile || live.billing_mode !== binding.billing_mode
               || task.lobby_id !== params.lobbyId || task.assigned_to !== agentId
               || !await canConnViewTask(params.lobbyId, conn, task)) throw new HostedControlError('Project worker is unavailable.');
+          // Root restrictions still apply inside the assigned child thread.
+          for (const threadId of new Set([task.root_thread_id, task.room_id])) {
+            if (!threadId) throw new HostedControlError('Missing project thread scope.');
+            const gate = enforceHostedSreExecutionGate(store, params.lobbyId, {
+              action: 'hosted.project.draft', actionKind: 'dispatch', phase,
+              threadId, executionRef: 'hosted-project:' + task.task_id,
+              isExternalNetwork: true, targetDomain: target.hostname,
+              requestedSpendUsd: binding.requestedSpendUsd, humanReceiptVerified: binding.humanReceiptVerified,
+            });
+            if (!gate.allowed) throw new ProjectOrchestrationError(gate.code ?? 'HOSTED_POLICY_DENIED', 'Hosted execution policy refused this draft.', gate.status);
+          }
         };
         if (runner.busy) throw new HostedControlError('Project worker is busy.');
         let answer = '';
         await runner.runTask(async () => {
-          await ensureAuthorized();
+          await ensureAuthorized('queued');
           const id = budget.runId();
           if (!id) throw new HostedControlError('Project reservation is unavailable.');
           projectRuns.set(id, { lobbyId: params.lobbyId, agentId });
@@ -3836,7 +3856,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             guardedCompletion: async (request, complete) => {
               if (sent) throw new HostedControlError('Single-turn project budget exhausted.');
               sent = true;
-              await ensureAuthorized();
+              await ensureAuthorized('in_flight');
               return budget.guardedCompletion(request, complete);
             },
             workSignal: budget.workSignal,
@@ -3846,7 +3866,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           try {
             answer = await writer.respondTo(prompt);
             if (!sent || !answer || answer.startsWith('⚠')) throw new HostedControlError('No project draft returned.');
-            await ensureAuthorized();
+            await ensureAuthorized('in_flight');
           } finally { await writer.stop(); }
         }, task.task_id);
         return answer;

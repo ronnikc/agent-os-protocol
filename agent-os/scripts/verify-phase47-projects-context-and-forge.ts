@@ -868,6 +868,30 @@ async function main(): Promise<void> {
         token: ownerToken,
       });
       assert.equal(delMissing.status, 404);
+
+      // A previously valid archive cannot authorize new grants after supersession or withdrawal.
+      const readGrants = async () => (await httpJson(baseUrl, grantsPath, { token: ownerToken })).data;
+      const valid = await readGrants();
+      assert.equal(valid.manifests[0].available, true);
+      const assertUnavailable = async () => {
+        for (const purpose of ['project:dataset_export', 'project:local_train']) {
+          const refused = await httpJson(baseUrl, grantsPath, { method: 'POST', token: ownerToken,
+            body: { ...trainConsent, purpose, target_agent_id: 'backend' } });
+          assert.equal(refused.status, 403);
+        }
+        const unavailable = await readGrants();
+        assert.equal(unavailable.grants.length, valid.grants.length);
+        assert.equal(unavailable.manifests[0].available, false);
+        assert.deepEqual(unavailable.manifests[0].sample_redacted_preview, []);
+      };
+      await pubItem({ title: 'Updated rule', content: 'Use the new rule.', tier: 'reviewed_knowledge',
+        supersedes_item_id: idSft1, rights_classification: 'owned_permitted', source_ref: 'task:t-sft-1' });
+      await assertUnavailable();
+      const withdrawn = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/context/${idDpo1}/withdraw`,
+        { method: 'POST', token: ownerToken, body: {} });
+      assert.equal(withdrawn.status, 200);
+      assert.ok(withdrawn.data.affected_dataset_ids.includes(hostedDatasetId));
+      await assertUnavailable();
     });
 
     // ── CASE 7: Desktop local training witness, unsupported GPU refusal, gates, activation, rollback & withdrawal quarantine ──
@@ -1140,6 +1164,12 @@ async function main(): Promise<void> {
       const revGrantRes = await desktopInvoke(dDeps, 'DELETE', `/api/workbench/projects/${dPid}/forge/grants/${gTrain.data.grant.grant_id}`);
       assert.equal(revGrantRes.status, 200);
       assert.ok(revGrantRes.data.quarantined_generation_ids.includes(goodGenId));
+      const revoked = await desktopInvoke(dDeps, 'GET', `/api/workbench/projects/${dPid}/forge/grants`);
+      assert.equal(revoked.data.manifests[0].available, false);
+      assert.deepEqual(revoked.data.manifests[0].sample_redacted_preview, []);
+      assert.equal((await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/grants`, {
+        purpose: 'project:dataset_export', actor_kind: 'human', dataset_id: dsId, dataset_digest: dsDigest,
+      })).status, 403);
 
       // 5) Rights withdrawal of a source context item scrubs plaintext on disk & quarantines ALL descendant generations!
       const derived = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/context`, {
@@ -1346,8 +1376,20 @@ async function main(): Promise<void> {
       assert.equal(restart.projectStore.listContextItems(wsDir, project.project_id).length, ids.length);
       const query = { agent_id: 'backend', prompt: 'rain coat puddle' };
       assert.equal((await post('predict', query, restart)).response, 'Use the blue umbrella.');
+      const readGrants = async () => (await desktopInvoke(restart, 'GET', root + '/forge/grants')).data;
+      const before = await readGrants();
+      assert.equal(before.manifests[0].available, true);
       const withdrawal = await desktopInvoke(panel, 'POST', root + '/context/' + ids[0] + '/withdraw', {});
       assert.equal(withdrawal.status, 200);
+      for (const purpose of ['project:dataset_export', 'project:local_train']) {
+        const stale = await desktopInvoke(restart, 'POST', root + '/forge/grants',
+          { ...consent, purpose, target_agent_id: 'backend' });
+        assert.equal(stale.status, 403);
+      }
+      const after = await readGrants();
+      assert.equal(after.manifests[0].available, false);
+      assert.deepEqual(after.manifests[0].sample_redacted_preview, []);
+      assert.equal(after.grants.length, before.grants.length);
       assert.equal((await desktopInvoke(restart, 'POST', root + '/forge/predict', query)).status, 403);
       assert.equal(openPanel().forgeController.getActiveGenerationId(project.lobby_id, project.project_id, 'backend'), null);
     });

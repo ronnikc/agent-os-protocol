@@ -1327,6 +1327,18 @@ async function main(): Promise<void> {
       const [approved] = (await board()).outbox;
       assert.equal((await submit(approved, false)).status, 409);
       assert.equal(calls.length, 0, 'Approval and assignment alone must not start a model');
+      // A signed operation cannot relax Project root, child or workspace policy.
+      const policy = (id: string, tier: { localOnly?: boolean; maxSpendUsd?: number; allowedDomains?: string[] }) =>
+        isolated.mutateHostedState(lid, state => { state.agentSrePolicyTiers = { threads: { [id]: tier } }; });
+      policy(created.body.project.root_thread_id, { localOnly: true });
+      assert.equal((await submit(approved)).body.code, 'LOCAL_ONLY_IMMEDIATE_DENY');
+      policy(approved.child_thread_id, { maxSpendUsd: 0 });
+      assert.equal((await submit(approved)).body.code, 'SPEND_CAP_IMMEDIATE_DENY');
+      policy(approved.child_thread_id, { allowedDomains: ['unrelated.invalid'] });
+      assert.equal((await submit(approved)).body.code, 'DOMAIN_HARD_DENIED');
+      assert.equal(calls.length, 0, 'A denied operation must not reach the provider');
+      assert.equal((await board()).outbox[0].assignment_revision, approved.assignment_revision);
+      policy(approved.child_thread_id, { allowedDomains: ['api.openai.com'], maxSpendUsd: 0.01 });
       const race = await Promise.all([submit(approved), submit(approved)]);
       assert.deepEqual(race.map(x => x.status).sort(), [202, 409]);
       const draft = await waitForDraft(approved.operation_id);
@@ -1356,6 +1368,10 @@ async function main(): Promise<void> {
         credential_sha256: createHash('sha256').update(credential).digest('hex'),
       }]));
       assert.equal((await board()).hosted_runtimes[0].billing_mode, 'included_plan');
+      policy(included.outbox.child_thread_id, { localOnly: true });
+      assert.equal((await submit(included.outbox)).body.code, 'LOCAL_ONLY_IMMEDIATE_DENY');
+      assert.equal(calls.length, 1);
+      policy(included.outbox.child_thread_id, { maxSpendUsd: 0, allowedDomains: ['api.openai.com'] });
       assert.equal((await submit(included.outbox)).status, 202);
       assert.equal((await waitForDraft(included.outbox.operation_id)).status, 'in_review');
       const offline = await dispatch('offline-draft', { billing_mode: 'included_plan', estimated_cost_usd: 0 });
@@ -1395,9 +1411,14 @@ async function main(): Promise<void> {
     let releaseDraft!: () => void;
     const draftGate = new Promise<void>((resolve) => { releaseDraft = resolve; });
     let draftRuns = 0;
+    let reviewRuns = 0;
+    let responseMode: 'malformed' | 'approve' | 'changes' = 'malformed';
+    let reviewerRevision = 'fixture-reviewer';
+    let waitForReview: Promise<void> = Promise.resolve();
     const draftContent = 'Synthetic local draft for independent review.';
     writeFileSync(join(stateDir, 'desktop-agents.json'), JSON.stringify([
       { id: 'docs-writer', modelBinding: 'fixture', purpose: 'Write the assigned text.' },
+      { id: 'sec-reviewer', modelBinding: 'fixture-review', purpose: 'Independently assess the draft.' },
     ]));
     const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -1428,12 +1449,22 @@ async function main(): Promise<void> {
         projectDraftRuntime: {
           stateDir,
           execution: {
-            boundGeneration: (id) => id === 'docs-writer' ? 'fixture-runner' : undefined,
-            resolveRunner: async () => ({
-              candidate: { candidateRevision: 'fixture-runner', model: 'fixture' },
+            boundGeneration: (id) => id === 'docs-writer' ? 'fixture-runner' : id === 'sec-reviewer' ? reviewerRevision : undefined,
+            resolveRunner: async (id) => ({
+              candidate: { candidateRevision: id === 'sec-reviewer' ? reviewerRevision : 'fixture-runner', model: 'fixture' },
               execute: async (prompt) => {
-                draftRuns += 1;
                 assert.match(prompt, /No tools, files, network actions or spending/);
+                if (id === 'sec-reviewer') {
+                  reviewRuns++;
+                  assert.ok(prompt.includes(draftContent));
+                  assert.match(prompt, /Independently assess the draft/);
+                  const challenge = prompt.match(/^APPROVE ([a-f0-9]{64})$/m)?.[1];
+                  assert.ok(challenge);
+                  await waitForReview;
+                  return { content: responseMode === 'malformed' ? 'APPROVE unrelated' :
+                    (responseMode === 'approve' ? 'APPROVE ' : 'REQUEST_CHANGES ') + challenge };
+                }
+                draftRuns += 1;
                 await draftGate;
                 return { content: draftContent };
               },
@@ -1694,7 +1725,132 @@ async function main(): Promise<void> {
         method: 'POST', body: { confirmed: true, expected_assignment_revision: draft.assignment_revision, output_digest: digest },
       });
       assert.equal((await accept('wrong-output')).status, 409);
+      const beforeAccept = manager.getThread(pending.child_thread_id)!.messages.at(-1)!;
+      beforeAccept.content = 'Replaced after rendering';
+      assert.equal((await accept(draft.evidence.output_digest)).status, 409);
+      beforeAccept.content = draftContent;
       assert.equal((await accept(draft.evidence.output_digest)).body.outbox.status, 'completed');
+
+      // The second profile reviews the exact child artifact. A paired operator
+      // cannot submit the reviewer's verdict, even with the current lease.
+      const reviewDispatch = () => httpJson(deskUrl, projectPath + '/dispatch', {
+        method: 'POST', body: { idempotency_key: 'second-agent', node: {
+          title: 'Review guide', description: 'Write a short guide.', work_unit_id: 'independent-text',
+          deliverable_kind: 'docs_text', local_only: true, billing_mode: 'free_local', depends_on: [],
+          assignee_agent_id: 'docs-writer', reviewer_agent_id: 'sec-reviewer', acceptance_checks: ['Clear and concise'],
+        } },
+      });
+      const assignment = (await reviewDispatch()).body.outbox;
+      const reviewPath = projectPath + '/outbox/' + assignment.operation_id;
+      const readUnit = async () => (await httpJson(deskUrl, projectPath + '/board')).body.outbox
+        .find((row: any) => row.operation_id === assignment.operation_id);
+      const awaitSettled = async () => {
+        for (let i = 0; i < 100; i++) {
+          const row = await readUnit();
+          if (row.status !== 'active') return row;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error('Local draft or review failed to settle');
+      };
+      const command = (unit: any, action: string, extra: Record<string, unknown> = {}) =>
+        httpJson(deskUrl, reviewPath + '/' + action, {
+          method: 'POST', body: { confirmed: true, expected_assignment_revision: unit.assignment_revision,
+            output_digest: unit.evidence?.output_digest, ...extra },
+        });
+      assert.equal((await command(assignment, 'start')).status, 202);
+      let candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.equal((await command(candidate, 'accept')).status, 409);
+      assert.equal((await command(candidate, 'review', { output_digest: 'wrong' })).status, 409);
+      assert.equal((await command(candidate, 'review', { review_verdict: 'approved' })).status, 400);
+      const originalRefs = candidate.evidence.artifact_refs;
+      const forged = await command(candidate, 'report', {
+        actor_agent_id: 'sec-reviewer', result_id: 'forged-review', review_verdict: 'approved', status: 'completed',
+        assignment_revision: candidate.assignment_revision, lease_token: (await reviewDispatch()).body.outbox.lease_token,
+        summary: 'Untrusted caller verdict',
+      });
+      assert.equal(forged.body.code, 'LOCAL_DRAFT_RESERVED');
+      const message = manager.getThread(candidate.child_thread_id)!.messages.at(-1)!;
+      message.content = 'Modified after initial submission';
+      assert.equal((await command(candidate, 'review')).status, 409);
+      message.content = draftContent;
+      const reviewChild = manager.getThread(candidate.child_thread_id)!;
+      const previousTitle = reviewChild.title;
+      reviewChild.title = 'Another task';
+      assert.equal((await command(candidate, 'review')).status, 409);
+      reviewChild.title = previousTitle;
+      writeFileSync(join(stateDir, 'pause.json'), JSON.stringify({ paused: true }));
+      assert.equal((await command(candidate, 'review')).body.code, 'DESKTOP_PAUSED');
+      writeFileSync(join(stateDir, 'pause.json'), JSON.stringify({ paused: false }));
+      assert.equal(reviewRuns, 0);
+      assert.equal((await command(candidate, 'review')).status, 202);
+      assert.equal((await command(candidate, 'review')).status, 409, 'A stale request cannot start a second attempt.');
+      candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.ok(candidate.last_error);
+      assert.equal(candidate.evidence.review_verdict, undefined);
+      assert.deepEqual(candidate.evidence.artifact_refs, originalRefs);
+      responseMode = 'changes';
+      assert.equal((await command(candidate, 'review')).status, 202);
+      candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.equal(candidate.evidence.review_verdict, 'changes_requested');
+      assert.deepEqual(candidate.evidence.artifact_refs, originalRefs);
+      const rerun = (await command(candidate, 'control', { action: 'resume' })).body.outbox;
+      assert.equal(rerun.evidence, null);
+      assert.equal((await command(candidate, 'control', { action: 'resume' })).status, 409);
+      assert.equal((await command(rerun, 'start')).status, 202);
+      candidate = await awaitSettled();
+      assert.notDeepEqual(candidate.evidence.artifact_refs, originalRefs);
+      responseMode = 'approve';
+      // A bound reviewer changing during a run invalidates its verdict.
+      let releaseReview!: () => void;
+      waitForReview = new Promise<void>(resolve => { releaseReview = resolve; });
+      assert.equal((await command(candidate, 'review')).status, 202);
+      reviewerRevision = 'fixture-replaced';
+      releaseReview();
+      candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.equal(candidate.evidence.review_verdict, undefined);
+      reviewerRevision = 'fixture-reviewer';
+      // An edited message or a removed thread assignment invalidates late approval.
+      const actualMessage = reviewChild.messages.at(-1)!;
+      waitForReview = new Promise<void>(resolve => { releaseReview = resolve; });
+      assert.equal((await command(candidate, 'review')).status, 202);
+      actualMessage.content = 'Draft changed while awaiting approval';
+      releaseReview();
+      candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.equal(candidate.evidence.review_verdict, undefined);
+      actualMessage.content = draftContent;
+      waitForReview = new Promise<void>(resolve => { releaseReview = resolve; });
+      assert.equal((await command(candidate, 'review')).status, 202);
+      reviewChild.assignedAgents = ['docs-writer'];
+      releaseReview();
+      candidate = await awaitSettled();
+      assert.equal(candidate.status, 'in_review');
+      assert.equal(candidate.evidence.review_verdict, undefined);
+      reviewChild.assignedAgents = ['docs-writer', 'sec-reviewer'];
+      // A delayed answer must not resurrect a paused assignment.
+      waitForReview = new Promise<void>(resolve => { releaseReview = resolve; });
+      const activeReview = (await command(candidate, 'review')).body.outbox;
+      assert.match(activeReview.runtime_session_id, /^project-review-/);
+      const pausedReview = (await command(activeReview, 'control', { action: 'pause' })).body.outbox;
+      releaseReview();
+      assert.equal((await awaitSettled()).status, 'blocked');
+      const restarting = (await command(pausedReview, 'control', { action: 'resume' })).body.outbox;
+      assert.equal((await command(restarting, 'start')).status, 202);
+      candidate = await awaitSettled();
+      assert.equal((await command(candidate, 'review')).status, 202);
+      const acceptedReview = await awaitSettled();
+      assert.equal(acceptedReview.status, 'completed');
+      assert.equal(acceptedReview.evidence.review_verdict, 'approved');
+      assert.equal(acceptedReview.evidence.reviewer_agent_id, 'sec-reviewer');
+      assert.equal(acceptedReview.evidence.output_digest, candidate.evidence.output_digest);
+      assert.deepEqual(acceptedReview.evidence.artifact_refs, candidate.evidence.artifact_refs);
+      assert.equal(reviewRuns, 7);
+
+
 
       const isolated = (name: string, paths: string[], flags: Record<string, any> = {}) =>
         httpJson(deskUrl, `${projectPath}/dispatch`, {

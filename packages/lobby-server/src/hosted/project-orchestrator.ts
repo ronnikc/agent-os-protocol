@@ -66,10 +66,17 @@ export interface HostedDraftBinding {
   billing_mode: 'included_plan' | 'metered_api';
 }
 
+/** Only the controller constructs these terms, after checking the exact signed
+ * operation. They are never taken from the start request or returned by /board. */
+export interface HostedDraftAdmission extends HostedDraftBinding {
+  requestedSpendUsd: number;
+  humanReceiptVerified: boolean;
+}
+
 export interface ProjectDispatchHooks {
   hostedBinding?: (lobbyId: string, agentId: string) => HostedDraftBinding | undefined;
   /** Admit the real metered run before the single tool-free model turn. */
-  runHostedDraft?: (task: LobbyTask, binding: HostedDraftBinding, admit: (runId: string) => Promise<string>) => Promise<string>;
+  runHostedDraft?: (task: LobbyTask, binding: HostedDraftAdmission, admit: (runId: string) => Promise<string>) => Promise<string>;
   activeHostedRuns?: (lobbyId: string) => ReadonlySet<string>;
   stopHostedRun?: (lobbyId: string, runId: string) => void;
   releaseHostedRun?: (lobbyId: string, runId: string) => void;
@@ -716,7 +723,7 @@ async function checkHostedAuthorization(
   store: LobbyStore, project: ProjectRecord, op: ProjectOutboxRecord,
   input: { trustedPublicKeysPem?: readonly string[]; revokedSignerIds?: ReadonlySet<string> },
 ) {
-  if (op.billing_mode === 'included_plan' && !op.estimated_cost_usd && !op.requires_human_approval) return;
+  if (op.billing_mode === 'included_plan' && op.estimated_cost_usd === 0 && !op.requires_human_approval) return false;
   const req = op.approved_request_id && await store.getLobbyRequest(project.lobby_id, op.approved_request_id);
   if (!req || req.status !== 'approved' || String(req.category) !== 'financial_spend' || op.approval_category !== req.category
       || op.billing_mode !== 'metered_api' || !(op.estimated_cost_usd > 0) || !op.requires_human_approval
@@ -735,6 +742,7 @@ async function checkHostedAuthorization(
   if (!(await store.hasConsumedProjectReceiptDigest(project.lobby_id, check.payloadDigest))) {
     throw new ProjectOrchestrationError('RECEIPT_REQUIRED', 'Missing single-use approval record.', 403);
   }
+  return true;
 }
 
 /** Acknowledged only once the real HostedControls reservation ID is durable. A closing
@@ -766,7 +774,7 @@ export function startHostedProjectDraft(store: LobbyStore, project: ProjectRecor
     }
     const blocked = projectActivationBlock(current, op, await store.listProjectOutbox(lid, pid));
     if (blocked) throw new ProjectOrchestrationError('WORK_UNIT_BLOCKED', blocked, 409);
-    await checkHostedAuthorization(store, current, op, input);
+    const humanReceiptVerified = await checkHostedAuthorization(store, current, op, input);
     const { task } = await hostedInput(store, current, op);
     const run = hooks.runHostedDraft;
     return new Promise<ProjectOutboxRecord>((resolve, reject) => {
@@ -811,7 +819,7 @@ export function startHostedProjectDraft(store: LobbyStore, project: ProjectRecor
           }
         });
       };
-      run(task, binding, async (runId) => {
+      run(task, { ...binding, requestedSpendUsd: op.estimated_cost_usd, humanReceiptVerified }, async (runId) => {
         const latest = await store.getProject(lid, pid);
         if (!runId || claim || !latest || latest.revision !== current.revision || latest.status !== 'active') throw new Error();
         const { context } = await hostedInput(store, latest, op);
@@ -832,8 +840,9 @@ export function startHostedProjectDraft(store: LobbyStore, project: ProjectRecor
         await hooks.onTaskUpserted?.(lid, started);
         resolve(claim);
         return prompt;
-      }).then(finish, () => {
-        reject(new ProjectOrchestrationError('HOSTED_RUN_UNAVAILABLE', 'Check Hosted agent availability, restrictions and quota.', 409));
+      }).then(finish, (err: unknown) => {
+        reject(err instanceof ProjectOrchestrationError ? err
+          : new ProjectOrchestrationError('HOSTED_RUN_UNAVAILABLE', 'Check Hosted agent availability, restrictions and quota.', 409));
         return finish();
       }).catch(() => {
         // The persisted session is fenced by reconciliation after a storage outage.
