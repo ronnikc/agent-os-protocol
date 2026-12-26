@@ -26,11 +26,30 @@ export interface ScopedAgentItem {
   };
 }
 
+interface ActiveGrpoBindingSummary {
+  checkpointId: string;
+  generation: number;
+  modelRef: string;
+  adapterDigestSha256: string;
+  runtimeEndpoint: string;
+  pendingTransition?: boolean;
+}
+
+interface SelectedLocalModelSummary {
+  modelId: string;
+  modelDigest: string;
+  backend: string;
+}
+
 export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents: AgentSummary[]; loadingCatalog: boolean }) {
   const [myAgents, setMyAgents] = useState<ScopedAgentItem[]>([]);
+  const [activeGrpoBinding, setActiveGrpoBinding] = useState<ActiveGrpoBindingSummary | null>(null);
+  const [selectedLocalModel, setSelectedLocalModel] = useState<SelectedLocalModelSummary | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [editingOriginalBinding, setEditingOriginalBinding] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [purpose, setPurpose] = useState('');
+  const [modelBinding, setModelBinding] = useState<string>('workspace-default');
   const [filesPerm, setFilesPerm] = useState<'none' | 'read_workspace' | 'write_workspace'>('none');
   const [networkPerm, setNetworkPerm] = useState<'off' | 'local_only' | 'approved_hosts'>('off');
   const [query, setQuery] = useState('');
@@ -40,8 +59,15 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
 
   const loadAgents = useCallback(async () => {
     try {
-      const res = await fetchJson<{ items?: ScopedAgentItem[]; data?: ScopedAgentItem[] }>('/api/desktop/agents');
+      const res = await fetchJson<{
+        items?: ScopedAgentItem[];
+        data?: ScopedAgentItem[];
+        activeGrpoBinding?: ActiveGrpoBindingSummary | null;
+        selectedLocalModel?: SelectedLocalModelSummary | null;
+      }>('/api/desktop/agents');
       setMyAgents(res.items ?? res.data ?? []);
+      setActiveGrpoBinding(res.activeGrpoBinding ?? null);
+      setSelectedLocalModel(res.selectedLocalModel ?? null);
     } catch {
       setError('Could not load agents. Reopen My Agents to retry.');
     }
@@ -50,6 +76,16 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
   useEffect(() => {
     void loadAgents();
   }, [loadAgents]);
+
+  const resetForm = () => {
+    setEditing(null);
+    setEditingOriginalBinding(null);
+    setName('');
+    setPurpose('');
+    setModelBinding('workspace-default');
+    setFilesPerm('none');
+    setNetworkPerm('off');
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,21 +97,26 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
     setError(null);
     setStatus(null);
     try {
+      const payload: Record<string, unknown> = {
+        name: name.trim(),
+        purpose: purpose.trim() || 'Local scoped assistant',
+        permissions: { files: filesPerm, network: networkPerm, spendingUsd: 0 },
+      };
+      // On edit, omit modelBinding when unchanged so prior opt-in (e.g. grpo-active) is strictly preserved;
+      // on create (or deliberate binding change), send the operator's explicit choice.
+      if (!editing) {
+        if (modelBinding !== 'workspace-default') payload.modelBinding = modelBinding;
+      } else if (modelBinding !== editingOriginalBinding) {
+        payload.modelBinding = modelBinding;
+      }
       const res = await fetchJson<{ ok: boolean; agent: ScopedAgentItem }>(editing ? '/api/desktop/agents/' + encodeURIComponent(editing) : '/api/desktop/agents', {
         method: editing ? 'PUT' : 'POST',
-        body: JSON.stringify({
-          name: name.trim(),
-          purpose: purpose.trim() || 'Local scoped assistant',
-          permissions: { files: filesPerm, network: networkPerm, spendingUsd: 0 },
-        }),
+        body: JSON.stringify(payload),
       });
       setMyAgents(prev => editing ? prev.map(a => a.id === editing ? res.agent : a) : [res.agent, ...prev]);
-      setEditing(null);
-      setName('');
-      setPurpose('');
-      setFilesPerm('none');
-      setNetworkPerm('off');
-      setStatus(`Created ${res.agent.name} (${res.agent.localDraftId}) with scoped minimal permissions.`);
+      const actionVerb = editing ? 'Updated' : 'Created';
+      resetForm();
+      setStatus(`${actionVerb} ${res.agent.name} (${res.agent.localDraftId}) bound to ${res.agent.modelBinding} with scoped minimal permissions.`);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -143,11 +184,35 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
               <option value="approved_hosts">Explicitly approved hosts only</option>
             </select>
           </label>
+          <label className="flex flex-col gap-1 sm:col-span-2">
+            <span className="wb-muted font-medium">Model binding (Workspace-aware · explicit opt-in)</span>
+            <select
+              className="wb-input min-h-[44px]"
+              data-testid="agent-model-binding-select"
+              value={modelBinding}
+              onChange={(e) => setModelBinding(e.target.value)}
+            >
+              <option value="workspace-default">
+                {selectedLocalModel
+                  ? `Workspace default · Local Ollama (${selectedLocalModel.modelId})`
+                  : 'Workspace default · Offline guided sample'}
+              </option>
+              {selectedLocalModel && (
+                <option value={selectedLocalModel.modelId}>
+                  Verified Local Model · {selectedLocalModel.modelId}
+                </option>
+              )}
+              <option value="grpo-active" disabled={!activeGrpoBinding && editingOriginalBinding !== 'grpo-active'}>
+                {activeGrpoBinding
+                  ? `Active GRPO Adapter (grpo-active · gen ${activeGrpoBinding.generation} · ${activeGrpoBinding.checkpointId})`
+                  : 'Active GRPO Adapter (grpo-active · promote an adapter in Learning Studio first)'}
+              </option>
+              <option value="offline-guided-sample">Offline guided sample (offline-guided-sample)</option>
+            </select>
+          </label>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
             <span className="wb-muted">Spending cap: <strong>$0 (Browse only)</strong> · Learning: <strong>Off</strong></span>
-            {editing && <button type="button" className="wb-btn" disabled={saving} onClick={() => {
-              setEditing(null); setName(''); setPurpose(''); setFilesPerm('none'); setNetworkPerm('off');
-            }}>Cancel edit</button>}
+            {editing && <button type="button" className="wb-btn" disabled={saving} onClick={resetForm}>Cancel edit</button>}
             <button type="submit"  className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={saving}>
               <Plus size={14} aria-hidden="true" />
               {saving ? 'Saving…' : editing ? 'Save changes' : 'Create agent'}
@@ -166,10 +231,20 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
                     <span className="wb-badge">{a.identityKind === 'verified_agent_id' ? 'Verified Agent ID' : a.localDraftId}</span>
                   </div>
                   <p className="wb-muted mt-1">{a.purpose}</p>
-                  <p className="wb-muted my-2 break-all">Agent ID {a.id} · {a.modelBinding}</p>
+                  <p className="wb-muted my-2 break-all">
+                    Agent ID {a.id} · <strong>{a.modelBinding}</strong>
+                    {a.modelBinding === 'grpo-active' && (
+                      <span className="wb-badge ml-1.5" data-testid="agent-grpo-active-badge">GRPO Active</span>
+                    )}
+                  </p>
                   <button className="wb-btn min-h-[44px]" disabled={saving} type="button" onClick={() => {
-                    setEditing(a.id); setName(a.name); setPurpose(a.purpose);
-                    setFilesPerm(a.permissions.files); setNetworkPerm(a.permissions.network);
+                    setEditing(a.id);
+                    setEditingOriginalBinding(a.modelBinding);
+                    setName(a.name);
+                    setPurpose(a.purpose);
+                    setModelBinding(a.modelBinding);
+                    setFilesPerm(a.permissions.files);
+                    setNetworkPerm(a.permissions.network);
                   }}>Edit agent</button>
                   <div className="wb-muted mt-2 flex flex-wrap gap-2 font-mono text-[10px]">
                     <span>Files: {a.permissions.files}</span>

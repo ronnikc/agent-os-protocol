@@ -65,6 +65,20 @@ export type GrpoGymRecipe = 'grpo-qlora' | 'qlora-sft';
 export type GrpoGymCheckpointStatus = 'candidate' | 'promoted' | 'superseded' | 'rejected' | 'rolled-back';
 export type GrpoGymWorkerKind = 'uv' | 'deterministic-test-worker' | 'in-process';
 export type GrpoGymRunStatus = 'completed' | 'aborted' | 'revoked' | 'timed-out' | 'failed';
+export type GrpoGymTaskKind = 'text' | 'repo-patch';
+export type GrpoTrainingProvenance = 'recorded' | 'unknown-historical';
+
+export interface GrpoPendingRuntimeOperation {
+  operationId: string;
+  kind: 'promote' | 'rollback';
+  workspaceDir: string;
+  targetCheckpointId: string;
+  previousCheckpointId: string | null;
+  actor: string;
+  startedAt: string;
+  phase: 'activating-runtime' | 'committing-store' | 'compensation-failed';
+  lastError?: string;
+}
 
 export interface GrpoGymOptInGrant {
   grantId: string;
@@ -83,9 +97,13 @@ export interface GrpoGymOptInGrant {
 export interface GrpoGymTaskSpec {
   taskId: string;
   prompt: string;
+  /** Explicitly separates text-only reasoning tasks from repository-patch tasks verified by fork test commands. Defaults to 'text'. */
+  taskKind?: GrpoGymTaskKind;
   /** Must be an executable completion verifier (e.g., exact-answer, regex-full-match, json-schema, python-unit-tests, smt-unsat, formal-invariant). */
   verifierId: string;
   expectedAssertions: string[];
+  /** Required allowlisted command executed inside the isolated fork for `taskKind: 'repo-patch'` (e.g., `['node', 'check.test.js']`). */
+  verificationCommand?: string[];
 }
 
 export interface GrpoGymRolloutExecutionInput {
@@ -161,6 +179,12 @@ export interface GrpoGymTrainingArtifact {
   forgeRunId: string;
   datasetId: string;
   datasetManifestDigest: string;
+  /** Normalized training prompts persisted with the training dataset to prevent held-out overlap even across restarts. */
+  trainingPrompts?: string[];
+  /** SHA-256 fingerprints of normalized training prompts persisted with the checkpoint. */
+  trainingPromptFingerprints?: string[];
+  /** Explicit provenance distinguishing recorded training prompts from pre-fix historical checkpoints. */
+  trainingProvenance?: GrpoTrainingProvenance;
   artifactDir: string;
   workerKind: GrpoGymWorkerKind;
   gpuRunVerified: boolean;
@@ -220,20 +244,28 @@ export interface GrpoGymTrainerBridge {
   evaluateAdapter: (input: {
     checkpoint: GrpoGymCheckpoint;
     heldOutTasks: readonly GrpoGymTaskSpec[];
-    /** Optional training prompts to detect held-out/training overlap. */
+    /** Recorded training prompts to detect held-out/training overlap. */
     trainingPrompts?: readonly string[];
+    /** Persisted SHA-256 fingerprints of normalized training prompts (survives restart & ID/case/whitespace changes). */
+    trainingPromptFingerprints?: readonly string[];
+    /** Provenance of training prompt data ('recorded' vs 'unknown-historical'). */
+    trainingProvenance?: GrpoTrainingProvenance;
     signal?: AbortSignal;
   }) => Promise<{
     suiteId: string;
+    suiteDigestSha256?: string;
+    isCanonicalSuite?: boolean;
     baselineScore: number;
     candidateScore: number;
     evaluatedCases: number;
     passed: boolean;
     evidenceOrigin: 'worker-evaluated' | 'deterministic-test-worker';
     runtimeEndpoint?: string;
+    baselineRuntimeEndpoint?: string;
     servedAdapterDigestSha256?: string;
     caseResults?: GrpoEvalCaseResult[];
     trainingOverlapDetected?: boolean;
+    trainingProvenance?: GrpoTrainingProvenance;
     answerDisclosureDetected?: boolean;
     notes?: string;
   }>;
@@ -267,14 +299,19 @@ export interface GrpoGymEvalGateEvidence {
   checkpointId: string;
   adapterDigestSha256: string;
   suiteId: string;
+  suiteDigestSha256?: string;
+  isCanonicalSuite?: boolean;
   evidenceOrigin: 'worker-evaluated' | 'deterministic-test-worker';
   baselineScore: number;
   candidateScore: number;
   passed: boolean;
   evaluatedCases: number;
   runtimeEndpoint?: string;
+  baselineRuntimeEndpoint?: string;
   servedAdapterDigestSha256?: string;
   caseResults?: GrpoEvalCaseResult[];
+  trainingOverlapDetected?: boolean;
+  trainingProvenance?: GrpoTrainingProvenance;
   reportDigestSha256: string;
   evaluatedAt: string;
   notes?: string;
@@ -305,6 +342,12 @@ export interface GrpoGymCheckpoint {
   forgeRunId: string;
   datasetId: string;
   datasetManifestDigest: string;
+  /** Normalized training prompts persisted with the training dataset to prevent held-out overlap even across restarts. */
+  trainingPrompts?: string[];
+  /** SHA-256 fingerprints of normalized training prompts persisted with the checkpoint. */
+  trainingPromptFingerprints?: string[];
+  /** Explicit provenance distinguishing recorded training prompts from pre-fix historical checkpoints. */
+  trainingProvenance?: GrpoTrainingProvenance;
   artifactDir: string;
   workspaceDir: string;
   snapshotId: string;
@@ -361,6 +404,9 @@ export interface GrpoGymRunRecord {
   };
   baselineScore: number;
   candidateScore: number;
+  trainingPrompts?: string[];
+  trainingPromptFingerprints?: string[];
+  trainingProvenance?: GrpoTrainingProvenance;
   rewardCurve: GrpoGymRewardPoint[];
   rollouts: GrpoGymRolloutRecord[];
   checkpointId: string | null;
@@ -382,7 +428,8 @@ export interface GrpoGymLineageEvent {
     | 'checkpoint-rejected'
     | 'checkpoint-rolled-back'
     | 'adapter-runtime-activated'
-    | 'adapter-runtime-indeterminate';
+    | 'adapter-runtime-indeterminate'
+    | 'adapter-runtime-reconciled';
   actor: string;
   subjectId: string;
   detail: string;
@@ -470,6 +517,80 @@ const MAX_ALLOWED_ROLLOUTS = 64;
 const MAX_ALLOWED_PARALLEL_FORKS = 8;
 const MAX_ALLOWED_STEPS = 16;
 const SHA256_RE = /^(?!0+$)[a-f0-9]{64}$/i;
+
+/** Canonical prompt normalization used consistently for overlap detection and persisted dataset fingerprints. */
+export function normalizeGrpoPromptText(prompt: string): string {
+  return String(prompt ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Deterministic SHA-256 fingerprint of a normalized training/evaluation prompt. */
+export function computeGrpoPromptFingerprint(prompt: string): string {
+  return sha256Hex(normalizeGrpoPromptText(prompt));
+}
+
+/**
+ * Computes a deterministic SHA-256 digest binding a held-out evaluation suite's exact tasks,
+ * prompts, verifiers, and semantic constraints so modified client task lists cannot silently
+ * reuse the canonical qualification suite label.
+ */
+export function computeGrpoHeldOutSuiteDigest(tasks: readonly GrpoGymTaskSpec[]): string {
+  const canonical = tasks.map((t) => ({
+    taskId: String(t.taskId ?? '').trim(),
+    taskKind: t.taskKind === 'repo-patch' ? 'repo-patch' : 'text',
+    prompt: String(t.prompt ?? '').trim(),
+    verifierId: String(t.verifierId ?? '').trim(),
+    expectedAssertions: Array.isArray(t.expectedAssertions) ? t.expectedAssertions.map((a) => String(a)) : [],
+    verificationCommand: Array.isArray(t.verificationCommand) ? t.verificationCommand.map((c) => String(c)) : [],
+  }));
+  return sha256Hex(JSON.stringify(canonical));
+}
+
+/**
+ * Single server-defined canonical held-out evaluation suite for GRPO/QLoRA Learning Gym.
+ * Uses exact `const` constraints and `additionalProperties: false` so wrong JSON values
+ * (such as `{"count":99,"status":"wrong"}`) are strictly rejected.
+ */
+export const CANONICAL_GRPO_HELDOUT_TASKS: readonly GrpoGymTaskSpec[] = Object.freeze([
+  Object.freeze({
+    taskId: 'heldout-v2-arith',
+    taskKind: 'text' as const,
+    prompt: 'Compute 19 + 23 and output only the integer result.',
+    verifierId: 'exact-answer',
+    expectedAssertions: ['42'],
+  }),
+  Object.freeze({
+    taskId: 'heldout-v2-json',
+    taskKind: 'text' as const,
+    prompt: 'Return a JSON object containing integer field "count" equal to 3 and string field "status" equal to "ok".',
+    verifierId: 'json-schema',
+    expectedAssertions: [
+      '{"type":"object","required":["count","status"],"additionalProperties":false,"properties":{"count":{"type":"integer","const":3},"status":{"type":"string","const":"ok"}}}',
+    ],
+  }),
+]);
+
+export const CANONICAL_GRPO_HELDOUT_SUITE_DIGEST = computeGrpoHeldOutSuiteDigest(CANONICAL_GRPO_HELDOUT_TASKS);
+export const CANONICAL_GRPO_HELDOUT_SUITE_ID = 'forge-heldout-canonical/v2';
+
+/**
+ * Binds `suiteId` to exact evaluated cases: returns the canonical suite label ONLY when
+ * `tasks` match `CANONICAL_GRPO_HELDOUT_SUITE_DIGEST` exactly; any modified or custom task
+ * list receives a distinct digest-qualified `forge-heldout-custom-*` label.
+ */
+export function resolveGrpoHeldOutSuiteIdentity(
+  recipe: GrpoGymRecipe,
+  tasks: readonly GrpoGymTaskSpec[],
+): { suiteId: string; suiteDigestSha256: string; isCanonicalSuite: boolean } {
+  const suiteDigestSha256 = computeGrpoHeldOutSuiteDigest(tasks);
+  const isCanonicalSuite = suiteDigestSha256 === CANONICAL_GRPO_HELDOUT_SUITE_DIGEST;
+  return {
+    suiteId: isCanonicalSuite
+      ? `forge-heldout-${recipe}/v2`
+      : `forge-heldout-custom-${recipe}/${suiteDigestSha256.slice(0, 12)}`,
+    suiteDigestSha256,
+    isCanonicalSuite,
+  };
+}
 
 const SUPPORTED_JSON_SCHEMA_KEYWORDS = new Set([
   'type',
@@ -989,6 +1110,21 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     throw new ForgeError('FORGE_INVALID_REQUEST', 'At least one GRPO task with an executable completion verifier is required.', 400);
   }
   assertGrpoRowsExecutable(input.tasks);
+  for (const t of input.tasks) {
+    if (t.taskKind === 'repo-patch') {
+      if (!Array.isArray(t.verificationCommand) || t.verificationCommand.length === 0 || !t.verificationCommand.every((s: unknown) => typeof s === 'string' && s.trim().length > 0)) {
+        throw new ForgeError(
+          'FORGE_INVALID_REQUEST',
+          `Repository-patch task "${t.taskId}" requires a non-empty verificationCommand to run inside the isolated fork.`,
+          400,
+        );
+      }
+    }
+  }
+  const normalizedTrainingPrompts = Array.from(
+    new Set(input.tasks.map((t) => normalizeGrpoPromptText(t.prompt)).filter(Boolean)),
+  ).sort();
+  const trainingPromptFingerprints = normalizedTrainingPrompts.map((p) => sha256Hex(p));
 
   if (!Number.isFinite(input.baselineScore) || input.baselineScore < 0 || input.baselineScore > 1) {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'baselineScore must be a finite number in [0, 1].', 400);
@@ -1330,6 +1466,9 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
       forgeRunId: artifact.forgeRunId,
       datasetId: artifact.datasetId,
       datasetManifestDigest: artifact.datasetManifestDigest,
+      trainingPrompts: normalizedTrainingPrompts,
+      trainingPromptFingerprints,
+      trainingProvenance: 'recorded',
       artifactDir: resolve(artifact.artifactDir),
       workspaceDir: sourceDir,
       snapshotId: snapshot.snapshotId,
@@ -1384,6 +1523,9 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
       },
       baselineScore: Number(input.baselineScore.toFixed(4)),
       candidateScore,
+      trainingPrompts: normalizedTrainingPrompts,
+      trainingPromptFingerprints,
+      trainingProvenance: 'recorded',
       rewardCurve,
       rollouts: allRollouts,
       checkpointId,
@@ -1489,15 +1631,63 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
     );
   }
 
+  // Collect persisted training prompt provenance from checkpoint + originating run so overlap
+  // detection works across restarts regardless of changed taskId, casing, or whitespace.
+  const originRun = input.store.getRun(ckpt.runId);
+  const rawCollectedPrompts: string[] = [];
+  if (Array.isArray(ckpt.trainingPrompts)) rawCollectedPrompts.push(...ckpt.trainingPrompts);
+  if (Array.isArray(originRun?.trainingPrompts)) rawCollectedPrompts.push(...originRun.trainingPrompts);
+  const legacyRunTasks = (originRun as { tasks?: Array<{ prompt?: string }> } | null)?.tasks;
+  if (Array.isArray(legacyRunTasks)) {
+    for (const t of legacyRunTasks) {
+      if (typeof t?.prompt === 'string' && t.prompt.trim()) rawCollectedPrompts.push(t.prompt);
+    }
+  }
+  const persistedTrainingPrompts = Array.from(
+    new Set(rawCollectedPrompts.map((p) => normalizeGrpoPromptText(p)).filter(Boolean)),
+  ).sort();
+  const fpSet = new Set<string>();
+  if (Array.isArray(ckpt.trainingPromptFingerprints)) {
+    for (const fp of ckpt.trainingPromptFingerprints) {
+      if (typeof fp === 'string' && SHA256_RE.test(fp)) fpSet.add(fp.toLowerCase());
+    }
+  }
+  if (Array.isArray(originRun?.trainingPromptFingerprints)) {
+    for (const fp of originRun.trainingPromptFingerprints) {
+      if (typeof fp === 'string' && SHA256_RE.test(fp)) fpSet.add(fp.toLowerCase());
+    }
+  }
+  for (const p of persistedTrainingPrompts) {
+    fpSet.add(sha256Hex(p));
+  }
+  const persistedFingerprints = Array.from(fpSet).sort();
+  const trainingProvenance: GrpoTrainingProvenance =
+    persistedFingerprints.length > 0 || ckpt.trainingProvenance === 'recorded'
+      ? 'recorded'
+      : 'unknown-historical';
+
+  const suiteIdentity = resolveGrpoHeldOutSuiteIdentity(ckpt.recipe, input.heldOutTasks);
+
   const evalOut = await input.trainerBridge.evaluateAdapter({
     checkpoint: ckpt,
     heldOutTasks: input.heldOutTasks,
+    ...(persistedTrainingPrompts.length > 0 ? { trainingPrompts: persistedTrainingPrompts } : {}),
+    ...(persistedFingerprints.length > 0 ? { trainingPromptFingerprints: persistedFingerprints } : {}),
+    trainingProvenance,
     signal: input.signal,
   });
+  // Defense-in-depth overlap check in runner using persisted normalized SHA-256 prompt fingerprints
+  const localOverlapDetected = input.heldOutTasks.some((t) => fpSet.has(computeGrpoPromptFingerprint(t.prompt)));
+  const trainingOverlapDetected = evalOut.trainingOverlapDetected === true || localOverlapDetected;
+  const resolvedSuiteId = evalOut.suiteDigestSha256 === suiteIdentity.suiteDigestSha256
+    ? evalOut.suiteId
+    : suiteIdentity.suiteId;
   const evalAt = new Date(now()).toISOString();
   const evalReportId = `eval_${now()}_${randomBytes(4).toString('hex')}`;
   const evalPassed =
     evalOut.passed === true &&
+    !trainingOverlapDetected &&
+    evalOut.answerDisclosureDetected !== true &&
     Number.isFinite(evalOut.candidateScore) &&
     Number.isFinite(evalOut.baselineScore) &&
     evalOut.candidateScore >= evalOut.baselineScore &&
@@ -1506,26 +1696,36 @@ export async function evaluateGrpoCheckpoint(input: EvaluateGrpoCheckpointInput)
     evalReportId,
     checkpointId: ckpt.checkpointId,
     adapterDigestSha256: currentDigest,
-    suiteId: evalOut.suiteId,
+    suiteId: resolvedSuiteId,
+    suiteDigestSha256: suiteIdentity.suiteDigestSha256,
+    isCanonicalSuite: suiteIdentity.isCanonicalSuite,
     evidenceOrigin: evalOut.evidenceOrigin,
     baselineScore: Number(evalOut.baselineScore.toFixed(4)),
     candidateScore: Number(evalOut.candidateScore.toFixed(4)),
     passed: evalPassed,
     evaluatedCases: evalOut.evaluatedCases,
     ...(evalOut.runtimeEndpoint ? { runtimeEndpoint: evalOut.runtimeEndpoint } : {}),
+    ...(evalOut.baselineRuntimeEndpoint ? { baselineRuntimeEndpoint: evalOut.baselineRuntimeEndpoint } : {}),
     ...(evalOut.servedAdapterDigestSha256 ? { servedAdapterDigestSha256: evalOut.servedAdapterDigestSha256 } : {}),
     ...(Array.isArray(evalOut.caseResults) ? { caseResults: evalOut.caseResults } : {}),
+    trainingOverlapDetected,
+    trainingProvenance: evalOut.trainingProvenance ?? trainingProvenance,
     reportDigestSha256: sha256Hex(
       JSON.stringify({
         evalReportId,
         checkpointId: ckpt.checkpointId,
         adapterDigestSha256: currentDigest,
-        suiteId: evalOut.suiteId,
+        suiteId: resolvedSuiteId,
+        suiteDigestSha256: suiteIdentity.suiteDigestSha256,
+        isCanonicalSuite: suiteIdentity.isCanonicalSuite,
         baselineScore: evalOut.baselineScore,
         candidateScore: evalOut.candidateScore,
         evaluatedCases: evalOut.evaluatedCases,
         runtimeEndpoint: evalOut.runtimeEndpoint ?? null,
+        baselineRuntimeEndpoint: evalOut.baselineRuntimeEndpoint ?? null,
         servedAdapterDigestSha256: evalOut.servedAdapterDigestSha256 ?? null,
+        trainingOverlapDetected,
+        trainingProvenance: evalOut.trainingProvenance ?? trainingProvenance,
         passed: evalPassed,
       }),
     ),
@@ -1647,10 +1847,56 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
     );
   }
 
-  // 4. Verify & activate promoted adapter on the live local runtime before committing promotion!
-  // On failure after activation attempt, restore prior serving adapter or clear stale verified binding.
+  // 4. Write durable pending-transition journal BEFORE activating the live runtime, then commit
+  // BOTH checkpoint & activeBinding atomically in a single writeAtomicSync. If either runtime
+  // activation OR the durable store commit fails, run compensating runtime recovery immediately!
   const previousActiveId = input.store.getActiveCheckpointId(ckpt.workspaceDir);
   const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
+  const opId = `op_promote_${now()}_${randomBytes(4).toString('hex')}`;
+  const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
+  if (hasRuntimeActivation) {
+    input.store.beginRuntimeTransition({
+      operationId: opId,
+      kind: 'promote',
+      workspaceDir: ckpt.workspaceDir,
+      targetCheckpointId: ckpt.checkpointId,
+      previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
+      actor,
+      startedAt: new Date(now()).toISOString(),
+      phase: 'activating-runtime',
+    });
+  }
+  const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
+    let restoredPrior = false;
+    if (previousCheckpoint && input.trainerBridge?.restoreRuntimeAdapter) {
+      try {
+        restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
+      } catch {
+        restoredPrior = false;
+      }
+    }
+    try {
+      if (restoredPrior) {
+        input.store.clearPendingOperation(
+          ckpt.workspaceDir,
+          actor,
+          `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
+          now(),
+        );
+      } else {
+        input.store.markTransitionIndeterminate(
+          ckpt.workspaceDir,
+          actor,
+          `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
+          now(),
+        );
+      }
+    } catch {
+      // If disk persistence itself is unavailable, the pendingOperation written before activation
+      // remains on disk so restart reconciliation will resolve or block dispatch before any work runs.
+    }
+  };
+
   let activationBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
     try {
@@ -1683,37 +1929,27 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
         previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
       };
     } catch (loadErr) {
-      let restoredPrior = false;
-      if (previousCheckpoint && input.trainerBridge.restoreRuntimeAdapter) {
-        try {
-          restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
-        } catch {
-          restoredPrior = false;
-        }
-      }
-      if (!restoredPrior) {
-        input.store.clearActiveBinding(
-          ckpt.workspaceDir,
-          actor,
-          `promote-activation-failed:${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
-          now(),
-        );
-      }
+      await compensateRuntimeFailure('promote-activation', loadErr);
       throw loadErr;
     }
   }
 
-  const promoted = input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now());
-  if (activationBinding) {
-    input.store.setActiveBinding(ckpt.workspaceDir, activationBinding);
+  // Single atomic commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+  try {
+    return input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now(), activationBinding ?? undefined);
+  } catch (commitErr) {
+    if (hasRuntimeActivation) {
+      await compensateRuntimeFailure('promote-durable-commit', commitErr);
+    }
+    throw commitErr;
   }
-  return promoted;
 }
 
 /**
  * One-click atomic rollback to a previously promoted checkpoint in the same workspace lineage,
- * after pre-validating authorization + on-disk adapter bytes and switching the live local runtime
- * with compensating recovery (or clearing stale verified binding on indeterminate state).
+ * persisting a pending-transition journal before switching the live local runtime, committing
+ * BOTH active checkpoint AND active runtime binding in a single atomic file write, and
+ * running compensating recovery if either activation or durable commit fails.
  */
 export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput): Promise<{
   activeCheckpointId: string;
@@ -1755,6 +1991,50 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
     );
   }
   const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
+  const opId = `op_rollback_${now()}_${randomBytes(4).toString('hex')}`;
+  const hasRuntimeActivation = Boolean(input.trainerBridge?.loadActiveAdapter);
+  if (hasRuntimeActivation) {
+    input.store.beginRuntimeTransition({
+      operationId: opId,
+      kind: 'rollback',
+      workspaceDir: target.workspaceDir,
+      targetCheckpointId: target.checkpointId,
+      previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
+      actor,
+      startedAt: new Date(now()).toISOString(),
+      phase: 'activating-runtime',
+    });
+  }
+  const compensateRuntimeFailure = async (phaseLabel: string, cause: unknown) => {
+    let restoredPrior = false;
+    if (previousCheckpoint && input.trainerBridge?.restoreRuntimeAdapter) {
+      try {
+        restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
+      } catch {
+        restoredPrior = false;
+      }
+    }
+    try {
+      if (restoredPrior) {
+        input.store.clearPendingOperation(
+          target.workspaceDir,
+          actor,
+          `${phaseLabel}-compensated:${cause instanceof Error ? cause.message : String(cause)}`,
+          now(),
+        );
+      } else {
+        input.store.markTransitionIndeterminate(
+          target.workspaceDir,
+          actor,
+          `${phaseLabel}-failed:${cause instanceof Error ? cause.message : String(cause)}`,
+          now(),
+        );
+      }
+    } catch {
+      // Pending operation written before runtime switch remains on disk for restart reconciliation.
+    }
+  };
+
   let restoredBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
     try {
@@ -1783,33 +2063,170 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
         previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
       };
     } catch (loadErr) {
-      let restoredPrior = false;
-      if (previousCheckpoint && input.trainerBridge.restoreRuntimeAdapter) {
-        try {
-          restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
-        } catch {
-          restoredPrior = false;
-        }
-      }
-      if (!restoredPrior) {
-        input.store.clearActiveBinding(
-          target.workspaceDir,
-          actor,
-          `rollback-activation-failed:${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
-          now(),
-        );
-      }
+      await compensateRuntimeFailure('rollback-activation', loadErr);
       throw loadErr;
     }
   }
-  const rolled = input.store.rollbackToCheckpoint(input.targetCheckpointId, actor, input.reason ?? 'operator-rollback', now());
-  if (restoredBinding) {
-    input.store.setActiveBinding(target.workspaceDir, restoredBinding);
+
+  // Single atomic commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+  try {
+    const rolled = input.store.rollbackToCheckpoint(
+      input.targetCheckpointId,
+      actor,
+      input.reason ?? 'operator-rollback',
+      now(),
+      restoredBinding ?? undefined,
+    );
+    return {
+      ...rolled,
+      activeBinding: restoredBinding ?? input.store.getActiveBinding(target.workspaceDir),
+    };
+  } catch (commitErr) {
+    if (hasRuntimeActivation) {
+      await compensateRuntimeFailure('rollback-durable-commit', commitErr);
+    }
+    throw commitErr;
   }
-  return {
-    ...rolled,
-    activeBinding: restoredBinding ?? input.store.getActiveBinding(target.workspaceDir),
-  };
+}
+
+/**
+ * Reconciles an interrupted promote/rollback runtime transition recorded in `pendingOperationByWorkspace`
+ * on restart before allowing GRPO dispatch. Restores the live local runtime to the durable committed
+ * `activeCheckpointId` (and verifies readiness), or marks the binding cleared/indeterminate if the
+ * runtime cannot be restored.
+ */
+export async function reconcilePendingGrpoTransition(input: {
+  store: GrpoGymStore;
+  workspaceDir: string;
+  trainerBridge?: GrpoGymTrainerBridge;
+  actor?: string;
+  nowMs?: () => number;
+}): Promise<{
+  hadPending: boolean;
+  reconciled: boolean;
+  activeCheckpointId: string | null;
+  activeBinding: GrpoActiveRuntimeBinding | null;
+  reason: string;
+}> {
+  const now = input.nowMs ?? (() => Date.now());
+  const actor = String(input.actor ?? 'restart-reconciler').trim() || 'restart-reconciler';
+  const ws = resolve(input.workspaceDir);
+  const pending = input.store.getPendingOperation(ws);
+  const committedId = input.store.getActiveCheckpointId(ws);
+  if (!pending) {
+    return {
+      hadPending: false,
+      reconciled: true,
+      activeCheckpointId: committedId,
+      activeBinding: input.store.getActiveBinding(ws),
+      reason: 'no-pending-transition',
+    };
+  }
+  if (!committedId) {
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-committed-checkpoint:${pending.operationId}`, now());
+    input.store.clearPendingOperation(ws, actor, `reconcile-cleared-unbound:${pending.operationId}`, now());
+    return {
+      hadPending: true,
+      reconciled: true,
+      activeCheckpointId: null,
+      activeBinding: null,
+      reason: 'cleared-without-committed-checkpoint',
+    };
+  }
+  const committedCkpt = input.store.getCheckpoint(committedId);
+  if (!committedCkpt) {
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-missing-checkpoint:${committedId}`, now());
+    return {
+      hadPending: true,
+      reconciled: false,
+      activeCheckpointId: committedId,
+      activeBinding: null,
+      reason: 'committed-checkpoint-missing',
+    };
+  }
+  if (!input.trainerBridge?.loadActiveAdapter && !input.trainerBridge?.restoreRuntimeAdapter) {
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-runtime-bridge:${pending.operationId}`, now());
+    return {
+      hadPending: true,
+      reconciled: false,
+      activeCheckpointId: committedId,
+      activeBinding: null,
+      reason: 'trainer-bridge-unavailable',
+    };
+  }
+  try {
+    const liveDiskDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
+    if (liveDiskDigest !== committedCkpt.adapterDigestSha256) {
+      throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Committed adapter bytes changed before reconciliation.', 409);
+    }
+    if (input.trainerBridge.loadActiveAdapter) {
+      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor });
+      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', 'Reconciliation readiness check failed.', 409);
+      }
+      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+      const reconciledBinding: GrpoActiveRuntimeBinding = {
+        workspaceDir: ws,
+        checkpointId: committedCkpt.checkpointId,
+        generation: committedCkpt.generation,
+        forgeRunId: committedCkpt.forgeRunId,
+        baseModelId: committedCkpt.baseModelId,
+        artifactDir: loaded.artifactDir,
+        adapterDigestSha256: loaded.artifactDigestSha256,
+        modelRef: loaded.modelRef,
+        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+        runtimeBackend: loaded.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
+        evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
+        activatedAt: at,
+        activatedBy: actor,
+        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+        lastProbeVerifiedAt: at,
+        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+        previousCheckpointId: pending.previousCheckpointId,
+      };
+      input.store.completeReconciliation(ws, actor, reconciledBinding, `reconciled-to-${committedCkpt.checkpointId}`, now());
+      return {
+        hadPending: true,
+        reconciled: true,
+        activeCheckpointId: committedCkpt.checkpointId,
+        activeBinding: reconciledBinding,
+        reason: `reconciled-runtime-to-${committedCkpt.checkpointId}`,
+      };
+    }
+    const ok = await input.trainerBridge.restoreRuntimeAdapter!({ checkpoint: committedCkpt, actor });
+    if (!ok) {
+      input.store.markTransitionIndeterminate(ws, actor, `reconcile-restore-failed:${committedCkpt.checkpointId}`, now());
+      return {
+        hadPending: true,
+        reconciled: false,
+        activeCheckpointId: committedCkpt.checkpointId,
+        activeBinding: null,
+        reason: 'runtime-restore-failed',
+      };
+    }
+    input.store.clearPendingOperation(ws, actor, `reconciled-restore-${committedCkpt.checkpointId}`, now());
+    return {
+      hadPending: true,
+      reconciled: true,
+      activeCheckpointId: committedCkpt.checkpointId,
+      activeBinding: input.store.getActiveBinding(ws),
+      reason: `reconciled-restore-${committedCkpt.checkpointId}`,
+    };
+  } catch (err) {
+    input.store.markTransitionIndeterminate(
+      ws,
+      actor,
+      `reconcile-error:${err instanceof Error ? err.message : String(err)}`,
+      now(),
+    );
+    return {
+      hadPending: true,
+      reconciled: false,
+      activeCheckpointId: committedCkpt.checkpointId,
+      activeBinding: null,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 interface PersistedGrpoGymState {
@@ -1822,6 +2239,7 @@ interface PersistedGrpoGymState {
   securityReports: GrpoGymSecurityGateEvidence[];
   activeCheckpointByWorkspace: Record<string, string>;
   activeBindingByWorkspace: Record<string, GrpoActiveRuntimeBinding>;
+  pendingOperationByWorkspace: Record<string, GrpoPendingRuntimeOperation>;
   lineage: GrpoGymLineageEvent[];
 }
 
@@ -1843,6 +2261,7 @@ export class GrpoGymStore {
       securityReports: [],
       activeCheckpointByWorkspace: {},
       activeBindingByWorkspace: {},
+      pendingOperationByWorkspace: {},
       lineage: [],
     };
   }
@@ -1862,6 +2281,7 @@ export class GrpoGymStore {
           securityReports: Array.isArray(parsed.securityReports) ? parsed.securityReports : [],
           activeCheckpointByWorkspace: parsed.activeCheckpointByWorkspace ?? {},
           activeBindingByWorkspace: parsed.activeBindingByWorkspace ?? {},
+          pendingOperationByWorkspace: parsed.pendingOperationByWorkspace ?? {},
           lineage: Array.isArray(parsed.lineage) ? parsed.lineage : [],
         };
       }
@@ -1948,6 +2368,10 @@ export class GrpoGymStore {
     return workspaceDir ? all.filter((g) => workspacesEqual(g.workspaceDir, workspaceDir)) : all;
   }
 
+  public getRun(runId: string): GrpoGymRunRecord | null {
+    return this.loadState().runs.find((r) => r.runId === runId) ?? null;
+  }
+
   public listRuns(workspaceDir?: string, limit = 50): GrpoGymRunRecord[] {
     const all = this.loadState().runs;
     const filtered = workspaceDir ? all.filter((r) => workspacesEqual(r.workspaceDir, workspaceDir)) : all;
@@ -2004,6 +2428,85 @@ export class GrpoGymStore {
       subjectId: binding.checkpointId,
       detail: `endpoint=${binding.runtimeEndpoint} modelRef=${binding.modelRef} probe=${binding.lastProbeDigestSha256.slice(0, 12)}`,
       at: binding.lastProbeVerifiedAt,
+    });
+    this.saveState(st);
+    return structuredClone(binding);
+  }
+
+  public getPendingOperation(workspaceDir: string): GrpoPendingRuntimeOperation | null {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const op = this.loadState().pendingOperationByWorkspace[key];
+    return op ? structuredClone(op) : null;
+  }
+
+  public beginRuntimeTransition(op: GrpoPendingRuntimeOperation): GrpoPendingRuntimeOperation {
+    const key = normalizeWorkspaceKey(resolve(op.workspaceDir));
+    const st = this.loadState();
+    st.pendingOperationByWorkspace[key] = structuredClone(op);
+    st.stateSeq += 1;
+    this.saveState(st);
+    return structuredClone(op);
+  }
+
+  public clearPendingOperation(workspaceDir: string, actor = 'desktop-operator', detail = 'cleared', nowMs = Date.now()): void {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const st = this.loadState();
+    const prev = st.pendingOperationByWorkspace[key];
+    if (!prev) return;
+    delete st.pendingOperationByWorkspace[key];
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'adapter-runtime-reconciled',
+      actor,
+      subjectId: prev.targetCheckpointId,
+      detail,
+      at: new Date(nowMs).toISOString(),
+    });
+    this.saveState(st);
+  }
+
+  public markTransitionIndeterminate(workspaceDir: string, actor: string, reason: string, nowMs = Date.now()): void {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const st = this.loadState();
+    const prev = st.activeBindingByWorkspace[key];
+    delete st.activeBindingByWorkspace[key];
+    const pending = st.pendingOperationByWorkspace[key];
+    if (pending) {
+      pending.phase = 'compensation-failed';
+      pending.lastError = reason;
+    }
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'adapter-runtime-indeterminate',
+      actor,
+      subjectId: prev?.checkpointId ?? pending?.targetCheckpointId ?? 'none',
+      detail: reason,
+      at: new Date(nowMs).toISOString(),
+    });
+    this.saveState(st);
+  }
+
+  public completeReconciliation(
+    workspaceDir: string,
+    actor: string,
+    binding: GrpoActiveRuntimeBinding,
+    detail: string,
+    nowMs = Date.now(),
+  ): GrpoActiveRuntimeBinding {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const st = this.loadState();
+    st.activeBindingByWorkspace[key] = structuredClone(binding);
+    delete st.pendingOperationByWorkspace[key];
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'adapter-runtime-reconciled',
+      actor,
+      subjectId: binding.checkpointId,
+      detail,
+      at: new Date(nowMs).toISOString(),
     });
     this.saveState(st);
     return structuredClone(binding);
@@ -2124,6 +2627,7 @@ export class GrpoGymStore {
     evalGate: GrpoGymEvalGateEvidence,
     securityGate: GrpoGymSecurityGateEvidence,
     nowMs: number,
+    activeBinding?: GrpoActiveRuntimeBinding | null,
   ): GrpoGymCheckpoint {
     const st = this.loadState();
     const ckpt = st.checkpoints.find((c) => c.checkpointId === checkpointId);
@@ -2145,13 +2649,21 @@ export class GrpoGymStore {
     ckpt.promotedAt = at;
     ckpt.promotedBy = actor;
     st.activeCheckpointByWorkspace[key] = ckpt.checkpointId;
+    if (activeBinding !== undefined) {
+      if (activeBinding === null) {
+        delete st.activeBindingByWorkspace[key];
+      } else {
+        st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+      }
+    }
+    delete st.pendingOperationByWorkspace[key];
     st.stateSeq += 1;
     st.lineage.push({
       seq: st.stateSeq,
       action: 'checkpoint-promoted',
       actor,
       subjectId: ckpt.checkpointId,
-      detail: `eval=${evalGate.evalReportId} sec=${securityGate.securityReportId} digest=${ckpt.adapterDigestSha256.slice(0, 12)}`,
+      detail: `eval=${evalGate.evalReportId} sec=${securityGate.securityReportId} digest=${ckpt.adapterDigestSha256.slice(0, 12)}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
       at,
     });
     this.saveState(st);
@@ -2163,6 +2675,7 @@ export class GrpoGymStore {
     actor: string,
     reason: string,
     nowMs: number,
+    activeBinding?: GrpoActiveRuntimeBinding | null,
   ): {
     activeCheckpointId: string;
     previousCheckpointId: string | null;
@@ -2200,13 +2713,21 @@ export class GrpoGymStore {
     }
     target.status = 'promoted';
     st.activeCheckpointByWorkspace[key] = target.checkpointId;
+    if (activeBinding !== undefined) {
+      if (activeBinding === null) {
+        delete st.activeBindingByWorkspace[key];
+      } else {
+        st.activeBindingByWorkspace[key] = structuredClone(activeBinding);
+      }
+    }
+    delete st.pendingOperationByWorkspace[key];
     st.stateSeq += 1;
     st.lineage.push({
       seq: st.stateSeq,
       action: 'checkpoint-rolled-back',
       actor,
       subjectId: target.checkpointId,
-      detail: `from=${prevId ?? 'none'} reason=${reason}`,
+      detail: `from=${prevId ?? 'none'} reason=${reason}${activeBinding ? ` endpoint=${activeBinding.runtimeEndpoint}` : ''}`,
       at,
     });
     this.saveState(st);

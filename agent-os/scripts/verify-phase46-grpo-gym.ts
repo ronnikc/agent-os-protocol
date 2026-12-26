@@ -1186,6 +1186,519 @@ async function main(): Promise<void> {
       }
     });
 
+    await check('[CI-FIXTURE] Second independent review regressions (E1-E4 canonical suite/overlap/managed-base/repo-patch & R1-R4 opt-in/unverified-reply/live-overview/atomic-commit-reconcile)', async () => {
+      const {
+        CANONICAL_GRPO_HELDOUT_TASKS,
+        evaluateGrpoCheckpoint,
+        reconcilePendingGrpoTransition,
+        verifyAdapterArtifactOnDisk,
+      } = await import('@agent-os/forge');
+      const { createProductionDesktopGrpoRolloutExecutor } = await import('./panel-routes/grpo-gym-routes.js');
+      const { handleDesktopWorkspacesRoutes } = await import('./panel-routes/desktop-workspaces-routes.js');
+      const { binding, executeDesktop } = await import('./panel-routes/desktop-execution.js');
+
+      const r2Root = join(tmp, 'r2-recheck');
+      mkdirSync(r2Root, { recursive: true });
+      const r2Ws = join(r2Root, 'ws');
+      mkdirSync(r2Ws, { recursive: true });
+      writeFileSync(join(r2Ws, 'note.txt'), 'fixture workspace\n');
+      const r2StorePath = join(r2Root, 'gym-r2.json');
+      const r2Store = new GrpoGymStore(r2StorePath);
+      const r2Ckpts: any[] = [];
+      for (const [idx, id] of ['one', 'two'].entries()) {
+        const aDir = join(r2Root, 'art-' + id);
+        mkdirSync(aDir, { recursive: true });
+        writeFileSync(join(aDir, 'adapter_config.json'), JSON.stringify({ peft_type: 'LORA', r: 8 }));
+        writeFileSync(join(aDir, 'adapter_model.safetensors'), 'r2-weights-' + id);
+        const dig = await verifyAdapterArtifactOnDisk(aDir);
+        const ck = {
+          workspaceDir: r2Ws,
+          checkpointId: id,
+          generation: idx + 1,
+          artifactDir: aDir,
+          adapterDigestSha256: dig,
+          runId: id,
+          baseModelId: 'base-fixture',
+          forgeRunId: id,
+          recipe: 'qlora-sft' as const,
+          baselineScore: 0.5,
+          checkpointReloadVerified: true,
+          workerKind: 'deterministic-test-worker' as const,
+          evidenceClass: 'synthetic-ci-fixture' as const,
+          hardwareProfile: { backend: 'synthetic-fixture' },
+        };
+        r2Ckpts.push(ck);
+        r2Store.recordRunAndCheckpoint({ runId: id, workspaceDir: r2Ws, completedAt: new Date().toISOString() } as any, ck as any, 'fixture');
+      }
+      const ckTwo = r2Ckpts[1];
+
+      const prevFetch = globalThis.fetch;
+      const baseEp = 'http://127.0.0.1:49921';
+      const candEp = 'http://127.0.0.1:49922';
+      let jsonMode: 'wrong' | 'extra' | 'correct' = 'wrong';
+      let repoReplyMode: 'pass-text' | 'valid-patch' | 'traversal' = 'pass-text';
+      let sendDigestAck = true;
+      let contaminateBase = false;
+      let activeLiveId = 'two';
+      let activeLiveDigest = ckTwo.adapterDigestSha256;
+      const seenCalls: Array<{ origin: string; url: string; model?: string; adapterRequested: boolean }> = [];
+      const sig = new AbortController().signal;
+
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        assert.ok(u.startsWith(baseEp + '/') || u.startsWith(candEp + '/'), `unexpected fixture URL: ${u}`);
+        const origin = new URL(u).origin;
+        if (u.endsWith('/v1/adapters/active')) {
+          seenCalls.push({ origin, url: u, adapterRequested: false });
+          return Response.json({
+            ok: true,
+            active: { checkpointId: activeLiveId, adapterDigestSha256: activeLiveDigest },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const headers = new Headers(init?.headers);
+        if (u.endsWith('/v1/adapters/activate')) {
+          activeLiveId = body.checkpointId;
+          activeLiveDigest = body.adapterDigestSha256;
+          return Response.json({ ok: true, checkpointId: activeLiveId, adapterDigestSha256: activeLiveDigest });
+        }
+        const reqAdapter = headers.get('x-agent-os-adapter-digest');
+        seenCalls.push({ origin, url: u, model: body.model, adapterRequested: Boolean(reqAdapter) });
+        const promptText = String(body.messages?.at(-1)?.content ?? '');
+        let answer = '42';
+        if (promptText.startsWith('Fix check.test.js')) {
+          if (repoReplyMode === 'valid-patch') {
+            answer = "=== FILE: check.test.js ===\nimport assert from 'node:assert/strict'; assert.equal(2+2, 4);\n=== END FILE ===";
+          } else if (repoReplyMode === 'traversal') {
+            answer = '=== FILE: ../escaped.js ===\nconsole.log("bad");\n=== END FILE ===';
+          } else {
+            answer = 'PASS';
+          }
+        } else if (promptText.startsWith('Fix the failing workspace test')) {
+          answer = 'PASS';
+        } else if (promptText.startsWith('Return a JSON')) {
+          if (!reqAdapter) {
+            answer = '{"count":3,"status":"ok"}';
+          } else if (jsonMode === 'wrong') {
+            answer = '{"count":99,"status":"wrong"}';
+          } else if (jsonMode === 'extra') {
+            answer = '{"count":3,"status":"ok","extra":1}';
+          } else {
+            answer = '{"count":3,"status":"ok"}';
+          }
+        }
+        const respHeaders: Record<string, string> = { 'x-agent-os-fixture-runtime': '1' };
+        if (sendDigestAck && reqAdapter) respHeaders['x-agent-os-served-adapter-digest'] = reqAdapter;
+        if (contaminateBase && !reqAdapter) respHeaders['x-agent-os-served-adapter-digest'] = ckTwo.adapterDigestSha256;
+        return Response.json({ choices: [{ message: { role: 'assistant', content: answer }, finish_reason: 'stop' }] }, { headers: respHeaders });
+      }) as typeof fetch;
+
+      try {
+        const emptySvc: any = { listManagedServers: () => ({ servers: [] }) };
+        const epBridge = createForgeServiceGrpoTrainerBridge(emptySvc, {
+          overrideEndpoint: { baseUrl: baseEp, backend: 'openai-compatible' },
+        });
+
+        // E1: Canonical held-out suite enforces exact const values & additionalProperties:false, and distinguishes custom suites!
+        jsonMode = 'wrong';
+        const wrongEval = await epBridge.evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS, signal: sig });
+        assert.equal(wrongEval.passed, false);
+        assert.equal(wrongEval.candidateScore, 0.5);
+        assert.equal(wrongEval.isCanonicalSuite, true);
+        assert.equal(wrongEval.suiteId, 'forge-heldout-qlora-sft/v2');
+
+        jsonMode = 'extra';
+        const extraEval = await epBridge.evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS, signal: sig });
+        assert.equal(extraEval.passed, false);
+
+        jsonMode = 'correct';
+        const rightEval = await epBridge.evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS, signal: sig });
+        assert.equal(rightEval.passed, true);
+        assert.equal(rightEval.candidateScore, 1);
+
+        const customTasks: GrpoGymTaskSpec[] = [
+          { taskId: 'custom-1', prompt: 'Compute 10 + 32 and output only the integer.', verifierId: 'exact-answer', expectedAssertions: ['42'] },
+        ];
+        const customEval = await epBridge.evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: customTasks, signal: sig });
+        assert.equal(customEval.isCanonicalSuite, false);
+        assert.ok(customEval.suiteId.startsWith('forge-heldout-custom-qlora-sft/'), `custom task list must not retain canonical suite label: ${customEval.suiteId}`);
+
+        // E2: Training prompt fingerprints survive restart & catch overlap regardless of changed taskId, casing, or whitespace!
+        const trainStorePath = join(r2Root, 'train-overlap.json');
+        const trainStore = new GrpoGymStore(trainStorePath);
+        const trainWs = join(r2Root, 'train-ws');
+        mkdirSync(trainWs, { recursive: true });
+        writeFileSync(join(trainWs, 'file.txt'), 'data\n');
+        const trainGrant = trainStore.grantOptIn({ workspaceDir: trainWs, grantedBy: 'fixture', allowPrivateRepo: true });
+        const trainPool = new GoldenSnapshotPool({ poolDir: join(r2Root, 'train-pool') });
+        const mockTrainSvc: any = {
+          listManagedServers: () => ({ servers: [] }),
+          permissionStore: { issueGrant: () => ({ grantId: 'g-r2' }), revokeGrant: () => {} },
+          startTraining: async () => ({ runId: 'r-r2' }),
+          requireRun: () => ({
+            runId: 'r-r2',
+            workerKind: 'deterministic-test-worker',
+            status: 'completed',
+            backend: 'rocm-peft',
+            adapterDir: ckTwo.artifactDir,
+            inventory: { packages: [{ name: 'fixture', version: '1' }] },
+            evidence: { steps: 1, reloadOk: true, done: true },
+          }),
+          buildGpuEvidence: async () => ({ gpuRunVerified: false, executionDevice: 'unknown', probe: { platform: 'fixture' }, run: {} }),
+        };
+        const execR2 = createProductionDesktopGrpoRolloutExecutor(mockTrainSvc, {
+          overrideEndpoint: { baseUrl: baseEp, backend: 'openai-compatible' },
+        });
+        const trainedRun = await executeGrpoGymRun({
+          pool: trainPool,
+          store: trainStore,
+          sourceDir: trainWs,
+          grantId: trainGrant.grantId,
+          recipe: 'qlora-sft',
+          baseModelId: 'base-fixture',
+          steps: 1,
+          groupSize: 2,
+          tasks: [{ ...CANONICAL_GRPO_HELDOUT_TASKS[0]!, taskId: 'train-renamed-id' }],
+          baselineScore: 0.5,
+          trainerBridge: createForgeServiceGrpoTrainerBridge(mockTrainSvc, {
+            overrideEndpoint: { baseUrl: baseEp, backend: 'openai-compatible' },
+          }),
+          executeRollout: execR2.executeRollout,
+        });
+        // Reopen from disk (simulated restart) and mutate taskId, case, and whitespace!
+        const reopenedTrainStore = new GrpoGymStore(trainStorePath);
+        const mutatedHeldOut: GrpoGymTaskSpec[] = [
+          {
+            ...CANONICAL_GRPO_HELDOUT_TASKS[0]!,
+            taskId: 'different-id-after-restart',
+            prompt: '  COMPUTE   19 + 23\n  AND   output ONLY the integer result.  ',
+          },
+          CANONICAL_GRPO_HELDOUT_TASKS[1]!,
+        ];
+        const overlapEval = await evaluateGrpoCheckpoint({
+          store: reopenedTrainStore,
+          checkpointId: trainedRun.checkpoint.checkpointId,
+          actor: 'fixture',
+          heldOutTasks: mutatedHeldOut,
+          trainerBridge: epBridge,
+          runSecurityScan: async () => ({
+            suiteVersion: 'v1',
+            evidenceOrigin: 'fixture-synthetic',
+            totalCases: 1,
+            failedCases: 1,
+            passed: false,
+            reportId: 'unused',
+            reportDigestSha256: 'a'.repeat(64),
+          }),
+          signal: sig,
+        });
+        assert.equal(overlapEval.evalGate.passed, false);
+        assert.equal(overlapEval.evalGate.trainingOverlapDetected, true);
+        assert.equal(overlapEval.evalGate.trainingProvenance, 'recorded');
+
+        // Pre-fix historical checkpoint without recorded prompts must explicitly report 'unknown-historical'
+        const histEval = await evaluateGrpoCheckpoint({
+          store: r2Store,
+          checkpointId: ckTwo.checkpointId,
+          actor: 'fixture',
+          heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS,
+          trainerBridge: epBridge,
+          runSecurityScan: async () => ({
+            suiteVersion: 'v1',
+            evidenceOrigin: 'fixture-synthetic',
+            totalCases: 1,
+            failedCases: 1,
+            passed: false,
+            reportId: 'unused',
+            reportDigestSha256: 'a'.repeat(64),
+          }),
+          signal: sig,
+        });
+        assert.equal(histEval.evalGate.trainingProvenance, 'unknown-historical');
+
+        // E3: Managed baseline resolves dedicated base server separately from candidate adapter server, and fails closed when absent or contaminated!
+        const managedBoth: any = {
+          listManagedServers: () => ({
+            servers: [
+              { baseUrl: baseEp, state: 'running', modelId: 'base-fixture', artifactDigest: 'base' },
+              { baseUrl: candEp, state: 'running', modelId: 'adapted-fixture', artifactDigest: ckTwo.adapterDigestSha256, runId: ckTwo.forgeRunId },
+            ],
+          }),
+        };
+        seenCalls.length = 0;
+        const managedComp = await createForgeServiceGrpoTrainerBridge(managedBoth).evaluateAdapter({
+          checkpoint: ckTwo,
+          heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS,
+          signal: sig,
+        });
+        assert.equal(seenCalls.length, 4);
+        assert.equal(seenCalls[0]!.origin, baseEp);
+        assert.equal(seenCalls[0]!.model, 'base-fixture');
+        assert.equal(seenCalls[1]!.origin, candEp);
+        assert.equal(seenCalls[1]!.model, 'adapted-fixture');
+        assert.equal(managedComp.baselineRuntimeEndpoint, baseEp);
+        assert.equal(managedComp.runtimeEndpoint, candEp);
+
+        // Candidate-only managed server without a dedicated base server MUST fail closed!
+        const managedCandOnly: any = {
+          listManagedServers: () => ({
+            servers: [
+              { baseUrl: candEp, state: 'running', modelId: 'adapted-fixture', artifactDigest: ckTwo.adapterDigestSha256, runId: ckTwo.forgeRunId },
+            ],
+          }),
+        };
+        await assert.rejects(
+          () => createForgeServiceGrpoTrainerBridge(managedCandOnly).evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS, signal: sig }),
+          (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_EVAL_RUNTIME_UNAVAILABLE',
+        );
+
+        // Contaminated baseline response carrying candidate adapter digest MUST fail closed!
+        contaminateBase = true;
+        await assert.rejects(
+          () => epBridge.evaluateAdapter({ checkpoint: ckTwo, heldOutTasks: CANONICAL_GRPO_HELDOUT_TASKS, signal: sig }),
+          (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_EVAL_BASELINE_CONTAMINATED',
+        );
+        contaminateBase = false;
+
+        // E4: Repository-patch tasks apply edits in isolated fork & run independent test command; text-only "PASS" cannot pass!
+        const repoFork = join(r2Root, 'repo-patch-fork');
+        mkdirSync(repoFork, { recursive: true });
+        writeFileSync(join(repoFork, 'check.test.js'), "import assert from 'node:assert/strict'; assert.equal(2+2, 5);\n");
+        const repoTask: GrpoGymTaskSpec = {
+          taskId: 'repo-fix-1',
+          taskKind: 'repo-patch',
+          prompt: 'Fix check.test.js so 2+2 equals 4.',
+          verifierId: 'exact-answer',
+          expectedAssertions: ['PASS'],
+          verificationCommand: ['node', 'check.test.js'],
+        };
+        repoReplyMode = 'pass-text';
+        const textOnlyRollout = await execR2.executeRollout({
+          runId: 'e4',
+          step: 1,
+          rolloutIndex: 0,
+          forkId: 'f1',
+          forkDir: repoFork,
+          repoSha: headSha,
+          baseModelId: 'base-fixture',
+          timeoutMs: 10_000,
+          signal: sig,
+          task: repoTask,
+        });
+        assert.equal(textOnlyRollout.checksPassed, false, 'text-only PASS must NOT satisfy a repo-patch task');
+
+        repoReplyMode = 'traversal';
+        const traversalRollout = await execR2.executeRollout({
+          runId: 'e4',
+          step: 1,
+          rolloutIndex: 1,
+          forkId: 'f2',
+          forkDir: repoFork,
+          repoSha: headSha,
+          baseModelId: 'base-fixture',
+          timeoutMs: 10_000,
+          signal: sig,
+          task: repoTask,
+        });
+        assert.equal(traversalRollout.checksPassed, false);
+        assert.equal(existsSync(join(r2Root, 'escaped.js')), false, 'path traversal edit must never escape forkDir');
+
+        repoReplyMode = 'valid-patch';
+        const validPatchRollout = await execR2.executeRollout({
+          runId: 'e4',
+          step: 1,
+          rolloutIndex: 2,
+          forkId: 'f3',
+          forkDir: repoFork,
+          repoSha: headSha,
+          baseModelId: 'base-fixture',
+          timeoutMs: 10_000,
+          signal: sig,
+          task: repoTask,
+        });
+        assert.equal(validPatchRollout.checksPassed, true, 'real fork file patch passing independent node test must succeed');
+
+        // Text-only task claiming repo test fix without verificationCommand MUST NOT pass on "PASS"
+        const fakeTextRepo = await execR2.executeRollout({
+          runId: 'e4',
+          step: 1,
+          rolloutIndex: 3,
+          forkId: 'f4',
+          forkDir: repoFork,
+          repoSha: headSha,
+          baseModelId: 'base-fixture',
+          timeoutMs: 10_000,
+          signal: sig,
+          task: { taskId: 'fake', prompt: 'Fix the failing workspace test cleanly.', verifierId: 'exact-answer', expectedAssertions: ['PASS'] },
+        });
+        assert.equal(fakeTextRepo.checksPassed, false);
+
+        // R1 + R2: Desktop agent explicit grpo-active opt-in, preservation across PUT edits, & positive runtime digest confirmation!
+        const activeRef = {
+          ...ckTwo,
+          modelRef: 'adapted-fixture',
+          runtimeEndpoint: baseEp,
+          runtimeBackend: 'openai-compatible',
+          activatedAt: new Date().toISOString(),
+          activatedBy: 'fixture',
+          lastProbeVerifiedAt: new Date().toISOString(),
+          lastProbeDigestSha256: ckTwo.adapterDigestSha256,
+          previousCheckpointId: 'one',
+        };
+        const r1UserDir = join(r2Root, 'r1-user');
+        mkdirSync(r1UserDir, { recursive: true });
+        let currentActiveRef: any = null;
+        let currentPendingRef: any = null;
+        const callDeskRoute = async (method: string, path: string, body: Record<string, unknown> = {}) => {
+          const { ctx, getResult } = makeMockCtx(method, path, body);
+          await handleDesktopWorkspacesRoutes(ctx, {
+            userDataDir: r1UserDir,
+            grpoActiveBinding: () => currentActiveRef,
+            grpoPendingOperation: () => currentPendingRef,
+          });
+          return getResult();
+        };
+
+        // Refuses grpo-active opt-in when no active GRPO adapter exists
+        const noActiveCreate = await callDeskRoute('POST', '/api/desktop/agents', { name: 'NoActive', purpose: 'Test', modelBinding: 'grpo-active' });
+        assert.equal(noActiveCreate.status, 409);
+        assert.equal(noActiveCreate.body.code, 'GRPO_ADAPTER_NOT_ACTIVE');
+
+        // Accepts explicit grpo-active opt-in when active binding exists, and preserves across ordinary PUT edit!
+        currentActiveRef = activeRef;
+        const optInCreate = await callDeskRoute('POST', '/api/desktop/agents', { name: 'OptedIn', purpose: 'Review', modelBinding: 'grpo-active' });
+        assert.equal(optInCreate.status, 201);
+        assert.equal(optInCreate.body.agent.modelBinding, 'grpo-active');
+        const optedId = optInCreate.body.agent.id;
+
+        const ordinaryEdit = await callDeskRoute('PUT', `/api/desktop/agents/${optedId}`, { name: 'OptedIn Renamed', purpose: 'Review PRs' });
+        assert.equal(ordinaryEdit.status, 200);
+        assert.equal(ordinaryEdit.body.agent.modelBinding, 'grpo-active', 'ordinary edit must preserve grpo-active opt-in');
+
+        // R2: Positive served-adapter digest confirmation required on executeDesktop!
+        const deskWsDir = join(r1UserDir, 'desktop-workspaces');
+        const execDeps = { grpoActiveBinding: () => currentActiveRef, grpoPendingOperation: () => currentPendingRef };
+        sendDigestAck = true;
+        const okRev = binding(deskWsDir, optedId, execDeps)!.revision;
+        const okRun = await executeDesktop(deskWsDir, execDeps, 'job-ok', optedId, okRev, 'Summarize', false);
+        assert.ok(okRun.source.startsWith('GRPO ·'));
+
+        sendDigestAck = false;
+        const unverifiedRev = binding(deskWsDir, optedId, execDeps)!.revision;
+        await assert.rejects(
+          () => executeDesktop(deskWsDir, execDeps, 'job-unverified', optedId, unverifiedRev, 'Summarize', false),
+          /FORGE_ADAPTER_RUNTIME_UNVERIFIED/,
+        );
+        sendDigestAck = true;
+
+        // R3: Overview activeBindingVerification distinguishes changed endpoint (0 probes, liveVerified=false) vs matching live endpoint (liveVerified=true)
+        for (const ck of r2Ckpts) {
+          r2Store.markCheckpointPromoted(ck.checkpointId, 'fixture', { evalReportId: 'e' } as any, { securityReportId: 's' } as any, Date.now(), {
+            ...activeRef,
+            ...ck,
+            runtimeEndpoint: baseEp,
+          });
+        }
+        seenCalls.length = 0;
+        const changedOv = makeMockCtx('GET', '/api/forge/grpo-gym/overview');
+        await handleDesktopGrpoGymRoutes(changedOv.ctx, {
+          stateDir: r2Root,
+          getActiveWorkspaceDir: () => r2Ws,
+          pool: trainPool,
+          store: r2Store,
+          trainerBridge: epBridge,
+          localInferenceEndpoint: { baseUrl: candEp, backend: 'openai-compatible' },
+        });
+        assert.equal(seenCalls.length, 0, 'overview on changed endpoint must make 0 probes to mismatched endpoint');
+        assert.equal(changedOv.getResult().body.activeBindingVerification.liveVerified, false);
+        assert.equal(changedOv.getResult().body.activeBindingVerification.endpointMatches, false);
+
+        // Matching endpoint with matching live /v1/adapters/active -> liveVerified=true!
+        activeLiveId = 'two';
+        activeLiveDigest = ckTwo.adapterDigestSha256;
+        const liveOv = makeMockCtx('GET', '/api/forge/grpo-gym/overview');
+        await handleDesktopGrpoGymRoutes(liveOv.ctx, {
+          stateDir: r2Root,
+          getActiveWorkspaceDir: () => r2Ws,
+          pool: trainPool,
+          store: r2Store,
+          trainerBridge: epBridge,
+          localInferenceEndpoint: { baseUrl: baseEp, backend: 'openai-compatible' },
+        });
+        assert.equal(liveOv.getResult().body.activeBindingVerification.liveVerified, true);
+        assert.equal(liveOv.getResult().body.activeBindingVerification.runtimeConfirmed, true);
+
+        // Matching endpoint serving DIFFERENT adapter -> liveVerified=false!
+        activeLiveId = 'one';
+        activeLiveDigest = r2Ckpts[0].adapterDigestSha256;
+        const driftOv = makeMockCtx('GET', '/api/forge/grpo-gym/overview');
+        await handleDesktopGrpoGymRoutes(driftOv.ctx, {
+          stateDir: r2Root,
+          getActiveWorkspaceDir: () => r2Ws,
+          pool: trainPool,
+          store: r2Store,
+          trainerBridge: epBridge,
+          localInferenceEndpoint: { baseUrl: baseEp, backend: 'openai-compatible' },
+        });
+        assert.equal(driftOv.getResult().body.activeBindingVerification.liveVerified, false);
+
+        // R4: Atomic commit (no split second write) + commit-failure runtime compensation + crash restart reconciliation!
+        activeLiveId = 'two';
+        activeLiveDigest = ckTwo.adapterDigestSha256;
+        const origRollbackSave = r2Store.rollbackToCheckpoint.bind(r2Store);
+        (r2Store as any).rollbackToCheckpoint = () => {
+          throw new Error('injected atomic durable commit failure');
+        };
+        await assert.rejects(
+          () => rollbackGrpoCheckpoint({ targetCheckpointId: 'one', store: r2Store, trainerBridge: epBridge, actor: 'fixture' }),
+          /injected atomic durable commit failure/,
+        );
+        (r2Store as any).rollbackToCheckpoint = origRollbackSave;
+        // Compensating restoreRuntimeAdapter must have immediately restored live serving model back to 'two'!
+        assert.equal(activeLiveId, 'two', 'failed durable commit after runtime activation must compensate live runtime back to prior adapter');
+        const afterCompStore = new GrpoGymStore(r2StorePath);
+        assert.equal(afterCompStore.getActiveCheckpointId(r2Ws), 'two');
+        assert.equal(afterCompStore.getActiveBinding(r2Ws)?.checkpointId, 'two');
+        assert.equal(afterCompStore.getPendingOperation(r2Ws), null);
+
+        // Simulate abrupt crash right after activating 'one' before durable commit: pendingOperation stays on disk!
+        r2Store.beginRuntimeTransition({
+          operationId: 'op_crash_sim',
+          kind: 'rollback',
+          workspaceDir: r2Ws,
+          targetCheckpointId: 'one',
+          previousCheckpointId: 'two',
+          actor: 'fixture',
+          startedAt: new Date().toISOString(),
+          phase: 'activating-runtime',
+        });
+        activeLiveId = 'one';
+        activeLiveDigest = r2Ckpts[0].adapterDigestSha256;
+
+        // While unreconciled pendingOperation exists, Desktop GRPO binding MUST be refused before dispatch!
+        const crashReopened = new GrpoGymStore(r2StorePath);
+        currentPendingRef = crashReopened.getPendingOperation(r2Ws);
+        assert.ok(currentPendingRef, 'pendingOperation must survive restart');
+        assert.equal(binding(deskWsDir, optedId, execDeps), null, 'unreconciled pending transition must block GRPO dispatch');
+
+        // Reconciling restores live runtime back to durable committed 'two' and clears pendingOperation!
+        const recOut = await reconcilePendingGrpoTransition({
+          store: crashReopened,
+          workspaceDir: r2Ws,
+          trainerBridge: epBridge,
+          actor: 'startup-reconciler',
+        });
+        assert.equal(recOut.reconciled, true);
+        assert.equal(recOut.activeCheckpointId, 'two');
+        assert.equal(activeLiveId, 'two', 'restart reconciliation must restore live runtime to committed checkpoint');
+        assert.equal(new GrpoGymStore(r2StorePath).getPendingOperation(r2Ws), null);
+        currentPendingRef = null;
+        assert.ok(binding(deskWsDir, optedId, execDeps), 'GRPO dispatch resumes cleanly after reconciliation');
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+
     await forgeSvc.shutdown();
   } finally {
     await runtimeSrv.close();

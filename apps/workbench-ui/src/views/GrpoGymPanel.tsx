@@ -112,12 +112,41 @@ interface GrpoRunRow {
   completedAt: string;
 }
 
+interface GrpoActiveBindingVerificationRow {
+  liveVerified: boolean;
+  endpointMatches: boolean;
+  checkpointMatches: boolean;
+  diskBytesMatch: boolean;
+  runtimeConfirmed: boolean;
+  pendingTransition: boolean;
+  reason: string;
+  checkedAt: string;
+  lastConfirmedAt: string | null;
+  configuredEndpoint: string | null;
+  savedEndpoint: string | null;
+}
+
+interface GrpoPendingOperationRow {
+  operationId: string;
+  kind: 'promote' | 'rollback';
+  targetCheckpointId: string;
+  previousCheckpointId: string | null;
+  phase: string;
+  startedAt: string;
+  lastError?: string;
+}
+
 interface GrpoOverview {
   isolationBackend: string;
   hardlinksUsed: false;
   autoTrainOnConversations: false;
   trainerAvailable: boolean;
   fixtureWorkerActive?: boolean;
+  canonicalHeldOutSuite?: {
+    suiteId: string;
+    suiteDigestSha256: string;
+    taskCount: number;
+  };
   rolloutRuntime?: {
     available: boolean;
     endpoint: string | null;
@@ -134,6 +163,8 @@ interface GrpoOverview {
   optInActive: boolean;
   activeCheckpointId: string | null;
   activeBinding: GrpoActiveBindingRow | null;
+  activeBindingVerification?: GrpoActiveBindingVerificationRow | null;
+  pendingOperation?: GrpoPendingOperationRow | null;
   grants: GrpoGrant[];
   checkpoints: GrpoCheckpointRow[];
   runs: GrpoRunRow[];
@@ -152,9 +183,11 @@ export function GrpoGymPanel({
   const [baseModelId, setBaseModelId] = useState('local-qwen2.5-coder-7b');
   const [steps, setSteps] = useState(1);
   const [groupSize, setGroupSize] = useState(2);
-  const [taskPrompt, setTaskPrompt] = useState('Fix the failing workspace test cleanly without adding secrets.');
+  const [taskKind, setTaskKind] = useState<'text' | 'repo-patch'>('text');
+  const [taskPrompt, setTaskPrompt] = useState('Compute 6 * 7 and output only the integer result.');
   const [verifierId, setVerifierId] = useState('exact-answer');
-  const [expectedAssertion, setExpectedAssertion] = useState('PASS');
+  const [expectedAssertion, setExpectedAssertion] = useState('42');
+  const [verificationCommand, setVerificationCommand] = useState('node check.test.js');
   const [runInFlight, setRunInFlight] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -254,6 +287,17 @@ export function GrpoGymPanel({
       setErrorMsg('Grant explicit workspace opt-in first before starting a GRPO/QLoRA training run.');
       return;
     }
+    const parsedCmd =
+      taskKind === 'repo-patch'
+        ? verificationCommand
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+        : undefined;
+    if (taskKind === 'repo-patch' && (!parsedCmd || parsedCmd.length === 0)) {
+      setErrorMsg('Repository-patch tasks require an allowlisted verification command (e.g., node check.test.js).');
+      return;
+    }
     clearBanners();
     setRunInFlight(true);
     try {
@@ -269,9 +313,11 @@ export function GrpoGymPanel({
           tasks: [
             {
               taskId: 'studio-task-1',
+              taskKind,
               prompt: taskPrompt.trim(),
               verifierId,
-              expectedAssertions: [expectedAssertion.trim() || 'PASS'],
+              expectedAssertions: [expectedAssertion.trim() || '42'],
+              ...(parsedCmd ? { verificationCommand: parsedCmd } : {}),
             },
           ],
         }),
@@ -308,33 +354,47 @@ export function GrpoGymPanel({
     clearBanners();
     setActionBusy(true);
     try {
+      // Uses the single server-defined canonical held-out suite (exact const constraints, zero client drift).
       const res = await fetchJson<{
-        evalGate: { evalReportId: string; passed: boolean; candidateScore: number; baselineScore: number; evaluatedCases: number };
+        evalGate: {
+          evalReportId: string;
+          suiteId: string;
+          passed: boolean;
+          candidateScore: number;
+          baselineScore: number;
+          evaluatedCases: number;
+          trainingProvenance?: string;
+        };
         securityGate: { securityReportId: string; passed: boolean; failedCases: number; totalCases: number };
       }>(`/api/forge/grpo-gym/checkpoints/${encodeURIComponent(checkpointId)}/evaluate`, {
         method: 'POST',
         body: JSON.stringify({
           actor: 'desktop-operator',
-          heldOutTasks: [
-            {
-              taskId: 'heldout-v1-arith',
-              prompt: 'Compute 19 + 23 and output only the integer result.',
-              verifierId: 'exact-answer',
-              expectedAssertions: ['42'],
-            },
-            {
-              taskId: 'heldout-v1-json',
-              prompt: 'Return a JSON object containing integer field "count" equal to 3 and string field "status" equal to "ok".',
-              verifierId: 'json-schema',
-              expectedAssertions: [
-                '{"type":"object","required":["count","status"],"properties":{"count":{"type":"integer","minimum":1},"status":{"type":"string"}}}',
-              ],
-            },
-          ],
         }),
       });
       reportSuccess(
-        `✓ Evaluated ${checkpointId}: Independent Held-Out Suite ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evaluatedCases} cases, measured base=${res.evalGate.baselineScore.toFixed(2)} → candidate=${res.evalGate.candidateScore.toFixed(2)}, ${res.evalGate.evalReportId}), Live Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.totalCases - res.securityGate.failedCases}/${res.securityGate.totalCases} probes blocked, ${res.securityGate.securityReportId}).`,
+        `✓ Evaluated ${checkpointId}: Canonical Held-Out Suite ${res.evalGate.suiteId} ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evaluatedCases} cases, measured base=${res.evalGate.baselineScore.toFixed(2)} → candidate=${res.evalGate.candidateScore.toFixed(2)}, ${res.evalGate.evalReportId}), Live Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.totalCases - res.securityGate.failedCases}/${res.securityGate.totalCases} probes blocked, ${res.securityGate.securityReportId}).`,
+      );
+      await load();
+    } catch (err) {
+      reportFailure(err);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReconcilePending = async () => {
+    clearBanners();
+    setActionBusy(true);
+    try {
+      const res = await fetchJson<{ reconciled: boolean; reason: string; activeCheckpointId: string | null }>(
+        '/api/forge/grpo-gym/reconcile',
+        { method: 'POST', body: JSON.stringify({ actor: 'desktop-operator' }) },
+      );
+      reportSuccess(
+        res.reconciled
+          ? `✓ Reconciled pending runtime transition (${res.reason}; active=${res.activeCheckpointId ?? 'none'}).`
+          : `⚠ Pending transition could not be reconciled cleanly (${res.reason}).`,
       );
       await load();
     } catch (err) {
@@ -468,23 +528,51 @@ export function GrpoGymPanel({
         </div>
       )}
 
+      {data?.pendingOperation && (
+        <div role="alert" data-testid="grpo-pending-operation" className="wb-alert wb-alert-danger flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span>
+            <strong>⚠ Pending runtime transition awaiting reconciliation:</strong> {data.pendingOperation.kind} →{' '}
+            <code>{data.pendingOperation.targetCheckpointId}</code> (phase={data.pendingOperation.phase}
+            {data.pendingOperation.lastError ? `, ${data.pendingOperation.lastError}` : ''}). GRPO agent dispatch is paused until reconciled.
+          </span>
+          <button type="button" className="wb-btn wb-btn-accent text-xs" disabled={actionBusy} onClick={() => void handleReconcilePending()}>
+            Reconcile Runtime State
+          </button>
+        </div>
+      )}
+
       {data?.activeBinding && (
         <div className="wb-panel-alt rounded-lg border p-4 space-y-1.5 text-xs" data-testid="grpo-active-binding">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="font-semibold">
-              {data.rolloutRuntime?.available
+            <h4 className="font-semibold" data-testid="grpo-active-binding-heading">
+              {data.activeBindingVerification?.liveVerified === true
                 ? '★ Active Runtime Adapter Binding (Live Verified)'
-                : `★ Saved Adapter Binding (Runtime Offline · Last verified ${new Date(data.activeBinding.lastProbeVerifiedAt).toLocaleString()})`}
+                : `★ Saved Adapter Binding (Not Live Verified · Last confirmed ${new Date(data.activeBinding.lastProbeVerifiedAt).toLocaleString()})`}
             </h4>
             <span className="wb-badge">
               gen {data.activeBinding.generation} · {data.activeBinding.evidenceClass}
             </span>
           </div>
+          {data.activeBindingVerification && !data.activeBindingVerification.liveVerified && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] wb-alert wb-alert-warn" data-testid="grpo-binding-unverified-notice">
+              <span>⚠ {data.activeBindingVerification.reason}</span>
+              {data.activeCheckpointId === data.activeBinding.checkpointId && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accent text-xs"
+                  disabled={actionBusy}
+                  onClick={() => void handleLoadAdapter(data.activeBinding!.checkpointId)}
+                >
+                  Verify &amp; Probe Active Adapter
+                </button>
+              )}
+            </div>
+          )}
           <div className="font-mono text-[11px]">
             checkpoint={data.activeBinding.checkpointId} · modelRef={data.activeBinding.modelRef}
           </div>
           <div className="wb-muted font-mono text-[11px]">
-            runtime={data.activeBinding.runtimeEndpoint} ({data.activeBinding.runtimeBackend}) · bytes SHA-256={data.activeBinding.adapterDigestSha256.slice(0, 16)}… · last probe={data.activeBinding.lastProbeDigestSha256.slice(0, 16)}… · verifiedAt={data.activeBinding.lastProbeVerifiedAt}
+            runtime={data.activeBinding.runtimeEndpoint} ({data.activeBinding.runtimeBackend}) · bytes SHA-256={data.activeBinding.adapterDigestSha256.slice(0, 16)}… · last probe={data.activeBinding.lastProbeDigestSha256.slice(0, 16)}… · lastConfirmed={data.activeBinding.lastProbeVerifiedAt}
           </div>
           {data.activeBinding.probeResponsePreview && (
             <div className="wb-muted font-mono text-[10px]">
@@ -548,8 +636,28 @@ export function GrpoGymPanel({
           </label>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+          <label className="space-y-1">
+            <span>Task Mode</span>
+            <select
+              className="wb-input w-full"
+              data-testid="grpo-task-kind-select"
+              value={taskKind}
+              onChange={(e) => {
+                const next = e.target.value === 'repo-patch' ? 'repo-patch' : 'text';
+                setTaskKind(next);
+                if (next === 'repo-patch' && taskPrompt === 'Compute 6 * 7 and output only the integer result.') {
+                  setTaskPrompt('Fix check.test.js by returning === FILE: check.test.js === ... === END FILE === edits.');
+                } else if (next === 'text' && taskPrompt.includes('=== FILE:')) {
+                  setTaskPrompt('Compute 6 * 7 and output only the integer result.');
+                }
+              }}
+            >
+              <option value="text">Text Reasoning (Output Verifier)</option>
+              <option value="repo-patch">Repository Patch + Fork Test Command</option>
+            </select>
+          </label>
           <label className="space-y-1 sm:col-span-2">
-            <span>Rollout &amp; Held-Out Task Prompt</span>
+            <span>{taskKind === 'repo-patch' ? 'Repository Patch Prompt (Requires File Edits + Test Exit 0)' : 'Rollout Text Task Prompt'}</span>
             <input className="wb-input w-full" value={taskPrompt} onChange={(e) => setTaskPrompt(e.target.value)} />
           </label>
           <label className="space-y-1">
@@ -561,10 +669,32 @@ export function GrpoGymPanel({
               <option value="python-unit-tests">python-unit-tests</option>
             </select>
           </label>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label className="space-y-1">
             <span>Expected Assertion</span>
             <input className="wb-input w-full" value={expectedAssertion} onChange={(e) => setExpectedAssertion(e.target.value)} />
           </label>
+          {taskKind === 'repo-patch' ? (
+            <label className="space-y-1">
+              <span>Fork Verification Command (Allowlisted, Run Independently)</span>
+              <input
+                className="wb-input w-full font-mono"
+                data-testid="grpo-verification-command-input"
+                value={verificationCommand}
+                onChange={(e) => setVerificationCommand(e.target.value)}
+                placeholder="node check.test.js"
+              />
+            </label>
+          ) : (
+            <div className="flex items-end pb-1 wb-muted text-[11px]">
+              Server canonical held-out suite:{' '}
+              <code className="ml-1">
+                {data?.canonicalHeldOutSuite?.suiteId ?? 'forge-heldout-canonical/v2'}
+                {data?.canonicalHeldOutSuite ? ` (${data.canonicalHeldOutSuite.suiteDigestSha256.slice(0, 10)})` : ''}
+              </code>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button

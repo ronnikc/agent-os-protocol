@@ -3931,6 +3931,16 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   const desktopRuntime = {
     boundGeneration: (id: string) => forgeService.selfForgeSummary().agentBindings[id]?.generationId,
     grpoActiveBinding: () => desktopGrpoGymStore.getActiveBinding(activeWorkspaceDir),
+    grpoPendingOperation: () => desktopGrpoGymStore.getPendingOperation(activeWorkspaceDir),
+    verifyManagedGrpoBinding: async (active: { runtimeEndpoint: string; modelRef?: string; baseModelId?: string; forgeRunId?: string }) => {
+      if (!active.forgeRunId) return false;
+      const proof = await forgeService.verifyManagedEndpoint({
+        baseUrl: active.runtimeEndpoint,
+        modelId: active.modelRef ?? active.baseModelId ?? '',
+        runId: active.forgeRunId,
+      });
+      return proof.kind === 'verified_managed_server';
+    },
     resolveRunner: (id: string) => forgeService.resolveAgentRunner(activeWorkspaceDir, id),
     refuseUnpaired: () => refuseWithoutOperator(wave2RouteCtx, operatorAuthority, 'Running local desktop work'),
     authorizeExecution: (gateIn: { action: string; actionKind: 'dispatch' | 'mutate' | 'read'; phase?: 'new' | 'queued' | 'in_flight'; executionRef?: string }) =>

@@ -10,6 +10,7 @@ import type { DesktopModelSelectionState, ScopedDesktopAgent } from './desktop-w
 export interface DesktopGrpoActiveBindingRef {
   checkpointId: string;
   generation: number;
+  forgeRunId?: string;
   modelRef?: string;
   baseModelId?: string;
   adapterDigestSha256: string;
@@ -22,6 +23,10 @@ export interface DesktopExecution {
   boundGeneration?: (agentId: string) => string | undefined;
   /** Phase 46 (T17): Optional explicit GRPO/QLoRA active runtime binding for agents opting into `grpo-active`. */
   grpoActiveBinding?: (agentId?: string) => DesktopGrpoActiveBindingRef | null | undefined;
+  /** Phase 46 (T17): Blocks GRPO dispatch while an interrupted promote/rollback transition awaits reconciliation. */
+  grpoPendingOperation?: () => { operationId: string; kind: string; phase: string } | null | undefined;
+  /** Optional managed-server verifier confirming the active GRPO endpoint serves the exact bound checkpoint when no digest header is returned. */
+  verifyManagedGrpoBinding?: (active: DesktopGrpoActiveBindingRef) => Promise<boolean>;
   /** Optional runner override for executing an explicitly GRPO-bound Desktop agent job. */
   resolveGrpoRunner?: (agentId: string, active: DesktopGrpoActiveBindingRef) => Promise<{
     candidate: { candidateRevision: string; model: string };
@@ -124,6 +129,7 @@ export function binding(dir: string, agentId: string, deps: DesktopExecution) {
   const selected = readState<Partial<DesktopModelSelectionState>>(join(dir, 'model-selection.json'), {});
   // Preserve unrelated agents' existing Forge or Ollama selections; ONLY opt-in `grpo-active` agents bind to GRPO!
   const wantsGrpo = agent.modelBinding === 'grpo-active' || Boolean(agent.modelBinding?.startsWith('grpo:'));
+  if (wantsGrpo && deps.grpoPendingOperation?.()) return null;
   const grpo = wantsGrpo ? (deps.grpoActiveBinding?.(agentId) ?? null) : null;
   if (wantsGrpo && !grpo) return null;
   const generation = wantsGrpo ? undefined : deps.boundGeneration?.(agentId);
@@ -196,8 +202,21 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
         });
         const reply = await client.chat([{ role: 'user', content: text }]);
         content = typeof reply === 'string' ? reply : String((reply as { content?: string })?.content ?? '');
-        if (servedDigest && servedDigest !== grpo.adapterDigestSha256) {
-          throw new Error('GRPO runtime served mismatched adapter digest');
+        const managedVerified =
+          !servedDigest && deps.verifyManagedGrpoBinding
+            ? await deps.verifyManagedGrpoBinding(grpo).catch(() => false)
+            : false;
+        if (!managedVerified) {
+          if (!servedDigest) {
+            throw new Error(
+              'FORGE_ADAPTER_RUNTIME_UNVERIFIED: GRPO runtime did not confirm serving the expected adapter digest (missing x-agent-os-served-adapter-digest).',
+            );
+          }
+          if (servedDigest !== grpo.adapterDigestSha256) {
+            throw new Error(
+              'FORGE_ADAPTER_RUNTIME_MISMATCH: GRPO runtime served mismatched adapter digest.',
+            );
+          }
         }
         source = 'GRPO · ' + effectiveModel + ' · ' + grpo.checkpointId;
       }

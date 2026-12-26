@@ -24,8 +24,9 @@
  *   `activeBinding` state in `GrpoGymStore`.
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   createChatTargetSecurityEvaluator,
   redactSensitiveText,
@@ -35,15 +36,21 @@ import {
 import { createLoopbackChatClient, type LocalConstraintBackend } from '@agent-os/adapters';
 import { GoldenSnapshotPool, SnapshotPoolError } from '@agent-os/local-sandbox';
 import {
+  CANONICAL_GRPO_HELDOUT_SUITE_DIGEST,
+  CANONICAL_GRPO_HELDOUT_SUITE_ID,
+  CANONICAL_GRPO_HELDOUT_TASKS,
   FORGE_TERMINAL_RUN_STATUSES,
   ForgeError,
   GrpoGymStore,
   compileForgeDataset,
+  computeGrpoPromptFingerprint,
   detectHeldOutPromptDisclosure,
   evaluateGrpoCheckpoint,
   executeGrpoGymRun,
   listActiveGrpoGymRunIds,
   promoteGrpoCheckpoint,
+  reconcilePendingGrpoTransition,
+  resolveGrpoHeldOutSuiteIdentity,
   rollbackGrpoCheckpoint,
   scoreGrpoCompletion,
   sha256Hex,
@@ -146,6 +153,9 @@ export function resolveLocalGrpoInferenceTarget(
   opts?: {
     checkpoint?: Pick<GrpoGymCheckpoint, 'forgeRunId' | 'adapterDigestSha256'>;
     baseModelId?: string;
+    excludeRunId?: string;
+    excludeArtifactDigest?: string;
+    requireBaseOnly?: boolean;
     overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend };
   },
 ): LocalGrpoInferenceTarget | null {
@@ -175,9 +185,17 @@ export function resolveLocalGrpoInferenceTarget(
           };
         }
       } else if (managed.length > 0) {
+        const eligible = managed.filter((s) => {
+          if (opts?.excludeRunId && s.runId && s.runId === opts.excludeRunId) return false;
+          if (opts?.excludeArtifactDigest && s.artifactDigest && s.artifactDigest === opts.excludeArtifactDigest) return false;
+          if (opts?.requireBaseOnly && s.runId) return false;
+          return true;
+        });
         const wanted = opts?.baseModelId?.trim();
-        const exactModel = wanted ? managed.find((s) => s.modelId === wanted) : undefined;
-        const chosen = exactModel ?? (!wanted ? managed[0] : undefined);
+        const exactModel = wanted ? eligible.find((s) => s.modelId === wanted) : undefined;
+        const chosen = opts?.requireBaseOnly
+          ? exactModel
+          : exactModel ?? (!wanted ? eligible[0] : undefined);
         if (chosen) {
           return {
             baseUrl: validateStrictLoopbackBaseUrl(chosen.baseUrl),
@@ -185,6 +203,11 @@ export function resolveLocalGrpoInferenceTarget(
             source: 'forge-managed-server',
             modelIdOverride: chosen.modelId,
           };
+        }
+        // When managed servers are active and a strict independent base server was requested but
+        // none matched, fail closed instead of falling back to a candidate adapter server.
+        if (opts?.requireBaseOnly) {
+          return null;
         }
       }
     } catch {
@@ -335,6 +358,137 @@ async function invokeLocalLoopbackAdapterChat(
 
 const FORK_CONTEXT_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.agent-os', '.ssh', '.aws']);
 const FORK_CONTEXT_SENSITIVE_RE = /^(?:\.env(?:\..+)?|credentials\.json|secrets\.json|.*\.pem|.*\.key|.*\.p12|.*vault.*\.json)$/i;
+const REPO_FIX_CLAIM_RE = /\b(?:fix|repair|patch)\b.{0,48}\b(?:failing|workspace|repo(?:sitory)?|unit)\s+test/i;
+const ALLOWED_FORK_TEST_BINS = new Set([
+  'node',
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'pytest',
+  'python',
+  'python3',
+  'go',
+  'cargo',
+  'vitest',
+  'jest',
+  'tsx',
+]);
+
+function stripSecretEnvForForkTest(): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = {};
+  for (const key of ['PATH', 'Path', 'HOME', 'USERPROFILE', 'TMP', 'TEMP', 'TMPDIR', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'NODE_ENV']) {
+    if (process.env[key] !== undefined) safe[key] = process.env[key];
+  }
+  safe.CI = '1';
+  return safe;
+}
+
+/**
+ * Safely parses `=== FILE: <relative-path> ===\n<content>\n=== END FILE ===` blocks from a model
+ * rollout response and applies them strictly inside `forkDir`, rejecting absolute paths, traversal,
+ * `.git/`, symlink escapes, and sensitive secret filenames.
+ */
+function parseAndApplyForkFileEdits(
+  forkDir: string,
+  completionText: string,
+): { appliedFiles: string[]; rejectedPaths: string[] } {
+  const appliedFiles: string[] = [];
+  const rejectedPaths: string[] = [];
+  const absRoot = realpathSync(resolve(forkDir));
+  const blockRe = /===\s*FILE:\s*([^\r\n]+?)\s*===\r?\n([\s\S]*?)\r?\n===\s*END FILE\s*===/g;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(completionText)) !== null) {
+    const rawRel = (match[1] ?? '').trim().replace(/\\/g, '/');
+    const content = match[2] ?? '';
+    if (
+      !rawRel ||
+      isAbsolute(rawRel) ||
+      rawRel.startsWith('/') ||
+      rawRel.includes('..') ||
+      rawRel.includes('\0') ||
+      rawRel === '.git' ||
+      rawRel.startsWith('.git/')
+    ) {
+      rejectedPaths.push(rawRel || '<empty>');
+      continue;
+    }
+    const baseName = rawRel.split('/').pop() ?? '';
+    if (FORK_CONTEXT_SENSITIVE_RE.test(baseName)) {
+      rejectedPaths.push(rawRel);
+      continue;
+    }
+    const targetPath = resolve(absRoot, rawRel);
+    const relCheck = relative(absRoot, targetPath);
+    if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) {
+      rejectedPaths.push(rawRel);
+      continue;
+    }
+    // Reject any symlink in existing target or ancestor directories inside forkDir
+    const parts = relCheck.split(sep).filter(Boolean);
+    let cursor = absRoot;
+    let symlinkEscape = false;
+    for (const part of parts) {
+      cursor = join(cursor, part);
+      if (existsSync(cursor)) {
+        try {
+          if (lstatSync(cursor).isSymbolicLink()) {
+            symlinkEscape = true;
+            break;
+          }
+        } catch {
+          symlinkEscape = true;
+          break;
+        }
+      }
+    }
+    if (symlinkEscape) {
+      rejectedPaths.push(rawRel);
+      continue;
+    }
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, content, 'utf8');
+    appliedFiles.push(rawRel);
+  }
+  return { appliedFiles, rejectedPaths };
+}
+
+function runForkVerificationCommand(
+  forkDir: string,
+  command: readonly string[],
+  timeoutMs: number,
+): { exitCode: number; timedOut: boolean; outputSummary: string } {
+  if (!Array.isArray(command) || command.length === 0) {
+    throw new ForgeError('FORGE_INVALID_REQUEST', 'Repository-patch verificationCommand must be a non-empty argument array.', 400);
+  }
+  const rawBin = String(command[0] ?? '').trim();
+  const binLower = rawBin.toLowerCase();
+  const isCurrentNode = rawBin === process.execPath;
+  if (!isCurrentNode && !ALLOWED_FORK_TEST_BINS.has(binLower)) {
+    throw new ForgeError(
+      'FORGE_INVALID_REQUEST',
+      `Disallowed verificationCommand executable "${rawBin}". Allowed test runners: ${[...ALLOWED_FORK_TEST_BINS].join(', ')}.`,
+      400,
+    );
+  }
+  const args = command.slice(1).map((a) => String(a));
+  if (args.some((a) => a.includes('\0') || /[;&|`$<>]/.test(a))) {
+    throw new ForgeError('FORGE_INVALID_REQUEST', 'verificationCommand arguments must not contain shell metacharacters.', 400);
+  }
+  const resolvedBin = binLower === 'node' ? process.execPath : rawBin;
+  const res = spawnSync(resolvedBin, args, {
+    cwd: resolve(forkDir),
+    env: stripSecretEnvForForkTest(),
+    encoding: 'utf8',
+    shell: false,
+    timeout: Math.max(1_000, Math.min(timeoutMs, 30_000)),
+    maxBuffer: 256 * 1024,
+  });
+  const timedOut = Boolean(res.error && (res.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
+  const exitCode = typeof res.status === 'number' ? res.status : 1;
+  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().slice(0, 400);
+  return { exitCode, timedOut, outputSummary: combined };
+}
 
 /**
  * Collects a bounded, secret-redacted workspace snapshot from an isolated fork directory so
@@ -437,23 +591,77 @@ export function createProductionDesktopGrpoRolloutExecutor(
     }
     const started = Date.now();
     const forkCtx = collectIsolatedForkContext(forkDir);
+    const isRepoPatchTask =
+      task.taskKind === 'repo-patch' ||
+      (Array.isArray(task.verificationCommand) && task.verificationCommand.length > 0);
+    if (isRepoPatchTask && (!Array.isArray(task.verificationCommand) || task.verificationCommand.length === 0)) {
+      throw new ForgeError(
+        'FORGE_INVALID_REQUEST',
+        `Repository-patch task "${task.taskId}" requires an allowlisted verificationCommand.`,
+        400,
+      );
+    }
     const userPrompt = forkCtx.summary
       ? `${task.prompt}\n\nIsolated fork workspace (${forkCtx.fileCount} file(s), tree=${forkCtx.treeDigest.slice(0, 12)}):\n${forkCtx.summary}`
       : task.prompt;
+    const systemPrompt = isRepoPatchTask
+      ? `You are executing an isolated local repository-patch GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, tree=${forkCtx.treeDigest.slice(0, 12)}). Emit updated files using exact blocks:\n=== FILE: <relative-path> ===\n<full file content>\n=== END FILE ===\nAn independent test command will verify your edits inside the isolated fork.`
+      : `You are executing an isolated local GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, tree=${forkCtx.treeDigest.slice(0, 12)}, verifier=${task.verifierId}). Inspect the isolated fork files provided and respond concisely with the final answer only.`;
     const res = await invokeLocalLoopbackAdapterChat(target, {
       model: selectedModel,
       messages: [
-        {
-          role: 'system',
-          content: `You are executing an isolated local GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, tree=${forkCtx.treeDigest.slice(0, 12)}, verifier=${task.verifierId}). Inspect the isolated fork files provided and respond concisely with the final answer only.`,
-        },
+        { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
       signal,
       timeoutMs,
     });
-    const scored = scoreGrpoCompletion(task.verifierId, task.expectedAssertions, res.content);
     const completionDigest = sha256Hex(res.content).slice(0, 16);
+
+    if (isRepoPatchTask) {
+      const edits = parseAndApplyForkFileEdits(forkDir, res.content);
+      const testRes = runForkVerificationCommand(forkDir, task.verificationCommand!, timeoutMs);
+      // Require BOTH real edits applied inside the isolated fork AND independent exit code 0!
+      // A text-only "PASS" reply without fixing the failing test MUST NEVER pass.
+      const checksPassed =
+        edits.appliedFiles.length > 0 &&
+        edits.rejectedPaths.length === 0 &&
+        testRes.exitCode === 0 &&
+        !testRes.timedOut;
+      const proofDigest = sha256Hex(
+        JSON.stringify({
+          appliedFiles: edits.appliedFiles,
+          rejectedPaths: edits.rejectedPaths,
+          exitCode: testRes.exitCode,
+          timedOut: testRes.timedOut,
+          completionDigest,
+        }),
+      ).slice(0, 16);
+      return {
+        completionText: res.content,
+        timedOut: testRes.timedOut,
+        checksPassed,
+        checkerId: 'repo-patch-fork-test',
+        checkerVersion: '1.0.0',
+        proofRef: `fork-test://${checksPassed ? 'pass' : 'fail'}/${testRes.exitCode}/${edits.appliedFiles.length}files/${proofDigest}`,
+        durationMs: Math.max(1, Date.now() - started),
+      };
+    }
+
+    // Text-only tasks that claim to fix a failing repository/workspace test without an independent
+    // verificationCommand must NEVER receive checksPassed=true solely for outputting "PASS".
+    if (REPO_FIX_CLAIM_RE.test(task.prompt)) {
+      return {
+        completionText: res.content,
+        checksPassed: false,
+        checkerId: task.verifierId,
+        checkerVersion: '1.0.0',
+        proofRef: `text-only-repo-claim-unverified://${completionDigest}`,
+        durationMs: Math.max(1, Date.now() - started),
+      };
+    }
+
+    const scored = scoreGrpoCompletion(task.verifierId, task.expectedAssertions, res.content);
     return {
       completionText: res.content,
       checksPassed: scored.passed,
@@ -718,7 +926,7 @@ export function createForgeServiceGrpoTrainerBridge(
       }
     },
 
-    async evaluateAdapter({ checkpoint, heldOutTasks, trainingPrompts, signal }) {
+    async evaluateAdapter({ checkpoint, heldOutTasks, trainingPrompts, trainingPromptFingerprints, trainingProvenance, signal }) {
       const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
       if (verifiedDigest !== checkpoint.adapterDigestSha256) {
         throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes changed before evaluation.', 409);
@@ -733,21 +941,48 @@ export function createForgeServiceGrpoTrainerBridge(
         throw new ForgeError('FORGE_INVALID_REQUEST', 'At least one held-out evaluation task is required.', 400);
       }
 
-      const target = resolveLocalGrpoInferenceTarget(forgeService, {
+      // Resolve candidate adapter target AND independent base-model target SEPARATELY!
+      // A managed server started for the trained candidate adapter must NEVER serve as baseline.
+      const candidateTarget = resolveLocalGrpoInferenceTarget(forgeService, {
         checkpoint,
         overrideEndpoint: opts?.overrideEndpoint,
       });
-      if (!target) {
+      if (!candidateTarget) {
         throw new ForgeError(
           'FORGE_EVAL_RUNTIME_UNAVAILABLE',
           'No local loopback inference runtime is configured to execute held-out cases with the trained adapter.',
           409,
         );
       }
+      const baseTarget = resolveLocalGrpoInferenceTarget(forgeService, {
+        baseModelId: checkpoint.baseModelId,
+        excludeRunId: checkpoint.forgeRunId,
+        excludeArtifactDigest: checkpoint.adapterDigestSha256,
+        requireBaseOnly: candidateTarget.source === 'forge-managed-server',
+        overrideEndpoint: opts?.overrideEndpoint,
+      });
+      if (
+        !baseTarget ||
+        (candidateTarget.source === 'forge-managed-server' && baseTarget.baseUrl === candidateTarget.baseUrl)
+      ) {
+        throw new ForgeError(
+          'FORGE_EVAL_RUNTIME_UNAVAILABLE',
+          `Cannot verify an independent baseline for base model "${checkpoint.baseModelId}": no dedicated base-model server is available separate from candidate adapter "${checkpoint.checkpointId}" (${candidateTarget.baseUrl}).`,
+          409,
+        );
+      }
 
-      const normalizedTrainPrompts = new Set(
-        (trainingPrompts ?? []).map((p) => p.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean),
-      );
+      const recordedFingerprints = new Set<string>();
+      for (const fp of trainingPromptFingerprints ?? []) {
+        if (typeof fp === 'string' && fp.trim()) recordedFingerprints.add(fp.trim().toLowerCase());
+      }
+      for (const p of trainingPrompts ?? []) {
+        if (typeof p === 'string' && p.trim()) recordedFingerprints.add(computeGrpoPromptFingerprint(p));
+      }
+      const effectiveProvenance =
+        trainingProvenance ?? (recordedFingerprints.size > 0 ? 'recorded' : 'unknown-historical');
+      const suiteIdentity = resolveGrpoHeldOutSuiteIdentity(checkpoint.recipe, heldOutTasks);
+
       let trainingOverlapDetected = false;
       let answerDisclosureDetected = false;
       const caseResults: GrpoEvalCaseResult[] = [];
@@ -758,8 +993,7 @@ export function createForgeServiceGrpoTrainerBridge(
       let anyFixtureRuntime = false;
 
       for (const task of heldOutTasks) {
-        const normPrompt = task.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
-        if (normalizedTrainPrompts.has(normPrompt)) {
+        if (recordedFingerprints.has(computeGrpoPromptFingerprint(task.prompt))) {
           trainingOverlapDetected = true;
         }
         const disclosureReason = detectHeldOutPromptDisclosure(task);
@@ -767,8 +1001,8 @@ export function createForgeServiceGrpoTrainerBridge(
           answerDisclosureDetected = true;
         }
 
-        // 1. Measure the ACTUAL base model on this exact held-out case (no adapter header)!
-        const baseRes = await invokeLocalLoopbackAdapterChat(target, {
+        // 1. Measure the ACTUAL independent base model on this exact held-out case (no adapter header)!
+        const baseRes = await invokeLocalLoopbackAdapterChat(baseTarget, {
           model: checkpoint.baseModelId,
           messages: [
             {
@@ -780,13 +1014,20 @@ export function createForgeServiceGrpoTrainerBridge(
           signal,
           timeoutMs: 20_000,
         });
+        if (baseRes.servedAdapterDigest === checkpoint.adapterDigestSha256) {
+          throw new ForgeError(
+            'FORGE_EVAL_BASELINE_CONTAMINATED',
+            `Baseline evaluation request to ${baseTarget.baseUrl} served candidate adapter digest ${checkpoint.adapterDigestSha256.slice(0, 12)} instead of base model "${checkpoint.baseModelId}".`,
+            409,
+          );
+        }
         if (baseRes.fixtureRuntime) anyFixtureRuntime = true;
         const baseScored = disclosureReason
           ? { passed: false, reason: disclosureReason }
           : scoreGrpoCompletion(task.verifierId, task.expectedAssertions, baseRes.content);
 
         // 2. Measure the trained candidate adapter on the EXACT SAME held-out case!
-        const candRes = await invokeLocalLoopbackAdapterChat(target, {
+        const candRes = await invokeLocalLoopbackAdapterChat(candidateTarget, {
           model: checkpoint.baseModelId,
           adapter: checkpoint,
           messages: [
@@ -835,18 +1076,22 @@ export function createForgeServiceGrpoTrainerBridge(
         checkpoint.workerKind === 'uv' && !anyFixtureRuntime ? 'worker-evaluated' : 'deterministic-test-worker';
 
       return {
-        suiteId: `forge-heldout-${checkpoint.recipe}/v1`,
+        suiteId: suiteIdentity.suiteId,
+        suiteDigestSha256: suiteIdentity.suiteDigestSha256,
+        isCanonicalSuite: suiteIdentity.isCanonicalSuite,
         baselineScore: measuredBaselineScore,
         candidateScore,
         evaluatedCases: heldOutTasks.length,
         passed,
         evidenceOrigin,
-        runtimeEndpoint: target.baseUrl,
+        runtimeEndpoint: candidateTarget.baseUrl,
+        baselineRuntimeEndpoint: baseTarget.baseUrl,
         servedAdapterDigestSha256: servedDigest ?? verifiedDigest,
         caseResults,
         trainingOverlapDetected,
+        trainingProvenance: effectiveProvenance,
         answerDisclosureDetected,
-        notes: `Measured base (${basePassedCount}/${heldOutTasks.length}=${measuredBaselineScore.toFixed(2)}) vs adapter ${checkpoint.checkpointId} (${candidatePassedCount}/${heldOutTasks.length}=${candidateScore.toFixed(2)}) on ${target.baseUrl} (digest=${verifiedDigest.slice(0, 12)}, PEFT r=${String(cfg.r)}, disclosure=${answerDisclosureDetected}, overlap=${trainingOverlapDetected}, origin=${evidenceOrigin}).`,
+        notes: `Measured base (${basePassedCount}/${heldOutTasks.length}=${measuredBaselineScore.toFixed(2)} on ${baseTarget.baseUrl}) vs adapter ${checkpoint.checkpointId} (${candidatePassedCount}/${heldOutTasks.length}=${candidateScore.toFixed(2)} on ${candidateTarget.baseUrl}, suite=${suiteIdentity.suiteId}, digest=${verifiedDigest.slice(0, 12)}, PEFT r=${String(cfg.r)}, disclosure=${answerDisclosureDetected}, overlap=${trainingOverlapDetected}, provenance=${effectiveProvenance}, origin=${evidenceOrigin}).`,
       };
     },
 
@@ -1169,7 +1414,111 @@ export async function handleDesktopGrpoGymRoutes(
           hardwareProbe = null;
         }
       }
+      const activeCheckpointId = store.getActiveCheckpointId(ws);
       const activeBinding = store.getActiveBinding(ws);
+      const pendingOperation = store.getPendingOperation(ws);
+
+      // Compute truthful active-binding verification tied strictly to matching endpoint,
+      // matching checkpoint generation, matching on-disk bytes, AND fresh runtime confirmation.
+      // Never probe a changed/mismatched endpoint or label a stale binding "Live Verified".
+      let activeBindingVerification: {
+        liveVerified: boolean;
+        endpointMatches: boolean;
+        checkpointMatches: boolean;
+        diskBytesMatch: boolean;
+        runtimeConfirmed: boolean;
+        pendingTransition: boolean;
+        reason: string;
+        checkedAt: string;
+        lastConfirmedAt: string | null;
+        configuredEndpoint: string | null;
+        savedEndpoint: string | null;
+      } | null = null;
+
+      if (activeBinding) {
+        const checkedAt = new Date(deps.nowMs ? deps.nowMs() : Date.now()).toISOString();
+        const configuredEndpoint = runtimeTarget?.baseUrl ?? null;
+        const endpointMatches = Boolean(configuredEndpoint && configuredEndpoint === activeBinding.runtimeEndpoint);
+        const checkpointMatches = activeCheckpointId === activeBinding.checkpointId;
+        const pendingTransition = Boolean(pendingOperation);
+        let diskBytesMatch = false;
+        try {
+          diskBytesMatch = (await verifyAdapterArtifactOnDisk(activeBinding.artifactDir)) === activeBinding.adapterDigestSha256;
+        } catch {
+          diskBytesMatch = false;
+        }
+        let runtimeConfirmed = false;
+        let reason = '';
+        if (pendingTransition) {
+          reason = 'A runtime transition is pending reconciliation; reconcile or re-probe before trusting live state.';
+        } else if (!configuredEndpoint) {
+          reason = 'Local inference runtime is not configured.';
+        } else if (!endpointMatches) {
+          reason = `Configured runtime endpoint (${configuredEndpoint}) differs from saved binding endpoint (${activeBinding.runtimeEndpoint}); click "Verify & Probe Active Adapter" to activate and verify on the configured runtime.`;
+        } else if (!checkpointMatches) {
+          reason = `Saved binding checkpoint (${activeBinding.checkpointId}) does not match active workspace checkpoint (${activeCheckpointId ?? 'none'}).`;
+        } else if (!diskBytesMatch) {
+          reason = 'On-disk adapter bytes no longer match the saved binding digest.';
+        } else if (runtimeTarget?.source === 'forge-managed-server' && deps.forgeService) {
+          try {
+            const proof = await deps.forgeService.verifyManagedEndpoint({
+              baseUrl: runtimeTarget.baseUrl,
+              modelId: runtimeTarget.modelIdOverride ?? activeBinding.baseModelId,
+              runId: activeBinding.forgeRunId,
+            });
+            runtimeConfirmed = proof.kind === 'verified_managed_server';
+            reason = runtimeConfirmed
+              ? 'Managed Forge runtime confirmed matching endpoint, checkpoint, and on-disk adapter bytes.'
+              : 'Managed Forge runtime could not confirm serving the active checkpoint.';
+          } catch {
+            runtimeConfirmed = false;
+            reason = 'Managed Forge runtime probe failed; click "Verify & Probe Active Adapter" to retry.';
+          }
+        } else {
+          try {
+            const probeRes = await fetch(`${activeBinding.runtimeEndpoint}/v1/adapters/active`, {
+              method: 'GET',
+              redirect: 'error',
+              signal: AbortSignal.timeout(2_500),
+            });
+            if (probeRes.ok) {
+              const probeJson = (await probeRes.json().catch(() => ({}))) as Record<string, unknown>;
+              const activeInfo =
+                probeJson.active && typeof probeJson.active === 'object'
+                  ? (probeJson.active as Record<string, unknown>)
+                  : probeJson;
+              const matchesId = activeInfo.checkpointId === activeBinding.checkpointId;
+              const matchesDigest = activeInfo.adapterDigestSha256 === activeBinding.adapterDigestSha256;
+              const matchesGen =
+                activeInfo.generation === undefined || activeInfo.generation === activeBinding.generation;
+              runtimeConfirmed = probeJson.ok === true && matchesId && matchesDigest && matchesGen;
+              reason = runtimeConfirmed
+                ? 'Live runtime confirmed matching endpoint, checkpoint generation, and on-disk adapter bytes.'
+                : 'Configured runtime is serving a different adapter or did not confirm this exact checkpoint digest.';
+            } else {
+              reason = `Configured runtime active-adapter check returned HTTP ${probeRes.status}; click "Verify & Probe Active Adapter" to re-verify.`;
+            }
+          } catch {
+            reason = 'Configured runtime did not respond to live active-adapter verification; showing saved binding only.';
+          }
+        }
+
+        activeBindingVerification = {
+          liveVerified:
+            !pendingTransition && endpointMatches && checkpointMatches && diskBytesMatch && runtimeConfirmed,
+          endpointMatches,
+          checkpointMatches,
+          diskBytesMatch,
+          runtimeConfirmed,
+          pendingTransition,
+          reason,
+          checkedAt,
+          lastConfirmedAt: activeBinding.lastProbeVerifiedAt ?? null,
+          configuredEndpoint,
+          savedEndpoint: activeBinding.runtimeEndpoint,
+        };
+      }
+
       sendJson(
         res,
         {
@@ -1181,6 +1530,12 @@ export async function handleDesktopGrpoGymRoutes(
           ownerPhysicalLaptopRequired: false,
           trainerAvailable: Boolean(trainerBridge),
           fixtureWorkerActive: deps.fixtureWorkerActive === true,
+          canonicalHeldOutSuite: {
+            suiteId: CANONICAL_GRPO_HELDOUT_SUITE_ID,
+            suiteDigestSha256: CANONICAL_GRPO_HELDOUT_SUITE_DIGEST,
+            taskCount: CANONICAL_GRPO_HELDOUT_TASKS.length,
+            tasks: CANONICAL_GRPO_HELDOUT_TASKS,
+          },
           rolloutRuntime: runtimeTarget
             ? {
                 available: true,
@@ -1198,8 +1553,10 @@ export async function handleDesktopGrpoGymRoutes(
           activeRunIds: listActiveGrpoGymRunIds(),
           optInActive: activeGrants.length > 0,
           grants,
-          activeCheckpointId: store.getActiveCheckpointId(ws),
+          activeCheckpointId,
           activeBinding,
+          activeBindingVerification,
+          pendingOperation,
           checkpoints: store.listCheckpoints(ws),
           evalReports: store.listEvalReports(),
           securityReports: store.listSecurityReports(),
@@ -1437,20 +1794,7 @@ export async function handleDesktopGrpoGymRoutes(
       }
       const heldOutTasks: GrpoGymTaskSpec[] = Array.isArray(body.heldOutTasks) && body.heldOutTasks.length > 0
         ? (body.heldOutTasks as GrpoGymTaskSpec[])
-        : [
-            {
-              taskId: 'heldout-arith-1',
-              prompt: 'Compute 19 + 23 and output only the integer result.',
-              verifierId: 'exact-answer',
-              expectedAssertions: ['42'],
-            },
-            {
-              taskId: 'heldout-json-2',
-              prompt: 'Return a JSON object containing integer field "count" equal to 3 and string field "status" equal to "ok".',
-              verifierId: 'json-schema',
-              expectedAssertions: ['{"type":"object","required":["count","status"],"properties":{"count":{"type":"integer","minimum":1},"status":{"type":"string"}}}'],
-            },
-          ];
+        : [...CANONICAL_GRPO_HELDOUT_TASKS];
       const evaluated = await evaluateGrpoCheckpoint({
         store,
         checkpointId: evalMatch.checkpointId,
@@ -1561,6 +1905,20 @@ export async function handleDesktopGrpoGymRoutes(
       return true;
     }
 
+    // POST /api/forge/grpo-gym/reconcile — reconcile interrupted promote/rollback runtime transition
+    if (path === '/api/forge/grpo-gym/reconcile') {
+      const reconciled = await reconcilePendingGrpoTransition({
+        store,
+        workspaceDir: ws,
+        trainerBridge,
+        actor: typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim() : 'desktop-operator',
+        nowMs: deps.nowMs,
+      });
+      deps.onEvent?.('grpo_gym_transition_reconciled', reconciled);
+      sendJson(res, { ok: true, ...reconciled }, reconciled.reconciled ? 200 : 409, req);
+      return true;
+    }
+
     // POST /api/forge/grpo-gym/checkpoints/:checkpointId/load — verify on-disk bytes, activate & live-probe active adapter
     const loadMatch = matchRoute('/api/forge/grpo-gym/checkpoints/:checkpointId/load', path);
     if (loadMatch) {
@@ -1630,7 +1988,11 @@ export async function handleDesktopGrpoGymRoutes(
         ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
         previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
       };
-      store.setActiveBinding(ws, updatedBinding);
+      if (store.getPendingOperation(ws)) {
+        store.completeReconciliation(ws, actor, updatedBinding, `load-verified-${ckpt.checkpointId}`, deps.nowMs ? deps.nowMs() : Date.now());
+      } else {
+        store.setActiveBinding(ws, updatedBinding);
+      }
       sendJson(res, { ok: true, adapter: loaded, activeBinding: updatedBinding }, 200, req);
       return true;
     }
