@@ -20,6 +20,7 @@ import {
   type LobbyMessage,
   type LobbyRequest,
   type LobbyRoom,
+  type LobbySession,
   type LobbyTask,
   type LobbyThread,
   type ProjectRecord,
@@ -511,9 +512,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     for (const row of roomRows) {
       try {
         const room = JSON.parse(String(row.payload)) as LobbyRoom;
-        void super.upsertRoom(room);
+        const bucket = this.lobbies.get(room.lobby_id);
+        if (!bucket) continue;
+        bucket.rooms.set(room.room_id, normalizeLobbyThread(room, bucket.lobby.visibility));
       } catch {}
     }
+  }
+
+  override async createLobby(lobby: LobbySession, overwrite?: boolean): Promise<LobbySession> {
+    const created = await super.createLobby(lobby, overwrite);
+    this.saveSync();
+    return created;
   }
 
   protected override saveSync(required = false): void {

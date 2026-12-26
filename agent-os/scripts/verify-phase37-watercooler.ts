@@ -1022,19 +1022,31 @@ async function turnContextSuite(): Promise<void> {
 
 // ── C. real Panel ───────────────────────────────────────────────────────────
 
+const panelStderrMap = new WeakMap<ChildProcess, string[]>();
+
 function bootPanel(port: number, env: Record<string, string>): ChildProcess {
-  return spawn(process.execPath, [TSX_CLI, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  const child = spawn(process.execPath, [TSX_CLI, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', AGENT_OS_LOBBY_URL: '', XAI_API_KEY: '', ...env },
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
   });
+  const chunks: string[] = [];
+  panelStderrMap.set(child, chunks);
+  child.stderr?.on('data', (d: Buffer) => {
+    chunks.push(d.toString('utf8'));
+    if (chunks.length > 32) chunks.shift();
+  });
+  return child;
 }
 
 async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Panel exited early with code ${child.exitCode}`);
+    if (child.exitCode !== null) {
+      const tail = (panelStderrMap.get(child) ?? []).join('').slice(-1200).trim();
+      throw new Error(`Panel exited early with code ${child.exitCode}${tail ? `\n--- Panel stderr ---\n${tail}` : ''}`);
+    }
     try {
       const r = await api(port, 'GET', '/api/watercooler/context');
       if (r.status === 200 && r.json.ok === true) return;
@@ -1044,6 +1056,22 @@ async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
     await sleep(200);
   }
   throw new Error(`Timed out waiting for Panel on ${port}`);
+}
+
+async function waitForPortBindable(port: number, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ok = await new Promise<boolean>((resolveBind) => {
+      const srv = createNetServer();
+      srv.once('error', () => resolveBind(false));
+      srv.once('listening', () => {
+        srv.close(() => resolveBind(true));
+      });
+      srv.listen(port, '127.0.0.1');
+    });
+    if (ok) return;
+    await sleep(150);
+  }
 }
 
 async function stopPanel(child: ChildProcess | null, port?: number): Promise<void> {
@@ -1074,15 +1102,8 @@ async function stopPanel(child: ChildProcess | null, port?: number): Promise<voi
     });
   });
   if (port) {
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      try {
-        await api(port, 'GET', '/api/watercooler/context');
-        await sleep(100);
-      } catch {
-        break;
-      }
-    }
+    await waitForPortBindable(port, 10_000);
+    if (process.platform === 'win32') await sleep(250);
   }
 }
 
