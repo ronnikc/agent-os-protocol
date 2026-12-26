@@ -321,6 +321,16 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
   if (section === 'outbox' && itemId && subAction === 'control' && req.method === 'POST') {
     const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
     if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const existingOp = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!existingOp) { json({ error: `Outbox operation "${itemId}" not found.`, code: 'OUTBOX_NOT_FOUND' }, 404); return true; }
+    // Enforce child-thread ACL for non-Lobby-Manager project_manager actors before mutating or returning outbox state
+    const childScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      threadId: existingOp.child_thread_id,
+      action: 'manage',
+    });
+    if (!childScope.ok) { json({ error: childScope.error, code: childScope.code }, childScope.status); return true; }
     const body = await readBody(req);
     try {
       const updated = await controlProjectOutboxUnit(store, scope.project, {
@@ -494,6 +504,17 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         externalPrStates: body.external_pr_states && typeof body.external_pr_states === 'object' ? body.external_pr_states : undefined,
         hooks: deps.dispatchHooks,
       });
+      if (!scope.actor.isManager) {
+        const visibleIds = new Set((await projectWorkForActor(store, scope)).outbox.map((o) => o.operation_id));
+        json({
+          ok: true,
+          scanned: visibleIds.size,
+          reconciledOrphans: res.reconciledOrphans.filter((id) => visibleIds.has(id)),
+          prDriftDetected: res.prDriftDetected.filter((id) => visibleIds.has(id)),
+          promotedOperationIds: res.promotedOperationIds.filter((id) => visibleIds.has(id)),
+        });
+        return true;
+      }
       json({ ok: true, ...res });
     } catch (err) {
       sendOrchErr(err, json);

@@ -130,7 +130,7 @@ import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
-import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission } from './hosted/project-orchestrator.js';
+import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
@@ -10168,6 +10168,55 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Shared Hosted project dispatch/cancellation hooks for both orchestration and lifecycle routes
+    const projectDispatchHooks: ProjectDispatchHooks = {
+      hostedBinding: hostedProjectBinding,
+      activeHostedRuns: lid => new Set([...projectRuns].filter(([, owner]) => owner.lobbyId === lid).map(([id]) => id)),
+      stopHostedRun: (lid, id) => {
+        if (projectRuns.get(id)?.lobbyId === lid) hosted.cancel(lid, id, 'project-controller');
+      },
+      releaseHostedRun: (lid, id) => {
+        if (projectRuns.get(id)?.lobbyId === lid) projectRuns.delete(id);
+      },
+      runHostedDraft: async (task, binding, admit) => {
+        const entry = hostedAgents.get(binding.agent_id);
+        if (!entry || entry.conn.lobbyId !== task.lobby_id || task.assigned_to !== binding.agent_id) {
+          throw new HostedControlError('Named project worker unavailable.');
+        }
+        return entry.projectDraft(task, binding, admit);
+      },
+      onTaskUpserted: async (lid, task) => {
+        await broadcastTaskUpdateAuthorized(lid, task);
+      },
+      onRootHandoffMessage: async (lid, thread, msg) => {
+        const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message: msg };
+        const proj = thread.project_id ? await store.getProject(lid, thread.project_id) : undefined;
+        if (!proj) return;
+        for (const cid of lobbyConns.get(lid) ?? []) {
+          const tc = connObjects.get(cid);
+          if (!tc?.rooms?.has(thread.thread_id)) continue;
+          if (tc.isHuman || !tc.agentId) {
+            const idRef = tc.session?.identityRef;
+            if (!idRef) continue;
+            const mgr = await isLobbyManager(store, lid, idRef);
+            if (!mgr) {
+              // M3: Check BOTH live LobbyMember status/expiry AND Project membership AND thread ACL!
+              const liveMem = await store.getMember(lid, idRef);
+              if (!liveMem || liveMem.status !== 'active') continue;
+              if (liveMem.expires_at && Date.parse(liveMem.expires_at) <= Date.now()) continue;
+              const pm = proj.members.find((m) => m.principalId === idRef);
+              if (!pm || pm.status !== 'active') continue;
+              const mappedRole = liveMem.role === 'owner' ? 'owner' : liveMem.role === 'admin' ? 'admin' : liveMem.role === 'viewer' ? 'guest' : 'member';
+              if (!canActorAccessRoom(thread, { identity: idRef, role: mappedRole, isMember: true, isManager: false })) continue;
+            }
+            send(cid, outMsg);
+          }
+          // Structured milestone updates are informational. Sending them to an
+          // agent's conversation adapter would initiate an unapproved model turn.
+        }
+      },
+    };
+
     // Phase 47 / Sprint 47.0.0 WP-B — Project Boss Orchestration, Durable Outbox, DAG & Scoped Requests
     if (
       await handleProjectOrchestrationRoutes({
@@ -10205,53 +10254,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               .map((s) => s.trim())
               .filter(Boolean),
           ),
-        dispatchHooks: {
-          hostedBinding: hostedProjectBinding,
-          activeHostedRuns: lid => new Set([...projectRuns].filter(([, owner]) => owner.lobbyId === lid).map(([id]) => id)),
-          stopHostedRun: (lid, id) => {
-            if (projectRuns.get(id)?.lobbyId === lid) hosted.cancel(lid, id, 'project-controller');
-          },
-          releaseHostedRun: (lid, id) => {
-            if (projectRuns.get(id)?.lobbyId === lid) projectRuns.delete(id);
-          },
-          runHostedDraft: async (task, binding, admit) => {
-            const entry = hostedAgents.get(binding.agent_id);
-            if (!entry || entry.conn.lobbyId !== task.lobby_id || task.assigned_to !== binding.agent_id) {
-              throw new HostedControlError('Named project worker unavailable.');
-            }
-            return entry.projectDraft(task, binding, admit);
-          },
-          onTaskUpserted: async (lid, task) => {
-            await broadcastTaskUpdateAuthorized(lid, task);
-          },
-          onRootHandoffMessage: async (lid, thread, msg) => {
-            const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message: msg };
-            const proj = thread.project_id ? await store.getProject(lid, thread.project_id) : undefined;
-            if (!proj) return;
-            for (const cid of lobbyConns.get(lid) ?? []) {
-              const tc = connObjects.get(cid);
-              if (!tc?.rooms?.has(thread.thread_id)) continue;
-              if (tc.isHuman || !tc.agentId) {
-                const idRef = tc.session?.identityRef;
-                if (!idRef) continue;
-                const mgr = await isLobbyManager(store, lid, idRef);
-                if (!mgr) {
-                  // M3: Check BOTH live LobbyMember status/expiry AND Project membership AND thread ACL!
-                  const liveMem = await store.getMember(lid, idRef);
-                  if (!liveMem || liveMem.status !== 'active') continue;
-                  if (liveMem.expires_at && Date.parse(liveMem.expires_at) <= Date.now()) continue;
-                  const pm = proj.members.find((m) => m.principalId === idRef);
-                  if (!pm || pm.status !== 'active') continue;
-                  const mappedRole = liveMem.role === 'owner' ? 'owner' : liveMem.role === 'admin' ? 'admin' : liveMem.role === 'viewer' ? 'guest' : 'member';
-                  if (!canActorAccessRoom(thread, { identity: idRef, role: mappedRole, isMember: true, isManager: false })) continue;
-                }
-                send(cid, outMsg);
-              }
-              // Structured milestone updates are informational. Sending them to an
-              // agent's conversation adapter would initiate an unapproved model turn.
-            }
-          },
-        },
+        dispatchHooks: projectDispatchHooks,
       })
     ) {
       return;
@@ -10272,6 +10275,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         readBody,
         json,
         recordEvent,
+        dispatchHooks: projectDispatchHooks,
         exportRateLimiter: threadExportRateLimiter,
         onProjectMemberRevoked: async (lobbyId, projectId, principalId) => {
           projectContextIndex.evictPrincipal(lobbyId, projectId, principalId);
