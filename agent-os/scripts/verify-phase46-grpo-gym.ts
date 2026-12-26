@@ -2739,8 +2739,14 @@ async function main(): Promise<void> {
       const { binding, executeDesktop } = await import('./panel-routes/desktop-execution.js');
 
       // ── 1 & 2: Real ephemeral loopback HTTP overlapping recovery races + Desktop explicit checkpoint-id checks ──
-      for (const order of ['serial-control', 'rollback-reply-in-flight', 'two-panels-reconcile', 'two-panels-failed-restore'] as const) {
-        const modes = order === 'two-panels-failed-restore'
+      for (const order of [
+        'serial-control', 'rollback-reply-in-flight', 'two-panels-reconcile', 'two-panels-failed-restore',
+        'restore-after-rollback', 'restore-during-rollback', 'restore-repair-failed',
+      ] as const) {
+        const compensating = order.startsWith('restore-');
+        const holdRollbackReply = order === 'rollback-reply-in-flight' || order === 'restore-during-rollback';
+        const requireRetry = order === 'two-panels-failed-restore' || order === 'restore-repair-failed';
+        const modes = requireRetry
           ? (['activation-reply-lost'] as const)
           : (['verified', 'readiness-failure', 'activation-reply-lost'] as const);
         for (const mode of modes) {
@@ -2805,7 +2811,7 @@ async function main(): Promise<void> {
             let slow = false;
             let failToSeed = false;
             let lateApplied = false;
-            let failRestoreOne = order === 'two-panels-failed-restore';
+            let failRestoreOne = requireRetry;
             let headerMode: 'match' | 'bad-digest' | 'bad-id' | 'omitted-digest-bad-id' = 'match';
             const competing = order === 'two-panels-reconcile' || order === 'two-panels-failed-restore';
             let started!: () => void;
@@ -2843,7 +2849,11 @@ async function main(): Promise<void> {
                     res.destroy();
                     return;
                   }
-                  const late = body.checkpointId === 'two' && Boolean(body.recovery) === competing && slow;
+                  // Trigger the real automatic restore and delay its activation, not the first load.
+                  if (compensating && slow && body.checkpointId === 'two' && !body.recovery) {
+                    return send({ error: 'initial activation unavailable' }, 503);
+                  }
+                  const late = body.checkpointId === 'two' && Boolean(body.recovery) === (competing || compensating) && slow;
                   if (late) {
                     slow = false;
                     started();
@@ -2873,7 +2883,7 @@ async function main(): Promise<void> {
                 }
                 res.writeHead(200, hdrs);
                 const payload = JSON.stringify({ choices: [{ message: { role: 'assistant', content: '42' }, finish_reason: 'stop' }] });
-                if (prompt === 'READINESS_PROBE:one' && order === 'rollback-reply-in-flight') {
+                if (prompt === 'READINESS_PROBE:one' && holdRollbackReply) {
                   res.write(payload.slice(0, 1));
                   readied();
                   await responseGate;
@@ -2923,11 +2933,11 @@ async function main(): Promise<void> {
 
             slow = true;
             const pA = route(competing ? 'reconcile' : 'checkpoints/two/load');
-            await entered;
+            await Promise.race([entered, pA.then(() => assert.fail(`${order}/${mode}: no delayed activation`))]);
             const recRes = await route('reconcile');
             assert.equal(recRes.status, 200);
             const pB = route('checkpoints/one/rollback');
-            if (order === 'rollback-reply-in-flight') {
+            if (holdRollbackReply) {
               await Promise.race([waitingForReady, pB]);
             } else {
               await pB;
@@ -2940,7 +2950,7 @@ async function main(): Promise<void> {
             assert.equal(lateRes.status, 409, `${order}/${mode}: stale late op must return 409`);
 
             const after = snap();
-            if (order === 'two-panels-failed-restore') {
+            if (requireRetry) {
               // When late compensation restore ALSO fails, state must pause dispatch durably across restart
               // AND recover cleanly via ordinary /reconcile (without needing manual /load)!
               assert.ok(after.pending && after.pending.phase === 'compensation-failed', 'failed restore must persist compensation-failed recovery op');

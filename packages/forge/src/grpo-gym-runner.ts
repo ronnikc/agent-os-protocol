@@ -2386,48 +2386,21 @@ async function recoverRuntimeToCommitted(params: {
   const { store, workspaceDir, opId, actor, phaseLabel, cause, trainerBridge, now, skipSelfRestoreIfStillOwner } = params;
   const causeText = cause instanceof Error ? cause.message : String(cause);
 
-  // Atomically determine ownership AND signal taint to any newer active owner in one lock acquisition!
-  const ownership = store.flagRuntimeTaintedOnActiveOperation(workspaceDir, opId, `${phaseLabel}:${causeText}`, now());
-  if (ownership.status === 'tainted-active-owner') {
-    // Preserved the newer owner's journal strictly and signaled it to re-verify before committing.
+  // Both the original activation and a compensating restore can outlive their owner.
+  // Inspect, notify a newer owner, or claim the current checkpoint under one lock.
+  const claim = (id: string) =>
+    store.flagRuntimeTaintedOnActiveOperation(workspaceDir, id, `${phaseLabel}:${causeText}`, now(), { actor });
+  const ownership = claim(opId);
+  if (ownership.status === 'tainted-active-owner' || ownership.status === 'no-pending') return;
+  if (ownership.status === 'still-owner' && skipSelfRestoreIfStillOwner) {
+    try {
+      store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}:${causeText}`, now(), opId);
+    } catch {
+      // The durable pending operation still prevents dispatch.
+    }
     return;
   }
-
-  let activeOpId = opId;
-  if (ownership.status === 'still-owner') {
-    if (skipSelfRestoreIfStillOwner) {
-      try {
-        store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}:${causeText}`, now(), opId);
-      } catch {
-        // Leave pending operation on disk for restart reconciliation.
-      }
-      return;
-    }
-  } else {
-    // status === 'no-pending': our stale op was superseded & the newer op already committed!
-    // Acquire a fenced recovery operation so our restoration is coordinated across panels.
-    const currentActiveId = ownership.activeCheckpointId;
-    if (!currentActiveId) return;
-    const recoveryOpId = `op_recover_${now()}_${randomBytes(4).toString('hex')}`;
-    try {
-      store.beginRuntimeTransition({
-        operationId: recoveryOpId,
-        kind: 'reconcile',
-        workspaceDir,
-        targetCheckpointId: currentActiveId,
-        previousCheckpointId: currentActiveId,
-        actor,
-        startedAt: new Date(now()).toISOString(),
-        phase: 'activating-runtime',
-        lastError: `${phaseLabel}:${causeText}`,
-      });
-      activeOpId = recoveryOpId;
-    } catch {
-      // Another operation grabbed the lock concurrently; signal taint to it if it is active!
-      store.flagRuntimeTaintedOnActiveOperation(workspaceDir, opId, `${phaseLabel}:${causeText}`, now());
-      return;
-    }
-  }
+  let activeOpId = ownership.status === 'claimed-recovery' ? ownership.ownerOperationId : opId;
 
   const maxRestoreAttempts = 3;
   for (let attempt = 1; attempt <= maxRestoreAttempts; attempt += 1) {
@@ -2485,6 +2458,17 @@ async function recoverRuntimeToCommitted(params: {
       } catch {
         restoredOk = false;
       }
+    }
+
+    // The runtime may have switched even when the activation reply or probe failed.
+    // Never finalize a replacement claim using the previous owner's probe.
+    const afterRestore = claim(activeOpId);
+    if (afterRestore.status === 'tainted-active-owner' || afterRestore.status === 'no-pending') return;
+    if (afterRestore.status === 'claimed-recovery') {
+      activeOpId = afterRestore.ownerOperationId;
+      if (attempt < maxRestoreAttempts) continue;
+      store.markTransitionIndeterminate(workspaceDir, actor, 'restore-superseded-retry-limit', now(), activeOpId);
+      return;
     }
 
     try {
@@ -3277,13 +3261,16 @@ export class GrpoGymStore {
    * Atomically inspects journal ownership for a stale/failed operation and, if a DIFFERENT active
    * operation currently owns the workspace, records `runtimeTaintedBy` and bumps `stateSeq`
    * (preserving the active owner's journal strictly while forcing it to re-verify before commit).
+   * With claimIfIdle, reserve a recovery of the latest committed checkpoint if nobody owns it.
    */
   public flagRuntimeTaintedOnActiveOperation(
     workspaceDir: string,
     staleOperationId: string,
     reason: string,
     nowMs = Date.now(),
+    claimIfIdle?: { actor: string },
   ):
+    | { status: 'claimed-recovery'; ownerOperationId: string; activeCheckpointId: string }
     | { status: 'still-owner'; activeCheckpointId: string | null }
     | { status: 'no-pending'; activeCheckpointId: string | null }
     | { status: 'tainted-active-owner'; ownerOperationId: string; activeCheckpointId: string | null } {
@@ -3293,7 +3280,22 @@ export class GrpoGymStore {
       const pending = st.pendingOperationByWorkspace[key];
       const activeId = st.activeCheckpointByWorkspace[key] ?? null;
       if (!pending) {
-        return { status: 'no-pending', activeCheckpointId: activeId };
+        if (!claimIfIdle || !activeId) return { status: 'no-pending', activeCheckpointId: activeId };
+        const operationId = `op_recover_${nowMs}_${randomBytes(4).toString('hex')}`;
+        st.pendingOperationByWorkspace[key] = {
+          operationId,
+          kind: 'reconcile',
+          workspaceDir: resolve(workspaceDir),
+          targetCheckpointId: activeId,
+          previousCheckpointId: activeId,
+          actor: claimIfIdle.actor,
+          startedAt: new Date(nowMs).toISOString(),
+          phase: 'activating-runtime',
+          lastError: reason,
+        };
+        st.stateSeq += 1;
+        this.saveState(st);
+        return { status: 'claimed-recovery', ownerOperationId: operationId, activeCheckpointId: activeId };
       }
       if (pending.operationId === staleOperationId) {
         return { status: 'still-owner', activeCheckpointId: activeId };
