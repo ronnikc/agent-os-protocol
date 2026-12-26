@@ -185,8 +185,10 @@ export interface HostedAgentSrePolicyTiers {
 export interface HostedShootoutRunRecord {
   runId: string;
   lobbyId: string;
+  runStatus: 'completed' | 'partial' | 'unavailable' | 'blocked';
   title: string;
   prompt: string;
+  repositoryName?: string;
   repoSha: string;
   repositoryVisibility: 'public' | 'private' | 'synthetic';
   publishAsPublicBenchmark: boolean;
@@ -199,18 +201,23 @@ export interface HostedShootoutRunRecord {
     model: string;
     executionMode: 'model-only' | 'full-harness';
     billingMode: 'local-free' | 'subscription-entitled' | 'metered-api';
+    status: 'completed' | 'failed' | 'unavailable' | 'blocked' | 'budget-blocked';
+    adoptable: boolean;
     passedCount: number;
     totalCount: number;
     passRate: number;
     elapsedMs: number;
     securityLabStatus: 'passed' | 'failed' | 'skipped-unconfigured';
+    securityLabReportDigest?: string;
     costStatus: 'metered' | 'estimated' | 'unavailable';
     costAmountUsd: number | null;
     linesAdded: number;
     linesRemoved: number;
     filesChanged: number;
-    patchDigestSha256: string;
+    patchDigestSha256: string | null;
+    patchFiles?: Array<{ path: string; content: string }>;
     summary: string;
+    error?: string;
   }>;
   recommendedContenderId: string | null;
   autoMerged: false;
@@ -218,6 +225,8 @@ export interface HostedShootoutRunRecord {
     contenderId: string;
     patchDigestSha256: string;
     targetBranch: string;
+    baseRepoSha: string;
+    adoptedCommitSha: string;
     reviewerId: string;
     adoptedAt: string;
   } | null;
@@ -229,17 +238,40 @@ export interface HostedHarnessMigrationBackup {
   backupId: string;
   createdAt: string;
   actor: string;
+  sourceRepo: string;
+  sourceRevisionSha: string;
   previewDigestSha256: string;
-  previousFiles: Record<string, string | null>;
-  writtenFiles: string[];
+  createdSkillIds: string[];
+  createdDraftIds: string[];
+  createdMemoryIds: string[];
+  createdMcpServerNames: string[];
+  appliedDigests: Record<string, string>;
   rolledBackAt: string | null;
   rolledBackBy: string | null;
 }
 
+export interface HostedHarnessMigrationPendingMcp {
+  name: string;
+  sourcePath: string;
+  transport: 'stdio' | 'http' | 'unknown';
+  command?: string;
+  args?: string[];
+  url?: string;
+  requiredEnvVarNames: string[];
+  enabled: false;
+  autoStart: false;
+  reviewRequired: true;
+  approvalStatus: 'pending-human-review';
+  importedAt: string;
+  sourceRevisionSha: string;
+}
+
 export interface HostedHarnessMigrationState {
-  files: Record<string, string>;
+  pendingMcpServers: HostedHarnessMigrationPendingMcp[];
   backups: HostedHarnessMigrationBackup[];
   lastPreviewDigestSha256: string | null;
+  lastPreviewRepo: string | null;
+  lastPreviewRevisionSha: string | null;
   lastPreviewAt: string | null;
 }
 

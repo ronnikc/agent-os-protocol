@@ -6708,7 +6708,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (req.method === 'POST' && !keyId) {
         const body = await readBody(req);
         const rawProvider = String(body.provider ?? '').trim().toLowerCase();
-        const desktopOnlyRuntimes = new Set(['antigravity-agy', 'agy', 'gemini-cli', 'claude-cli', 'codex-cli', 'local-offline', 'ollama-local', 'lmstudio-local', 'unsloth-local']);
+        const desktopOnlyRuntimes = new Set([
+          'antigravity-agy', 'agy', 'gemini-cli', 'claude-cli', 'codex-cli',
+          'local-offline', 'ollama-local', 'lmstudio-local', 'unsloth-local',
+          'local-ollama', 'local-lmstudio', 'local-llama-cpp', 'local-custom',
+        ]);
         if (desktopOnlyRuntimes.has(rawProvider)) {
           return json({
             error: `"${rawProvider}" is Desktop-local only and cannot store local CLI/Antigravity sessions in Hosted Web Panel. Use an official BYOK API provider (anthropic, openai, gemini, meta, xai, openrouter, custom) in Hosted mode.`,
@@ -9616,6 +9620,187 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         isLobbyManager,
         readBody,
         json,
+        resolveHostedRepoContext: async (lid, requestedSha) => {
+          const integration = await store.getIntegration(lid, 'github');
+          if (!integration || !integration.repo_full_name) return null;
+          const token = await githubTokenForLobby(lid, store);
+          if (!token) {
+            throw new Error('Connected GitHub integration token could not be minted; refusing unverified repository visibility.');
+          }
+          const parsed = parseRepoRef(integration.repo_full_name);
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token, undefined, integration.branch || 'main');
+          const info = await client.getRepoInfo();
+          const resolvedHeadSha = await client.resolveCommitSha(requestedSha || integration.branch || info.defaultBranch);
+          return {
+            repoFullName: info.fullName,
+            isPrivate: info.isPrivate,
+            defaultBranch: info.defaultBranch,
+            resolvedHeadSha,
+          };
+        },
+        executeHostedContender: async ({ lobbyId: lid, repoSha, prompt, contender }) => {
+          const started = Date.now();
+          const aliasMap: Record<string, string[]> = {
+            anthropic: ['anthropic', 'claude'],
+            openai: ['openai', 'gpt'],
+            'google-gemini': ['google-gemini', 'gemini', 'google'],
+            'xai-compatible': ['xai-compatible', 'xai', 'grok'],
+            'meta-muse-compatible': ['meta-muse-compatible', 'meta-muse', 'muse'],
+          };
+          const candidates = aliasMap[contender.provider];
+          if (!candidates) {
+            return {
+              status: 'blocked',
+              passedCount: 0,
+              totalCount: 0,
+              exitCode: 1,
+              elapsedMs: Date.now() - started,
+              summary: `Provider "${contender.provider}" is not an allowed Hosted BYOK provider.`,
+              error: 'SHOOTOUT_UNSUPPORTED_PROVIDER',
+              costStatus: 'unavailable',
+              costAmountUsd: null,
+              linesAdded: 0,
+              linesRemoved: 0,
+            };
+          }
+          let resolved: Awaited<ReturnType<typeof resolveProviderKey>> = null;
+          let resolvedName = contender.provider;
+          for (const candidateName of candidates) {
+            const found = await resolveProviderKey(store, lid, candidateName, null).catch(() => null);
+            if (found) {
+              resolved = found;
+              resolvedName = candidateName;
+              break;
+            }
+          }
+          if (!resolved) {
+            return {
+              status: 'unavailable',
+              passedCount: 0,
+              totalCount: 0,
+              exitCode: 1,
+              elapsedMs: Date.now() - started,
+              summary: `Provider "${contender.provider}" has no configured Hosted provider key in this workspace.`,
+              error: `SHOOTOUT_PROVIDER_UNCONFIGURED: Add a provider key for "${contender.provider}" in Integrations before running Shootout Arena.`,
+              costStatus: 'unavailable',
+              costAmountUsd: null,
+              linesAdded: 0,
+              linesRemoved: 0,
+            };
+          }
+          // Reject non-HTTPS or loopback/private-IP custom baseUrl on Hosted BYOK execution
+          if (resolved.baseUrl) {
+            try {
+              const u = new URL(resolved.baseUrl);
+              const host = u.hostname.toLowerCase();
+              if (u.protocol !== 'https:' || host === 'localhost' || host === '::1' || host === '[::1]' || /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)) {
+                return {
+                  status: 'blocked',
+                  passedCount: 0,
+                  totalCount: 0,
+                  exitCode: 1,
+                  elapsedMs: Date.now() - started,
+                  summary: `Blocked unsafe custom provider baseUrl "${u.origin}".`,
+                  error: 'SHOOTOUT_UNSAFE_PROVIDER_BASE_URL',
+                  costStatus: 'unavailable',
+                  costAmountUsd: null,
+                  linesAdded: 0,
+                  linesRemoved: 0,
+                };
+              }
+            } catch {
+              return {
+                status: 'blocked',
+                passedCount: 0,
+                totalCount: 0,
+                exitCode: 1,
+                elapsedMs: Date.now() - started,
+                summary: 'Blocked malformed custom provider baseUrl.',
+                error: 'SHOOTOUT_UNSAFE_PROVIDER_BASE_URL',
+                costStatus: 'unavailable',
+                costAmountUsd: null,
+                linesAdded: 0,
+                linesRemoved: 0,
+              };
+            }
+          }
+          const budget = hostedModelBudget(hosted, lid);
+          const adapter = createApiRuntimeAdapter({
+            guardedCompletion: budget.guardedCompletion,
+            workSignal: budget.workSignal,
+            provider: {
+              id: providerIdFor(resolvedName),
+              model: contender.model || resolved.model || defaultModelForProvider(resolvedName),
+              baseUrl: resolved.baseUrl,
+            },
+            apiKey: resolved.apiKey,
+            fetchFn: options.apiRuntimeFetch,
+          });
+          const runner = new HostedAgentRunner(adapter, {
+            run: (_, work) => budget.run(`shootout:${contender.contenderId}`, work),
+            systemPrompt:
+              'You are a shootout contender producing an isolated reviewable patch. Return file edits using `=== FILE: <relpath> ===\\n<full content>\\n=== END FILE ===` blocks with zero secrets.',
+          });
+          await runner.start();
+          try {
+            const reply = await runner.respondTo(`Pinned commit: ${repoSha}\nMode: ${contender.executionMode}\nTask:\n${prompt}`);
+            const patchFiles: Array<{ path: string; content: string }> = [];
+            const fileBlockRe = /=== FILE:\s*([^\r\n=]+?)\s*===\r?\n([\s\S]*?)=== END FILE ===/g;
+            let m: RegExpExecArray | null;
+            let linesAdded = 0;
+            while ((m = fileBlockRe.exec(reply)) !== null) {
+              const rel = m[1]!.trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
+              if (!rel || rel.startsWith('/') || rel.includes('..') || rel.includes('\0') || rel.toLowerCase().startsWith('.github/workflows/') || rel.startsWith('.git/')) continue;
+              const content = m[2]!;
+              patchFiles.push({ path: rel, content });
+              linesAdded += content.split(/\r?\n/).length;
+            }
+            // Honestly report 0/0 acceptance tests when no sandbox test runner executed on Hosted (never fabricate 1/1 = 100%!)
+            return {
+              status: 'completed',
+              passedCount: 0,
+              totalCount: 0,
+              exitCode: 0,
+              elapsedMs: Date.now() - started,
+              summary: reply.slice(0, 500) || `Completed patch generation via ${contender.provider}/${contender.model} (no Hosted test runner executed).`,
+              costStatus: 'unavailable',
+              costAmountUsd: null,
+              linesAdded,
+              linesRemoved: 0,
+              patchFiles,
+            };
+          } catch (err) {
+            return {
+              status: 'failed',
+              passedCount: 0,
+              totalCount: 0,
+              exitCode: 1,
+              elapsedMs: Date.now() - started,
+              summary: `Contender "${contender.contenderId}" execution failed.`,
+              error: err instanceof Error ? err.message : String(err),
+              costStatus: 'unavailable',
+              costAmountUsd: null,
+              linesAdded: 0,
+              linesRemoved: 0,
+            };
+          } finally {
+            await runner.stop().catch(() => {});
+          }
+        },
+        adoptHostedPatch: async ({ lobbyId: lid, runId, contenderId, baseRepoSha, targetBranch, reviewerId, patchDigestSha256, files }) => {
+          const integration = await store.getIntegration(lid, 'github');
+          const token = await githubTokenForLobby(lid, store);
+          if (!integration || !integration.repo_full_name || !token) {
+            throw new Error('SHOOTOUT_REPO_NOT_CONNECTED: Connect a GitHub repository before adopting a Hosted Shootout patch.');
+          }
+          const parsed = parseRepoRef(integration.repo_full_name);
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token, undefined, integration.branch || 'main');
+          const commitMessage = `shootout(${contenderId}): adopt reviewed patch ${patchDigestSha256.slice(0, 12)}\n\nRun: ${runId}\nReviewed-by: ${reviewerId}`;
+          const adoptedCommitSha = await client.commitFilesToNewBranch(baseRepoSha, targetBranch, files, commitMessage);
+          return { adoptedCommitSha };
+        },
         enforceSreGate: (lid, gateCtx) =>
           enforceHostedSreExecutionGate(store, lid, {
             action: gateCtx.action,
@@ -9623,6 +9808,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             threadId: gateCtx.threadId,
             requestedSpendUsd: gateCtx.requestedSpendUsd,
             isExternalNetwork: gateCtx.isExternalNetwork,
+            sessionRevoked: gateCtx.sessionRevoked,
             executionRef: gateCtx.executionRef,
           }),
       })
@@ -9630,7 +9816,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
-    // Phase 46 / Sprint 46.0.4 — One-Click Harness Migration (Authorized Repo Snapshot)
+    // Phase 46 / Sprint 46.0.4 — One-Click Harness Migration (Authorized Repo Snapshot at Pinned Commit SHA)
     if (
       await handleHostedMigrateRoutes({
         path,
@@ -9643,6 +9829,67 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         isLobbyManager,
         readBody,
         json,
+        resolveAuthorizedRepoSnapshot: async (lid, requestedRef) => {
+          const integration = await store.getIntegration(lid, 'github');
+          const token = await githubTokenForLobby(lid, store);
+          if (!integration || !integration.repo_full_name || !token) return null;
+          const parsed = parseRepoRef(integration.repo_full_name);
+          const { GitHubRepoClient } = await import('./hosted/github-repo-client.js');
+          const client = new GitHubRepoClient(parsed.owner, parsed.repo, token, undefined, integration.branch || 'main');
+          const revisionSha = await client.resolveCommitSha(requestedRef || integration.branch || 'main');
+          const treePaths = await client.listTreePathsAtCommit(revisionSha);
+          const isHarnessPath = (p: string): boolean => {
+            const lower = p.toLowerCase();
+            return (
+              p === 'CLAUDE.md' ||
+              p === 'AGENTS.md' ||
+              p === 'GEMINI.md' ||
+              p === '.cursorrules' ||
+              p === '.github/copilot-instructions.md' ||
+              p === '.mcp.json' ||
+              p === '.cursor/mcp.json' ||
+              p === '.vscode/mcp.json' ||
+              p === 'claude_desktop_config.json' ||
+              p === '.claude/settings.json' ||
+              p === '.claude/settings.local.json' ||
+              lower.startsWith('.cursor/rules/') ||
+              lower.startsWith('.claude/commands/') ||
+              lower.startsWith('.claude/agents/') ||
+              lower.startsWith('.claude/skills/') ||
+              lower.startsWith('.agents/') ||
+              lower.startsWith('skills/')
+            );
+          };
+          const allMatched = [...treePaths].filter(isHarnessPath).sort();
+          const selected = allMatched.slice(0, 60);
+          const files: Array<{ relPath: string; content: string }> = [];
+          const unsupported: Array<{ sourcePath: string; reason: string }> = [];
+          for (const extraPath of allMatched.slice(60)) {
+            unsupported.push({ sourcePath: extraPath, reason: 'Skipped: repository exceeded 60-file Hosted migration scan cap.' });
+          }
+          for (const relPath of selected) {
+            try {
+              const rawBytes = await client.readFileBytes(relPath, revisionSha);
+              if (rawBytes.length > 512 * 1024) {
+                unsupported.push({ sourcePath: relPath, reason: 'File exceeds 512 KiB scan cap.' });
+                continue;
+              }
+              if (rawBytes.subarray(0, 4096).includes(0)) {
+                unsupported.push({ sourcePath: relPath, reason: 'Binary file cannot be imported as harness configuration.' });
+                continue;
+              }
+              files.push({ relPath, content: rawBytes.toString('utf8') });
+            } catch (err) {
+              unsupported.push({ sourcePath: relPath, reason: err instanceof Error ? err.message : 'Unreadable file' });
+            }
+          }
+          return {
+            repoFullName: `${parsed.owner}/${parsed.repo}`,
+            revisionSha,
+            files,
+            unsupported,
+          };
+        },
         enforceSreGate: (lid, gateCtx) =>
           enforceHostedSreExecutionGate(store, lid, {
             action: gateCtx.action,

@@ -103,10 +103,19 @@ export class GitHubRepoClient {
     return res.json();
   }
 
+  private encodeRepoPath(path: string): string {
+    const norm = path.replace(/^\/+/, '');
+    if (!norm || norm.includes('\0') || norm.split('/').some((seg) => seg === '..' || seg === '.')) {
+      throw new Error(`Invalid repository path "${path}".`);
+    }
+    return norm.split('/').map(encodeURIComponent).join('/');
+  }
+
   /** Read a file from the repository, decoding the base64 content. Defaults to `activeBranch`. */
   async readFile(path: string, ref?: string): Promise<string> {
+    const encoded = this.encodeRepoPath(path);
     const useRef = ref ?? this.activeBranch;
-    const pathWithQuery = useRef ? `/contents/${path}?ref=${encodeURIComponent(useRef)}` : `/contents/${path}`;
+    const pathWithQuery = useRef ? `/contents/${encoded}?ref=${encodeURIComponent(useRef)}` : `/contents/${encoded}`;
     const data = await this.request(pathWithQuery);
     if (data.type !== 'file') {
       throw new Error(`Path ${path} is not a file`);
@@ -114,10 +123,24 @@ export class GitHubRepoClient {
     return Buffer.from(data.content, 'base64').toString('utf8');
   }
 
+  /** Read raw file bytes (base64 decoded) so callers can reject binary/NUL blobs cleanly. */
+  async readFileBytes(path: string, ref?: string): Promise<Buffer> {
+    const encoded = this.encodeRepoPath(path);
+    const useRef = ref ?? this.activeBranch;
+    const pathWithQuery = useRef ? `/contents/${encoded}?ref=${encodeURIComponent(useRef)}` : `/contents/${encoded}`;
+    const data = await this.request(pathWithQuery);
+    if (data.type !== 'file' || typeof data.content !== 'string') {
+      throw new Error(`Path ${path} is not a file`);
+    }
+    return Buffer.from(data.content, 'base64');
+  }
+
   /** Read contents of a directory, returning details for each item. Defaults to `activeBranch`. */
   async readDir(path: string, ref?: string): Promise<any[]> {
+    const encoded = path.replace(/^\/+/, '') ? this.encodeRepoPath(path) : '';
     const useRef = ref ?? this.activeBranch;
-    const pathWithQuery = useRef ? `/contents/${path}?ref=${encodeURIComponent(useRef)}` : `/contents/${path}`;
+    const suffix = encoded ? `/${encoded}` : '';
+    const pathWithQuery = useRef ? `/contents${suffix}?ref=${encodeURIComponent(useRef)}` : `/contents${suffix}`;
     const data = await this.request(pathWithQuery);
     if (!Array.isArray(data)) {
       return [];
@@ -178,9 +201,30 @@ export class GitHubRepoClient {
       if (GitHubRepoClient.isEmptyRepoError(err) || String((err as Error)?.message ?? '').includes('404')) return new Set();
       throw err;
     }
-    const commit = await this.request(`/git/commits/${ref.object.sha}`);
+    const commit = await this.request(`/git/commits/${encodeURIComponent(String(ref.object.sha))}`);
+    const tree = await this.request(`/git/trees/${encodeURIComponent(String(commit.tree.sha))}?recursive=1`);
+    return new Set<string>(
+      (tree.tree ?? [])
+        .filter((e: any) => e.type === 'blob' && e.mode !== '120000')
+        .map((e: any) => e.path),
+    );
+  }
+
+  /** Every regular non-symlink blob path in the repo at an exact immutable 40-char commit SHA. */
+  async listTreePathsAtCommit(commitSha: string): Promise<Set<string>> {
+    if (!/^[a-f0-9]{40}$/i.test(commitSha)) {
+      throw new Error('listTreePathsAtCommit requires a full 40-char commit SHA.');
+    }
+    const commit = await this.request(`/git/commits/${commitSha}`);
     const tree = await this.request(`/git/trees/${commit.tree.sha}?recursive=1`);
-    return new Set<string>((tree.tree ?? []).filter((e: any) => e.type === 'blob').map((e: any) => e.path));
+    if (tree.truncated === true) {
+      throw new Error('GitHub recursive tree response was truncated; cannot verify complete repository snapshot.');
+    }
+    return new Set<string>(
+      (tree.tree ?? [])
+        .filter((e: any) => e.type === 'blob' && e.mode !== '120000')
+        .map((e: any) => e.path),
+    );
   }
 
   /**
@@ -438,5 +482,99 @@ export class GitHubRepoClient {
       return [data.path];
     }
     return data.map((item: any) => item.path);
+  }
+
+  /** Fetch authoritative repository metadata (full name, private flag, default branch). */
+  async getRepoInfo(): Promise<{ fullName: string; isPrivate: boolean; defaultBranch: string }> {
+    const data = await this.request('');
+    return {
+      fullName: typeof data.full_name === 'string' ? data.full_name : `${this.owner}/${this.repo}`,
+      isPrivate: data.private !== false,
+      defaultBranch: typeof data.default_branch === 'string' && data.default_branch ? data.default_branch : this.activeBranch,
+    };
+  }
+
+  /** Resolve a branch name, tag, or commit prefix into an immutable 40-char commit SHA. */
+  async resolveCommitSha(ref?: string): Promise<string> {
+    const target = (ref || this.activeBranch || 'main').trim();
+    const data = await this.request(`/commits/${encodeURIComponent(target)}`);
+    const sha = typeof data?.sha === 'string' ? data.sha : '';
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      throw new Error(`GitHub did not return a full 40-char commit SHA for ref "${target}".`);
+    }
+    return sha;
+  }
+
+  /**
+   * Commit multiple files atomically onto a brand-new branch pinned strictly to `baseSha`.
+   * NEVER updates an existing branch (fails closed on HTTP 409/422 if `newBranch` already exists).
+   */
+  async commitFilesToNewBranch(
+    baseSha: string,
+    newBranch: string,
+    files: Array<{ path: string; content: string }>,
+    message: string,
+  ): Promise<string> {
+    if (!/^[a-f0-9]{40}$/i.test(baseSha)) {
+      throw new Error('commitFilesToNewBranch requires a full 40-char base commit SHA.');
+    }
+    if (
+      !newBranch ||
+      newBranch.length > 160 ||
+      newBranch.startsWith('-') ||
+      newBranch.startsWith('/') ||
+      newBranch.endsWith('/') ||
+      newBranch.startsWith('.') ||
+      newBranch.endsWith('.') ||
+      newBranch.endsWith('.lock') ||
+      newBranch.includes('..') ||
+      newBranch.includes('//') ||
+      newBranch.includes('@{') ||
+      /[\s~^:?*[\]\\\x00-\x1f\x7f]/.test(newBranch) ||
+      /^(?:HEAD|refs\/|main|master|production|prod|release(?:s)?(?:\/.*)?)$/i.test(newBranch)
+    ) {
+      throw new Error(`Invalid or protected branch name "${newBranch}".`);
+    }
+    if (!files.length) {
+      throw new Error('commitFilesToNewBranch requires at least one file.');
+    }
+    const baseCommit = await this.request(`/git/commits/${baseSha}`);
+    const treeItems = files.map((f) => {
+      const clean = f.path.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (
+        !clean ||
+        clean.includes('\0') ||
+        clean.split('/').some((seg) => seg === '..' || seg === '.' || seg === '.git') ||
+        clean.toLowerCase().startsWith('.github/workflows/')
+      ) {
+        throw new Error(`Refused unsafe file path "${f.path}" in commitFilesToNewBranch.`);
+      }
+      return {
+        path: clean,
+        mode: '100644',
+        type: 'blob',
+        content: f.content,
+      };
+    });
+    const tree = await this.request('/git/trees', {
+      method: 'POST',
+      body: JSON.stringify({ base_tree: baseCommit.tree.sha, tree: treeItems }),
+    });
+    const commit = await this.request('/git/commits', {
+      method: 'POST',
+      body: JSON.stringify({ message, tree: tree.sha, parents: [baseSha] }),
+    });
+    try {
+      await this.request('/git/refs', {
+        method: 'POST',
+        body: JSON.stringify({ ref: `refs/heads/${newBranch}`, sha: commit.sha }),
+      });
+    } catch (err) {
+      if (err instanceof Error && /GitHub API error \((409|422)\)/.test(err.message)) {
+        throw new Error(`Target review branch "${newBranch}" already exists or cannot be created.`);
+      }
+      throw err;
+    }
+    return commit.sha;
   }
 }

@@ -317,7 +317,34 @@ export async function handleDesktopWorkspacesRoutes(
   // ── Sprint 40.0.4: My Agents & Scoped Permissions (D04) ──
   if (path === '/api/desktop/agents' && method === 'GET') {
     const items = readJsonFile<ScopedDesktopAgent[]>(agentsFile, []);
-    sendJson(res, { ok: true, items, data: items, total: items.length }, 200, req);
+    const selected = readJsonFile(modelFile, defaultModelSelection());
+    const activeGrpo = deps.grpoActiveBinding?.() ?? null;
+    const pendingGrpo = deps.grpoPendingOperation?.() ?? null;
+    sendJson(
+      res,
+      {
+        ok: true,
+        items,
+        data: items,
+        total: items.length,
+        activeGrpoBinding: activeGrpo
+          ? {
+              checkpointId: activeGrpo.checkpointId,
+              generation: activeGrpo.generation,
+              modelRef: activeGrpo.modelRef ?? activeGrpo.baseModelId ?? activeGrpo.checkpointId,
+              adapterDigestSha256: activeGrpo.adapterDigestSha256,
+              runtimeEndpoint: activeGrpo.runtimeEndpoint,
+              pendingTransition: Boolean(pendingGrpo),
+            }
+          : null,
+        selectedLocalModel:
+          selected.mode === 'local' && selected.modelDigest
+            ? { modelId: selected.modelId, modelDigest: selected.modelDigest, backend: selected.backend }
+            : null,
+      },
+      200,
+      req,
+    );
     return true;
   }
 
@@ -332,6 +359,79 @@ export async function handleDesktopWorkspacesRoutes(
     }
     const items = readJsonFile<ScopedDesktopAgent[]>(agentsFile, []);
     const selected = readJsonFile(modelFile, defaultModelSelection());
+    const original = editAgent ? items.find((a) => a.id === editAgent[1]) : undefined;
+    if (editAgent && !original) {
+      sendJson(res, { ok: false, error: 'Agent not found.' }, 404, req);
+      return true;
+    }
+
+    const requestedBinding = typeof body.modelBinding === 'string' ? body.modelBinding.trim() : undefined;
+    let resolvedBinding: string;
+    let resolvedDigest: string | undefined;
+
+    if (requestedBinding === undefined) {
+      if (original) {
+        // Ordinary edits (name, purpose, permissions) preserve the agent's existing modelBinding opt-in!
+        resolvedBinding = original.modelBinding;
+        resolvedDigest = original.boundDigest;
+      } else {
+        resolvedBinding = selected.mode === 'local' && selected.modelDigest ? selected.modelId : 'offline-guided-sample';
+        resolvedDigest = selected.mode === 'local' ? selected.modelDigest : undefined;
+      }
+    } else if (requestedBinding === 'grpo-active') {
+      const pendingGrpo = deps.grpoPendingOperation?.();
+      if (pendingGrpo) {
+        sendJson(
+          res,
+          {
+            ok: false,
+            code: 'GRPO_TRANSITION_PENDING',
+            error: 'A GRPO adapter transition is pending reconciliation; reconcile in Learning Studio before binding agents.',
+          },
+          409,
+          req,
+        );
+        return true;
+      }
+      const activeGrpo = deps.grpoActiveBinding?.(original?.id);
+      if (!activeGrpo) {
+        sendJson(
+          res,
+          {
+            ok: false,
+            code: 'GRPO_ADAPTER_NOT_ACTIVE',
+            error: 'No active promoted GRPO adapter is bound to this workspace. Promote an adapter in Learning Studio first.',
+          },
+          409,
+          req,
+        );
+        return true;
+      }
+      resolvedBinding = 'grpo-active';
+      resolvedDigest = activeGrpo.adapterDigestSha256;
+    } else if (requestedBinding === 'offline-guided-sample') {
+      resolvedBinding = 'offline-guided-sample';
+      resolvedDigest = undefined;
+    } else if (requestedBinding === '' || requestedBinding === 'workspace-default') {
+      resolvedBinding = selected.mode === 'local' && selected.modelDigest ? selected.modelId : 'offline-guided-sample';
+      resolvedDigest = selected.mode === 'local' ? selected.modelDigest : undefined;
+    } else if (selected.mode === 'local' && selected.modelDigest && requestedBinding === selected.modelId) {
+      resolvedBinding = selected.modelId;
+      resolvedDigest = selected.modelDigest;
+    } else {
+      sendJson(
+        res,
+        {
+          ok: false,
+          code: 'INVALID_MODEL_BINDING',
+          error: `Unsupported or unverified modelBinding "${requestedBinding}". Choose workspace default, offline-guided-sample, an active verified local Ollama model, or grpo-active.`,
+        },
+        400,
+        req,
+      );
+      return true;
+    }
+
     const seq = String(items.length + 1).padStart(2, '0');
     const perms = (body.permissions && typeof body.permissions === 'object' ? body.permissions : {}) as Record<string, unknown>;
     const now = new Date().toISOString();
@@ -342,24 +442,26 @@ export async function handleDesktopWorkspacesRoutes(
       verifiedAgentDid: null,
       name,
       purpose: purpose || 'Local task specialist',
-      boundDigest: selected.mode === 'local' ? selected.modelDigest : undefined,
-      modelBinding: selected.mode === 'local' && selected.modelDigest ? selected.modelId : 'offline-guided-sample',
+      boundDigest: resolvedDigest,
+      modelBinding: resolvedBinding,
       permissions: {
         files: perms.files === 'read_workspace' || perms.files === 'write_workspace' ? perms.files : 'none',
         network: perms.network === 'local_only' || perms.network === 'approved_hosts' ? perms.network : 'off',
         spendingUsd: 0,
-        learningConsent: false, // Learning always starts OFF on newly created agents
+        learningConsent: Boolean(original?.permissions?.learningConsent), // Learning always starts OFF on newly created agents
       },
       createdAt: now,
       updatedAt: now,
     };
-    if (editAgent) {
-      const original = items.find(a => a.id === editAgent[1]);
-      if (!original) {
-        sendJson(res, { ok: false, error: 'Agent not found.' }, 404, req);
-        return true;
-      }
-      Object.assign(original, { name: agent.name, purpose: agent.purpose, permissions: agent.permissions, modelBinding: agent.modelBinding, boundDigest: agent.boundDigest, updatedAt: now });
+    if (original) {
+      Object.assign(original, {
+        name: agent.name,
+        purpose: agent.purpose,
+        permissions: agent.permissions,
+        modelBinding: resolvedBinding,
+        boundDigest: resolvedDigest,
+        updatedAt: now,
+      });
       stopRuns(stateDir, undefined, original.id);
       writeJsonFile(agentsFile, items);
       sendJson(res, { ok: true, agent: original }, 200, req);

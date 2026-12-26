@@ -414,10 +414,44 @@ def _validate_messages(messages: Any, lineno: int) -> List[Dict[str, str]]:
 
 # Verifiers that score a sampled completion inside this worker. Must match
 # FORGE_GRPO_COMPLETION_VERIFIER_IDS in packages/forge/src/grpo-verifiers.ts.
-GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant")
+GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant", "repo-patch-test")
 # Scored by the Panel's FormalInvariantVerifier over the per-run loopback bridge (verifier_policy.formal_bridge).
 BRIDGE_SCORED_VERIFIERS = ("formal-invariant",)
 FORMAL_SPEC_KEYS = ("kind", "template", "theorems", "expect", "timeoutMs")
+REPO_PATCH_SPEC_KEYS = ("verificationCommand", "files", "snapshot", "timeoutMs")
+REPO_PATCH_SNAPSHOT_KEYS = (
+    "snapshotId",
+    "snapshotDir",
+    "manifestPath",
+    "manifestSha256",
+    "sourceFingerprint",
+    "fileCount",
+    "totalBytes",
+    "maxFiles",
+    "maxFileBytes",
+    "maxTotalBytes",
+)
+REPO_PATCH_SNAPSHOT_MAX_FILES = 2048
+REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES = 4 * 1024 * 1024
+REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES = 32 * 1024 * 1024
+REPO_PATCH_MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+REPO_PATCH_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+REPO_PATCH_SNAPSHOT_ID_RE = re.compile(r"^snap_[0-9a-f]{16}$", re.IGNORECASE)
+REPO_PATCH_DIRECT_SCRIPT_RUNNERS = frozenset({"node", "tsx", "python", "python3", "pytest"})
+REPO_PATCH_FLAG_TAKES_VALUE = frozenset({"-e", "--eval", "-p", "--print", "-c", "-m", "-r", "--require", "--import", "-k", "--test-name-pattern"})
+REPO_PATCH_ALLOWED_BINS = frozenset({
+    "node", "npm", "npx", "pnpm", "yarn", "pytest", "python", "python3", "go", "cargo", "vitest", "jest", "tsx",
+})
+REPO_PATCH_SENSITIVE_RE = re.compile(
+    r"^(?:\.env(?:\..+)?|(?:credentials|secrets|token|tokens|auth-token|session-token)\.(?:json|yaml|yml|txt|env)"
+    r"|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*\.keystore|\.npmrc|\.pypirc|\.netrc"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.aos-vault\.json|wallet-vault(?:\..+)?)$",
+    re.IGNORECASE,
+)
+REPO_PATCH_FILE_BLOCK_RE = re.compile(
+    r"===\s*FILE:\s*([^\r\n]+?)\s*===\r?\n([\s\S]*?)\r?\n===\s*END FILE\s*==="
+)
+REPO_PATCH_SHELL_META_RE = re.compile(r"[;&|`$<>\x00]")
 # Workspace / provenance verifiers (loop criteria, CI checks): they record how an outcome was
 # verified when it was captured but cannot score a new completion here, so GRPO refuses them.
 GRPO_PROVENANCE_VERIFIERS = (
@@ -437,6 +471,294 @@ SMT_PLACEHOLDER = "{{completion}}"
 MAX_VERIFIER_ASSERTION_CHARS = 64 * 1024
 DEFAULT_UNIT_TEST_TIMEOUT_S = 10
 DEFAULT_SMT_TIMEOUT_S = 10
+
+
+def _canonicalize_repo_patch_rel_path(raw_rel: str) -> str:
+    rel = str(raw_rel or "").strip().replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
+
+
+def _is_safe_repo_patch_rel_path(raw_rel: str) -> bool:
+    rel = _canonicalize_repo_patch_rel_path(raw_rel)
+    if not rel or rel.startswith("/") or "\x00" in rel or re.match(r"^[A-Za-z]:", rel):
+        return False
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    if parts[0] == ".git":
+        return False
+    if REPO_PATCH_SENSITIVE_RE.match(parts[-1]):
+        return False
+    return True
+
+
+def _utf16_sort_key(text: str) -> bytes:
+    """UTF-16 big-endian sort key matching JavaScript Array.prototype.sort() UTF-16 code-unit order."""
+    return text.encode("utf-16-be")
+
+
+def _is_abs_local_path(raw_path: str) -> bool:
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+        return False
+    return os.path.isabs(raw_path) or bool(re.match(r"^[A-Za-z]:[\\/]", raw_path))
+
+
+def _validate_repo_patch_command_targets(cmd: List[str], file_set: set[str], lineno: int) -> None:
+    bin_name = cmd[0].strip().lower()
+    if bin_name in REPO_PATCH_DIRECT_SCRIPT_RUNNERS:
+        skip_next = False
+        for raw_arg in cmd[1:]:
+            arg = raw_arg.strip()
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "--":
+                break
+            if arg.startswith("-"):
+                if arg in REPO_PATCH_FLAG_TAKES_VALUE:
+                    skip_next = True
+                continue
+            norm = _canonicalize_repo_patch_rel_path(arg)
+            if not _is_safe_repo_patch_rel_path(norm):
+                raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test command target {arg!r} is unsafe")
+            in_files = norm in file_set
+            in_dir = bin_name == "pytest" and any(f.startswith(norm + "/") for f in file_set)
+            if not in_files and not in_dir:
+                raise WorkerError(
+                    "dataset_error",
+                    f"line {lineno}: repo-patch-test command target {norm!r} is not present in the pinned immutable snapshot",
+                )
+    elif bin_name in ("npm", "pnpm", "yarn"):
+        if "package.json" not in file_set:
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test command {bin_name!r} requires package.json in the snapshot")
+    elif bin_name == "cargo":
+        if "Cargo.toml" not in file_set:
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test command 'cargo' requires Cargo.toml in the snapshot")
+
+
+def _is_meaningful_net_change(orig_bytes: Optional[bytes], final_bytes: bytes) -> bool:
+    """True iff final edited bytes represent a real net content change over the baseline file.
+
+    Treats byte-identical files and files differing only by CRLF/LF or trailing-newline fence
+    delimiters (introduced by ``=== FILE: ... === ... === END FILE ===`` framing) as unchanged.
+    """
+    if orig_bytes is None:
+        return True
+    if orig_bytes == final_bytes:
+        return False
+    # If neither side contains NUL bytes, compare LF-normalized content without trailing newline framing.
+    if b"\x00" not in orig_bytes and b"\x00" not in final_bytes:
+        if orig_bytes.replace(b"\r\n", b"\n").rstrip(b"\n") == final_bytes.replace(b"\r\n", b"\n").rstrip(b"\n"):
+            return False
+    return True
+
+
+def _load_and_verify_repo_patch_snapshot(
+    snap_spec: Dict[str, Any],
+    lineno: int,
+    *,
+    cmd: Optional[List[str]] = None,
+    materialize_dir: Optional[str] = None,
+    error_code: str = "dataset_error",
+) -> Dict[str, str]:
+    """Verifies an immutable Golden Snapshot reference + manifest + every file's size/SHA-256 on disk.
+
+    When ``materialize_dir`` is given, writes verified raw bytes into ``materialize_dir`` (preserving
+    POSIX executable modes) and returns ``baseline_digests`` mapping every snapshot relative path to
+    its exact SHA-256 digest. Fails closed with ``WorkerError`` on any missing, tampered, symlinked,
+    unsafe, or out-of-bounds input so a broken fixture can never become a zero-reward learning signal.
+    """
+    import hashlib  # noqa: PLC0415
+
+    if not isinstance(snap_spec, dict) or any(k not in REPO_PATCH_SNAPSHOT_KEYS for k in snap_spec):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot spec has invalid keys")
+    snap_id = snap_spec.get("snapshotId")
+    snap_dir = snap_spec.get("snapshotDir")
+    manifest_path = snap_spec.get("manifestPath")
+    expected_manifest_sha = snap_spec.get("manifestSha256")
+    expected_fingerprint = snap_spec.get("sourceFingerprint")
+    expected_file_count = snap_spec.get("fileCount")
+    expected_total_bytes = snap_spec.get("totalBytes")
+
+    if not isinstance(snap_id, str) or not REPO_PATCH_SNAPSHOT_ID_RE.match(snap_id):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.snapshotId is invalid")
+    if not isinstance(snap_dir, str) or not _is_abs_local_path(snap_dir):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.snapshotDir must be an absolute path")
+    if not isinstance(manifest_path, str) or not _is_abs_local_path(manifest_path):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.manifestPath must be an absolute path")
+    if not isinstance(expected_manifest_sha, str) or not REPO_PATCH_SHA256_RE.match(expected_manifest_sha):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.manifestSha256 is invalid")
+    if not isinstance(expected_fingerprint, str) or not REPO_PATCH_SHA256_RE.match(expected_fingerprint):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.sourceFingerprint is invalid")
+
+    max_files = snap_spec.get("maxFiles", REPO_PATCH_SNAPSHOT_MAX_FILES)
+    max_file_bytes = snap_spec.get("maxFileBytes", REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES)
+    max_total_bytes = snap_spec.get("maxTotalBytes", REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES)
+    if isinstance(max_files, bool) or not isinstance(max_files, int) or not (1 <= max_files <= REPO_PATCH_SNAPSHOT_MAX_FILES):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.maxFiles out of bounds")
+    if isinstance(max_file_bytes, bool) or not isinstance(max_file_bytes, int) or not (1 <= max_file_bytes <= REPO_PATCH_SNAPSHOT_MAX_FILE_BYTES):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.maxFileBytes out of bounds")
+    if isinstance(max_total_bytes, bool) or not isinstance(max_total_bytes, int) or not (1 <= max_total_bytes <= REPO_PATCH_SNAPSHOT_MAX_TOTAL_BYTES):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.maxTotalBytes out of bounds")
+    if isinstance(expected_file_count, bool) or not isinstance(expected_file_count, int) or not (1 <= expected_file_count <= max_files):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.fileCount exceeds bounds ({expected_file_count} / {max_files})")
+    if isinstance(expected_total_bytes, bool) or not isinstance(expected_total_bytes, int) or not (0 <= expected_total_bytes <= max_total_bytes):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot.totalBytes exceeds bounds ({expected_total_bytes} / {max_total_bytes})")
+
+    if os.path.islink(manifest_path) or not os.path.isfile(manifest_path):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest not found or is a symlink")
+    try:
+        mst = os.lstat(manifest_path)
+    except OSError as exc:
+        raise WorkerError(error_code, f"line {lineno}: cannot stat snapshot manifest ({exc})") from exc
+    if mst.st_size <= 0 or mst.st_size > REPO_PATCH_MAX_MANIFEST_BYTES:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest size out of bounds")
+    try:
+        with open(manifest_path, "rb") as fh:
+            manifest_bytes = fh.read(REPO_PATCH_MAX_MANIFEST_BYTES + 1)
+    except OSError as exc:
+        raise WorkerError(error_code, f"line {lineno}: cannot read snapshot manifest ({exc})") from exc
+    if len(manifest_bytes) > REPO_PATCH_MAX_MANIFEST_BYTES:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest exceeds size limit")
+    actual_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    if actual_manifest_sha != expected_manifest_sha:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest SHA-256 mismatch")
+
+    try:
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest is invalid JSON ({exc})") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != "agent-os-golden-snapshot/v1":
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest schema mismatch")
+    if manifest.get("snapshotId") != snap_id:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest snapshotId mismatch")
+    if manifest.get("secretScanPassed") is not True:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot did not pass secret scan")
+
+    manifest_files = manifest.get("files")
+    if not isinstance(manifest_files, dict) or not manifest_files:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot manifest has no files")
+    if len(manifest_files) != expected_file_count or manifest.get("fileCount") != expected_file_count:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot fileCount mismatch")
+    if len(manifest_files) > max_files:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot exceeds maxFiles ({len(manifest_files)} > {max_files})")
+
+    sorted_paths = sorted(manifest_files.keys(), key=_utf16_sort_key)
+    fp_rows: List[List[Any]] = []
+    computed_total_bytes = 0
+    for rel in sorted_paths:
+        if not isinstance(rel, str) or not _is_safe_repo_patch_rel_path(rel):
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file path {rel!r} is unsafe")
+        rec = manifest_files[rel]
+        if not isinstance(rec, dict):
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file record for {rel!r} is invalid")
+        f_sha = rec.get("sha256")
+        f_size = rec.get("size")
+        f_exec = bool(rec.get("executable", False))
+        if not isinstance(f_sha, str) or not REPO_PATCH_SHA256_RE.match(f_sha):
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file {rel!r} has invalid sha256")
+        if isinstance(f_size, bool) or not isinstance(f_size, int) or f_size < 0 or f_size > max_file_bytes:
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file {rel!r} exceeds maxFileBytes ({f_size} > {max_file_bytes})")
+        computed_total_bytes += f_size
+        fp_rows.append([rel, f_sha, f_size, f_exec])
+
+    if computed_total_bytes != expected_total_bytes or manifest.get("totalBytes") != expected_total_bytes:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot totalBytes mismatch")
+    if computed_total_bytes > max_total_bytes:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot exceeds maxTotalBytes ({computed_total_bytes} > {max_total_bytes})")
+
+    recomputed_fp = hashlib.sha256(
+        json.dumps(fp_rows, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    if recomputed_fp != expected_fingerprint or manifest.get("sourceFingerprint") != expected_fingerprint:
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot sourceFingerprint mismatch")
+
+    if cmd is not None:
+        _validate_repo_patch_command_targets(cmd, set(sorted_paths), lineno)
+
+    if os.path.islink(snap_dir) or not os.path.isdir(snap_dir):
+        raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshotDir is missing or a symlink")
+    snap_real = os.path.realpath(snap_dir)
+    fork_real = os.path.realpath(materialize_dir) if materialize_dir is not None else None
+
+    baseline_bytes: Dict[str, bytes] = {}
+    for rel in sorted_paths:
+        rec = manifest_files[rel]
+        expected_sha = rec["sha256"]
+        expected_size = rec["size"]
+        is_exec = bool(rec.get("executable", False))
+        parts = rel.split("/")
+        cursor = snap_real
+        for part in parts:
+            cursor = os.path.join(cursor, part)
+            if os.path.islink(cursor):
+                raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot contains symlink at {rel!r}")
+        src_path = os.path.realpath(os.path.join(snap_real, *parts))
+        if os.path.commonpath([snap_real, src_path]) != snap_real or src_path == snap_real or not os.path.isfile(src_path):
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file {rel!r} is missing on disk")
+        try:
+            with open(src_path, "rb") as fh:
+                raw_bytes = fh.read(max_file_bytes + 1)
+        except OSError as exc:
+            raise WorkerError(error_code, f"line {lineno}: cannot read snapshot file {rel!r} ({exc})") from exc
+        if len(raw_bytes) != expected_size or hashlib.sha256(raw_bytes).hexdigest() != expected_sha:
+            raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot file {rel!r} digest/size mismatch")
+        if fork_real is not None:
+            dst_path = os.path.realpath(os.path.join(fork_real, *parts))
+            if os.path.commonpath([fork_real, dst_path]) != fork_real or dst_path == fork_real:
+                raise WorkerError(error_code, f"line {lineno}: repo-patch-test target path {rel!r} escaped fork")
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            with open(dst_path, "wb") as out_fh:
+                out_fh.write(raw_bytes)
+            if os.name == "posix":
+                os.chmod(dst_path, 0o755 if is_exec else 0o644)
+        baseline_bytes[rel] = raw_bytes
+    return baseline_bytes
+
+
+def _validate_repo_patch_spec(arg: str, lineno: int, *, verify_snapshot_disk: bool = True) -> Dict[str, Any]:
+    try:
+        spec = json.loads(arg)
+    except ValueError as exc:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test spec is not JSON ({exc})") from exc
+    if not isinstance(spec, dict) or any(k not in REPO_PATCH_SPEC_KEYS for k in spec):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test spec must be an object with keys {', '.join(REPO_PATCH_SPEC_KEYS)}")
+    cmd = spec.get("verificationCommand")
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) and c.strip() for c in cmd):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test verificationCommand must be a non-empty string list")
+    if cmd[0].strip().lower() not in REPO_PATCH_ALLOWED_BINS:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test executable {cmd[0]!r} is not allowlisted")
+    for raw_arg in cmd[1:]:
+        if REPO_PATCH_SHELL_META_RE.search(raw_arg):
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test arguments must not contain shell metacharacters")
+        norm_arg = raw_arg.strip().replace("\\", "/")
+        if norm_arg.startswith("/") or re.match(r"^[A-Za-z]:", norm_arg) or re.search(r"(?:^|/)\.\.(?:/|$)", norm_arg):
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test argument {raw_arg!r} must stay inside the isolated snapshot")
+    has_files = "files" in spec and spec.get("files") is not None
+    has_snapshot = "snapshot" in spec and spec.get("snapshot") is not None
+    if has_files == has_snapshot:
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test spec must provide exactly one of 'snapshot' or 'files'")
+    if has_files:
+        files = spec.get("files")
+        if not isinstance(files, dict) or not files or len(files) > 64:
+            raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test files must contain 1..64 pinned files")
+        norm_files: set[str] = set()
+        for rel, content in files.items():
+            if not isinstance(rel, str) or not _is_safe_repo_patch_rel_path(rel):
+                raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test pinned path {rel!r} is unsafe")
+            if not isinstance(content, str):
+                raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test file content for {rel!r} must be a string")
+            norm_files.add(_canonicalize_repo_patch_rel_path(rel))
+        _validate_repo_patch_command_targets(cmd, norm_files, lineno)
+    else:
+        if verify_snapshot_disk:
+            _load_and_verify_repo_patch_snapshot(spec["snapshot"], lineno, cmd=cmd, materialize_dir=None, error_code="dataset_error")
+    timeout_ms = spec.get("timeoutMs", 15000)
+    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)) or not (1000 <= float(timeout_ms) <= 30000):
+        raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test timeoutMs must be between 1000 and 30000")
+    return spec
 
 
 def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) -> None:
@@ -479,6 +801,8 @@ def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) 
         template = spec.get("template")
         if not isinstance(template, str) or template.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: formal-invariant template needs exactly one {SMT_PLACEHOLDER} placeholder")
+    elif verifier_id == "repo-patch-test":
+        _validate_repo_patch_spec(arg, lineno)
     elif verifier_id == "smt-unsat":
         if arg.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one {SMT_PLACEHOLDER} placeholder")
@@ -2118,6 +2442,139 @@ class VerifierRuntime:
             raise WorkerError("verifier_unavailable", "formal reward bridge returned no valid reward")
         return float(reward)
 
+    def run_repo_patch_test(self, completion: str, spec_raw: str) -> float:
+        """Scores a sampled repository-patch completion inside a fresh isolated temporary fork.
+
+        Verifies and materializes either the immutable Golden Snapshot manifest (``spec['snapshot']``)
+        or explicit inline baseline files (``spec['files']``) into a fresh working copy, applies
+        ``=== FILE: <relpath> === ... === END FILE ===`` edits strictly inside the temp fork,
+        compares final edited file bytes against the original baseline digests to require a real
+        net change with zero rejected/traversal paths, and executes the allowlisted
+        ``verificationCommand`` with a stripped secret-free environment and timeout.
+
+        Broken, tampered, or missing snapshot fixtures fail closed with ``WorkerError`` instead of
+        silently becoming zero-reward learning signals. Plain text answers, failing edits, path-escape
+        attempts, and net-unchanged submissions score 0.0.
+        """
+        import hashlib  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        spec = _validate_repo_patch_spec(spec_raw, 1, verify_snapshot_disk=False)
+        cmd: List[str] = [str(c) for c in spec["verificationCommand"]]
+        timeout_s = max(1.0, min(30.0, float(spec.get("timeoutMs", 15000)) / 1000.0))
+
+        raw_bin = cmd[0].strip()
+        bin_lower = raw_bin.lower()
+        if bin_lower in ("python", "python3"):
+            resolved_bin = sys.executable
+        else:
+            resolved_bin = shutil.which(raw_bin) or ""
+        if not resolved_bin:
+            raise WorkerError("verifier_unavailable", f"repo-patch-test runner {raw_bin!r} is unavailable")
+
+        fork_dir = tempfile.mkdtemp(prefix="forge-grpo-repo-")
+        try:
+            fork_real = os.path.realpath(fork_dir)
+            baseline_bytes: Dict[str, bytes] = {}
+            if spec.get("snapshot") is not None:
+                baseline_bytes = _load_and_verify_repo_patch_snapshot(
+                    spec["snapshot"],
+                    1,
+                    cmd=cmd,
+                    materialize_dir=fork_real,
+                    error_code="verifier_unavailable",
+                )
+            else:
+                files: Dict[str, str] = spec["files"]
+                for rel, content in files.items():
+                    norm_rel = _canonicalize_repo_patch_rel_path(rel)
+                    target_path = os.path.realpath(os.path.join(fork_real, *norm_rel.split("/")))
+                    if os.path.commonpath([fork_real, target_path]) != fork_real or target_path == fork_real:
+                        raise WorkerError("verifier_unavailable", f"repo-patch-test baseline path {rel!r} escaped fork")
+                    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                    raw_bytes = content.encode("utf-8")
+                    with open(target_path, "wb") as fh:
+                        fh.write(raw_bytes)
+                    baseline_bytes[norm_rel] = raw_bytes
+
+            applied_total = 0
+            touched_paths: List[str] = []
+            touched_seen: set[str] = set()
+            for match in REPO_PATCH_FILE_BLOCK_RE.finditer(completion):
+                raw_rel = _canonicalize_repo_patch_rel_path(match.group(1) or "")
+                body = match.group(2) or ""
+                if not _is_safe_repo_patch_rel_path(raw_rel):
+                    return 0.0
+                parts = raw_rel.split("/")
+                cursor = fork_real
+                for part in parts:
+                    cursor = os.path.join(cursor, part)
+                    if os.path.islink(cursor):
+                        return 0.0
+                target_path = os.path.realpath(os.path.join(fork_real, *parts))
+                if os.path.commonpath([fork_real, target_path]) != fork_real or target_path == fork_real:
+                    return 0.0
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                with open(target_path, "wb") as fh:
+                    fh.write(body.encode("utf-8"))
+                applied_total += 1
+                if raw_rel not in touched_seen:
+                    touched_seen.add(raw_rel)
+                    touched_paths.append(raw_rel)
+
+            # Compare FINAL edited bytes against the original snapshot files to require a real net change!
+            net_changed = 0
+            for rel in touched_paths:
+                target_path = os.path.realpath(os.path.join(fork_real, *rel.split("/")))
+                if os.path.isfile(target_path):
+                    with open(target_path, "rb") as fh:
+                        final_bytes = fh.read()
+                    if _is_meaningful_net_change(baseline_bytes.get(rel), final_bytes):
+                        net_changed += 1
+
+            # Plain text, missing FILE blocks, or zero-net-change submissions must never score > 0!
+            if applied_total == 0 or net_changed == 0:
+                return 0.0
+
+            safe_env: Dict[str, str] = {"CI": "1"}
+            for key in ("PATH", "Path", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "SystemRoot", "COMSPEC", "ComSpec", "LANG"):
+                val = os.environ.get(key)
+                if val is not None:
+                    safe_env[key] = val
+
+            popen_kw: Dict[str, Any] = {
+                "cwd": fork_real,
+                "env": safe_env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+            }
+            if os.name == "posix":
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen([resolved_bin] + cmd[1:], **popen_kw)  # noqa: S603
+            try:
+                proc.communicate(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                else:
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+                return 0.0
+            return 1.0 if proc.returncode == 0 else 0.0
+        except WorkerError:
+            raise
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0.0
+        finally:
+            shutil.rmtree(fork_dir, ignore_errors=True)
+
     def score(self, verifier_id: str, completion: Any, assertions: List[str]) -> float:
         text = completion_text(completion)
         if not isinstance(assertions, list) or len(assertions) != 1 or not isinstance(assertions[0], str):
@@ -2135,6 +2592,8 @@ class VerifierRuntime:
             return self.run_smt_unsat(text, arg)
         if verifier_id == "formal-invariant":
             return self.run_formal_invariant(text, arg)
+        if verifier_id == "repo-patch-test":
+            return self.run_repo_patch_test(text, arg)
         raise WorkerError("dataset_error", f"unknown GRPO verifier {verifier_id!r}")
 
 

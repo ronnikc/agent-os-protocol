@@ -818,62 +818,143 @@ function renderSection(m) {
       }
       if (actSub === 'shootout-arena') {
         const sd = m.shootoutData;
+        const loadFailed = sd === null;
         const runs = Array.isArray(sd?.runs) ? sd.runs : [];
         const hostedProviders = Array.isArray(sd?.authorizedHostedProviders) ? sd.authorizedHostedProviders : [];
+        const canRun = Boolean(grants.canManageTeam);
         return `
-          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p43-subtabs" role="group" aria-label="Governance activity views">${actTabs}</div>
           <div class="p39-hosted-banner" data-testid="hosted-shootout-arena">
             <div>
               <h2>Multi-Model &amp; Agent Shootout Arena</h2>
-              <p>Compare 2–6 contenders on the exact same pinned SHA with explicit model-only vs full-harness separation, explicit paid &amp; private-code consent, and deliberate Review &amp; Adopt (never auto-merged).</p>
+              <p>Compare 2–6 Hosted BYOK contenders on the exact same pinned commit SHA with server-enforced billing &amp; visibility policies, Security Lab screening, and deliberate Review &amp; Adopt (never auto-merged).</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${canRun ? button('new-shootout', 'Launch Shootout Run', true) : ''}
             </div>
           </div>
           <aside class="p39-hosted-notice is-warn" role="note">
-            <span><strong>Desktop-only CLI/ACP boundary:</strong> ${esc(sd?.desktopOnlyNotice || 'Antigravity (agy/ACP), Claude CLI, Codex CLI, and Gemini CLI execute strictly on Desktop with local entitlements and never transfer credentials to Hosted servers.')}</span>
+            <span><strong>Desktop-only local/CLI boundary:</strong> ${esc(sd?.desktopOnlyNotice || 'Antigravity (agy/ACP), Claude CLI, Codex CLI, Gemini CLI, and local Ollama/LM Studio/llama.cpp run strictly on Desktop with local entitlements and never execute on Hosted servers.')}</span>
           </aside>
+          ${loadFailed ? '<aside class="p39-hosted-notice is-warn" role="alert"><span>Could not load Hosted Shootout Arena data (sign in as an active workspace member or click Refresh).</span></aside>' : ''}
           <div class="p39-kpi-grid">
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Hosted Providers</span><span class="p39-kpi-value">${esc(String(hostedProviders.length))}</span><span class="p39-kpi-sub">Meta Muse, Grok, Claude, OpenAI, Gemini &amp; Local</span></div>
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Shootouts</span><span class="p39-kpi-value">${esc(String(runs.length))}</span><span class="p39-kpi-sub">Zero auto-merge</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Hosted Providers</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(hostedProviders.length))}</span><span class="p39-kpi-sub">Meta Muse, Grok, Claude, OpenAI &amp; Gemini</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Recorded Shootouts</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(runs.length))}</span><span class="p39-kpi-sub">Zero auto-merge · digest-bound adopt</span></div>
           </div>
           ${runs.length
             ? runs
-                .map(
-                  (r) => `<article class="p39-card">
+                .map((r) => {
+                  const contenders = Array.isArray(r.contenders) ? r.contenders : [];
+                  const statusTone = r.adopted
+                    ? 'p39-pill-ok'
+                    : r.runStatus === 'completed'
+                      ? 'p39-pill-info'
+                      : 'p39-pill-warn';
+                  const statusLabel = r.adopted
+                    ? `✓ Adopted: ${r.adopted.contenderId} (${String(r.adopted.adoptedCommitSha || '').slice(0, 8)})`
+                    : `Status: ${r.runStatus || 'completed'} · autoMerged=false`;
+                  return `<article class="p39-card" data-testid="hosted-shootout-run">
                     <div class="p39-hosted-banner">
                       <h3>${esc(r.title)} · ${esc(String(r.repoSha || '').slice(0, 12))}</h3>
                       <div class="p39-hosted-actions">
-                        ${badge(r.adopted ? `Adopted: ${r.adopted.contenderId}` : 'Review Pending · autoMerged=false', r.adopted ? 'p39-pill-ok' : 'p39-pill-info')}
+                        ${badge(statusLabel, statusTone)}
+                        ${r.mixedExecutionModesWarning ? badge('⚠ Mixed Modes Warning', 'p39-pill-warn') : ''}
                       </div>
                     </div>
-                    <p class="p39-mono">${esc(String((r.contenders || []).length))} contenders · modes: ${esc((r.executionModesPresent || []).join(', '))} · visibility: ${esc(r.repositoryVisibility || 'private')}</p>
-                  </article>`,
-                )
+                    <p class="p39-mono">${esc(String(contenders.length))} contenders · modes: ${esc((r.executionModesPresent || []).join(', '))} · visibility: ${esc(r.repositoryVisibility || 'private')}${r.repositoryName ? ` · repo: ${esc(r.repositoryName)}` : ''}</p>
+                    <div class="p39-list">
+                      ${contenders
+                        .map((c) => {
+                          const canAdopt = Boolean(
+                            canRun && !r.adopted && c.status === 'completed' && c.adoptable && c.securityLabStatus === 'passed' && c.patchDigestSha256,
+                          );
+                          const cTone =
+                            c.status === 'completed' && c.adoptable
+                              ? 'p39-pill-ok'
+                              : c.status === 'failed'
+                                ? 'p39-pill-danger'
+                                : c.status === 'unavailable' || c.status === 'blocked' || c.status === 'budget-blocked'
+                                  ? 'p39-pill-warn'
+                                  : 'p39-pill-info';
+                          const costLabel = c.costStatus === 'unavailable' || c.costAmountUsd === null ? 'Cost: unavailable' : `$${Number(c.costAmountUsd).toFixed(4)} (${c.costStatus})`;
+                          return `<div class="p39-card">
+                            <div class="p39-hosted-banner">
+                              <strong>${esc(c.label || c.contenderId)} (${esc(c.provider)}/${esc(c.model)})</strong>
+                              <div class="p39-hosted-actions">
+                                ${badge(`${c.status} · ${c.executionMode}`, cTone)}
+                                ${badge(`SecLab: ${c.securityLabStatus}`, c.securityLabStatus === 'passed' ? 'p39-pill-ok' : 'p39-pill-warn')}
+                                ${canAdopt ? button('adopt-shootout', 'Review & Adopt', true, `data-run-id="${esc(r.runId)}" data-contender-id="${esc(c.contenderId)}" data-patch-digest="${esc(c.patchDigestSha256)}"`) : ''}
+                              </div>
+                            </div>
+                            <p class="p39-mono">Tests: ${esc(String(c.passedCount))}/${esc(String(c.totalCount))} (${esc(String(c.passRate))}%) · ${esc(costLabel)} · Files: ${esc(String(c.filesChanged))} (+${esc(String(c.linesAdded))}/-${esc(String(c.linesRemoved))}) · Digest: ${esc(c.patchDigestSha256 ? c.patchDigestSha256.slice(0, 12) : 'none')}</p>
+                            ${c.error ? `<p class="p39-mono">⚠ ${esc(c.error)}</p>` : c.summary ? `<p>${esc(String(c.summary).slice(0, 240))}</p>` : ''}
+                          </div>`;
+                        })
+                        .join('')}
+                    </div>
+                  </article>`;
+                })
                 .join('')
-            : '<p class="p39-empty">No Shootout Arena runs recorded for this workspace yet.</p>'}
+            : '<p class="p39-empty">No Shootout Arena runs recorded for this workspace yet. Launch a 2–6 contender shootout above.</p>'}
         `;
       }
       if (actSub === 'harness-migrate') {
         const ms = m.migrateStatus;
-        const files = Array.isArray(ms?.files) ? ms.files : [];
+        const loadFailed = ms === null;
+        const importedSkills = Array.isArray(ms?.importedSkills) ? ms.importedSkills : [];
+        const importedDrafts = Array.isArray(ms?.importedDrafts) ? ms.importedDrafts : [];
+        const importedMemories = Array.isArray(ms?.importedMemories) ? ms.importedMemories : [];
+        const pendingMcps = Array.isArray(ms?.pendingMcpServers) ? ms.pendingMcpServers : [];
         const backups = Array.isArray(ms?.backups) ? ms.backups : [];
+        const canApply = Boolean(grants.canManageTeam);
         return `
-          <div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>
+          <div class="p43-subtabs" role="group" aria-label="Governance activity views">${actTabs}</div>
           <div class="p39-hosted-banner" data-testid="hosted-harness-migrate">
             <div>
               <h2>One-Click Harness Migration (Authorized Repository)</h2>
-              <p>Preview and import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP JSON manifests, and custom skills/commands with diff approval and transactional rollback.</p>
+              <p>Scan your workspace's connected GitHub repository at a pinned commit SHA and import CLAUDE.md, .claude/, .cursor/rules, .cursorrules, AGENTS.md, copilot-instructions.md, GEMINI.md, MCP manifests, and custom skills/commands directly into Hosted Draft Skills, Roster Drafts, Workspace Memories, and Pending-Review MCP Servers.</p>
+            </div>
+            <div class="p39-hosted-actions">
+              ${button('preview-hosted-migrate', 'Preview Authorized Repo', true)}
             </div>
           </div>
           <aside class="p39-hosted-notice is-warn" role="note">
-            <span><strong>Safety exclusions:</strong> API keys, tokens, env secrets, and cookies are strictly excluded; imported MCP servers and commands are never auto-executed; third-party subscriptions do not transfer as entitlements.</span>
+            <span><strong>Safety exclusions:</strong> Caller-supplied file arrays are refused; API keys, separated CLI credential args, URL credentials, env secrets, and cookies are strictly excluded/omitted fail-closed; imported MCP servers and commands remain disabled until human review; third-party subscriptions never transfer.</span>
           </aside>
+          ${loadFailed
+            ? '<aside class="p39-hosted-notice is-warn" role="alert"><span>Could not load Hosted Harness Migration status (sign in as an active workspace member or click Refresh).</span></aside>'
+            : ms?.repoConnected === false
+              ? '<aside class="p39-hosted-notice is-warn" role="note"><span><strong>Repository required:</strong> Connect an authorized GitHub repository in Integrations before running Hosted harness migration.</span></aside>'
+              : ''}
           <div class="p39-kpi-grid">
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Migrated Files</span><span class="p39-kpi-value">${esc(String(files.length))}</span><span class="p39-kpi-sub">autoExecuted=false</span></div>
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Rollback Backups</span><span class="p39-kpi-value">${esc(String(backups.length))}</span><span class="p39-kpi-sub">Transactional restore ready</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Draft Skills</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(importedSkills.length))}</span><span class="p39-kpi-sub">status=draft in /skills</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Roster Drafts</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(importedDrafts.length))}</span><span class="p39-kpi-sub">Agents &amp; disabled cmds</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Workspace Memories</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(importedMemories.length))}</span><span class="p39-kpi-sub">Instructions &amp; rules</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Pending MCP Servers</span><span class="p39-kpi-value">${esc(loadFailed ? '—' : String(pendingMcps.length))}</span><span class="p39-kpi-sub">enabled=false · reviewRequired</span></div>
           </div>
-          ${files.length
-            ? `<article class="p39-card"><h3>Imported Workspace Files</h3><p class="p39-mono">${files.map((f) => esc(f)).join(' · ')}</p></article>`
-            : '<p class="p39-empty">No migrated harness files stored in this workspace yet. Preview via POST .../migrate/preview or run agent-os migrate locally.</p>'}
+          ${importedSkills.length || importedDrafts.length || importedMemories.length
+            ? `<article class="p39-card">
+                <h3>Imported Workflow Records</h3>
+                ${importedSkills.length ? `<p class="p39-mono"><strong>Draft Skills:</strong> ${importedSkills.map((s) => `${esc(s.slug)} (${esc(s.status)})`).join(' · ')}</p>` : ''}
+                ${importedDrafts.length ? `<p class="p39-mono"><strong>Roster Drafts:</strong> ${importedDrafts.map((d) => `${esc(d.slug)} (${esc(d.status)})`).join(' · ')}</p>` : ''}
+                ${importedMemories.length ? `<p class="p39-mono"><strong>Workspace Memories:</strong> ${importedMemories.map((mem) => esc(mem.title)).join(' · ')}</p>` : ''}
+              </article>`
+            : ''}
+          ${pendingMcps.length
+            ? `<article class="p39-card"><h3>Disabled Pending-Review MCP Servers</h3><p class="p39-mono">${pendingMcps.map((s) => `${esc(s.name)} (${esc(s.transport)}, env=${esc((s.requiredEnvVarNames || []).join(',') || 'none')})`).join(' · ')}</p></article>`
+            : ''}
+          ${backups.length
+            ? `<article class="p39-card"><h3>Transactional Migration Backups &amp; Intervening-Edit-Protected Rollback</h3>
+                ${backups
+                  .map(
+                    (b) => `<div class="p39-hosted-banner">
+                      <span class="p39-mono">${esc(b.backupId)} · ${esc(b.sourceRepo || '')}@${esc(String(b.sourceRevisionSha || '').slice(0, 10))} · skills=${esc(String((b.createdSkillIds || []).length))}, drafts=${esc(String((b.createdDraftIds || []).length))}, mem=${esc(String((b.createdMemoryIds || []).length))}, mcp=${esc(String((b.createdMcpServerNames || []).length))} · ${esc(b.rolledBackAt ? `rolled back ${b.rolledBackAt}` : 'active')}</span>
+                      ${canApply && !b.rolledBackAt ? button('rollback-hosted-migrate', 'Rollback', false, `data-backup-id="${esc(b.backupId)}"`) : ''}
+                    </div>`,
+                  )
+                  .join('')}
+              </article>`
+            : '<p class="p39-empty">No authorized repository harness migrations applied yet. Click "Preview Authorized Repo" to inspect a pinned commit snapshot.</p>'}
         `;
       }
       return `${actTabs.includes('security-lab') ? `<div class="p43-subtabs" role="tablist" aria-label="Governance activity views">${actTabs}</div>` : ''}<h2>Team activity</h2><p>Latest workspace events with secret-scrubbed technical details.</p>${list}`;
@@ -1487,6 +1568,272 @@ export async function initHostedRolePanelShell(readSession) {
       )
         .then((res) => refresh(`Chaos preset "${presetId}" verified truthful state: ${res?.result?.observedState || 'ok'}.`))
         .catch((err) => refresh(err.serverError || 'Could not execute chaos preset.'));
+      return;
+    }
+    if (model && action === 'new-shootout') {
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'new-shootout-title');
+      const provList = Array.isArray(model.shootoutData?.authorizedHostedProviders) && model.shootoutData.authorizedHostedProviders.length
+        ? model.shootoutData.authorizedHostedProviders
+        : ['meta-muse-compatible', 'xai-compatible', 'anthropic', 'openai', 'google-gemini'];
+      const optHtml = (sel) => provList.map((p) => `<option value="${esc(p)}"${p === sel ? ' selected' : ''}>${esc(p)}</option>`).join('');
+      dialog.innerHTML = `<form>
+        <h2 id="new-shootout-title">Launch Hosted Shootout Arena (2–6 Contenders)</h2>
+        <p>Browse-Only $0 default: paid usage and external code sharing start UNCHECKED and require explicit opt-in. Unconfigured providers report honest unavailable status with zero fabricated metrics.</p>
+        <label>Shootout Title<input name="title" required maxlength="160" value="Fix target unit test cleanly"></label>
+        <label>Task Prompt<textarea name="prompt" rows="3" required>Fix the reported issue cleanly without leaking credentials.</textarea></label>
+        <label>Pinned Commit SHA (leave blank to use connected GitHub repo HEAD)<input name="repoSha" placeholder="Optional 40-char commit SHA" value=""></label>
+        <label>Contender A Provider<select name="providerA">${optHtml(provList[0] || 'meta-muse-compatible')}</select></label>
+        <label>Contender A Model<input name="modelA" required value="muse-spark-1.3"></label>
+        <label>Contender A Execution Mode<select name="modeA"><option value="model-only" selected>model-only</option><option value="full-harness">full-harness</option></select></label>
+        <label>Contender B Provider<select name="providerB">${optHtml(provList[1] || 'xai-compatible')}</select></label>
+        <label>Contender B Model<input name="modelB" required value="grok-4"></label>
+        <label>Contender B Execution Mode<select name="modeB"><option value="model-only" selected>model-only</option><option value="full-harness">full-harness</option></select></label>
+        <label>Max Total Budget (USD · Browse Only = 0.00)<input name="maxTotalBudgetUsd" type="number" step="0.01" min="0" value="0.00"></label>
+        <label class="p43-checkbox-label"><input type="checkbox" name="paidUsageApproved"> I explicitly approve paid/metered provider usage within the USD ceiling above</label>
+        <label class="p43-checkbox-label"><input type="checkbox" name="externalCodeSharingApproved"> I explicitly approve sending private workspace code to the selected external providers</label>
+        <p role="alert" data-err></p>
+        <div class="p39-hosted-actions">
+          <button type="submit" class="p39-btn-primary" data-submit>Run Shootout</button>
+          <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
+        </div>
+      </form>`;
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      const submitBtn = form.querySelector('[data-submit]');
+      form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (btn.isConnected) btn.focus();
+      });
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (submitBtn.disabled) return;
+        errEl.textContent = '';
+        submitBtn.disabled = true;
+        const fd = new FormData(form);
+        const pA = String(fd.get('providerA') || 'meta-muse-compatible');
+        const mA = String(fd.get('modelA') || 'muse-spark-1.3').trim();
+        const modeA = String(fd.get('modeA') || 'model-only');
+        const pB = String(fd.get('providerB') || 'xai-compatible');
+        const mB = String(fd.get('modelB') || 'grok-4').trim();
+        const modeB = String(fd.get('modeB') || 'model-only');
+        const maxBudget = Number(fd.get('maxTotalBudgetUsd') || 0);
+        try {
+          const res = await request(model.base + 'shootout/runs', model.session, AbortSignal.timeout(45000), {
+            title: String(fd.get('title') || '').trim(),
+            prompt: String(fd.get('prompt') || '').trim(),
+            repoSha: String(fd.get('repoSha') || '').trim() || undefined,
+            contenders: [
+              { contenderId: 'contender-a', label: `${pA} / ${mA}`, provider: pA, model: mA, executionMode: modeA, estimatedMaxCostUsd: 0.05 },
+              { contenderId: 'contender-b', label: `${pB} / ${mB}`, provider: pB, model: mB, executionMode: modeB, estimatedMaxCostUsd: 0.05 },
+            ],
+            consent: {
+              paidUsageApproved: fd.get('paidUsageApproved') === 'on',
+              externalCodeSharingApproved: fd.get('externalCodeSharingApproved') === 'on',
+              maxTotalBudgetUsd: maxBudget,
+              localOnly: false,
+            },
+          }, 'POST');
+          dialog.close();
+          void refresh(`Shootout ${res?.run?.runId || ''} finished (status: ${res?.run?.runStatus || 'recorded'}).`);
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Shootout run failed.';
+          submitBtn.disabled = false;
+        }
+      });
+      dialog.showModal();
+      return;
+    }
+    if (model && action === 'adopt-shootout') {
+      const runId = btn.getAttribute('data-run-id') || '';
+      const contenderId = btn.getAttribute('data-contender-id') || '';
+      const patchDigest = btn.getAttribute('data-patch-digest') || '';
+      const runObj = (model.shootoutData?.runs || []).find((r) => r.runId === runId);
+      const contenderObj = (runObj?.contenders || []).find((c) => c.contenderId === contenderId);
+      const patchFiles = Array.isArray(contenderObj?.patchFiles) ? contenderObj.patchFiles : [];
+      const diffHtml = patchFiles.length
+        ? `<details open><summary>Review Complete Patch Files (${esc(String(patchFiles.length))})</summary>${patchFiles
+            .map((pf) => `<div class="p39-card"><strong class="p39-mono">${esc(pf.path)}</strong><pre class="p39-mono" style="max-height:24rem;overflow:auto">${esc(String(pf.content || ''))}</pre></div>`)
+            .join('')}</details>`
+        : '<p class="p39-mono">No inline file preview attached.</p>';
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'adopt-shootout-title');
+      dialog.innerHTML = `<form>
+        <h2 id="adopt-shootout-title">Review &amp; Adopt Contender Patch</h2>
+        <p class="p39-mono">Run: ${esc(runId)} · Contender: ${esc(contenderId)}<br>Patch SHA-256: ${esc(patchDigest)}</p>
+        ${diffHtml}
+        <label>Target Review Branch (protected branches like main/master/default are forbidden)<input name="targetBranch" required value="shootout/${esc(contenderId)}-review"></label>
+        <label class="p43-checkbox-label"><input type="checkbox" name="explicitHumanApproval" required> I reviewed this diff and explicitly approve creating a non-protected review branch commit (autoMerged=false).</label>
+        <p role="alert" data-err></p>
+        <div class="p39-hosted-actions">
+          <button type="submit" class="p39-btn-primary" data-submit>Approve &amp; Create Review Branch</button>
+          <button type="button" class="p39-btn-secondary" data-cancel>Cancel</button>
+        </div>
+      </form>`;
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      const submitBtn = form.querySelector('[data-submit]');
+      form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (btn.isConnected) btn.focus();
+      });
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (submitBtn.disabled) return;
+        errEl.textContent = '';
+        submitBtn.disabled = true;
+        const fd = new FormData(form);
+        try {
+          const res = await request(`${model.base}shootout/runs/${encodeURIComponent(runId)}/adopt`, model.session, AbortSignal.timeout(25000), {
+            contenderId,
+            expectedPatchDigestSha256: patchDigest,
+            targetBranch: String(fd.get('targetBranch') || '').trim(),
+            explicitHumanApproval: fd.get('explicitHumanApproval') === 'on',
+          }, 'POST');
+          dialog.close();
+          void refresh(`Adopted contender ${contenderId} onto branch ${res?.adoption?.targetBranch || ''} (commit ${String(res?.adoption?.adoptedCommitSha || '').slice(0, 10)}).`);
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Patch adoption failed.';
+          submitBtn.disabled = false;
+        }
+      });
+      dialog.showModal();
+      return;
+    }
+    if (model && action === 'preview-hosted-migrate') {
+      const canApplyHosted = Boolean(model.grants?.canManageTeam);
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'hosted-mig-title');
+      dialog.innerHTML = `<form>
+        <h2 id="hosted-mig-title">Preview &amp; Apply Authorized Repository Harness Migration</h2>
+        <p>Scans only the connected authorized GitHub repository pinned to an immutable 40-char commit SHA. Secrets and unsafe CLI/URL credentials are excluded fail-closed.</p>
+        <label>Git Branch or Commit SHA (leave blank for connected default branch)<input name="ref" placeholder="main or 40-char commit SHA"></label>
+        <label>Conflict Policy
+          <select name="conflictPolicy">
+            <option value="skip" selected>Skip existing targets</option>
+            <option value="fail-on-conflict">Fail closed on conflict</option>
+          </select>
+        </label>
+        <div class="p39-hosted-actions">
+          <button type="button" class="p39-btn-secondary" data-run-preview>Scan Connected Repo &amp; Preview Diff</button>
+        </div>
+        <div data-preview-box class="p39-card" hidden></div>
+        ${canApplyHosted
+          ? '<label class="p43-checkbox-label" data-approve-wrap hidden><input type="checkbox" name="explicitApproval"> I reviewed the pinned commit diff above and explicitly approve importing into Draft Skills, Roster Drafts, Workspace Memories, and Disabled MCP Servers.</label>'
+          : '<p class="p39-mono" data-readonly-note hidden>Read-only preview: only workspace owners or admins can apply migrations.</p>'}
+        <p role="alert" data-err></p>
+        <div class="p39-hosted-actions">
+          ${canApplyHosted ? '<button type="submit" class="p39-btn-primary" data-apply-btn disabled>Apply Approved Migration</button>' : ''}
+          <button type="button" class="p39-btn-secondary" data-cancel>Close</button>
+        </div>
+      </form>`;
+      root.append(dialog);
+      const form = dialog.querySelector('form');
+      const errEl = form.querySelector('[data-err]');
+      const previewBox = form.querySelector('[data-preview-box]');
+      const approveWrap = form.querySelector('[data-approve-wrap]');
+      const approveChk = form.querySelector('[name="explicitApproval"]');
+      const readonlyNote = form.querySelector('[data-readonly-note]');
+      const applyBtn = form.querySelector('[data-apply-btn]');
+      const previewBtn = form.querySelector('[data-run-preview]');
+      let latestPreview = null;
+      const invalidatePreview = () => {
+        latestPreview = null;
+        previewBox.hidden = true;
+        if (approveWrap) approveWrap.hidden = true;
+        if (approveChk) approveChk.checked = false;
+        if (readonlyNote) readonlyNote.hidden = true;
+        if (applyBtn) applyBtn.disabled = true;
+      };
+      form.querySelector('[name="ref"]').addEventListener('input', invalidatePreview);
+      form.querySelector('[name="conflictPolicy"]').addEventListener('change', invalidatePreview);
+      if (approveChk && applyBtn) {
+        approveChk.addEventListener('change', () => {
+          applyBtn.disabled = !(latestPreview && approveChk.checked);
+        });
+      }
+      form.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (btn.isConnected) btn.focus();
+      });
+      previewBtn.addEventListener('click', async () => {
+        errEl.textContent = '';
+        invalidatePreview();
+        previewBtn.disabled = true;
+        const fd = new FormData(form);
+        try {
+          const res = await request(model.base + 'migrate/preview', model.session, AbortSignal.timeout(30000), {
+            ref: String(fd.get('ref') || '').trim() || undefined,
+            conflictPolicy: String(fd.get('conflictPolicy') || 'skip'),
+          }, 'POST');
+          latestPreview = res;
+          const p = res.preview;
+          const artifacts = Array.isArray(p.artifacts) ? p.artifacts : [];
+          const plannedFiles = Array.isArray(p.plannedFiles) ? p.plannedFiles : [];
+          const mcps = Array.isArray(p.mcpServers) ? p.mcpServers : [];
+          const secrets = Array.isArray(p.excludedSecrets) ? p.excludedSecrets : [];
+          const conflicts = Array.isArray(res.hostedConflicts) ? res.hostedConflicts : [];
+          const oversized = Array.isArray(res.oversizedItems) ? res.oversizedItems : [];
+          previewBox.innerHTML = `<p class="p39-mono"><strong>${esc(res.sourceRepo)}@${esc(String(res.sourceRevisionSha || '').slice(0, 12))}</strong> · Digest: ${esc(String(p.previewDigestSha256 || '').slice(0, 16))}…</p>
+            <p class="p39-mono">Formats: ${esc((p.detectedFormats || []).join(', ') || 'none')} · Artifacts: ${esc(String(artifacts.length))} · MCP (disabled): ${esc(String(mcps.length))} · Conflicts: ${esc(String(conflicts.length))} · Oversized: ${esc(String(oversized.length))} · Secrets excluded: ${esc(String(secrets.length))}</p>
+            ${oversized.length ? `<div class="p39-card" role="alert"><strong class="p39-mono">Size Rejection (${esc(String(oversized.length))} artifact(s) exceed Hosted limits — apply blocked to avoid silent truncation)</strong><ul class="p39-mono">${oversized.map((o) => `<li>${esc(o.sourcePath)} (${esc(o.format)}): ${esc(String(o.actualChars))} chars &gt; max ${esc(String(o.maxChars))} chars</li>`).join('')}</ul></div>` : ''}
+            ${artifacts.length ? `<details open><summary>Planned Imports (${esc(String(artifacts.length))})</summary><ul class="p39-mono">${artifacts.map((a) => `<li>[${esc(a.format)}] ${esc(a.sourcePath)} → ${esc(a.title)}</li>`).join('')}</ul></details>` : ''}
+            ${plannedFiles.length ? `<details open><summary>Complete Planned File Diffs (${esc(String(plannedFiles.length))})</summary>${plannedFiles.map((pf) => `<div class="p39-card"><strong class="p39-mono">[${esc(pf.kind)}] ${esc(pf.targetRelPath)}</strong>${pf.diffPreview ? `<pre class="p39-mono" style="max-height:20rem;overflow:auto">${esc(pf.diffPreview)}</pre>` : ''}</div>`).join('')}</details>` : ''}
+            ${mcps.length ? `<details><summary>Disabled MCP Servers (${esc(String(mcps.length))})</summary><ul class="p39-mono">${mcps.map((s) => `<li>${esc(s.name)} (${esc(s.transport)}, env=${esc((s.requiredEnvVarNames || []).join(',') || 'none')})</li>`).join('')}</ul></details>` : ''}
+            ${secrets.length ? `<details><summary>Excluded Secret Locations (${esc(String(secrets.length))})</summary><ul class="p39-mono">${secrets.map((s) => `<li>${esc(s.sourcePath)} (${esc(s.fieldOrLine)}): ${esc(s.reason)}</li>`).join('')}</ul></details>` : ''}`;
+          previewBox.hidden = false;
+          if ((artifacts.length > 0 || mcps.length > 0) && oversized.length === 0) {
+            if (approveWrap) approveWrap.hidden = false;
+            if (readonlyNote) readonlyNote.hidden = false;
+          }
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Could not scan authorized repository.';
+        } finally {
+          previewBtn.disabled = false;
+        }
+      });
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (!applyBtn || applyBtn.disabled || !latestPreview?.preview?.previewDigestSha256) return;
+        errEl.textContent = '';
+        const fd = new FormData(form);
+        if (fd.get('explicitApproval') !== 'on') {
+          errEl.textContent = 'Check explicit approval before applying migration.';
+          return;
+        }
+        applyBtn.disabled = true;
+        try {
+          const res = await request(model.base + 'migrate/apply', model.session, AbortSignal.timeout(30000), {
+            explicitApproval: true,
+            approvedPreviewDigestSha256: latestPreview.preview.previewDigestSha256,
+            sourceRevisionSha: latestPreview.sourceRevisionSha,
+            conflictPolicy: String(fd.get('conflictPolicy') || 'skip'),
+          }, 'POST');
+          dialog.close();
+          void refresh(
+            res.idempotentNoOp
+              ? 'Hosted harness migration is already up to date (idempotent no-op).'
+              : `Applied migration ${res.backupId}: ${(res.createdSkillIds || []).length} skill(s), ${(res.createdDraftIds || []).length} draft(s), ${(res.createdMemoryIds || []).length} memory entry(s), ${(res.createdMcpServerNames || []).length} disabled MCP server(s).`,
+          );
+        } catch (err) {
+          errEl.textContent = err.serverError || err.message || 'Hosted migration apply failed.';
+          applyBtn.disabled = !(latestPreview && approveChk?.checked);
+        }
+      });
+      dialog.showModal();
+      return;
+    }
+    if (model && action === 'rollback-hosted-migrate') {
+      const backupId = btn.getAttribute('data-backup-id') || '';
+      btn.disabled = true;
+      void request(model.base + 'migrate/rollback', model.session, AbortSignal.timeout(20000), { backupId }, 'POST')
+        .then(() => refresh(`Rolled back Hosted migration backup ${backupId}.`))
+        .catch((err) => refresh(err.serverError || err.message || 'Hosted migration rollback failed.'));
       return;
     }
     if (model && action === 'new-phase') {
