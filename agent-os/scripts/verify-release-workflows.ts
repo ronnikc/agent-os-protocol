@@ -749,7 +749,7 @@ async function main() {
     await check('the release passes its secrets to the desktop build and reports missing signing keys', () => {
       const preflight = rel.jobs.plan.steps?.find(s => s.name === 'Check required desktop signing inputs before publication');
       assert.ok(preflight?.run && preflight.env, 'Check signing requirements before any publishing job');
-      assert.match(String(preflight.if), /steps\.plan\.outputs\.publish == 'true' && vars\.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true'/);
+      assert.match(String(preflight.if), /steps\.plan\.outputs\.publish == 'true' && \(?vars\.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true'/);
       for (const id of ['publish-sdks', 'publish-python', 'publish-rust', 'desktop']) {
         assert.ok([rel.jobs[id].needs].flat().includes('plan'));
       }
@@ -956,6 +956,191 @@ async function main() {
       for (const [tag, sha] of [['v5.1.0', '397dc287044d37fee1d14698de29533ff964ee53'], ['v5.2.0', '8989888e52389ba9987630cc3f04a2fc48b4e71c'], ['v5.3.0', '9bfc7ce763b360408c36950793fe6175327afe79']]) {
         const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' });
         if (r.status === 0) assert.equal(r.stdout.trim(), sha, `${tag} resolves to ${r.stdout.trim()}`);
+      }
+    });
+
+    // ===========================================================================================
+    // 5. Phase 47 (E47-07) — Pluggable Windows Authenticode & macOS Developer ID Release Hardening
+    // ===========================================================================================
+    await check('E47-07: signing preflight enforces Windows Authenticode + macOS before any registry publish', () => {
+      const preflight = rel.jobs.plan.steps?.find((s) => s.name === 'Check required desktop signing inputs before publication');
+      assert.ok(preflight?.env && preflight.run, 'signing preflight step missing');
+      assert.ok(String(preflight.if ?? '').includes('AGENT_OS_REQUIRE_WINDOWS_SIGNING'), 'preflight must honor AGENT_OS_REQUIRE_WINDOWS_SIGNING as well as AGENT_OS_REQUIRE_RELEASE_SIGNING');
+      assert.ok('HAS_WINDOWS_SIGNING' in preflight.env, 'preflight must check HAS_WINDOWS_SIGNING');
+      assert.ok(String(preflight.env.HAS_WINDOWS_SIGNING).includes('publisher-cert-signtool'), 'must support publisher-cert-signtool');
+      assert.ok(String(preflight.env.HAS_WINDOWS_SIGNING).includes('custom-signtool'), 'must support custom-signtool');
+      assert.ok(String(preflight.env.HAS_WINDOWS_SIGNING).includes('WINDOWS_CUSTOM_SIGN_ARGV_JSON'), 'must support safe JSON argv custom signer');
+      assert.ok(String(preflight.env.HAS_NOTARIZATION).includes('APPLE_API_KEY'), 'must support App Store Connect API Key notarization');
+      assert.ok(!String(preflight.env.HAS_WINDOWS_SIGNING).toLowerCase().includes('signpath'), 'SignPath Foundation was declined and must not be wired');
+      assert.ok(preflight.run.includes('$HAS_WINDOWS_SIGNING'), 'preflight run must enforce $HAS_WINDOWS_SIGNING');
+      // verify-publication downloads and verifies non-empty SHA256SUMS.txt (>= 6 installers) against published installers
+      const gateRuns = (rel.jobs['verify-publication'].steps ?? []).map((s) => s.run ?? '').join('\n');
+      assert.ok(gateRuns.includes('sha256sum -c SHA256SUMS.txt'), 'verify-publication must verify downloaded installer hashes against SHA256SUMS.txt');
+      assert.ok(gateRuns.includes('LINE_COUNT'), 'verify-publication must reject empty/incomplete SHA256SUMS.txt');
+    });
+
+    await check('E47-07: release-desktop.yml signs owned PE/Mach-O + DMG, isolates dry_run secrets & verifies before SHA256SUMS/SBOM/SLSA', () => {
+      const winScript = join(REPO_ROOT, 'scripts', 'release', 'sign-windows-authenticode.ps1');
+      const macScript = join(REPO_ROOT, 'scripts', 'release', 'verify-macos-signing.sh');
+      const entitlementsPlist = join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'entitlements.plist');
+      const tauriConf = JSON.parse(readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')) as {
+        bundle?: { macOS?: { entitlements?: string } };
+      };
+      assert.ok(existsSync(winScript), 'scripts/release/sign-windows-authenticode.ps1 missing');
+      assert.ok(existsSync(macScript), 'scripts/release/verify-macos-signing.sh missing');
+      assert.ok(existsSync(entitlementsPlist), 'apps/desktop/src-tauri/entitlements.plist missing');
+      assert.equal(tauriConf.bundle?.macOS?.entitlements, 'entitlements.plist', 'tauri.conf.json must reference entitlements.plist');
+
+      const winSrc = readFileSync(winScript, 'utf8');
+      assert.ok(winSrc.includes('PositionalBinding = $false'), 'Windows signer must disable positional binding');
+      assert.ok(!/&\s*cmd(?:\.exe)?\b/i.test(winSrc), 'Windows signer must NEVER execute custom commands via cmd.exe');
+      assert.ok(winSrc.includes('verify /pa /all /v /tw'), 'Windows signer must run signtool verify /pa /all /v /tw');
+      assert.ok(winSrc.includes('Get-AuthenticodeSignature'), 'Windows signer must verify Get-AuthenticodeSignature Status == Valid');
+      assert.ok(winSrc.includes("'/fd', 'SHA256', '/td', 'SHA256', '/tr'"), 'Windows signer must use RFC 3161 SHA-256 timestamping');
+      assert.ok(winSrc.includes('AGENT_OS_REQUIRE_RELEASE_SIGNING'), 'Windows signer must honor AGENT_OS_REQUIRE_RELEASE_SIGNING');
+
+      const macSrc = readFileSync(macScript, 'utf8');
+      assert.ok(macSrc.includes('codesign --verify --deep --strict --verbose=2'), 'macOS verifier must run codesign --verify --deep --strict');
+      assert.ok(macSrc.includes('Authority=Developer ID Application:'), 'macOS verifier must assert Developer ID Application authority');
+      assert.ok(macSrc.includes('EMBEDDED_MACHO_OK'), 'macOS verifier must inspect every embedded Mach-O binary');
+      assert.ok(macSrc.includes('xcrun stapler validate'), 'macOS verifier must run xcrun stapler validate');
+      assert.ok(macSrc.includes('spctl --assess'), 'macOS verifier must run spctl --assess');
+      assert.ok(macSrc.includes('JSON.stringify(doc'), 'macOS verifier must serialize JSON safely via JSON.stringify');
+
+      const buildSteps = desktop.jobs['build-installers'].steps ?? [];
+      const buildStep = buildSteps.find((s) => String(s.name ?? '').startsWith('Build Tauri v2 installers'));
+      assert.ok(buildStep?.env && buildStep.run, 'Build Tauri v2 installers step missing');
+      // Dry-run secret isolation: APPLE_CERTIFICATE and TAURI_SIGNING_PRIVATE_KEY must be gated on inputs.dry_run == false
+      assert.ok(String(buildStep.env.APPLE_CERTIFICATE ?? '').includes('inputs.dry_run == false'), 'APPLE_CERTIFICATE must be gated on dry_run == false');
+      assert.ok(String(buildStep.env.TAURI_SIGNING_PRIVATE_KEY ?? '').includes('inputs.dry_run == false'), 'TAURI_SIGNING_PRIVATE_KEY must be gated on dry_run == false');
+      assert.ok(String(buildStep.env.WINDOWS_CERT_CSP ?? '').includes('WINDOWS_CERT_CSP'), 'WINDOWS_CERT_CSP must be forwarded');
+      assert.ok(buildStep.run.includes('signCommand'), 'Windows build must wire Tauri v2 bundle.windows.signCommand to sign agent-os-desktop.exe before packaging');
+      assert.ok(buildStep.run.includes('xcrun notarytool submit "$DMG_OUT"') && buildStep.run.includes('xcrun stapler staple "$DMG_OUT"'), 'Signed macOS build must codesign, notarize & staple the outer .dmg');
+
+      const winVerifyStepIdx = buildSteps.findIndex((s) => String(s.name ?? '').includes('Cryptographically verify Windows PE'));
+      const macVerifyIdx = buildSteps.findIndex((s) => String(s.run ?? '').includes('verify-macos-signing.sh'));
+      const collectIdx = buildSteps.findIndex((s) => s.name === 'Collect installer artifacts');
+      assert.ok(winVerifyStepIdx >= 0 && winVerifyStepIdx < collectIdx, 'Windows post-build verification must run BEFORE Collect installer artifacts');
+      const winVerifyRun = String(buildSteps[winVerifyStepIdx].run ?? '');
+      assert.ok(winVerifyRun.includes('& ./scripts/release/sign-windows-authenticode.ps1 @params'), 'Windows verification must call script in-process with splatted @params (avoiding pwsh -File array bug)');
+      assert.ok(winVerifyRun.includes('VerifyOnlyTargets') && winVerifyRun.includes('agent-os-desktop.exe'), 'Windows verification must verify agent-os-desktop.exe + sidecar + MSI + NSIS without re-signing');
+      assert.ok(macVerifyIdx >= 0 && macVerifyIdx < collectIdx, 'macOS verification must run BEFORE Collect installer artifacts');
+
+      const pubSteps = desktop.jobs['publish-manifests'].steps ?? [];
+      const dlReports = pubSteps.find((s) => String(s.with?.pattern ?? '') === 'desktop-signing-report-*');
+      assert.ok(dlReports && dlReports.with?.path === 'signing-reports', 'signing reports must download outside collected-artifacts');
+      const statusIdx = pubSteps.findIndex((s) => s.name === 'Report release signing status');
+      const sumIdx = pubSteps.findIndex((s) => String(s.name).startsWith('Generate SHA256SUMS'));
+      const sbomIdx = pubSteps.findIndex((s) => String(s.name).includes('SBOM'));
+      const slsaIdx = pubSteps.findIndex((s) => String(s.uses ?? '').startsWith('actions/attest-build-provenance'));
+      assert.ok(statusIdx >= 0 && statusIdx < sumIdx && sumIdx < sbomIdx && sbomIdx < slsaIdx, 'Post-signing ordering: verify -> SHA256SUMS/latest.json -> SBOM -> SLSA');
+      const statusRun = String(pubSteps[statusIdx].run ?? '');
+      assert.ok(statusRun.includes('signing-verification-windows-x64.json') && statusRun.includes('signing-verification-macos-arm64.json') && statusRun.includes('signing-verification-macos-x64.json'), 'publish-manifests must assert all 3 expected signing reports');
+      assert.ok(statusRun.includes('r.verified === true'), 'publish-manifests must verify cryptographic report verified===true, not just secret presence');
+      assert.ok(String(pubSteps[sumIdx].env?.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM ?? '').includes('inputs.dry_run == false'), 'latest.json signing key must be gated on inputs.dry_run == false');
+    });
+
+    await check('E47-07: zero signing secrets in ANY PR workflow; Windows multi-target + macOS bash dry-run & fail-closed tests pass', () => {
+      // Audit EVERY pull_request-triggered workflow in .github/workflows/ for zero signing secrets
+      const wfFiles = readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'));
+      const forbiddenSecrets = [
+        'WINDOWS_CERT_PFX_BASE64', 'WINDOWS_CERT_PASSWORD', 'WINDOWS_CUSTOM_SIGN_COMMAND',
+        'WINDOWS_CUSTOM_SIGN_ARGV_JSON', 'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD',
+        'APPLE_APP_PASSWORD', 'APPLE_API_KEY', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM',
+      ];
+      for (const f of wfFiles) {
+        const content = readFileSync(join(WORKFLOWS, f), 'utf8');
+        if (/^\s*pull_request\s*:/m.test(content)) {
+          for (const secretName of forbiddenSecrets) {
+            assert.ok(!content.includes(secretName), `PR-triggered workflow ${f} must NEVER reference signing secret ${secretName}`);
+          }
+        }
+      }
+
+      // Docs reflect SignPath Foundation declined & publisher-cert evaluation without locking a provider
+      const distDoc = readFileSync(join(REPO_ROOT, 'docs', 'phase-5', 'distribution-and-signing.md'), 'utf8');
+      assert.ok(distDoc.includes('SignPath Foundation declined'), 'distribution-and-signing.md must reflect SignPath Foundation declined');
+
+      if (process.platform === 'win32') {
+        const psExe = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], { encoding: 'utf8' }).status === 0 ? 'pwsh' : 'powershell.exe';
+        const winScript = join(REPO_ROOT, 'scripts', 'release', 'sign-windows-authenticode.ps1');
+        const bin1 = join(scratch, 'AgentOS_6.9.0_x64.msi');
+        const bin2 = join(scratch, 'AgentOS_6.9.0_x64-setup.exe');
+        const bin3 = join(scratch, 'agent-os-desktop.exe');
+        const reportJson = join(scratch, 'win-sign-report.json');
+        writeFileSync(bin1, 'MSI-fixture-bytes', 'utf8');
+        writeFileSync(bin2, 'NSIS-fixture-bytes', 'utf8');
+        writeFileSync(bin3, 'PE-desktop-fixture-bytes', 'utf8');
+
+        // 1) Multi-target splatted in-process dry-run (3 binaries) verifies ALL 3 targets without positional misbinding!
+        const psMulti = [
+          `$p = @{ Provider = 'none'; DryRun = $true; VerifyOnlyTargets = @('${bin1.replace(/'/g, "''")}', '${bin2.replace(/'/g, "''")}', '${bin3.replace(/'/g, "''")}'); ReportPath = '${reportJson.replace(/'/g, "''")}' }`,
+          `& '${winScript.replace(/'/g, "''")}' @p`,
+        ].join('; ');
+        const okRun = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMulti], { encoding: 'utf8' });
+        assert.equal(okRun.status, 0, `Multi-target dry-run failed: ${okRun.stderr}`);
+        const parsed = JSON.parse(readFileSync(reportJson, 'utf8'));
+        assert.equal(parsed.mode, 'unsigned');
+        assert.equal(parsed.verified, false);
+        assert.equal(parsed.files.length, 3, `Expected all 3 targets in report, got ${parsed.files.length}`);
+        assert.equal(parsed.timestampUrl, 'http://timestamp.digicert.com', 'TimestampUrl must not be corrupted by target array elements');
+        assert.equal(parsed.expectedPublisher, null, 'ExpectedPublisher must not be corrupted by target array elements');
+        for (const entry of parsed.files) {
+          assert.equal(entry.preSha256, entry.postSha256);
+        }
+
+        // 2) Negative control: -RequireSigning with -Provider none (no -DryRun) MUST fail closed!
+        const failRun = spawnSync(
+          psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winScript, '-Provider', 'none', '-RequireSigning', '-Targets', bin1, '-ReportPath', reportJson],
+          { encoding: 'utf8' },
+        );
+        assert.notEqual(failRun.status, 0, 'RequireSigning with provider=none must fail closed');
+
+        // 3) Negative control: partial missing target glob pattern MUST fail closed (never silently drop *-setup.exe)!
+        const psMissing = [
+          `$p = @{ Provider = 'none'; DryRun = $true; VerifyOnlyTargets = @('${bin1.replace(/'/g, "''")}', '${join(scratch, 'does-not-exist-*.exe').replace(/'/g, "''")}'); ReportPath = '${reportJson.replace(/'/g, "''")}' }`,
+          `& '${winScript.replace(/'/g, "''")}' @p`,
+        ].join('; ');
+        const missingRun = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMissing], { encoding: 'utf8' });
+        assert.notEqual(missingRun.status, 0, 'Missing target glob pattern must fail closed even when other patterns match');
+      }
+
+      // 4) Bash syntax + spaces-in-path fixture verification for verify-macos-signing.sh (runs on Linux/macOS & Windows Git Bash)
+      const bashExe = process.platform === 'win32'
+        ? ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'].find((p) => existsSync(p))
+        : 'bash';
+      if (bashExe) {
+        const macScript = join(REPO_ROOT, 'scripts', 'release', 'verify-macos-signing.sh');
+        const syntax = spawnSync(bashExe, ['-n', macScript], { encoding: 'utf8' });
+        assert.equal(syntax.status, 0, `verify-macos-signing.sh syntax error: ${syntax.stderr}`);
+
+        const spacedDir = join(scratch, 'Agent OS Protocol Stage');
+        const fakeApp = join(spacedDir, 'Agent OS Protocol.app');
+        const fakeDmg = join(spacedDir, 'Agent OS Protocol_6.9.0_aarch64.dmg');
+        const macReport = join(spacedDir, 'macos report.json');
+        mkdirSync(fakeApp, { recursive: true });
+        writeFileSync(fakeDmg, 'DMG-fixture-bytes', 'utf8');
+
+        const adHocRun = spawnSync(
+          bashExe,
+          [macScript, '--app', fakeApp, '--dmg', fakeDmg, '--arch', 'arm64', '--developer-id-expected', 'false', '--require-signing', 'false', '--report', macReport],
+          { encoding: 'utf8' },
+        );
+        assert.equal(adHocRun.status, 0, `verify-macos-signing.sh ad-hoc fixture failed: ${adHocRun.stderr}`);
+        const macDoc = JSON.parse(readFileSync(macReport, 'utf8'));
+        assert.equal(macDoc.mode, 'ad-hoc-unsigned-dmg');
+        assert.equal(macDoc.verified, false);
+        assert.equal(macDoc.dmgFile, 'Agent OS Protocol_6.9.0_aarch64.dmg');
+        assert.match(macDoc.dmgSha256, /^[0-9a-f]{64}$/);
+
+        // Negative control: --require-signing true on ad-hoc fixture MUST fail closed!
+        const macFail = spawnSync(
+          bashExe,
+          [macScript, '--app', fakeApp, '--dmg', fakeDmg, '--arch', 'arm64', '--developer-id-expected', 'false', '--require-signing', 'true', '--report', macReport],
+          { encoding: 'utf8' },
+        );
+        assert.notEqual(macFail.status, 0, 'verify-macos-signing.sh must fail closed when --require-signing true on unverified DMG');
       }
     });
   } finally {
