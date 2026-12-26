@@ -3,7 +3,11 @@ name: Verify Desktop Shell (Rust / Tauri v2)
 on:
   pull_request:
     paths:
+      - 'agent-os/scripts/verify-phase47-carry-forward.ts'
+      - '.github/workflows/publish-sdk.yml'
       - 'apps/desktop/**'
+      - '.github/workflows/release-desktop.yml'
+      - 'scripts/release/verify-desktop-assets.mjs'
       - 'sdks/rust/**'
       - 'spec/conformance/**'
       - 'spec/v1/**'

@@ -107,6 +107,7 @@ export interface WorkbenchRouteDeps {
   publisher: WorkbenchPublicationCoordinator;
   /** Phase 47 WP-A: Transactional CAS Desktop Project Store (`desktop-projects.json`). */
   projectStore?: DesktopProjectStore;
+  projectDraftRuntime?: import('./desktop-project-execution.js').ProjectDraftRuntime;
   /** Phase 47 WP-C: Scoped `project:<id>` lexical context index + controlled local Forge pipeline. */
   projectContextIndex?: ProjectContextSearchIndex;
   projectForgeController?: ProjectForgeController;
@@ -742,6 +743,7 @@ export async function handleWorkbenchRoutes(
     if (
       await handleDesktopProjectRoutes(ctx, {
         projectStore: deps.projectStore,
+        projectDraftRuntime: deps.projectDraftRuntime,
         threadManager: deps.manager,
         getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
         operator: deps.operator,

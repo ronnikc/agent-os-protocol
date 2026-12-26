@@ -30,6 +30,7 @@ import {
   exportProjectBoundedJson,
   openCreateProjectDatasetDialog,
   openDispatchProjectUnitDialog,
+  handleHostedDraftAction,
   openNewProjectChildThreadDialog,
   openNewProjectDialog,
   openPublishProjectContextDialog,
@@ -450,7 +451,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       if (threadsMode === 'projects') {
         const q = threadCtx.projectSearch ? `&q=${encodeURIComponent(threadCtx.projectSearch)}` : '';
         const [projRes, agents] = await Promise.all([
-          softGet(get, base + 'projects?limit=50' + q, { projects: [] }),
+          get(base + 'projects?limit=50' + q),
           load('roster', 'agents'),
         ]);
         const projects = Array.isArray(projRes?.projects) ? projRes.projects : [];
@@ -461,16 +462,19 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         const activeProject = projects.find((p) => p.project_id === activeProjectId) || null;
         const [boardRes, rootMsgRes, ctxRes, forgeRes] = await Promise.all([
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/board', null)
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/board')
             : null,
           activeProject?.root_thread_id && !activeProject?.redacted
-            ? softGet(get, base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100', { messages: [] })
+            ? get(base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100')
             : { messages: [] },
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?limit=50', { items: [], snapshot: null })
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?catalog=1&limit=25&offset=0')
             : { items: [], snapshot: null },
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants', { grants: [], manifests: [], default_capture_enabled: false })
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants').catch((err) => {
+                if (err?.status === 403) return null;
+                throw err;
+              })
             : { grants: [], manifests: [], default_capture_enabled: false },
         ]);
         return {
@@ -480,7 +484,10 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
           activeProjectBoard: boardRes || null,
           projectRootMessages: Array.isArray(rootMsgRes?.messages) ? rootMsgRes.messages : [],
           projectContextItems: Array.isArray(ctxRes?.items) ? ctxRes.items : [],
-          projectContextSnapshot: ctxRes?.snapshot || null,
+          projectContextSnapshot: ctxRes ? {
+            next_offset: ctxRes.next_offset, total_accessible: ctxRes.total_accessible,
+            residency_disclosure: ctxRes.residency_disclosure, catalog_revision: ctxRes.catalog_revision,
+          } : null,
           projectForge: forgeRes || { grants: [], manifests: [], default_capture_enabled: false },
           projectSubView: threadCtx.projectSubView || 'root',
           projectSearch: threadCtx.projectSearch || '',
@@ -2263,7 +2270,7 @@ export async function initHostedRolePanelShell(readSession) {
         request,
         (created) => {
           threadsModeState = 'projects';
-          if (created?.project_id) activeProjectIdState = created.project_id;
+          if (created?.project_id) { activeProjectIdState = created.project_id; projectSearchState = ''; }
           projectSubViewState = 'root';
           navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
         },
@@ -2301,7 +2308,7 @@ export async function initHostedRolePanelShell(readSession) {
         model,
         request,
         (created) => {
-          if (created?.project_id) activeProjectIdState = created.project_id;
+          if (created?.project_id) { activeProjectIdState = created.project_id; projectSearchState = ''; }
           threadsModeState = 'projects';
           void refresh(created ? `Created project "${created.name}".` : 'Project created.');
         },
@@ -2337,6 +2344,24 @@ export async function initHostedRolePanelShell(readSession) {
       }
       return;
     }
+    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit', 'project-skip-unit'].includes(action)) {
+      const prior = model;
+      const seq = revision;
+      const op = prior.activeProjectBoard?.outbox?.find(o => o.operation_id === btn.getAttribute('data-operation-id'));
+      if (!op || !prior.activeProjectId || btn.disabled) return;
+      const reviewer = action === 'project-review-draft' && prior.activeProjectBoard.reviewable_operation_ids?.includes(op.operation_id);
+      if (!reviewer && !prior.activeProjectBoard.permissions?.can_manage) return;
+      const current = () => seq === revision && model === prior && btn.isConnected;
+      const fail = err => {
+        if (!current()) return;
+        if (err.status === 401 || (err.status === 403 && !err.serverError)) accessChanged(prior.session);
+        else void refresh(err.serverError || err.message || 'Assignment update failed.');
+      };
+      btn.disabled = true;
+      void handleHostedDraftAction(root, prior, op, action, request, current, refresh, fail)
+        .catch(fail).finally(() => { if (current()) btn.disabled = false; });
+      return;
+    }
     if (model && action === 'project-dispatch-unit') {
       const pid = btn.getAttribute('data-project-id') || '';
       const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
@@ -2346,7 +2371,7 @@ export async function initHostedRolePanelShell(readSession) {
           model,
           proj,
           request,
-          (outbox) => void refresh(outbox ? `Dispatched work unit "${outbox.work_unit_id}".` : 'Work unit dispatched.'),
+          (outbox) => void refresh(outbox ? `Assignment "${outbox.work_unit_id}" saved.` : 'Assignment saved.'),
           accessChanged,
         );
       }
@@ -2382,17 +2407,67 @@ export async function initHostedRolePanelShell(readSession) {
       const reqId = btn.getAttribute('data-request-id') || '';
       const decision = btn.getAttribute('data-decision') || '';
       if (pid && reqId && decision) {
+        const details = btn.closest('details');
+        if (!details || details.getAttribute('aria-busy') === 'true') return;
+        const error = details.querySelector('[data-decision-error]');
+        const body = { actor_kind: 'human', decision };
+        if (decision === 'approved') {
+          const raw = details.querySelector('[data-decision-receipt]').value.trim();
+          if (raw) {
+            try {
+              const receipt = JSON.parse(raw);
+              if (!receipt?.payload || !receipt.signer?.id || !receipt.signature || !receipt.payload_digest || /PRIVATE KEY/.test(raw)) throw Error();
+              body.decision_receipt = receipt;
+            } catch {
+              error.textContent = 'Enter a signed DecisionReceipt in JSON format.';
+              return;
+            }
+          }
+          if (!window.confirm('Approve request ' + reqId + ' for this project? This may resume the linked work.')) return;
+        }
+        details.setAttribute('aria-busy', 'true');
         btn.disabled = true;
         void request(
           model.base + 'projects/' + encodeURIComponent(pid) + '/requests/' + encodeURIComponent(reqId) + '/triage',
           model.session,
           AbortSignal.timeout(12000),
-          { actor_kind: 'human', decision },
+          body,
           'POST',
         )
           .then(() => refresh(`Project request ${reqId} marked ${decision}.`))
-          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not triage request.'));
+          .catch((err) => {
+            details.removeAttribute('aria-busy');
+            btn.disabled = false;
+            if (err.status === 401 || (err.status === 403 && !err.serverError)) return accessChanged(model.session);
+            error.textContent = err.serverError || err.message || 'Could not review request.';
+          });
       }
+      return;
+    }
+    if (model && action === 'project-context-more') {
+      const current = model;
+      const pid = current.activeProjectId;
+      const info = current.projectContextSnapshot;
+      if (!pid || info?.next_offset == null || btn.disabled) return;
+      btn.disabled = true;
+      void request(
+        current.base + 'projects/' + encodeURIComponent(pid) + '/context?catalog=1&limit=25&offset=' + info.next_offset,
+        current.session, AbortSignal.timeout(12000),
+      ).then((page) => {
+        if (model !== current || !btn.isConnected) return;
+        if (!page.catalog_revision || page.catalog_revision !== info.catalog_revision) {
+          return refresh('The source list changed. Review the refreshed items before selecting again.');
+        }
+        current.projectContextItems = [...new Map([...current.projectContextItems, ...page.items].map((it) => [it.item_id, it])).values()];
+        info.next_offset = page.next_offset;
+        const container = btn.closest('[data-testid="hosted-projects-workspace"]');
+        if (!container) return;
+        container.outerHTML = renderProjectsWorkspace(current);
+        root.querySelector('[data-context-item-id="' + CSS.escape(page.items[0]?.item_id || '') + '"]')?.focus();
+      }).catch((err) => {
+        if (current !== model) return;
+        return [401, 403].includes(err.status) ? accessChanged(current.session) : refresh('Could not load more sources.');
+      });
       return;
     }
     if (model && action === 'project-publish-context') {
@@ -2463,7 +2538,8 @@ export async function initHostedRolePanelShell(readSession) {
       const pid = btn.getAttribute('data-project-id') || '';
       const dsId = btn.getAttribute('data-dataset-id') || '';
       const dsDigest = btn.getAttribute('data-dataset-digest') || '';
-      if (pid && dsId && dsDigest) {
+      if (pid && pid === model.activeProjectId && dsId && dsDigest &&
+          model.projectForge?.manifests?.some(mf => mf.available === true && mf.dataset_id === dsId && mf.dataset_digest === dsDigest)) {
         // L1: Explicit owner confirmation before issuing `project:dataset_export` grant!
         root.querySelector('[data-project-dialog]')?.remove();
         const dlg = document.createElement('dialog');
@@ -2501,7 +2577,10 @@ export async function initHostedRolePanelShell(readSession) {
               { dataset_id: dsId, export_grant_id: gr?.grant?.grant_id },
               'POST',
             );
-            const blob = new Blob([JSON.stringify(exp, null, 2)], { type: 'application/json' });
+            const bytes = new TextEncoder().encode(exp?.archive_json);
+            const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (n) => n.toString(16).padStart(2, '0')).join('');
+            if (!exp?.archive_json || digest !== exp.archive_digest) throw new Error('Archive integrity check failed. Export cancelled.');
+            const blob = new Blob([bytes], { type: 'application/json' });
             const u = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = u;

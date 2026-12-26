@@ -3,6 +3,8 @@ name: Verify Go SDK (agentosbridge)
 on:
   pull_request:
     paths:
+      - 'agent-os/scripts/verify-phase47-carry-forward.ts'
+      - '.github/workflows/publish-sdk.yml'
       - 'sdks/go/**'
       - 'spec/conformance/**'
       - 'spec/v1/**'

@@ -250,6 +250,7 @@ function WorkbenchApp() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('Initializing unified desktop workspace…');
   const [capabilities, setCapabilities] = useState<WorkbenchCapabilities | null>(null);
+  const [projectDraft, setProjectDraft] = useState<{ workspace?: string; name: string; goal: string; assigned: boolean } | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [recentJobs, setRecentJobs] = useState<TaskSummary[]>([]);
@@ -1001,6 +1002,9 @@ function WorkbenchApp() {
 
                 {workTab === 'projects' ? (
                   <ProjectsWorkspaceView
+                    key={workspace?.workspaceDir}
+                    draft={projectDraft?.workspace === workspace?.workspaceDir ? projectDraft : null}
+                    onDraftOpened={() => setProjectDraft(null)}
                     workspace={workspace}
                     onOpenThread={(tid) => {
                       setActiveThreadId(tid);
@@ -1450,6 +1454,9 @@ function WorkbenchApp() {
         onComplete={(res) => {
           setSampleResult(res.sampleResult);
           setWizardOpen(false);
+          if (res.startPath === 'project' && res.nextDestination === 'projects') {
+            setProjectDraft({ workspace: workspace?.workspaceDir, name: res.projectName ?? '', goal: res.firstTaskPrompt, assigned: res.projectBossMode === 'assigned' });
+          }
           if (res.nextDestination === 'projects') {
             setWorkTab('projects');
             setActiveWorkspace('work');

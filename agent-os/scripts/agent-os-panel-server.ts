@@ -398,13 +398,7 @@ for (const existingItem of desktopProjectStore.listAllContextItems()) {
 }
 const desktopProjectForgeController = new ProjectForgeController({
   initialSnapshot: desktopProjectStore.getForgeSnapshot() as any,
-  onStateChange: (snap) => {
-    try {
-      desktopProjectStore.saveForgeSnapshot(snap as unknown as Record<string, unknown>);
-    } catch (err) {
-      console.warn('[desktop-project-forge] Failed to persist Forge snapshot:', err);
-    }
-  },
+  onStateChange: (snap) => desktopProjectStore.saveForgeSnapshot(snap as unknown as Record<string, unknown>),
 });
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
@@ -3997,6 +3991,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       manager: workbenchManager,
       publisher: workbenchPublisher,
       projectStore: desktopProjectStore,
+      projectDraftRuntime: { stateDir: join(USER_DATA_DIR, 'desktop-workspaces'), execution: desktopRuntime },
       projectContextIndex: desktopProjectContextIndex,
       projectForgeController: desktopProjectForgeController,
       policyStore: executionPolicyStore,

@@ -24,9 +24,13 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { cpus, totalmem } from 'node:os';
+import { cpus, freemem, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ForgeError } from './forge-errors.js';
+import {
+  CPU_MODEL_ID, CPU_MODEL_DIGEST, cpuAdapterDigest, fitProjectCpuSft, predictProjectCpuSft,
+  type CpuSftAdapter, type CpuSftEvaluation,
+} from './project-cpu-sft.js';
 import { forgeRedactText } from './forge-redaction.js';
 import {
   FORGE_GRANT_REVOKED_CODE,
@@ -138,6 +142,10 @@ export interface ProjectForgeGrant {
   dataset_id?: string | null;
   dataset_digest?: string | null;
   target_generation_id?: string | null;
+  /** Local training consent covers one roster agent and one committed native generation. */
+  target_agent_id?: string | null;
+  consumed_at?: string | null;
+  consumed_by_generation_id?: string | null;
   /** Optional explicit local-provider allowlist pinning `project:provider_output_reuse`. */
   allowed_providers?: string[] | null;
   issued_at: string;
@@ -177,6 +185,8 @@ export interface ProjectForgeCompiledRow {
   format: 'sft' | 'dpo' | 'grpo';
   split: ForgeDatasetSplit;
   group_key: string;
+  source_provider_id: string | null;
+  rights_status: ProjectForgeCandidateItem['rights_status'];
   payload: Record<string, unknown>;
   content_sha256: string;
   normalized_sha256: string;
@@ -192,6 +202,7 @@ export interface ProjectForgeExcludedItem {
     | 'rough_transcript_excluded_by_default'
     | 'unreviewed_item_excluded'
     | 'cross_project_source_forbidden'
+    | 'duplicate_example'
     | 'empty_after_sanitization'
     | 'missing_provider_reuse_grant';
   detail: string;
@@ -208,7 +219,8 @@ export interface ProjectForgeDatasetManifest {
   residency_boundary: 'local-device-only' | 'hosted-portable-archive';
   formats: Array<'sft' | 'dpo' | 'grpo'>;
   grant_ids: string[];
-  source_refs: Array<{ source_id: string; source_revision: number; content_sha256: string }>;
+  source_refs: Array<Pick<ProjectForgeCompiledRow,
+    'source_id' | 'source_revision' | 'content_sha256' | 'source_provider_id' | 'rights_status'>>;
   split_strategy: 'grouped_deterministic_sha256(project_id,task_id,commit_sha)';
   split_frozen_before_training: true;
   row_counts: { sft: number; dpo: number; grpo: number; total: number };
@@ -233,8 +245,9 @@ export interface ProjectForgeModelGeneration {
   source_item_ids: string[];
   train_grant_id?: string | null;
   activate_grant_id?: string | null;
-  method: 'sft_lora' | 'dpo' | 'grpo';
-  backend: 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
+  method: 'sft_classifier' | 'sft_lora' | 'dpo' | 'grpo';
+  backend: 'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
+  evaluation?: CpuSftEvaluation;
   evidence_class: 'CI-FIXTURE' | 'NATIVE-CANDIDATE';
   overseer_agent_id: string | null;
   overseer_review_task_id: string | null;
@@ -277,35 +290,42 @@ function stableHashSplit(groupKey: string): ForgeDatasetSplit {
 
 export interface ProjectForgeSnapshot {
   schemaVersion: 'phase47.forge_state.v1';
+  stateSeq?: number;
   grants: ProjectForgeGrant[];
   manifests: Array<{ manifest: ProjectForgeDatasetManifest; rows: ProjectForgeCompiledRow[] }>;
   generations: ProjectForgeModelGeneration[];
   activeGenerationByAgent: Record<string, string>;
   withdrawnSources: string[];
+  cpuAdapters?: Record<string, CpuSftAdapter>;
 }
 
-export function detectLocalTrainingCapability(): {
+export function detectLocalTrainingCapability(allowFixtureTraining = false): {
   platform: string;
   arch: string;
   cpuCount: number;
   totalRamGb: number;
-  supportedBackends: Array<'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx'>;
+  modelId: string;
+  modelDigest: string;
+  supportedBackends: Array<'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx'>;
   disclosure: string;
 } {
   const cpuCount = cpus().length;
   const totalRamGb = Math.round((totalmem() / (1024 ** 3)) * 10) / 10;
-  const supported: Array<'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx'> = ['cpu_fixture'];
-  if (process.platform === 'darwin' && process.arch === 'arm64') {
-    supported.push('mlx');
-  }
+  const supported: Array<'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx'> = [];
+  if (cpuCount > 0 && freemem() >= 64 * 1024 * 1024) supported.push('cpu_sft');
+  // Host architecture alone cannot attest to a trained adapter or measured evaluation.
+  if (allowFixtureTraining && process.env.NODE_ENV !== 'production') supported.push('cpu_fixture');
   return {
     platform: process.platform,
     arch: process.arch,
     cpuCount,
     totalRamGb,
     supportedBackends: supported,
-    disclosure:
-      'Runtime hardware detection reports actual local host capabilities. Unsupported GPU backends return an explicit unavailable status with zero silent cloud GPU fallback.',
+    modelId: CPU_MODEL_ID,
+    modelDigest: CPU_MODEL_DIGEST,
+    disclosure: supported.includes('cpu_sft')
+      ? 'CPU response classifier. Up to 128 local SFT examples, 4096 characters per field, 1.5 s. Selects reviewed training responses. No LLM, GPU or cloud.'
+      : 'Insufficient CPU or free memory for the local classifier. No cloud fallback.',
   };
 }
 
@@ -317,23 +337,73 @@ export function detectLocalTrainingCapability(): {
 export class ProjectForgeController {
   private readonly grants = new Map<string, ProjectForgeGrant>();
   private readonly manifests = new Map<string, { manifest: ProjectForgeDatasetManifest; rows: ProjectForgeCompiledRow[] }>();
+  private readonly cpuAdapters = new Map<string, CpuSftAdapter>();
   private readonly generations = new Map<string, ProjectForgeModelGeneration>();
   private readonly activeGenerationByAgent = new Map<string, string>();
   private readonly withdrawnSources = new Set<string>();
   private onStateChange?: (snap: ProjectForgeSnapshot) => void;
 
-  constructor(options: { initialSnapshot?: ProjectForgeSnapshot | null; onStateChange?: (snap: ProjectForgeSnapshot) => void } = {}) {
+  private readonly allowFixtureTraining: boolean;
+  private stateSeq = 0;
+  private committed?: ProjectForgeSnapshot;
+
+  localTrainingCapability(): ReturnType<typeof detectLocalTrainingCapability> {
+    return detectLocalTrainingCapability(this.allowFixtureTraining);
+  }
+
+  private evidenceVerified(generation: ProjectForgeModelGeneration): boolean {
+    if (generation.backend === 'cpu_sft') {
+      const adapter = this.cpuAdapters.get(generation.generation_id);
+      const entry = this.manifests.get(generation.dataset_id);
+      const metrics = generation.evaluation;
+      return !!adapter && !!entry && !!metrics && generation.evidence_class === 'NATIVE-CANDIDATE'
+        && generation.method === 'sft_classifier' && generation.baseline_model_id === CPU_MODEL_ID
+        && generation.baseline_model_digest === CPU_MODEL_DIGEST && adapter.base === CPU_MODEL_DIGEST
+        && adapter.dataset === generation.dataset_digest && adapter.dataset === entry.manifest.dataset_digest
+        && entry.manifest.project_id === generation.project_id && entry.manifest.lobby_id === generation.lobby_id
+        && !entry.manifest.withdrawn_sources.length && !entry.manifest.revoked_grants?.length
+        && metrics.held_out_score === generation.held_out_score && metrics.baseline_score === generation.baseline_score
+        && metrics.safety_passed === generation.redteam_gate_passed
+        && (metrics.held_out_score > 0 && metrics.held_out_score >= metrics.baseline_score) === generation.eval_gate_passed
+        && cpuAdapterDigest(adapter) === generation.candidate_adapter_digest
+        && this.datasetVerified(entry);
+    }
+    return generation.backend === 'cpu_fixture' && generation.evidence_class === 'CI-FIXTURE'
+      && this.allowFixtureTraining && process.env.NODE_ENV !== 'production';
+  }
+
+  constructor(options: { allowFixtureTraining?: boolean; initialSnapshot?: ProjectForgeSnapshot | null; onStateChange?: (snap: ProjectForgeSnapshot) => void } = {}) {
+    this.allowFixtureTraining = options.allowFixtureTraining === true && process.env.NODE_ENV !== 'production';
     this.onStateChange = options.onStateChange;
     if (options.initialSnapshot) this.importSnapshot(options.initialSnapshot);
+    else if (this.onStateChange) this.committed = this.exportSnapshot();
   }
 
   setStateChangeHandler(handler: ((snap: ProjectForgeSnapshot) => void) | undefined): void {
     this.onStateChange = handler;
+    this.committed = handler ? this.exportSnapshot() : undefined;
+  }
+
+  // Treat expired approvals as inactive without discarding the verified model or its audit trail.
+  // A fresh generation-specific approval can authorize the candidate through /activate.
+  private expireActivations(nowMs = Date.now()): void {
+    for (const [id, gen] of this.generations) {
+      if (gen.status !== 'active' && gen.status !== 'rolled_back') continue;
+      if (this.checkGrant({
+        lobbyId: gen.lobby_id, projectId: gen.project_id, purpose: 'project:model_activate',
+        grantId: gen.activate_grant_id ?? undefined, targetGenerationId: id, requireExplicitGrantId: true, nowMs,
+      }).allowed) continue;
+      this.generations.set(id, { ...gen, status: 'candidate' });
+      const key = `${gen.lobby_id}::${gen.project_id}::${gen.agent_id}`;
+      if (this.activeGenerationByAgent.get(key) === id) this.activeGenerationByAgent.delete(key);
+    }
   }
 
   exportSnapshot(): ProjectForgeSnapshot {
+    this.expireActivations();
     return {
       schemaVersion: 'phase47.forge_state.v1',
+      stateSeq: this.stateSeq,
       grants: [...this.grants.values()].map((g) => structuredClone(g)),
       manifests: [...this.manifests.values()].map((e) => ({
         manifest: structuredClone(e.manifest),
@@ -342,11 +412,13 @@ export class ProjectForgeController {
       generations: [...this.generations.values()].map((g) => structuredClone(g)),
       activeGenerationByAgent: Object.fromEntries(this.activeGenerationByAgent.entries()),
       withdrawnSources: [...this.withdrawnSources].sort(),
+      cpuAdapters: structuredClone(Object.fromEntries(this.cpuAdapters)),
     };
   }
 
   importSnapshot(snap: ProjectForgeSnapshot | null | undefined): void {
     if (!snap || typeof snap !== 'object') return;
+    this.stateSeq = snap.stateSeq ?? 0;
     this.grants.clear();
     for (const g of Array.isArray(snap.grants) ? snap.grants : []) {
       if (g?.grant_id) this.grants.set(g.grant_id, structuredClone(g));
@@ -360,24 +432,61 @@ export class ProjectForgeController {
         });
       }
     }
+    this.cpuAdapters.clear();
+    for (const [id, adapter] of Object.entries(snap.cpuAdapters ?? {})) this.cpuAdapters.set(id, structuredClone(adapter));
     this.generations.clear();
     for (const g of Array.isArray(snap.generations) ? snap.generations : []) {
-      if (g?.generation_id) this.generations.set(g.generation_id, structuredClone(g));
+      if (!g?.generation_id) continue;
+      // Do not resurrect an old fixture or an unverified 'native' metadata record on restart.
+      const generation = structuredClone(g);
+      if (!this.evidenceVerified(generation) && generation.status !== 'quarantined') {
+        generation.status = 'quarantined';
+        generation.quarantine_reason = 'Missing verified training and evaluation evidence.';
+      }
+      this.generations.set(generation.generation_id, generation);
     }
     this.activeGenerationByAgent.clear();
     if (snap.activeGenerationByAgent && typeof snap.activeGenerationByAgent === 'object') {
       for (const [k, v] of Object.entries(snap.activeGenerationByAgent)) {
-        if (typeof v === 'string' && v) this.activeGenerationByAgent.set(k, v);
+        if (typeof v === 'string' && this.generations.get(v)?.status === 'active') this.activeGenerationByAgent.set(k, v);
       }
     }
     this.withdrawnSources.clear();
     for (const s of Array.isArray(snap.withdrawnSources) ? snap.withdrawnSources : []) {
       if (typeof s === 'string' && s) this.withdrawnSources.add(s);
     }
+    this.expireActivations();
+    if (this.onStateChange) this.committed = this.exportSnapshot();
+  }
+
+  private datasetDigest(lobbyId: string, projectId: string, residency: string, rows: ProjectForgeCompiledRow[]): string {
+    return createHash('sha256').update(JSON.stringify({
+      project_id: projectId, lobby_id: lobbyId, residency,
+      rows: rows.map((r) => ({
+        id: r.row_id, source: r.source_id, revision: r.source_revision, group: r.group_key,
+        split: r.split, format: r.format, sha: r.content_sha256,
+        provider: r.source_provider_id, rights: r.rights_status,
+      })),
+    })).digest('hex');
+  }
+
+  private datasetVerified({ manifest, rows }: { manifest: ProjectForgeDatasetManifest; rows: ProjectForgeCompiledRow[] }): boolean {
+    return rows.length === manifest.row_counts.total
+      && rows.every((row) => createHash('sha256').update(JSON.stringify(row.payload)).digest('hex') === row.content_sha256)
+      && manifest.dataset_digest === this.datasetDigest(manifest.lobby_id, manifest.project_id, manifest.residency_boundary, rows);
   }
 
   private notifyChanged(): void {
-    if (this.onStateChange) this.onStateChange(this.exportSnapshot());
+    this.stateSeq++;
+    if (!this.onStateChange) return;
+    const next = this.exportSnapshot();
+    try {
+      this.onStateChange(next);
+      this.committed = next;
+    } catch (err) {
+      if (this.committed) this.importSnapshot(this.committed);
+      throw err;
+    }
   }
 
   /** Issue one of the 5 strictly separate Project Forge grants. Boss self-approval is strictly refused! */
@@ -390,6 +499,7 @@ export class ProjectForgeController {
     datasetId?: string | null;
     datasetDigest?: string | null;
     targetGenerationId?: string | null;
+    targetAgentId?: string | null;
     allowedProviders?: string[] | null;
     ttlMs?: number;
     nowMs?: number;
@@ -415,6 +525,9 @@ export class ProjectForgeController {
         FORGE_INVALID_GRANT_CODE,
         `Grant "${input.purpose}" must be pinned to exact dataset_id and dataset_digest.`,
       );
+    }
+    if (input.purpose === 'project:local_train' && !input.targetAgentId?.trim()) {
+      throw new ForgeError(FORGE_INVALID_GRANT_CODE, 'Local training requires an explicit target_agent_id.');
     }
     if (input.purpose === 'project:model_activate' && !input.targetGenerationId) {
       throw new ForgeError(
@@ -454,6 +567,9 @@ export class ProjectForgeController {
       dataset_id: input.datasetId ?? null,
       dataset_digest: input.datasetDigest ?? null,
       target_generation_id: input.targetGenerationId ?? null,
+      ...(input.purpose === 'project:local_train' ? {
+        target_agent_id: input.targetAgentId!.trim(), consumed_at: null, consumed_by_generation_id: null,
+      } : {}),
       allowed_providers: cleanAllowedProviders,
       issued_at: new Date(now).toISOString(),
       expires_at: new Date(now + ttl).toISOString(),
@@ -479,6 +595,7 @@ export class ProjectForgeController {
     datasetId?: string;
     datasetDigest?: string;
     targetGenerationId?: string;
+    targetAgentId?: string;
     providerId?: string;
     requireExplicitGrantId?: boolean;
     nowMs?: number;
@@ -504,7 +621,7 @@ export class ProjectForgeController {
         }
         continue;
       }
-      if (Date.parse(g.expires_at) <= now) continue;
+      if (!Number.isFinite(Date.parse(g.expires_at)) || Date.parse(g.expires_at) <= now) continue;
       if (g.dataset_id && g.dataset_id !== input.datasetId) continue;
       if (g.dataset_digest && g.dataset_digest !== input.datasetDigest) continue;
       if (g.target_generation_id && g.target_generation_id !== input.targetGenerationId) continue;
@@ -513,6 +630,17 @@ export class ProjectForgeController {
         && (!g.dataset_id || !g.dataset_digest || g.dataset_id !== input.datasetId || g.dataset_digest !== input.datasetDigest)
       ) {
         continue;
+      }
+      if (input.purpose === 'project:local_train') {
+        // Older grants lack target_agent_id. They cannot authorize a new run.
+        if (!g.target_agent_id || g.target_agent_id !== input.targetAgentId) continue;
+        if (g.consumed_at || g.consumed_by_generation_id) {
+          if (input.grantId) return {
+            allowed: false, code: FORGE_PERMISSION_DENIED_CODE,
+            reason: 'This training grant was already used. Approve a new run for this agent.',
+          };
+          continue;
+        }
       }
       if (input.purpose === 'project:model_activate' && (!g.target_generation_id || g.target_generation_id !== input.targetGenerationId)) {
         continue;
@@ -541,6 +669,7 @@ export class ProjectForgeController {
     residencyBoundary: 'local-device-only' | 'hosted-portable-archive';
     candidates: readonly ProjectForgeCandidateItem[];
     previewOnly?: boolean;
+    expectedDatasetDigest?: string;
     curateGrantId?: string;
     providerReuseGrantId?: string;
     nowMs?: number;
@@ -610,7 +739,7 @@ export class ProjectForgeController {
         });
         continue;
       }
-      if (cand.kind === 'rough_transcript' && !cand.explicitly_curated_negative) {
+      if (cand.kind === 'rough_transcript' && (!cand.explicitly_curated_negative || cand.format !== 'dpo')) {
         exclusions.push({
           source_id: cand.source_id,
           source_revision: cand.source_revision,
@@ -744,15 +873,23 @@ export class ProjectForgeController {
       return ha.localeCompare(hb);
     });
     const groupSplitMap = new Map<string, ForgeDatasetSplit>();
-    for (const gk of uniqueGroups) {
-      groupSplitMap.set(gk, stableHashSplit(gk));
+    // Preserve the fallback assignments of earlier small datasets when new items arrive.
+    const pinned = new Map<string, ForgeDatasetSplit>();
+    for (const { manifest, rows } of this.manifests.values()) {
+      if (manifest.lobby_id !== input.lobbyId || manifest.project_id !== input.projectId) continue;
+      for (const row of rows) pinned.set(row.group_key, row.split);
     }
-    // For tiny datasets (>= 3 groups) where hash buckets happened to land zero held_out, promote lowest-hash group deterministically
-    if (uniqueGroups.length >= 3 && ![...groupSplitMap.values()].includes('held_out')) {
-      groupSplitMap.set(uniqueGroups[0]!, 'held_out');
+    for (const gk of uniqueGroups) groupSplitMap.set(gk, pinned.get(gk) ?? stableHashSplit(gk));
+    const fresh = uniqueGroups.filter((key) => !pinned.has(key));
+    if (uniqueGroups.length >= 3 && fresh.length && ![...groupSplitMap.values()].includes('held_out')) {
+      groupSplitMap.set(fresh[0]!, 'held_out');
     }
     if (uniqueGroups.length >= 2 && ![...groupSplitMap.values()].includes('train')) {
-      groupSplitMap.set(uniqueGroups[uniqueGroups.length - 1]!, 'train');
+      const free = fresh.reverse().find((key) => groupSplitMap.get(key) !== 'held_out');
+      if (free) groupSplitMap.set(free, 'train');
+      else if (fresh.length && [...groupSplitMap.values()].filter((s) => s === 'held_out').length > 1) {
+        groupSplitMap.set(fresh[0]!, 'train');
+      }
     }
 
     // Enforce zero cross-split overlap on BOTH promptKey AND normalizedKey (held_out wins over validation wins over train!)
@@ -774,13 +911,17 @@ export class ProjectForgeController {
     const seenNormalized = new Set<string>();
     for (const a of acceptedRaw) {
       const split = groupSplitMap.get(a.groupKey) ?? 'train';
-      if (split !== 'held_out' && (heldOutNorms.has(a.normalizedKey) || heldOutPrompts.has(a.promptKey))) {
+      if ((split !== 'held_out' && (heldOutNorms.has(a.normalizedKey) || heldOutPrompts.has(a.promptKey)))
+        || (split === 'train' && (valNorms.has(a.normalizedKey) || valPrompts.has(a.promptKey)))
+        || seenNormalized.has(a.normalizedKey)) {
+        exclusions.push({
+          source_id: a.cand.source_id,
+          source_revision: a.cand.source_revision,
+          reason: 'duplicate_example',
+          detail: 'Duplicate example or overlapping prompt retained only in the higher-priority split.',
+        });
         continue;
       }
-      if (split === 'train' && (valNorms.has(a.normalizedKey) || valPrompts.has(a.promptKey))) {
-        continue;
-      }
-      if (seenNormalized.has(a.normalizedKey)) continue;
       seenNormalized.add(a.normalizedKey);
       const rowId = `pfrow_${createHash('sha256').update(`${a.cand.source_id}@${a.cand.source_revision}:${a.contentSha256}`).digest('hex').slice(0, 14)}`;
       rows.push({
@@ -791,10 +932,19 @@ export class ProjectForgeController {
         format: a.cand.format,
         split,
         group_key: a.groupKey,
+        source_provider_id: a.cand.source_provider_id ?? null,
+        rights_status: a.cand.rights_status,
         payload: a.payload,
         content_sha256: a.contentSha256,
         normalized_sha256: a.normalizedKey,
       });
+    }
+
+    // Prompt deduplication can remove the only train group from a tiny first compile.
+    // Never move a pinned or held-out example to make that dataset trainable.
+    if (!rows.some((row) => row.split === 'train')) {
+      const replacement = fresh.find((g) => rows.some((row) => row.group_key === g && row.split === 'validation'));
+      if (replacement) for (const row of rows) if (row.group_key === replacement) row.split = 'train';
     }
 
     // Final fail-closed leakage verification across ALL three splits (prompt + full normalized content)
@@ -822,12 +972,13 @@ export class ProjectForgeController {
     }
 
     rows.sort((a, b) => a.row_id.localeCompare(b.row_id));
-    const canonicalBody = JSON.stringify({
-      project_id: input.projectId,
-      rows: rows.map((r) => ({ id: r.row_id, split: r.split, format: r.format, sha: r.content_sha256 })),
-    });
-    const datasetDigest = createHash('sha256').update(canonicalBody).digest('hex');
-    const datasetId = `pfds_${datasetDigest.slice(0, 14)}`;
+    const datasetDigest = this.datasetDigest(input.lobbyId, input.projectId, input.residencyBoundary, rows);
+    if (input.expectedDatasetDigest !== undefined && input.expectedDatasetDigest !== datasetDigest) {
+      throw new ForgeError('DATASET_PREVIEW_CHANGED', 'Selected data changed. Preview again before compiling.');
+    }
+    // Equal content under different grants must never replace another immutable grant lineage.
+    const lineage = JSON.stringify([datasetDigest, input.actorId, [...grantIds].sort()]);
+    const datasetId = `pfds_${createHash('sha256').update(lineage).digest('hex').slice(0, 24)}`;
 
     const rowCounts = {
       sft: rows.filter((r) => r.format === 'sft').length,
@@ -856,6 +1007,8 @@ export class ProjectForgeController {
         source_id: r.source_id,
         source_revision: r.source_revision,
         content_sha256: r.content_sha256,
+        source_provider_id: r.source_provider_id,
+        rights_status: r.rights_status,
       })),
       split_strategy: 'grouped_deterministic_sha256(project_id,task_id,commit_sha)',
       split_frozen_before_training: true,
@@ -874,6 +1027,14 @@ export class ProjectForgeController {
     };
 
     if (!input.previewOnly) {
+      if (!rows.length) throw new ForgeError('DATASET_EMPTY', 'No eligible examples remain. Review the preview exclusions.');
+      const previous = this.manifests.get(datasetId);
+      if (previous) {
+        if (previous.manifest.withdrawn_sources.length || previous.manifest.revoked_grants?.length) {
+          throw new ForgeError('DATASET_SOURCE_WITHDRAWN', 'This dataset lineage has been withdrawn.');
+        }
+        return structuredClone(previous);
+      }
       this.manifests.set(datasetId, { manifest: structuredClone(manifest), rows: structuredClone(rows) });
       this.notifyChanged();
     }
@@ -893,6 +1054,7 @@ export class ProjectForgeController {
     nowMs?: number;
   }): {
     archive_digest: string;
+    archive_json: string;
     archive_filename: string;
     written_path: string | null;
     manifest: ProjectForgeDatasetManifest;
@@ -920,6 +1082,7 @@ export class ProjectForgeController {
       throw new ForgeError(grantCheck.code ?? FORGE_PERMISSION_DENIED_CODE, grantCheck.reason ?? 'Missing project:dataset_export grant.');
     }
 
+    if (!this.datasetVerified(entry)) throw new ForgeError('DATASET_DIGEST_MISMATCH', 'Preview and compile again before export.');
     const jsonlFiles: Record<string, string> = {};
     for (const fmt of ['sft', 'dpo', 'grpo'] as const) {
       for (const sp of ['train', 'validation', 'held_out'] as const) {
@@ -937,6 +1100,11 @@ export class ProjectForgeController {
         dataset_id: entry.manifest.dataset_id,
         dataset_digest: entry.manifest.dataset_digest,
         project_id: entry.manifest.project_id,
+        lobby_id: entry.manifest.lobby_id,
+        residency_boundary: entry.manifest.residency_boundary,
+        created_by: entry.manifest.created_by,
+        grant_ids: entry.manifest.grant_ids,
+        source_refs: entry.manifest.source_refs,
         formats: entry.manifest.formats,
         split_counts: entry.manifest.split_counts,
         row_counts: entry.manifest.row_counts,
@@ -964,6 +1132,7 @@ export class ProjectForgeController {
 
     return {
       archive_digest: archiveDigest,
+      archive_json: deterministicBundle,
       archive_filename: filename,
       written_path: writtenPath,
       manifest: structuredClone(entry.manifest),
@@ -983,8 +1152,8 @@ export class ProjectForgeController {
     agentId: string;
     baselineModelId: string;
     baselineModelDigest: string;
-    method: 'sft_lora' | 'dpo' | 'grpo';
-    backend: 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
+    method: 'sft_classifier' | 'sft_lora' | 'dpo' | 'grpo';
+    backend: 'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
     trainGrantId?: string;
     overseerAgentId?: string | null;
     overseerReviewTaskId?: string | null;
@@ -1002,30 +1171,12 @@ export class ProjectForgeController {
     if (entry.manifest.withdrawn_sources.length > 0 || (entry.manifest.revoked_grants?.length ?? 0) > 0) {
       throw new ForgeError('DATASET_SOURCE_WITHDRAWN', 'Cannot train on a dataset whose source items or grants were withdrawn.');
     }
-    if (entry.manifest.row_counts.total === 0 || entry.manifest.split_counts.held_out === 0) {
-      throw new ForgeError(
-        'HELD_OUT_SPLIT_EMPTY',
-        'Dataset must contain non-empty train and held_out splits before local specialist training.',
-      );
-    }
-    if (
-      !Number.isFinite(input.evalHeldOutScore)
-      || !Number.isFinite(input.baselineScore)
-      || input.evalHeldOutScore <= 0
-      || input.baselineScore <= 0
-      || input.evalHeldOutScore > 1
-      || input.baselineScore > 1
-    ) {
-      throw new ForgeError(
-        'INVALID_EVAL_SCORES',
-        'Verified finite evaluation scores in (0, 1] are required for both baseline and held-out candidate.',
-      );
-    }
     const grantCheck = this.checkGrant({
       lobbyId: input.lobbyId,
       projectId: input.projectId,
       purpose: 'project:local_train',
       grantId: input.trainGrantId,
+      targetAgentId: input.agentId,
       datasetId: entry.manifest.dataset_id,
       datasetDigest: entry.manifest.dataset_digest,
       requireExplicitGrantId: true,
@@ -1035,8 +1186,8 @@ export class ProjectForgeController {
       throw new ForgeError(grantCheck.code ?? FORGE_PERMISSION_DENIED_CODE, grantCheck.reason ?? 'Missing project:local_train grant.');
     }
 
-    const hw = detectLocalTrainingCapability();
-    if (!hw.supportedBackends.includes(input.backend)) {
+    const hw = this.localTrainingCapability();
+    if (!hw.supportedBackends.includes(input.backend) || ((input.backend === 'cpu_sft') !== (input.method === 'sft_classifier'))) {
       return {
         ok: false,
         code: 'UNSUPPORTED_LOCAL_BACKEND',
@@ -1045,8 +1196,37 @@ export class ProjectForgeController {
       };
     }
 
-    const evalPassed = input.evalHeldOutScore >= input.baselineScore;
-    const adapterDigest = createHash('sha256')
+    if (!this.datasetVerified(entry)) throw new ForgeError('DATASET_DIGEST_MISMATCH', 'Training data no longer matches the approved digest.');
+    if (input.backend === 'cpu_sft' && (input.baselineModelId !== CPU_MODEL_ID || input.baselineModelDigest !== CPU_MODEL_DIGEST
+      || entry.manifest.residency_boundary !== 'local-device-only')) {
+      throw new ForgeError('TRAINING_MODEL_MISMATCH', 'The local CPU classifier requires its exact base model and local approved dataset.');
+    }
+    const format = input.method === 'sft_classifier' || input.method === 'sft_lora' ? 'sft' : input.method;
+    if (!entry.rows.some((r) => r.format === format && r.split === 'train')
+      || !entry.rows.some((r) => r.format === format && r.split === 'held_out')) {
+      throw new ForgeError(
+        'HELD_OUT_SPLIT_EMPTY',
+        'Dataset must contain non-empty train and held_out splits before local specialist training.',
+      );
+    }
+    if (input.backend === 'cpu_fixture' && (
+      !Number.isFinite(input.evalHeldOutScore)
+      || !Number.isFinite(input.baselineScore)
+      || input.evalHeldOutScore <= 0
+      || input.baselineScore <= 0
+      || input.evalHeldOutScore > 1
+      || input.baselineScore > 1
+    )) {
+      throw new ForgeError(
+        'INVALID_EVAL_SCORES',
+        'Verified finite evaluation scores in (0, 1] are required for both baseline and held-out candidate.',
+      );
+    }
+    const fitted = input.backend === 'cpu_sft' ? fitProjectCpuSft(entry.rows, entry.manifest.dataset_digest) : null;
+    const baselineScore = fitted?.evaluation.baseline_score ?? input.baselineScore;
+    const heldOutScore = fitted?.evaluation.held_out_score ?? input.evalHeldOutScore;
+    const evalPassed = heldOutScore > 0 && heldOutScore >= baselineScore;
+    const adapterDigest = fitted ? cpuAdapterDigest(fitted.adapter) : createHash('sha256')
       .update(
         JSON.stringify({
           base: input.baselineModelDigest,
@@ -1073,13 +1253,14 @@ export class ProjectForgeController {
       activate_grant_id: null,
       method: input.method,
       backend: input.backend,
-      evidence_class: input.backend === 'cpu_fixture' ? 'CI-FIXTURE' : 'NATIVE-CANDIDATE',
+      evidence_class: fitted ? 'NATIVE-CANDIDATE' : 'CI-FIXTURE',
+      ...(fitted ? { evaluation: fitted.evaluation } : {}),
       overseer_agent_id: input.overseerAgentId ?? null,
       overseer_review_task_id: input.overseerReviewTaskId ?? null,
       eval_gate_passed: evalPassed,
-      redteam_gate_passed: input.redteamGatePassed === true,
-      held_out_score: input.evalHeldOutScore,
-      baseline_score: input.baselineScore,
+      redteam_gate_passed: fitted ? fitted.evaluation.safety_passed : input.redteamGatePassed === true,
+      held_out_score: heldOutScore,
+      baseline_score: baselineScore,
       // Never auto-promote on loss or training completion!
       status: 'candidate',
       quarantine_reason: null,
@@ -1087,6 +1268,15 @@ export class ProjectForgeController {
       activated_at: null,
       created_at: new Date(input.nowMs ?? Date.now()).toISOString(),
     };
+    if (fitted) {
+      // Commit the native adapter, generation and receipt together. The same store CAS and
+      // failure rollback covers all three. The explicit fixture backend does not run training.
+      const grant = grantCheck.grant!;
+      this.grants.set(grant.grant_id, {
+        ...grant, consumed_at: gen.created_at, consumed_by_generation_id: gen.generation_id,
+      });
+      this.cpuAdapters.set(gen.generation_id, fitted.adapter);
+    }
     this.generations.set(gen.generation_id, gen);
     this.notifyChanged();
     return { ok: true, generation: structuredClone(gen), cloud_fallback_attempted: false };
@@ -1107,6 +1297,9 @@ export class ProjectForgeController {
     }
     if (gen.status === 'quarantined') {
       throw new ForgeError('GENERATION_QUARANTINED', `Generation "${gen.generation_id}" is quarantined (${gen.quarantine_reason ?? 'rights withdrawn'}).`);
+    }
+    if (!this.evidenceVerified(gen)) {
+      throw new ForgeError(FORGE_PERMISSION_DENIED_CODE, 'Activation requires verified local training evidence.');
     }
     if (!gen.eval_gate_passed) {
       throw new ForgeError('EVAL_REGRESSION_BLOCKED', `Candidate held-out score (${gen.held_out_score}) regressed below baseline (${gen.baseline_score}).`);
@@ -1157,6 +1350,7 @@ export class ProjectForgeController {
     agentId: string;
     targetGenerationId: string | null;
   }): { active_generation_id: string | null; rolled_back_from: string | null } {
+    this.expireActivations();
     const agentKey = `${input.lobbyId}::${input.projectId}::${input.agentId}`;
     const currentId = this.activeGenerationByAgent.get(agentKey) ?? null;
 
@@ -1168,8 +1362,12 @@ export class ProjectForgeController {
       if (target.status === 'quarantined') {
         throw new ForgeError('GENERATION_QUARANTINED', 'Cannot roll back onto a quarantined generation.');
       }
+      if (target.status === 'candidate' && target.activated_at) {
+        throw new ForgeError(FORGE_PERMISSION_DENIED_CODE, 'Activation approval expired. Approve this candidate again before use.');
+      }
       if (
-        target.status !== 'rolled_back'
+        !this.evidenceVerified(target)
+        || target.status !== 'rolled_back'
         || !target.activated_at
         || !target.eval_gate_passed
         || !target.redteam_gate_passed
@@ -1281,6 +1479,13 @@ export class ProjectForgeController {
         }
       }
     }
+    // Preserve lineage and content hashes for audit, never retain revoked payload text in persisted snapshots.
+    for (const id of quarantined) this.cpuAdapters.delete(id);
+    for (const id of affectedDatasets) {
+      const entry = this.manifests.get(id)!;
+      entry.manifest.sample_redacted_preview = [];
+      for (const row of entry.rows) row.payload = {};
+    }
     this.notifyChanged();
     return {
       grant_found: grantFound,
@@ -1296,12 +1501,31 @@ export class ProjectForgeController {
   }
 
   listGenerations(lobbyId: string, projectId: string): ProjectForgeModelGeneration[] {
+    this.expireActivations();
     return [...this.generations.values()]
       .filter((g) => g.lobby_id === lobbyId && g.project_id === projectId)
       .map((g) => structuredClone(g));
   }
 
+  predictActiveResponse(input: { lobbyId: string; projectId: string; agentId: string; prompt: string }): {
+    generation_id: string; response: string;
+  } {
+    const id = this.getActiveGenerationId(input.lobbyId, input.projectId, input.agentId);
+    const gen = id && this.generations.get(id);
+    if (!gen || gen.project_id !== input.projectId || gen.lobby_id !== input.lobbyId || gen.agent_id !== input.agentId
+      || gen.status !== 'active' || gen.backend !== 'cpu_sft' || !gen.eval_gate_passed || !gen.redteam_gate_passed
+      || !this.evidenceVerified(gen) || !this.checkGrant({
+        lobbyId: input.lobbyId, projectId: input.projectId, purpose: 'project:model_activate', grantId: gen.activate_grant_id ?? undefined,
+        targetGenerationId: gen.generation_id, requireExplicitGrantId: true,
+      }).allowed) {
+      throw new ForgeError(FORGE_PERMISSION_DENIED_CODE, 'An active, authorized local CPU generation is required.');
+    }
+    const response = predictProjectCpuSft(this.cpuAdapters.get(gen.generation_id)!, this.manifests.get(gen.dataset_id)!.rows, input.prompt);
+    return { generation_id: gen.generation_id, response };
+  }
+
   getActiveGenerationId(lobbyId: string, projectId: string, agentId: string): string | null {
+    this.expireActivations();
     return this.activeGenerationByAgent.get(`${lobbyId}::${projectId}::${agentId}`) ?? null;
   }
 }

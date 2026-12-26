@@ -35,5 +35,5 @@ export function hostedModelBudget(controls: HostedControls, lobbyId: string, wor
     active.signal.throwIfAborted();
     return result;
   };
-  return { run, guardedCompletion, workSignal: () => context.getStore()?.signal };
+  return { run, guardedCompletion, runId: () => context.getStore()?.id, workSignal: () => context.getStore()?.signal };
 }

@@ -461,3 +461,114 @@ export async function canActorAccessRoomWithProjectScope(
   }
   return canActorAccessRoom(room, actor);
 }
+
+/** Same capability decisions as resolveAndAuthorizeProjectScope; lifecycle checks remain independent. */
+export function projectPermissions(scope: {
+  redacted: boolean;
+  projectMember: ProjectMember | null;
+  isProjectManager: boolean;
+}) {
+  return {
+    can_manage: !scope.redacted && scope.isProjectManager,
+    can_write: !scope.redacted && (scope.isProjectManager || scope.projectMember?.role !== 'viewer'),
+  };
+}
+
+/** Project membership never broadens a child ACL. Resolve linked records before
+ * computing totals, graph edges or readiness, including links carried only by the
+ * restricted child (e.g. legacy tasks without a child_thread_id of their own). */
+export async function projectWorkForActor(store: LobbyStore, scope: Extract<ProjectScopeResolution, { ok: true }>) {
+  const { project_id: pid, lobby_id: lid } = scope.project;
+  const [plan, operations, rooms, allTasks, allRequests] = await Promise.all([
+    store.getProjectPlan(lid, pid), store.listProjectOutbox(lid, pid), store.listRooms(lid),
+    store.listTasks(lid), store.listLobbyRequests(lid),
+  ]);
+  const threads = rooms.filter((r) => r.lobby_id === lid && r.project_id === pid)
+    .map((r) => normalizeLobbyThread(r, scope.lobby.visibility));
+  const tasks = allTasks.filter((t) => t.lobby_id === lid && t.project_id === pid);
+  const requests = allRequests.filter((r) => r.project_id === pid && (!r.context?.lobby_id || r.context.lobby_id === lid));
+  const outbox = operations.filter((op) => op.lobby_id === lid && op.project_id === pid);
+  // Only a live Lobby owner or platform administrator has the room ACL override.
+  if (scope.actor.isManager) return { threads, tasks, requests, outbox, plan };
+
+  const byThread = new Map(threads.map((t) => [t.thread_id, t]));
+  const permitted = (id: string): boolean => {
+    let thread = byThread.get(id);
+    const seen = new Set<string>();
+    while (thread && canActorAccessRoom(thread, scope.actor) && !seen.has(thread.thread_id)) {
+      if (thread.thread_id === scope.project.root_thread_id) return true;
+      seen.add(thread.thread_id);
+      thread = byThread.get(thread.parent_thread_id ?? scope.project.root_thread_id);
+    }
+    return false;
+  };
+  const visible = new Set(threads.filter((t) => permitted(t.thread_id)).map((t) => t.thread_id));
+  const allowed = (...ids: unknown[]) => ids.every((id) => !id || (typeof id === 'string' && visible.has(id)));
+  const readable = (item: LobbyTask | LobbyRequest) => allowed(
+    scope.project.root_thread_id, item.root_thread_id, item.child_thread_id,
+    'room_id' in item ? item.room_id : null, item.context?.room_id, item.context?.thread_id, item.context?.child_thread_id,
+  );
+
+  // Propagate denial through the task ↔ work unit ↔ operation bindings. Distinct
+  // namespaces prevent a task ID from shadowing an unrelated work unit ID.
+  const hidden = new Set<string>();
+  const links = new Map<string, Set<string>>();
+  const key = (kind: string, id: unknown) => typeof id === 'string' && id ? kind + ':' + id : '';
+  const task = (id: unknown) => key('task', id);
+  const unit = (id: unknown) => key('unit', id);
+  const operation = (id: unknown) => key('operation', id);
+  const bind = (read: boolean, ...values: string[]) => {
+    const ids = values.filter(Boolean);
+    for (const id of ids) {
+      if (!read) hidden.add(id);
+      if (!links.has(id)) links.set(id, new Set());
+      for (const other of ids) links.get(id)!.add(other);
+    }
+  };
+  for (const t of threads) bind(visible.has(t.thread_id), task(t.linked_task_id), unit(t.linked_work_unit_id));
+  for (const t of tasks) bind(
+    readable(t), task(t.task_id), task(t.context?.task_id), unit(t.work_unit_id),
+    unit(t.context?.work_unit_id), operation(t.context?.operation_id),
+  );
+  for (const op of outbox) bind(visible.has(op.child_thread_id), task(op.task_id), unit(op.work_unit_id), operation(op.operation_id));
+  for (const id of hidden) for (const next of links.get(id) ?? []) hidden.add(next);
+
+  const visibleTasks = tasks.filter((t) => !hidden.has(task(t.task_id)));
+  const taskIds = new Set(visibleTasks.map((t) => t.task_id));
+  const visibleOps = outbox.filter((op) => !hidden.has(operation(op.operation_id)));
+  const opIds = new Set(visibleOps.map((op) => op.operation_id));
+  const visibleRequests = requests.filter((r) => readable(r)
+    && [r.task_id, r.context?.task_id].every((id) => !id || (typeof id === 'string' && taskIds.has(id)))
+    && (!r.context?.operation_id || opIds.has(String(r.context.operation_id)))
+    && !hidden.has(unit(r.context?.work_unit_id)));
+  const requestIds = new Set(visibleRequests.map((r) => r.request_id));
+  const visibleUnits = (id: string) => !hidden.has(unit(id));
+
+  return {
+    threads: threads.filter((t) => visible.has(t.thread_id)).map((t) => ({
+      ...t,
+      linked_task_id: t.linked_task_id && taskIds.has(t.linked_task_id) ? t.linked_task_id : null,
+      linked_work_unit_id: t.linked_work_unit_id && visibleUnits(t.linked_work_unit_id) ? t.linked_work_unit_id : null,
+    })),
+    tasks: visibleTasks.map((t) => ({
+      ...t,
+      depends_on: t.depends_on?.filter((id) => taskIds.has(id)),
+      related_tasks: t.related_tasks?.filter((id) => taskIds.has(id)),
+      review: t.review && taskIds.has(t.review.taskId) ? t.review : undefined,
+    })),
+    requests: visibleRequests,
+    outbox: visibleOps.map((op) => ({
+      ...op,
+      context_refs: undefined,
+      depends_on: op.depends_on.filter(visibleUnits),
+      dependency_digests: Object.fromEntries(Object.entries(op.dependency_digests).filter(([id]) => visibleUnits(id))),
+      blocked_by_request_id: op.blocked_by_request_id && requestIds.has(op.blocked_by_request_id) ? op.blocked_by_request_id : null,
+      blocked_reason: op.blocked_reason?.startsWith('file_lease_busy:') ? 'file_lease_busy' : op.blocked_reason,
+    })),
+    plan: plan && {
+      ...plan,
+      nodes: plan.nodes.filter((node) => visibleUnits(node.work_unit_id))
+        .map((node) => ({ ...node, depends_on: (node.depends_on ?? []).filter(visibleUnits) })),
+    },
+  };
+}

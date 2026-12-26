@@ -202,6 +202,7 @@
     "agent-os/scripts/verify-phase47-projects-orchestration.ts",
     "agent-os/scripts/verify-phase47-projects-context-and-forge.ts",
     "agent-os/scripts/verify-phase47-projects-ux-and-perf.ts",
+    "agent-os/scripts/verify-phase47-carry-forward.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

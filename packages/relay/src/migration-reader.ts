@@ -22,18 +22,19 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const CURRENT_PROFILE_SCHEMA_VERSION = 3;
 export const MIGRATION_ERROR_CODE_NEWER_SCHEMA = 'MIGRATION_SCHEMA_NEWER_UNSUPPORTED';
 export const MIGRATION_ERROR_CODE_CHECKSUM_MISMATCH = 'MIGRATION_SNAPSHOT_CHECKSUM_MISMATCH';
 
-export type DetectedProfileLine = '5.6.0' | '6.0.0' | '6.2.x' | '6.3.0' | 'newer_unsupported' | 'fresh';
+export type DetectedProfileLine = '5.6.0' | '6.0.0' | '6.2.x' | `6.${number}.${number}` | 'newer_unsupported' | 'fresh';
 
 export interface ProfileCounts {
   agents: number;
@@ -166,6 +167,7 @@ export function inspectProfileSource(sourceDir: string): ProfileInspection {
   const explicitSchema = typeof meta?.profileSchemaVersion === 'number' ? meta.profileSchemaVersion : undefined;
   const appVersion = typeof meta?.appVersion === 'string' ? meta.appVersion : '';
 
+  const recentLine = /^6\.[3-9]\.\d+$/.test(appVersion) ? appVersion as DetectedProfileLine : undefined;
   let profileSchemaVersion = explicitSchema ?? 0;
   let detectedLine: DetectedProfileLine = 'fresh';
 
@@ -175,8 +177,8 @@ export function inspectProfileSource(sourceDir: string): ProfileInspection {
   } else if (explicitSchema !== undefined && explicitSchema > CURRENT_PROFILE_SCHEMA_VERSION) {
     detectedLine = 'newer_unsupported';
     profileSchemaVersion = explicitSchema;
-  } else if (explicitSchema === CURRENT_PROFILE_SCHEMA_VERSION || appVersion.startsWith('6.3.')) {
-    detectedLine = '6.3.0';
+  } else if (explicitSchema === CURRENT_PROFILE_SCHEMA_VERSION || (explicitSchema === undefined && recentLine)) {
+    detectedLine = recentLine ?? '6.3.0';
     profileSchemaVersion = CURRENT_PROFILE_SCHEMA_VERSION;
   } else if (explicitSchema === 2 || appVersion.startsWith('6.2.') || appVersion.startsWith('6.1.')) {
     detectedLine = '6.2.x';
@@ -221,6 +223,11 @@ export function inspectProfileSource(sourceDir: string): ProfileInspection {
   };
 }
 
+function insideSource(source: string, target: string): boolean {
+  const rel = relative(resolve(source), resolve(target));
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+}
+
 /**
  * Copy-before-mutate snapshot with full SHA-256 manifest verification.
  */
@@ -231,7 +238,11 @@ export function snapshotProfileBeforeUpgrade(
 ): { snapshotDir: string; manifest: SnapshotManifest } {
   const inspection = inspectProfileSource(sourceDir);
   const safeName = basename(inspection.sourceDir).replace(/[^A-Za-z0-9._-]/g, '_') || 'profile';
-  const snapshotDir = resolve(backupRoot, `${safeName}-backup-pre-6.3.0-${timestampLabel}`);
+  if (insideSource(inspection.sourceDir, backupRoot)) throw new Error('Choose a backup directory outside the source profile.');
+  mkdirSync(backupRoot, { recursive: true });
+  const safeLabel = timestampLabel.replace(/[^A-Za-z0-9._-]/g, '_');
+  // Never reuse a snapshot, including two retries in the same clock tick.
+  const snapshotDir = mkdtempSync(join(resolve(backupRoot), `${safeName}-backup-${safeLabel}-`));
   const payloadDir = join(snapshotDir, 'files');
   mkdirSync(payloadDir, { recursive: true });
 
@@ -263,7 +274,7 @@ export function snapshotProfileBeforeUpgrade(
 }
 
 /**
- * Non-destructive copy-before-mutate upgrade from `5.6.0`, `6.0.0`, or `6.2.x` to `6.3.0`.
+ * Non-destructive copy-before-mutate upgrade of supported profiles to schema v3.
  * Never modifies `sourceDir`; writes to a staging copy first and only activates after verification.
  */
 export function migrateProfileCopyBeforeMutate(opts: {
@@ -288,7 +299,8 @@ export function migrateProfileCopyBeforeMutate(opts: {
 
   const targetAbs = resolve(opts.targetDir);
   const stagingDir = `${targetAbs}.staging`;
-  if (existsSync(stagingDir) || existsSync(targetAbs)) {
+  if (insideSource(opts.sourceDir, targetAbs) || insideSource(opts.sourceDir, stagingDir)
+      || insideSource(opts.sourceDir, opts.backupRoot) || existsSync(stagingDir) || existsSync(targetAbs)) {
     return {
       ok: false, status: 'interrupted', message: 'Keep the existing copy. Choose an unused destination.',
       workAdmission: 'closed', walletState: 'locked', newGrants: 'none', originalUntouched: true,
@@ -349,6 +361,8 @@ export function migrateProfileCopyBeforeMutate(opts: {
   // Write forward-checked schema descriptor & preserve exact prior learning consent (zero silent expansion)
   const existingConsent = safeReadJson(join(stagingDir, 'learning-consent.json'));
   const migratedConsent = {
+    // Preserve scoped opt-ins, revocations and other restrictions added after v6.3.
+    ...existingConsent,
     learningEnabled: inspection.detectedLine === 'fresh' ? false : Boolean(existingConsent?.learningEnabled === true),
     memoryCaptureEnabled: inspection.detectedLine === 'fresh' ? false : Boolean(existingConsent?.memoryCaptureEnabled === true),
     weightTrainingEnabled: inspection.detectedLine === 'fresh' ? false : Boolean(existingConsent?.weightTrainingEnabled === true),
@@ -360,7 +374,9 @@ export function migrateProfileCopyBeforeMutate(opts: {
   };
   writeFileSync(join(stagingDir, 'learning-consent.json'), JSON.stringify(migratedConsent, null, 2), 'utf8');
 
+  const sourceMeta = safeReadJson(join(stagingDir, 'profile-meta.json'));
   const migratedMeta = {
+    ...(typeof sourceMeta?.appVersion === 'string' ? { appVersion: sourceMeta.appVersion } : {}),
     profileSchemaVersion: CURRENT_PROFILE_SCHEMA_VERSION,
     migratedFromLine: inspection.detectedLine,
     migratedFromSchemaVersion: inspection.profileSchemaVersion,

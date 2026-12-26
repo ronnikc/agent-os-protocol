@@ -105,22 +105,88 @@ export const VALID_OUTBOX_CONTROL_ACTIONS = new Set([
 ] as const);
 export const VALID_REVIEW_VERDICTS = new Set(['approved', 'changes_requested'] as const);
 
-export function redactOutboxForBoard(rec: ProjectOutboxRecord): Omit<ProjectOutboxRecord, 'lease_token'> {
-  const { lease_token: _redacted, ...rest } = rec;
+export function redactOutboxForBoard(rec: ProjectOutboxRecord): Omit<ProjectOutboxRecord, 'lease_token' | 'runtime_started_by'> {
+  const { lease_token: _redacted, runtime_started_by: _controller, ...rest } = rec;
   return rest;
 }
 
 export function pathsOverlapPrefix(a: readonly string[], b: readonly string[]): boolean {
   if (a.length === 0 || b.length === 0) return false;
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-  const na = a.map(norm).filter(Boolean);
-  const nb = b.map(norm).filter(Boolean);
+  const norm = (path: string) => {
+    const parts: string[] = [];
+    for (const segment of path.trim().replace(/\\/g, '/').toLowerCase().split('/')) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') {
+        if (!parts.length) return ''; // Outside the declared root, conservatively conflict.
+        parts.pop();
+      } else parts.push(segment);
+    }
+    return parts.join('/');
+  };
+  const na = a.map(norm);
+  const nb = b.map(norm);
+  if (na.includes('') || nb.includes('')) return true;
   for (const x of na) {
     for (const y of nb) {
       if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true;
     }
   }
   return false;
+}
+
+export function validateProjectDispatchBilling(node: ProjectPlanNode): string | null {
+  if (node.billing_mode != null && !['free_local', 'included_plan', 'metered_api'].includes(node.billing_mode)) {
+    return 'INVALID_BILLING_MODE';
+  }
+  if (node.estimated_cost_usd != null && (!Number.isFinite(node.estimated_cost_usd) || node.estimated_cost_usd < 0)) {
+    return 'INVALID_COST_ESTIMATE';
+  }
+  if ((node.billing_mode === 'metered_api' || (node.estimated_cost_usd ?? 0) > 0)
+      && (node.requires_human_approval !== true || node.approval_category !== 'financial_spend')) {
+    return 'SPEND_APPROVAL_REQUIRED';
+  }
+  return null;
+}
+
+/** Apply the same scheduler constraints on manual resume and approval as on initial dispatch. */
+export function projectActivationBlock(
+  project: ProjectRecord,
+  unit: ProjectOutboxRecord,
+  siblings: readonly ProjectOutboxRecord[],
+): string | null {
+  if (project.status !== 'active') return 'project_not_active';
+  if (!project.selected_roster_ids.includes(unit.assignee_agent_id)
+      || (unit.reviewer_agent_id && !project.selected_roster_ids.includes(unit.reviewer_agent_id))) return 'agent_not_in_roster';
+  if (!unit.depends_on.every((id) => siblings.some((s) => s.work_unit_id === id && s.status === 'completed'))) {
+    return 'waiting_on_dependencies';
+  }
+  const active = siblings.filter((s) => s.operation_id !== unit.operation_id && (s.status === 'active' || s.status === 'in_review'));
+  const conflict = active.find((s) => pathsOverlapPrefix(s.target_paths, unit.target_paths));
+  if (conflict) return `file_lease_busy:${conflict.operation_id}`;
+  if (active.length >= project.limits.maxActiveWorkers) return 'max_active_workers_reached';
+  if (unit.requires_worktree && active.filter((s) => s.requires_worktree).length >= project.limits.maxConcurrentWorktrees) {
+    return 'max_concurrent_worktrees_reached';
+  }
+  return null;
+}
+
+/** A verdict is for the submitted artifact only. Review cannot replace the worker's evidence. */
+export function projectReviewMismatch(unit: ProjectOutboxRecord, report: {
+  status: ProjectWorkUnitStatus;
+  outputDigest?: string;
+  commitSha?: string;
+  prUrl?: string;
+  testCommand?: string;
+  verifiedTestsPassed?: boolean;
+}): boolean {
+  const e = unit.evidence;
+  return unit.status !== 'in_review' || !e?.output_digest || !e.summary.trim()
+    || (report.status !== 'completed' && report.status !== 'in_review')
+    || (report.outputDigest !== undefined && report.outputDigest !== e.output_digest)
+    || (report.commitSha !== undefined && report.commitSha !== e.commit_sha)
+    || (report.prUrl !== undefined && report.prUrl !== e.pr_url)
+    || (report.testCommand !== undefined && report.testCommand !== e.test_command)
+    || (report.verifiedTestsPassed === true && unit.requires_worktree && e.verified_tests_passed !== true);
 }
 
 export interface ProjectPlanSpec {
@@ -163,6 +229,12 @@ export interface ProjectOutboxRecord {
   assignment_revision: number;
   lease_token: string;
   runtime_session_id: string | null;
+  /** Captured at dispatch. A local draft is text only, never verified repository execution. */
+  instruction?: string;
+  runtime_model?: string;
+  runtime_model_revision?: string;
+  /** Authenticated manager who initiated the Hosted turn. Excluded from board projections. */
+  runtime_started_by?: string;
   repo_sha: string | null;
   dependency_digests: Record<string, string>;
   deliverable_kind: ProjectDeliverableKind;
@@ -181,6 +253,10 @@ export interface ProjectOutboxRecord {
   local_only: boolean;
   estimated_cost_usd: number;
   blocked_by_request_id: string | null;
+  /** A signed authorization is consumed by one admission and never reused on retry. */
+  approved_request_id?: string | null;
+  /** SHA-256 of the canonical title/instructions at dispatch. */
+  task_input_digest?: string;
   blocked_reason: string | null;
   requires_human_approval?: boolean;
   approval_category?: string | null;
@@ -188,6 +264,8 @@ export interface ProjectOutboxRecord {
   disposition: 'active' | 'explicitly_skipped';
   context_snapshot_digest: string | null;
   context_revision: number | null;
+  /** Exact server-selected references. Never persist prompt plaintext on the outbox. */
+  context_refs?: string[];
   evidence: ProjectWorkUnitEvidence | null;
   seen_result_ids: string[];
   last_error: string | null;
@@ -578,18 +656,23 @@ export function evaluateProjectCompletionReadiness(input: {
   planNodes?: readonly ProjectPlanNode[] | null;
 }): { ready: boolean; blocking_work_units: string[]; blocking_requests: string[]; reason?: string } {
   const blockingUnits: string[] = [];
+  const planned = new Map(input.planNodes?.map((node) => [node.work_unit_id, node]));
   const seenUnits = new Set<string>();
   for (const rec of input.outboxRecords) {
     seenUnits.add(rec.work_unit_id);
-    if (!rec.required || rec.disposition === 'explicitly_skipped') continue;
+    const node = planned.get(rec.work_unit_id);
+    if (rec.disposition === 'explicitly_skipped' || (!rec.required && (!node || node.required === false))) continue;
     if (rec.status !== 'completed' || !rec.evidence || !rec.evidence.output_digest) {
       blockingUnits.push(rec.work_unit_id);
       continue;
     }
-    if (rec.deliverable_kind === 'code_repo' && rec.evidence.verified_tests_passed !== true) {
-      blockingUnits.push(rec.work_unit_id);
-    }
-    if (rec.reviewer_agent_id && rec.evidence.review_verdict !== 'approved') {
+    const reviewer = node?.reviewer_agent_id ?? rec.reviewer_agent_id;
+    if ((node && node.deliverable_kind !== rec.deliverable_kind)
+        || (rec.deliverable_kind === 'code_repo' && rec.evidence.verified_tests_passed !== true)
+        || rec.evidence.pr_state === 'drift_detected'
+        || (rec.evidence.ci_status && rec.evidence.ci_status !== 'passed')
+        || (reviewer && (reviewer === rec.assignee_agent_id || rec.evidence.reviewer_agent_id !== reviewer
+          || rec.evidence.review_verdict !== 'approved'))) {
       blockingUnits.push(rec.work_unit_id);
     }
   }
@@ -630,6 +713,12 @@ export function assertNoSilentBillingSwitch(input: {
     };
   }
   const rank = { free_local: 0, included_plan: 1, metered_api: 2 } as const;
+  if (!Object.hasOwn(rank, input.nextBillingMode)) {
+    return { ok: false, code: 'INVALID_BILLING_MODE', error: 'Choose a recognized billing mode.' };
+  }
+  if (input.nextBillingMode === 'metered_api' && input.previousBillingMode !== 'metered_api' && input.explicitBillingSwitchApproved) {
+    return { ok: false, code: 'SPEND_APPROVAL_REQUIRED', error: 'Submit a new metered operation with a signed spend approval.' };
+  }
   if (rank[input.nextBillingMode] > rank[input.previousBillingMode] && !input.explicitBillingSwitchApproved) {
     return {
       ok: false,

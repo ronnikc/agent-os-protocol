@@ -43,6 +43,8 @@ import { ProjectStoreError, type LobbyStore } from '../store.js';
 import { canActorAccessRoom } from './room-access.js';
 import {
   evaluateProjectVisibilityForActor,
+  projectPermissions,
+  projectWorkForActor,
   redactProjectForPublic,
   resolveAndAuthorizeProjectScope,
   resolveLiveLobbyActor,
@@ -212,7 +214,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       const page = visibleProjects.slice(offset, offset + limitCheck.limit);
       const nextCursor = offset + page.length < total ? String(offset + page.length) : null;
       json({
-        projects: page.map(({ project, redacted }) => (redacted ? redactProjectForPublic(project) : project)),
+        projects: page.map(({ project, redacted }) => redacted ? redactProjectForPublic(project) : ({
+          ...project, permissions: projectPermissions(evaluateProjectVisibilityForActor(project, actor)),
+        })),
         total,
         limit: limitCheck.limit,
         next_cursor: nextCursor,
@@ -275,6 +279,14 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       if (bossAgentId && !selectedRosterIds.includes(bossAgentId)) {
         json({ error: `Project Boss "${bossAgentId}" must be in selected_roster_ids.`, code: 'PROJECT_BOSS_INELIGIBLE' }, 400);
         return true;
+      }
+
+      if (selectedRosterIds.length) {
+        const roster = new Set((await store.roster(lobbyId)).map((agent) => agent.agent_id));
+        if (selectedRosterIds.some((id) => !roster.has(id))) {
+          json({ error: 'Choose registered agents from this workspace.', code: 'PROJECT_ROSTER_INELIGIBLE' }, 400);
+          return true;
+        }
       }
 
       const credentialProfileRefs = [
@@ -415,7 +427,11 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         json({ project: redactProjectForPublic(scope.project) });
         return true;
       }
-      const rootRoom = await store.getRoom(lobbyId, scope.project.root_thread_id);
+      const storedRoot = await store.getRoom(lobbyId, scope.project.root_thread_id);
+      const root = storedRoot && normalizeLobbyThread(storedRoot, scope.lobby.visibility);
+      const rootRoom = root && root.project_id === projectId && root.lobby_id === lobbyId && canActorAccessRoom(root, scope.actor)
+        ? scope.actor.isManager ? root : { ...root, linked_task_id: null, linked_work_unit_id: null }
+        : null;
       const bossResolution = resolveProjectEffectiveBoss(
         {
           boss_mode: rootRoom?.boss_mode ?? (scope.project.boss_agent_id ? 'inherit' : 'none'),
@@ -426,8 +442,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       );
       json({
         project: scope.project,
-        root_thread: rootRoom ? normalizeLobbyThread(rootRoom, scope.lobby.visibility) : null,
-        effective_boss: bossResolution,
+        permissions: projectPermissions(scope),
+        root_thread: rootRoom ?? null,
+        effective_boss: rootRoom ? bossResolution : null,
       });
       return true;
     }
@@ -479,6 +496,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         }
         nextRepoScope = repoCheck.scope;
       }
+      const roster = Array.isArray(body.selected_roster_ids) || body.boss_agent_id
+        ? new Set((await store.roster(lobbyId)).map((agent) => agent.agent_id))
+        : null;
 
       try {
         const updated = await store.updateProjectCas(lobbyId, projectId, expectedRevision, (cur) => {
@@ -493,6 +513,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
             body.boss_agent_id !== undefined
               ? (typeof body.boss_agent_id === 'string' && body.boss_agent_id.trim() ? body.boss_agent_id.trim() : null)
               : cur.boss_agent_id ?? null;
+          if (roster && nextRoster.some((id) => !roster.has(id))) {
+            throw new ProjectStoreError('PROJECT_ROSTER_INELIGIBLE', 'Choose registered agents from this workspace.', 400);
+          }
           if (nextBoss && !nextRoster.includes(nextBoss)) {
             throw new ProjectStoreError('PROJECT_BOSS_INELIGIBLE', `Project Boss "${nextBoss}" must be in selected_roster_ids.`, 400);
           }
@@ -577,7 +600,7 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         store.getProjectPlan(lobbyId, projectId),
       ]);
       const pendingProjectReqs = lobbyReqs
-        .filter((r) => r.project_id === projectId && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .filter((r) => r.project_id === projectId && (r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred'))
         .map((r) => r.request_id);
       const readiness = evaluateProjectCompletionReadiness({
         outboxRecords,
@@ -585,6 +608,11 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         planNodes: savedPlan?.nodes ?? null,
       });
       if (!readiness.ready) {
+        // Never return project-wide blocker identifiers to actors subject to narrower child ACLs.
+        if (!scope.actor.isManager) {
+          json({ error: 'Project-wide completion checks have not passed.', code: 'PROJECT_COMPLETION_BLOCKED' }, 409);
+          return true;
+        }
         json(
           {
             error: readiness.reason ?? 'Project has unverified work units or unresolved requests.',
@@ -798,15 +826,12 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
       const rawOffset = url.searchParams.get('cursor') ?? url.searchParams.get('offset') ?? '0';
       const offset = /^\d+$/.test(rawOffset) ? Number.parseInt(rawOffset, 10) : 0;
 
-      const rooms = await store.listRooms(lobbyId);
-      const threads = rooms
-        .map((r) => normalizeLobbyThread(r, scope.lobby.visibility))
-        .filter((t) => t.project_id === projectId && canActorAccessRoom(t, scope.actor))
-        .sort((a, b) => {
-          if (a.thread_role === 'project_root') return -1;
-          if (b.thread_role === 'project_root') return 1;
-          return b.updated_at.localeCompare(a.updated_at);
-        });
+      const { threads } = await projectWorkForActor(store, scope);
+      threads.sort((a, b) => {
+        if (a.thread_role === 'project_root') return -1;
+        if (b.thread_role === 'project_root') return 1;
+        return b.updated_at.localeCompare(a.updated_at);
+      });
       const total = threads.length;
       const page = threads.slice(offset, offset + limitCheck.limit);
       const nextCursor = offset + page.length < total ? String(offset + page.length) : null;
@@ -1050,7 +1075,7 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
     );
     const requests = await store.listLobbyRequests(lobbyId);
     const pendingRequests = requests.filter(
-      (r) => (r.context?.room_id === threadId || r.child_thread_id === threadId) && (r.status === 'pending' || r.status === 'quorum_pending'),
+      (r) => (r.context?.room_id === threadId || r.child_thread_id === threadId) && (r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred'),
     );
 
     const previewDigest = computeAttachPreviewDigest({
@@ -1168,14 +1193,18 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
     const rawOffset = url.searchParams.get('cursor') ?? url.searchParams.get('offset') ?? '0';
     const offset = /^\d+$/.test(rawOffset) ? Number.parseInt(rawOffset, 10) : 0;
 
-    const rooms = (await store.listRooms(lobbyId))
-      .map((r) => normalizeLobbyThread(r, scope.lobby.visibility))
-      .filter((t) => t.project_id === projectId);
+    const { threads: rooms, tasks, requests, outbox } = await projectWorkForActor(store, scope);
     const projectThreadIds = new Set(rooms.map((t) => t.thread_id));
-    const allMessages = (await store.listMessages(lobbyId)).filter((m) => projectThreadIds.has(m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID));
+    const visibleTasks = new Set(tasks.map((t) => t.task_id));
+    const visibleUnits = new Set(outbox.map((o) => o.work_unit_id));
+    const allMessages = (await store.listMessages(lobbyId)).filter((m) => {
+      if (!projectThreadIds.has(m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID)) return false;
+      if (m.room_id && !projectThreadIds.has(m.room_id)) return false;
+      if (m.attachment?.task_id && !visibleTasks.has(m.attachment.task_id)) return false;
+      const handoff = m.message_type === 'handoff' && /^\[PROJECT HANDOFF · ([^ ]+) · /.exec(m.content);
+      return !handoff || visibleUnits.has(handoff[1]!);
+    });
     const pageMessages = allMessages.slice(offset, offset + limitCheck.limit);
-    const tasks = (await store.listTasks(lobbyId)).filter((t) => t.project_id === projectId);
-    const requests = (await store.listLobbyRequests(lobbyId)).filter((r) => r.project_id === projectId);
 
     await recordEvent(lobbyId, 'project_exported', scope.actor.identity ?? 'platform-admin', {
       project_id: projectId,

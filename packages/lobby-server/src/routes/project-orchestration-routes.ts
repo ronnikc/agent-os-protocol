@@ -21,7 +21,6 @@ import {
   assertNoSecretMaterial,
   computeProjectApprovalTermsDigest,
   evaluateProjectCompletionReadiness,
-  normalizeLobbyThread,
   redactOutboxForBoard,
   resolveProjectEffectiveBoss,
   type DecisionReceipt,
@@ -32,6 +31,9 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import { ProjectStoreError, type LobbyStore } from '../store.js';
 import {
+  startHostedProjectDraft,
+  acceptHostedProjectDraft,
+  mayAcceptHostedDraft,
   controlProjectOutboxUnit,
   dispatchProjectWorkUnit,
   ProjectOrchestrationError,
@@ -42,6 +44,8 @@ import {
   type ProjectDispatchHooks,
 } from '../hosted/project-orchestrator.js';
 import {
+  projectPermissions,
+  projectWorkForActor,
   resolveAndAuthorizeProjectScope,
   type ProjectScopeResolverContext,
 } from './project-scope.js';
@@ -80,7 +84,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept))?)?$/,
   );
   if (!match) return false;
 
@@ -110,31 +114,37 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       json({ error: 'Project board details are private to authorized project members.', code: 'PROJECT_BOARD_PRIVATE' }, 403);
       return true;
     }
-    const [plan, outbox, allRooms, allTasks, allRequests] = await Promise.all([
-      store.getProjectPlan(lobbyId, projectId),
-      store.listProjectOutbox(lobbyId, projectId),
-      store.listRooms(lobbyId),
-      store.listTasks(lobbyId),
-      store.listLobbyRequests(lobbyId),
-    ]);
-    const threads = allRooms
-      .filter((r) => r.project_id === projectId)
-      .map((r) => normalizeLobbyThread(r, scope.lobby.visibility));
+    const { plan, outbox, threads, tasks, requests } = await projectWorkForActor(store, scope);
     const rootThread = threads.find((t) => t.thread_id === scope.project.root_thread_id) ?? null;
     const childThreads = threads.filter((t) => t.thread_role === 'project_child');
-    const tasks = allTasks.filter((t) => t.project_id === projectId);
-    const requests = allRequests.filter((r) => r.project_id === projectId);
-    const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending').map((r) => r.request_id);
+    const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred').map((r) => r.request_id);
     const completionReadiness = evaluateProjectCompletionReadiness({
       outboxRecords: outbox,
       pendingRequestIds: pendingReqIds,
       planNodes: plan?.nodes ?? null,
     });
+    const reviewable: string[] = [];
+    if (projectPermissions(scope).can_write) {
+      for (const op of outbox) {
+        if (await mayAcceptHostedDraft(store, scope.project, op, {
+          actorIdentity: scope.actor.identity ?? '', isProjectManager: scope.isProjectManager,
+        })) reviewable.push(op.operation_id);
+      }
+    }
     const effectiveBoss = rootThread ? resolveProjectEffectiveBoss(rootThread, scope.project) : null;
 
     json({
       project: scope.project,
+      permissions: projectPermissions(scope),
       effective_boss: effectiveBoss,
+      reviewable_operation_ids: reviewable,
+      hosted_runtimes: scope.isProjectManager ? scope.project.selected_roster_ids.flatMap(id => {
+        const binding = deps.dispatchHooks?.hostedBinding?.(lobbyId, id);
+        return binding ? [binding] : [];
+      }) : [],
+      interrupted_operation_ids: outbox.filter(o => o.status === 'active' && o.runtime_session_id
+        && deps.dispatchHooks?.activeHostedRuns && !deps.dispatchHooks.activeHostedRuns(lobbyId).has(o.runtime_session_id))
+        .map(o => o.operation_id),
       root_thread: rootThread,
       child_threads: childThreads,
       plan: plan ?? null,
@@ -154,8 +164,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
       if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
       if (scope.redacted) { json({ error: 'Project plan is private.', code: 'PROJECT_PLAN_PRIVATE' }, 403); return true; }
-      const plan = await store.getProjectPlan(lobbyId, projectId);
-      json({ plan: plan ?? null });
+      const { plan } = await projectWorkForActor(store, scope);
+      json({ plan: plan ?? null, permissions: projectPermissions(scope) });
       return true;
     }
     if (req.method === 'POST') {
@@ -198,8 +208,6 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         idempotencyKey: String(body.idempotency_key ?? ''),
         node: body.node as ProjectPlanNode,
         repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
-        contextSnapshotDigest: typeof body.context_snapshot_digest === 'string' ? body.context_snapshot_digest : null,
-        contextRevision: typeof body.context_revision === 'number' ? body.context_revision : null,
         hooks: deps.dispatchHooks,
       });
       json(
@@ -215,6 +223,31 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     } catch (err) {
       sendOrchErr(err, json);
     }
+    return true;
+  }
+
+  if (section === 'outbox' && itemId && (subAction === 'start' || subAction === 'accept') && req.method === 'POST') {
+    const authority = subAction === 'start' ? 'manage' : 'write';
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: authority });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const op = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!op) { json({ error: 'Missing assignment.', code: 'OUTBOX_NOT_FOUND' }, 404); return true; }
+    const child = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, threadId: op.child_thread_id, action: authority });
+    if (!child.ok) { json({ error: child.error, code: child.code }, child.status); return true; }
+    const body = await readBody(req);
+    const action = {
+      operationId: itemId, expectedRevision: body.expected_assignment_revision, hooks: deps.dispatchHooks,
+      actorIdentity: child.actor.identity ?? '', isProjectManager: child.isProjectManager,
+    };
+    try {
+      const outbox = subAction === 'start'
+        ? await startHostedProjectDraft(store, scope.project, {
+          ...action, confirmed: body.confirmed === true, trustedPublicKeysPem: await deps.getTrustedSignerKeys(lobbyId),
+          revokedSignerIds: deps.getRevokedSignerIds?.(lobbyId),
+        })
+        : await acceptHostedProjectDraft(store, scope.project, { ...action, outputDigest: body.output_digest });
+      json({ outbox: redactOutboxForBoard(outbox) }, subAction === 'start' ? 202 : 200);
+    } catch (err) { sendOrchErr(err, json); }
     return true;
   }
 
@@ -236,6 +269,10 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     });
     if (!threadScope.ok) { json({ error: threadScope.error, code: threadScope.code }, threadScope.status); return true; }
     const body = await readBody(req);
+    if (existingOutbox.runtime_model && existingOutbox.runtime_session_id) {
+      json({ error: 'Use the Hosted draft acceptance action or the designated independent reviewer.', code: 'HOSTED_DRAFT_RESERVED' }, 409);
+      return true;
+    }
     // C1: Non-manager callers cannot spoof an arbitrary actor_agent_id; only project managers/owners or matching authenticated principal may submit
     const callerIdentity = scope.actor.identity ?? '';
     const requestedAgentId = typeof body.actor_agent_id === 'string' && body.actor_agent_id.trim() ? body.actor_agent_id.trim() : callerIdentity;
@@ -451,9 +488,9 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     const body = await readBody(req);
     try {
       const res = await reconcileProjectOutboxState(store, scope.project, {
-        activeRuntimeSessionIds: Array.isArray(body.active_runtime_session_ids)
+        activeRuntimeSessionIds: deps.dispatchHooks?.activeHostedRuns?.(lobbyId) ?? (Array.isArray(body.active_runtime_session_ids)
           ? new Set(body.active_runtime_session_ids.map(String))
-          : undefined,
+          : undefined),
         externalPrStates: body.external_pr_states && typeof body.external_pr_states === 'object' ? body.external_pr_states : undefined,
         hooks: deps.dispatchHooks,
       });

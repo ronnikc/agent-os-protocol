@@ -22,7 +22,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -818,7 +818,7 @@ async function main() {
         assert.equal(job.uses, `./.github/workflows/${file}`);
         assert.equal(job.with?.tag, '${{ needs.plan.outputs.tag }}');
         assert.equal(job.with?.sha, '${{ needs.plan.outputs.sha }}');
-        assert.deepEqual(needsOf(job), ['plan']);
+        assert.deepEqual(needsOf(job), ['plan', 'desktop']);
         const on = wf[file].on as Dict;
         const call = on.workflow_call as { inputs: Record<string, { required?: boolean }>; outputs: Dict };
         assert.equal(call.inputs.tag.required, true);
@@ -973,10 +973,179 @@ async function main() {
       assert.ok(String(preflight.env.HAS_NOTARIZATION).includes('APPLE_API_KEY'), 'must support App Store Connect API Key notarization');
       assert.ok(!String(preflight.env.HAS_WINDOWS_SIGNING).toLowerCase().includes('signpath'), 'SignPath Foundation was declined and must not be wired');
       assert.ok(preflight.run.includes('$HAS_WINDOWS_SIGNING'), 'preflight run must enforce $HAS_WINDOWS_SIGNING');
-      // verify-publication downloads and verifies non-empty SHA256SUMS.txt (>= 6 installers) against published installers
       const gateRuns = (rel.jobs['verify-publication'].steps ?? []).map((s) => s.run ?? '').join('\n');
-      assert.ok(gateRuns.includes('sha256sum -c SHA256SUMS.txt'), 'verify-publication must verify downloaded installer hashes against SHA256SUMS.txt');
-      assert.ok(gateRuns.includes('LINE_COUNT'), 'verify-publication must reject empty/incomplete SHA256SUMS.txt');
+      assert.ok(gateRuns.includes('verify-desktop-assets.mjs "${TAG#v}" verify-dl verify-dl/SHA256SUMS.txt'));
+    });
+
+    await check('E47-07: verify detached signatures over final installers and keep evidence outside publication', () => {
+      const preflight = rel.jobs.plan.steps?.find(s => s.name === 'Check required desktop signing inputs before publication');
+      assert.ok(String(preflight?.env?.HAS_TAURI_UPDATER_KEY).includes("secrets.TAURI_UPDATER_PRIVATE_KEY != ''"));
+      const steps = desktop.jobs['publish-manifests'].steps ?? [];
+      const policy = steps.find(s => s.id === 'signing');
+      assert.ok(String(policy?.env?.HAS_TAURI_PUBLIC_KEY).includes("vars.TAURI_UPDATER_PUBLIC_KEY != ''"));
+      assert.ok(String(policy?.env?.HAS_TAURI_UPDATER_KEY).includes("secrets.TAURI_UPDATER_PRIVATE_KEY != ''"));
+      const verified = steps.findIndex(s => s.run?.includes('node scripts/release/verify-desktop-assets.mjs'));
+      const tools = steps.findIndex(s => s.run?.startsWith('bash scripts/release/install-updater-tools.sh'));
+      const sign = steps.findIndex(s => s.run?.includes('node scripts/release/sign-updater-artifacts.mjs'));
+      const evidence = steps.findIndex(s => s.with?.name === 'desktop-updater-signatures');
+      const release = steps.findIndex(s => s.with?.name === 'release-asset-desktop');
+      assert.ok(verified >= 0 && verified < tools && tools < sign && sign < evidence && evidence < release);
+      for (const i of [tools, sign, evidence]) {
+        assert.equal(steps[i].if, "inputs.dry_run == false && steps.signing.outputs.updater == 'true'");
+      }
+      assert.ok(steps[sign].run?.includes('collected-artifacts release-manifests/SHA256SUMS.txt updater-evidence'));
+      assert.ok(String(steps[sign].env?.TAURI_UPDATER_PUBLIC_KEY).includes('vars.TAURI_UPDATER_PUBLIC_KEY'));
+      for (const k of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']) {
+        assert.deepEqual(steps.filter(s => s.env?.[k]), [steps[sign]]);
+        assert.ok(String(steps[sign].env?.[k]).includes('inputs.dry_run == false && secrets.TAURI_UPDATER_PRIVATE_KEY'));
+      }
+      assert.equal(steps[evidence].with?.path, 'updater-evidence/');
+      assert.equal(steps[evidence].with?.['if-no-files-found'], 'error');
+      assert.ok(wf['verify.yml'].jobs.verify.steps?.some(s => s.if === "runner.os == 'Linux'" &&
+        s.run?.includes('install-updater-tools.sh') && s.run.includes('test-updater-signatures.sh')));
+      assert.ok(policy?.run && policy.env);
+      if (process.platform === 'win32') return;
+      const script = policy.run.split('missing=()')[0];
+      const run = (...enabled: string[]) => {
+        const env = Object.fromEntries(Object.keys(policy.env ?? {}).map(k => [k, String(enabled.includes(k))]));
+        const output = join(scratch, 'updater-policy-output');
+        writeFileSync(output, '');
+        const check = spawnSync('bash', ['-eu', '-c', script], { env: { ...env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+        return { status: check.status, output: readFileSync(output, 'utf8').trim() };
+      };
+      const pair = ['HAS_TAURI_UPDATER_KEY', 'HAS_TAURI_PUBLIC_KEY'];
+      for (const option of [...pair, 'HAS_TAURI_PASSWORD', 'REQUIRE_SIGNING']) assert.equal(run(option).status, 1);
+      assert.equal(run().output, 'updater=false');
+      assert.equal(run(...pair, 'DRY_RUN', 'REQUIRE_SIGNING').output, 'updater=false');
+      assert.equal(run(...pair).output, 'updater=true');
+      assert.equal(run(...pair, 'REQUIRE_SIGNING').output, 'updater=true');
+    });
+
+    await check('E47-07: installer validation precedes publication and standalone dispatch cannot sign', () => {
+      assert.deepEqual(needsOf(rel.jobs.desktop), ['plan']);
+      for (const job of [rel.jobs.plan, desktop.jobs['build-installers'], desktop.jobs['publish-manifests']]) {
+        assert.ok(String(job.environment).includes("'release-signing' || 'desktop-build'"));
+      }
+      assert.ok(rel.jobs['verify-publication'].steps?.some(s => String(s.env?.STAGED_FEED_SHA).includes('needs.desktop.outputs.feed_sha256')));
+      const sourceJobs = [desktop.jobs['build-installers'], desktop.jobs['publish-manifests']];
+      for (const job of sourceJobs) {
+        const restore = job.steps?.find(s => s.run?.includes('git restore'));
+        assert.ok(restore?.if?.includes('inputs.ref != github.sha'));
+        assert.ok(restore?.run?.includes('git restore --source="$GITHUB_SHA" --worktree -- scripts/release/'));
+      }
+      for (const id of ['publish-sdks', 'publish-python', 'publish-rust', 'lobby-image', 'identity-bridge-image']) {
+        assert.deepEqual(needsOf(rel.jobs[id]), ['plan', 'desktop'], id);
+      }
+      assert.ok(needsOf(rel.jobs['github-release']).includes('publish-python'));
+      const manifest = desktop.jobs['publish-manifests'].steps?.find(s => s.run?.includes('generate-desktop-release-manifests.mjs'));
+      assert.ok(manifest?.run?.includes('verify-desktop-assets.mjs "$VERSION" collected-artifacts release-manifests/SHA256SUMS.txt signing-reports'));
+
+      const steps = desktop.jobs['build-installers'].steps ?? [];
+      const guard = steps[0];
+      assert.equal(guard.if, 'inputs.dry_run == false');
+      const script = guard.run;
+      assert.ok(script);
+      const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
+      if (process.platform !== 'win32' || existsSync(bash)) {
+        const sha = 'a'.repeat(40);
+        const run = (extra: Record<string, string>) => spawnSync(bash, ['-c', script], {
+          env: { ...process.env, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v7.0.0', GITHUB_SHA: sha,
+            RELEASE_SHA: sha, RELEASE_VERSION: '7.0.0', DISPATCH_TAG: '', ...extra },
+        }).status;
+        assert.equal(run({}), 0);
+        assert.notEqual(run({ RELEASE_SHA: 'b'.repeat(40) }), 0);
+        assert.notEqual(run({ GITHUB_REF: 'refs/tags/v7.0.1' }), 0);
+        const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
+        assert.notEqual(run({ ...dispatch, RELEASE_SHA: '', RELEASE_VERSION: '' }), 0);
+        assert.equal(run({ ...dispatch, DISPATCH_TAG: 'v7.0.0', GITHUB_SHA: 'c'.repeat(40) }), 0);
+        assert.notEqual(run({ ...dispatch, DISPATCH_TAG: 'v7.0.0', GITHUB_REF: 'refs/heads/feature' }), 0);
+      }
+
+      const build = steps.find(s => s.run?.includes('SIGN_CFG=$(node'));
+      assert.ok(build?.run && build.env);
+      assert.ok(String(build.env.APPLE_CERTIFICATE).includes("matrix.os == 'macos-latest'"));
+      assert.ok(String(build.env.WINDOWS_CERT_PASSWORD).includes("matrix.os == 'windows-latest'"));
+      const source = /SIGN_CFG=\$\(node -e '([\s\S]+?)'\)/.exec(build.run)?.[1];
+      assert.ok(source);
+      const cwd = join(scratch, 'checkout with spaces', 'apps', 'desktop');
+      mkdirSync(cwd, { recursive: true });
+      const result = spawnSync(process.execPath, ['-e', source], { cwd, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const { cmd, args } = JSON.parse(result.stdout).bundle.windows.signCommand;
+      assert.equal(cmd, 'pwsh');
+      assert.equal(args[args.indexOf('-File') + 1], resolve(cwd, '../../scripts/release/sign-windows-authenticode.ps1').replace(/\\/g, '/'));
+      assert.equal(args[args.indexOf('-Targets') + 1], '%1');
+      assert.ok(args.includes('-RequireSigning'));
+    });
+
+    await check('E47-07: exact release installers, checksums and matching per-platform reports', () => {
+      const dir = join(scratch, 'release bytes');
+      mkdirSync(dir);
+      const version = '7.0.0';
+      const sums = join(dir, 'SHA256SUMS.txt');
+      const lines: string[] = [];
+      const files: { file: string; postSha256: string }[] = [];
+      const report = (platform: string, data: object) => writeFileSync(join(dir, 'signing-verification-' + platform + '.json'), JSON.stringify({ platform, ...data }));
+      for (const installer of mod.DESKTOP_INSTALLERS) {
+        const name = installer.name(version);
+        const file = name.replace('AgentOS', 'Agent OS Protocol');
+        const bytes = 'build fixture ' + name;
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        writeFileSync(join(dir, name), bytes);
+        lines.push(digest + '  ' + name);
+        if (installer.bundle === 'dmg') {
+          report(installer.target.startsWith('aarch64-') ? 'macos-arm64' : 'macos-x64', { dmgFile: file, dmgSha256: digest });
+        } else if (installer.bundle === 'msi' || installer.bundle === 'nsis') {
+          files.push({ file, postSha256: digest });
+        }
+      }
+      report('windows-x64', { files });
+      const feedPath = join(dir, 'latest.json');
+      const env = { ...process.env, AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: '', STAGED_FEED_SHA: '' };
+      const generate = () => {
+        const run = spawnSync(process.execPath, [
+          join(REPO_ROOT, 'scripts/generate-desktop-release-manifests.mjs'), '--version', version,
+          '--artifacts-dir', dir, '--out-dir', dir, '--repo', process.env.GITHUB_REPOSITORY || 'ronnikc/agent-os-protocol',
+        ], { encoding: 'utf8', env });
+        assert.equal(run.status, 0, run.stderr);
+        env.STAGED_FEED_SHA = createHash('sha256').update(readFileSync(feedPath)).digest('hex');
+      };
+      generate();
+      const verify = (entries: string[], withReports = false, failure?: RegExp) => {
+        writeFileSync(sums, entries.join('\n') + '\n');
+        const run = spawnSync(process.execPath, [
+          join(REPO_ROOT, 'scripts/release/verify-desktop-assets.mjs'), version, dir, sums, ...(withReports ? [dir] : []),
+        ], { encoding: 'utf8', env });
+        if (failure) {
+          assert.notEqual(run.status, 0);
+          assert.match(run.stderr, failure);
+        } else assert.equal(run.status, 0, run.stderr);
+      };
+      verify(lines);
+      verify(lines, true);
+      // This test key lives only inside the fixture. The release environment is never read.
+      env.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+      generate();
+      verify(lines, true);
+      const feed = JSON.parse(readFileSync(feedPath, 'utf8'));
+      feed.notes += ' changed';
+      writeFileSync(feedPath, JSON.stringify(feed));
+      verify(lines, true, /Invalid updater feed signature/);
+      verify(lines, false, /Downloaded updater feed differs/);
+      env.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM = '';
+      generate();
+      verify(lines.map(() => lines[0]), false, /Duplicate installer/);
+      verify(lines.slice(1), false, /Missing installer/);
+      verify([...lines, lines[0].replace(version, '7.0.1')], false, /unexpected SHA256SUMS/);
+      report('windows-x64', { files: files.map(row => ({ ...row, postSha256: '0'.repeat(64) })) });
+      verify(lines, true, /Installer changed after verification/);
+      report('windows-x64', { files });
+      report('macos-arm64', { dmgFile: 'Agent OS Protocol_7.0.0_aarch64.dmg', dmgSha256: '0'.repeat(64) });
+      verify(lines, true, /DMG changed after verification/);
+      writeFileSync(join(dir, mod.DESKTOP_INSTALLERS[0].name(version)), 'changed after upload');
+      verify(lines, false, /Checksum mismatch/);
+      writeFileSync(join(dir, 'unplanned.exe'), 'extra');
+      verify(lines, false, /Unexpected or missing installer/);
     });
 
     await check('E47-07: release-desktop.yml signs owned PE/Mach-O + DMG, isolates dry_run secrets & verifies before SHA256SUMS/SBOM/SLSA', () => {
@@ -995,6 +1164,8 @@ async function main() {
       assert.ok(winSrc.includes('PositionalBinding = $false'), 'Windows signer must disable positional binding');
       assert.ok(!/&\s*cmd(?:\.exe)?\b/i.test(winSrc), 'Windows signer must NEVER execute custom commands via cmd.exe');
       assert.ok(winSrc.includes('verify /pa /all /v /tw'), 'Windows signer must run signtool verify /pa /all /v /tw');
+      assert.ok(winSrc.includes('& $signTool verify /pa /all /v /tw $FilePath | Out-Host'), 'diagnostic output must stay out of the result object');
+      assert.ok(winSrc.includes('$resolvedSignFiles = @(Resolve-TargetList'), 'single signing target must stay an array');
       assert.ok(winSrc.includes('Get-AuthenticodeSignature'), 'Windows signer must verify Get-AuthenticodeSignature Status == Valid');
       assert.ok(winSrc.includes("'/fd', 'SHA256', '/td', 'SHA256', '/tr'"), 'Windows signer must use RFC 3161 SHA-256 timestamping');
       assert.ok(winSrc.includes('AGENT_OS_REQUIRE_RELEASE_SIGNING'), 'Windows signer must honor AGENT_OS_REQUIRE_RELEASE_SIGNING');
@@ -1010,9 +1181,9 @@ async function main() {
       const buildSteps = desktop.jobs['build-installers'].steps ?? [];
       const buildStep = buildSteps.find((s) => String(s.name ?? '').startsWith('Build Tauri v2 installers'));
       assert.ok(buildStep?.env && buildStep.run, 'Build Tauri v2 installers step missing');
-      // Dry-run secret isolation: APPLE_CERTIFICATE and TAURI_SIGNING_PRIVATE_KEY must be gated on inputs.dry_run == false
+      // Signing keys are supplied only where needed for the final bytes.
       assert.ok(String(buildStep.env.APPLE_CERTIFICATE ?? '').includes('inputs.dry_run == false'), 'APPLE_CERTIFICATE must be gated on dry_run == false');
-      assert.ok(String(buildStep.env.TAURI_SIGNING_PRIVATE_KEY ?? '').includes('inputs.dry_run == false'), 'TAURI_SIGNING_PRIVATE_KEY must be gated on dry_run == false');
+      assert.ok(!JSON.stringify(buildSteps).includes('TAURI_UPDATER_PRIVATE_KEY'), 'Never supply updater keys to platform builds');
       assert.ok(String(buildStep.env.WINDOWS_CERT_CSP ?? '').includes('WINDOWS_CERT_CSP'), 'WINDOWS_CERT_CSP must be forwarded');
       assert.ok(buildStep.run.includes('signCommand'), 'Windows build must wire Tauri v2 bundle.windows.signCommand to sign agent-os-desktop.exe before packaging');
       assert.ok(buildStep.run.includes('xcrun notarytool submit "$DMG_OUT"') && buildStep.run.includes('xcrun stapler staple "$DMG_OUT"'), 'Signed macOS build must codesign, notarize & staple the outer .dmg');
@@ -1040,13 +1211,52 @@ async function main() {
       assert.ok(String(pubSteps[sumIdx].env?.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM ?? '').includes('inputs.dry_run == false'), 'latest.json signing key must be gated on inputs.dry_run == false');
     });
 
+    await check('E47-07: macOS command fixtures require both the Node sidecar and DMG verification', () => {
+      if (process.platform === 'win32') return; // these fixtures need executable Unix scripts
+      const stage = join(scratch, 'mac verifier');
+      const app = join(stage, 'Agent OS Protocol.app');
+      const macos = join(app, 'Contents', 'MacOS');
+      const tools = join(stage, 'fixture tools');
+      const dmg = join(stage, 'Agent OS Protocol_7.0.0_aarch64.dmg');
+      const report = join(stage, 'report.json');
+      mkdirSync(tools, { recursive: true });
+      mkdirSync(macos, { recursive: true });
+      writeFileSync(dmg, 'synthetic disk image');
+      writeFileSync(join(macos, 'agent-os-desktop'), 'synthetic main');
+      const stub = (tool: string, body: string) =>
+        writeFileSync(join(tools, tool), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+      stub('spctl', 'exit 0');
+      stub('xcrun', 'exit 0');
+      stub('file', 'echo Mach-O');
+      stub('codesign', [
+        'case "$*" in',
+        '  *--verify*.dmg) exit "$DMG_STATUS" ;;',
+        '  *-dv*) echo "flags=runtime"; echo "Authority=Developer ID Application: Fixture" ;;',
+        'esac',
+      ].join('\n'));
+      const run = (code: number) => spawnSync('bash', [
+        join(REPO_ROOT, 'scripts/release/verify-macos-signing.sh'), '--app', app, '--dmg', dmg, '--arch', 'arm64',
+        '--developer-id-expected', 'true', '--require-signing', 'true', '--report', report,
+      ], { env: { ...process.env, PATH: tools + ':' + process.env.PATH, DMG_STATUS: String(code) }, encoding: 'utf8' });
+      const result = () => JSON.parse(readFileSync(report, 'utf8'));
+      assert.equal(run(0).status, 1);
+      assert.equal(result().checks.nodeSidecar, false);
+      writeFileSync(join(macos, 'agent-os-node'), 'synthetic sidecar');
+      assert.equal(run(1).status, 1);
+      assert.equal(result().checks.dmgSignature, false);
+      const ok = run(0);
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.equal(result().embeddedMachoCount, 2);
+      assert.equal(result().verified, true);
+    });
+
     await check('E47-07: zero signing secrets in ANY PR workflow; Windows multi-target + macOS bash dry-run & fail-closed tests pass', () => {
       // Audit EVERY pull_request-triggered workflow in .github/workflows/ for zero signing secrets
       const wfFiles = readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'));
       const forbiddenSecrets = [
         'WINDOWS_CERT_PFX_BASE64', 'WINDOWS_CERT_PASSWORD', 'WINDOWS_CUSTOM_SIGN_COMMAND',
         'WINDOWS_CUSTOM_SIGN_ARGV_JSON', 'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD',
-        'APPLE_APP_PASSWORD', 'APPLE_API_KEY', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM',
+        'APPLE_APP_PASSWORD', 'APPLE_API_KEY_P8_BASE64', 'APPLE_API_KEY', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM',
       ];
       for (const f of wfFiles) {
         const content = readFileSync(join(WORKFLOWS, f), 'utf8');
@@ -1088,6 +1298,16 @@ async function main() {
         for (const entry of parsed.files) {
           assert.equal(entry.preSha256, entry.postSha256);
         }
+
+        const single = spawnSync(
+          psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winScript, '-Provider', 'none', '-DryRun', '-Targets', bin1, '-ReportPath', reportJson],
+          { encoding: 'utf8' },
+        );
+        assert.equal(single.status, 0, single.stderr);
+        const one = JSON.parse(readFileSync(reportJson, 'utf8'));
+        assert.equal(one.files.length, 1);
+        assert.equal(one.files[0].postSha256, createHash('sha256').update(readFileSync(bin1)).digest('hex'));
 
         // 2) Negative control: -RequireSigning with -Provider none (no -DryRun) MUST fail closed!
         const failRun = spawnSync(
