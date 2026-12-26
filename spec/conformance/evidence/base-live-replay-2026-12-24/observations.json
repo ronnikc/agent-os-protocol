@@ -1,0 +1,278 @@
+{
+  "title": "Independent read-only Base Mainnet verification of Fizzl five-purchase live replay run (#8055134914 / run 51668237938)",
+  "preparedAtUtc": "2026-12-25T04:15:47.743Z",
+  "classification": "Read-only public chain verification of publisher-run Base Mainnet replay (redacted addresses and raw nonces)",
+  "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
+  "publishedRunUrl": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+  "publishedRunCommit": "c590e67fb75ee372f65ea285acfe5818bec01bb6",
+  "publishedRunWindowUtc": {
+    "startedAtUtc": "2026-12-24T21:15:03Z",
+    "completedAtUtc": "2026-12-24T21:22:30Z"
+  },
+  "network": "eip155:8453",
+  "chainId": 8453,
+  "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+  "rpcsVerifiedForReceiptsStateAndBalance": [
+    "https://mainnet.base.org",
+    "https://base-rpc.publicnode.com"
+  ],
+  "rpcsVerifiedForExhaustiveWindowLogScan": [
+    "https://base-rpc.publicnode.com"
+  ],
+  "rpcConsensus": true,
+  "redactionPolicy": {
+    "rawPayerAddressPublished": false,
+    "rawPayeeAddressesPublished": false,
+    "rawAuthorizationNoncesPublished": false,
+    "hashAlgorithm": "sha256-of-lowercase-0x-hex",
+    "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c"
+  },
+  "methods": [
+    "eth_chainId and finalized block height across two independent public Base Mainnet RPC nodes (mainnet.base.org and base-rpc.publicnode.com)",
+    "eth_getBlockByNumber at boundary heights 74782856, 74782857, 74784858 and all five receipt blocks across both RPC nodes",
+    "eth_getTransactionReceipt for all five published transaction hashes across both RPC nodes, verifying status=0x1 and exact single USDC AuthorizationUsed + matching Transfer logs",
+    "eth_call of USDC authorizationState(address,bytes32) for all five consumed original authorizations (at txBlock-1, txBlock, and 74784858) and all four replacement authorizations at post-expiry block 74784858 across both RPC nodes",
+    "eth_call of USDC balanceOf(address) at pre-run block 74782856 and end block 74784858 across both RPC nodes confirming exact 34000 micro-USDC (0.034 USDC) outflow",
+    "eth_getLogs over USDC Transfer (from=payer) and AuthorizationUsed (authorizer=payer) across full block range 74782857..74784858 on base-rpc.publicnode.com confirming exactly five outgoing transfers and zero additional transfers"
+  ],
+  "finalizedHeightCorroboration": {
+    "mainnetBaseOrgFinalizedHeight": 74890759,
+    "publicNodeFinalizedHeight": 74902047,
+    "allObservedBlocksFinalizedAtRead": true
+  },
+  "windowVerification": {
+    "preRunBlock": {
+      "height": 74782856,
+      "blockHash": "0xd04625d6ab23ecad93784baf44d0b8799eb6cfc24d1c516d2bde76dfe40fbdbf",
+      "timestamp": 1798146946,
+      "rpcConsensusCount": 2
+    },
+    "scanFromBlock": {
+      "height": 74782857,
+      "blockHash": "0x5322d1b3c0e856ca5de968dacbfdf5c7b1f26c9b53dd39338500b4bca017a7ef",
+      "timestamp": 1798146947,
+      "rpcConsensusCount": 2
+    },
+    "scanToBlock": {
+      "height": 74784858,
+      "blockHash": "0x341622f3b05e0b5ebfb59f9df4d461a5ba266fd84cd512625061148b9d0799d9",
+      "timestamp": 1798147347,
+      "rpcConsensusCount": 2
+    },
+    "balancePreBlockMicroUsdc": "6456516",
+    "balanceEndBlockMicroUsdc": "6422516",
+    "balanceDeltaMicroUsdc": "34000",
+    "balanceDeltaRpcConsensusCount": 2,
+    "outgoingUsdcTransferCount": 5,
+    "outgoingUsdcAuthUsedCount": 5,
+    "additionalOutgoingTransfers": 0,
+    "totalMicroUsdc": "34000",
+    "totalUsdcDecimal": "0.034"
+  },
+  "verifiedPurchases": [
+    {
+      "id": "x402-doctor-purchase-1",
+      "service": "x402 Doctor",
+      "kind": "standard_replay_and_refusals",
+      "transactionHash": "0x009a1464bc11028b7d2d8295f74f3179508e9dd22beb733c6d761ec208cda89b",
+      "status": "0x1",
+      "blockNumber": 74782920,
+      "blockHash": "0x681d0ad190ccf111997f781fd44d2f155de9d170add5aa19e5d9695f15370aa2",
+      "blockTimestamp": 1798146959,
+      "transactionIndex": 7,
+      "totalLogCount": 2,
+      "usdcLogCount": 2,
+      "usdcAuthorizationUsedLogIndex": 20,
+      "usdcTransferLogIndex": 21,
+      "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+      "payeeAddressSha256": "sha256:e241530ca7ccea61f4c715f445eee7fee23a65f168dca62b7a4ff92aa14ca66c",
+      "originalNonceSha256": "sha256:407382abb2e6bdece10a8ebbca1309f4e1bc720fda6b493d0f0fa09ea5d71956",
+      "originalValidBeforeSec": 1798147247,
+      "originalValidBeforeUtc": "2026-12-24T21:20:47.000Z",
+      "transferFromMatchesAuthorizer": true,
+      "transferValueMicroUsdc": "1000",
+      "authorizationStateAtPriorBlock": false,
+      "authorizationStateAtTxBlock": true,
+      "authorizationStateAtEndBlock": true,
+      "replacementAuthorization": {
+        "replacementNonceSha256": "sha256:bca0f23d00a6772a4806dc9e7cdd7790769cba4394767a45435ad7b2697b48fb",
+        "validBeforeSec": 1798147260,
+        "validBeforeUtc": "2026-12-24T21:21:00.000Z",
+        "authorizationStateAtEndBlock": false,
+        "endBlockTimestampMinusValidBeforeSec": 87,
+        "strictlyPastValidBeforeAtEndBlock": true,
+        "rpcConsensusCount": 2
+      },
+      "rpcConsensusCount": 2
+    },
+    {
+      "id": "x402-doctor-buyer-hangup",
+      "service": "x402 Doctor",
+      "kind": "buyer_disconnect_recovery",
+      "transactionHash": "0x6153ebe29076fdb52de6cb34b8cf22cef21b8b2e97d4d5235fcaa705c378a937",
+      "status": "0x1",
+      "blockNumber": 74782955,
+      "blockHash": "0x8474dc7206fcb155722319a1fa044e79cfd46ebe87d18b8d2a55441695ef8e83",
+      "blockTimestamp": 1798146966,
+      "transactionIndex": 5,
+      "totalLogCount": 2,
+      "usdcLogCount": 2,
+      "usdcAuthorizationUsedLogIndex": 7,
+      "usdcTransferLogIndex": 8,
+      "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+      "payeeAddressSha256": "sha256:e241530ca7ccea61f4c715f445eee7fee23a65f168dca62b7a4ff92aa14ca66c",
+      "originalNonceSha256": "sha256:b4318529aaad4c9d3b23e01d091f20e98c841f8604c355a6aae81eb047e66772",
+      "originalValidBeforeSec": 1798147261,
+      "originalValidBeforeUtc": "2026-12-24T21:21:01.000Z",
+      "transferFromMatchesAuthorizer": true,
+      "transferValueMicroUsdc": "1000",
+      "authorizationStateAtPriorBlock": false,
+      "authorizationStateAtTxBlock": true,
+      "authorizationStateAtEndBlock": true,
+      "replacementAuthorization": null,
+      "rpcConsensusCount": 2
+    },
+    {
+      "id": "presign-guard-purchase-1",
+      "service": "Presign Guard",
+      "kind": "standard_replay_and_cross_service_refusal",
+      "transactionHash": "0x9bbb840a0576acc3456b7ace6d7d6b7949a8e75b6bc55b34dd108444f36bb0e7",
+      "status": "0x1",
+      "blockNumber": 74782980,
+      "blockHash": "0x9976edead9c069a4d9f50a22f2956cbbb6db177af673521ad8f307e841db7c0a",
+      "blockTimestamp": 1798146971,
+      "transactionIndex": 3,
+      "totalLogCount": 2,
+      "usdcLogCount": 2,
+      "usdcAuthorizationUsedLogIndex": 0,
+      "usdcTransferLogIndex": 1,
+      "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+      "payeeAddressSha256": "sha256:e241530ca7ccea61f4c715f445eee7fee23a65f168dca62b7a4ff92aa14ca66c",
+      "originalNonceSha256": "sha256:141dc0765fc79669574dcd62dd10d0a07ab47f348db4191ff0db9871ba0c3eca",
+      "originalValidBeforeSec": 1798147269,
+      "originalValidBeforeUtc": "2026-12-24T21:21:09.000Z",
+      "transferFromMatchesAuthorizer": true,
+      "transferValueMicroUsdc": "10000",
+      "authorizationStateAtPriorBlock": false,
+      "authorizationStateAtTxBlock": true,
+      "authorizationStateAtEndBlock": true,
+      "replacementAuthorization": {
+        "replacementNonceSha256": "sha256:7d68ad2d049e9fc3a6c5e1584a183c63559f39c5e8cbb5877906dd02f5d26543",
+        "validBeforeSec": 1798147271,
+        "validBeforeUtc": "2026-12-24T21:21:11.000Z",
+        "authorizationStateAtEndBlock": false,
+        "endBlockTimestampMinusValidBeforeSec": 76,
+        "strictlyPastValidBeforeAtEndBlock": true,
+        "rpcConsensusCount": 2
+      },
+      "rpcConsensusCount": 2
+    },
+    {
+      "id": "ichimoku-signal-purchase-1",
+      "service": "Ichimoku Signal",
+      "kind": "standard_replay_and_refusals",
+      "transactionHash": "0xbcc631690d0a1b197abfbc134c2e5478dd306530197bf7bd7e4c50dd69bbabde",
+      "status": "0x1",
+      "blockNumber": 74783002,
+      "blockHash": "0xfb77030d9357cca77b81ba63a8b138a7e812805375561f8efc51d10cbc0141d4",
+      "blockTimestamp": 1798146976,
+      "transactionIndex": 5,
+      "totalLogCount": 2,
+      "usdcLogCount": 2,
+      "usdcAuthorizationUsedLogIndex": 2,
+      "usdcTransferLogIndex": 3,
+      "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+      "payeeAddressSha256": "sha256:e241530ca7ccea61f4c715f445eee7fee23a65f168dca62b7a4ff92aa14ca66c",
+      "originalNonceSha256": "sha256:1ff5c7d0f588cb083b91618eee5e4c52ec2f63b53e0f9852a3749a322abe222a",
+      "originalValidBeforeSec": 1798147273,
+      "originalValidBeforeUtc": "2026-12-24T21:21:13.000Z",
+      "transferFromMatchesAuthorizer": true,
+      "transferValueMicroUsdc": "10000",
+      "authorizationStateAtPriorBlock": false,
+      "authorizationStateAtTxBlock": true,
+      "authorizationStateAtEndBlock": true,
+      "replacementAuthorization": {
+        "replacementNonceSha256": "sha256:ae7df6951e7d60bd8bff5ab5cc2981de1ce75cb1e8df8df7759567cc458bd0df",
+        "validBeforeSec": 1798147276,
+        "validBeforeUtc": "2026-12-24T21:21:16.000Z",
+        "authorizationStateAtEndBlock": false,
+        "endBlockTimestampMinusValidBeforeSec": 71,
+        "strictlyPastValidBeforeAtEndBlock": true,
+        "rpcConsensusCount": 2
+      },
+      "rpcConsensusCount": 2
+    },
+    {
+      "id": "fizzl-pay-purchase-1",
+      "service": "Fizzl Pay",
+      "kind": "standard_replay_and_refusals",
+      "transactionHash": "0x2f32c3f63bebf1b4b1438865c644046e5f7e5fbf8e50e0524137a6124ff2b51c",
+      "status": "0x1",
+      "blockNumber": 74783039,
+      "blockHash": "0xcad4715f6a0c3482f671a221a455afce291e933997d6768abbf4b9f0db64c156",
+      "blockTimestamp": 1798146983,
+      "transactionIndex": 2,
+      "totalLogCount": 2,
+      "usdcLogCount": 2,
+      "usdcAuthorizationUsedLogIndex": 0,
+      "usdcTransferLogIndex": 1,
+      "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+      "payeeAddressSha256": "sha256:17d16d70bf096d130db3855432353012179c3bbd59daed6264c55165d2cf464f",
+      "originalNonceSha256": "sha256:89daca80a8de1d50f6d5ca304bfc9fe1bb201d760eb8055f17a398bf883522af",
+      "originalValidBeforeSec": 1798147277,
+      "originalValidBeforeUtc": "2026-12-24T21:21:17.000Z",
+      "transferFromMatchesAuthorizer": true,
+      "transferValueMicroUsdc": "12000",
+      "authorizationStateAtPriorBlock": false,
+      "authorizationStateAtTxBlock": true,
+      "authorizationStateAtEndBlock": true,
+      "replacementAuthorization": {
+        "replacementNonceSha256": "sha256:6a257204360396cc5812e46cad0fa2e829d790a95b9243daa8d1bef3abe364c4",
+        "validBeforeSec": 1798147283,
+        "validBeforeUtc": "2026-12-24T21:21:23.000Z",
+        "authorizationStateAtEndBlock": false,
+        "endBlockTimestampMinusValidBeforeSec": 64,
+        "strictlyPastValidBeforeAtEndBlock": true,
+        "rpcConsensusCount": 2
+      },
+      "rpcConsensusCount": 2
+    }
+  ],
+  "fizzlReportedApplicationBehaviors": {
+    "reportedByPublisherNotIndependentlyObservedOnWire": true,
+    "servicesTested": [
+      "x402 Doctor",
+      "Presign Guard",
+      "Ichimoku Signal",
+      "Fizzl Pay"
+    ],
+    "paidReplayReportedCounts": {
+      "payment_already_used_http": 5,
+      "request_mismatch_http": 4,
+      "same_payment_concurrent_and_replay_200_http": 4,
+      "new_signature_same_id_stored_answer_200_http": 4,
+      "buyer_disconnect_recovery_200_http": 1
+    },
+    "unpaidProbeReportedCounts": {
+      "retention_expired_http_without_payment": 1,
+      "retention_expired_mcp_without_payment": 1
+    },
+    "publisherDeclaredTestOnlyVerdicts": [
+      "payment_in_use",
+      "used_on_chain",
+      "settlement_unclear",
+      "paid_provisional_with_recheck",
+      "settlement_vanished",
+      "mpp_refusal"
+    ]
+  },
+  "qualifications": [
+    "All five Base Mainnet transaction receipts (status=0x1, blocks 74782920..74783039), matching USDC AuthorizationUsed + Transfer logs totaling 34000 micro-USDC (0.034 USDC), five consumed original authorizations (false at txBlock-1 -> true at txBlock and 74784858), four unused replacement authorizations strictly past validBefore at block 74784858 (64s..87s past expiry), and exact 34000 micro-USDC wallet balance delta (6456516 -> 6422516) were independently verified via read-only RPC across two public Base Mainnet nodes (mainnet.base.org and base-rpc.publicnode.com).",
+    "An exhaustive eth_getLogs scan across blocks 74782857..74784858 on base-rpc.publicnode.com confirmed exactly five outgoing USDC Transfer logs and five AuthorizationUsed logs matching the exact five published transaction hashes, with zero additional outgoing transfers.",
+    "Payer address, payee addresses, and all nine EIP-3009 authorization nonces are redacted to lowercase SHA-256 digests in this repository artifact; only the five public Base Mainnet transaction hashes published in #8055134914 and public chain state are preserved.",
+    "HTTP status codes, response headers, response body equality, 409 request_mismatch / payment_already_used refusal payloads, and unpaid retention_expired probes over HTTP and MCP are Fizzl-reported application behaviors from published run 51668237938 and were not directly intercepted on the wire by Agent OS.",
+    "This artifact records publisher-run Base Mainnet evidence independently corroborated on-chain and counts as zero additional Agent OS live recovery runs (countsTowardIndependentRecoveryRuns=false, additionalLiveRecoveryCases=0).",
+    "payment_in_use, used_on_chain, settlement_unclear, paid_provisional_with_recheck, settlement_vanished, and MPP refusals remain test_only (liveCount=0); unpaid live retention_expired probes remain explicitly separated from paid replay evidence."
+  ]
+}

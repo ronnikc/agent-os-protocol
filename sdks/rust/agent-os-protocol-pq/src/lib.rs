@@ -326,4 +326,79 @@ mod tests {
     fn verifies_ml_kem_768_round_trip() {
         ml_kem_768_round_trip_self_test().expect("ML-KEM-768 FIPS-203 round-trip");
     }
+
+    #[test]
+    fn verifies_fzdl_v2_historical_ml_dsa_65_cosignature() {
+        let fzdl_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("spec")
+            .join("conformance")
+            .join("evidence")
+            .join("fzdl-v2-2026-12-22");
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(fzdl_dir.join("manifest.json")).expect("read FZDL manifest"),
+        )
+        .expect("parse FZDL manifest");
+        let pq_doc: Value = serde_json::from_str(
+            &std::fs::read_to_string(fzdl_dir.join("pq.json")).expect("read FZDL pq.json"),
+        )
+        .expect("parse FZDL pq.json");
+
+        let root = manifest["expectedAnchors"]["leafAndRootSha256"].as_str().unwrap();
+        let domain_prefix = manifest["expectedAnchors"]["mlDsa65DomainPrefix"].as_str().unwrap();
+        let pinned_key = manifest["historicalContinuityPin"]["expectedPublicKeySha256"]
+            .as_str()
+            .unwrap();
+        let env: PqCosignatureEnvelope =
+            serde_json::from_value(pq_doc["pq_cosignature"].clone()).expect("parse pq_cosignature");
+
+        let opts = VerifyPqOptions {
+            require_pq: true,
+            trusted_pq_key_hashes: vec![pinned_key.to_string()],
+        };
+        let res = verify_pq_cosignature_envelope(root, domain_prefix, Some(&env), &opts);
+        assert!(res.valid && res.pq_verified, "FZDL v2 ML-DSA-65 verify failed: {:?}", res);
+        assert_eq!(res.pq_key_sha256.as_deref(), Some(pinned_key));
+
+        // Verify on-chain pq commitment = SHA-256(root || sig)
+        let sig_bytes = general_purpose::URL_SAFE_NO_PAD
+            .decode(env.signature_base64_url.trim())
+            .expect("decode sig");
+        let mut h = Sha256::new();
+        h.update(hex::decode(root).expect("decode root"));
+        h.update(&sig_bytes);
+        assert_eq!(
+            hex::encode(h.finalize()),
+            manifest["expectedAnchors"]["onChainPqCommitmentSha256"].as_str().unwrap()
+        );
+
+        // Negative controls: tampered signature, wrong key hash, wrong domain prefix, downgrade
+        let mut bad_sig = sig_bytes.clone();
+        bad_sig[0] ^= 0x01;
+        let mut bad_sig_env = env.clone();
+        bad_sig_env.signature_base64_url = general_purpose::URL_SAFE_NO_PAD.encode(&bad_sig);
+        let r1 = verify_pq_cosignature_envelope(root, domain_prefix, Some(&bad_sig_env), &opts);
+        assert!(!r1.valid && r1.code.as_deref() == Some(CODE_PQ_COSIGNATURE_INVALID));
+
+        let r2 = verify_pq_cosignature_envelope(
+            root,
+            domain_prefix,
+            Some(&env),
+            &VerifyPqOptions {
+                require_pq: true,
+                trusted_pq_key_hashes: vec!["ff".repeat(32)],
+            },
+        );
+        assert!(!r2.valid && r2.code.as_deref() == Some(CODE_UNTRUSTED_PQ_SIGNER));
+
+        let mut bad_dom_env = env.clone();
+        bad_dom_env.domain_prefix = PQ_COSIG_DOMAIN_PREFIX.to_string();
+        let r3 = verify_pq_cosignature_envelope(root, domain_prefix, Some(&bad_dom_env), &opts);
+        assert!(!r3.valid && r3.code.as_deref() == Some(CODE_PQ_COSIGNATURE_INVALID));
+
+        let r4 = verify_pq_cosignature_envelope(root, domain_prefix, None, &opts);
+        assert!(!r4.valid && r4.code.as_deref() == Some(CODE_PQ_DOWNGRADE_REJECTED));
+    }
 }

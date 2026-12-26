@@ -1,0 +1,142 @@
+{
+  "title": "Independent read-only Base Mainnet verification of Fizzl provisional-to-confirmed recheck pair for x402 #4774",
+  "preparedAtUtc": "2026-12-25T01:47:15.912Z",
+  "classification": "Read-only public chain verification and conditional policy comparison",
+  "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8036086766",
+  "network": "eip155:8453",
+  "chainId": 8453,
+  "rpcsVerified": [
+    "https://mainnet.base.org",
+    "https://base-rpc.publicnode.com"
+  ],
+  "rpcConsensus": true,
+  "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+  "profile": "demo-evm-v1",
+  "rule": {
+    "marginRule": "more_than",
+    "operator": ">",
+    "marginSeconds": 60,
+    "decideByOffsetAfterMarginSeconds": 3600,
+    "clock": "observed block timestamp minus event block timestamp"
+  },
+  "methods": [
+    "eth_chainId across two independent public Base Mainnet RPC nodes",
+    "eth_getBlockByNumber at heights 74634052, 74634061, 74634392 and finalized head",
+    "eth_getTransactionReceipt for 0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+    "eth_call of USDC authorizationState(address,bytes32) at heights 74634051, 74634052, 74634061, 74634392 without publishing unrelated third-party buyer/payee addresses or raw nonce"
+  ],
+  "transactionReceipt": {
+    "transactionHash": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+    "status": "0x1",
+    "blockNumber": 74634052,
+    "blockHash": "0x872c1b2f08d080292db0b9384aa4c9ccc4d83008cbbe05b2ae7eb93ff279a186",
+    "transactionIndex": 5,
+    "totalLogCount": 2,
+    "usdcLogCount": 2,
+    "usdcAuthorizationUsedCount": 1,
+    "usdcAuthorizationUsedLogIndex": 10,
+    "usdcTransferCount": 1,
+    "usdcTransferLogIndex": 11,
+    "transferFromMatchesAuthorizer": true,
+    "transferValueMicroUsdc": "20000",
+    "unrelatedBuyerDetailsIncluded": false
+  },
+  "blockObservations": [
+    {
+      "role": "event_block",
+      "height": 74634052,
+      "timestamp": 1798117186,
+      "reported": 1798117186,
+      "agrees": true,
+      "blockHash": "0x872c1b2f08d080292db0b9384aa4c9ccc4d83008cbbe05b2ae7eb93ff279a186",
+      "parentHash": "0x80270e660c8361c08459da7c2f5e1c86cf85ed960bd701ab5e82a38fd11b2b04",
+      "authorizationStateAtBlock": true,
+      "authorizationStateAtPriorBlock74634051": false,
+      "rpcConsensusCount": 2
+    },
+    {
+      "role": "initial_provisional_read",
+      "height": 74634061,
+      "timestamp": 1798117187,
+      "reported": 1798117187,
+      "agrees": true,
+      "blockHash": "0x53508f30dcca3e96ff96b3d653abea33d98c47921fb64e59ef6ea5acc21b9efe",
+      "parentHash": "0x1b61eef723e973e3994d7a97dbd0e5e451d58da859dc2e2d5a8b1e94aace266e",
+      "authorizationStateAtBlock": true,
+      "rpcConsensusCount": 2
+    },
+    {
+      "role": "confirmed_recheck_read",
+      "height": 74634392,
+      "timestamp": 1798117254,
+      "reported": 1798117254,
+      "agrees": true,
+      "blockHash": "0xfe5307fc91db82d995499ba90e4a142eb7e87077c7b7bc1c6bb92228befc5997",
+      "parentHash": "0x0c68755b2d51ea80d3ff1a94388c24dd609c25c65d10e80dec442b1f00a20553",
+      "authorizationStateAtBlock": true,
+      "rpcConsensusCount": 2
+    }
+  ],
+  "finalizedHeightCorroboration": {
+    "mainnetBaseOrgFinalizedHeight": 74859945,
+    "mainnetBaseOrgFinalizedTime": 1798162364,
+    "publicNodeFinalizedHeight": 74858086,
+    "publicNodeFinalizedTime": 1798161992,
+    "allThreeBlocksFinalizedAtRead": true
+  },
+  "reportedHeaders": {
+    "initialCheck": {
+      "header": "X-Payment-Id-Check",
+      "branch": "this_payment",
+      "verdict": "paid_provisional",
+      "network": "eip155:8453",
+      "block": 74634061,
+      "block-time": 1798117187,
+      "event-block": 74634052,
+      "event-block-time": 1798117186,
+      "margin-rule": "more_than",
+      "margin-seconds": 60,
+      "observed-seconds": 1
+    },
+    "initialRecheck": {
+      "header": "X-Payment-Id-Recheck",
+      "verdict": "pending",
+      "decide-by": 1798120846
+    },
+    "confirmedRecheck": {
+      "header": "X-Payment-Id-Recheck",
+      "verdict": "paid_confirmed",
+      "branch": "this_payment",
+      "network": "eip155:8453",
+      "block": 74634392,
+      "block-time": 1798117254,
+      "event-block": 74634052,
+      "event-block-time": 1798117186,
+      "margin-rule": "more_than",
+      "margin-seconds": 60,
+      "observed-seconds": 68,
+      "transaction": "0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03",
+      "decide-by": 1798120846
+    }
+  },
+  "verifiedCalculations": {
+    "initialElapsedSeconds": 1,
+    "initialMarginSatisfied": false,
+    "initialComputedVerdict": "paid_provisional",
+    "recheckElapsedSeconds": 68,
+    "recheckMarginSatisfied": true,
+    "recheckComputedVerdict": "paid_confirmed",
+    "marginEndsAtSec": 1798117246,
+    "decisionDeadlineSec": 1798120846,
+    "recheckWithinDeadline": true,
+    "blockOrderValid": true
+  },
+  "qualifications": [
+    "Three Base Mainnet block timestamps (74634052, 74634061, 74634392), transaction receipt 0x53f0b897a145b9aeb534c7d9d1a157652cb77fdfffc6026784a71e6a0a7baa03 (status 0x1), single USDC AuthorizationUsed + matching Transfer (20000 micro-USDC), and authorizationState transition (false at 74634051 -> true at 74634052, 74634061, 74634392) were independently verified read-only across two public Base Mainnet RPC nodes (mainnet.base.org and base-rpc.publicnode.com).",
+    "Because X-Payment-Id-Recheck includes the transaction hash and that transaction emits exactly one USDC AuthorizationUsed log with one matching Transfer log, the referenced on-chain transfer is unambiguous. No unrelated third-party buyer/payee addresses or raw nonce values are published.",
+    "Both elapsed calculations (1s -> paid_provisional; 68s -> paid_confirmed under strict > 60s margin-rule=more_than) and the decision deadline (1798117186 + 60 + 3600 = 1798120846) match the printed headers.",
+    "As Fizzl stated in #8036086766, this pair reads somebody else's public Base Mainnet payment with a silent facilitator rather than a Fizzl-controlled buyer request. No buyer request, signature, service execution, buyer receipt, or live recovery occurred. Zero additional live recovery cases.",
+    "settlement_vanished remains test_only (liveCount=0); neither this pair nor prior observations establish a live mainnet reorg/vanished settlement or protocol-level finality."
+  ]
+}

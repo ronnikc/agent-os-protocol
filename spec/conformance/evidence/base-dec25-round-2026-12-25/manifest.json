@@ -1,0 +1,80 @@
+{
+  "schema": "agent-os-x402-base-dec25-round-observations/v1",
+  "evidenceClassification": {
+    "executionMode": "captured-public-evidence",
+    "evidenceSource": "independent-reproduction",
+    "countsTowardIndependentRecoveryRuns": false,
+    "countedAsAgentOsResult": false,
+    "additionalLiveRecoveryCases": 0
+  },
+  "preparedAtUtc": "2026-12-26T03:46:48.288Z",
+  "source": {
+    "provisionalRecheckComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8066883076",
+    "fullRoundComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8067208559"
+  },
+  "expectedValues": {
+    "network": "eip155:8453",
+    "chainId": 8453,
+    "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "preRunBlock": 75062818,
+    "scanFromBlock": 75062819,
+    "scanToBlock": 75064754,
+    "scanToBlockTimestamp": 1798203326,
+    "blocksVerified": 9,
+    "purchaseCount": 5,
+    "consumedOriginalAuthorizations": 5,
+    "unusedReplacementAuthorizationsAtEndBlock": 4,
+    "outgoingUsdcTransferCount": 5,
+    "outgoingUsdcAuthUsedCount": 5,
+    "outgoingUsdcAuthCanceledCount": 0,
+    "additionalOutgoingTransfers": 0,
+    "totalMicroUsdc": "34000",
+    "totalUsdcDecimal": "0.034",
+    "balanceDeltaMicroUsdc": "34000",
+    "receiptRpcNodesAgreed": 2,
+    "provisionalEventBlock": 75062819,
+    "provisionalEventBlockTimestamp": 1798202939,
+    "provisionalInitialBlock": 75062830,
+    "provisionalInitialBlockTimestamp": 1798202941,
+    "provisionalInitialOffsetSec": 2,
+    "provisionalRecheckBlock": 75063154,
+    "provisionalRecheckBlockTimestamp": 1798203006,
+    "provisionalRecheckOffsetSec": 67,
+    "publisherReportedTotalChecks": 35,
+    "publisherReportedSecondSignatureReplayedAnswers": 4,
+    "provisionalRecheckObservationPairs": 1,
+    "publisherReportedWrongNonceRefusedLive": 0,
+    "qualificationsCount": 7
+  },
+  "claimSeparation": {
+    "nineBaseBlocksAndTimestampsVerifiedOnTwoRpcNodes": true,
+    "fiveBaseReceiptsCalldataAndUsdcEventsVerifiedOnTwoRpcNodes": true,
+    "total0034UsdcOutflowAndBalanceDeltaVerifiedOnTwoRpcNodes": true,
+    "fiveConsumedOriginalAuthorizationsVerifiedOnTwoRpcNodes": true,
+    "fourReplacementAuthorizationStatesFalseAtBlock75064754VerifiedOnTwoRpcNodes": true,
+    "provisionalRecheck2sAnd67sBlockArithmeticVerified": true,
+    "zeroAdditionalOutgoingUsdcTransfersInScanWindowVerifiedOnOneRpcNode": true,
+    "walletAddressesAndRawNoncesRedacted": true,
+    "rpcBackendIndependenceProvenByHostnames": false,
+    "replacementSignedValidBeforeIndependentlyVerifiedOnChain": false,
+    "replacementSameIdentifierAssociationIndependentlyVerifiedOnChain": false,
+    "publisherReportedWireHeadersAndApplicationBehaviorsObservedByAgentOs": false,
+    "protocolFinalityEstablishedBy67sMargin": false,
+    "agentOsLiveRecoveryRunsAdded": false
+  },
+  "preservedQualifications": [
+    "Separate Base Mainnet round on 2026-12-25 (#8066883076 & #8067208559); distinct from the 2026-12-24 round (blocks 74782857..74784858).",
+    "Counts zero additional Agent OS independent live recovery runs (countsTowardIndependentRecoveryRuns=false, additionalLiveRecoveryCases=0).",
+    "Two public RPC hostnames (mainnet.base.org and base-rpc.publicnode.com) agreed on all 9 blocks, 5 receipts/calldata, 19 authorizationState reads, and balanceOf delta (34000 micro-USDC), but distinct hostnames do not prove independent backend infrastructure.",
+    "mainnet.base.org returned -32011 (request limit reached) on eth_getLogs; exhaustive outgoing-transfer log scan (5 Transfer, 5 AuthorizationUsed, 0 AuthorizationCanceled, 0 extra transfers) covers Base Mainnet Circle USDC within blocks 75062819..75064754 on base-rpc.publicnode.com only.",
+    "The 4 unused replacement authorizations are independently verified as authorizationState=false at block 75064754, but an unused EIP-3009 authorization never hits the chain: their signed validBefore timestamps, the reported 64-second margin after the last replacement validBefore, and their same-identifier pairing with the 4 purchases remain publisher-reported.",
+    "Provisional/recheck block timestamps and arithmetic (75062819 -> 75062830 = +2s; 75062819 -> 75063154 = +67s) are independently verified, but historical block data cannot verify wire headers, original RPC call wall-clock timing, test facilitator silence, or application behavior; 67s on latest is a margin rule, not chain finality.",
+    "Distinct denominators are preserved separately: 35 publisher-reported checks, 5 verified purchases ($0.034), 4 publisher-reported replayed answers (4 verified unused replacement nonces), 1 provisional/recheck pair, 0 live wrong-nonce refusals, and 0 new Agent OS live recovery runs."
+  ],
+  "files": {
+    "observations.json": {
+      "bytes": 20269,
+      "sha256": "256818e5ee5d6f7420970991cf2ea33b720e5e1f1be544fe802bb4fd994e26f2"
+    }
+  }
+}

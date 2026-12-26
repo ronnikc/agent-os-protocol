@@ -1,0 +1,2782 @@
+{
+  "schema": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+  "status": "Portable cross-language conformance fixtures for the proposed x402 asynchronous delivery-recovery profile (x402-foundation/x402#4774). Held in draft pending upstream community alignment.",
+  "source": "https://github.com/x402-foundation/x402/issues/4774",
+  "referenceImplementation": "https://agent-os-protocol.com",
+  "referenceCommit": "8bbde6c1eda8723483791a24b11c3ba1229a833d",
+  "protocolSpecification": {
+    "evaluationOrder": [
+      "wire_size_and_syntax",
+      "authenticate_caller",
+      "scope_and_entitlement_check",
+      "parse_and_digest_request",
+      "verify_binding_and_disclose_conflict"
+    ],
+    "evaluationOrderRule": "Global size (413) and strict I-JSON syntax (400) run without consulting record state. Caller authentication (401) and entitlement scoped to (merchantScope, paymentIdentifier) (404, including foreign budgets behind a shared payer) MUST execute BEFORE comparing bound fields or disclosing any conflict.",
+    "layerBoundary": {
+      "settlementRecovery3848": {
+        "source": "https://github.com/x402-foundation/x402/pull/3848",
+        "owns": [
+          "durable_attempt_boundaries",
+          "operation_identity",
+          "same_payment_retries",
+          "unresolved_settlement"
+        ],
+        "transitionToDeliveryRecoveryRequiresConfirmedSettlement": true
+      },
+      "deliveryRecovery4774": {
+        "source": "https://github.com/x402-foundation/x402/issues/4774",
+        "owns": [
+          "asynchronous_fulfillment",
+          "leases_and_fencing",
+          "artifact_integrity",
+          "retrieval_entitlement",
+          "mutually_exclusive_delivered_or_refunded_outcomes"
+        ],
+        "requiresIndependentlyEstablishedPayment": true
+      },
+      "escrowAndIndependentEvaluation": {
+        "owns": [
+          "commercial_acceptance",
+          "evaluator_independence",
+          "disputes_and_financial_resolution"
+        ],
+        "criteriaHashMustBeCommittedBeforePayment": true,
+        "outsideDeliveryRecoveryExtension": true
+      }
+    },
+    "evidenceSeparation": {
+      "requestTerms": "RFC 7493 strict I-JSON + RFC 8785 JCS + SHA-256 (`sha256:<hex>`). Empty `{}` status polls and canonically equivalent reordered keys succeed; modified non-empty terms fail closed.",
+      "credentialIdentity": "Scheme adapter verifies the signed credential and returns `{ ok, scheme, network, payer, digestAlgorithm, credentialDigest }`. Authenticated input excludes settlement `txHash`, unsigned `paymentIdentifier` extension metadata, and signature bytes. Verified `payer` is compared independently; a digest alone confers no retrieval rights.",
+      "settlementReference": "Verified settlement evidence is bound separately from the signed credential preimage, preserving event/instruction indexes for multi-payment transactions and allowing authenticated recovery when the buyer never received the settlement hash."
+    },
+    "errorCodeTable": [
+      {
+        "canonicalError": "body_too_large",
+        "proposedHttpStatus": 413,
+        "legacyRuntimeCode": "BODY_TOO_LARGE",
+        "legacyRuntimeHttpStatus": 413,
+        "notes": "Global payload limit enforced on wire before record lookup or payment admission."
+      },
+      {
+        "canonicalError": "invalid_request_body",
+        "proposedHttpStatus": 400,
+        "legacyRuntimeCode": "INVALID_REQUEST_BODY",
+        "legacyRuntimeHttpStatus": 400,
+        "notes": "Malformed JSON, duplicate keys, non-finite numbers, unpaired surrogates, noncharacters, or non-object root."
+      },
+      {
+        "canonicalError": "recovery_auth_required",
+        "proposedHttpStatus": 401,
+        "legacyRuntimeCode": "RECOVERY_OWNERSHIP_PROOF_REQUIRED",
+        "legacyRuntimeHttpStatus": 401,
+        "notes": "Identical 401 for existing and absent records when authentication is missing or invalid."
+      },
+      {
+        "canonicalError": "recovery_not_found",
+        "proposedHttpStatus": 404,
+        "legacyRuntimeCode": "RECOVERY_PAYMENT_NOT_FOUND",
+        "legacyRuntimeHttpStatus": 404,
+        "notes": "Identical opaque 404 for unknown records and authenticated callers lacking entitlement (including foreign budget behind a shared payer)."
+      },
+      {
+        "canonicalError": "recovery_binding_mismatch",
+        "proposedHttpStatus": 409,
+        "proposedBindingFields": [
+          "requestDigest",
+          "settlementReference",
+          "credentialDigest"
+        ],
+        "neverDiscloseStoredValue": true,
+        "legacyRuntimeCode": "request_terms_mismatch",
+        "legacyRuntimeHttpStatus": 409,
+        "notes": "Proposed single 409 conflict envelope for #4774 (`{\"error\":\"recovery_binding_mismatch\",\"bindingField\":\"...\"}`) covering requestDigest, settlementReference, and credentialDigest. Tested strictly in the proposed-adapter suite."
+      },
+      {
+        "canonicalError": "legacy_recovery_reference_mismatch",
+        "compatibilityOnly": true,
+        "proposedCanonicalError": "recovery_binding_mismatch",
+        "proposedHttpStatus": 409,
+        "proposedBindingField": "settlementReference",
+        "neverDiscloseStoredValue": true,
+        "legacyRuntimeCode": "RECOVERY_REFERENCE_MISMATCH",
+        "legacyRuntimeHttpStatus": 403,
+        "notes": "Compatibility-only entry for the deployed Agent OS HTTP recovery endpoint, retained as HTTP 403 RECOVERY_REFERENCE_MISMATCH so existing Agent OS clients do not break. Tested separately from the proposed 409 adapter surface; each test accepts exactly one response."
+      },
+      {
+        "canonicalError": "legacy_request_digest_unavailable",
+        "proposedHttpStatus": 409,
+        "legacyRuntimeCode": "legacy_request_digest_unavailable",
+        "legacyRuntimeHttpStatus": 409,
+        "notes": "Distinct from a proven mismatch: pre-digest legacy order allows empty `{}` poll (200) and refuses non-empty body (409)."
+      },
+      {
+        "canonicalError": "operation_in_flight",
+        "layer": "x402-3848-settlement-recovery",
+        "proposedHttpStatus": 409,
+        "retryAfterPolicy": "must-include",
+        "expectedClientBehavior": "retry_same_payment_per_retry_after",
+        "legacyRuntimeCode": "operation_in_flight",
+        "legacyRuntimeHttpStatus": 409,
+        "notes": "Cross-referenced #3848 response while the payment settlement attempt is still in flight and resolvable. The 409 MUST include Retry-After in seconds. The client retries the same payment with zero new charge or fulfillment authorization.",
+        "retry": "same_payment"
+      },
+      {
+        "canonicalError": "payment_unresolved",
+        "layer": "x402-3848-settlement-recovery",
+        "proposedHttpStatus": 503,
+        "retryAfterPolicy": "must-omit",
+        "expectedClientBehavior": "preserve_operation_identity_await_reconciliation_no_timed_retry",
+        "legacyRuntimeCode": "payment_unresolved",
+        "legacyRuntimeHttpStatus": 503,
+        "notes": "Cross-referenced #3848 v0.11 response once settlement uncertainty requires reconciliation. MUST omit Retry-After, preserve operation identity, pause automatic timed retries, and NEVER independently authorize a second charge, refund, or transition into #4774 fulfillment until settlement is independently confirmed.",
+        "retry": "same_payment"
+      },
+      {
+        "canonicalError": "delivery_pending",
+        "layer": "x402-4774-delivery-recovery",
+        "proposedHttpStatus": 202,
+        "retryAfterPolicy": "may-include",
+        "retryAfterWhenReconciliationRequired": "must-omit",
+        "expectedClientBehavior": "poll_same_purchase_per_retry_after",
+        "legacyRuntimeCode": "DELIVERY_PENDING",
+        "legacyRuntimeHttpStatus": 202,
+        "notes": "Ordinary asynchronous fulfillment after confirmed settlement MAY include Retry-After. When reconciliationRequired is true, omit Retry-After and pause automatic fulfillment retries, even for delivery_pending."
+      },
+      {
+        "canonicalError": "artifact_recovery_required",
+        "layer": "x402-4774-delivery-recovery",
+        "proposedHttpStatus": 202,
+        "retryAfterPolicy": "must-omit",
+        "expectedClientBehavior": "preserve_purchase_identity_pause_automatic_fulfillment_retries",
+        "legacyRuntimeCode": "ARTIFACT_RECOVERY_REQUIRED",
+        "legacyRuntimeHttpStatus": 202,
+        "notes": "Settled payment receipt exists, but private artifact bytes are missing/corrupted or provider execution requires manual reconciliation (`reconciliationRequired: true`, `refundEligible: false`, no token, MUST omit Retry-After)."
+      }
+    ]
+  },
+  "runnerCoverageDeclaration": {
+    "typescript": "Executes all `executable-all` RFC 8785 / RFC 7493 I-JSON, paid-ID partition, and RFC 9530 Content-Digest / pre-payment criteriaHash vectors; executes all `executable-ts` live HTTP/wire-refusal/OrderEngine/HostedTaskRunner runtime vectors (including 202 reconciliationRequired Retry-After omission, recovery-after-refusal, and post-delivery artifact repair) with mutation-negative controls; runs `proposed-adapter` vectors (credential/settlement binding, #3848<->#4774 boundary, and independent evaluation separation) inside explicit harnesses reported separately from HTTP runtime tests; validates structure of `planned` Concordium, Hedera and AgentKoin rows without counting them as executed runtime tests. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Runs both CCD matrices, finality and fee sponsorship controls, and separate Fizzl trust and delivery replays offline.",
+    "go": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in pure Go stdlib; validates `proposed-adapter` #3848 boundary and `planned` Concordium/Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Checks the CCD matrix definitions, identifiers, commitments and planned rows. TypeScript runs the CCD transitions and Fizzl replays.",
+    "rust": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in Rust; validates `proposed-adapter` #3848 boundary and `planned` Concordium/Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Checks the CCD matrix definitions, identifiers, commitments and planned rows. TypeScript runs the CCD transitions and Fizzl replays."
+  },
+  "clientObservations": {
+    "paidId": "One verified purchase per network + settlement reference + event index. Use the rail's canonical reference, preserving case where significant. For internal hosted purchases the reference is hosted:<internalPaymentId> from the committed ledger debit, with event index 0. Aggregate-only evidence uses #tx, never both #tx and event indices. A retry alias, a refund transfer and a split payout leg are not new purchases.",
+    "cutoff": "One current row per paid ID at the same observation point. refund_pending counts as pending. unknown needs explicit paid evidence. Refused, failed and unknown client observations are separate from settlement outcomes.",
+    "wireRefusal": [
+      {
+        "id": "oversized-invoke-content-length",
+        "executionStatus": "executable-ts",
+        "framing": "content-length",
+        "bodyBytes": 1048577,
+        "expected": {
+          "status": 413,
+          "code": "BODY_TOO_LARGE",
+          "disposition": "refused",
+          "chargeDelta": 0,
+          "rowDelta": 0
+        }
+      },
+      {
+        "id": "oversized-invoke-chunked",
+        "executionStatus": "executable-ts",
+        "framing": "chunked",
+        "bodyBytes": 1048577,
+        "expected": {
+          "status": 413,
+          "code": "BODY_TOO_LARGE",
+          "disposition": "refused",
+          "chargeDelta": 0,
+          "rowDelta": 0
+        }
+      }
+    ],
+    "partitions": [
+      {
+        "id": "empty-before-payment",
+        "executionStatus": "executable-all",
+        "paid": [],
+        "outcomes": {
+          "delivered": [],
+          "refunded": [],
+          "pending": [],
+          "unknown": []
+        },
+        "expected": "ok"
+      },
+      {
+        "id": "batch-four-distinct-events",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#1",
+          "tx:fixture:1:batch#2",
+          "tx:fixture:1:batch#3"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [
+            "tx:fixture:1:batch#1"
+          ],
+          "pending": [
+            "tx:fixture:1:batch#2"
+          ],
+          "unknown": [
+            "tx:fixture:1:batch#3"
+          ]
+        },
+        "expected": "ok"
+      },
+      {
+        "id": "equal-totals-double-a-missing-b",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#1"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [
+            "tx:fixture:1:batch#0"
+          ],
+          "pending": [],
+          "unknown": []
+        },
+        "expected": "overlap"
+      },
+      {
+        "id": "same-bucket-replay-missing-b",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#1"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0",
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [],
+          "pending": [],
+          "unknown": []
+        },
+        "expected": "duplicate-row"
+      },
+      {
+        "id": "retry-inflates-paid-list",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#0"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [],
+          "pending": [],
+          "unknown": []
+        },
+        "expected": "duplicate-paid"
+      },
+      {
+        "id": "unclassified-payment",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#1"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [],
+          "pending": [],
+          "unknown": []
+        },
+        "expected": "missing"
+      },
+      {
+        "id": "foreign-id-replaces-paid-event",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#0",
+          "tx:fixture:1:batch#1"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [],
+          "pending": [],
+          "unknown": [
+            "tx:fixture:1:batch#2"
+          ]
+        },
+        "expected": "unpaid"
+      },
+      {
+        "id": "aggregate-and-event-on-same-transaction",
+        "executionStatus": "executable-all",
+        "paid": [
+          "tx:fixture:1:batch#tx",
+          "tx:fixture:1:batch#0"
+        ],
+        "outcomes": {
+          "delivered": [
+            "tx:fixture:1:batch#0"
+          ],
+          "refunded": [],
+          "pending": [],
+          "unknown": [
+            "tx:fixture:1:batch#tx"
+          ]
+        },
+        "expected": "mixed-evidence"
+      }
+    ]
+  },
+  "canonicalRequestDigests": {
+    "scope": "RFC 8785 (JCS) canonical serialization over strict RFC 7493 I-JSON inputs, hashed with SHA-256 and prefixed with `sha256:`. Empty or whitespace-only HTTP bodies are a recovery-poll convention outside the JSON grammar. Implementations MUST reject non-I-JSON inputs before settlement, storage mutation, or provider dispatch.",
+    "valid": [
+      {
+        "id": "flat-reordered-keys",
+        "executionStatus": "executable-all",
+        "description": "Flat object with reordered keys produces the exact same canonical JSON and SHA-256 digest.",
+        "rawInputs": [
+          "{\"prompt\":\"Generate crest\",\"agentName\":\"Buyer A\"}",
+          "{\n  \"agentName\": \"Buyer A\",\n  \"prompt\": \"Generate crest\"\n}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}",
+        "expectedDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+      },
+      {
+        "id": "nested-reordered-array-order-preserved",
+        "executionStatus": "executable-all",
+        "description": "Nested object keys sort recursively by UTF-16 code unit order while array element order is preserved.",
+        "rawInputs": [
+          "{\"nested\":{\"b\":2,\"a\":1},\"array\":[3,4]}",
+          "{\"array\":[3,4],\"nested\":{\"a\":1,\"b\":2}}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"array\":[3,4],\"nested\":{\"a\":1,\"b\":2}}",
+        "expectedDigest": "sha256:30eddf2449486641bd9a113b0d517c1996703c4ea2fa1249feae77824b0f4ba6",
+        "distinctFromRawInput": "{\"array\":[4,3],\"nested\":{\"a\":1,\"b\":2}}",
+        "distinctExpectedDigest": "sha256:0b80348740b4667fa8ded7f3cdc29b2c51ca3502066fa351c170a854e392fc38"
+      },
+      {
+        "id": "negative-zero-normalized",
+        "executionStatus": "executable-all",
+        "description": "RFC 8785 section 3.2.2.3 normalizes -0 to 0.",
+        "rawInputs": [
+          "{\"qty\":-0,\"ok\":true}",
+          "{\"ok\":true,\"qty\":0}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"ok\":true,\"qty\":0}",
+        "expectedDigest": "sha256:681797d95f5a0a25105ffd9e471c4f7253ca594332b4968eb3a6228d0d8c2181"
+      },
+      {
+        "id": "unicode-utf16-code-unit-ordering-and-valid-surrogate-pair",
+        "executionStatus": "executable-all",
+        "description": "Object keys sort by UTF-16 code units (Z < a < emoji < β) and valid surrogate pairs (U+1F6E1) are preserved.",
+        "rawInputs": [
+          "{\"β\":2,\"a\":1,\"emoji\":\"🛡\",\"Z\":0}",
+          "{\"Z\":0,\"a\":1,\"emoji\":\"\\uD83D\\uDEE1\",\"\\u03b2\":2}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"Z\":0,\"a\":1,\"emoji\":\"🛡\",\"β\":2}",
+        "expectedDigest": "sha256:dd946f46a944568db1f3408ca8a48094b9d088d7ba27985dd35c84f622fff0f8"
+      },
+      {
+        "id": "jcs-html-characters-in-keys-and-values",
+        "executionStatus": "executable-all",
+        "description": "RFC 8785 section 3.2.2.2 MUST NOT HTML-escape &, <, or > in object keys or string values.",
+        "rawInputs": [
+          "{\"a&b\":\"<tag> & text\"}",
+          "{\"a\\u0026b\":\"\\u003ctag\\u003e \\u0026 text\"}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"a&b\":\"<tag> & text\"}",
+        "expectedDigest": "sha256:d2de61bb5b9f6250f0e2abd97577ca16c018963cda5647869f6812011bcb7fe6"
+      },
+      {
+        "id": "jcs-number-notation-thresholds",
+        "executionStatus": "executable-all",
+        "description": "RFC 8785 section 3.2.2.3 & Appendix B ECMAScript number formatting across 1e-7, 1e-6, 1e6, 1e20, and 1e21 thresholds.",
+        "rawInputs": [
+          "{\"n\":[1e-7,1e-6,1e6,1e20,1e21]}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"n\":[1e-7,0.000001,1000000,100000000000000000000,1e+21]}",
+        "expectedDigest": "sha256:551b99a2410d9eb4972538e38a0f061e34ffcd975122cfd18cc60f78a3a733e0"
+      },
+      {
+        "id": "jcs-utf16-supplementary-key-before-bmp-private-use",
+        "executionStatus": "executable-all",
+        "description": "RFC 8785 section 3.2.3 UTF-16 code-unit sort places U+1F6E1 (0xD83D 0xDEE1) BEFORE U+E000 (0xE000), distinguishing UTF-16 order from Unicode code-point order.",
+        "rawInputs": [
+          "{\"\\ue000\":2,\"\\ud83d\\udee1\":1}"
+        ],
+        "isEmptyPoll": false,
+        "expectedCanonicalJson": "{\"🛡\":1,\"\":2}",
+        "expectedDigest": "sha256:15adc16b21b731e16aebf5e7e01b9976dfbec881b46043818dc1f7fbbad5e60f"
+      },
+      {
+        "id": "empty-status-poll",
+        "executionStatus": "executable-all",
+        "description": "Explicit empty `{}` or whitespace-only request body represents a pure status/artifact recovery poll.",
+        "rawInputs": [
+          "{}",
+          "   ",
+          ""
+        ],
+        "isEmptyPoll": true,
+        "expectedCanonicalJson": "{}",
+        "expectedDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    ],
+    "invalidRawBodies": [
+      {
+        "id": "malformed-json-not-coerced-to-empty-poll",
+        "executionStatus": "executable-all",
+        "description": "Malformed JSON MUST be rejected with HTTP 400 and NEVER coerced into an empty `{}` recovery poll.",
+        "rawBody": "{malformed",
+        "expectedErrorKind": "INVALID_JSON_SYNTAX",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "duplicate-key-top-level",
+        "executionStatus": "executable-all",
+        "description": "Duplicate property names at top level are forbidden by RFC 7493 I-JSON / RFC 8785.",
+        "rawBody": "{\"prompt\":\"a\",\"prompt\":\"b\"}",
+        "expectedErrorKind": "DUPLICATE_JSON_KEY",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "duplicate-key-escaped-equivalent",
+        "executionStatus": "executable-all",
+        "description": "Duplicate property names after unescaping (\\u0070rompt vs prompt) MUST be rejected.",
+        "rawBody": "{\"\\u0070rompt\":\"a\",\"prompt\":\"b\"}",
+        "expectedErrorKind": "DUPLICATE_JSON_KEY",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "duplicate-key-nested",
+        "executionStatus": "executable-all",
+        "description": "Duplicate property names in nested objects MUST be rejected.",
+        "rawBody": "{\"input\":{\"a\":1,\"a\":2}}",
+        "expectedErrorKind": "DUPLICATE_JSON_KEY",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "nonfinite-number-overflow",
+        "executionStatus": "executable-all",
+        "description": "Numeric literals overflowing IEEE-754 finite range (1e400) MUST be rejected, never serialized as null.",
+        "rawBody": "{\"amount\":1e400}",
+        "expectedErrorKind": "INVALID_IJSON_NUMBER",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "unpaired-high-surrogate-escape",
+        "executionStatus": "executable-all",
+        "description": "Unpaired high UTF-16 surrogate escape (\\uD800) MUST be rejected per RFC 7493 / RFC 8785.",
+        "rawBody": "{\"text\":\"\\uD800\"}",
+        "expectedErrorKind": "INVALID_IJSON_SURROGATE",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "unpaired-low-surrogate-escape",
+        "executionStatus": "executable-all",
+        "description": "Unpaired low UTF-16 surrogate escape (\\uDC00) MUST be rejected per RFC 7493 / RFC 8785.",
+        "rawBody": "{\"text\":\"\\uDC00\"}",
+        "expectedErrorKind": "INVALID_IJSON_SURROGATE",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "malformed-unicode-escape-leading-plus",
+        "executionStatus": "executable-all",
+        "description": "Unicode escape \\uXXXX MUST require exactly four ASCII hex digits (never accepting a leading '+' sign).",
+        "rawBody": "{\"x\":\"\\u+041\"}",
+        "expectedErrorKind": "INVALID_JSON_SYNTAX",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "ijson-noncharacter-in-value",
+        "executionStatus": "executable-all",
+        "description": "RFC 7493 section 2.1 excludes Unicode noncharacters such as U+FFFF in string values.",
+        "rawBody": "{\"x\":\"\\uffff\"}",
+        "expectedErrorKind": "INVALID_IJSON_NONCHARACTER",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "ijson-noncharacter-in-key",
+        "executionStatus": "executable-all",
+        "description": "RFC 7493 section 2.1 excludes Unicode noncharacters such as U+FDD0 in object property names.",
+        "rawBody": "{\"\\ufdd0\":true}",
+        "expectedErrorKind": "INVALID_IJSON_NONCHARACTER",
+        "expectedHttpStatus": 400
+      },
+      {
+        "id": "non-object-root-array",
+        "executionStatus": "executable-all",
+        "description": "Non-object top-level JSON values on invocation routes MUST be rejected with HTTP 400.",
+        "rawBody": "[\"not-an-object\"]",
+        "expectedErrorKind": "INVALID_JSON_SYNTAX",
+        "expectedHttpStatus": 400
+      }
+    ]
+  },
+  "recoveryBindingAndConflict": {
+    "scope": "Binding `paymentIdentifier` to canonical request digest and settlement references at first admission, legacy pre-digest compatibility, and the separate proposed signed-payment-credential digest mismatch vector.",
+    "vectors": [
+      {
+        "id": "equivalent-reordered-body-recovers",
+        "executionStatus": "executable-ts",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_bind_01",
+          "rawBody": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}",
+          "computedRequestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "expected": {
+          "httpStatus": 200,
+          "recoveredExisting": true,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "empty-status-poll-recovers",
+        "executionStatus": "executable-ts",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_bind_01",
+          "rawBody": "{}",
+          "isEmptyPoll": true
+        },
+        "expected": {
+          "httpStatus": 200,
+          "recoveredExisting": true,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "modified-body-request-terms-mismatch-409",
+        "executionStatus": "executable-ts",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_bind_01",
+          "rawBody": "{\"prompt\":\"Substituted prompt\",\"agentName\":\"Buyer A\"}",
+          "computedRequestDigest": "sha256:3d917526f0601a01169ae7481e60f9091e1e29b89bb5b8b23e6f97a7d6e95580"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "errorCode": "request_terms_mismatch",
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "legacy-order-without-digest-empty-poll-200",
+        "executionStatus": "executable-ts",
+        "stored": {
+          "paymentIdentifier": "pi_legacy_01",
+          "requestDigest": null,
+          "originalInput": null
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_legacy_01",
+          "rawBody": "{}",
+          "isEmptyPoll": true
+        },
+        "expected": {
+          "httpStatus": 200,
+          "recoveredExisting": true,
+          "providerCallsDelta": 0,
+          "notes": "Authorized retrieval of previously paid legacy orders remains permitted via explicit empty `{}` poll."
+        }
+      },
+      {
+        "id": "legacy-order-without-digest-nonempty-body-409",
+        "executionStatus": "executable-ts",
+        "stored": {
+          "paymentIdentifier": "pi_legacy_01",
+          "requestDigest": null,
+          "originalInput": null
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_legacy_01",
+          "rawBody": "{\"prompt\":\"Substituted prompt\",\"agentName\":\"Buyer A\"}"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "errorCode": "legacy_request_digest_unavailable",
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "recovery-without-settlement-hash-200",
+        "executionStatus": "executable-ts",
+        "description": "Authenticated recovery when the buyer never received the settlement txHash (omitting txHash and sending only paymentIdentifier) MUST recover the original receipt and deliverable bytes with zero new admissions or provider calls.",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "txHash": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_bind_01",
+          "omitSettlementHash": true,
+          "rawBody": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}"
+        },
+        "expected": {
+          "httpStatus": 200,
+          "recoveredExisting": true,
+          "providerCallsDelta": 0,
+          "admissionsDelta": 0,
+          "originalBindingUnchanged": true
+        }
+      },
+      {
+        "id": "tx-reference-mismatch-403",
+        "executionStatus": "executable-ts",
+        "description": "Compatibility test for the deployed Agent OS HTTP endpoint: authorized recovery presenting the original paymentIdentifier and canonical body with a conflicting transaction hash MUST fail closed with strictly HTTP 403 RECOVERY_REFERENCE_MISMATCH, leaving the stored binding, admission count, ledger, and provider call count unchanged, disclosing no private output/token, and allowing immediate subsequent recovery with the original valid reference.",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "txHash": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "paymentIdentifier": "pi_bind_01",
+          "suppliedTxHash": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "rawBody": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}"
+        },
+        "expected": {
+          "httpStatus": 403,
+          "errorCode": "RECOVERY_REFERENCE_MISMATCH",
+          "providerCallsDelta": 0,
+          "admissionsDelta": 0,
+          "ledgerDeltaZero": true,
+          "disclosesPrivateOutputOrToken": false,
+          "originalBindingUnchanged": true,
+          "postRefusalOriginalRetryStatus": 200,
+          "postRefusalOriginalRetryRecoveredExisting": true,
+          "postRefusalOriginalRetryProviderCallsDelta": 0
+        }
+      },
+      {
+        "id": "foreign-caller-conflicting-terms-404",
+        "executionStatus": "executable-ts",
+        "description": "An authenticated foreign caller supplying an existing paymentIdentifier together with conflicting request terms AND a conflicting transaction reference MUST receive the exact same opaque 404 as an unknown identifier (never disclosing 409 request_terms_mismatch or 403 RECOVERY_REFERENCE_MISMATCH), proving auth and entitlement run strictly before binding comparison.",
+        "stored": {
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98"
+        },
+        "recoveryRequest": {
+          "caller": "authenticated-buyer-c",
+          "paymentIdentifier": "pi_bind_01",
+          "suppliedTxHash": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "rawBody": "{\"prompt\":\"Foreign substituted prompt\",\"agentName\":\"Buyer C\"}"
+        },
+        "expected": {
+          "httpStatus": 404,
+          "errorCode": "RECOVERY_PAYMENT_NOT_FOUND",
+          "matchesAbsentResponse": true,
+          "providerCallsDelta": 0,
+          "admissionsDelta": 0,
+          "originalBindingUnchanged": true
+        }
+      },
+      {
+        "id": "signed-payment-credential-digest-mismatch-409",
+        "executionStatus": "proposed-adapter",
+        "description": "Proposed #4774 normative vector (evaluated in the TypeScript proposed scheme adapter harness and independently digest+Ed25519 verified across TypeScript, Go, and Rust; NOT counted as a live HTTP runtime test). Two independently valid Ed25519-signed credentials from the SAME payer over the exact scheme preimage (`domainSeparator || JCS(signedAuthorization)` — strictly excluding settlement `txHash`, unsigned `paymentIdentifier`, and signature bytes) differ in ONLY ONE signed field (`authorizationNonce`). Under the same `(merchantScope, paymentIdentifier)` and canonical `requestDigest`, the second credential MUST fail closed with `409 {\"error\":\"recovery_binding_mismatch\",\"bindingField\":\"credentialDigest\"}` (never returning the stored digest), zero admissions/provider calls, unchanged binding, and immediate recovery when retrying with the original credential.",
+        "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+        "schemeAdapter": {
+          "scheme": "x402-concordium-authorization-v1",
+          "signatureAlgorithm": "ed25519",
+          "digestAlgorithm": "sha256",
+          "preimageEncoding": "domain-prefixed-rfc8785-jcs",
+          "domainSeparator": "x402-concordium-authorization-v1\n",
+          "excludedFieldsFromPreimage": [
+            "txHash",
+            "paymentIdentifier",
+            "signatureHex"
+          ],
+          "publicTestKeyHex": "332ed259fe1f1ec11da50365b26d20ceb321948e1d2eb235cfc20832703d656a",
+          "verifiedPayer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
+          "changedSignedField": "authorizationNonce"
+        },
+        "stored": {
+          "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98",
+          "signedAuthorization": {
+            "scheme": "exact",
+            "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+            "asset": "CCD",
+            "amount": "5000000",
+            "payTo": "3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3",
+            "payer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
+            "validAfter": "2026-12-17T00:00:00Z",
+            "validBefore": "2026-12-17T01:00:00Z",
+            "authorizationNonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "signatureHex": "1cf61e44ee74a7af0df423d0dc26659d608d6c9999bca0bdf3929a682b6368c27bd7750c8526592129cb88badd2b15e0fd4cf2d19d0eebabd49b50a7d9410509",
+          "digestAlgorithm": "sha256",
+          "credentialDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe"
+        },
+        "recoveryRequest": {
+          "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+          "paymentIdentifier": "pi_bind_01",
+          "rawBody": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}",
+          "computedRequestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98",
+          "signedAuthorization": {
+            "scheme": "exact",
+            "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+            "asset": "CCD",
+            "amount": "5000000",
+            "payTo": "3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3",
+            "payer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
+            "validAfter": "2026-12-17T00:00:00Z",
+            "validBefore": "2026-12-17T01:00:00Z",
+            "authorizationNonce": "0x0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "signatureHex": "7d5106509746c2ba68a2f3948da297f620ef9e641f450aada5b71fa4b28c47f627c8318bc9b19bd9aea1f24a02950ca0a9846916093ccc28564cdbe742c22204",
+          "digestAlgorithm": "sha256",
+          "credentialDigest": "sha256:ed212981ef2a51180ed84f9395034680015ec606f76888d460de22ae832fd8d3"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "error": "recovery_binding_mismatch",
+          "bindingField": "credentialDigest",
+          "mustNotEchoStoredDigest": true,
+          "providerCallsDelta": 0,
+          "admissionsDelta": 0,
+          "originalBindingUnchanged": true,
+          "postRefusalOriginalCredentialRecovers": true
+        }
+      },
+      {
+        "id": "settlement-reference-mismatch-409",
+        "executionStatus": "proposed-adapter",
+        "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+        "description": "Proposed #4774 profile surface: after caller authentication and entitlement succeed, an entitled buyer supplying the original canonical request and verified credential with a conflicting settlement reference (including a conflicting event/instruction index) MUST receive strictly HTTP 409 `{\"error\":\"recovery_binding_mismatch\",\"bindingField\":\"settlementReference\"}` with zero stored-value, token, or private output disclosure, zero new admissions or provider calls, unchanged ledger and binding, preserved recovery when the buyer omits the settlement reference, and identical receipt hash on retry with the original credential.",
+        "schemeAdapter": {
+          "scheme": "x402-concordium-authorization-v1",
+          "signatureAlgorithm": "ed25519",
+          "digestAlgorithm": "sha256",
+          "preimageEncoding": "domain-prefixed-rfc8785-jcs",
+          "domainSeparator": "x402-concordium-authorization-v1\n",
+          "excludedFieldsFromPreimage": [
+            "txHash",
+            "paymentIdentifier",
+            "signatureHex"
+          ],
+          "publicTestKeyHex": "332ed259fe1f1ec11da50365b26d20ceb321948e1d2eb235cfc20832703d656a",
+          "verifiedPayer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW"
+        },
+        "stored": {
+          "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+          "paymentIdentifier": "pi_bind_01",
+          "requestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98",
+          "settlementReference": "ccd:4221332d34e1694168c2a0c0b3fd0f27:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3#0",
+          "signedAuthorization": {
+            "scheme": "exact",
+            "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+            "asset": "CCD",
+            "amount": "5000000",
+            "payTo": "3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3",
+            "payer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
+            "validAfter": "2026-12-17T00:00:00Z",
+            "validBefore": "2026-12-17T01:00:00Z",
+            "authorizationNonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "signatureHex": "1cf61e44ee74a7af0df423d0dc26659d608d6c9999bca0bdf3929a682b6368c27bd7750c8526592129cb88badd2b15e0fd4cf2d19d0eebabd49b50a7d9410509",
+          "digestAlgorithm": "sha256",
+          "credentialDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe"
+        },
+        "recoveryRequest": {
+          "merchantScope": "https://agent-os-protocol.com/x402/services/vec-4774-service/invoke",
+          "paymentIdentifier": "pi_bind_01",
+          "rawBody": "{\"agentName\":\"Buyer A\",\"prompt\":\"Generate crest\"}",
+          "computedRequestDigest": "sha256:aaeff009df3c7b4301fd3f6615c1db1e8d878aac624b4d26f53b964382cfae98",
+          "suppliedSettlementReference": "ccd:4221332d34e1694168c2a0c0b3fd0f27:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4#0",
+          "alternateConflictingEventIndexReference": "ccd:4221332d34e1694168c2a0c0b3fd0f27:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3#1",
+          "signedAuthorization": {
+            "scheme": "exact",
+            "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+            "asset": "CCD",
+            "amount": "5000000",
+            "payTo": "3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3",
+            "payer": "4FmiTW2L4RvCsSVTjFAavYvrgnPLGNj43eiwPYmbhNqtAcMbWW",
+            "validAfter": "2026-12-17T00:00:00Z",
+            "validBefore": "2026-12-17T01:00:00Z",
+            "authorizationNonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "signatureHex": "1cf61e44ee74a7af0df423d0dc26659d608d6c9999bca0bdf3929a682b6368c27bd7750c8526592129cb88badd2b15e0fd4cf2d19d0eebabd49b50a7d9410509",
+          "digestAlgorithm": "sha256",
+          "credentialDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe"
+        },
+        "expected": {
+          "httpStatus": 409,
+          "error": "recovery_binding_mismatch",
+          "bindingField": "settlementReference",
+          "mustNotDiscloseStoredValue": true,
+          "disclosesPrivateOutputOrToken": false,
+          "providerCallsDelta": 0,
+          "admissionsDelta": 0,
+          "ledgerDeltaZero": true,
+          "originalBindingUnchanged": true,
+          "omittedSettlementReferenceRecovers": true,
+          "postRefusalOriginalCredentialRecovers": true,
+          "invalidAuthStatus": 401,
+          "foreignAndUnknownStatus": 404
+        }
+      }
+    ]
+  },
+  "recoveryPrivacyAndEntitlement": {
+    "scope": "Authenticated ownership is required before disclosing order-specific existence, reference mismatches, request digests, or private artifacts. Unverified lookup hints (raw payment headers, unverified proof strings) MUST NOT act as ownership proof.",
+    "vectors": [
+      {
+        "id": "unauthenticated-identifier-only-parity",
+        "executionStatus": "executable-ts",
+        "probePair": {
+          "existingAlias": "pi_priv_hosted_a",
+          "absentAlias": "pi_nonexistent_oracle_probe_999",
+          "headers": {
+            "x-agent-os-recovery": "1"
+          },
+          "auth": "none"
+        },
+        "expected": {
+          "existingStatus": 401,
+          "absentStatus": 401,
+          "errorCode": "RECOVERY_OWNERSHIP_PROOF_REQUIRED",
+          "equivalentStatusAndJsonBody": true,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "unauthenticated-raw-header-parity",
+        "executionStatus": "executable-ts",
+        "probePair": {
+          "headerNames": [
+            "x-payment",
+            "payment-signature"
+          ],
+          "existingStates": [
+            "fulfilled",
+            "pending"
+          ],
+          "absentAlias": "pi_raw_oracle_absent_fixture",
+          "suppliedTxHash": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7",
+          "auth": "none"
+        },
+        "expected": {
+          "existingStatus": 401,
+          "absentStatus": 401,
+          "errorCode": "RECOVERY_OWNERSHIP_PROOF_REQUIRED",
+          "equivalentStatusAndCode": true,
+          "settlementVerifierCallsDelta": 0,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "bogus-proof-header-parity",
+        "executionStatus": "executable-ts",
+        "probePair": {
+          "headerNames": [
+            "identifier-only",
+            "x-payment",
+            "payment-signature"
+          ],
+          "proofHeader": "bogus-nonempty-proof",
+          "auth": "bogus-signature"
+        },
+        "expected": {
+          "existingStatus": 401,
+          "absentStatus": 401,
+          "errorCode": "RECOVERY_OWNERSHIP_PROOF_REQUIRED",
+          "equivalentStatusAndJsonBody": true,
+          "externalVerifierLookupDeltaEqual": true,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "foreign-owner-identifier-and-raw-header-parity",
+        "executionStatus": "executable-ts",
+        "probePair": {
+          "caller": "authenticated-buyer-c",
+          "targetOwner": "buyer-a",
+          "headerNames": [
+            "identifier-only",
+            "x-payment",
+            "payment-signature"
+          ],
+          "existingStates": [
+            "fulfilled",
+            "pending"
+          ]
+        },
+        "expected": {
+          "existingStatus": 404,
+          "absentStatus": 404,
+          "errorCode": "RECOVERY_PAYMENT_NOT_FOUND",
+          "equivalentStatusAndCode": true,
+          "freshAdmissionAllowed": false,
+          "providerCallsDelta": 0
+        }
+      },
+      {
+        "id": "paired-device-budget-isolation",
+        "executionStatus": "executable-ts",
+        "description": "A paired device bound to budget B2 of owner A MUST NOT recover fulfilled or pending hosted orders from budget B1 (nor observe 409 digest mismatch or cross-budget alias existence while presenting its own valid B2 order ref).",
+        "cases": [
+          {
+            "caseId": "wrong-budget-identifier-only-fulfilled",
+            "expectedStatus": 404,
+            "errorCode": "RECOVERY_PAYMENT_NOT_FOUND",
+            "matchesAbsentResponse": true
+          },
+          {
+            "caseId": "wrong-budget-identifier-only-pending-mismatched-body",
+            "expectedStatus": 404,
+            "errorCode": "RECOVERY_PAYMENT_NOT_FOUND",
+            "matchesAbsentResponse": true,
+            "mustNotDiscloseDigest409": true
+          },
+          {
+            "caseId": "wrong-budget-raw-hosted-foreign-order",
+            "expectedStatus": 404,
+            "errorCode": "RECOVERY_PAYMENT_NOT_FOUND",
+            "matchesAbsentResponse": true
+          },
+          {
+            "caseId": "own-order-fixed-foreign-budget-alias-vs-absent-alias",
+            "expectedStatus": 403,
+            "errorCode": "RECOVERY_REFERENCE_MISMATCH",
+            "foreignAliasMatchesAbsentAliasResponse": true
+          },
+          {
+            "caseId": "right-budget-positive-control",
+            "expectedStatus": 200
+          }
+        ]
+      },
+      {
+        "id": "network-provenance-proof-and-wallet-did",
+        "executionStatus": "executable-ts",
+        "description": "Cryptographic account proofs and network-scoped wallet DIDs MUST match the stored purchase network before authorizing bare-payer recovery; unsupported network headers MUST fail closed with 401.",
+        "cases": [
+          {
+            "caseId": "mainnet-proof-against-testnet-record",
+            "expectedStatus": 404
+          },
+          {
+            "caseId": "testnet-proof-against-testnet-record",
+            "expectedStatus": 200
+          },
+          {
+            "caseId": "unsupported-network-header",
+            "expectedStatus": 401
+          },
+          {
+            "caseId": "mainnet-did-session-against-testnet-bare-payer",
+            "expectedStatus": 404
+          },
+          {
+            "caseId": "testnet-did-session-against-mainnet-bare-payer",
+            "expectedStatus": 404
+          },
+          {
+            "caseId": "matching-network-did-session-positive-control",
+            "expectedStatus": 200
+          }
+        ]
+      },
+      {
+        "id": "dedicated-self-custody-owner-binding-across-restart",
+        "executionStatus": "executable-ts",
+        "description": "When an authenticated owner recovers/admits a finalized dedicated-wallet payment (payerAddress != ownerAddress) via an authoritative OrderEngine binding against an explicitly idempotent provider with unchanged target and the provider fails (502), durable pending state MUST retain verified ownerDid and orderId so the owner's subsequent identifier-only poll after restart completes with 200 and zero second charge. Paired with `non-idempotent-provider-interrupted-requires-reconciliation` for non-idempotent/undeclared providers.",
+        "preconditions": {
+          "providerSupportsIdempotency": true,
+          "providerTargetUnchanged": true
+        },
+        "expected": {
+          "firstAttemptOnOutageStatus": 502,
+          "persistedOwnerDidMatchesAuthenticatedOwner": true,
+          "persistedOrderIdMatchesAuthoritativeOrder": true,
+          "postRestartOwnerIdentifierPollStatus": 200,
+          "secondChargeCount": 0
+        }
+      },
+      {
+        "id": "unauthorized-unadmitted-onchain-tx-refused",
+        "executionStatus": "executable-ts",
+        "description": "Explicit recovery with an unadmitted finalized on-chain txHash belonging to another buyer MUST fail with 404 and MUST NOT trigger fresh admission or provider execution; the verified owner retains recovery access (200).",
+        "expected": {
+          "unauthorizedStatus": 404,
+          "authorizedOwnerStatus": 200,
+          "unauthorizedAdmissionCount": 0
+        }
+      }
+    ]
+  },
+  "deliveryLeaseAndArtifactRace": {
+    "scope": "Monotonic fencing epochs, content-addressed artifact safety under competing delivery attempts, and conservative reconciliation for non-idempotent providers.",
+    "vectors": [
+      {
+        "id": "stale-epoch-fenced-out",
+        "executionStatus": "executable-ts",
+        "sequence": [
+          "runner-1 acquires delivery lease epoch 1",
+          "runner-1 lease expires without renewal",
+          "runner-2 acquires delivery lease epoch 2",
+          "runner-1 attempts markDelivered(expectedClaimEpoch=1)",
+          "runner-2 commits markDelivered(expectedClaimEpoch=2)"
+        ],
+        "expected": {
+          "runner1Error": "DELIVERY_CLAIM_LOST",
+          "runner2FinalStatus": "delivered"
+        }
+      },
+      {
+        "id": "same-digest-loser-must-not-unlink-shared-artifact",
+        "executionStatus": "executable-ts",
+        "description": "Runner 1 (stale epoch 1) and Runner 2 (winning epoch 2) produce identical artifact bytes sharing `<taskId>.<sha256>.bin`. Runner 1 publishes the digest file and fails `markDelivered` with `DELIVERY_CLAIM_LOST` WHILE the order is still `paid_delivery_pending` (before Runner 2 commits).",
+        "expected": {
+          "orderStatusWhenLoserFails": "paid_delivery_pending",
+          "sharedDigestFileStillExistsAfterLoserFails": true,
+          "winnerCommitStatus": "delivered",
+          "freshReaderRetrievesExactCommittedSha256": true
+        }
+      },
+      {
+        "id": "non-idempotent-provider-interrupted-requires-reconciliation",
+        "executionStatus": "executable-ts",
+        "description": "When upstream provider idempotency is disabled or undeclared and an attempt is interrupted mid-flight, recovery polls after restart MUST return HTTP 202 with `reconciliationRequired: true`, omit the `Retry-After` header, and issue zero duplicate creation calls.",
+        "expected": {
+          "recoveryPollStatus": 202,
+          "reconciliationRequired": true,
+          "retryAfterPresent": false,
+          "totalProviderCreationCalls": 1
+        }
+      }
+    ]
+  },
+  "refundTwoPhaseAndIdempotency": {
+    "scope": "Two-phase `refund_pending` -> `refunded` transitions with durable settlement evidence and stable `refundIdempotencyKey` reuse across retries.",
+    "vectors": [
+      {
+        "id": "retry-begin-refund-preserves-original-idempotency-key",
+        "executionStatus": "executable-ts",
+        "description": "Calling beginRefund() again with a different refundIdempotencyKey while status is `refund_pending` MUST return the original persisted refundIdempotencyKey, and a refund broadcaster MUST transmit that returned key rather than its newly generated retry key.",
+        "initialRefundIdempotencyKey": "ref_ord_initial_001",
+        "retrySuppliedRefundIdempotencyKey": "ref_different_retry_key_must_not_replace",
+        "expected": {
+          "status": "refund_pending",
+          "returnedRefundIdempotencyKey": "ref_ord_initial_001",
+          "mockBroadcasterTransmittedKey": "ref_ord_initial_001"
+        }
+      },
+      {
+        "id": "external-refund-requires-verified-finalized-evidence",
+        "executionStatus": "executable-ts",
+        "cases": [
+          {
+            "caseId": "bare-unverified-string-stays-pending",
+            "expectedStatus": "refund_pending"
+          },
+          {
+            "caseId": "underpayment-rejected",
+            "expectedError": "REFUND_EVIDENCE_MISMATCH",
+            "orderRemainsStatus": "refund_pending"
+          },
+          {
+            "caseId": "wrong-asset-rejected",
+            "expectedError": "REFUND_EVIDENCE_MISMATCH",
+            "orderRemainsStatus": "refund_pending"
+          },
+          {
+            "caseId": "wrong-network-rejected",
+            "expectedError": "REFUND_EVIDENCE_MISMATCH",
+            "orderRemainsStatus": "refund_pending"
+          },
+          {
+            "caseId": "wrong-recipient-rejected",
+            "expectedError": "REFUND_EVIDENCE_MISMATCH",
+            "orderRemainsStatus": "refund_pending"
+          },
+          {
+            "caseId": "verified-finalized-transfer-completes-refund",
+            "expectedStatus": "refunded",
+            "expectedRefundState": "completed"
+          }
+        ]
+      }
+    ]
+  },
+  "postDeliveryArtifactRepair": {
+    "scope": "Post-delivery artifact unavailability and verified restoration (ported from merged #648). Tracks payment settlement, merchant delivery outcome, buyer acceptance, and current artifact availability as four independent observations. Historical outcome remains `delivered` (exact 1 paid ID across `delivered`, `refunded`, `pending`, `unknown`); manual reconciliation pauses automatic polling without unlocking automatic refund eligibility; restoring or downloading matching bytes never implies buyer acceptance.",
+    "vectors": [
+      {
+        "id": "post-delivery-missing-artifact-manual-reconciliation-and-restore",
+        "executionStatus": "executable-ts",
+        "description": "An already-delivered hosted purchase (with no buyer acknowledgement supplied) loses both its local runner file and merchant private file while preserving paid ID, order, receipt hash, and ledger. During outage the merchant returns HTTP 202 ARTIFACT_RECOVERY_REQUIRED (`reconciliationRequired: true`, `refundEligible: false`, no retrieval token); mismatched bytes are rejected; hosted repair persists a durable manual pause across restart and 6 scheduled ticks with 1 total repair poll, 0 added delivery/repair failures, `refundEligible: false`, refund guard rejecting `REFUND_DENIED_ALREADY_DELIVERED`, and historical outcome remaining strictly `delivered` (exact 1 paid ID). Once matching bytes are restored, manual owner retry recovers the exact receipt SHA-256 bytes without paying again while buyer acceptance remains `unrecorded`.",
+        "expected": {
+          "observations": {
+            "atDelivery": {
+              "paymentSettlement": "settled",
+              "merchantOutcome": "delivered",
+              "buyerAcceptance": "unrecorded",
+              "currentAvailability": "available"
+            },
+            "whileMissing": {
+              "paymentSettlement": "settled",
+              "merchantOutcome": "delivered",
+              "buyerAcceptance": "unrecorded",
+              "currentAvailability": "unavailable"
+            },
+            "afterVerifiedRestoration": {
+              "paymentSettlement": "settled",
+              "merchantOutcome": "delivered",
+              "buyerAcceptance": "unrecorded",
+              "currentAvailability": "available"
+            }
+          },
+          "merchantMissingHttpStatus": 202,
+          "merchantMissingCode": "ARTIFACT_RECOVERY_REQUIRED",
+          "merchantMissingReconciliationRequired": true,
+          "merchantMissingRetryAfterPresent": false,
+          "merchantMissingRefundEligible": false,
+          "merchantMissingTokenIssued": false,
+          "mismatchedBytesRejectedHttpStatus": 202,
+          "mismatchedBytesRetryAfterPresent": false,
+          "mismatchedBytesRejectedTokenIssued": false,
+          "paused": true,
+          "scheduledRetryCleared": true,
+          "pausedAfterRestart": true,
+          "totalRepairCallsDuringOutage": 1,
+          "addedFailureAttempts": 0,
+          "repairFailures": 0,
+          "refundEligibleDuringOutage": false,
+          "refundGuardError": "REFUND_DENIED_ALREADY_DELIVERED",
+          "historicalOutcomeBucket": "delivered",
+          "availabilityDuringOutage": "unavailable",
+          "paidIdCountUnchanged": 1,
+          "paidIdAndReceiptHashPreservedAcrossStages": true,
+          "restoredStatus": "delivered",
+          "restoredReconciliationRequired": false,
+          "restoredRefundEligible": false,
+          "restoredAvailability": "available",
+          "restoredBytesMatchReceiptSha256": true,
+          "buyerAcceptanceAfterRestore": "unrecorded",
+          "ledgerBalanced": true
+        }
+      }
+    ]
+  },
+  "settlementRecoveryBoundary3848": {
+    "scope": "Synthetic crash and partial restore cases. Capture attempt before dispatch. Only the recorded payment network and asset can establish this purchase. Replay requires verified caller entitlement, matching response binding and verified bytes. Missing authority produces the same opaque response as a missing record. Preserve historical settlement and delivery independently of disclosure.",
+    "referenceEvidence": {
+      "recoverySpecRef": "https://github.com/a32116150-ctrl/x402/blob/c0f70afcafbe954291078f2173b871ab0c2888a7/specs/extensions/extension-recovery.md#L253-L295",
+      "verify402Commit": "4c527c6",
+      "verify402TestRef": "https://github.com/a32116150-ctrl/verify402/blob/4c527c6/test/settlement-rail.test.mjs#L205-L227",
+      "detentCrashVectorsRef": "https://github.com/Hitek-cel/detent/blob/130fb905320cd935007df4996d72abdcf1ead1e7/conformance/x402-recovery-control12.json#L274-L289",
+      "transitionTimingCriteria": "implementation-dependent",
+      "clientBehaviorNormative": true,
+      "unconditional409To503To202Allowed": false,
+      "transitionTo202RequiresConfirmedSettlement": true,
+      "recoverySpecVersion": "0.11",
+      "observedInFlightToUnresolvedSeconds": 606,
+      "review": [
+        "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7870259652",
+        "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7871272242"
+      ],
+      "partialJournalRestoration": {
+        "contributor": "TAT Risk (@zlujhohol-create)",
+        "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7917960707"
+      }
+    },
+    "vectors": [
+      {
+        "id": "boundary-3848-in-flight-then-stuck-blocks-fulfillment",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "inFlight",
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [],
+        "expected": {
+          "statuses": [
+            409,
+            503,
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "storedResponse": null,
+        "expected": {
+          "statuses": [
+            503,
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "boundary-3848-bound-replay",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "inFlight",
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "expected": {
+          "statuses": [
+            409,
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-payer",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "payer": "different-payer"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-paymentIdentifier",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "paymentIdentifier": "different-paymentIdentifier"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-network",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "network": "different-network"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-asset",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "asset": "different-asset"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-requestDigest",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "requestDigest": "different-requestDigest"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-paidId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "paidId": "different-paidId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-merchantScope",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "merchantScope": "different-merchantScope"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-budgetId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "budgetId": "different-budgetId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-operationId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "operationId": "different-operationId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-corrupt",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBytesOverride": "wrong bytes",
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "payment-network-owns-confirmation",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "otherUnused",
+          "paid"
+        ],
+        "expected": {
+          "statuses": [
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "payment-network-owns-expiry",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "otherPaid",
+          "unused"
+        ],
+        "expected": {
+          "statuses": [
+            402
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "other-network-cannot-confirm",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [
+          "otherPaid"
+        ],
+        "expected": {
+          "statuses": [
+            503,
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "other-asset-cannot-confirm",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "wrongAsset"
+        ],
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "conflicting-rail-evidence",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid",
+          "unused"
+        ],
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-missing",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": null,
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-incomplete",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-foreign-budget",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "budgetId": "budget-B",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-restored",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup",
+          "restore"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": null,
+        "expected": {
+          "statuses": [
+            404,
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      }
+    ],
+    "fixture": {
+      "attempt": {
+        "operationId": "op_3848_crash_02",
+        "paymentIdentifier": "pi_3848_crash_02",
+        "merchantScope": "https://merchant.invalid",
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A",
+        "network": "eip155:84532",
+        "asset": "USDC",
+        "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d"
+      },
+      "requestUtf8": "{\"subjectNetwork\":\"eip155:1\"}",
+      "authenticatedCaller": {
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A"
+      },
+      "receipt": {
+        "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0",
+        "responseDigest": "sha256:06faf74aacc8012deb3dbd811224112c4dae060491a201d11358042ca3efa609"
+      },
+      "storedResponse": {
+        "binding": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "budgetId": "budget-A",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "bytesUtf8": "{\"result\":\"original response\",\"order\":\"pi_3848_crash_02\"}"
+      },
+      "entitlement": {
+        "operationId": "op_3848_crash_02",
+        "paymentIdentifier": "pi_3848_crash_02",
+        "merchantScope": "https://merchant.invalid",
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A",
+        "network": "eip155:84532",
+        "asset": "USDC",
+        "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+        "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+      },
+      "lookup": {
+        "paid": {
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "unused": {
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "expired_unused"
+        },
+        "otherPaid": {
+          "network": "eip155:1",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:1:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "otherUnused": {
+          "network": "eip155:1",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "expired_unused"
+        },
+        "wrongAsset": {
+          "network": "eip155:84532",
+          "asset": "DAI",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        }
+      }
+    },
+    "instructions": "Start from a fresh copy of fixture for each vector. Apply stored response and journal overrides independently. Resolve lookup names from fixture.lookup. Each step is a same-purchase retry. Restore uses the original independent entitlement record. Check the exact returned bytes against the original receipt. No extra financial or provider actions are authorized."
+  },
+  "portableDeliveryEvidence": {
+    "scope": "Portable delivery evidence connecting #4774 to downstream escrow and independent evaluation layers: receipt-bound deliverableHash (`sha256:<hex>`), RFC 9530 HTTP `Content-Digest` (`sha-256=:<base64>:`), and pre-payment committed `criteriaHash` (`sha256:<hex>` over RFC 8785 JCS). Byte integrity establishes delivery evidence independently from commercial acceptance and financial resolution.",
+    "vectors": [
+      {
+        "id": "rfc9530-content-digest-and-deliverable-hash-parity",
+        "executionStatus": "executable-all",
+        "description": "Deterministic deliverable bytes produce matching receipt-bound deliverableHash (`sha256:<hex>`) and RFC 9530 Content-Digest header (`sha-256=:<base64>:`), while the acceptance criteria object canonicalizes via RFC 8785 JCS to a deterministic criteriaHash across TypeScript, Go, and Rust.",
+        "deliverableUtf8": "Agent OS Deliverable v1: deterministic crest report",
+        "prePaymentCriteriaRawInputs": [
+          "{\"schema\":\"agent-os-acceptance-criteria/v1\",\"requiredHeading\":\"Summary\",\"minSections\":3,\"format\":\"text/markdown\"}",
+          "{\"format\":\"text/markdown\",\"minSections\":3,\"requiredHeading\":\"Summary\",\"schema\":\"agent-os-acceptance-criteria/v1\"}"
+        ],
+        "expected": {
+          "deliverableHash": "sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0",
+          "rfc9530ContentDigest": "sha-256=:t0EiNeB/QobLjtK8J+LfI7i6PZxRVQmVuUs1p4DavtA=:",
+          "criteriaCanonicalJson": "{\"format\":\"text/markdown\",\"minSections\":3,\"requiredHeading\":\"Summary\",\"schema\":\"agent-os-acceptance-criteria/v1\"}",
+          "criteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481"
+        }
+      },
+      {
+        "id": "prepayment-criteria-hash-mutation-rejected",
+        "executionStatus": "executable-all",
+        "description": "Mutating acceptance criteria after payment produces a distinct JCS SHA-256 digest that MUST fail verification against the pre-payment committed criteriaHash.",
+        "committedCriteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481",
+        "mutatedCriteriaRaw": "{\"format\":\"text/markdown\",\"minSections\":5,\"requiredHeading\":\"Summary\",\"schema\":\"agent-os-acceptance-criteria/v1\"}",
+        "expected": {
+          "mutatedCriteriaHash": "sha256:80de23db62161bccbdd45e4317e3dea8e999d33f7d8fcba084076b405d427385",
+          "matchesCommittedCriteriaHash": false
+        }
+      },
+      {
+        "id": "delivered-matching-digest-fails-independent-evaluation",
+        "executionStatus": "proposed-adapter",
+        "description": "A successfully paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence remains valid (`delivered`, 1 paid ID), buyer acceptance stays unrecorded despite the evaluator rejection, evaluator independence stays an external escrow/dispute-layer claim, and #4774 neither authorizes a second charge nor mutates delivery outcome to refunded.",
+        "settledPaidIds": [
+          "tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0"
+        ],
+        "evidenceBundle": {
+          "paidId": "tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0",
+          "deliverableUtf8": "Agent OS Deliverable v1: deterministic crest report",
+          "receiptDeliverableHash": "sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0",
+          "httpContentDigest": "sha-256=:t0EiNeB/QobLjtK8J+LfI7i6PZxRVQmVuUs1p4DavtA=:",
+          "prePaymentCriteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481",
+          "independentEvaluatorVerdict": "rejected",
+          "orderWitness": {
+            "message": "[\"x402-4774-offline-order/v1\",\"tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0\",\"sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481\",\"sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0\",10,20,30]",
+            "signatureHex": "9b9cd86d80cbc86d531f3d052202d8d4f13c09fc3dfb441fe6c66358077e7eee555fadeb75cf662604dc17b9fb5cd1e5fd1eb248432680b41bea2ba946b2860a"
+          }
+        },
+        "expected": {
+          "paymentSettlement": "settled",
+          "byteIntegrityVerified": true,
+          "contentDigestVerified": true,
+          "criteriaHashVerifiedPrePayment": true,
+          "merchantOutcome": "delivered",
+          "buyerAcceptance": "unrecorded",
+          "evaluatorIndependenceLayer": "external_escrow_or_dispute_layer",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "deliveryRecoveryMutatesOutcomeToRefunded": false,
+          "secondChargeDelta": 0,
+          "paidIdsCount": 1,
+          "independentEvaluatorVerdict": "rejected"
+        }
+      }
+    ],
+    "witnessFormat": "Offline synthetic ledger only. Verify Ed25519 with the independently pinned fixture public key over the exact UTF-8 message array [domain,purchase,criteriaHash,deliveryHash,firstCommitSequence,paymentSequence,deliverySequence]. Require a strictly earlier criteria commitment for this purchase. No claim of a real timestamp, settlement or escrow event.",
+    "witnessPublicKeyHex": "3a36465d300663f6dfe0445f59edc0fb7d40e06abe2ed25bac9b0e797f0255c4"
+  },
+  "concordiumRecovery": {
+    "source": "settlementRecoveryBoundary3848.vectors",
+    "executionStatus": "proposed-adapter",
+    "instructions": "Run every source row once per mode as ccd-<mode>/<id>. Replace the purchase binding throughout, preserving only the named omissions and overrides. Exercise expiry only with explicit authoritative evidence of an unused expired authorization. All transfers are synthetic.",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "asset": "CCD",
+    "payer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq",
+    "recipient": "3EzHaFKWh3vMckdvoGaPAAPSknxXWMBno9q98Hf7RiPXH1kSsD",
+    "amountMicroCcd": "5000000",
+    "budgetId": "budget-ccd",
+    "merchantScope": "https://merchant.invalid/ccd",
+    "requestUtf8": "{\"subjectNetwork\":\"ccd:9dd9ca4d19e9393877d2c44b70f89acb\"}",
+    "requestDigest": "sha256:b4834e92b550e4f3fef9e65e42a669edbfc2ccfdd5a6d29facbf071d2de2e0ba",
+    "profiles": [
+      {
+        "mode": "direct",
+        "operationId": "op_ccd_direct",
+        "paymentIdentifier": "pi_ccd_direct",
+        "feePayer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq",
+        "txHash": "375be7f5573794635222a8e45eb06113e19f5e2a4227606837e8e5dff1632be3",
+        "paidId": "tx:ccd:4221332d34e1694168c2a0c0b3fd0f27:375be7f5573794635222a8e45eb06113e19f5e2a4227606837e8e5dff1632be3#0",
+        "bytesUtf8": "{\"result\":\"original CCD response\",\"order\":\"pi_ccd_direct\"}",
+        "responseDigest": "sha256:8e56512b66414f30366210d09b59c45534c72c13ead085c7fd5d371bef8106ee"
+      },
+      {
+        "mode": "sponsored",
+        "operationId": "op_ccd_sponsored",
+        "paymentIdentifier": "pi_ccd_sponsored",
+        "feePayer": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn",
+        "txHash": "dbc3f901f0077c3143db63ea2b032d7236d0deb6dd859db6c4528000ea2ddf46",
+        "paidId": "tx:ccd:4221332d34e1694168c2a0c0b3fd0f27:dbc3f901f0077c3143db63ea2b032d7236d0deb6dd859db6c4528000ea2ddf46#0",
+        "bytesUtf8": "{\"result\":\"original CCD response\",\"order\":\"pi_ccd_sponsored\"}",
+        "responseDigest": "sha256:5693b9db8b1f4f56bb7114f031f7091c950e92d8fbba1a25dd5a0c263cd8c004"
+      }
+    ],
+    "controls": [
+      {
+        "id": "ccd-pending-then-finalized",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "status": "committed"
+        },
+        "expected": {
+          "statuses": [
+            503,
+            200
+          ],
+          "originalBytesReplayed": true,
+          "paidIdsCount": 1,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-finalized-reject",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "outcome": "reject"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-transaction",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "txHash": "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-event",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "eventIndex": 1
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-recipient",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "recipient": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-amount",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "amountMicroCcd": "4999999"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-sender",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "sender": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-pending",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "status": "received"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-wrong-fee-payer",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "feePayer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-zero-fee",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "feeMicroCcd": "0"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsor-as-buyer",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "sender": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsor-as-caller",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "caller": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 1,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      }
+    ]
+  },
+  "fizzlEvidence": {
+    "credit": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "source": "https://github.com/x402-foundation/x402/pull/4767#issuecomment-7843499029",
+    "notes": "The historical Trust Index record and the independent synthetic delivery fixture describe different events. The recovery scenarios are Agent OS tests. No Fizzl service is contacted.",
+    "vectors": [
+      {
+        "id": "fizzl-fzti-v4-trust-only",
+        "executionStatus": "executable-ts",
+        "fixture": "spec/v1.2/vectors/fizzl-fzti-v4-2026-12-19.json",
+        "expected": {
+          "trustAnchorVerified": true,
+          "settlementConfirmed": false,
+          "deliveryProven": false,
+          "recoveryGranted": false
+        }
+      },
+      {
+        "id": "fizzl-fzdl-v1-delivery-recovery",
+        "executionStatus": "executable-ts",
+        "fixture": "spec/v1.2/vectors/fizzl-live-delivery-replay.json",
+        "expected": {
+          "deliveryProofVerified": true,
+          "bodySha256": "c55ff159f576dee35e5dee061e73418cc7f3e2ab003524e08ff9901fb316f733",
+          "proofOnly": {
+            "statuses": [
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "missingEntitlement": {
+            "statuses": [
+              404
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "missingBytes": {
+            "statuses": [
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "corruptBytes": {
+            "statuses": [
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "boundReplay": {
+            "statuses": [
+              200,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        }
+      },
+      {
+        "id": "fizzl-4767-verifier-unavailable",
+        "executionStatus": "executable-ts",
+        "expected": {
+          "status": 503,
+          "error": "buyer_proof_verifier_unavailable",
+          "action": "retry_later_preserving_proof",
+          "retryAfterSeconds": 30,
+          "preserveProof": true
+        }
+      }
+    ]
+  },
+  "plannedInteroperabilityRuns": {
+    "concordium": {
+      "executionStatus": "planned",
+      "rail": "concordium",
+      "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+      "adapterVersion": null,
+      "runRecordRequirements": {
+        "requiredPreExecutionFields": [
+          "fixtureCommitSha",
+          "adapterVersion",
+          "scheme",
+          "network",
+          "expectedOutcomes"
+        ],
+        "publishPerPaymentResultsIncludingDiscrepancies": true,
+        "useTestIdentifiersOnly": true,
+        "excludeCredentials": true
+      },
+      "notes": "Independent testnet reproduction requested. No independent operator or run is confirmed. Retain the original operation and payment identifier after a lost response. Publish anonymized per-case observations, including differences and actual extra charges, provider invocations, tokens and refunds.",
+      "expectedRows": [
+        {
+          "id": "concordium-direct-lost-response",
+          "sourceCase": "ccd-direct/boundary-3848-bound-replay",
+          "expected": {
+            "statuses": [
+              409,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-sponsored-lost-response",
+          "sourceCase": "ccd-sponsored/boundary-3848-bound-replay",
+          "expected": {
+            "statuses": [
+              409,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-unresolved",
+          "sourceCase": "ccd-sponsored-pending",
+          "expected": {
+            "statuses": [
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-wrong-network",
+          "sourceCase": "ccd-direct/other-network-cannot-confirm",
+          "expected": {
+            "statuses": [
+              503,
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-missing-artifact",
+          "sourceCase": "ccd-sponsored/boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
+          "expected": {
+            "statuses": [
+              503,
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-foreign-caller",
+          "sourceCase": "ccd-sponsor-as-caller",
+          "expected": {
+            "statuses": [
+              404
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-restored-entitlement",
+          "sourceCase": "ccd-direct/journal-entitlement-restored",
+          "expected": {
+            "statuses": [
+              404,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        }
+      ],
+      "actualResults": []
+    },
+    "hedera": {
+      "executionStatus": "planned",
+      "collaborator": "@VoiceScapee",
+      "rail": "hedera",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+      "adapterVersion": null,
+      "runRecordRequirements": {
+        "requiredPreExecutionFields": [
+          "fixtureCommitSha",
+          "adapterVersion",
+          "scheme",
+          "network",
+          "expectedOutcomes"
+        ],
+        "publishPerPaymentResultsIncludingDiscrepancies": true,
+        "useTestIdentifiersOnly": true,
+        "excludeCredentials": true
+      },
+      "schemes": {
+        "hedera-native-direct": {
+          "status": "specified-for-planned-run",
+          "signedPreimageTarget": "payer_signed_transaction_body_bytes",
+          "signedBodyRequiredFields": [
+            "transactionID.accountID",
+            "transactionID.transactionValidStart"
+          ],
+          "excludedPostSubmissionFields": [
+            "consensusTimestamp",
+            "receiptStatus"
+          ],
+          "verifyPayerIndependently": true,
+          "confirmedMultiNodeRecovery": {
+            "status": "confirmed-for-planned-run",
+            "consensusRecordAuthoritative": true,
+            "allowedAlternateEnvelopeDiffField": "nodeAccountID",
+            "preserveSignedBodyDigestForEvidence": true,
+            "independentBuyerEntitlementRequired": true,
+            "paymentRelevantFieldsMustMatch": true,
+            "transactionIdAloneGrantsRecoveryRights": false,
+            "description": "Confirmed with @VoiceScapee: consensus record is authoritative settlement evidence; preserve the signed-body digest for evidence while allowing independently verified alternate pre-signed TransactionBody envelopes differing ONLY in nodeAccountID for the same transactionID. Matching transactionID alone grants zero recovery rights."
+          }
+        },
+        "hedera-x402-gateway": {
+          "status": "reserved-pending-signing-format",
+          "digestInputs": null,
+          "notes": "Reserved separate scheme entry for the Hedera x402 gateway. Digest inputs will be specified independently once the gateway signing format is confirmed."
+        }
+      },
+      "notes": "Pre-committed expected outcomes for independent Hedera validation (explicitly classified as planned until independently executed). Before execution, commit fixtureCommitSha, adapterVersion, scheme, network, and expectedOutcomes in a separate run record and publish per-payment results including any discrepancies using test identifiers only (excluding credentials). VoiceScapee's January deployment is a dependency; no test date has been agreed.",
+      "expectedRows": [
+        {
+          "id": "hedera-atomic-98-2-split-single-purchase",
+          "scheme": "hedera-native-direct",
+          "description": "Atomic 98/2 settlement split counts as exactly one purchase (`paidIdsCount: 1`); the off-rail 2% is recorded separately as `unforwarded` with an ISO-8601 UTC timestamp and MUST NOT create a second paid ID.",
+          "expected": {
+            "paidIdsCount": 1,
+            "outcomeBucket": "delivered",
+            "offRailSplitStatus": "unforwarded",
+            "offRailSplitRequiresTimestamp": true,
+            "partitionVerdict": "ok"
+          }
+        },
+        {
+          "id": "hedera-transport-failure-vs-settled-unknown",
+          "scheme": "hedera-native-direct",
+          "description": "Distinguish a pre-settlement transport failure (`clientObservation: failed`, `paidIdsDelta: 0`) from a settled purchase whose response was lost (`clientObservation: unknown`, `paidIdsDelta: 1`, classified as `unknown` until recovery promotes it to `delivered`).",
+          "expected": {
+            "preSettlementTransportFailure": {
+              "clientObservation": "failed",
+              "paidIdsDelta": 0
+            },
+            "settledLostResponse": {
+              "clientObservation": "unknown",
+              "paidIdsDelta": 1,
+              "initialOutcomeBucket": "unknown",
+              "recoveredOutcomeBucket": "delivered"
+            }
+          }
+        },
+        {
+          "id": "hedera-one-signed-field-credential-mismatch",
+          "scheme": "hedera-native-direct",
+          "description": "Hedera native direct scheme adapter binds the digest to the payer-signed TransactionBody bytes, includes transactionID (accountID and transactionValidStart), excludes post-submission fields (consensusTimestamp and receiptStatus), verifies the payer independently, scopes comparison to `(merchantScope, paymentIdentifier)`, refuses a single-signed-field payment-relevant mismatch with proposed `409 recovery_binding_mismatch` (`bindingField: credentialDigest`) with zero state mutation/provider calls, and recovers on immediate retry with the original credential.",
+          "expected": {
+            "includeTransactionIdWhenSigned": true,
+            "signedBodyRequiredFields": [
+              "transactionID.accountID",
+              "transactionID.transactionValidStart"
+            ],
+            "excludedPostSubmissionFields": [
+              "consensusTimestamp",
+              "receiptStatus"
+            ],
+            "verifyPayerIndependently": true,
+            "httpStatus": 409,
+            "error": "recovery_binding_mismatch",
+            "bindingField": "credentialDigest",
+            "originalBindingUnchanged": true,
+            "providerCallsDelta": 0,
+            "postRefusalOriginalCredentialRecovers": true
+          }
+        },
+        {
+          "id": "hedera-multi-node-alternate-envelope-recovery",
+          "scheme": "hedera-native-direct",
+          "status": "confirmed-expected-pending-execution",
+          "description": "Confirmed multi-node recovery rule: when a Hedera wallet pre-signs alternate TransactionBody envelopes under the same transactionID differing ONLY in `nodeAccountID`, recovery uses the consensus record as authoritative settlement evidence, independently verifies buyer entitlement and all payment-relevant fields, preserves the signed-body digest for evidence, and returns 200 with 1 established purchase and 0 repeat provider calls. Conflicting payment-relevant fields return 409 `recovery_binding_mismatch` with the corresponding `bindingField`; a matching `transactionID` alone grants no recovery rights.",
+          "expected": {
+            "differsOnlyInField": "nodeAccountID",
+            "consensusRecordAuthoritative": true,
+            "preserveSignedBodyDigestForEvidence": true,
+            "expectedAlternateEnvelopeStatus": 200,
+            "conflictingPaymentFieldStatus": 409,
+            "conflictingPaymentFieldError": "recovery_binding_mismatch",
+            "paidIdsCount": 1,
+            "providerCallsDelta": 0,
+            "transactionIdAloneGrantsRecoveryRights": false
+          }
+        },
+        {
+          "id": "hedera-expired-unsettled-vs-inconclusive-lookup",
+          "scheme": "hedera-native-direct",
+          "status": "confirmed-expected-pending-execution",
+          "description": "Empty lookup controls, synthetic time units. Only a definitive absence on the right account covering the full elapsed validity window permits a new transaction ID after an explicit new purchase decision. Unknown remains blocked. A duplicate response alone is inconclusive.",
+          "expected": {
+            "expiredConfirmedUnsettled": {
+              "affirmativeNonSettlementEvidenceRequired": true,
+              "duplicateTxResponseEstablishesSettlement": false,
+              "paidIdsDelta": 0,
+              "requiresFreshTransactionId": true,
+              "requiresExplicitNewPurchaseDecision": true,
+              "classification": "confirmed_absent",
+              "validityWindowElapsed": true,
+              "authoritativeFullWindowCoverage": true
+            },
+            "inconclusiveConsensusLookup": {
+              "httpStatus": 503,
+              "error": "payment_unresolved",
+              "retryAfterPresent": false,
+              "declaresUnpaid": false,
+              "authorizesNewChargeOrRefund": false,
+              "classification": "unknown",
+              "requiresFreshTransactionId": false,
+              "retry": "same_payment"
+            }
+          },
+          "lookupControls": [
+            {
+              "id": "elapsed-full",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "confirmed_absent"
+            },
+            {
+              "id": "inside-window",
+              "now": 175,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "partial-coverage",
+              "now": 201,
+              "from": 101,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "indexing-lag",
+              "now": 201,
+              "from": 100,
+              "through": 198,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "mirror-empty",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": false,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "wrong-account",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.43",
+              "expected": "unknown"
+            }
+          ],
+          "window": {
+            "start": 100,
+            "end": 200,
+            "account": "0.0.42"
+          }
+        },
+        {
+          "id": "hedera-paid-delivered-failed-independent-evaluation",
+          "scheme": "hedera-native-direct",
+          "status": "confirmed-expected-pending-execution",
+          "description": "Planned January interoperability case combining Hedera settlement with AgentKoin-style independent evaluation: paid and delivered artifact matches receipt SHA-256 and RFC 9530 Content-Digest, pre-payment criteriaHash is verified, independent evaluation rejects the deliverable, delivery evidence stays valid (`delivered`), buyer acceptance stays unrecorded despite the evaluator rejection, and escrow/dispute layer owns financial resolution.",
+          "expected": {
+            "paidIdsCount": 1,
+            "merchantOutcome": "delivered",
+            "byteIntegrityVerified": true,
+            "criteriaCommittedBeforePayment": true,
+            "buyerAcceptance": "unrecorded",
+            "financialResolutionOwner": "external_escrow_or_dispute_layer",
+            "independentEvaluatorVerdict": "rejected"
+          }
+        }
+      ],
+      "actualResults": []
+    },
+    "agentkoin": {
+      "executionStatus": "planned",
+      "collaborator": "@kemppelinvestments-del",
+      "rail": "escrow-independent-evaluation",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+      "adapterVersion": null,
+      "runRecordRequirements": {
+        "requiredPreExecutionFields": [
+          "fixtureCommitSha",
+          "adapterVersion",
+          "bundleSchema",
+          "expectedOutcomes"
+        ],
+        "publishPerPaymentResultsIncludingDiscrepancies": true,
+        "useTestIdentifiersOnly": true,
+        "excludeCredentials": true
+      },
+      "notes": "The contributed synthetic bundle is tested separately in agentkoinEvidence. Independent execution with verifiable pre-payment evidence remains planned.",
+      "expectedRows": [
+        {
+          "id": "agentkoin-paid-delivered-valid-sha256-fails-independent-evaluation",
+          "status": "planned-pending-independent-run",
+          "description": "Paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence stays verifiable (`delivered`, 1 paid ID), buyer acceptance stays unrecorded despite the evaluator rejection, evaluator independence remains an escrow/dispute-layer claim, and escrow governs financial resolution.",
+          "expected": {
+            "paidIdsCount": 1,
+            "merchantOutcome": "delivered",
+            "byteIntegrityVerified": true,
+            "contentDigestVerified": true,
+            "criteriaCommittedBeforePayment": true,
+            "buyerAcceptance": "unrecorded",
+            "evaluatorIndependenceLayer": "external_escrow_or_dispute_layer",
+            "financialResolutionOwner": "external_escrow_or_dispute_layer",
+            "independentEvaluatorVerdict": "rejected"
+          }
+        },
+        {
+          "id": "agentkoin-post-payment-criteria-mutation-rejected",
+          "status": "planned-pending-independent-run",
+          "description": "Attempting to evaluate a delivered artifact against acceptance criteria modified after payment MUST fail criteriaHash verification before any escrow verdict is accepted.",
+          "expected": {
+            "criteriaCommittedBeforePayment": true,
+            "criteriaHashMismatchRejected": true,
+            "paidIdsDelta": 0
+          }
+        }
+      ],
+      "actualResults": []
+    }
+  },
+  "agentkoinEvidence": {
+    "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7868670150",
+    "contributor": "AgentKoin (@kemppelinvestments-del)",
+    "scope": "Unmodified synthetic contribution. All order witnesses and variations are separate local controls. An external verdict is distinct from buyer acknowledgement. Escrow alone owns the reported financial resolution.",
+    "bundle": {
+      "fixtureId": "verify-bundle-byte-valid-eval-reject-v1",
+      "schema": "agentkoin-job-evidence-bundle/v1",
+      "scenario": "payment_confirmed_and_delivery_byte_valid_but_independent_eval_rejected",
+      "payment": {
+        "status": "confirmed_settled",
+        "network": "eip155:84532",
+        "escrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+        "jobId": "synthetic-647-01",
+        "amountAtomic": "2000000",
+        "asset": "USDC"
+      },
+      "commitment": {
+        "criteriaUtf8": "{\"expectedStatus\":\"ok\",\"requiredKeys\":[\"status\",\"observedAt\",\"evidenceSha256\"],\"schema\":\"verify-bundle-criteria/v1\"}",
+        "criteriaHash": "0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb",
+        "criteriaContentDigest": "sha-256=:kYvwrQbIkS79pWNx6KUzQL+auNgag7Lvv7cNN08578s=:"
+      },
+      "delivery": {
+        "httpStatus": 200,
+        "contentType": "application/json",
+        "bytesUtf8": "{\"status\":\"error\",\"observedAt\":\"2026-12-19T14:00:00Z\",\"evidenceSha256\":\"0x00\"}",
+        "sha256Hex": "0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6",
+        "contentDigest": "sha-256=:MaiAsmCSUWXZ/VgSbPq221PEX54MaBDxJ8pXdXRon6Y=:",
+        "byteIntegrityPassed": true
+      },
+      "evaluation": {
+        "evaluatorRole": "independent_staked_evaluator",
+        "verdict": "REJECT",
+        "reasonCode": "CRITERIA_MISMATCH_EXPECTED_STATUS",
+        "independentFromDelivery": true
+      },
+      "expectedOutcome": {
+        "deliveryRecoveryState": "delivered_byte_verified",
+        "acceptanceState": "rejected_by_evaluator",
+        "financialResolution": "escrow_refund_to_buyer",
+        "additionalSettlementsAuthorized": 0,
+        "additionalProviderCallsAuthorized": 0
+      }
+    },
+    "vectors": [
+      {
+        "id": "agentkoin-offline-unwitnessed",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": null,
+        "expected": {
+          "timing": "criteria_timing_unproven",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-first-seen-after-delivery",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",40,20,30]",
+          "signatureHex": "8d0094f6703046ce6f4efb0d31b0b1e75bbed60a7919bd669e820fff309a4d162ee87d351c5a44c4bfc2eddb2d31ed4ddce999e4e8e0598157fdce5dff8aea06"
+        },
+        "expected": {
+          "timing": "criteria_timing_unproven",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-pre-payment",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",10,20,30]",
+          "signatureHex": "be72f0f77860affcb41e144468db86d8f6eda0a198d1ecc1455528a15c421358c20598b92398417a57028b94f69ffe4318d5303f4ed15b95a8139ddf665f9d0c"
+        },
+        "expected": {
+          "timing": "verified_pre_payment",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-modified-criteria",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",10,20,30]",
+          "signatureHex": "be72f0f77860affcb41e144468db86d8f6eda0a198d1ecc1455528a15c421358c20598b92398417a57028b94f69ffe4318d5303f4ed15b95a8139ddf665f9d0c"
+        },
+        "criteriaOverride": "{\"expectedStatus\":\"error\",\"requiredKeys\":[\"status\",\"observedAt\",\"evidenceSha256\"],\"schema\":\"verify-bundle-criteria/v1\"}",
+        "expected": {
+          "timing": "criteria_hash_mismatch",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      }
+    ]
+  }
+}

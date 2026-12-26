@@ -21,6 +21,10 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 pub mod buyer_proof;
+#[cfg(test)]
+mod delivery_recovery_v6;
+#[cfg(test)]
+mod delivery_recovery_vectors;
 
 pub const MAINNET_GRPC_ENDPOINT: &str = "https://grpc.mainnet.concordium.software:20000";
 pub const TESTNET_GRPC_ENDPOINT: &str = "https://grpc.testnet.concordium.com:20000";

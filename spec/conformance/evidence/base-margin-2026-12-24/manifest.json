@@ -1,0 +1,82 @@
+{
+  "schema": "agent-os-x402-base-margin-observations/v1",
+  "evidenceClassification": {
+    "executionMode": "captured-public-evidence",
+    "evidenceSource": "independent-reproduction",
+    "classificationDetail": "Read-only public chain verification and conditional policy comparison",
+    "countsTowardIndependentRecoveryRuns": false,
+    "countedAsAgentOsResult": false,
+    "additionalLiveRecoveryCases": 0,
+    "separateFromLiveTestnetRun": "spec/conformance/evidence/fizzl-4774/testnet.json",
+    "separateFromFzdlV2Anchor": "spec/conformance/evidence/fzdl-v2-2026-12-22/manifest.json"
+  },
+  "preparedAtUtc": "2026-12-24T06:08:50.007185+00:00",
+  "source": {
+    "publisher": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "referenceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8022568263",
+    "independentChainReadBy": "Astra (read-only Base Mainnet RPC verification)",
+    "rpc": "https://mainnet.base.org",
+    "contractSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+    "v6EnginePin": "https://github.com/ronnikc/agent-os-protocol/blob/2bf9ac1847d22064a20a176257f703770fd454c1/agent-os/scripts/x402-recovery-v6-engine.ts#L1975-L2103"
+  },
+  "pinnedRailPolicy": {
+    "policyId": "demo-evm-v1",
+    "policyVersion": 1,
+    "policyDigest": "sha256:01d98d2ec7d7be33f792e082439d7abf0cd3544f2a4b4701ba4b1e469cdbcbb0",
+    "network": "eip155:8453",
+    "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "thresholdSeconds": 60,
+    "operator": ">"
+  },
+  "expectedCounts": {
+    "blockObservations": 8,
+    "timestampAgreements": 8,
+    "authorizationStateReads": 3,
+    "authorizationStateFalseCount": 3,
+    "reportedHeaderRows": 7,
+    "marginComparisons": 7,
+    "releaseComparisons": 5,
+    "thisPaymentComparisons": 2,
+    "referenceEventBlock": 74504370,
+    "referenceEventBlockTimestamp": 1798091249,
+    "referenceEventBlockAuthorizationUsedCount": 2,
+    "referenceEventBlockMatchingTransfers": 2,
+    "expiryValidBefore": 1798091196,
+    "qualificationsCount": 5
+  },
+  "claimSeparation": {
+    "eightBaseBlockTimestampsVerified": true,
+    "threeAuthorizationStateFalseReadsVerified": true,
+    "sevenMarginCalculationsVerified": true,
+    "fiveReleaseComparisonsEvaluatedUnderStatedAssumptions": true,
+    "twoThisPaymentComparisonsVerifiedArithmetically": true,
+    "exactTransferSelectionVerified": false,
+    "intendedTermsAndOneUnitChangeVerified": false,
+    "protocolFinalityEstablished": false,
+    "durableProvisionalRecheckEstablished": false,
+    "buyerRequestOrSignatureOrExecutionEstablished": false,
+    "buyerReceiptOrBodyFidelityEstablished": false,
+    "liveRecoveryOrCancellationEstablished": false,
+    "vendorProfileIdImplied": false
+  },
+  "preservedQualifications": [
+    "Seven reported header rows and one additional event block. All eight timestamps agree. All three historical authorizationState reads returned false.",
+    "Five release comparisons used the draft v6 threshold evaluator. For expiry, coverage was assumed for the model comparison. For the other-transfer rows the reported match of network, token, authorizer and nonce and the reported amount mismatch were assumed.",
+    "Two distinct event positions and authorizer/nonce pairs were found in the event block. No unrelated buyer details are included. Which payment Fizzl used, the intended terms and the one-unit change remain unverified.",
+    "The two this_payment verdicts were compared arithmetically. They are separate observations and do not establish a durable recheck of a provisionally served response.",
+    "No buyer request, test transaction, signature, service execution, recovery, proof of receipt or cancellation was performed or inferred. Zero additional live recovery cases."
+  ],
+  "remainingGapsNotedInSourceComment": [
+    "Header output does not yet print event block time or validBefore, so third parties cannot recompute the subtraction from the header alone.",
+    "No live cancelled observation exists yet; cancelled uses the same threshold arithmetic as other_transfer.",
+    "Durable provisional recheck (retaining paid_provisional and appending paid_confirmed, settlement_vanished, or unresolved with block and decision time) is not yet built.",
+    "After held_until, the id is currently forgotten without printing expired_unknown."
+  ],
+  "files": {
+    "observations.json": {
+      "sha256": "6e6e747b4f65441413a2ed3820a16ef1d61e33358ed1f330700c5f9cf5447ca5",
+      "bytes": 8054
+    }
+  }
+}

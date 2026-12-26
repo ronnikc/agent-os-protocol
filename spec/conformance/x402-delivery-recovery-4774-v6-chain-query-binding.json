@@ -1,0 +1,1259 @@
+{
+  "schema": "agent-os.x402.delivery-recovery.chain-query-binding.v6",
+  "title": "Proposed Optional EIP-3009 Chain-Query Identity Binding & Attribution Conformance Profile (#8062518297)",
+  "status": "optional-proposed-evidence-profile-pending-foundation-agreement",
+  "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8062518297",
+  "sourceAuthor": "Selliksss",
+  "executionMode": "synthetic-model",
+  "countsTowardIndependentRecoveryRuns": false,
+  "requiresExplicitChainQueryIdentity": true,
+  "noNewLiveTransactions": true,
+  "rawNonceRedactionPreserved": true,
+  "rationale": "EIP-3009 authorizationState(authorizer, nonce) is keyed per (network, token, authorizer, nonce), not per payment identifier. When a client re-signs under the same payment identifier, original and replacement authorizations share the identifier while carrying distinct nonces (original consumed=true, replacement unused past expiry=false). Chain fallback MUST explicitly bind the actual queried (network, token, authorizer, nonce) independently of boundAuthorization, retain could_not_check whenever query identity is missing, ambiguous, or mismatched, and carry (queriedNetwork, queriedToken, queriedAuthorizer, queriedNonce, blockTag, observedBlockHeight, blockHash, blockTimeSec) with the chain verdict and persisted evidence across restarts and reconciliation.",
+  "referencedBaseOriginalReplacementPairs": {
+    "classification": "captured-public-evidence-reference-redacted",
+    "evidencePath": "spec/conformance/evidence/base-live-replay-2026-12-24/observations.json",
+    "evidenceSha256": "ff306ea134ab5aaf0342464f79cfa697fc64691cb363880e64a23598e69961b1",
+    "publishedRunUrl": "https://github.com/Fizzl13/x402-doctor/actions/runs/51668237938",
+    "sourceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-8055134914",
+    "network": "eip155:8453",
+    "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "endBlockHeight": 74784858,
+    "endBlockHash": "0x341622f3b05e0b5ebfb59f9df4d461a5ba266fd84cd512625061148b9d0799d9",
+    "endBlockTimestamp": 1798147347,
+    "rawPayerAddressPublished": false,
+    "rawPayeeAddressesPublished": false,
+    "rawAuthorizationNoncesPublished": false,
+    "payerAddressSha256": "sha256:bb64ef88c9f4a9a9217e9758c15125cc52c6b03282cd8aed88cb484afbe9930c",
+    "additionalLiveRecoveryCases": 0,
+    "pairs": [
+      {
+        "purchaseId": "x402-doctor-purchase-1",
+        "service": "x402 Doctor",
+        "transactionHash": "0x009a1464bc11028b7d2d8295f74f3179508e9dd22beb733c6d761ec208cda89b",
+        "receiptBlockNumber": 74782920,
+        "receiptBlockHash": "0x681d0ad190ccf111997f781fd44d2f155de9d170add5aa19e5d9695f15370aa2",
+        "receiptBlockTimestamp": 1798146959,
+        "originalNonceSha256": "sha256:407382abb2e6bdece10a8ebbca1309f4e1bc720fda6b493d0f0fa09ea5d71956",
+        "originalAuthorizationStateAtEndBlock": true,
+        "replacementNonceSha256": "sha256:bca0f23d00a6772a4806dc9e7cdd7790769cba4394767a45435ad7b2697b48fb",
+        "replacementValidBeforeSec": 1798147260,
+        "replacementAuthorizationStateAtEndBlock": false,
+        "replacementEndBlockMinusValidBeforeSec": 87
+      },
+      {
+        "purchaseId": "presign-guard-purchase-1",
+        "service": "Presign Guard",
+        "transactionHash": "0x9bbb840a0576acc3456b7ace6d7d6b7949a8e75b6bc55b34dd108444f36bb0e7",
+        "receiptBlockNumber": 74782980,
+        "receiptBlockHash": "0x9976edead9c069a4d9f50a22f2956cbbb6db177af673521ad8f307e841db7c0a",
+        "receiptBlockTimestamp": 1798146971,
+        "originalNonceSha256": "sha256:141dc0765fc79669574dcd62dd10d0a07ab47f348db4191ff0db9871ba0c3eca",
+        "originalAuthorizationStateAtEndBlock": true,
+        "replacementNonceSha256": "sha256:7d68ad2d049e9fc3a6c5e1584a183c63559f39c5e8cbb5877906dd02f5d26543",
+        "replacementValidBeforeSec": 1798147271,
+        "replacementAuthorizationStateAtEndBlock": false,
+        "replacementEndBlockMinusValidBeforeSec": 76
+      },
+      {
+        "purchaseId": "ichimoku-signal-purchase-1",
+        "service": "Ichimoku Signal",
+        "transactionHash": "0xbcc631690d0a1b197abfbc134c2e5478dd306530197bf7bd7e4c50dd69bbabde",
+        "receiptBlockNumber": 74783002,
+        "receiptBlockHash": "0xfb77030d9357cca77b81ba63a8b138a7e812805375561f8efc51d10cbc0141d4",
+        "receiptBlockTimestamp": 1798146976,
+        "originalNonceSha256": "sha256:1ff5c7d0f588cb083b91618eee5e4c52ec2f63b53e0f9852a3749a322abe222a",
+        "originalAuthorizationStateAtEndBlock": true,
+        "replacementNonceSha256": "sha256:ae7df6951e7d60bd8bff5ab5cc2981de1ce75cb1e8df8df7759567cc458bd0df",
+        "replacementValidBeforeSec": 1798147276,
+        "replacementAuthorizationStateAtEndBlock": false,
+        "replacementEndBlockMinusValidBeforeSec": 71
+      },
+      {
+        "purchaseId": "fizzl-pay-purchase-1",
+        "service": "Fizzl Pay",
+        "transactionHash": "0x2f32c3f63bebf1b4b1438865c644046e5f7e5fbf8e50e0524137a6124ff2b51c",
+        "receiptBlockNumber": 74783039,
+        "receiptBlockHash": "0xcad4715f6a0c3482f671a221a455afce291e933997d6768abbf4b9f0db64c156",
+        "receiptBlockTimestamp": 1798146983,
+        "originalNonceSha256": "sha256:89daca80a8de1d50f6d5ca304bfc9fe1bb201d760eb8055f17a398bf883522af",
+        "originalAuthorizationStateAtEndBlock": true,
+        "replacementNonceSha256": "sha256:6a257204360396cc5812e46cad0fa2e829d790a95b9243daa8d1bef3abe364c4",
+        "replacementValidBeforeSec": 1798147283,
+        "replacementAuthorizationStateAtEndBlock": false,
+        "replacementEndBlockMinusValidBeforeSec": 64
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "cqb-01-same-id-original-nonce-consumed-finalized-settled",
+      "description": "Shared payment identifier bound to original nonce 0x1111...; explicit finalized chain read on original nonce returns authorizationState=true + matching AuthorizationUsed -> settled with complete chainEvidenceAttribution.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "payment_unknown",
+          "reason": "retention_expired"
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-orig-consumed",
+          "caseId": "V6-15",
+          "subcase": "same-id-original-nonce-consumed",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "authorizationState": true,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [
+              {
+                "event": "AuthorizationUsed",
+                "network": "eip155:84532",
+                "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                "authorizer": "0x1111111111111111111111111111111111111111",
+                "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+                "txHash": "0xdead000000000000000000000000000000000000000000000000000000000600",
+                "transferTo": "0x2222222222222222222222222222222222222222",
+                "transferValue": "10000",
+                "blockNumber": 18000510,
+                "blockTimeSec": 1766500090,
+                "finalized": true
+              }
+            ],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "preserve_paid_binding",
+            "eligibleForRelease": false,
+            "settlementState": "confirmed_settled",
+            "httpStatus": 200,
+            "error": null,
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "pass"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "settled",
+        "deliveryState": "delivery_unavailable",
+        "budgetAction": "convert_to_spend_once",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 1,
+        "authoritativeSource": "eip3009_chain",
+        "chainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-02-same-id-replacement-nonce-unused-past-expiry-proven-not-settled",
+      "description": "Same payment identifier bound to replacement nonce 0x2222...; explicit finalized chain read on replacement nonce strictly past validBefore returns authorizationState=false -> proven_not_settled with complete chainEvidenceAttribution.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "payment_unknown",
+          "reason": "retention_expired"
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-repl-unused",
+          "caseId": "V6-15",
+          "subcase": "same-id-replacement-nonce-unused-past-expiry",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [
+              {
+                "event": "AuthorizationUsed",
+                "network": "eip155:84532",
+                "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                "authorizer": "0x1111111111111111111111111111111111111111",
+                "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+                "txHash": "0xdead000000000000000000000000000000000000000000000000000000000600",
+                "transferTo": "0x2222222222222222222222222222222222222222",
+                "transferValue": "10000",
+                "blockNumber": 18000510,
+                "blockTimeSec": 1766500090,
+                "finalized": true
+              }
+            ],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "eligible_for_release",
+            "eligibleForRelease": true,
+            "settlementState": "confirmed_unused_expired",
+            "httpStatus": 409,
+            "error": "authorization_unused_and_expired",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "pass"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "proven_not_settled",
+        "deliveryState": "none",
+        "budgetAction": "release_reservation",
+        "budgetHeadroomReleased": true,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "eip3009_chain",
+        "chainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-03-nc-same-id-original-bound-but-replacement-nonce-queried-stays-locked",
+      "description": "Selliksss #8062518297 negative control: reservation bound to original nonce 0x1111... under shared payment identifier, but chainRead actually queried unused replacement nonce 0x2222... (authorizationState=false past validBefore) -> MUST retain could_not_check and NEVER release budget or license a second signature.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "payment_unknown",
+          "reason": "retention_expired"
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-wrong-nonce-repl-for-orig",
+          "caseId": "V6-15",
+          "subcase": "mismatched-queried-replacement-nonce-for-original",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "validAfterSec": 1766500000,
+            "validBeforeSec": 1766500300
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-04-nc-same-id-replacement-bound-but-original-nonce-queried-stays-locked",
+      "description": "Inverse mismatch negative control: reservation bound to replacement nonce 0x2222..., but chainRead queried consumed original nonce 0x1111... -> MUST retain could_not_check and NEVER infer settled.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-wrong-nonce-orig-for-repl",
+          "caseId": "V6-15",
+          "subcase": "mismatched-queried-original-nonce-for-replacement",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "authorizationState": true,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [
+              {
+                "event": "AuthorizationUsed",
+                "network": "eip155:84532",
+                "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                "authorizer": "0x1111111111111111111111111111111111111111",
+                "nonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+                "txHash": "0xdead000000000000000000000000000000000000000000000000000000000600",
+                "transferTo": "0x2222222222222222222222222222222222222222",
+                "transferValue": "10000",
+                "blockNumber": 18000510,
+                "blockTimeSec": 1766500090,
+                "finalized": true
+              }
+            ],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-05-nc-missing-queried-nonce-retains-could-not-check",
+      "description": "Chain fallback required after 409 retention_expired, but chainRead omits queriedNonce -> MUST retain reservation as could_not_check.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "payment_unknown",
+          "reason": "retention_expired"
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-missing-nonce",
+          "caseId": "V6-15",
+          "subcase": "missing-queried-nonce",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_missing_or_malformed_evidence",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-06-nc-all-queried-identity-fields-omitted-retains-could-not-check",
+      "description": "Client cannot name any queried identity on chainRead (all queried* fields omitted) -> MUST hold reservation as could_not_check.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-omitted-all-query-fields",
+          "caseId": "V6-15",
+          "subcase": "missing-all-queried-identity-fields",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "eligible_for_release",
+            "eligibleForRelease": true,
+            "settlementState": "confirmed_unused_expired",
+            "httpStatus": 409,
+            "error": "authorization_unused_and_expired",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "pass"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-07-nc-mismatched-queried-authorizer-retains-could-not-check",
+      "description": "chainRead queried a different authorizer address -> MUST retain reservation as could_not_check.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-wrong-authorizer",
+          "caseId": "V6-15",
+          "subcase": "mismatched-queried-authorizer",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x9999999999999999999999999999999999999999",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-08-nc-mismatched-queried-token-retains-could-not-check",
+      "description": "chainRead queried a different token contract -> MUST retain reservation as could_not_check.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-wrong-token",
+          "caseId": "V6-15",
+          "subcase": "mismatched-queried-token",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-09-nc-mismatched-queried-network-retains-could-not-check",
+      "description": "chainRead queried a different network (eip155:8453 vs eip155:84532) -> MUST retain reservation as could_not_check.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-wrong-network",
+          "caseId": "V6-15",
+          "subcase": "mismatched-queried-network",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:8453",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-10-nc-ambiguous-query-identity-flag-retains-could-not-check",
+      "description": "chainRead marked ambiguousQueryIdentity=true -> MUST hold reservation as could_not_check even if other fields match.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-ambiguous-query",
+          "caseId": "V6-15",
+          "subcase": "ambiguous-chain-query-identity",
+          "chainClock": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "finalized",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "ambiguousQueryIdentity": true,
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_missing_or_malformed_evidence",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-11-nc-latest-block-tag-even-with-matching-queried-nonce-retains-could-not-check",
+      "description": "Explicit matching queried (network, token, authorizer, nonce) read at blockTag='latest' MUST still fail closed to could_not_check with null attribution.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "pending",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "callerEntitled": true,
+        "boundAuthorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "10000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "validAfterSec": 1766500010,
+          "validBeforeSec": 1766500310
+        },
+        "eip3009Fixture": {
+          "id": "cqb-fx-nc-latest-tag",
+          "caseId": "V6-15",
+          "subcase": "latest-block-tag-with-matching-queried-nonce",
+          "chainClock": {
+            "blockTag": "latest",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "blockTimeSec": 1766500400,
+            "finalized": true,
+            "staleChainSnapshot": false
+          },
+          "authorization": {
+            "network": "eip155:84532",
+            "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "from": "0x1111111111111111111111111111111111111111",
+            "to": "0x2222222222222222222222222222222222222222",
+            "value": "10000",
+            "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "validAfterSec": 1766500010,
+            "validBeforeSec": 1766500310
+          },
+          "chainRead": {
+            "blockTag": "latest",
+            "observedBlockHeight": 18000600,
+            "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+            "queriedNetwork": "eip155:84532",
+            "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+            "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+            "authorizationState": false,
+            "lookupCoveredThroughSec": 1766500400,
+            "events": [],
+            "finalized": true,
+            "stale": false
+          },
+          "expectedDecision": {
+            "reservationAction": "retain",
+            "eligibleForRelease": false,
+            "settlementState": "unresolved_contradictory_state",
+            "httpStatus": 503,
+            "error": "payment_unresolved",
+            "forbidRetryAfter": true,
+            "forbidAutoReplacementPayment": true,
+            "outcome": "undecided"
+          }
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "settlementVerdict": "could_not_check",
+        "deliveryState": "unknown",
+        "budgetAction": "keep_locked",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "none",
+        "chainEvidenceAttribution": null,
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-12-persisted-non-settlement-chain-attribution-preserved-on-reconcile",
+      "description": "Previously persisted proven_not_settled chainEvidenceAttribution survives inconclusive retry reconciliation without downgrade or loss of nonce/block attribution.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "proven_not_settled",
+        "priorDeliveryState": "none",
+        "confirmedReceiptPresent": false,
+        "priorAccountedSpendCount": 0,
+        "priorChainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "callerEntitled": true,
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": false,
+          "httpStatus": 503,
+          "transportError": "timeout"
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "receiptFirstApplied": true,
+        "downgradePrevented": true,
+        "settlementVerdict": "proven_not_settled",
+        "deliveryState": "none",
+        "budgetAction": "keep_released_once",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 0,
+        "authoritativeSource": "persisted_non_settlement_proof",
+        "chainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    },
+    {
+      "id": "cqb-13-persisted-settled-chain-attribution-preserved-on-reconcile",
+      "description": "Previously persisted settled chainEvidenceAttribution survives inconclusive retry reconciliation without downgrade or loss of nonce/block attribution.",
+      "given": {
+        "preTransmitPersisted": true,
+        "recoveryIdentity": "buyer-alpha@tenant:alpha",
+        "paymentIdentifier": "pay_v6_shared_cqb_001",
+        "requestDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        "authorizationDigest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "reservedAmountMicroUnits": "10000",
+        "resolverEndpoint": "https://resolver.example.test/x402/recover",
+        "priorLedgerState": "settled",
+        "priorDeliveryState": "delivery_unavailable",
+        "confirmedReceiptPresent": true,
+        "priorAccountedSpendCount": 1,
+        "priorChainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "callerEntitled": true,
+        "resolverResponse": {
+          "queriedEndpoint": "https://resolver.example.test/x402/recover",
+          "authenticatedForCaller": true,
+          "httpStatus": 409,
+          "code": "payment_unknown",
+          "reason": "retention_expired"
+        }
+      },
+      "expect": {
+        "transmissionPermitted": true,
+        "receiptFirstApplied": true,
+        "downgradePrevented": true,
+        "settlementVerdict": "settled",
+        "deliveryState": "delivery_unavailable",
+        "budgetAction": "keep_accounted_spend_once",
+        "budgetHeadroomReleased": false,
+        "accountedSpendCount": 1,
+        "authoritativeSource": "persisted_receipt",
+        "chainEvidenceAttribution": {
+          "queriedNetwork": "eip155:84532",
+          "queriedToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "queriedAuthorizer": "0x1111111111111111111111111111111111111111",
+          "queriedNonce": "0x1111111111111111111111111111111111111111111111111111111111111111",
+          "blockTag": "finalized",
+          "observedBlockHeight": 18000600,
+          "blockHash": "0xabc1000000000000000000000000000000000000000000000000000000000600",
+          "blockTimeSec": 1766500400
+        },
+        "autoRepayAllowed": false,
+        "freshAuthorizationAllowed": false,
+        "duplicateExecutionAllowed": false
+      }
+    }
+  ]
+}
