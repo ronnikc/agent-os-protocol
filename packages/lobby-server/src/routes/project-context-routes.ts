@@ -24,6 +24,7 @@ import {
   detectStaleContextSnapshot,
   normalizeLobbyThread,
   queryProjectContextItems,
+  projectContextWithdrawalIds,
   type LobbyEventType,
   type LobbySession,
   type ProjectContextItem,
@@ -74,7 +75,7 @@ function sendCtxErr(err: unknown, json: (d: unknown, s?: number) => void): void 
         ? 403
         : err.code === 'DATASET_NOT_FOUND' || err.code === 'GENERATION_NOT_FOUND'
           ? 404
-          : err.code === 'FORGE_SPLIT_LEAKAGE_DETECTED' || err.code === 'DATASET_SOURCE_WITHDRAWN' || err.code === 'GENERATION_QUARANTINED'
+          : err.code === 'DATASET_PREVIEW_CHANGED' || err.code === 'FORGE_SPLIT_LEAKAGE_DETECTED' || err.code === 'DATASET_SOURCE_WITHDRAWN' || err.code === 'GENERATION_QUARANTINED'
             ? 409
             : 400;
     json({ error: err.message, code: err.code }, status);
@@ -423,31 +424,37 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
     const body = await readBody(req);
     const actorId = scope.actor.identity ?? 'platform-admin';
     const reason = String(body.reason ?? 'withdrawn_by_owner');
-    const withdrawn = await store.withdrawProjectContextItem(lobbyId, projectId, seg1, actorId, reason);
+    const ids = projectContextWithdrawalIds(await store.listProjectContextItems(lobbyId, projectId), seg1);
+    let withdrawn: ProjectContextItem | undefined;
+    const quarantined = new Set<string>();
+    const affected = new Set<string>();
+    for (const id of ids) {
+      const item = await store.withdrawProjectContextItem(lobbyId, projectId, id, actorId, reason);
+      if (!item) continue;
+      if (id === seg1) withdrawn = item;
+      contextIndex.evictItem(lobbyId, projectId, id);
+      const impact = forgeController.withdrawSourceOrGrant({ lobbyId: lobbyId, projectId, sourceId: id, reason });
+      for (const generation of impact.quarantined_generation_ids) quarantined.add(generation);
+      for (const dataset of impact.affected_dataset_ids) affected.add(dataset);
+    }
     if (!withdrawn) {
       json({ error: `Context item "${seg1}" not found.`, code: 'CONTEXT_ITEM_NOT_FOUND' }, 404);
       return true;
     }
-    contextIndex.evictItem(lobbyId, projectId, seg1);
-    const forgeImpact = forgeController.withdrawSourceOrGrant({
-      lobbyId,
-      projectId,
-      sourceId: seg1,
-      reason,
-    });
-    json({ item: withdrawn, evicted_from_index: true, ...forgeImpact });
+    json({ item: withdrawn, evicted_from_index: true, withdrawn_item_ids: ids,
+      quarantined_generation_ids: [...quarantined], affected_dataset_ids: [...affected] });
     return true;
   }
 
   // ── FORGE GRANTS: GET / POST /forge/grants, DELETE /forge/grants/:grantId ──
   if (rootSection === 'forge' && seg1 === 'grants') {
     if (!seg2 && req.method === 'GET') {
-      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
+      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
       if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
       if (scope.redacted) { json({ error: 'Project Forge grants are private.', code: 'PROJECT_FORGE_PRIVATE' }, 403); return true; }
       json({
         grants: forgeController.listGrants(lobbyId, projectId),
-        manifests: forgeController.listManifests(lobbyId, projectId),
+        manifests: forgeController.listManifests(lobbyId, projectId).filter((m) => m.created_by === (scope.actor.identity ?? 'platform-admin')),
         default_capture_enabled: false,
       });
       return true;
@@ -543,7 +550,12 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
           );
           return true;
         }
-        const selectedIds = Array.isArray(body.selected_item_ids) ? new Set(body.selected_item_ids.map(String)) : null;
+        if (!Array.isArray(body.selected_item_ids) || !body.selected_item_ids.length
+          || body.selected_item_ids.some((id: unknown) => typeof id !== 'string' || !id.trim())) {
+          json({ error: 'Select at least one source item.', code: 'DATASET_SELECTION_REQUIRED' }, 400);
+          return true;
+        }
+        const selectedIds = new Set<string>(body.selected_item_ids);
         const formatSpecs = new Map<string, Record<string, any>>();
         if (Array.isArray(body.format_specs)) {
           for (const fs of body.format_specs) {
@@ -555,7 +567,7 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
         const storedItems = await store.listProjectContextItems(lobbyId, projectId);
         const candidates: ProjectForgeCandidateItem[] = [];
         for (const it of storedItems) {
-          if (selectedIds && !selectedIds.has(it.item_id)) continue;
+          if (!selectedIds.has(it.item_id)) continue;
           // M2: Never include superseded items or local_only items in Hosted portable archive!
           if (it.conflict_status === 'superseded') continue;
           if (it.local_only) continue;
@@ -568,8 +580,8 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
             source_revision: it.revision,
             source_family: it.source_kind,
             project_id: it.project_id,
-            task_id: typeof spec?.task_id === 'string' ? spec.task_id : it.source_ref,
-            commit_sha: typeof spec?.commit_sha === 'string' ? spec.commit_sha : null,
+            task_id: it.source_ref,
+            commit_sha: null,
             kind:
               fmt === 'dpo'
                 ? 'correction_dpo'
@@ -592,7 +604,12 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
             withdrawn_at: it.withdrawn_at ?? null,
           });
         }
+        if (candidates.length !== selectedIds.size) {
+          json({ error: 'Selected source unavailable. Refresh and preview again.', code: 'DATASET_PREVIEW_CHANGED' }, 409);
+          return true;
+        }
         const compiled = forgeController.compileProjectDataset({
+          expectedDatasetDigest: typeof body.expected_dataset_digest === 'string' ? body.expected_dataset_digest : undefined,
           lobbyId,
           projectId,
           actorId,
@@ -611,6 +628,17 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
       }
 
       if (seg2 === 'export') {
+        const manifest = forgeController.listManifests(lobbyId, projectId).find((m) => m.dataset_id === body.dataset_id);
+        const canAccessThread = await buildThreadAclChecker(actorId, scope.actor.role, true);
+        const current = new Map((await store.listProjectContextItems(lobbyId, projectId)).map((it) => [it.item_id, it]));
+        if (manifest && (manifest.created_by !== actorId || manifest.source_refs.some((ref) => {
+          const item = current.get(ref.source_id);
+          return !item || item.local_only || item.withdrawn_at || item.conflict_status === 'superseded'
+            || item.revision !== ref.source_revision || !canReadContextItem(item, actorId, canAccessThread);
+        }))) {
+          json({ error: 'Dataset sources are no longer accessible.', code: 'FORGE_PERMISSION_DENIED' }, 403);
+          return true;
+        }
         const exported = forgeController.exportPortableArchive({
           lobbyId,
           projectId,

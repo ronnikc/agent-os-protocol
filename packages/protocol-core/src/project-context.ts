@@ -352,7 +352,10 @@ export function buildProjectContextItem(
     const tid = rawScope.slice('thread:'.length).trim();
     if (!tid) throw new ProjectContextError('INVALID_CONTEXT_SCOPE', 'thread:<id> scope requires a thread ID.', 400);
     scope = `thread:${tid}`;
-    sourceThreadId = sourceThreadId ?? tid;
+    if (sourceThreadId && sourceThreadId !== tid) {
+      throw new ProjectContextError('INVALID_CONTEXT_SCOPE', 'Thread scope and source thread must match.', 400);
+    }
+    sourceThreadId = tid;
   } else {
     throw new ProjectContextError(
       'INVALID_CONTEXT_SCOPE',
@@ -410,16 +413,19 @@ export function buildProjectContextItem(
   }
 
   // Inherit strictest rights classification & provider taint (NEVER launder frontier outputs via summaries!)
+  const providers = new Set([
+    input.modelProviderId,
+    input.supersedesItem?.model_provider_id,
+    ...(input.derivedFromItems ?? []).map((it) => it.model_provider_id),
+  ].filter((p): p is string => !!p?.trim()).map((p) => p.trim().toLowerCase()));
+  // A single provider field cannot attest to multiple upstream licensing policies.
   const inheritedRights = mergeStrictestRights([
     rights,
+    providers.size > 1 ? 'unknown' : undefined,
     input.supersedesItem?.rights_classification,
     ...(input.derivedFromItems ?? []).map((it) => it.rights_classification),
   ]);
-  const inheritedProviderId =
-    input.modelProviderId
-    ?? input.supersedesItem?.model_provider_id
-    ?? (input.derivedFromItems ?? []).find((it) => it.model_provider_id)?.model_provider_id
-    ?? null;
+  const inheritedProviderId = [...providers][0] ?? null;
 
   const derivedLocalOnly =
     input.localOnly === true
@@ -451,7 +457,10 @@ export function buildProjectContextItem(
     sourceRef,
     tags: input.tags,
   });
-  const cleanSourceRef = sanitized.sourceRef || sourceRef;
+  const cleanSourceRef = sanitized.sourceRef;
+  if (!cleanSourceRef?.trim()) {
+    throw new ProjectContextError('SOURCE_REF_REQUIRED', 'Source citation is empty after sanitization.', 400);
+  }
 
   const contentSha256 = createHash('sha256')
     .update(JSON.stringify({ title: sanitized.title, content: sanitized.content, source_ref: cleanSourceRef }))
@@ -523,8 +532,8 @@ export function queryProjectContextItems(input: {
   snapshot: ProjectContextSnapshot;
   totalAccessible: number;
 } {
-  const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 25)));
-  const maxTokens = Math.max(64, Math.min(8000, Math.floor(input.maxTokens ?? 2000)));
+  const limit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(input.limit) ? input.limit! : 25)));
+  const maxTokens = Math.max(64, Math.min(8000, Math.floor(Number.isFinite(input.maxTokens) ? input.maxTokens! : 2000)));
   const dest = input.destinationBoundary ?? 'local_device';
   const residencyDisclosure =
     dest === 'external_provider'
@@ -617,21 +626,26 @@ export function queryProjectContextItems(input: {
 
   for (const { item } of scored) {
     if (selected.length >= limit) break;
-    const fw = scanAndSanitizeUntrustedInput(`${item.title}\n${item.content}`, {
+    const raw = `${item.title}\n${item.content}`;
+    const envelope = (content: string) => scanAndSanitizeUntrustedInput(content, {
       source: `project:${input.project.project_id}:${item.item_id}@${item.revision}`,
       mode: 'sanitize',
-    });
-    let envText = fw.envelopedText;
-    let estTokens = Math.max(12, Math.ceil(envText.length / 4));
-    if (usedTokens + estTokens > maxTokens) {
-      if (selected.length === 0) {
-        const maxChars = Math.max(48, maxTokens * 4);
-        envText = `${envText.slice(0, maxChars)}…[TRUNCATED_TO_TOKEN_BUDGET]`;
-        estTokens = maxTokens;
-      } else {
-        break;
+    }).envelopedText;
+    let envText = envelope(raw);
+    const remaining = (maxTokens - usedTokens) * 4 - (selected.length ? 2 : 0);
+    if (envText.length > remaining) {
+      if (selected.length) break;
+      // Never cut a trust delimiter. Re-enclose the reduced text and account for its actual size.
+      const marker = '…[TRUNCATED_TO_TOKEN_BUDGET]';
+      let chars = Math.min(raw.length, remaining - envelope('').length - marker.length);
+      while (chars > 0 && envText.length > remaining) {
+        envText = envelope(raw.slice(0, chars) + marker);
+        chars -= Math.max(1, envText.length - remaining);
       }
+      if (envText.length > remaining) continue;
     }
+    const estTokens = Math.max(12, Math.ceil((envText.length + (selected.length ? 2 : 0)) / 4));
+    if (usedTokens + estTokens > maxTokens) break;
     selected.push(item);
     envelopedParts.push(envText);
     usedTokens += estTokens;
@@ -644,6 +658,8 @@ export function queryProjectContextItems(input: {
       JSON.stringify({
         v: 'phase47.context_snapshot.v1',
         project_id: input.project.project_id,
+        lobby_id: input.project.lobby_id,
+        enveloped_block: envelopedParts.join('\n\n'),
         residency_disclosure: residencyDisclosure,
         refs: selected.map((it) => ({
           id: it.item_id,
@@ -801,4 +817,48 @@ export class ProjectContextSearchIndex {
       itemIds: [...itemIds],
     });
   }
+}
+
+/** Descendants inherit withdrawal even if a summary has been superseded in the meantime. */
+export function projectContextWithdrawalIds(items: readonly ProjectContextItem[], sourceId: string): string[] {
+  const root = items.find((item) => item.item_id === sourceId);
+  if (!root) return [];
+  const children = new Map<string, string[]>();
+  for (const item of items) {
+    if (item.project_id !== root.project_id || item.lobby_id !== root.lobby_id) continue;
+    for (const id of [...(item.derived_from_item_ids ?? []), item.supersedes_item_id]) {
+      if (!id) continue;
+      if (!children.has(id)) children.set(id, []);
+      children.get(id)!.push(item.item_id);
+    }
+  }
+  const affected = new Set([sourceId]);
+  for (const id of affected) {
+    for (const child of children.get(id) ?? []) affected.add(child);
+  }
+  return [...affected].reverse();
+}
+
+/** Dispatch accepts only reviewed material and resolves ACLs as the worker. A retry
+ * may consume only the original immutable selection, never subsequently added data. */
+export function buildProjectDispatchContext(
+  project: ProjectRecord,
+  items: readonly ProjectContextItem[],
+  unit: { assignee_agent_id: string; billing_mode?: string; local_only?: boolean; provider_profile?: string },
+  canAccessThread: (threadId: string) => boolean,
+  pinnedRefs?: readonly string[],
+): ProjectContextSnapshot {
+  const permitted = pinnedRefs && new Set(pinnedRefs);
+  return queryProjectContextItems({
+    project,
+    items: items.filter((item) => item.conflict_status === 'clean'
+      && (item.approval_state === 'reviewed' || item.approval_state === 'approved')
+      && (!permitted || permitted.has(`${item.item_id}@${item.revision}`))),
+    principalId: unit.assignee_agent_id,
+    canAccessThread,
+    // Billing alone is not a guarantee of device-local residency.
+    destinationBoundary: unit.local_only && (unit.billing_mode ?? 'free_local') === 'free_local'
+      ? 'local_device' : 'external_provider',
+    projectLocalOnly: unit.local_only,
+  }).snapshot;
 }

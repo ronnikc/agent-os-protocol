@@ -17,6 +17,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +169,13 @@ async function main(): Promise<void> {
     status: 'active',
   });
 
+  for (const id of ['boss-agent', 'backend', 'security']) {
+    await store.addAgent(lobbyId, {
+      agent_id: id, display_name: id, role: id === 'boss-agent' ? 'boss_agent' : 'agent',
+      participant_type: 'cli_agent', status: 'idle', current_work: '', agent_role: id,
+      is_boss: id === 'boss-agent', registered_at: nowIso, last_seen: nowIso,
+    });
+  }
   const srv = await startLobbyServer({ port: 0, store });
   const baseUrl = `http://127.0.0.1:${srv.port}`;
   const ownerToken = issueSessionToken(ownerId, lobbyId);
@@ -608,7 +616,7 @@ async function main(): Promise<void> {
       const noGrantCompile = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/forge/dataset/compile`, {
         method: 'POST',
         token: ownerToken,
-        body: {},
+        body: { selected_item_ids: [itemA2Id] },
       });
       assert.equal(noGrantCompile.status, 403);
       assert.equal(noGrantCompile.data.code, 'FORGE_PERMISSION_DENIED');
@@ -814,6 +822,12 @@ async function main(): Promise<void> {
       assert.equal(exp1.status, 200);
       assert.equal(exp1.data.cloud_training_started, false);
       assert.equal(exp1.data.archive_digest, exp2.data.archive_digest);
+      assert.equal(exp1.data.archive_json, exp2.data.archive_json);
+      assert.equal(createHash('sha256').update(exp1.data.archive_json).digest('hex'), exp1.data.archive_digest);
+      const archive = JSON.parse(exp1.data.archive_json);
+      assert.deepEqual(archive.files, exp1.data.jsonl_files);
+      assert.equal(archive.dataset_digest, hostedDatasetDigest);
+      assert.deepEqual(archive.source_refs, mf.source_refs);
       const joinedJsonl = Object.values(exp1.data.jsonl_files).join('\n');
       assert.equal(joinedJsonl.includes('hidden CoT'), false, 'CoT must be stripped before export');
 
@@ -837,6 +851,7 @@ async function main(): Promise<void> {
       const threadMgr = new ThreadWorkbenchManager({ stateFile: desktopThreadsFile });
       const ctxIndex = new ProjectContextSearchIndex();
       const forgeCtrl = new ProjectForgeController({
+        allowFixtureTraining: true,
         initialSnapshot: desktopStore.getForgeSnapshot() as any,
         onStateChange: (snap) => desktopStore.saveForgeSnapshot(snap as unknown as Record<string, unknown>),
       });
@@ -866,6 +881,16 @@ async function main(): Promise<void> {
         ctxIds.push(c.data.item.item_id);
       }
 
+      const dispatch = desktopStore.dispatchWorkUnit(wsDir, dPid, threadMgr, {
+        actorId: 'desktop-operator', idempotencyKey: 'snapshot-proof',
+        node: { work_unit_id: 'summary', title: 'Prepare summary', description: 'Summarize patterns', deliverable_kind: 'docs_text',
+          depends_on: [], acceptance_checks: ['Reviewed'], assignee_agent_id: 'backend', local_only: true },
+        contextRevision: 999, contextSnapshotDigest: 'untrusted-client-value',
+      });
+      assert.equal(dispatch.outbox.context_revision, 1);
+      assert.match(dispatch.outbox.context_snapshot_digest!, /^[a-f0-9]{64}$/);
+      assert.deepEqual(dispatch.outbox.context_refs?.slice().sort(), ctxIds.map((id) => `${id}@1`).sort());
+
       // Issue curate grant & compile dataset on Desktop
       const gCur = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/grants`, {
         purpose: 'project:dataset_curate',
@@ -873,7 +898,22 @@ async function main(): Promise<void> {
       });
       assert.equal(gCur.status, 201);
 
-      const dComp = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/dataset/compile`, {
+      const datasetPath = `/api/workbench/projects/${dPid}/forge/dataset`;
+      const missing = await desktopInvoke(dDeps, 'POST', `${datasetPath}/preview`, {});
+      assert.equal(missing.status, 400);
+      assert.equal(missing.data.code, 'DATASET_SELECTION_REQUIRED');
+      const preview = await desktopInvoke(dDeps, 'POST', `${datasetPath}/preview`, { selected_item_ids: ctxIds });
+      assert.equal(preview.status, 200);
+      const stale = await desktopInvoke(dDeps, 'POST', `${datasetPath}/compile`, {
+        selected_item_ids: ctxIds.slice(1), expected_dataset_digest: preview.data.manifest.dataset_digest,
+        curate_grant_id: gCur.data.grant.grant_id,
+      });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.data.code, 'DATASET_PREVIEW_CHANGED');
+      assert.equal(forgeCtrl.exportSnapshot().manifests.length, 0);
+      const dComp = await desktopInvoke(dDeps, 'POST', `${datasetPath}/compile`, {
+        selected_item_ids: ctxIds,
+        expected_dataset_digest: preview.data.manifest.dataset_digest,
         curate_grant_id: gCur.data.grant.grant_id,
       });
       assert.equal(dComp.status, 201);
@@ -889,6 +929,17 @@ async function main(): Promise<void> {
         dataset_digest: dsDigest,
       });
       assert.equal(gTrain.status, 201);
+
+      const defaultCtrl = new ProjectForgeController({ initialSnapshot: forgeCtrl.exportSnapshot() });
+      assert.ok(!defaultCtrl.localTrainingCapability().supportedBackends.includes('cpu_fixture'));
+      for (const backend of ['cpu_fixture', 'mlx']) {
+        const unsupported = await desktopInvoke({ ...dDeps, forgeController: defaultCtrl }, 'POST', `/api/workbench/projects/${dPid}/forge/train`, {
+          dataset_id: dsId, agent_id: 'backend', backend, train_grant_id: gTrain.data.grant.grant_id,
+          eval_held_out_score: 1, baseline_score: 0.2, redteam_gate_passed: true,
+        });
+        assert.equal(unsupported.status, 422);
+        assert.equal(defaultCtrl.exportSnapshot().generations.length, 0);
+      }
 
       // 1) Unsupported GPU backend MUST fail honestly with zero silent cloud GPU fallback!
       const badHw = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/train`, {
@@ -1023,6 +1074,11 @@ async function main(): Promise<void> {
       assert.ok(revGrantRes.data.quarantined_generation_ids.includes(goodGenId));
 
       // 5) Rights withdrawal of a source context item scrubs plaintext on disk & quarantines ALL descendant generations!
+      const derived = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/context`, {
+        title: 'Private derivative', content: 'Derived local training notes', tier: 'reviewed_knowledge',
+        source_ref: 'task:derived-notes', derived_from_item_ids: [ctxIds[0]],
+      });
+      assert.equal(derived.status, 201);
       const wdDesktop = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/context/${ctxIds[0]}/withdraw`, {
         reason: 'rights_revoked_by_owner',
       });
@@ -1031,6 +1087,11 @@ async function main(): Promise<void> {
       assert.equal(wdDesktop.data.item.rights_classification, 'withdrawn');
       assert.ok(wdDesktop.data.quarantined_generation_ids.includes(goodGenId));
       assert.ok(wdDesktop.data.affected_dataset_ids.includes(dsId));
+      assert.ok(wdDesktop.data.withdrawn_item_ids.includes(derived.data.item.item_id));
+      assert.equal(wdDesktop.data.item.title, '[WITHDRAWN]');
+      const persisted = JSON.stringify(desktopStore.getForgeSnapshot());
+      assert.ok(!persisted.includes('Desktop Pattern 1') && !persisted.includes('Verified deterministic local pattern #1'));
+      assert.equal(desktopStore.listContextItems(wsDir, dPid).find((it) => it.item_id === derived.data.item.item_id)?.content, '[WITHDRAWN]');
 
       // Re-activating quarantined generation MUST fail 409 GENERATION_QUARANTINED!
       const reAct = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/generations/${goodGenId}/activate`, {
@@ -1042,7 +1103,7 @@ async function main(): Promise<void> {
       // C2 + M2: Desktop restart durability check — BOTH scrubbed context items AND Forge snapshot persist on disk!
       const reloadedDesktop = new DesktopProjectStore({ stateFile: desktopStateFile });
       const reloadedCtx = reloadedDesktop.listContextItems(wsDir, dPid);
-      assert.equal(reloadedCtx.length, 4);
+      assert.equal(reloadedCtx.length, 5);
       const reloadedWd = reloadedCtx.find((x) => x.item_id === ctxIds[0]);
       assert.ok(reloadedWd?.withdrawn_at);
       assert.equal(reloadedWd?.content, '[WITHDRAWN]');
@@ -1052,6 +1113,133 @@ async function main(): Promise<void> {
         reloadedForge.listGenerations(dProj.data.project.lobby_id, dPid).find((g) => g.generation_id === goodGenId)?.status,
         'quarantined',
       );
+    });
+    await runCase('C7.4 CPU SFT measures held-out scores, serves only authorized responses and revokes persisted weights', () => {
+      // Synthetic teaching examples. This runs the actual small CPU classifier, never the fixture backend.
+      const base = { projectId: 'example-project', lobbyId: 'test-lobby', actorId: 'operator' };
+      const ctrl = new ProjectForgeController();
+      const hw = ctrl.localTrainingCapability();
+      const issue = (purpose: 'project:local_train' | 'project:dataset_curate' | 'project:model_activate',
+        extra: { datasetId?: string; datasetDigest?: string; targetGenerationId?: string } = {}) =>
+        ctrl.issueGrant({ ...base, purpose, grantedBy: base.actorId, actorKind: 'human', ...extra }).grant_id;
+      const candidates = Array.from({ length: 64 }, (_, i) => ({
+        source_id: `source-${i}`, source_revision: 1, source_family: 'manual', project_id: base.projectId, task_id: `task-${i}`,
+        kind: 'reviewed_context' as const, format: 'sft' as const, prompt: (i % 2 ? 'rain coat puddle ' : 'beach sun summer ') + i,
+        response: i % 2 ? 'Use the blue umbrella.' : 'Bring the yellow hat.', rights_status: 'owned_permitted' as const, reviewed: true,
+      }));
+      const compile = { ...base, candidates, residencyBoundary: 'local-device-only' as const, curateGrantId: issue('project:dataset_curate') };
+      const { manifest, rows } = ctrl.compileProjectDataset(compile);
+      const dataset = { datasetId: manifest.dataset_id, datasetDigest: manifest.dataset_digest };
+      const another = ctrl.compileProjectDataset({ ...compile, curateGrantId: issue('project:dataset_curate') });
+      assert.notEqual(another.manifest.dataset_id, manifest.dataset_id);
+      assert.equal(another.manifest.dataset_digest, manifest.dataset_digest);
+      const train = {
+        ...base, ...dataset, backend: 'cpu_sft' as const, method: 'sft_lora' as const, agentId: 'backend',
+        baselineModelId: hw.modelId, baselineModelDigest: hw.modelDigest, trainGrantId: issue('project:local_train', dataset),
+        evalHeldOutScore: 0, baselineScore: 1, redteamGatePassed: false,
+      };
+      assert.throws(() => ctrl.runLocalTrainingJob({ ...train, baselineModelDigest: 'other' }), { code: 'TRAINING_MODEL_MISMATCH' });
+      const result = ctrl.runLocalTrainingJob(train);
+      assert.ok(result.ok);
+      const gen = result.generation;
+      assert.equal(gen.evaluation?.training_rows, manifest.split_counts.train);
+      assert.equal(gen.evaluation?.held_out_rows, manifest.split_counts.held_out);
+      assert.ok(gen.held_out_score > gen.baseline_score && gen.held_out_score === 1);
+      assert.equal(gen.redteam_gate_passed, true);
+      assert.equal(gen.evaluation?.safety_checked_outputs, 2);
+      const query = { ...base, agentId: 'backend', prompt: 'puddle rain coat' };
+      assert.throws(() => ctrl.predictActiveResponse(query), { code: 'FORGE_PERMISSION_DENIED' });
+      const activateGrantId = issue('project:model_activate', { targetGenerationId: gen.generation_id });
+      ctrl.activateGeneration({ ...base, generationId: gen.generation_id, activateGrantId });
+      assert.equal(ctrl.predictActiveResponse(query).response, 'Use the blue umbrella.');
+      assert.equal(ctrl.predictActiveResponse({ ...query, prompt: 'beach sun summer' }).response, 'Bring the yellow hat.');
+      const snapshot = ctrl.exportSnapshot();
+      const weights = snapshot.cpuAdapters![gen.generation_id]!;
+      assert.ok(weights.rowIds.every((id) => rows.some((r) => r.row_id === id && r.split === 'train')));
+      const restored = new ProjectForgeController({ initialSnapshot: snapshot });
+      assert.equal(restored.predictActiveResponse(query).response, 'Use the blue umbrella.');
+      restored.rollbackGeneration({ ...query, targetGenerationId: null });
+      assert.throws(() => restored.predictActiveResponse(query), { code: 'FORGE_PERMISSION_DENIED' });
+      restored.rollbackGeneration({ ...query, targetGenerationId: gen.generation_id });
+      assert.equal(restored.predictActiveResponse(query).response, 'Use the blue umbrella.');
+      weights.b[0]![0] = 17;
+      assert.throws(() => new ProjectForgeController({ initialSnapshot: snapshot }).predictActiveResponse(query), { code: 'FORGE_PERMISSION_DENIED' });
+      restored.withdrawSourceOrGrant({ ...base, sourceId: 'source-1', reason: 'withdraw' });
+      assert.throws(() => restored.predictActiveResponse(query), { code: 'FORGE_PERMISSION_DENIED' });
+      assert.deepEqual(restored.exportSnapshot().cpuAdapters, {});
+    });
+    await runCase('C7.5 Desktop CPU routes restore an active classifier across v3 restarts and fence stale writes', async () => {
+      const openPanel = () => {
+        const projectStore = new DesktopProjectStore({ stateFile: desktopStateFile });
+        const contextIndex = new ProjectContextSearchIndex();
+        for (const item of projectStore.listAllContextItems()) contextIndex.indexItem(item);
+        const forgeController = new ProjectForgeController({
+          initialSnapshot: projectStore.getForgeSnapshot() as any,
+          onStateChange: (snap) => projectStore.saveForgeSnapshot(snap as unknown as Record<string, unknown>),
+        });
+        return { projectStore, contextIndex, forgeController, workspaceDir: wsDir,
+          threadManager: new ThreadWorkbenchManager({ stateFile: desktopThreadsFile }) };
+      };
+      const panel = openPanel();
+      const created = await desktopInvoke(panel, 'POST', '/api/workbench/projects', {
+        name: 'CPU classroom', goal: 'Classify local requests', selected_roster_ids: ['backend', 'overseer-agent'], boss_agent_id: 'overseer-agent',
+      });
+      assert.equal(created.status, 201);
+      const project = created.data.project;
+      const root = `/api/workbench/projects/${project.project_id}`;
+      const ids: string[] = [];
+      // Force separate task groups for 12 train and 4 unseen evaluation examples.
+      for (let i = 0; i < 16; i++) {
+        let ref = '';
+        for (let n = 0; ; n++) {
+          ref = `task:classify-${i}-${n}`;
+          const bucket = createHash('sha256').update(`phase47.split.v2:${project.project_id}|${ref}|`).digest()[0]! % 10;
+          if (i < 12 ? bucket >= 3 : bucket < 2) break;
+        }
+        const add = await desktopInvoke(panel, 'POST', root + '/context', {
+          title: (i % 2 ? 'rain coat puddle ' : 'beach sun summer ') + i,
+          content: i % 2 ? 'Use the blue umbrella.' : 'Bring the yellow hat.', source_ref: ref,
+          tier: 'reviewed_knowledge', local_only: true, rights_classification: 'owned_permitted',
+        });
+        assert.equal(add.status, 201);
+        ids.push(add.data.item.item_id);
+      }
+      const post = async (path: string, body: Record<string, unknown>, instance = panel) => {
+        const result = await desktopInvoke(instance, 'POST', root + '/forge/' + path, body);
+        assert.ok(result.status === 200 || result.status === 201, JSON.stringify(result.data));
+        return result.data;
+      };
+      const { hardware } = (await desktopInvoke(panel, 'GET', root + '/forge/grants')).data;
+      assert.ok(hardware.supportedBackends.includes('cpu_sft'));
+      const stale = openPanel();
+      const curate = await post('grants', { purpose: 'project:dataset_curate', actor_kind: 'human' });
+      assert.throws(() => stale.forgeController.issueGrant({
+        projectId: project.project_id, lobbyId: project.lobby_id, grantedBy: 'desktop-owner',
+        purpose: 'project:dataset_curate', actorKind: 'human',
+      }), { code: 'FORGE_STATE_CONFLICT' });
+      assert.deepEqual(stale.forgeController.listGrants(project.lobby_id, project.project_id), []);
+      const selection = { selected_item_ids: ids, format_specs: ids.map((source_id) => ({ source_id, task_id: 'ignored' })) };
+      const preview = await post('dataset/preview', selection);
+      assert.deepEqual(preview.manifest.split_counts, { train: 12, validation: 0, held_out: 4 });
+      const { manifest } = await post('dataset/compile', { ...selection, curate_grant_id: curate.grant.grant_id,
+        expected_dataset_digest: preview.manifest.dataset_digest });
+      const train = await post('grants', { purpose: 'project:local_train', actor_kind: 'human',
+        dataset_id: manifest.dataset_id, dataset_digest: manifest.dataset_digest });
+      const { generation } = await post('train', { agent_id: 'backend', dataset_id: manifest.dataset_id,
+        backend: 'cpu_sft', method: 'sft_lora', train_grant_id: train.grant.grant_id,
+        baseline_model_id: hardware.modelId, baseline_model_digest: hardware.modelDigest });
+      assert.equal(generation.held_out_score, 1);
+      const activation = await post('grants', { purpose: 'project:model_activate', actor_kind: 'human',
+        target_generation_id: generation.generation_id });
+      await post(`generations/${generation.generation_id}/activate`, { activate_grant_id: activation.grant.grant_id });
+      const restart = openPanel();
+      assert.equal(restart.projectStore.listContextItems(wsDir, project.project_id).length, ids.length);
+      const query = { agent_id: 'backend', prompt: 'rain coat puddle' };
+      assert.equal((await post('predict', query, restart)).response, 'Use the blue umbrella.');
+      const withdrawal = await desktopInvoke(panel, 'POST', root + '/context/' + ids[0] + '/withdraw', {});
+      assert.equal(withdrawal.status, 200);
+      assert.equal((await desktopInvoke(restart, 'POST', root + '/forge/predict', query)).status, 403);
+      assert.equal(openPanel().forgeController.getActiveGenerationId(project.lobby_id, project.project_id, 'backend'), null);
     });
   } finally {
     await srv.close();

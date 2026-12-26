@@ -588,6 +588,13 @@ async function main(): Promise<void> {
       status: 'active',
     });
 
+    for (const id of ['backend', 'frontend', 'security']) {
+      await liveStore.addAgent(lobbyIdA, {
+        agent_id: id, display_name: id, role: 'agent', participant_type: 'cli_agent',
+        status: 'idle', current_work: '', agent_role: id, is_boss: false,
+        registered_at: nowIso, last_seen: nowIso,
+      });
+    }
     // Seed all 6 roles in Lobby A
     await liveStore.addMember({ id: 'mem_a_1', lobby_id: lobbyIdA, identity_ref: member1Did, role: 'contributor', status: 'active' });
     await liveStore.addMember({ id: 'mem_a_2', lobby_id: lobbyIdA, identity_ref: member2Did, role: 'contributor', status: 'active' });
@@ -636,6 +643,13 @@ async function main(): Promise<void> {
       assert.equal(badSecret.status, 400);
       assert.equal(badSecret.body.code, 'SECRET_MATERIAL_FORBIDDEN');
 
+      const ghost = { selected_roster_ids: ['missing-agent'], boss_agent_id: 'missing-agent' };
+      const invalid = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyIdA}/projects`, {
+        method: 'POST', token: tokOwner, body: { name: 'Invalid', goal: 'No phantom agents', ...ghost },
+      });
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.body.code, 'PROJECT_ROSTER_INELIGIBLE');
+
       // Project Alpha: default visibility MUST be 'private' even in public Lobby A
       const createAlpha = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyIdA}/projects`, {
         method: 'POST',
@@ -655,6 +669,11 @@ async function main(): Promise<void> {
       });
       assert.equal(createAlpha.status, 201);
       alphaProject = createAlpha.body.project as ProjectRecord;
+      const badEdit = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyIdA}/projects/${alphaProject.project_id}`, {
+        method: 'PATCH', token: tokOwner, body: { ...ghost, expected_revision: alphaProject.revision },
+      });
+      assert.equal(badEdit.status, 400);
+      assert.equal(badEdit.body.code, 'PROJECT_ROSTER_INELIGIBLE');
       assert.equal(alphaProject.visibility, 'private', 'Default visibility MUST be private even in public Lobby');
       assert.ok(alphaProject.root_thread_id);
       assert.equal(createAlpha.body.root_thread.project_id, alphaProject.project_id);

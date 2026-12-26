@@ -408,8 +408,7 @@ export function renderProjectsWorkspace(m) {
 
 export function openNewProjectDialog(root, m, request, onSuccess, onAccessChanged) {
   root.querySelector('[data-project-dialog]')?.remove();
-  const roster = Array.isArray(m.agents) ? m.agents : [];
-  const defaultRoster = roster.slice(0, 4).map((a) => a.agent_id || a.agent_role).filter(Boolean).join(', ') || 'backend, frontend, security';
+  const roster = (Array.isArray(m.agents) ? m.agents : []).filter((agent) => agent.agent_id);
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-labelledby', 'p47-new-proj-title');
   dialog.setAttribute('data-project-dialog', 'create');
@@ -423,11 +422,13 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
       <label>Goal
         <textarea name="goal" required rows="2" maxlength="500" placeholder="Concrete deliverable and verification goal"></textarea>
       </label>
-      <label>Selected roster agent IDs (comma-separated canonical IDs)
-        <input type="text" name="roster" value="${esc(defaultRoster)}" />
-      </label>
-      <label>Project Boss agent ID (optional — must be in selected roster)
-        <input type="text" name="boss" placeholder="Leave blank for Direct Specialist mode" />
+      <fieldset>
+        <legend>Workspace agents</legend>
+        ${roster.map((a) => `<label class="p43-checkbox-row"><input type="checkbox" name="roster" value="${esc(a.agent_id)}" />${esc(a.display_name || a.agent_id)} · ${esc(a.agent_id)}</label>`).join('') ||
+          '<p class="p39-note">No registered agents. You can create a project without workers.</p>'}
+      </fieldset>
+      <label>Project Boss
+        <select name="boss"><option value="">Direct specialists</option></select>
       </label>
       <p class="p39-form-err" data-dialog-err role="alert"></p>
       <div class="p39-hosted-actions">
@@ -439,6 +440,18 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
   root.append(dialog);
   dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => dialog.remove());
+  dialog.querySelector('[data-new-project-form]').addEventListener('change', (event) => {
+    if (event.target.name !== 'roster') return;
+    const form = event.currentTarget;
+    const selected = new FormData(form).getAll('roster');
+    const boss = form.elements.namedItem('boss');
+    const previous = boss.value;
+    boss.replaceChildren(new Option('Direct specialists', ''));
+    for (const agent of roster) {
+      if (selected.includes(agent.agent_id)) boss.add(new Option(agent.display_name || agent.agent_id, agent.agent_id));
+    }
+    if (selected.includes(previous)) boss.value = previous;
+  });
   dialog.querySelector('[data-new-project-form]')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const form = ev.currentTarget;
@@ -448,7 +461,7 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
     const fd = new FormData(form);
     const name = String(fd.get('name') || '').trim();
     const goal = String(fd.get('goal') || '').trim();
-    const rosterList = String(fd.get('roster') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const rosterList = fd.getAll('roster');
     const boss = String(fd.get('boss') || '').trim() || null;
     if (errEl) errEl.textContent = '';
     if (submitBtn) submitBtn.disabled = true;
@@ -485,7 +498,7 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
 export function openDispatchProjectUnitDialog(root, m, project, request, onSuccess, onAccessChanged) {
   root.querySelector('[data-project-dialog]')?.remove();
   const rosterIds = Array.isArray(project?.selected_roster_ids) ? project.selected_roster_ids : [];
-  const defaultAssignee = rosterIds[0] || '';
+  const choices = rosterIds.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('');
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-labelledby', 'p47-dispatch-title');
   dialog.setAttribute('data-project-dialog', 'dispatch');
@@ -506,11 +519,11 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
           <option value="review">Independent Review</option>
         </select>
       </label>
-      <label>Assignee Agent ID (must be in project roster: ${esc(rosterIds.join(', ') || 'none')})
-        <input type="text" name="assignee_agent_id" required value="${esc(defaultAssignee)}" />
+      <label>Assignee
+        <select name="assignee_agent_id" required>${choices || '<option value="">No project agents available</option>'}</select>
       </label>
-      <label>Independent Reviewer Agent ID (optional — distinct from assignee)
-        <input type="text" name="reviewer_agent_id" placeholder="Leave blank if no separate reviewer" />
+      <label>Independent reviewer
+        <select name="reviewer_agent_id"><option value="">No reviewer</option>${choices}</select>
       </label>
       <p class="p39-form-err" data-dialog-err role="alert"></p>
       <div class="p39-hosted-actions">
@@ -522,6 +535,14 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
   root.append(dialog);
   dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => dialog.remove());
+  const assignee = dialog.querySelector('[name="assignee_agent_id"]');
+  const reviewer = dialog.querySelector('[name="reviewer_agent_id"]');
+  const syncReviewer = () => {
+    if (reviewer.value === assignee.value) reviewer.value = '';
+    for (const option of reviewer.options) option.disabled = !!option.value && option.value === assignee.value;
+  };
+  assignee.addEventListener('change', syncReviewer);
+  syncReviewer();
   dialog.querySelector('[data-dispatch-unit-form]')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const form = ev.currentTarget;
@@ -741,7 +762,13 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
     <form class="p43-dialog-form" data-forge-dataset-form>
       <h2 id="p47-forge-ds-title">Create training dataset from project</h2>
       <p class="p39-note"><strong>Default OFF · Owner-Controlled Opt-In.</strong> Preview applies redaction and automatically excludes unreviewed, withdrawn, unknown-rights, and frontier provider outputs. Compiling requires explicit <code>project:dataset_curate</code> owner authorization. Hosted never runs cloud GPU training.</p>
-      <div class="p39-card" data-forge-preview-box>
+      <fieldset data-source-items>
+        <legend>Select context items to include</legend>
+        ${(m.projectContextItems || []).map((it) =>
+          `<label class="p43-checkbox-row"><input type="checkbox" name="source" value="${esc(it.item_id)}" /><span>${esc(it.title)} · rev ${esc(String(it.revision))} · ${esc(it.rights_classification)}</span></label>`
+        ).join('') || '<p class="p39-note">Publish reviewed project context before creating a dataset.</p>'}
+      </fieldset>
+      <div class="p39-card" data-forge-preview-box role="status">
         <p class="p39-note">Click <strong>Run Redacted Preview</strong> to inspect eligible rows, frozen splits, and per-row exclusion reasons before granting curation.</p>
       </div>
       <label class="p43-checkbox-row">
@@ -761,41 +788,78 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
   const errEl = dialog.querySelector('[data-dialog-err]');
   dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => dialog.remove());
-  dialog.querySelector('[data-forge-preview-btn]')?.addEventListener('click', async () => {
-    if (errEl) errEl.textContent = '';
+  const form = dialog.querySelector('[data-forge-dataset-form]');
+  const preview = form.querySelector('[data-forge-preview-btn]');
+  const authorize = form.elements.namedItem('grant_curate');
+  const submit = form.querySelector('[type="submit"]');
+  const sources = form.querySelector('[data-source-items]');
+  let reviewed = null;
+  let saving = false;
+  const selected = () => new FormData(form).getAll('source');
+  const update = () => {
+    preview.disabled = saving || !selected().length;
+    authorize.disabled = saving || !reviewed;
+    submit.disabled = authorize.disabled || !authorize.checked;
+  };
+  const reset = () => {
+    reviewed = null;
+    authorize.checked = false;
+    previewBox.textContent = 'Preview the selected items before authorizing compilation.';
+    update();
+  };
+  sources.addEventListener('change', reset);
+  authorize.addEventListener('change', update);
+  form.addEventListener('input', () => { errEl.textContent = ''; });
+  update();
+  preview.addEventListener('click', async () => {
+    if (saving || !selected().length) return;
+    const ids = selected();
+    saving = true;
+    sources.disabled = true;
+    reset();
+    previewBox.textContent = 'Preparing redacted preview…';
+    errEl.textContent = '';
     try {
       const res = await request(
         m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/dataset/preview',
         m.session,
         AbortSignal.timeout(12000),
-        {},
+        { selected_item_ids: ids },
         'POST',
       );
       const mf = res?.manifest;
+      if (!dialog.open || !dialog.isConnected) return;
+      if (!mf?.dataset_digest) throw new Error('Invalid dataset preview. Please retry.');
+      if (mf.row_counts?.total > 0) reviewed = { ids, digest: mf.dataset_digest };
       if (previewBox && mf) {
         const exclHtml = (mf.exclusions || []).length
           ? `<ul class="p39-list">${mf.exclusions.map((e) => `<li><code>${esc(e.source_id)}</code>: ${esc(e.reason)} — ${esc(e.detail)}</li>`).join('')}</ul>`
           : '<p class="p39-note">0 excluded items.</p>';
         previewBox.innerHTML = `
-          <p class="p39-note"><strong>Preview Ready:</strong> ${esc(String(mf.row_counts?.total ?? 0))} eligible row(s) · Splits: train=${esc(String(mf.split_counts?.train ?? 0))}, val=${esc(String(mf.split_counts?.validation ?? 0))}, held_out=${esc(String(mf.split_counts?.held_out ?? 0))} · Cloud training started: <strong>false</strong></p>
+          <p class="p39-note"><strong>Preview ready · SHA ${esc(mf.dataset_digest.slice(0, 12))}</strong> ${esc(String(mf.row_counts?.total ?? 0))} eligible row(s) · Splits: train=${esc(String(mf.split_counts?.train ?? 0))}, val=${esc(String(mf.split_counts?.validation ?? 0))}, held_out=${esc(String(mf.split_counts?.held_out ?? 0))} · Cloud training started: <strong>false</strong></p>
           ${exclHtml}
         `;
       }
     } catch (err) {
-      if (errEl) errEl.textContent = err?.serverError || (err instanceof Error ? err.message : String(err));
+      previewBox.textContent = 'Preview unavailable.';
+      if ([401, 403].includes(err?.status)) {
+        dialog.close();
+        onAccessChanged?.(m.session);
+      } else errEl.textContent = err?.serverError || (err instanceof Error ? err.message : String(err));
+    } finally {
+      saving = false;
+      sources.disabled = false;
+      update();
     }
   });
-  dialog.querySelector('[data-forge-dataset-form]')?.addEventListener('submit', async (ev) => {
+  form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const form = ev.currentTarget;
-    const submitBtn = form.querySelector('[type="submit"]');
-    const fd = new FormData(form);
-    if (errEl) errEl.textContent = '';
-    if (!fd.get('grant_curate')) {
-      if (errEl) errEl.textContent = 'Check the explicit project:dataset_curate owner authorization box before compiling.';
-      return;
-    }
-    if (submitBtn) submitBtn.disabled = true;
+    if (saving || !reviewed || !authorize.checked || !dialog.open) return;
+    const { ids, digest } = reviewed;
+    saving = true;
+    sources.disabled = true;
+    update();
+    errEl.textContent = '';
     try {
       const grantRes = await request(
         m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/grants',
@@ -804,17 +868,20 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
         { purpose: 'project:dataset_curate', actor_kind: 'human' },
         'POST',
       );
+      if (!dialog.open || !dialog.isConnected) return;
       const compRes = await request(
         m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/dataset/compile',
         m.session,
         AbortSignal.timeout(12000),
-        { curate_grant_id: grantRes?.grant?.grant_id },
+        { curate_grant_id: grantRes?.grant?.grant_id, selected_item_ids: ids, expected_dataset_digest: digest },
         'POST',
       );
       dialog.close();
       onSuccess?.(compRes?.manifest);
     } catch (err) {
-      if (submitBtn) submitBtn.disabled = false;
+      saving = false;
+      sources.disabled = false;
+      reset();
       if ([401, 403].includes(err?.status)) {
         dialog.close();
         onAccessChanged?.(m.session);

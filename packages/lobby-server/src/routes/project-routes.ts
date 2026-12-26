@@ -277,6 +277,14 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         return true;
       }
 
+      if (selectedRosterIds.length) {
+        const roster = new Set((await store.roster(lobbyId)).map((agent) => agent.agent_id));
+        if (selectedRosterIds.some((id) => !roster.has(id))) {
+          json({ error: 'Choose registered agents from this workspace.', code: 'PROJECT_ROSTER_INELIGIBLE' }, 400);
+          return true;
+        }
+      }
+
       const credentialProfileRefs = [
         ...new Set((Array.isArray(body.credential_profile_refs) ? body.credential_profile_refs : []).map((x: unknown) => String(x ?? '').trim()).filter(Boolean)),
       ];
@@ -479,6 +487,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         }
         nextRepoScope = repoCheck.scope;
       }
+      const roster = Array.isArray(body.selected_roster_ids) || body.boss_agent_id
+        ? new Set((await store.roster(lobbyId)).map((agent) => agent.agent_id))
+        : null;
 
       try {
         const updated = await store.updateProjectCas(lobbyId, projectId, expectedRevision, (cur) => {
@@ -493,6 +504,9 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
             body.boss_agent_id !== undefined
               ? (typeof body.boss_agent_id === 'string' && body.boss_agent_id.trim() ? body.boss_agent_id.trim() : null)
               : cur.boss_agent_id ?? null;
+          if (roster && nextRoster.some((id) => !roster.has(id))) {
+            throw new ProjectStoreError('PROJECT_ROSTER_INELIGIBLE', 'Choose registered agents from this workspace.', 400);
+          }
           if (nextBoss && !nextRoster.includes(nextBoss)) {
             throw new ProjectStoreError('PROJECT_BOSS_INELIGIBLE', `Project Boss "${nextBoss}" must be in selected_roster_ids.`, 400);
           }
@@ -577,7 +591,7 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
         store.getProjectPlan(lobbyId, projectId),
       ]);
       const pendingProjectReqs = lobbyReqs
-        .filter((r) => r.project_id === projectId && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .filter((r) => r.project_id === projectId && (r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred'))
         .map((r) => r.request_id);
       const readiness = evaluateProjectCompletionReadiness({
         outboxRecords,
@@ -1050,7 +1064,7 @@ export async function handleProjectRoutes(deps: ProjectRouteDeps): Promise<boole
     );
     const requests = await store.listLobbyRequests(lobbyId);
     const pendingRequests = requests.filter(
-      (r) => (r.context?.room_id === threadId || r.child_thread_id === threadId) && (r.status === 'pending' || r.status === 'quorum_pending'),
+      (r) => (r.context?.room_id === threadId || r.child_thread_id === threadId) && (r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred'),
     );
 
     const previewDigest = computeAttachPreviewDigest({

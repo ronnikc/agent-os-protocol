@@ -11,7 +11,7 @@
  *   + Root Thread centerpiece + Child Threads + Durable Outbox / DAG Workers + Scoped Requests & DecisionReceipts.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   BookOpen,
@@ -56,9 +56,10 @@ export interface DesktopProjectSummary {
 export interface DesktopProjectBoard {
   project: DesktopProjectSummary;
   rootThread: { threadId: string; title: string; messages?: Array<{ id: string; role: string; content: string; createdAt: string }> } | null;
-  childThreads: Array<{ threadId: string; title: string; assignedAgents?: string[]; branch?: string | null; workspaceMode?: string; threadDepth?: number; linkedTaskId?: string | null }>;
+  childThreads: Array<{ threadId: string; title: string; messages?: Array<{ id: string; content: string }>; assignedAgents?: string[]; branch?: string | null; workspaceMode?: string; threadDepth?: number; linkedTaskId?: string | null }>;
   outbox: Array<{
     operation_id: string;
+    child_thread_id: string;
     work_unit_id: string;
     task_id: string;
     deliverable_kind: string;
@@ -66,6 +67,7 @@ export interface DesktopProjectBoard {
     reviewer_agent_id?: string | null;
     status: string;
     assignment_revision: number;
+    runtime_session_id?: string | null;
     requires_worktree: boolean;
     worktree_branch?: string | null;
     continuation_boundary: string;
@@ -98,6 +100,8 @@ export interface DesktopProjectBoard {
 
 export interface ProjectsWorkspaceViewProps {
   workspace: WorkspaceInfo | null;
+  draft?: { name: string; goal: string; assigned: boolean } | null;
+  onDraftOpened?: () => void;
   onOpenThread?: (threadId: string) => void;
   onStatus?: (msg: string) => void;
   onError?: (msg: string | null) => void;
@@ -105,13 +109,22 @@ export interface ProjectsWorkspaceViewProps {
 
 export function ProjectsWorkspaceView({
   workspace,
+  draft,
+  onDraftOpened,
   onOpenThread,
   onStatus,
   onError,
 }: ProjectsWorkspaceViewProps) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [board, setBoard] = useState<DesktopProjectBoard | null>(null);
+  const listSeq = useRef(0);
+  const boardSeq = useRef(0);
+  const selectedId = useRef<string | null>(null);
+  const [snapshot, setBoard] = useState<DesktopProjectBoard | null>(null);
+  const board = snapshot?.project.project_id === activeId ? snapshot : null;
+  const [loadingBoard, setLoadingBoard] = useState(false);
+  const [roster, setRoster] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [rootTurns, setRootTurns] = useState<Array<{ id: string; role: string; content: string; createdAt: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -132,14 +145,18 @@ export function ProjectsWorkspaceView({
   const [forgeInfo, setForgeInfo] = useState<{
     grants: Array<{ grant_id: string; purpose: string; expires_at?: string; revoked_at?: string | null }>;
     manifests: Array<{ dataset_id: string; dataset_digest: string; row_counts: { total: number }; split_counts: { train: number; held_out: number }; exclusions: Array<{ source_id: string; reason: string; detail: string }> }>;
-    generations: Array<{ generation_id: string; agent_id: string; status: string; backend: string; evidence_class: string; held_out_score: number; baseline_score: number }>;
-    hardware?: { platform: string; arch: string; totalRamGb: number; supportedBackends: string[]; disclosure: string };
+    generations: Array<{ generation_id: string; agent_id: string; status: string; eval_gate_passed: boolean; redteam_gate_passed: boolean; backend: string; evidence_class: string; held_out_score: number; baseline_score: number }>;
+    hardware?: { modelId: string; modelDigest: string; platform: string; arch: string; totalRamGb: number; supportedBackends: string[]; disclosure: string };
   }>({ grants: [], manifests: [], generations: [] });
+  const [sourceThread, setSourceThread] = useState('');
+  const [trainTarget, setTrainTarget] = useState('');
+  const [prediction, setPrediction] = useState<{ generation: string; text: string } | null>(null);
   const [ctxTitle, setCtxTitle] = useState('');
   const [ctxContent, setCtxContent] = useState('');
   const [ctxTier, setCtxTier] = useState<'reviewed_knowledge' | 'pinned_charter' | 'durable_memory'>('reviewed_knowledge');
   const [ctxRights, setCtxRights] = useState<'owned_permitted' | 'open_source_permitted' | 'frontier_provider_restricted'>('owned_permitted');
   const [forgePreview, setForgePreview] = useState<{
+    dataset_digest: string;
     row_counts: { total: number };
     split_counts: { train: number; validation: number; held_out: number };
     exclusions: Array<{ source_id: string; reason: string; detail: string }>;
@@ -148,8 +165,8 @@ export function ProjectsWorkspaceView({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newGoal, setNewGoal] = useState('');
-  const [newRoster, setNewRoster] = useState('backend, frontend, security');
-  const [newBoss, setNewBoss] = useState('backend');
+  const [newRoster, setNewRoster] = useState<string[]>([]);
+  const [newBoss, setNewBoss] = useState('');
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [unitId, setUnitId] = useState('');
   const [unitTitle, setUnitTitle] = useState('');
@@ -160,51 +177,113 @@ export function ProjectsWorkspaceView({
   const [localError, setLocalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (!draft) return;
+    setNewName(draft.name);
+    setNewGoal(draft.goal);
+    setNewBoss('');
+    setNewRoster([]);
+    setCreateOpen(true);
+    if (draft.assigned) onStatus?.('Select a local agent as Project Boss before creating the project, or continue in direct mode.');
+    onDraftOpened?.();
+  }, [draft, onDraftOpened, onStatus]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    let current = true;
+    type Agents = { items?: typeof roster; data?: typeof roster };
+    void fetchJson<Agents>('/api/desktop/agents').then((res) => {
+      if (current) setRoster(res.items ?? res.data ?? []);
+    }).catch(() => {
+      if (current) {
+        setRoster([]);
+        setLocalError('Could not load My Agents. Reopen New Project to retry.');
+      }
+    });
+    return () => { current = false; };
+  }, [createOpen]);
+
+  const selectProject = useCallback((pid: string | null) => {
+    if (selectedId.current === pid) return;
+    selectedId.current = pid;
+    ++boardSeq.current;
+    setActiveId(pid);
+    setBoard(null);
+    setLoadingBoard(!!pid);
+    setLocalError(null);
+    setRootMsg('');
+    setRootTurns([]);
+    setContextItems([]);
+    setCtxTitle('');
+    setSourceThread('');
+    setTrainTarget('');
+    setPrediction(null);
+    setCtxContent('');
+    setCtxTier('reviewed_knowledge');
+    setCtxRights('owned_permitted');
+    setSubTab('root');
+    setUnitId('');
+    setUnitTitle('');
+    setUnitKind('docs_text');
+    setUnitAssignee('');
+    setUnitReviewer('');
+    setDispatchOpen(false);
+    setForgeInfo({ grants: [], manifests: [], generations: [] });
+    setSelectedItems([]);
+    setForgePreview(null);
+    setForgeCurateChecked(false);
+  }, []);
+
   const loadProjects = useCallback(async () => {
+    const seq = ++listSeq.current;
     setLoading(true);
     setLocalError(null);
     try {
       const q = search.trim() ? `?limit=50&q=${encodeURIComponent(search.trim())}` : '?limit=50';
       const data = await fetchJson<{ ok: boolean; projects: DesktopProjectSummary[] }>(`/api/workbench/projects${q}`);
+      if (seq !== listSeq.current) return;
       const list = Array.isArray(data.projects) ? data.projects : [];
       setProjects(list);
-      setActiveId((prev) => (prev && list.some((p) => p.project_id === prev) ? prev : list[0]?.project_id ?? null));
+      const prev = selectedId.current;
+      selectProject(prev && list.some((p) => p.project_id === prev) ? prev : list[0]?.project_id ?? null);
     } catch (err) {
+      if (seq !== listSeq.current) return;
+      setProjects([]);
+      selectProject(null);
       const msg = extractErrorMessage(err);
       setLocalError(msg);
       onError?.(msg);
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
-  }, [search, onError]);
+  }, [search, onError, selectProject]);
 
   const loadBoard = useCallback(async (pid: string | null) => {
-    if (!pid) {
-      setBoard(null);
-      setRootTurns([]);
-      return;
-    }
+    if (!pid || pid !== selectedId.current) return;
+    const seq = ++boardSeq.current;
+    setLoadingBoard(true);
     try {
       const data = await fetchJson<DesktopProjectBoard & { ok: boolean }>(
         `/api/workbench/projects/${encodeURIComponent(pid)}/board`,
       );
-      setBoard(data);
-      if (data.rootThread?.threadId) {
-        const turnsRes = await fetchJson<{ ok: boolean; turns?: Array<{ id: string; role: string; content: string; createdAt: string }> }>(
-          `/api/workbench/threads/${encodeURIComponent(data.rootThread.threadId)}/turns?limit=100`,
-        ).catch(() => ({ ok: false, turns: [] }));
-        setRootTurns(Array.isArray(turnsRes.turns) ? turnsRes.turns : []);
-      } else {
-        setRootTurns([]);
-      }
-      const [ctxRes, forgeRes] = await Promise.all([
+      if (seq !== boardSeq.current) return;
+      if (data.project?.project_id !== pid) throw new Error('Project changed. Refresh the project list.');
+      const [ctxRes, forgeRes, turnsRes] = await Promise.all([
         fetchJson<{ ok: boolean; items?: typeof contextItems; snapshot?: { residency_disclosure?: string } }>(
           `/api/workbench/projects/${encodeURIComponent(pid)}/context?limit=50`,
-        ).catch(() => ({ ok: false, items: [], snapshot: undefined })),
+        ),
         fetchJson<{ ok: boolean; grants?: typeof forgeInfo.grants; manifests?: typeof forgeInfo.manifests; generations?: typeof forgeInfo.generations; hardware?: typeof forgeInfo.hardware }>(
           `/api/workbench/projects/${encodeURIComponent(pid)}/forge/grants`,
-        ).catch(() => ({ ok: false, grants: [], manifests: [], generations: [], hardware: undefined })),
+        ),
+        data.rootThread?.threadId
+          ? fetchJson<{ turns?: typeof rootTurns }>(`/api/workbench/threads/${encodeURIComponent(data.rootThread.threadId)}/turns?limit=100`)
+          : { turns: [] },
       ]);
+      if (seq !== boardSeq.current) return;
+      setBoard(data);
+      const combined = [...(data.rootThread?.messages ?? []), ...(turnsRes.turns ?? [])];
+      setRootTurns([...new Map(combined.map((turn) => [turn.id, turn])).values()]
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-100));
       setContextItems(Array.isArray(ctxRes.items) ? ctxRes.items : []);
       setContextResidency(ctxRes.snapshot?.residency_disclosure || 'local-device-only');
       setForgeInfo({
@@ -214,7 +293,11 @@ export function ProjectsWorkspaceView({
         hardware: forgeRes.hardware,
       });
     } catch (err) {
+      if (seq !== boardSeq.current) return;
+      setBoard(null);
       setLocalError(extractErrorMessage(err));
+    } finally {
+      if (seq === boardSeq.current) setLoadingBoard(false);
     }
   }, []);
 
@@ -226,13 +309,26 @@ export function ProjectsWorkspaceView({
     void loadBoard(activeId);
   }, [activeId, loadBoard]);
 
+  const running = board?.outbox.some((o) => o.status === 'active' && !!o.runtime_session_id);
+  useEffect(() => {
+    if (!running || busy || loadingBoard) return;
+    const timer = window.setTimeout(() => void loadBoard(activeId), 3000);
+    return () => window.clearTimeout(timer);
+  }, [running, busy, loadingBoard, activeId, loadBoard]);
+
+  useEffect(() => {
+    setSelectedItems([]);
+    setForgePreview(null);
+    setForgeCurateChecked(false);
+  }, [contextItems.map((it) => it.item_id + ':' + it.revision + ':' + it.content_sha256).join('|'), activeId]);
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newGoal.trim()) return;
     setBusy(true);
     setLocalError(null);
     try {
-      const rosterIds = newRoster.split(',').map((s) => s.trim()).filter(Boolean);
+      const rosterIds = newRoster.filter((id) => roster.some((agent) => agent.id === id));
       const created = await fetchJson<{ ok: boolean; project: DesktopProjectSummary }>('/api/workbench/projects', {
         method: 'POST',
         body: JSON.stringify({
@@ -247,9 +343,12 @@ export function ProjectsWorkspaceView({
       setCreateOpen(false);
       setNewName('');
       setNewGoal('');
-      await loadProjects();
+      setNewRoster([]);
+      setNewBoss('');
+      if (search) setSearch('');
+      else await loadProjects();
       if (created.project?.project_id) {
-        setActiveId(created.project.project_id);
+        selectProject(created.project.project_id);
         onStatus?.(`Created project "${created.project.name}".`);
       }
     } catch (err) {
@@ -284,7 +383,7 @@ export function ProjectsWorkspaceView({
     setBusy(true);
     setLocalError(null);
     try {
-      const assignee = unitAssignee.trim() || board.project.selected_roster_ids[0] || 'backend';
+      const assignee = unitAssignee.trim();
       await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/dispatch`, {
         method: 'POST',
         body: JSON.stringify({
@@ -304,6 +403,7 @@ export function ProjectsWorkspaceView({
         }),
       });
       setDispatchOpen(false);
+      setSubTab('outbox');
       setUnitId('');
       setUnitTitle('');
       await loadBoard(board.project.project_id);
@@ -311,6 +411,28 @@ export function ProjectsWorkspaceView({
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRun = async (unit: DesktopProjectBoard['outbox'][number], action: 'start' | 'accept' | 'control') => {
+    if (!board || busy) return;
+    const pid = board.project.project_id;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(pid)}/outbox/${encodeURIComponent(unit.operation_id)}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmed: true, expected_assignment_revision: unit.assignment_revision,
+          ...(action === 'accept' ? { output_digest: unit.evidence?.output_digest } : {}),
+          ...(action === 'control' ? { action: 'resume' } : {}),
+        }),
+      });
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      await loadBoard(pid);
       setBusy(false);
     }
   };
@@ -347,12 +469,14 @@ export function ProjectsWorkspaceView({
           content: ctxContent.trim(),
           tier: ctxTier,
           rights_classification: ctxRights,
-          source_ref: `thread:${board.project.root_thread_id}`,
+          source_thread_id: sourceThread || board.project.root_thread_id,
+          source_ref: `thread:${sourceThread || board.project.root_thread_id}`,
           local_only: true,
         }),
       });
       setCtxTitle('');
       setCtxContent('');
+      setSourceThread('');
       await loadBoard(board.project.project_id);
       onStatus?.('Published scoped project context item.');
     } catch (err) {
@@ -381,13 +505,15 @@ export function ProjectsWorkspaceView({
   };
 
   const handleForgePreview = async () => {
-    if (!board?.project) return;
+    if (!board?.project || !selectedItems.length) return;
+    setForgePreview(null);
+    setForgeCurateChecked(false);
     setBusy(true);
     setLocalError(null);
     try {
       const res = await fetchJson<{ ok: boolean; manifest: typeof forgePreview }>(
         `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/dataset/preview`,
-        { method: 'POST', body: JSON.stringify({}) },
+        { method: 'POST', body: JSON.stringify({ selected_item_ids: selectedItems }) },
       );
       setForgePreview(res.manifest ?? null);
     } catch (err) {
@@ -399,7 +525,7 @@ export function ProjectsWorkspaceView({
 
   const handleForgeCompile = async () => {
     if (!board?.project) return;
-    if (!forgeCurateChecked) {
+    if (!forgeCurateChecked || !forgePreview?.dataset_digest || !forgePreview.row_counts.total) {
       setLocalError('Confirm the explicit project:dataset_curate owner grant checkbox first.');
       return;
     }
@@ -412,13 +538,46 @@ export function ProjectsWorkspaceView({
       );
       const res = await fetchJson<{ ok: boolean; manifest: { dataset_id: string; row_counts: { total: number } } }>(
         `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/dataset/compile`,
-        { method: 'POST', body: JSON.stringify({ curate_grant_id: gr.grant.grant_id }) },
+        { method: 'POST', body: JSON.stringify({ curate_grant_id: gr.grant.grant_id, selected_item_ids: selectedItems, expected_dataset_digest: forgePreview.dataset_digest }) },
       );
       await loadBoard(board.project.project_id);
       onStatus?.(`Compiled immutable Forge dataset ${res.manifest.dataset_id} (${res.manifest.row_counts.total} rows).`);
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     } finally {
+      setForgePreview(null);
+      setForgeCurateChecked(false);
+      setBusy(false);
+    }
+  };
+
+  const handleExport = async (mf: typeof forgeInfo.manifests[number]) => {
+    if (!board || busy || !window.confirm(`Authorize a private export of ${mf.dataset_id} (${mf.row_counts.total} rows, SHA-256 ${mf.dataset_digest}) to this device?`)) return;
+    const pid = board.project.project_id;
+    const base = `/api/workbench/projects/${encodeURIComponent(pid)}/forge`;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const { grant } = await fetchJson<{ grant: { grant_id: string } }>(base + '/grants', {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'project:dataset_export', actor_kind: 'human', dataset_id: mf.dataset_id, dataset_digest: mf.dataset_digest }),
+      });
+      const archive = await fetchJson<{ archive_json: string; archive_filename: string; archive_digest: string }>(base + '/dataset/export', {
+        method: 'POST', body: JSON.stringify({ dataset_id: mf.dataset_id, export_grant_id: grant.grant_id }),
+      });
+      const bytes = new TextEncoder().encode(archive.archive_json);
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (n) => n.toString(16).padStart(2, '0')).join('');
+      if (!archive.archive_json || archive.archive_digest !== digest) throw new Error('Archive integrity check failed. Export cancelled.');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
+      link.download = archive.archive_filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      onStatus?.(`Exported ${archive.archive_filename} · SHA-256 ${digest}`);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      await loadBoard(pid);
       setBusy(false);
     }
   };
@@ -436,6 +595,55 @@ export function ProjectsWorkspaceView({
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const runForgeAction = async (
+    intent: { kind: 'train'; dataset: typeof forgeInfo.manifests[number] }
+      | { kind: 'activate'; generation: typeof forgeInfo.generations[number] }
+      | { kind: 'predict'; generation: typeof forgeInfo.generations[number]; prompt: string },
+  ) => {
+    if (!board || busy || board.project.status !== 'active') return;
+    const pid = board.project.project_id;
+    const base = `/api/workbench/projects/${encodeURIComponent(pid)}/forge/`;
+    const post = <T,>(path: string, value: unknown) =>
+      fetchJson<T>(base + path, { method: 'POST', body: JSON.stringify(value) });
+    const issue = async (purpose: string, scope: Record<string, string>) =>
+      (await post<{ grant: { grant_id: string } }>('grants', { purpose, actor_kind: 'human', ...scope })).grant.grant_id;
+    setBusy(true);
+    setLocalError(null);
+    setPrediction(null);
+    try {
+      if (intent.kind === 'train') {
+        const hw = forgeInfo.hardware;
+        const { dataset_id, dataset_digest } = intent.dataset;
+        if (!trainTarget || !hw?.supportedBackends.includes('cpu_sft')) return;
+        if (!window.confirm(`Authorize one local CPU training run on ${dataset_id} (${dataset_digest}) for ${trainTarget}? Activation requires separate approval.`)) return;
+        const grant = await issue('project:local_train', { dataset_id, dataset_digest });
+        await post('train', {
+          agent_id: trainTarget, dataset_id, train_grant_id: grant, backend: 'cpu_sft', method: 'sft_lora',
+          baseline_model_id: hw.modelId, baseline_model_digest: hw.modelDigest,
+        });
+        onStatus?.('Local training finished. Review held-out scores and safety checks before activation.');
+      } else if (intent.kind === 'activate') {
+        const { generation_id, agent_id } = intent.generation;
+        if (!window.confirm(`Activate ${generation_id} for local response selection by ${agent_id} in this project?`)) return;
+        const grant = await issue('project:model_activate', { target_generation_id: generation_id });
+        await post('generations/' + encodeURIComponent(generation_id) + '/activate', { activate_grant_id: grant });
+        onStatus?.('Local response classifier activated.');
+      } else {
+        if (!intent.prompt.trim()) return;
+        const result = await post<{ generation_id: string; response: string }>('predict', {
+          agent_id: intent.generation.agent_id, prompt: intent.prompt.trim(),
+        });
+        if (result.generation_id !== intent.generation.generation_id) throw new Error('The active generation changed. Try again.');
+        setPrediction({ generation: result.generation_id, text: result.response });
+      }
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      await loadBoard(pid);
       setBusy(false);
     }
   };
@@ -460,10 +668,10 @@ export function ProjectsWorkspaceView({
 
   const activeProject = board?.project ?? null;
   const activeWorkers = (board?.outbox ?? []).filter((o) => o.status === 'active' || o.status === 'in_review').length;
-  const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending').length;
+  const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending' || r.status === 'deferred').length;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4" data-testid="desktop-projects-workspace">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 [overflow-wrap:anywhere] [&>*]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_.wb-pill]:whitespace-normal" data-testid="desktop-projects-workspace">
       {/* Left Pane: Project List */}
       <aside className="lg:col-span-4 wb-card p-4 space-y-3" aria-label="Projects list">
         <div className="flex items-center justify-between gap-2">
@@ -475,7 +683,8 @@ export function ProjectsWorkspaceView({
             <button
               type="button"
               className="wb-btn min-h-[34px] text-xs"
-              onClick={() => void loadProjects()}
+              disabled={busy || loading}
+              onClick={() => { void loadProjects(); void loadBoard(activeId); }}
               aria-label="Refresh projects"
             >
               <RefreshCw size={12} aria-hidden="true" />
@@ -496,7 +705,7 @@ export function ProjectsWorkspaceView({
           <Search size={13} className="absolute left-2.5 top-2.5 opacity-60" aria-hidden="true" />
           <input
             type="search"
-            value={search}
+            value={search} disabled={busy}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search projects..."
             aria-label="Search projects"
@@ -526,22 +735,25 @@ export function ProjectsWorkspaceView({
               aria-label="Project goal"
               className="wb-input w-full text-xs"
             />
-            <input
-              type="text"
-              value={newRoster}
-              onChange={(e) => setNewRoster(e.target.value)}
-              placeholder="Roster IDs (comma-separated)"
-              aria-label="Selected roster IDs"
-              className="wb-input w-full text-xs"
-            />
-            <input
-              type="text"
-              value={newBoss}
-              onChange={(e) => setNewBoss(e.target.value)}
-              placeholder="Project Boss agent ID (optional)"
-              aria-label="Project Boss agent ID"
-              className="wb-input w-full text-xs"
-            />
+            <fieldset className="space-y-1 text-xs">
+              <legend>My Agents</legend>
+              {roster.length === 0 && <p>No agents available. You can create an empty project or configure an agent in My Agents.</p>}
+              {roster.map((agent) => (
+                <label key={agent.id} className="flex items-center gap-2">
+                  <input type="checkbox" checked={newRoster.includes(agent.id)} onChange={(e) => {
+                    setNewRoster(e.target.checked ? [...newRoster, agent.id] : newRoster.filter((id) => id !== agent.id));
+                    if (!e.target.checked && newBoss === agent.id) setNewBoss('');
+                  }} />
+                  {agent.name} · {agent.id}
+                </label>
+              ))}
+            </fieldset>
+            <label className="text-xs">Project Boss
+              <select value={newBoss} onChange={(e) => setNewBoss(e.target.value)} className="wb-input w-full text-xs">
+                <option value="">Direct specialists</option>
+                {roster.filter((agent) => newRoster.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
             <div className="flex justify-end gap-2">
               <button type="button" className="wb-btn text-xs" onClick={() => setCreateOpen(false)}>Cancel</button>
               <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Create</button>
@@ -568,7 +780,8 @@ export function ProjectsWorkspaceView({
               <button
                 key={p.project_id}
                 type="button"
-                onClick={() => setActiveId(p.project_id)}
+                disabled={busy}
+                onClick={() => selectProject(p.project_id)}
                 aria-current={selected ? 'true' : 'false'}
                 className="w-full text-left wb-card p-3 space-y-1 transition"
                 style={selected ? { borderColor: 'var(--wb-accent)' } : undefined}
@@ -595,7 +808,7 @@ export function ProjectsWorkspaceView({
         {!activeProject || !board ? (
           <div className="py-12 text-center space-y-2 opacity-75">
             <FolderKanban size={24} className="mx-auto" aria-hidden="true" />
-            <p className="text-sm">Select or create a Project to coordinate specialists locally.</p>
+            <p role="status" className="text-sm">{loadingBoard ? 'Opening project…' : activeId ? 'Project unavailable. Refresh to retry.' : 'Select or create a Project to coordinate specialists locally.'}</p>
             <p className="text-xs">Desktop local workers respect workspace pinning, $0 Browse-Only defaults, and stop on laptop close/sleep.</p>
           </div>
         ) : (
@@ -702,8 +915,10 @@ export function ProjectsWorkspaceView({
                 <button
                   type="button"
                   className="wb-btn wb-btn-primary text-xs min-h-[36px]"
+                  disabled={busy || !activeProject.selected_roster_ids.length}
                   onClick={() => {
                     setUnitAssignee(activeProject.selected_roster_ids[0] ?? '');
+                    setUnitReviewer('');
                     setDispatchOpen((v) => !v);
                   }}
                 >
@@ -723,8 +938,14 @@ export function ProjectsWorkspaceView({
                     <option value="code_repo">Code / Repo (isolated worktree)</option>
                     <option value="review">Independent Review</option>
                   </select>
-                  <input type="text" value={unitAssignee} onChange={(e) => setUnitAssignee(e.target.value)} placeholder="Assignee agent ID" className="wb-input text-xs" />
-                  <input type="text" value={unitReviewer} onChange={(e) => setUnitReviewer(e.target.value)} placeholder="Independent reviewer ID (optional)" className="wb-input text-xs" />
+                  <select required aria-label="Assignee" value={unitAssignee} onChange={(e) => { setUnitAssignee(e.target.value); setUnitReviewer(''); }} className="wb-input text-xs">
+                    <option value="">Choose a project agent</option>
+                    {activeProject.selected_roster_ids.map((id) => <option key={id}>{id}</option>)}
+                  </select>
+                  <select aria-label="Independent reviewer" value={unitReviewer} onChange={(e) => setUnitReviewer(e.target.value)} className="wb-input text-xs">
+                    <option value="">No independent reviewer</option>
+                    {activeProject.selected_roster_ids.filter((id) => id !== unitAssignee).map((id) => <option key={id}>{id}</option>)}
+                  </select>
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" className="wb-btn text-xs" onClick={() => setDispatchOpen(false)}>Cancel</button>
@@ -758,7 +979,7 @@ export function ProjectsWorkspaceView({
                       className="wb-input flex-1 text-xs"
                     />
                     <button type="submit" disabled={busy || !rootMsg.trim()} className="wb-btn wb-btn-primary text-xs">
-                      <Send size={12} aria-hidden="true" /> Send
+                      <Send size={12} aria-hidden="true" /> Add note
                     </button>
                   </form>
                 )}
@@ -790,10 +1011,24 @@ export function ProjectsWorkspaceView({
                         <span>· {o.requires_worktree ? (o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree') : 'No worktree'}</span>
                       </div>
                       {o.blocked_reason && <div className="text-[11px] text-amber-400">Blocked: {o.blocked_reason}</div>}
+                      {activeProject.status === 'active' && o.status === 'active' && !o.blocked_reason && (
+                        o.runtime_session_id ? <p role="status">Running locally</p> :
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>Awaiting start</span>
+                            <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleRun(o, 'start')}>Run local draft</button>
+                          </div>
+                      )}
+                      {(o.status === 'blocked' || o.status === 'failed') && activeProject.status === 'active' &&
+                        <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'control')}>Resume assignment</button>}
                       {o.evidence && (
                         <div className="text-[11px] opacity-80">
                           Evidence ({o.evidence.output_digest.slice(0, 12)}): {o.evidence.summary}
                           {o.evidence.verified_tests_passed ? ' · Tests verified' : ''}
+                          {o.runtime_session_id && o.status === 'in_review' && board.childThreads.find((child) => child.threadId === o.child_thread_id)?.messages?.map((msg) => (
+                            <p className="my-2 whitespace-pre-wrap" key={msg.id}>{msg.content}</p>
+                          ))}
+                          {o.runtime_session_id && o.status === 'in_review' && activeProject.status === 'active' && !o.reviewer_agent_id && !o.requires_worktree &&
+                            <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'accept')}>Accept reviewed draft</button>}
                           {o.evidence.review_verdict ? ` · Review: ${o.evidence.review_verdict}` : ''}
                         </div>
                       )}
@@ -845,6 +1080,10 @@ export function ProjectsWorkspaceView({
                   <form onSubmit={handlePublishContext} className="wb-card p-3 space-y-2 text-xs">
                     <div className="font-semibold">Publish Scoped Context Item</div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select aria-label="Source thread" value={sourceThread} onChange={(e) => setSourceThread(e.target.value)} className="wb-input text-xs">
+                        <option value="">Project root</option>
+                        {board.childThreads.map((thread) => <option key={thread.threadId} value={thread.threadId}>{thread.title}</option>)}
+                      </select>
                       <input type="text" required value={ctxTitle} onChange={(e) => setCtxTitle(e.target.value)} placeholder="Decision or rule title" className="wb-input text-xs" />
                       <select value={ctxTier} onChange={(e) => setCtxTier(e.target.value as 'reviewed_knowledge' | 'pinned_charter' | 'durable_memory')} className="wb-input text-xs">
                         <option value="reviewed_knowledge">Reviewed Knowledge</option>
@@ -872,7 +1111,16 @@ export function ProjectsWorkspaceView({
                       <div key={it.item_id} className="wb-card p-3 space-y-1 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <strong>{it.title}</strong>
+                            <label className="flex items-center gap-2">
+                              <input type="checkbox" disabled={busy || activeProject.status === 'archived'} checked={selectedItems.includes(it.item_id)}
+                                aria-label={`Include ${it.title} in dataset preview`}
+                                onChange={(e) => {
+                                  setSelectedItems(e.target.checked ? [...selectedItems, it.item_id] : selectedItems.filter((id) => id !== it.item_id));
+                                  setForgePreview(null);
+                                  setForgeCurateChecked(false);
+                                }} />
+                              <strong>{it.title}</strong>
+                            </label>
                             <span className="wb-pill">{it.tier}</span>
                             <span className="wb-pill">rev {it.revision}</span>
                             <span className="wb-pill">{it.rights_classification}</span>
@@ -921,25 +1169,26 @@ export function ProjectsWorkspaceView({
                   )}
                   {forgeInfo.hardware && (
                     <div className="text-[11px] opacity-80">
-                      Detected local host: {forgeInfo.hardware.platform}/{forgeInfo.hardware.arch} · {forgeInfo.hardware.totalRamGb} GB RAM · Backends: {forgeInfo.hardware.supportedBackends.join(', ')} (Zero silent cloud GPU fallback).
+                      Detected local host: {forgeInfo.hardware.platform}/{forgeInfo.hardware.arch} · {forgeInfo.hardware.totalRamGb} GB RAM · Backends: {forgeInfo.hardware.supportedBackends.join(', ') || 'none'} · {forgeInfo.hardware.disclosure}
                     </div>
                   )}
                   <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={forgeCurateChecked} onChange={(e) => setForgeCurateChecked(e.target.checked)} />
+                    <input type="checkbox" disabled={busy || !forgePreview?.row_counts.total} checked={forgeCurateChecked} onChange={(e) => setForgeCurateChecked(e.target.checked)} />
                     <span>Explicitly issue owner grant <code>project:dataset_curate</code> (Boss self-approval refused)</span>
                   </label>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgePreview()}>
+                    <span className="self-center" role="status">{selectedItems.length ? `${selectedItems.length} selected` : 'Select context items above to preview.'}</span>
+                    <button type="button" disabled={busy || !selectedItems.length} className="wb-btn text-xs" onClick={() => void handleForgePreview()}>
                       Run Redacted Preview
                     </button>
-                    <button type="button" disabled={busy} className="wb-btn wb-btn-primary text-xs" onClick={() => void handleForgeCompile()}>
+                    <button type="button" disabled={busy || !forgeCurateChecked || !forgePreview?.row_counts.total} className="wb-btn wb-btn-primary text-xs" onClick={() => void handleForgeCompile()}>
                       Compile Immutable Dataset
                     </button>
                   </div>
                   {forgePreview && (
                     <div className="p-2 rounded border text-[11px] space-y-1">
                       <div>
-                        Preview: <strong>{forgePreview.row_counts.total}</strong> eligible row(s) · Splits: train={forgePreview.split_counts.train}, val={forgePreview.split_counts.validation}, held_out={forgePreview.split_counts.held_out}
+                        Preview · SHA {forgePreview.dataset_digest.slice(0, 12)} · <strong>{forgePreview.row_counts.total}</strong> eligible row(s) · Splits: train={forgePreview.split_counts.train}, val={forgePreview.split_counts.validation}, held_out={forgePreview.split_counts.held_out}
                       </div>
                       {forgePreview.exclusions.length > 0 && (
                         <div>
@@ -951,9 +1200,24 @@ export function ProjectsWorkspaceView({
                   {forgeInfo.manifests.length > 0 && (
                     <div className="space-y-1 pt-1">
                       <div className="font-semibold">Compiled Datasets ({forgeInfo.manifests.length})</div>
+                      {activeProject.status === 'active' && forgeInfo.hardware?.supportedBackends.includes('cpu_sft') && (
+                        <div className="space-y-2 my-2">
+                          <label>Local training target
+                            <select className="wb-input w-full text-xs" value={trainTarget} disabled={busy} onChange={(e) => setTrainTarget(e.target.value)}>
+                              <option value="">Select a project agent</option>
+                              {activeProject.selected_roster_ids.map((id) => <option key={id}>{id}</option>)}
+                            </select>
+                          </label>
+                          <p>CPU training learns to choose among approved responses. Use distinct source threads, at least two training responses and a separate held-out example. No cloud calls or changes to your LLM.</p>
+                        </div>
+                      )}
                       {forgeInfo.manifests.map((mf) => (
                         <div key={mf.dataset_id} className="p-2 rounded border text-[11px] flex flex-wrap justify-between gap-2">
                           <span><code>{mf.dataset_id}</code> · {mf.row_counts.total} rows · SHA {mf.dataset_digest.slice(0, 12)}</span>
+                          <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleExport(mf)}>Export private archive</button>
+                          {activeProject.status === 'active' && forgeInfo.hardware?.supportedBackends.includes('cpu_sft') &&
+                            <button type="button" className="wb-btn text-xs" disabled={busy || !trainTarget || mf.split_counts.train < 2 || !mf.split_counts.held_out}
+                              onClick={() => void runForgeAction({ kind: 'train', dataset: mf })}>Train locally</button>}
                           <span>train={mf.split_counts.train} / held_out={mf.split_counts.held_out}</span>
                         </div>
                       ))}
@@ -967,6 +1231,22 @@ export function ProjectsWorkspaceView({
                           <span>
                             <code>{g.generation_id}</code> ({g.agent_id}) · {g.status} · [{g.evidence_class}] · held_out {g.held_out_score} vs {g.baseline_score}
                           </span>
+                          {g.backend === 'cpu_sft' && (
+                            <p>Held-out gate {g.eval_gate_passed ? 'passed' : 'blocked'} · Safety gate {g.redteam_gate_passed ? 'passed' : 'blocked'}</p>
+                          )}
+                          {g.backend === 'cpu_sft' && g.status === 'candidate' && activeProject.status === 'active' &&
+                            <button type="button" className="wb-btn text-xs" disabled={busy || !g.eval_gate_passed || !g.redteam_gate_passed}
+                              onClick={() => void runForgeAction({ kind: 'activate', generation: g })}>Activate classifier</button>}
+                          {g.backend === 'cpu_sft' && g.status === 'active' && activeProject.status === 'active' && (
+                            <form className="w-full space-y-2" onSubmit={(e) => {
+                              e.preventDefault();
+                              void runForgeAction({ kind: 'predict', generation: g, prompt: String(new FormData(e.currentTarget).get('query') ?? '') });
+                            }}>
+                              <input className="wb-input w-full" aria-label="Local classifier input" name="query" maxLength={4096} required placeholder="Try a question" />
+                              <button className="wb-btn text-xs" type="submit" disabled={busy}>Test locally</button>
+                              {prediction?.generation === g.generation_id && <p role="status">{prediction.text}</p>}
+                            </form>
+                          )}
                           {g.status === 'active' && (
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgeRollback(g.agent_id)}>
                               <RotateCcw size={11} aria-hidden="true" /> Rollback to Baseline

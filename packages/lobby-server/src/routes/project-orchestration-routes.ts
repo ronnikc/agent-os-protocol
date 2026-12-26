@@ -124,7 +124,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     const childThreads = threads.filter((t) => t.thread_role === 'project_child');
     const tasks = allTasks.filter((t) => t.project_id === projectId);
     const requests = allRequests.filter((r) => r.project_id === projectId);
-    const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending').map((r) => r.request_id);
+    const pendingReqIds = requests.filter((r) => r.status === 'pending' || r.status === 'quorum_pending' || r.status === 'deferred').map((r) => r.request_id);
     const completionReadiness = evaluateProjectCompletionReadiness({
       outboxRecords: outbox,
       pendingRequestIds: pendingReqIds,
@@ -198,8 +198,6 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         idempotencyKey: String(body.idempotency_key ?? ''),
         node: body.node as ProjectPlanNode,
         repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
-        contextSnapshotDigest: typeof body.context_snapshot_digest === 'string' ? body.context_snapshot_digest : null,
-        contextRevision: typeof body.context_revision === 'number' ? body.context_revision : null,
         hooks: deps.dispatchHooks,
       });
       json(

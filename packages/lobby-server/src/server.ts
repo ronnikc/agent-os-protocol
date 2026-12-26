@@ -855,13 +855,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   }
   const projectForgeController = new ProjectForgeController({
     initialSnapshot: store.getProjectForgeSnapshot() as any,
-    onStateChange: (snap) => {
-      try {
-        store.saveProjectForgeSnapshot(snap as unknown as Record<string, unknown>);
-      } catch (err) {
-        console.warn('[project-forge] Failed to persist Forge snapshot:', err);
-      }
-    },
+    onStateChange: (snap) => store.saveProjectForgeSnapshot(snap as unknown as Record<string, unknown>),
   });
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();

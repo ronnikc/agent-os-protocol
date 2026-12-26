@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Chromium integration tests for the real Workbench view with a synthetic local API.
+
+Install Workbench dev dependencies, Python Playwright and Chromium. Set CHROME_BIN
+to override the executable. No network, provider or installed-device acceptance.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+UI = Path(__file__).resolve().parents[2] / "apps/workbench-ui"
+ARCHIVE = '{"dataset_id":"fixture","files":{"example":"✓"}}\n'
+DIGEST = hashlib.sha256(ARCHIVE.encode()).hexdigest()
+COMPILE = {
+    "dataset_id": "fixture", "dataset_digest": "b" * 64, "row_counts": {"total": 3},
+    "split_counts": {"train": 2, "validation": 0, "held_out": 1}, "exclusions": [],
+}
+AGENT = "local-test-agent"
+PROJECTS = [{
+    "project_id": pid, "name": f"Project {pid}", "goal": f"Goal {pid}",
+    "limits": {"maxActiveWorkers": 4}, "status": "active", "revision": 2,
+    "selected_roster_ids": [AGENT], "root_thread_id": "thread-" + pid,
+} for pid in ("A", "B")]
+
+
+def build(path):
+    (path / "index.html").write_text(
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        '<main id="test"></main><script type="module" src="/main.tsx"></script>', encoding="utf8")
+    (path / "main.tsx").write_text("""
+import { createRoot } from 'react-dom/client';
+import { ProjectsWorkspaceView } from '../src/views/ProjectsWorkspaceView';
+import '../src/styles.css';
+createRoot(document.querySelector('#test')!).render(<ProjectsWorkspaceView workspace={null} />);
+""", encoding="utf8")
+    subprocess.run(["node", "--input-type=module", "-e", """
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+await build({root:process.argv[1],configFile:false,plugins:[react(),tailwindcss()],logLevel:'error'});
+""", str(path)], cwd=UI, check=True)
+
+
+def run(browser, dist, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    errors, posts, held = [], [], []
+    flags = {"hold": False, "fail": False, "bad_digest": False}
+    page.set_default_timeout(5000)
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("dialog", lambda dialog: dialog.accept())
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if not path.startswith("/api/"):
+            return route.fulfill(path=dist / (path[1:] or "index.html"),
+                                 headers={"Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'"})
+        if route.request.method == "POST":
+            posts.append((path, route.request.post_data_json))
+        pid = "B" if "/B/" in path or "thread-B" in path else "A"
+        project = PROJECTS[int(pid == "B")]
+        if path.endswith("/projects"):
+            data = {"projects": PROJECTS}
+        elif path.endswith("/board"):
+            if flags["fail"]:
+                return route.fulfill(status=503, json={"error": "Offline for test"})
+            data = {"project": project, "rootThread": {"threadId": "thread-" + pid},
+                    "childThreads": [], "completionReadiness": {"ready": False}, "requests": [], "outbox": []}
+            if pid == "B" and flags["hold"]:
+                held.append((route, data))
+                return
+        elif path.endswith("/turns"):
+            data = {"turns": [{"id": "1", "role": "user", "content": "Private " + pid, "createdAt": "2026-12-01"}]}
+        elif path.endswith("/context"):
+            data = {"items": [{"item_id": pid + str(i), "title": f"{pid} source {i}", "content": "Local only",
+                               "tier": "reviewed_knowledge", "content_sha256": "c" * 64, "revision": 1,
+                               "rights_classification": "owned_permitted"} for i in (1, 2)]}
+        elif path.endswith("/grants"):
+            data = {"grant": {"grant_id": "g"}, "grants": [], "generations": [], "manifests": [COMPILE]}
+        elif path.endswith("/preview") or path.endswith("/compile"):
+            data = {"manifest": COMPILE}
+        elif path.endswith("/export"):
+            data = {"archive_json": ARCHIVE, "archive_digest": "bad" if flags["bad_digest"] else DIGEST,
+                    "archive_filename": "export.json"}
+        elif path.endswith("/agents"):
+            data = {"items": [{"id": AGENT, "name": "Test agent"}]}
+        else:
+            errors.append(path)
+            return route.abort()
+        return route.fulfill(json={"ok": True, **data})
+
+    page.route("**/*", serve)
+    page.goto("http://127.0.0.1:49000/")
+    board = page.get_by_role("region", name="Active project workspace")
+    expect(board).to_contain_text("Private A")
+    page.get_by_label("Message Project Root Thread").fill("Do not forward this draft")
+    page.get_by_test_id("desktop-project-context-tab").click()
+    page.get_by_placeholder("Decision or rule title").fill("Private note")
+    flags["hold"] = True
+    page.get_by_test_id("desktop-project-item-B").click()
+    expect(board).not_to_contain_text("A source 1")
+    for _ in range(50):
+        if held:
+            break
+        page.wait_for_timeout(20)
+    assert held, "The delayed board request was never made"
+    page.get_by_test_id("desktop-project-item-A").click()
+    expect(board).to_contain_text("Private A")
+    flags["hold"] = False
+    route, data = held.pop()
+    route.fulfill(json=data)
+    page.wait_for_timeout(100)
+    expect(board).to_contain_text("Private A")
+    page.get_by_test_id("desktop-project-item-B").click()
+    expect(board).to_contain_text("Private B")
+    expect(page.get_by_label("Message Project Root Thread")).to_have_value("")
+    page.get_by_test_id("desktop-project-context-tab").click()
+    expect(page.get_by_placeholder("Decision or rule title")).to_have_value("")
+    preview = page.get_by_role("button", name="Run Redacted Preview")
+    compile_button = page.get_by_role("button", name="Compile Immutable Dataset")
+    consent = page.get_by_role("checkbox", name=re.compile("Explicitly issue"))
+    expect(preview).to_be_disabled()
+    expect(compile_button).to_be_disabled()
+    page.get_by_label("Include B source 1 in dataset preview").check()
+    preview.click()
+    consent.check()
+    page.get_by_label("Include B source 2 in dataset preview").check()
+    expect(consent).not_to_be_checked()
+    expect(compile_button).to_be_disabled()
+    preview.click()
+    consent.check()
+    compile_button.click()
+    expect(consent).not_to_be_checked()
+    assert posts[-1][1] == {"curate_grant_id": "g", "selected_item_ids": ["B1", "B2"],
+                            "expected_dataset_digest": COMPILE["dataset_digest"]}, posts
+    assert all("/B/" in url for url, _ in posts)
+    export = page.get_by_role("button", name="Export private archive")
+    with page.expect_download() as download:
+        export.click()
+    assert download.value.path().read_bytes() == ARCHIVE.encode()
+    flags["bad_digest"] = True
+    export.click()
+    expect(page.get_by_role("alert")).to_contain_text("integrity check failed")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+    flags["fail"] = True
+    page.get_by_label("Refresh projects").click()
+    expect(board).to_contain_text("Project unavailable")
+    expect(board).not_to_contain_text("B source 1")
+    flags["fail"] = False
+    page.get_by_label("Refresh projects").click()
+    expect(board).to_contain_text("B source 1")
+    assert not errors, errors
+    page.close()
+    print(f"PASS {width}x{height} | isolation, stale response, drafts, consent, exact export, integrity refusal, recovery")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=UI) as tmp, sync_playwright() as driver:
+        build(Path(tmp))
+        chrome = driver.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        try:
+            for viewport in [(1440, 900), (960, 640), (390, 844), (320, 640), (720, 450), (2560, 1440)]:
+                run(chrome, Path(tmp) / "dist", *viewport)
+        finally:
+            chrome.close()

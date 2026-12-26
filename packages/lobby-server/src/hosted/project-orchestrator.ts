@@ -24,7 +24,12 @@ import {
   evaluateProjectCompletionReadiness,
   isHumanOnlyProjectCategory,
   normalizeLobbyThread,
+  buildProjectDispatchContext,
+  type ProjectContextSnapshot,
   pathsOverlapPrefix,
+  projectActivationBlock,
+  projectReviewMismatch,
+  validateProjectDispatchBilling,
   validateProjectPlanDag,
   verifyProjectScopedDecisionReceipt,
   type DecisionReceipt,
@@ -67,23 +72,36 @@ export interface ProjectDispatchHooks {
     outbox: ProjectOutboxRecord;
     task: LobbyTask;
     thread: LobbyThread;
+    context: ProjectContextSnapshot;
   }) => Promise<{ runtimeSessionId: string; status?: 'active' | 'queued' }>;
   /** Optional event hook for structured audit events & authorized WS broadcasts. */
   onTaskUpserted?: (lobbyId: string, task: LobbyTask) => Promise<void> | void;
   onRootHandoffMessage?: (lobbyId: string, thread: LobbyThread, message: LobbyMessage) => Promise<void> | void;
 }
 
-function pathsOverlap(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length === 0 || b.length === 0) return false;
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-  const na = a.map(norm).filter(Boolean);
-  const nb = b.map(norm).filter(Boolean);
-  for (const pa of na) {
-    for (const pb of nb) {
-      if (pa === pb || pa.startsWith(`${pb}/`) || pb.startsWith(`${pa}/`)) return true;
-    }
+// A store CAS protects one operation. This queue also serializes sibling lease/cap decisions
+// and side effects for each project, leaving unrelated projects free to run in parallel.
+const projectMutations = new WeakMap<LobbyStore, Map<string, Promise<void>>>();
+
+async function withProjectMutation<T>(
+  store: LobbyStore, project: ProjectRecord, action: (current: ProjectRecord) => Promise<T>,
+): Promise<T> {
+  const key = JSON.stringify([project.lobby_id, project.project_id]);
+  const pending = projectMutations.get(store) ?? new Map<string, Promise<void>>();
+  projectMutations.set(store, pending);
+  const previous = pending.get(key);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  pending.set(key, gate);
+  try {
+    await previous;
+    const current = await store.getProject(project.lobby_id, project.project_id);
+    if (!current) throw new ProjectOrchestrationError('PROJECT_NOT_FOUND', 'Project no longer available.', 404);
+    return await action(current);
+  } finally {
+    release();
+    if (pending.get(key) === gate) pending.delete(key);
   }
-  return false;
 }
 
 function mapOutboxToTaskStatus(status: ProjectWorkUnitStatus): LobbyTask['status'] {
@@ -151,7 +169,34 @@ export async function saveValidatedProjectPlan(
   return { plan: saved, topologicalOrder: validation.topological_order ?? [] };
 }
 
-export async function dispatchProjectWorkUnit(
+async function resolveDispatchContext(
+  store: LobbyStore,
+  project: ProjectRecord,
+  unit: ProjectPlanNode | ProjectOutboxRecord,
+): Promise<ProjectContextSnapshot> {
+  const pinned = 'context_snapshot_digest' in unit ? unit : undefined;
+  const items = await store.listProjectContextItems(project.lobby_id, project.project_id);
+  const rooms = new Map((items.length ? await store.listRooms(project.lobby_id) : [])
+    .map((room) => [room.room_id, normalizeLobbyThread(room)]));
+  const snapshot = buildProjectDispatchContext(project, items, unit, (id) => {
+    const thread = rooms.get(id);
+    return !!thread && thread.project_id === project.project_id
+      && (!thread.allowed_agents?.length || thread.allowed_agents.includes(unit.assignee_agent_id))
+      && (!thread.allowed_roles?.length || thread.allowed_roles.includes('member'));
+  }, pinned ? pinned.context_refs ?? [] : undefined);
+  if (pinned?.context_snapshot_digest && snapshot.context_snapshot_digest !== pinned.context_snapshot_digest) {
+    throw new ProjectOrchestrationError('CONTEXT_SUPERSEDED', 'Pinned worker context changed. Refresh before dispatch.', 409);
+  }
+  return snapshot;
+}
+
+export function dispatchProjectWorkUnit(
+  store: LobbyStore, project: ProjectRecord, input: Parameters<typeof dispatchProjectWorkUnitLocked>[2],
+) {
+  return withProjectMutation(store, project, (current) => dispatchProjectWorkUnitLocked(store, current, input));
+}
+
+async function dispatchProjectWorkUnitLocked(
   store: LobbyStore,
   project: ProjectRecord,
   input: {
@@ -188,8 +233,16 @@ export async function dispatchProjectWorkUnit(
 
   // Validate single node + project roster/review/localOnly invariants (H3/H4)
   const { node } = input;
+  if (!node || typeof node.work_unit_id !== 'string' || typeof node.title !== 'string'
+      || [node.depends_on, node.target_paths, node.acceptance_checks].some((list) =>
+        list != null && (!Array.isArray(list) || list.some((v) => typeof v !== 'string' || !v.trim())))) {
+    throw new ProjectOrchestrationError('INVALID_WORK_UNIT', 'A work unit needs a title, ID and valid lists of dependencies, paths and checks.', 400);
+  }
+  if (node.requires_human_approval && !isHumanOnlyProjectCategory(node.approval_category || 'scope_change')) {
+    throw new ProjectOrchestrationError('INVALID_APPROVAL_CATEGORY', 'Human approval requires a human-only category.', 400);
+  }
   const wid = String(node.work_unit_id ?? '').trim();
-  if (!wid || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(wid)) {
+  if (!wid || wid !== node.work_unit_id || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(wid)) {
     throw new ProjectOrchestrationError('INVALID_WORK_UNIT_ID', `Invalid work_unit_id "${String(node.work_unit_id)}".`, 400);
   }
   if (!String(node.title ?? '').trim()) {
@@ -237,10 +290,17 @@ export async function dispatchProjectWorkUnit(
     throw new ProjectOrchestrationError('LOCAL_ONLY_VIOLATION', `localOnly work unit cannot use "${effectiveBilling}" billing.`, 403);
   }
 
+  const billingIssue = validateProjectDispatchBilling(node);
+  if (billingIssue) {
+    throw new ProjectOrchestrationError(billingIssue, 'Use a valid billing mode and require financial approval for metered work.', 400);
+  }
   // Check idempotency replay before allocating new threads/tasks
   const existingOutbox = await store.listProjectOutbox(project.lobby_id, project.project_id);
   const replayedRec = existingOutbox.find((r) => r.idempotency_key === idem);
   if (replayedRec) {
+    if (replayedRec.work_unit_id !== wid) {
+      throw new ProjectOrchestrationError('IDEMPOTENCY_CONFLICT', 'Dispatch key belongs to another work unit.', 409);
+    }
     const t = await store.getTask(project.lobby_id, replayedRec.task_id);
     const r = await store.getRoom(project.lobby_id, replayedRec.child_thread_id);
     if (t && r) {
@@ -251,6 +311,7 @@ export async function dispatchProjectWorkUnit(
         replayed: true,
       };
     }
+    throw new ProjectOrchestrationError('DISPATCH_INCOMPLETE', 'Reconcile the existing operation before retrying.', 409);
   }
 
   // Validate dependencies strictly inside this project + cycle check
@@ -288,7 +349,7 @@ export async function dispatchProjectWorkUnit(
   const activeWorkers = existingOutbox.filter((o) => o.status === 'active' || o.status === 'in_review');
   const activeWorktrees = existingOutbox.filter((o) => o.requires_worktree && (o.status === 'active' || o.status === 'in_review'));
   const targetPaths = (node.target_paths ?? []).map((p) => String(p).trim()).filter(Boolean);
-  const conflictingLease = activeWorkers.find((o) => pathsOverlap(o.target_paths, targetPaths));
+  const conflictingLease = activeWorkers.find((o) => pathsOverlapPrefix(o.target_paths, targetPaths));
   const requiresWorktree = node.deliverable_kind === 'code_repo';
   const atWorkerCap = activeWorkers.length >= project.limits.maxActiveWorkers;
   const atWorktreeCap = requiresWorktree && activeWorktrees.length >= project.limits.maxConcurrentWorktrees;
@@ -320,6 +381,7 @@ export async function dispatchProjectWorkUnit(
   }
 
   // Step 1: Persist durable outbox record BEFORE spawning worktrees/runtimes!
+  const snapshot = await resolveDispatchContext(store, project, node);
   const outboxDraft: ProjectOutboxRecord = {
     operation_id: operationId,
     idempotency_key: idem,
@@ -355,8 +417,9 @@ export async function dispatchProjectWorkUnit(
     approval_category: node.approval_category ?? null,
     required: node.required !== false,
     disposition: 'active',
-    context_snapshot_digest: input.contextSnapshotDigest ?? null,
-    context_revision: input.contextRevision ?? null,
+    context_snapshot_digest: snapshot.context_snapshot_digest,
+    context_refs: snapshot.included_refs,
+    context_revision: snapshot.context_revision,
     evidence: null,
     seen_result_ids: [],
     last_error: null,
@@ -366,6 +429,9 @@ export async function dispatchProjectWorkUnit(
   };
 
   const createdOutbox = await store.createProjectOutboxAtomic(outboxDraft);
+  if (createdOutbox.replayed) {
+    throw new ProjectOrchestrationError('DISPATCH_IN_PROGRESS', 'Another dispatcher claimed this operation. Retry with the same key.', 409);
+  }
   let outbox = createdOutbox.record;
 
   // Deterministic crash-recovery test seam: simulated crash right after durable outbox write, BEFORE side effects
@@ -387,7 +453,7 @@ export async function dispatchProjectWorkUnit(
       lobby_id: project.lobby_id,
       name: node.title.slice(0, 80),
       title: node.title.slice(0, 100),
-      goal: node.description.slice(0, 400),
+      goal: String(node.description ?? '').slice(0, 400),
       visibility: 'workspace',
       assigned_agents: [node.assignee_agent_id, ...(node.reviewer_agent_id ? [node.reviewer_agent_id] : [])],
       boss_mode: project.boss_agent_id ? 'inherit' : 'none',
@@ -403,7 +469,7 @@ export async function dispatchProjectWorkUnit(
       thread_depth: 1,
       linked_task_id: taskId,
       linked_work_unit_id: node.work_unit_id,
-      context_revision: input.contextRevision ?? null,
+      context_revision: snapshot.context_revision,
       provenance: { createdBy: input.actorId, createdVia: 'boss_delegation' },
     },
     lobby?.visibility,
@@ -520,7 +586,11 @@ export async function dispatchProjectWorkUnit(
     let runtimeSessionId: string | null = null;
     let runStatus: ProjectWorkUnitStatus = 'active';
     if (input.hooks?.dispatchRuntime) {
-      const run = await input.hooks.dispatchRuntime({ project, outbox, task, thread: childThread });
+      const run = await input.hooks.dispatchRuntime({
+        context: await resolveDispatchContext(store, project, outbox),
+        project, task, thread: childThread,
+        outbox: { ...outbox, worktree_branch: branch, worktree_path: wtPath, repo_sha: repoSha },
+      });
       runtimeSessionId = run.runtimeSessionId;
       if (run.status) runStatus = run.status;
     }
@@ -556,7 +626,13 @@ export async function dispatchProjectWorkUnit(
   return { outbox, task, childThread, replayed: false };
 }
 
-export async function reportProjectOutboxResult(
+export function reportProjectOutboxResult(
+  store: LobbyStore, project: ProjectRecord, input: Parameters<typeof reportProjectOutboxResultLocked>[2],
+) {
+  return withProjectMutation(store, project, (current) => reportProjectOutboxResultLocked(store, current, input));
+}
+
+async function reportProjectOutboxResultLocked(
   store: LobbyStore,
   project: ProjectRecord,
   input: {
@@ -603,26 +679,9 @@ export async function reportProjectOutboxResult(
   if (input.reviewVerdict !== undefined && !VALID_REVIEW_VERDICTS.has(input.reviewVerdict)) {
     throw new ProjectOrchestrationError('INVALID_REVIEW_VERDICT', `Invalid review_verdict "${String(input.reviewVerdict)}".`, 400);
   }
-  if (cur.blocked_by_request_id) {
-    throw new ProjectOrchestrationError(
-      'WORK_UNIT_BLOCKED',
-      `Work unit "${cur.work_unit_id}" is blocked awaiting approval request "${cur.blocked_by_request_id}".`,
-      409,
-    );
-  }
-  if (cur.status !== 'active' && cur.status !== 'in_review') {
-    throw new ProjectOrchestrationError(
-      'WORK_UNIT_NOT_REPORTABLE',
-      `Work unit "${cur.work_unit_id}" is "${cur.status}" and cannot accept execution reports.`,
-      409,
-    );
-  }
   const rid = String(input.resultId ?? '').trim();
   if (!rid) {
     throw new ProjectOrchestrationError('RESULT_ID_REQUIRED', 'Unique result_id is required to prevent duplicate handoffs.', 400);
-  }
-  if (cur.seen_result_ids.includes(rid)) {
-    return { outbox: cur, deduplicated: true, promotedOperationIds: [] };
   }
 
   // Enforce independent review separation on reviewer verdicts AND assignee binding on implementation reports (C1)
@@ -634,7 +693,7 @@ export async function reportProjectOutboxResult(
         403,
       );
     }
-    if (cur.reviewer_agent_id && input.actorAgentId !== cur.reviewer_agent_id) {
+    if (!cur.reviewer_agent_id || input.actorAgentId !== cur.reviewer_agent_id) {
       throw new ProjectOrchestrationError(
         'REVIEWER_MISMATCH',
         `Expected designated reviewer "${cur.reviewer_agent_id}", got "${input.actorAgentId}".`,
@@ -649,10 +708,35 @@ export async function reportProjectOutboxResult(
     );
   }
 
-  // Enforce verified evidence before transitioning to completed
+  if (cur.seen_result_ids.includes(rid)) {
+    return { outbox: cur, deduplicated: true, promotedOperationIds: [] };
+  }
+  if (cur.blocked_by_request_id) {
+    throw new ProjectOrchestrationError(
+      'WORK_UNIT_BLOCKED',
+      `Work unit "${cur.work_unit_id}" is blocked awaiting approval request "${cur.blocked_by_request_id}".`,
+      409,
+    );
+  }
+  if (cur.status !== 'active' && cur.status !== 'in_review') {
+    throw new ProjectOrchestrationError(
+      'WORK_UNIT_NOT_REPORTABLE',
+      `Work unit "${cur.work_unit_id}" is "${cur.status}" and cannot accept execution reports.`,
+      409,
+    );
+  }
+  if (project.status !== 'active') {
+    throw new ProjectOrchestrationError('PROJECT_NOT_ACTIVE', 'Resume the project before submitting a result.', 409);
+  }
+  if (input.reviewVerdict && projectReviewMismatch(cur, input)) {
+    throw new ProjectOrchestrationError('REVIEW_EVIDENCE_MISMATCH', 'Review the submitted evidence for the current assignment.', 409);
+  }
+  // A new implementation or artifact must not inherit an earlier approval or tests.
+  const prior = (input.outputDigest !== undefined && input.outputDigest !== cur.evidence?.output_digest)
+    || (input.commitSha !== undefined && input.commitSha !== cur.evidence?.commit_sha) ? null : cur.evidence;
   let targetStatus: ProjectWorkUnitStatus = input.status;
   if (targetStatus === 'completed') {
-    const digest = String(input.outputDigest ?? cur.evidence?.output_digest ?? '').trim();
+    const digest = String(input.outputDigest ?? prior?.output_digest ?? '').trim();
     if (!digest || !String(input.summary ?? '').trim()) {
       throw new ProjectOrchestrationError(
         'EVIDENCE_REQUIRED',
@@ -660,14 +744,14 @@ export async function reportProjectOutboxResult(
         409,
       );
     }
-    if (cur.deliverable_kind === 'code_repo' && (input.verifiedTestsPassed ?? cur.evidence?.verified_tests_passed) !== true) {
+    if (cur.deliverable_kind === 'code_repo' && (input.verifiedTestsPassed ?? prior?.verified_tests_passed) !== true) {
       throw new ProjectOrchestrationError(
         'VERIFIED_TESTS_REQUIRED',
         'Repository-mutating work units require verified_tests_passed=true evidence before completion.',
         409,
       );
     }
-    const verdict = input.reviewVerdict ?? cur.evidence?.review_verdict;
+    const verdict = input.reviewVerdict;
     if (cur.reviewer_agent_id && verdict !== 'approved') {
       // Transition honestly to in_review until the independent reviewer approves!
       targetStatus = 'in_review';
@@ -677,17 +761,17 @@ export async function reportProjectOutboxResult(
   const now = new Date().toISOString();
   const nextEvidence: ProjectWorkUnitEvidence = {
     result_id: rid,
-    summary: String(input.summary ?? cur.evidence?.summary ?? '').slice(0, 1000),
-    output_digest: String(input.outputDigest ?? cur.evidence?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
-    verified_tests_passed: input.verifiedTestsPassed ?? cur.evidence?.verified_tests_passed,
-    test_command: input.testCommand ?? cur.evidence?.test_command,
-    commit_sha: input.commitSha ?? cur.evidence?.commit_sha,
-    pr_url: input.prUrl ?? cur.evidence?.pr_url,
-    pr_state: input.prUrl ? 'open' : cur.evidence?.pr_state,
-    ci_status: input.ciStatus ?? cur.evidence?.ci_status,
-    artifact_refs: input.artifactRefs ?? cur.evidence?.artifact_refs,
-    reviewer_agent_id: input.reviewVerdict ? input.actorAgentId : cur.evidence?.reviewer_agent_id,
-    review_verdict: input.reviewVerdict ?? cur.evidence?.review_verdict,
+    summary: String(input.summary ?? prior?.summary ?? '').slice(0, 1000),
+    output_digest: String(input.outputDigest ?? prior?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
+    verified_tests_passed: input.verifiedTestsPassed ?? prior?.verified_tests_passed,
+    test_command: input.testCommand ?? prior?.test_command,
+    commit_sha: input.commitSha ?? prior?.commit_sha,
+    pr_url: input.prUrl ?? prior?.pr_url,
+    pr_state: input.prUrl ? 'open' : prior?.pr_state,
+    ci_status: input.ciStatus ?? prior?.ci_status,
+    artifact_refs: input.artifactRefs ?? prior?.artifact_refs,
+    reviewer_agent_id: input.reviewVerdict ? input.actorAgentId : undefined,
+    review_verdict: input.reviewVerdict,
     reported_at: now,
   };
 
@@ -755,14 +839,20 @@ export async function reportProjectOutboxResult(
   }
 
   // Promote newly ready downstream DAG / file-lease queued units
-  const promotedOperationIds = updated.status === 'completed'
-    ? await promoteReadyProjectOutboxUnits(store, project, input.hooks)
+  const promotedOperationIds = updated.status === 'completed' || updated.status === 'failed'
+    ? await promoteReadyProjectOutboxUnitsLocked(store, project, input.hooks)
     : [];
 
   return { outbox: updated, deduplicated: false, promotedOperationIds };
 }
 
-export async function promoteReadyProjectOutboxUnits(
+export function promoteReadyProjectOutboxUnits(
+  store: LobbyStore, project: ProjectRecord, hooks: Parameters<typeof promoteReadyProjectOutboxUnitsLocked>[2] = undefined,
+) {
+  return withProjectMutation(store, project, (current) => promoteReadyProjectOutboxUnitsLocked(store, current, hooks));
+}
+
+async function promoteReadyProjectOutboxUnitsLocked(
   store: LobbyStore,
   project: ProjectRecord,
   hooks?: ProjectDispatchHooks,
@@ -770,11 +860,10 @@ export async function promoteReadyProjectOutboxUnits(
   if (project.status !== 'active') return [];
   const all = await store.listProjectOutbox(project.lobby_id, project.project_id);
   const byUnit = new Map(all.map((o) => [o.work_unit_id, o]));
-  const active = all.filter((o) => o.status === 'active' || o.status === 'in_review');
   const promoted: string[] = [];
 
   for (const candidate of all) {
-    if (candidate.status !== 'queued' || candidate.blocked_by_request_id) continue;
+    if (candidate.status !== 'queued' || candidate.blocked_by_request_id || candidate.runtime_session_id) continue;
     const depsOk = candidate.depends_on.every((d) => byUnit.get(d)?.status === 'completed');
     if (!depsOk) continue;
 
@@ -835,10 +924,7 @@ export async function promoteReadyProjectOutboxUnits(
       continue;
     }
 
-    if (active.length >= project.limits.maxActiveWorkers) break;
-    if (candidate.requires_worktree && active.filter((a) => a.requires_worktree).length >= project.limits.maxConcurrentWorktrees) continue;
-    if (active.some((a) => pathsOverlapPrefix(a.target_paths, candidate.target_paths))) continue;
-
+    if (projectActivationBlock(project, candidate, [...byUnit.values()])) continue;
     let branch = candidate.worktree_branch;
     let wtPath = candidate.worktree_path;
     let repoSha = candidate.repo_sha;
@@ -856,14 +942,18 @@ export async function promoteReadyProjectOutboxUnits(
     }
     const existingTask = await store.getTask(project.lobby_id, candidate.task_id);
     const existingRoom = await store.getRoom(project.lobby_id, candidate.child_thread_id);
-    if (!runtimeSessionId && existingTask && existingRoom && hooks?.dispatchRuntime) {
+    let runStatus: 'active' | 'queued' = 'active';
+    if (!existingTask || !existingRoom) continue;
+    if (!runtimeSessionId && hooks?.dispatchRuntime) {
       const dispatched = await hooks.dispatchRuntime({
+        context: await resolveDispatchContext(store, project, candidate),
         project,
-        outbox: candidate,
+        outbox: { ...candidate, dependency_digests: depDigests, worktree_branch: branch, worktree_path: wtPath, repo_sha: repoSha },
         task: existingTask,
         thread: normalizeLobbyThread(existingRoom),
       });
       runtimeSessionId = dispatched.runtimeSessionId;
+      runStatus = dispatched.status ?? 'active';
     }
     const updated = await store.updateProjectOutboxCas(
       project.lobby_id,
@@ -872,7 +962,7 @@ export async function promoteReadyProjectOutboxUnits(
       candidate.assignment_revision,
       (cur) => ({
         ...cur,
-        status: 'active',
+        status: runStatus,
         blocked_reason: null,
         dependency_digests: depDigests,
         worktree_branch: branch,
@@ -883,17 +973,24 @@ export async function promoteReadyProjectOutboxUnits(
     );
     const task = await store.getTask(project.lobby_id, updated.task_id);
     if (task) {
-      const synced: LobbyTask = { ...task, status: 'in_progress', dag_state: 'running' };
+      const synced: LobbyTask = { ...task, status: mapOutboxToTaskStatus(updated.status), dag_state: updated.status === 'active' ? 'running' : task.dag_state };
       await store.upsertTask(synced);
       await hooks?.onTaskUpserted?.(project.lobby_id, synced);
     }
-    active.push(updated);
+    if (updated.status !== 'active') continue;
+    byUnit.set(updated.work_unit_id, updated);
     promoted.push(updated.operation_id);
   }
   return promoted;
 }
 
-export async function controlProjectOutboxUnit(
+export function controlProjectOutboxUnit(
+  store: LobbyStore, project: ProjectRecord, input: Parameters<typeof controlProjectOutboxUnitLocked>[2],
+) {
+  return withProjectMutation(store, project, (current) => controlProjectOutboxUnitLocked(store, current, input));
+}
+
+async function controlProjectOutboxUnitLocked(
   store: LobbyStore,
   project: ProjectRecord,
   input: {
@@ -918,12 +1015,20 @@ export async function controlProjectOutboxUnit(
   if (!cur) {
     throw new ProjectOrchestrationError('OUTBOX_NOT_FOUND', `Outbox operation "${input.operationId}" not found.`, 404);
   }
-  if ((input.action === 'reassign' || input.action === 'resume') && (cur.status === 'completed' || cur.status === 'cancelled')) {
+  if (cur.status === 'completed' || (cur.status === 'cancelled' && input.action !== 'skip_disposition')) {
     throw new ProjectOrchestrationError('WORK_UNIT_TERMINAL', `Cannot ${input.action} terminal work unit "${cur.work_unit_id}" (${cur.status}).`, 409);
   }
 
+  if ((input.action === 'resume' || input.action === 'reassign') && project.status !== 'active') {
+    throw new ProjectOrchestrationError('PROJECT_NOT_ACTIVE', 'Resume the project before restarting a work unit.', 409);
+  }
   if (input.action === 'reassign') {
     const nextAgent = String(input.nextAssigneeAgentId ?? '').trim();
+    if (cur.requires_human_approval && (nextAgent !== cur.assignee_agent_id
+        || (input.nextBillingMode ?? cur.billing_mode) !== cur.billing_mode
+        || (input.nextProviderProfile ?? cur.provider_profile) !== cur.provider_profile)) {
+      throw new ProjectOrchestrationError('APPROVAL_SCOPE_CHANGED', 'Cancel and resubmit this operation for approval of the new scope.', 409);
+    }
     if (!nextAgent || !project.selected_roster_ids.includes(nextAgent)) {
       throw new ProjectOrchestrationError(
         'AGENT_NOT_IN_PROJECT_ROSTER',
@@ -953,9 +1058,18 @@ export async function controlProjectOutboxUnit(
   const nextAttempt = `att_${randomUUID().slice(0, 8)}`;
 
   const allProjOutbox = await store.listProjectOutbox(project.lobby_id, project.project_id);
-  const byUnitCtrl = new Map(allProjOutbox.map((o) => [o.work_unit_id, o]));
-  const depsMetCtrl = cur.depends_on.every((d) => byUnitCtrl.get(d)?.status === 'completed');
-
+  const cancelling = input.action === 'cancel' || input.action === 'skip_disposition';
+  const retrying = input.action === 'resume' || input.action === 'reassign';
+  const candidate = input.action === 'reassign' ? { ...cur, assignee_agent_id: input.nextAssigneeAgentId!.trim() } : cur;
+  const waitReason = projectActivationBlock(project, candidate, allProjOutbox);
+  const preservedReason = cur.blocked_by_request_id ? `awaiting_human_approval:${cur.approval_category || 'scope_change'}` : waitReason;
+  const preservedStatus: ProjectWorkUnitStatus = cur.blocked_by_request_id ? 'blocked' : waitReason ? 'queued' : 'active';
+  if (retrying && cur.requires_human_approval && !cur.blocked_by_request_id && !waitReason) {
+    throw new ProjectOrchestrationError('FRESH_APPROVAL_REQUIRED', 'Submit a new operation to obtain fresh approval for another attempt.', 409);
+  }
+  if (retrying && (!(await store.getTask(project.lobby_id, cur.task_id)) || !(await store.getRoom(project.lobby_id, cur.child_thread_id)))) {
+    throw new ProjectOrchestrationError('DISPATCH_INCOMPLETE', 'Cancel the incomplete assignment and create a fresh work unit.', 409);
+  }
   const updated = await store.updateProjectOutboxCas(
     project.lobby_id,
     project.project_id,
@@ -963,21 +1077,16 @@ export async function controlProjectOutboxUnit(
     input.expectedAssignmentRevision,
     (rec) => {
       const bumpedRev = rec.assignment_revision + 1;
-      // C2 Path C: Never bypass blocked_by_request_id or unmet dependencies via reassign or resume!
-      const preservedStatus: ProjectWorkUnitStatus = rec.blocked_by_request_id
-        ? 'blocked'
-        : !depsMetCtrl
-          ? 'queued'
-          : 'active';
-      const preservedReason = rec.blocked_by_request_id
-        ? rec.blocked_reason
-        : !depsMetCtrl
-          ? 'waiting_on_dependencies'
-          : null;
+      const next = {
+        ...rec,
+        runtime_session_id: null,
+        ...(retrying ? { evidence: null, completed_at: null } : {}),
+        ...(cancelling ? { blocked_by_request_id: null } : {}),
+      };
       if (input.action === 'reassign') {
         return {
-          ...rec,
-          assignee_agent_id: input.nextAssigneeAgentId!,
+          ...next,
+          assignee_agent_id: input.nextAssigneeAgentId!.trim(),
           billing_mode: input.nextBillingMode ?? rec.billing_mode,
           provider_profile: input.nextProviderProfile ?? rec.provider_profile,
           assignment_revision: bumpedRev,
@@ -990,7 +1099,7 @@ export async function controlProjectOutboxUnit(
       }
       if (input.action === 'cancel') {
         return {
-          ...rec,
+          ...next,
           assignment_revision: bumpedRev,
           lease_token: nextLease,
           status: 'cancelled',
@@ -999,7 +1108,7 @@ export async function controlProjectOutboxUnit(
       }
       if (input.action === 'pause' || input.action === 'quota_exhausted') {
         return {
-          ...rec,
+          ...next,
           assignment_revision: bumpedRev,
           lease_token: nextLease,
           status: 'blocked',
@@ -1009,7 +1118,7 @@ export async function controlProjectOutboxUnit(
       }
       if (input.action === 'skip_disposition') {
         return {
-          ...rec,
+          ...next,
           assignment_revision: bumpedRev,
           lease_token: nextLease,
           disposition: 'explicitly_skipped',
@@ -1019,7 +1128,7 @@ export async function controlProjectOutboxUnit(
       }
       // resume
       return {
-        ...rec,
+        ...next,
         assignment_revision: bumpedRev,
         attempt_id: nextAttempt,
         lease_token: nextLease,
@@ -1029,6 +1138,18 @@ export async function controlProjectOutboxUnit(
     },
   );
 
+  if (cancelling && cur.blocked_by_request_id) {
+    await store.updateLobbyRequest(project.lobby_id, cur.blocked_by_request_id, {
+      status: 'rejected', decision_notes: 'Operation cancelled.', decided_at: new Date().toISOString(),
+    });
+  }
+
+  if (input.action === 'reassign' && updated.assignee_agent_id !== cur.assignee_agent_id) {
+    const child = await store.getRoom(project.lobby_id, updated.child_thread_id);
+    if (child) await store.upsertRoom({
+      ...child, assigned_agents: [updated.assignee_agent_id, ...(updated.reviewer_agent_id ? [updated.reviewer_agent_id] : [])],
+    });
+  }
   // Sync canonical LobbyTask while preserving exact task_id
   const task = await store.getTask(project.lobby_id, updated.task_id);
   if (task) {
@@ -1040,10 +1161,19 @@ export async function controlProjectOutboxUnit(
     await store.upsertTask(synced);
     await input.hooks?.onTaskUpserted?.(project.lobby_id, synced);
   }
+  if (project.status === 'active' && (updated.status === 'cancelled' || updated.status === 'blocked')) {
+    await promoteReadyProjectOutboxUnitsLocked(store, project, input.hooks);
+  }
   return updated;
 }
 
-export async function triageScopedProjectRequest(
+export function triageScopedProjectRequest(
+  store: LobbyStore, project: ProjectRecord, input: Parameters<typeof triageScopedProjectRequestLocked>[2],
+) {
+  return withProjectMutation(store, project, (current) => triageScopedProjectRequestLocked(store, current, input));
+}
+
+async function triageScopedProjectRequestLocked(
   store: LobbyStore,
   project: ProjectRecord,
   input: {
@@ -1083,10 +1213,21 @@ export async function triageScopedProjectRequest(
   if (!reqItem || reqItem.project_id !== project.project_id) {
     throw new ProjectOrchestrationError('SCOPE_TUPLE_MISMATCH', `Request "${input.requestId}" does not belong to project "${project.project_id}".`, 404);
   }
-  if (reqItem.status !== 'pending' && reqItem.status !== 'quorum_pending') {
+  if (reqItem.status !== 'pending' && reqItem.status !== 'deferred' && reqItem.status !== 'quorum_pending') {
     throw new ProjectOrchestrationError('REQUEST_ALREADY_DECIDED', `Request "${input.requestId}" is already ${reqItem.status}.`, 409);
   }
 
+  const linkedOpId = typeof reqItem.context?.operation_id === 'string' ? reqItem.context.operation_id : null;
+  if (linkedOpId && input.decision === 'approved') {
+    const op = await store.getProjectOutbox(project.lobby_id, project.project_id, linkedOpId);
+    if (!op || op.status !== 'blocked' || op.blocked_by_request_id !== reqItem.request_id
+        || op.task_id !== reqItem.context?.task_id || op.assignee_agent_id !== reqItem.agent_id
+        || op.child_thread_id !== reqItem.child_thread_id || !op.blocked_reason?.startsWith('awaiting_human_approval:')) {
+      throw new ProjectOrchestrationError('REQUEST_OPERATION_STALE', 'Operation no longer awaits this approval.', 409);
+    }
+    const reason = projectActivationBlock(project, op, await store.listProjectOutbox(project.lobby_id, project.project_id));
+    if (reason) throw new ProjectOrchestrationError('WORK_UNIT_BLOCKED', reason, 409);
+  }
   const humanOnly = isHumanOnlyProjectCategory(reqItem.category);
   if (humanOnly && input.actorKind !== 'human') {
     throw new ProjectOrchestrationError(
@@ -1155,7 +1296,6 @@ export async function triageScopedProjectRequest(
 
   // Resume ONLY the exact blocked operation strictly once on approval
   let resumedOperationId: string | null = null;
-  const linkedOpId = typeof reqItem.context?.operation_id === 'string' ? reqItem.context.operation_id : null;
   if (linkedOpId) {
     const outbox = await store.getProjectOutbox(project.lobby_id, project.project_id, linkedOpId);
     if (outbox && outbox.blocked_by_request_id === reqItem.request_id) {
@@ -1208,7 +1348,13 @@ export async function triageScopedProjectRequest(
   return { request: updatedReq, resumedOperationId };
 }
 
-export async function reconcileProjectOutboxState(
+export function reconcileProjectOutboxState(
+  store: LobbyStore, project: ProjectRecord, input: Parameters<typeof reconcileProjectOutboxStateLocked>[2] = {},
+) {
+  return withProjectMutation(store, project, (current) => reconcileProjectOutboxStateLocked(store, current, input));
+}
+
+async function reconcileProjectOutboxStateLocked(
   store: LobbyStore,
   project: ProjectRecord,
   input: {
@@ -1229,7 +1375,8 @@ export async function reconcileProjectOutboxState(
   for (const rec of all) {
     // 1. Detect orphaned pre-side-effect crash (outbox exists, child thread missing)
     const childRoom = await store.getRoom(project.lobby_id, rec.child_thread_id);
-    if (!childRoom && rec.status !== 'cancelled' && rec.status !== 'completed') {
+    if ((!childRoom || !(await store.getTask(project.lobby_id, rec.task_id)))
+        && rec.status !== 'cancelled' && rec.status !== 'completed' && rec.blocked_reason !== 'reconciled_pre_side_effect_crash') {
       await store.updateProjectOutboxCas(
         project.lobby_id,
         project.project_id,
@@ -1241,7 +1388,7 @@ export async function reconcileProjectOutboxState(
           lease_token: `lease_${randomUUID().replace(/-/g, '')}`,
           status: 'blocked',
           blocked_reason: 'reconciled_pre_side_effect_crash',
-          last_error: 'Recovered durable outbox entry whose child thread was not created before crash; safe to retry or cancel.',
+          last_error: 'Recovered incomplete dispatch. Cancel the operation and create a new work unit.',
         }),
       );
       reconciledOrphans.push(rec.operation_id);
@@ -1250,7 +1397,7 @@ export async function reconcileProjectOutboxState(
 
     // 2. Detect lost runtime session after daemon restart
     if (
-      rec.status === 'active' &&
+      (rec.status === 'active' || rec.status === 'queued') &&
       rec.runtime_session_id &&
       input.activeRuntimeSessionIds &&
       !input.activeRuntimeSessionIds.has(rec.runtime_session_id)
@@ -1265,8 +1412,9 @@ export async function reconcileProjectOutboxState(
           assignment_revision: cur.assignment_revision + 1,
           lease_token: `lease_${randomUUID().replace(/-/g, '')}`,
           runtime_session_id: null,
-          status: 'queued',
+          status: 'blocked',
           blocked_reason: 'reconciled_after_restart',
+          evidence: null,
         }),
       );
       reconciledOrphans.push(rec.operation_id);
@@ -1275,10 +1423,12 @@ export async function reconcileProjectOutboxState(
 
     // 3. Detect external PR / CI state drift
     const prUrl = rec.evidence?.pr_url;
-    if (prUrl && input.externalPrStates?.[prUrl]) {
+    if (rec.status !== 'cancelled' && prUrl && input.externalPrStates?.[prUrl]) {
       const ext = input.externalPrStates[prUrl]!;
       const shaChanged = Boolean(ext.headSha && rec.evidence?.commit_sha && ext.headSha !== rec.evidence.commit_sha);
-      if (shaChanged || ext.state !== rec.evidence?.pr_state || (ext.ciStatus && ext.ciStatus !== rec.evidence?.ci_status)) {
+      if ((shaChanged && rec.evidence?.pr_state !== 'drift_detected')
+          || (!shaChanged && ext.state !== rec.evidence?.pr_state && rec.evidence?.pr_state !== 'drift_detected')
+          || (ext.ciStatus && ext.ciStatus !== rec.evidence?.ci_status)) {
         await store.updateProjectOutboxCas(
           project.lobby_id,
           project.project_id,
@@ -1290,7 +1440,7 @@ export async function reconcileProjectOutboxState(
             evidence: cur.evidence
               ? {
                   ...cur.evidence,
-                  pr_state: shaChanged ? 'drift_detected' : ext.state,
+                  pr_state: shaChanged || cur.evidence.pr_state === 'drift_detected' ? 'drift_detected' : ext.state,
                   ci_status: ext.ciStatus ?? cur.evidence.ci_status,
                 }
               : cur.evidence,
@@ -1302,7 +1452,7 @@ export async function reconcileProjectOutboxState(
     }
   }
 
-  const promotedOperationIds = await promoteReadyProjectOutboxUnits(store, project, input.hooks);
+  const promotedOperationIds = await promoteReadyProjectOutboxUnitsLocked(store, project, input.hooks);
   return {
     scanned: all.length,
     reconciledOrphans,

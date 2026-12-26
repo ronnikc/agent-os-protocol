@@ -450,7 +450,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       if (threadsMode === 'projects') {
         const q = threadCtx.projectSearch ? `&q=${encodeURIComponent(threadCtx.projectSearch)}` : '';
         const [projRes, agents] = await Promise.all([
-          softGet(get, base + 'projects?limit=50' + q, { projects: [] }),
+          get(base + 'projects?limit=50' + q),
           load('roster', 'agents'),
         ]);
         const projects = Array.isArray(projRes?.projects) ? projRes.projects : [];
@@ -461,16 +461,19 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         const activeProject = projects.find((p) => p.project_id === activeProjectId) || null;
         const [boardRes, rootMsgRes, ctxRes, forgeRes] = await Promise.all([
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/board', null)
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/board')
             : null,
           activeProject?.root_thread_id && !activeProject?.redacted
-            ? softGet(get, base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100', { messages: [] })
+            ? get(base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100')
             : { messages: [] },
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?limit=50', { items: [], snapshot: null })
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?limit=50')
             : { items: [], snapshot: null },
           activeProjectId && !activeProject?.redacted
-            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants', { grants: [], manifests: [], default_capture_enabled: false })
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants').catch((err) => {
+                if (err?.status === 403) return null;
+                throw err;
+              })
             : { grants: [], manifests: [], default_capture_enabled: false },
         ]);
         return {
@@ -2501,7 +2504,10 @@ export async function initHostedRolePanelShell(readSession) {
               { dataset_id: dsId, export_grant_id: gr?.grant?.grant_id },
               'POST',
             );
-            const blob = new Blob([JSON.stringify(exp, null, 2)], { type: 'application/json' });
+            const bytes = new TextEncoder().encode(exp?.archive_json);
+            const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (n) => n.toString(16).padStart(2, '0')).join('');
+            if (!exp?.archive_json || digest !== exp.archive_digest) throw new Error('Archive integrity check failed. Export cancelled.');
+            const blob = new Blob([bytes], { type: 'application/json' });
             const u = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = u;

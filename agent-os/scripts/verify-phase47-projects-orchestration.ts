@@ -32,6 +32,8 @@ import {
   DesktopProjectStore,
   ThreadWorkbenchManager,
   computeProjectApprovalTermsDigest,
+  evaluateProjectCompletionReadiness,
+  pathsOverlapPrefix,
   selectQualifiedRosterAgent,
   signDecisionReceiptEd25519,
   validateProjectPlanDag,
@@ -250,6 +252,13 @@ async function main(): Promise<void> {
     );
     assert.equal(overBudget.ok, false);
     assert.equal(overBudget.code, 'BUDGET_CAP_EXCEEDED');
+    assert.equal(pathsOverlapPrefix(['./src//draft.ts'], ['src']), true);
+    assert.equal(pathsOverlapPrefix(['docs/../src'], ['src/file.ts']), true);
+    assert.equal(pathsOverlapPrefix(['.'], ['src/file.ts']), true);
+    assert.equal(pathsOverlapPrefix(['src-old'], ['src']), false);
+    assert.equal(evaluateProjectCompletionReadiness({
+      outboxRecords: [], pendingRequestIds: [], planNodes: validNodes,
+    }).ready, false, 'A plan with undispatched required work cannot complete');
   });
 
   // ── 2–6. Live Hosted Server + SQLite Restart + 5 MCP Tools + Receipts + Two-Project Exercise ──
@@ -291,6 +300,13 @@ async function main(): Promise<void> {
       role: 'owner',
       status: 'active',
     });
+    for (const id of ['boss-alpha', 'backend-eng', 'docs-writer', 'sec-reviewer']) {
+      await store.addAgent(lobbyId, {
+        agent_id: id, display_name: id, role: id === 'boss-alpha' ? 'boss_agent' : 'agent',
+        participant_type: 'cli_agent', status: 'idle', current_work: '', agent_role: id,
+        is_boss: id === 'boss-alpha', registered_at: now, last_seen: now,
+      });
+    }
     const ownerToken = issueSessionToken(ownerDid, lobbyId);
 
     let projectAId = '';
@@ -580,6 +596,16 @@ async function main(): Promise<void> {
       assert.equal(selfComplete.status, 403);
       assert.equal(selfComplete.body.code, 'SELF_REVIEW_FORBIDDEN');
 
+      const reviewPath = `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`;
+      const tryReview = (id: string, digest?: string) => httpJson(baseUrl, reviewPath, {
+        method: 'POST', token: ownerToken,
+        body: {
+          assignment_revision: opCodeRev, lease_token: opCodeLease, actor_agent_id: 'sec-reviewer',
+          status: 'completed', result_id: id, summary: 'Independent review', review_verdict: 'approved',
+          verified_tests_passed: true, output_digest: digest,
+        },
+      });
+      assert.equal((await tryReview('early', '1'.repeat(64))).body.code, 'REVIEW_EVIDENCE_MISMATCH');
       const toReview = await httpJson(
         baseUrl,
         `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${opCodeId}/report`,
@@ -601,6 +627,7 @@ async function main(): Promise<void> {
       );
       assert.equal(toReview.status, 200);
       assert.equal(toReview.body.outbox.status, 'in_review');
+      assert.equal((await tryReview('other-output', '2'.repeat(64))).body.code, 'REVIEW_EVIDENCE_MISMATCH');
 
       const dupRes = await httpJson(
         baseUrl,
@@ -641,6 +668,10 @@ async function main(): Promise<void> {
       );
       assert.equal(approved.status, 200);
       assert.equal(approved.body.outbox.status, 'completed');
+      const replay = await tryReview('res-code-1-approved');
+      assert.equal(replay.status, 200);
+      assert.equal(replay.body.deduplicated, true);
+      assert.deepEqual(replay.body.promoted_operation_ids, []);
       assert.ok(
         approved.body.promoted_operation_ids.includes(opDependentId),
         'Completing upstream unit & releasing src/auth.ts lease must promote dependent unit-code-2',
@@ -879,6 +910,12 @@ async function main(): Promise<void> {
       await assertStillBlocked();
 
       // (b4) C2 Path C: Reassigning a blocked unit preserves status='blocked' (never activates without receipt!)
+      const changedScope = await httpJson(
+        baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${blockedOpId}/control`,
+        { method: 'POST', token: ownerToken, body: { action: 'reassign',
+          expected_assignment_revision: blockedDisp.body.outbox.assignment_revision, next_assignee_agent_id: 'docs-writer' } },
+      );
+      assert.equal(changedScope.body.code, 'APPROVAL_SCOPE_CHANGED');
       const reassignBlocked = await httpJson(
         baseUrl,
         `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/outbox/${blockedOpId}/control`,
@@ -1185,6 +1222,14 @@ async function main(): Promise<void> {
       isOperatorBrowserRequest: () => true,
     };
 
+    // Exercise the production Desktop draft path with a deterministic local runner, no network or model downloads.
+    let releaseDraft!: () => void;
+    const draftGate = new Promise<void>((resolve) => { releaseDraft = resolve; });
+    let draftRuns = 0;
+    const draftContent = 'Synthetic local draft for independent review.';
+    writeFileSync(join(stateDir, 'desktop-agents.json'), JSON.stringify([
+      { id: 'docs-writer', modelBinding: 'fixture', purpose: 'Write the assigned text.' },
+    ]));
     const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const ctx: PanelRouteContext = {
@@ -1211,6 +1256,21 @@ async function main(): Promise<void> {
         manager,
         publisher,
         projectStore,
+        projectDraftRuntime: {
+          stateDir,
+          execution: {
+            boundGeneration: (id) => id === 'docs-writer' ? 'fixture-runner' : undefined,
+            resolveRunner: async () => ({
+              candidate: { candidateRevision: 'fixture-runner', model: 'fixture' },
+              execute: async (prompt) => {
+                draftRuns += 1;
+                assert.match(prompt, /No tools, files, network actions or spending/);
+                await draftGate;
+                return { content: draftContent };
+              },
+            }),
+          },
+        },
         mcpGatewayStateDir: stateDir,
         getSurface: () => 'local',
         getActiveWorkspaceDir: () => repoDir,
@@ -1350,6 +1410,7 @@ async function main(): Promise<void> {
       assert.equal(reviewCode.body.outbox.status, 'completed');
 
       const opDocs = docsDisp.body.outbox;
+      assert.equal(opDocs.runtime_session_id, null, 'Manual assignment is not a local run');
       const doneDocs = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/outbox/${opDocs.operation_id}/report`, {
         method: 'POST',
         body: {
@@ -1363,6 +1424,14 @@ async function main(): Promise<void> {
         },
       });
       assert.equal(doneDocs.status, 200);
+
+      const replay = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/outbox/${opDocs.operation_id}/report`, {
+        method: 'POST', body: {
+          assignment_revision: opDocs.assignment_revision, lease_token: opDocs.lease_token,
+          actor_agent_id: 'docs-writer', status: 'completed', result_id: 'desk-docs-done', summary: 'Summary written',
+        },
+      });
+      assert.equal(replay.body.deduplicated, true);
 
       const compP1 = await httpJson(deskUrl, `/api/workbench/projects/${p1Id}/lifecycle`, {
         method: 'POST',
@@ -1406,6 +1475,13 @@ async function main(): Promise<void> {
       });
       assert.equal(bossBlocked.status, 403);
 
+      const deferred = await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/requests/${dReq.request_id}/triage`, {
+        method: 'POST', body: { actor_kind: 'human', decision: 'deferred' },
+      });
+      assert.equal(deferred.body.request.status, 'deferred');
+      assert.deepEqual((await httpJson(deskUrl, `/api/workbench/projects/${p2Id}/board`)).body.completionReadiness.blocking_requests,
+        [dReq.request_id]);
+
       const deskReceipt = signDecisionReceiptEd25519(
         {
           version: 1,
@@ -1425,6 +1501,70 @@ async function main(): Promise<void> {
       });
       assert.equal(deskApproved.status, 200);
       assert.equal(deskApproved.body.resumedOperationId, p2Blocked.body.outbox.operation_id);
+
+      const projectPath = `/api/workbench/projects/${p2Id}`;
+      const startPath = `${projectPath}/outbox/${deskApproved.body.resumedOperationId}`;
+      const pending = (await httpJson(deskUrl, `${projectPath}/board`)).body.outbox[0];
+      const startBody = { confirmed: true, expected_assignment_revision: pending.assignment_revision };
+      assert.equal((await httpJson(deskUrl, `${startPath}/start`, { method: 'POST', body: {} })).status, 400);
+      const started = await httpJson(deskUrl, `${startPath}/start`, { method: 'POST', body: startBody });
+      assert.equal(started.status, 202, JSON.stringify(started.body));
+      assert.ok(started.body.outbox.runtime_session_id);
+      assert.equal('lease_token' in started.body.outbox, false);
+      assert.equal((await httpJson(deskUrl, `${startPath}/start`, { method: 'POST', body: startBody })).status, 409);
+      releaseDraft();
+      for (let i = 0; i < 100 && !manager.getThread(pending.child_thread_id)?.messages.length; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(draftRuns, 1);
+      assert.equal(manager.getThread(pending.child_thread_id)?.messages.at(-1)?.content, draftContent);
+      const draft = (await httpJson(deskUrl, `${projectPath}/board`)).body.outbox[0];
+      assert.equal(draft.status, 'in_review');
+      assert.equal(draft.evidence.output_digest, createHash('sha256').update(draftContent).digest('hex'));
+      const accept = (digest: string) => httpJson(deskUrl, `${startPath}/accept`, {
+        method: 'POST', body: { confirmed: true, expected_assignment_revision: draft.assignment_revision, output_digest: digest },
+      });
+      assert.equal((await accept('wrong-output')).status, 409);
+      assert.equal((await accept(draft.evidence.output_digest)).body.outbox.status, 'completed');
+
+      const isolated = (name: string, paths: string[], flags: Record<string, any> = {}) =>
+        httpJson(deskUrl, `${projectPath}/dispatch`, {
+          method: 'POST', body: { idempotency_key: name, node: {
+            title: name, work_unit_id: name, description: name, deliverable_kind: 'code_repo',
+            assignee_agent_id: 'docs-writer', depends_on: [], acceptance_checks: ['test'],
+            target_paths: paths, local_only: true, ...flags,
+          } },
+        });
+      const one = await isolated('leased-folder', ['src']);
+      const two = await isolated('queued-file', ['./src/mod.ts']);
+      assert.equal(one.status, 201);
+      assert.equal(two.body.outbox.status, 'queued');
+      assert.equal(two.body.outbox.worktree_path, null);
+      const resume = await httpJson(deskUrl, `${projectPath}/outbox/${two.body.outbox.operation_id}/control`, {
+        method: 'POST', body: { action: 'resume', expected_assignment_revision: two.body.outbox.assignment_revision },
+      });
+      assert.equal(resume.body.outbox.status, 'queued', 'Explicit resume must respect an overlapping file lease');
+      const closeFirst = await httpJson(deskUrl, `${projectPath}/outbox/${one.body.outbox.operation_id}/report`, {
+        method: 'POST', body: {
+          assignment_revision: one.body.outbox.assignment_revision, lease_token: one.body.outbox.lease_token,
+          actor_agent_id: 'docs-writer', status: 'failed', result_id: 'worker-failed', summary: 'Fixture failed',
+        },
+      });
+      assert.equal(closeFirst.status, 200);
+      const promoted = manager.getThread(two.body.outbox.child_thread_id)!;
+      assert.equal(promoted.workspaceMode, 'dedicated');
+      assert.notEqual(promoted.worktreePath, repoDir);
+      assert.ok(existsSync(promoted.worktreePath));
+
+      const gated = await isolated('cancelled-gate', ['tool'], { requires_human_approval: true, approval_category: 'scope_change' });
+      const cancelled = await httpJson(deskUrl, `${projectPath}/outbox/${gated.body.outbox.operation_id}/control`, {
+        method: 'POST', body: { action: 'cancel', expected_assignment_revision: gated.body.outbox.assignment_revision },
+      });
+      assert.equal(cancelled.body.outbox.blocked_by_request_id, null);
+      const cancelledDecision = await httpJson(deskUrl, `${projectPath}/requests/${gated.body.blockingRequest.request_id}/triage`, {
+        method: 'POST', body: { actor_kind: 'human', decision: 'approved' },
+      });
+      assert.equal(cancelledDecision.body.code, 'REQUEST_ALREADY_DECIDED');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
