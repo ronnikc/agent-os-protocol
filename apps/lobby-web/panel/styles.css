@@ -1238,6 +1238,93 @@ body.p39-role-panel {
   white-space: nowrap;
 }
 
+/* ── Phase 47 Projects Workspace Layout & Cards ── */
+.p47-projects-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.p47-projects-layout .p43-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.p47-projects-layout .p43-search-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.p47-projects-layout .p43-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
+.p47-projects-layout .p43-thread-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.p47-projects-layout .p43-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p47-projects-layout .p43-msg-feed,
+.p47-outbox-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p47-projects-layout .p43-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(49, 69, 96, 0.5);
+}
+
+.p47-projects-layout .p43-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.p47-outbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p47-req-actions {
+  margin-top: 8px;
+}
+
+.p39-form-err {
+  color: #ff8e8e;
+  font-size: 12.5px;
+  min-height: 1em;
+}
+
+.p39-note {
+  font-size: 13px;
+  color: var(--p41-grey);
+}
+
 /* ── Responsive Breakpoints ── */
 @media (max-width: 1180px) {
   .p43-kanban-grid {
@@ -1247,7 +1334,8 @@ body.p39-role-panel {
 
 @media (max-width: 980px) {
   .p43-kanban-grid,
-  .p43-files-split {
+  .p43-files-split,
+  .p47-projects-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 

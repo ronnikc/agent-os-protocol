@@ -47,6 +47,27 @@ import {
   type ThreadBossMode,
   type ThreadTeamPresetProvenance,
 } from './lobby-protocol.js';
+import type { DecisionReceipt } from './decision-receipts.js';
+import {
+  VALID_DELIVERABLE_KINDS,
+  VALID_OUTBOX_CONTROL_ACTIONS,
+  VALID_OUTBOX_REPORT_STATUSES,
+  VALID_PROJECT_DECISIONS,
+  VALID_REVIEW_VERDICTS,
+  assertNoSilentBillingSwitch,
+  computeProjectApprovalTermsDigest,
+  evaluateProjectCompletionReadiness,
+  isHumanOnlyProjectCategory,
+  pathsOverlapPrefix,
+  redactOutboxForBoard,
+  validateProjectPlanDag,
+  verifyProjectScopedDecisionReceipt,
+  type ProjectOutboxRecord,
+  type ProjectPlanNode,
+  type ProjectPlanSpec,
+  type ProjectWorkUnitEvidence,
+  type ProjectWorkUnitStatus,
+} from './project-orchestration.js';
 import type { ThreadWorkbenchManager, WorkbenchThread } from './thread-workbench.js';
 
 export const DESKTOP_PROJECT_STORE_SCHEMA_VERSION = 3 as const;
@@ -63,10 +84,38 @@ export class DesktopProjectError extends Error {
   }
 }
 
+export interface DesktopProjectRequestRecord {
+  request_id: string;
+  project_id: string;
+  lobby_id: string;
+  root_thread_id: string;
+  child_thread_id?: string | null;
+  task_id?: string;
+  operation_id?: string;
+  operation_digest?: string;
+  project_revision?: number;
+  agent_id: string;
+  category: string;
+  title: string;
+  description: string;
+  status: 'pending' | 'approved' | 'rejected' | 'deferred';
+  terms_digest: string;
+  decided_by?: string;
+  decided_at?: string;
+  decision_notes?: string;
+  decision_receipt?: DecisionReceipt | null;
+  created_at: string;
+  updated_at: string;
+}
+
 interface DesktopProjectStoreFile {
   schemaVersion: number;
   projects: ProjectRecord[];
   idempotencyKeys: Record<string, { projectId: string; createdAt: string }>;
+  plans?: ProjectPlanSpec[];
+  outbox?: ProjectOutboxRecord[];
+  requests?: DesktopProjectRequestRecord[];
+  consumedReceiptDigests?: string[];
 }
 
 export interface CreateDesktopProjectInput {
@@ -135,6 +184,10 @@ export class DesktopProjectStore {
   private readonly lockFile: string | undefined;
   private projects = new Map<string, ProjectRecord>();
   private idempotencyKeys = new Map<string, { projectId: string; createdAt: string }>();
+  private plans = new Map<string, ProjectPlanSpec>();
+  private outbox = new Map<string, ProjectOutboxRecord>();
+  private requests = new Map<string, DesktopProjectRequestRecord>();
+  private consumedReceiptDigests = new Set<string>();
   private lastBackupPath: string | null = null;
 
   constructor(options: { stateFile?: string } = {}) {
@@ -223,6 +276,30 @@ export class DesktopProjectStore {
         }
       }
     }
+    this.plans.clear();
+    if (Array.isArray(parsed.plans)) {
+      for (const p of parsed.plans) {
+        if (p && typeof p.project_id === 'string') this.plans.set(p.project_id, structuredClone(p));
+      }
+    }
+    this.outbox.clear();
+    if (Array.isArray(parsed.outbox)) {
+      for (const o of parsed.outbox) {
+        if (o && typeof o.operation_id === 'string') this.outbox.set(o.operation_id, structuredClone(o));
+      }
+    }
+    this.requests.clear();
+    if (Array.isArray(parsed.requests)) {
+      for (const r of parsed.requests) {
+        if (r && typeof r.request_id === 'string') this.requests.set(r.request_id, structuredClone(r));
+      }
+    }
+    this.consumedReceiptDigests.clear();
+    if (Array.isArray(parsed.consumedReceiptDigests)) {
+      for (const d of parsed.consumedReceiptDigests) {
+        if (typeof d === 'string' && d) this.consumedReceiptDigests.add(d);
+      }
+    }
   }
 
   private loadAndMigrateFromDisk(): void {
@@ -249,6 +326,10 @@ export class DesktopProjectStore {
       schemaVersion: DESKTOP_PROJECT_STORE_SCHEMA_VERSION,
       projects: [...this.projects.values()],
       idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),
+      plans: [...this.plans.values()],
+      outbox: [...this.outbox.values()],
+      requests: [...this.requests.values()],
+      consumedReceiptDigests: [...this.consumedReceiptDigests],
     };
     const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
     const fd = openSync(tmp, 'w', 0o600);
@@ -569,6 +650,24 @@ export class DesktopProjectStore {
       }
       if (existing.status === 'archived' && action !== 'archive') {
         throw new DesktopProjectError('PROJECT_ARCHIVED', `Archived project "${projectId}" cannot transition via "${action}".`, 409);
+      }
+      if (action === 'complete') {
+        const projOutbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+        const pendingReqs = [...this.requests.values()]
+          .filter((r) => r.project_id === projectId && r.lobby_id === lobbyId && r.status === 'pending')
+          .map((r) => r.request_id);
+        const readiness = evaluateProjectCompletionReadiness({
+          outboxRecords: projOutbox,
+          pendingRequestIds: pendingReqs,
+          planNodes: this.plans.get(projectId)?.nodes ?? null,
+        });
+        if (!readiness.ready) {
+          throw new DesktopProjectError(
+            'PROJECT_COMPLETION_BLOCKED',
+            readiness.reason ?? 'Project has incomplete/unverified work units or pending requests.',
+            409,
+          );
+        }
       }
       const nextStatus: ProjectStatus =
         action === 'pause' ? 'paused' : action === 'resume' ? 'active' : action === 'complete' ? 'completed' : 'archived';
@@ -937,6 +1036,823 @@ export class DesktopProjectStore {
         throw err;
       }
       return { project: structuredClone(updatedProject), thread: structuredClone(boundThread) };
+    });
+  }
+
+  // ── Phase 47 WP-B: Desktop Orchestration Plans, Durable Outbox, Fencing & Scoped Receipts ──
+
+  savePlan(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      actorId: string;
+      goal?: string;
+      deliveryWorkflowTrack?: ProjectPlanSpec['delivery_workflow_track'];
+      nodes: ProjectPlanNode[];
+      projectLocalOnly?: boolean;
+      maxBudgetUsd?: number;
+    },
+  ): { plan: ProjectPlanSpec; topologicalOrder: string[] } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      const val = validateProjectPlanDag(project, input.nodes, {
+        projectLocalOnly: input.projectLocalOnly,
+        maxBudgetUsd: input.maxBudgetUsd,
+      });
+      if (!val.ok) {
+        const st =
+          val.code === 'AGENT_NOT_IN_PROJECT_ROSTER' || val.code === 'SELF_REVIEW_FORBIDDEN' || val.code === 'LOCAL_ONLY_VIOLATION' || val.code === 'BUDGET_CAP_EXCEEDED'
+            ? 403
+            : val.code === 'PROJECT_CHILD_LIMIT_EXCEEDED'
+              ? 409
+              : 400;
+        throw new DesktopProjectError(val.code ?? 'INVALID_PLAN', val.error ?? 'Invalid project plan.', st);
+      }
+      const prev = this.plans.get(projectId);
+      const plan: ProjectPlanSpec = {
+        plan_id: prev?.plan_id ?? `dplan_${randomUUID().slice(0, 10)}`,
+        project_id: projectId,
+        lobby_id: lobbyId,
+        plan_revision: (prev?.plan_revision ?? 0) + 1,
+        goal: (input.goal ?? project.goal).trim(),
+        created_by: input.actorId,
+        created_at: new Date().toISOString(),
+        delivery_workflow_track: input.deliveryWorkflowTrack ?? null,
+        nodes: structuredClone(input.nodes),
+      };
+      this.plans.set(projectId, plan);
+      this.persistNoLock();
+      return { plan: structuredClone(plan), topologicalOrder: val.topological_order ?? [] };
+    });
+  }
+
+  /** Pre-validates dispatch invariants before side effects such as git worktree creation (M1.4). */
+  checkDispatchPreconditions(
+    workspaceDir: string,
+    projectId: string,
+    input: { idempotencyKey: string; node: ProjectPlanNode },
+  ): { canCreateWorktree: boolean; replayed: boolean } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status !== 'active') {
+        throw new DesktopProjectError(`PROJECT_${project.status.toUpperCase()}`, `Project "${projectId}" is ${project.status}.`, 409);
+      }
+      const idem = String(input.idempotencyKey ?? '').trim();
+      if (!idem) throw new DesktopProjectError('IDEMPOTENCY_KEY_REQUIRED', 'idempotencyKey is required.', 400);
+      const { node } = input;
+      const wid = String(node.work_unit_id ?? '').trim();
+      if (!wid || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(wid)) {
+        throw new DesktopProjectError('INVALID_WORK_UNIT_ID', `Invalid work_unit_id "${String(node.work_unit_id)}".`, 400);
+      }
+      if (!String(node.title ?? '').trim()) {
+        throw new DesktopProjectError('INVALID_WORK_UNIT', 'Work unit requires a non-empty title.', 400);
+      }
+      if (!VALID_DELIVERABLE_KINDS.has(node.deliverable_kind)) {
+        throw new DesktopProjectError('INVALID_DELIVERABLE_KIND', `Invalid deliverable_kind "${String(node.deliverable_kind)}".`, 400);
+      }
+      if (node.deliverable_kind === 'code_repo' && (!Array.isArray(node.acceptance_checks) || node.acceptance_checks.length === 0)) {
+        throw new DesktopProjectError('ACCEPTANCE_CHECKS_REQUIRED', 'code_repo work unit requires at least one acceptance check.', 400);
+      }
+      if (typeof node.estimated_cost_usd === 'number' && (!Number.isFinite(node.estimated_cost_usd) || node.estimated_cost_usd < 0)) {
+        throw new DesktopProjectError('INVALID_COST_ESTIMATE', 'estimated_cost_usd must be a non-negative finite number.', 400);
+      }
+      try {
+        assertNoSecretMaterial(node, 'desktop_dispatch');
+      } catch (err) {
+        throw new DesktopProjectError('SECRET_MATERIAL_FORBIDDEN', err instanceof Error ? err.message : String(err), 400);
+      }
+      if (!project.selected_roster_ids.includes(node.assignee_agent_id)) {
+        throw new DesktopProjectError('AGENT_NOT_IN_PROJECT_ROSTER', `Assignee "${node.assignee_agent_id}" not in project roster.`, 403);
+      }
+      if (node.reviewer_agent_id) {
+        if (!project.selected_roster_ids.includes(node.reviewer_agent_id)) {
+          throw new DesktopProjectError('AGENT_NOT_IN_PROJECT_ROSTER', `Reviewer "${node.reviewer_agent_id}" not in project roster.`, 403);
+        }
+        if (node.reviewer_agent_id === node.assignee_agent_id) {
+          throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'Independent reviewer cannot equal assignee.', 403);
+        }
+      }
+      const effBilling = node.billing_mode ?? 'free_local';
+      if (node.local_only && effBilling !== 'free_local') {
+        throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', `localOnly work unit cannot use "${effBilling}" billing.`, 403);
+      }
+      const projectOutbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+      if (projectOutbox.some((o) => o.idempotency_key === idem)) {
+        return { canCreateWorktree: false, replayed: true };
+      }
+      if (projectOutbox.some((o) => o.work_unit_id === wid)) {
+        throw new DesktopProjectError('DUPLICATE_WORK_UNIT_ID', `Work unit "${wid}" already dispatched.`, 409);
+      }
+      const activeWorktrees = projectOutbox.filter((o) => o.requires_worktree && (o.status === 'active' || o.status === 'in_review'));
+      const canCreateWorktree =
+        node.deliverable_kind === 'code_repo'
+        && !node.requires_human_approval
+        && (node.depends_on ?? []).every((d) => projectOutbox.find((o) => o.work_unit_id === d)?.status === 'completed')
+        && activeWorktrees.length < project.limits.maxConcurrentWorktrees;
+      return { canCreateWorktree, replayed: false };
+    });
+  }
+
+  dispatchWorkUnit(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      actorId: string;
+      idempotencyKey: string;
+      node: ProjectPlanNode;
+      repoSha?: string | null;
+      worktree?: { branch: string; worktreePath: string; repoSha?: string } | null;
+      contextSnapshotDigest?: string | null;
+      contextRevision?: number | null;
+    },
+  ): {
+    outbox: ProjectOutboxRecord;
+    childThread: WorkbenchThread;
+    replayed: boolean;
+    blockingRequest?: DesktopProjectRequestRecord;
+  } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status !== 'active') {
+        throw new DesktopProjectError(`PROJECT_${project.status.toUpperCase()}`, `Project "${projectId}" is ${project.status}.`, 409);
+      }
+      const idem = String(input.idempotencyKey ?? '').trim();
+      if (!idem) throw new DesktopProjectError('IDEMPOTENCY_KEY_REQUIRED', 'idempotencyKey is required.', 400);
+      const { node } = input;
+      const wid = String(node.work_unit_id ?? '').trim();
+      if (!wid || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(wid)) {
+        throw new DesktopProjectError('INVALID_WORK_UNIT_ID', `Invalid work_unit_id "${String(node.work_unit_id)}".`, 400);
+      }
+      if (!String(node.title ?? '').trim()) {
+        throw new DesktopProjectError('INVALID_WORK_UNIT', 'Work unit requires a non-empty title.', 400);
+      }
+      if (!VALID_DELIVERABLE_KINDS.has(node.deliverable_kind)) {
+        throw new DesktopProjectError('INVALID_DELIVERABLE_KIND', `Invalid deliverable_kind "${String(node.deliverable_kind)}".`, 400);
+      }
+      if (node.deliverable_kind === 'code_repo' && (!Array.isArray(node.acceptance_checks) || node.acceptance_checks.length === 0)) {
+        throw new DesktopProjectError('ACCEPTANCE_CHECKS_REQUIRED', 'code_repo work unit requires at least one acceptance check.', 400);
+      }
+      if (typeof node.estimated_cost_usd === 'number' && (!Number.isFinite(node.estimated_cost_usd) || node.estimated_cost_usd < 0)) {
+        throw new DesktopProjectError('INVALID_COST_ESTIMATE', 'estimated_cost_usd must be a non-negative finite number.', 400);
+      }
+      try {
+        assertNoSecretMaterial(node, 'desktop_dispatch');
+      } catch (err) {
+        throw new DesktopProjectError('SECRET_MATERIAL_FORBIDDEN', err instanceof Error ? err.message : String(err), 400);
+      }
+      if (!project.selected_roster_ids.includes(node.assignee_agent_id)) {
+        throw new DesktopProjectError('AGENT_NOT_IN_PROJECT_ROSTER', `Assignee "${node.assignee_agent_id}" not in project roster.`, 403);
+      }
+      if (node.reviewer_agent_id) {
+        if (!project.selected_roster_ids.includes(node.reviewer_agent_id)) {
+          throw new DesktopProjectError('AGENT_NOT_IN_PROJECT_ROSTER', `Reviewer "${node.reviewer_agent_id}" not in project roster.`, 403);
+        }
+        if (node.reviewer_agent_id === node.assignee_agent_id) {
+          throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'Independent reviewer cannot equal assignee.', 403);
+        }
+      }
+      const effBilling = node.billing_mode ?? 'free_local';
+      if (node.local_only && effBilling !== 'free_local') {
+        throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', `localOnly work unit cannot use "${effBilling}" billing.`, 403);
+      }
+
+      const projectOutbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+      const dup = projectOutbox.find((o) => o.idempotency_key === idem);
+      if (dup) {
+        const existingThread = threadManager.getThread(dup.child_thread_id);
+        if (existingThread) {
+          return { outbox: structuredClone(dup), childThread: structuredClone(existingThread), replayed: true };
+        }
+      }
+      const byUnit = new Map(projectOutbox.map((o) => [o.work_unit_id, o]));
+      if (byUnit.has(node.work_unit_id)) {
+        throw new DesktopProjectError('DUPLICATE_WORK_UNIT_ID', `Work unit "${node.work_unit_id}" already dispatched.`, 409);
+      }
+
+      let depsOk = true;
+      let depFailed = false;
+      const depDigests: Record<string, string> = {};
+      for (const dep of node.depends_on ?? []) {
+        if (dep === node.work_unit_id) throw new DesktopProjectError('TASK_DAG_CYCLE', 'Self-dependency cycle.', 400);
+        const rec = byUnit.get(dep);
+        if (!rec) throw new DesktopProjectError('UNKNOWN_DEPENDENCY', `Unknown dependency "${dep}".`, 400);
+        if (rec.evidence?.output_digest) depDigests[dep] = rec.evidence.output_digest;
+        if (rec.status === 'failed' || rec.status === 'cancelled') depFailed = true;
+        if (rec.status !== 'completed') depsOk = false;
+      }
+
+      const requiresWorktree = node.deliverable_kind === 'code_repo';
+      const targetPaths = (node.target_paths ?? []).map((p) => String(p).trim()).filter(Boolean);
+      const activeWorkers = projectOutbox.filter((o) => o.status === 'active' || o.status === 'in_review');
+      const activeWorktrees = projectOutbox.filter((o) => o.requires_worktree && (o.status === 'active' || o.status === 'in_review'));
+      const pathConflict = activeWorkers.find((o) => pathsOverlapPrefix(o.target_paths, targetPaths));
+      const atCap = activeWorkers.length >= project.limits.maxActiveWorkers;
+      const atWtCap = requiresWorktree && activeWorktrees.length >= project.limits.maxConcurrentWorktrees;
+
+      const now = new Date().toISOString();
+      const opId = `dop_${randomUUID().slice(0, 12)}`;
+      const taskId = `dtask_${randomUUID().slice(0, 12)}`;
+      const leaseToken = `dlease_${randomUUID().replace(/-/g, '')}`;
+
+      // Pure docs_text/review work units NEVER create or bind git worktrees!
+      const useDedicatedWt = Boolean(requiresWorktree && input.worktree);
+      const childThread = threadManager.createThread({
+        title: node.title.slice(0, 120),
+        projectDir: wsDir,
+        provider: node.provider_profile ?? '',
+        model: '',
+        workspaceMode: useDedicatedWt ? 'dedicated' : 'shared',
+        branch: useDedicatedWt ? input.worktree!.branch : undefined,
+        worktreePath: useDedicatedWt ? input.worktree!.worktreePath : undefined,
+        assignedAgents: [node.assignee_agent_id, ...(node.reviewer_agent_id ? [node.reviewer_agent_id] : [])],
+        bossMode: project.boss_agent_id ? 'inherit' : 'none',
+        bossAgentId: null,
+        projectId,
+        parentThreadId: project.root_thread_id,
+        threadRole: 'project_child',
+        threadDepth: 1,
+        linkedTaskId: taskId,
+        linkedWorkUnitId: node.work_unit_id,
+        contextRevision: input.contextRevision ?? null,
+        provenance: { createdBy: input.actorId, createdVia: 'boss_delegation' },
+      });
+
+      let status: ProjectWorkUnitStatus = 'active';
+      let blockedReason: string | null = null;
+      let blockingReq: DesktopProjectRequestRecord | undefined;
+
+      if (depFailed) {
+        status = 'blocked';
+        blockedReason = 'upstream_dependency_failed';
+      } else if (!depsOk) {
+        status = 'queued';
+        blockedReason = 'waiting_on_dependencies';
+      } else if (node.requires_human_approval) {
+        status = 'blocked';
+        blockedReason = `awaiting_human_approval:${node.approval_category || 'scope_change'}`;
+      } else if (pathConflict) {
+        status = 'queued';
+        blockedReason = `file_lease_busy:${pathConflict.operation_id}`;
+      } else if (atCap || atWtCap) {
+        status = 'queued';
+        blockedReason = atWtCap ? 'max_concurrent_worktrees_reached' : 'max_active_workers_reached';
+      }
+
+      if (node.requires_human_approval && depsOk && !depFailed) {
+        const reqId = `dreq_${randomUUID().slice(0, 10)}`;
+        const category = node.approval_category || 'scope_change';
+        const opDigest = createHash('sha256')
+          .update(JSON.stringify({ op: opId, workUnit: node.work_unit_id, paths: targetPaths, cost: node.estimated_cost_usd ?? 0 }))
+          .digest('hex');
+        const termsDigest = computeProjectApprovalTermsDigest({
+          lobby_id: lobbyId,
+          project_id: projectId,
+          thread_id: childThread.threadId,
+          task_id: taskId,
+          request_id: reqId,
+          category,
+          project_revision: project.revision,
+          operation_digest: opDigest,
+        });
+        blockingReq = {
+          request_id: reqId,
+          project_id: projectId,
+          lobby_id: lobbyId,
+          root_thread_id: project.root_thread_id,
+          child_thread_id: childThread.threadId,
+          task_id: taskId,
+          operation_id: opId,
+          operation_digest: opDigest,
+          project_revision: project.revision,
+          agent_id: node.assignee_agent_id,
+          category,
+          title: `Approval required: ${node.title}`,
+          description: node.description,
+          status: 'pending',
+          terms_digest: termsDigest,
+          created_at: now,
+          updated_at: now,
+        };
+        this.requests.set(reqId, blockingReq);
+      }
+
+      const outboxRec: ProjectOutboxRecord = {
+        operation_id: opId,
+        idempotency_key: idem,
+        project_id: projectId,
+        lobby_id: lobbyId,
+        task_id: taskId,
+        work_unit_id: node.work_unit_id,
+        child_thread_id: childThread.threadId,
+        attempt_id: `datt_${randomUUID().slice(0, 8)}`,
+        assignment_revision: 1,
+        lease_token: leaseToken,
+        runtime_session_id: status === 'active' ? `drun_${randomUUID().slice(0, 8)}` : null,
+        repo_sha: (useDedicatedWt ? input.worktree!.repoSha : null) ?? input.repoSha ?? null,
+        dependency_digests: depDigests,
+        deliverable_kind: node.deliverable_kind,
+        assignee_agent_id: node.assignee_agent_id,
+        reviewer_agent_id: node.reviewer_agent_id ?? null,
+        depends_on: [...(node.depends_on ?? [])],
+        target_paths: targetPaths,
+        acceptance_checks: [...(node.acceptance_checks ?? [])],
+        requires_worktree: requiresWorktree,
+        worktree_branch: useDedicatedWt ? input.worktree!.branch : null,
+        worktree_path: useDedicatedWt ? input.worktree!.worktreePath : null,
+        status,
+        continuation_boundary: 'desktop_local_stops_on_sleep',
+        provider_profile: node.provider_profile ?? 'local-roster',
+        billing_mode: node.billing_mode ?? 'free_local',
+        local_only: node.local_only === true,
+        estimated_cost_usd: typeof node.estimated_cost_usd === 'number' ? node.estimated_cost_usd : 0,
+        blocked_by_request_id: blockingReq?.request_id ?? null,
+        blocked_reason: blockedReason,
+        requires_human_approval: node.requires_human_approval === true,
+        approval_category: node.approval_category ?? null,
+        required: node.required !== false,
+        disposition: 'active',
+        context_snapshot_digest: input.contextSnapshotDigest ?? null,
+        context_revision: input.contextRevision ?? null,
+        evidence: null,
+        seen_result_ids: [],
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+        completed_at: null,
+      };
+      this.outbox.set(opId, outboxRec);
+      try {
+        this.persistNoLock();
+      } catch (err) {
+        this.outbox.delete(opId);
+        if (blockingReq) this.requests.delete(blockingReq.request_id);
+        try { threadManager.removeUncommittedThread(childThread.threadId); } catch { /* ignore */ }
+        throw err;
+      }
+      return {
+        outbox: structuredClone(outboxRec),
+        childThread: structuredClone(childThread),
+        replayed: false,
+        ...(blockingReq ? { blockingRequest: structuredClone(blockingReq) } : {}),
+      };
+    });
+  }
+
+  reportOutboxResult(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      leaseToken: string;
+      actorAgentId: string;
+      status: 'active' | 'in_review' | 'completed' | 'failed';
+      resultId: string;
+      summary: string;
+      outputDigest?: string;
+      verifiedTestsPassed?: boolean;
+      testCommand?: string;
+      commitSha?: string;
+      prUrl?: string;
+      reviewVerdict?: 'approved' | 'changes_requested';
+      errorMessage?: string;
+    },
+  ): { outbox: ProjectOutboxRecord; deduplicated: boolean; promotedOperationIds: string[] } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      const cur = this.outbox.get(input.operationId);
+      if (!cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision || cur.lease_token !== input.leaseToken) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Stale worker revision or lease_token rejected.', 409);
+      }
+      if (!VALID_OUTBOX_REPORT_STATUSES.has(input.status)) {
+        throw new DesktopProjectError('INVALID_OUTBOX_STATUS', `Invalid outbox report status "${String(input.status)}".`, 400);
+      }
+      if (input.reviewVerdict !== undefined && !VALID_REVIEW_VERDICTS.has(input.reviewVerdict)) {
+        throw new DesktopProjectError('INVALID_REVIEW_VERDICT', `Invalid review_verdict "${String(input.reviewVerdict)}".`, 400);
+      }
+      if (cur.blocked_by_request_id) {
+        throw new DesktopProjectError(
+          'WORK_UNIT_BLOCKED',
+          `Work unit "${cur.work_unit_id}" is blocked awaiting request "${cur.blocked_by_request_id}" and cannot be reported complete/active.`,
+          409,
+        );
+      }
+      if (cur.status !== 'active' && cur.status !== 'in_review') {
+        throw new DesktopProjectError(
+          'WORK_UNIT_NOT_REPORTABLE',
+          `Work unit "${cur.work_unit_id}" is "${cur.status}" and cannot accept execution reports.`,
+          409,
+        );
+      }
+      const rid = String(input.resultId ?? '').trim();
+      if (!rid) throw new DesktopProjectError('RESULT_ID_REQUIRED', 'resultId is required.', 400);
+      if (cur.seen_result_ids.includes(rid)) {
+        return { outbox: structuredClone(cur), deduplicated: true, promotedOperationIds: [] };
+      }
+      if (input.reviewVerdict !== undefined) {
+        if (input.actorAgentId === cur.assignee_agent_id) {
+          throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'Implementer cannot review own work unit.', 403);
+        }
+        if (cur.reviewer_agent_id && input.actorAgentId !== cur.reviewer_agent_id) {
+          throw new DesktopProjectError('REVIEWER_MISMATCH', `Expected reviewer "${cur.reviewer_agent_id}".`, 403);
+        }
+      } else if (input.actorAgentId !== cur.assignee_agent_id) {
+        throw new DesktopProjectError(
+          'ASSIGNEE_MISMATCH',
+          `Execution reports must come from assigned worker "${cur.assignee_agent_id}", not "${input.actorAgentId}".`,
+          403,
+        );
+      }
+      let nextStatus: ProjectWorkUnitStatus = input.status;
+      if (nextStatus === 'completed') {
+        const digest = String(input.outputDigest ?? cur.evidence?.output_digest ?? '').trim();
+        if (!digest || !String(input.summary ?? '').trim()) {
+          throw new DesktopProjectError('EVIDENCE_REQUIRED', 'Verified summary and outputDigest required.', 409);
+        }
+        if (cur.deliverable_kind === 'code_repo' && (input.verifiedTestsPassed ?? cur.evidence?.verified_tests_passed) !== true) {
+          throw new DesktopProjectError('VERIFIED_TESTS_REQUIRED', 'verifiedTestsPassed=true required for code_repo unit.', 409);
+        }
+        if (cur.reviewer_agent_id && (input.reviewVerdict ?? cur.evidence?.review_verdict) !== 'approved') {
+          nextStatus = 'in_review';
+        }
+      }
+      const now = new Date().toISOString();
+      const ev: ProjectWorkUnitEvidence = {
+        result_id: rid,
+        summary: String(input.summary ?? cur.evidence?.summary ?? '').slice(0, 1000),
+        output_digest: String(input.outputDigest ?? cur.evidence?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
+        verified_tests_passed: input.verifiedTestsPassed ?? cur.evidence?.verified_tests_passed,
+        test_command: input.testCommand ?? cur.evidence?.test_command,
+        commit_sha: input.commitSha ?? cur.evidence?.commit_sha,
+        pr_url: input.prUrl ?? cur.evidence?.pr_url,
+        pr_state: input.prUrl ? 'open' : cur.evidence?.pr_state,
+        reviewer_agent_id: input.reviewVerdict ? input.actorAgentId : cur.evidence?.reviewer_agent_id,
+        review_verdict: input.reviewVerdict ?? cur.evidence?.review_verdict,
+        reported_at: now,
+      };
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        status: nextStatus,
+        evidence: ev,
+        seen_result_ids: [...cur.seen_result_ids, rid].slice(-1000),
+        last_error: nextStatus === 'failed' ? (input.errorMessage ?? input.summary) : null,
+        completed_at: nextStatus === 'completed' ? now : cur.completed_at,
+        updated_at: now,
+      };
+      this.outbox.set(cur.operation_id, updated);
+
+      // Deliver concise structured handoff envelope to Root Thread
+      try {
+        threadManager.appendMessage(
+          project.root_thread_id,
+          'assistant',
+          `[PROJECT HANDOFF · ${updated.work_unit_id} · ${updated.status}] ${ev.summary} (digest=${ev.output_digest.slice(0, 12)})`,
+        );
+      } catch { /* root thread optional if archived */ }
+
+      // Promote waiting downstream units (enforcing caps, prefix file leases & deferred human approval!)
+      const promoted: string[] = [];
+      if (updated.status === 'completed') {
+        const allProj = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+        const byUnit = new Map(allProj.map((o) => [o.work_unit_id, o]));
+        const activeNow = allProj.filter((o) => o.status === 'active' || o.status === 'in_review');
+        for (const cand of allProj) {
+          if (cand.status !== 'queued' || cand.blocked_by_request_id) continue;
+          if (!cand.depends_on.every((d) => byUnit.get(d)?.status === 'completed')) continue;
+          // C2 Path B: Never silently activate a dependent unit that requires human approval!
+          if (cand.requires_human_approval) {
+            const reqId = `dreq_${randomUUID().slice(0, 10)}`;
+            const category = cand.approval_category || 'scope_change';
+            const opDigest = createHash('sha256')
+              .update(JSON.stringify({ op: cand.operation_id, workUnit: cand.work_unit_id, paths: cand.target_paths, cost: cand.estimated_cost_usd }))
+              .digest('hex');
+            const termsDigest = computeProjectApprovalTermsDigest({
+              lobby_id: lobbyId,
+              project_id: projectId,
+              thread_id: cand.child_thread_id,
+              task_id: cand.task_id,
+              request_id: reqId,
+              category,
+              project_revision: project.revision,
+              operation_digest: opDigest,
+            });
+            const blockingReq: DesktopProjectRequestRecord = {
+              request_id: reqId,
+              project_id: projectId,
+              lobby_id: lobbyId,
+              root_thread_id: project.root_thread_id,
+              child_thread_id: cand.child_thread_id,
+              task_id: cand.task_id,
+              operation_id: cand.operation_id,
+              operation_digest: opDigest,
+              project_revision: project.revision,
+              agent_id: cand.assignee_agent_id,
+              category,
+              title: `Approval required: ${cand.work_unit_id}`,
+              description: `Deferred human approval gate for dependent work unit "${cand.work_unit_id}".`,
+              status: 'pending',
+              terms_digest: termsDigest,
+              created_at: now,
+              updated_at: now,
+            };
+            this.requests.set(reqId, blockingReq);
+            this.outbox.set(cand.operation_id, {
+              ...cand,
+              status: 'blocked',
+              blocked_by_request_id: reqId,
+              blocked_reason: `awaiting_human_approval:${category}`,
+              updated_at: now,
+            });
+            continue;
+          }
+          if (activeNow.length >= project.limits.maxActiveWorkers) break;
+          if (cand.requires_worktree && activeNow.filter((a) => a.requires_worktree).length >= project.limits.maxConcurrentWorktrees) continue;
+          if (activeNow.some((a) => pathsOverlapPrefix(a.target_paths, cand.target_paths))) continue;
+          const nextCand: ProjectOutboxRecord = {
+            ...cand,
+            status: 'active',
+            blocked_reason: null,
+            updated_at: now,
+          };
+          this.outbox.set(cand.operation_id, nextCand);
+          activeNow.push(nextCand);
+          promoted.push(cand.operation_id);
+        }
+      }
+      this.persistNoLock();
+      return { outbox: structuredClone(updated), deduplicated: false, promotedOperationIds: promoted };
+    });
+  }
+
+  controlOutboxUnit(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      operationId: string;
+      action: 'reassign' | 'cancel' | 'pause' | 'resume' | 'quota_exhausted' | 'skip_disposition';
+      expectedAssignmentRevision: number;
+      nextAssigneeAgentId?: string;
+      nextBillingMode?: 'free_local' | 'included_plan' | 'metered_api';
+      explicitBillingSwitchApproved?: boolean;
+      reason?: string;
+    },
+  ): ProjectOutboxRecord {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      if (!VALID_OUTBOX_CONTROL_ACTIONS.has(input.action)) {
+        throw new DesktopProjectError('INVALID_CONTROL_ACTION', `Unknown outbox control action "${String(input.action)}".`, 400);
+      }
+      const cur = this.outbox.get(input.operationId);
+      if (!cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Stale assignment_revision.', 409);
+      }
+      if ((input.action === 'reassign' || input.action === 'resume') && (cur.status === 'completed' || cur.status === 'cancelled')) {
+        throw new DesktopProjectError('WORK_UNIT_TERMINAL', `Cannot ${input.action} terminal work unit "${cur.work_unit_id}" (${cur.status}).`, 409);
+      }
+      if (input.action === 'reassign') {
+        const nextAgent = String(input.nextAssigneeAgentId ?? '').trim();
+        if (!nextAgent || !project.selected_roster_ids.includes(nextAgent)) {
+          throw new DesktopProjectError('AGENT_NOT_IN_PROJECT_ROSTER', `Agent "${nextAgent}" not in project roster.`, 403);
+        }
+        if (cur.reviewer_agent_id && cur.reviewer_agent_id === nextAgent) {
+          throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', `Cannot reassign work unit to its own independent reviewer "${nextAgent}".`, 403);
+        }
+        const bill = assertNoSilentBillingSwitch({
+          previousBillingMode: cur.billing_mode,
+          nextBillingMode: input.nextBillingMode ?? cur.billing_mode,
+          localOnly: cur.local_only,
+          explicitBillingSwitchApproved: input.explicitBillingSwitchApproved,
+        });
+        if (!bill.ok) throw new DesktopProjectError(bill.code, bill.error, 403);
+      }
+      const allProj = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+      const byUnit = new Map(allProj.map((o) => [o.work_unit_id, o]));
+      const depsMet = cur.depends_on.every((d) => byUnit.get(d)?.status === 'completed');
+      const preservedStatus: ProjectWorkUnitStatus = cur.blocked_by_request_id
+        ? 'blocked'
+        : !depsMet
+          ? 'queued'
+          : 'active';
+      const preservedReason = cur.blocked_by_request_id
+        ? cur.blocked_reason
+        : !depsMet
+          ? 'waiting_on_dependencies'
+          : null;
+      const nextLease = `dlease_${randomUUID().replace(/-/g, '')}`;
+      const now = new Date().toISOString();
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        assignment_revision: cur.assignment_revision + 1,
+        lease_token: nextLease,
+        updated_at: now,
+        ...(input.action === 'reassign'
+          ? { assignee_agent_id: input.nextAssigneeAgentId!, billing_mode: input.nextBillingMode ?? cur.billing_mode, status: preservedStatus, blocked_reason: preservedReason }
+          : input.action === 'cancel'
+            ? { status: 'cancelled' as const, blocked_reason: input.reason ?? 'cancelled' }
+            : input.action === 'skip_disposition'
+              ? { disposition: 'explicitly_skipped' as const, status: 'cancelled' as const, blocked_reason: input.reason ?? 'explicitly_skipped' }
+              : input.action === 'pause' || input.action === 'quota_exhausted'
+                ? { status: 'blocked' as const, blocked_reason: input.action === 'quota_exhausted' ? 'provider_quota_exhausted' : 'paused' }
+                : { status: preservedStatus, blocked_reason: preservedReason }),
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.persistNoLock();
+      return structuredClone(updated);
+    });
+  }
+
+  triageRequest(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      requestId: string;
+      actorKind: 'boss' | 'human';
+      actorId: string;
+      decision: 'approved' | 'rejected' | 'deferred';
+      notes?: string;
+      bulkApproveAll?: boolean;
+      receipt?: DecisionReceipt | null;
+      trustedPublicKeysPem?: readonly string[];
+      revokedSignerIds?: ReadonlySet<string>;
+      nowMs?: number;
+    },
+  ): { request: DesktopProjectRequestRecord; resumedOperationId: string | null } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      if (input.bulkApproveAll) {
+        throw new DesktopProjectError('BULK_APPROVAL_FORBIDDEN', 'Bulk approve-all is forbidden.', 400);
+      }
+      if (!VALID_PROJECT_DECISIONS.has(input.decision)) {
+        throw new DesktopProjectError('INVALID_DECISION', 'Decision must be approved, rejected, or deferred.', 400);
+      }
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      if (input.actorKind === 'boss' && !project.boss_agent_id) {
+        throw new DesktopProjectError('NO_PROJECT_BOSS', 'Project has no appointed Boss to perform boss triage.', 403);
+      }
+      const reqItem = this.requests.get(input.requestId);
+      if (!reqItem || reqItem.project_id !== projectId || reqItem.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('SCOPE_TUPLE_MISMATCH', `Request "${input.requestId}" not found in project.`, 404);
+      }
+      if (reqItem.status !== 'pending') {
+        throw new DesktopProjectError('REQUEST_ALREADY_DECIDED', `Request already ${reqItem.status}.`, 409);
+      }
+      const humanOnly = isHumanOnlyProjectCategory(reqItem.category);
+      if (humanOnly && input.actorKind !== 'human') {
+        throw new DesktopProjectError('HUMAN_AUTHORITY_REQUIRED', `Category "${reqItem.category}" requires human DecisionReceipt.`, 403);
+      }
+      if (humanOnly && input.decision === 'approved') {
+        if (typeof reqItem.project_revision === 'number' && reqItem.project_revision !== project.revision) {
+          throw new DesktopProjectError(
+            'RECEIPT_STALE_REVISION',
+            `Request was issued at project revision ${reqItem.project_revision}, but live revision is ${project.revision}; re-issue approval.`,
+            409,
+          );
+        }
+        const ver = verifyProjectScopedDecisionReceipt({
+          receipt: input.receipt,
+          expectedLobbyId: lobbyId,
+          expectedProjectId: projectId,
+          expectedThreadId: reqItem.child_thread_id || reqItem.root_thread_id,
+          expectedTaskId: reqItem.task_id ?? '',
+          expectedRequestId: reqItem.request_id,
+          expectedCategory: reqItem.category,
+          expectedProjectRevision: project.revision,
+          expectedOperationDigest: reqItem.operation_digest ?? '',
+          expectedAgentId: reqItem.agent_id,
+          expectedDecision: 'approved',
+          trustedPublicKeysPem: input.trustedPublicKeysPem ?? [],
+          revokedSignerIds: input.revokedSignerIds,
+          consumedDigests: this.consumedReceiptDigests,
+          nowMs: input.nowMs,
+        });
+        if (!ver.ok) throw new DesktopProjectError(ver.code, ver.error, 403);
+        this.consumedReceiptDigests.add(ver.payloadDigest);
+      }
+      const now = new Date().toISOString();
+      const updatedReq: DesktopProjectRequestRecord = {
+        ...reqItem,
+        status: input.decision,
+        decided_by: input.actorId,
+        decided_at: now,
+        decision_notes: input.notes,
+        ...(input.receipt ? { decision_receipt: input.receipt } : {}),
+        updated_at: now,
+      };
+      this.requests.set(reqItem.request_id, updatedReq);
+
+      let resumedOperationId: string | null = null;
+      if (reqItem.operation_id) {
+        const op = this.outbox.get(reqItem.operation_id);
+        if (op && op.blocked_by_request_id === reqItem.request_id) {
+          if (input.decision === 'approved') {
+            this.outbox.set(op.operation_id, {
+              ...op,
+              assignment_revision: op.assignment_revision + 1,
+              status: 'active',
+              blocked_by_request_id: null,
+              blocked_reason: null,
+              updated_at: now,
+            });
+            resumedOperationId = op.operation_id;
+          } else if (input.decision === 'rejected') {
+            this.outbox.set(op.operation_id, {
+              ...op,
+              assignment_revision: op.assignment_revision + 1,
+              status: 'cancelled',
+              blocked_by_request_id: null,
+              blocked_reason: 'human_request_rejected',
+              updated_at: now,
+            });
+          }
+        }
+      }
+      this.persistNoLock();
+      return { request: structuredClone(updatedReq), resumedOperationId };
+    });
+  }
+
+  getProjectBoard(workspaceDir: string, projectId: string, threadManager: ThreadWorkbenchManager): Record<string, unknown> {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      const threads = threadManager.listThreads().filter((t) => t.projectId === projectId);
+      const rootThread = threads.find((t) => t.threadId === project.root_thread_id) ?? null;
+      const childThreads = threads.filter((t) => t.threadRole === 'project_child');
+      const outbox = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
+      const requests = [...this.requests.values()].filter((r) => r.project_id === projectId && r.lobby_id === lobbyId);
+      const pendingIds = requests.filter((r) => r.status === 'pending').map((r) => r.request_id);
+      const plan = this.plans.get(projectId) ?? null;
+      const completionReadiness = evaluateProjectCompletionReadiness({
+        outboxRecords: outbox,
+        pendingRequestIds: pendingIds,
+        planNodes: plan?.nodes ?? null,
+      });
+      return {
+        project: structuredClone(project),
+        rootThread,
+        childThreads,
+        plan: plan ? structuredClone(plan) : null,
+        outbox: outbox.map((o) => redactOutboxForBoard(structuredClone(o))),
+        requests: requests.map((r) => structuredClone(r)),
+        completionReadiness,
+        continuationBoundary: 'desktop_local_stops_on_sleep',
+      };
     });
   }
 }

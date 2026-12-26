@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectRecord } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord } from '@agent-os-protocol/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -256,6 +256,21 @@ export interface LobbyStore {
     expectedThreadRevision: number,
     updatedThread: LobbyThread,
   ): Promise<{ project: ProjectRecord; thread: LobbyThread }>;
+  // Phase 47 WP-B — Project Plans, Durable Dispatch Outbox & Single-Use Scoped Receipts
+  saveProjectPlan(plan: ProjectPlanSpec): Promise<ProjectPlanSpec>;
+  getProjectPlan(lobbyId: string, projectId: string): Promise<ProjectPlanSpec | undefined>;
+  createProjectOutboxAtomic(rec: ProjectOutboxRecord): Promise<{ record: ProjectOutboxRecord; replayed: boolean }>;
+  getProjectOutbox(lobbyId: string, projectId: string, operationId: string): Promise<ProjectOutboxRecord | undefined>;
+  listProjectOutbox(lobbyId: string, projectId: string): Promise<ProjectOutboxRecord[]>;
+  updateProjectOutboxCas(
+    lobbyId: string,
+    projectId: string,
+    operationId: string,
+    expectedAssignmentRevision: number,
+    updater: (current: ProjectOutboxRecord) => ProjectOutboxRecord,
+  ): Promise<ProjectOutboxRecord>;
+  consumeProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean>;
+  hasConsumedProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean>;
 }
 
 interface LobbyBucket {
@@ -324,6 +339,9 @@ export class InMemoryLobbyStore implements LobbyStore {
   private passkeyCredentials = new Map<string, PasskeyCredentialRecord>(); // credentialId -> PasskeyCredentialRecord
   protected projects = new Map<string, ProjectRecord>(); // projectId -> ProjectRecord
   protected projectIdempotency = new Map<string, { projectId: string; createdAt: string }>(); // `${lobbyId}::${scope}::${key}` -> entry
+  protected projectPlans = new Map<string, ProjectPlanSpec>(); // `${lobbyId}::${projectId}` -> latest plan
+  protected projectOutbox = new Map<string, ProjectOutboxRecord>(); // operationId -> ProjectOutboxRecord
+  protected projectConsumedReceipts = new Set<string>(); // `${lobbyId}::${digest}`
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -420,6 +438,9 @@ export class InMemoryLobbyStore implements LobbyStore {
       passkeyCredentials: Array.from(this.passkeyCredentials.entries()),
       projects: Array.from(this.projects.entries()),
       projectIdempotency: Array.from(this.projectIdempotency.entries()),
+      projectPlans: Array.from(this.projectPlans.entries()),
+      projectOutbox: Array.from(this.projectOutbox.entries()),
+      projectConsumedReceipts: [...this.projectConsumedReceipts],
     };
   }
 
@@ -489,6 +510,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (Array.isArray(data.passkeyCredentials)) this.passkeyCredentials = new Map(data.passkeyCredentials);
     if (Array.isArray(data.projects)) this.projects = new Map(data.projects);
     if (Array.isArray(data.projectIdempotency)) this.projectIdempotency = new Map(data.projectIdempotency);
+    if (Array.isArray(data.projectPlans)) this.projectPlans = new Map(data.projectPlans);
+    if (Array.isArray(data.projectOutbox)) this.projectOutbox = new Map(data.projectOutbox);
+    if (Array.isArray(data.projectConsumedReceipts)) this.projectConsumedReceipts = new Set(data.projectConsumedReceipts);
     return migratedLegacyThreads;
   }
 
@@ -1412,5 +1436,102 @@ export class InMemoryLobbyStore implements LobbyStore {
       throw err;
     }
     return { project: structuredClone(nextProject), thread: structuredClone(nextThread) };
+  }
+
+  async saveProjectPlan(plan: ProjectPlanSpec): Promise<ProjectPlanSpec> {
+    const key = `${plan.lobby_id}::${plan.project_id}`;
+    const clone = structuredClone(plan);
+    this.projectPlans.set(key, clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getProjectPlan(lobbyId: string, projectId: string): Promise<ProjectPlanSpec | undefined> {
+    const p = this.projectPlans.get(`${lobbyId}::${projectId}`);
+    return p ? structuredClone(p) : undefined;
+  }
+
+  async createProjectOutboxAtomic(rec: ProjectOutboxRecord): Promise<{ record: ProjectOutboxRecord; replayed: boolean }> {
+    for (const existing of this.projectOutbox.values()) {
+      if (
+        existing.lobby_id === rec.lobby_id &&
+        existing.project_id === rec.project_id &&
+        existing.idempotency_key === rec.idempotency_key
+      ) {
+        return { record: structuredClone(existing), replayed: true };
+      }
+    }
+    const clone = structuredClone(rec);
+    this.projectOutbox.set(clone.operation_id, clone);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectOutbox.delete(clone.operation_id);
+      throw err;
+    }
+    return { record: structuredClone(clone), replayed: false };
+  }
+
+  async getProjectOutbox(lobbyId: string, projectId: string, operationId: string): Promise<ProjectOutboxRecord | undefined> {
+    const rec = this.projectOutbox.get(operationId);
+    if (!rec || rec.lobby_id !== lobbyId || rec.project_id !== projectId) return undefined;
+    return structuredClone(rec);
+  }
+
+  async listProjectOutbox(lobbyId: string, projectId: string): Promise<ProjectOutboxRecord[]> {
+    return [...this.projectOutbox.values()]
+      .filter((r) => r.lobby_id === lobbyId && r.project_id === projectId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((r) => structuredClone(r));
+  }
+
+  async updateProjectOutboxCas(
+    lobbyId: string,
+    projectId: string,
+    operationId: string,
+    expectedAssignmentRevision: number,
+    updater: (current: ProjectOutboxRecord) => ProjectOutboxRecord,
+  ): Promise<ProjectOutboxRecord> {
+    const cur = this.projectOutbox.get(operationId);
+    if (!cur || cur.lobby_id !== lobbyId || cur.project_id !== projectId) {
+      throw new ProjectStoreError('OUTBOX_NOT_FOUND', `Outbox operation "${operationId}" not found.`, 404);
+    }
+    if (cur.assignment_revision !== expectedAssignmentRevision) {
+      throw new ProjectStoreError(
+        'WORK_UNIT_FENCED',
+        `Stale assignment_revision ${expectedAssignmentRevision}; current revision is ${cur.assignment_revision}.`,
+        409,
+      );
+    }
+    const next = structuredClone(updater(structuredClone(cur)));
+    next.operation_id = cur.operation_id;
+    next.project_id = cur.project_id;
+    next.lobby_id = cur.lobby_id;
+    next.updated_at = new Date().toISOString();
+    this.projectOutbox.set(operationId, next);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectOutbox.set(operationId, cur);
+      throw err;
+    }
+    return structuredClone(next);
+  }
+
+  async consumeProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean> {
+    const key = `${lobbyId}::${digest}`;
+    if (this.projectConsumedReceipts.has(key)) return false;
+    this.projectConsumedReceipts.add(key);
+    try {
+      this.saveSync(true);
+      return true;
+    } catch (err) {
+      this.projectConsumedReceipts.delete(key);
+      throw err;
+    }
+  }
+
+  async hasConsumedProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean> {
+    return this.projectConsumedReceipts.has(`${lobbyId}::${digest}`);
   }
 }

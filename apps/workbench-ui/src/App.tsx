@@ -28,6 +28,7 @@ import {
   Fingerprint,
   Flame,
   FlaskConical,
+  FolderKanban,
   FolderOpen,
   GanttChart,
   GitBranch,
@@ -116,6 +117,7 @@ import { SettingsView } from './views/SettingsView';
 import { DeviceAndModelView } from './views/DeviceAndModelView';
 import { MyAgentsView } from './views/MyAgentsView';
 import { WorkView } from './views/WorkView';
+import { ProjectsWorkspaceView } from './views/ProjectsWorkspaceView';
 import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
 import { SwarmBlackboardPanel } from './views/SwarmBlackboardPanel';
 import { SecurityLabView } from './views/SecurityLabView';
@@ -230,7 +232,7 @@ function WorkbenchApp() {
   }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
-  const [workTab, setWorkTab] = useState<'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [workTab, setWorkTab] = useState<'projects' | 'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
   const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
   const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
@@ -310,6 +312,7 @@ function WorkbenchApp() {
     if (!tab) return;
     if (url.searchParams.has('tab')) window.history.replaceState(null, '', url.pathname);
     switch (tab) {
+      case 'projects': setActiveWorkspace('work'); setWorkTab('projects'); break;
       case 'tasks': setActiveWorkspace('work'); setWorkTab('jobs'); break;
       case 'gantt': case 'sprint': setActiveWorkspace('work'); setWorkTab('sprint'); break;
       case 'files': case 'threads': setActiveWorkspace('work'); setWorkTab(tab); break;
@@ -533,6 +536,7 @@ function WorkbenchApp() {
       { id: 'ws-teams', label: 'Teams & Lobbies → Connect / Create / Invite', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('lobbies'); } },
       { id: 'ws-messages', label: 'Teams & Lobbies → Rooms & Messages', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('messages'); } },
       { id: 'ws-watercooler', label: 'Teams & Lobbies → Watercooler Recall', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('watercooler'); } },
+      { id: 'ws-work-projects', label: 'Work & Threads → First-Class Projects Workspace', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('projects'); } },
       { id: 'ws-work-threads', label: 'Work & Threads → Worktree Coding Threads', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('threads'); } },
       { id: 'ws-work-sprint', label: 'Work & Threads → Sprint & Gantt', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('sprint'); } },
       { id: 'ws-work-scheduled', label: 'Work & Threads → Scheduled & Loop Mode', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('scheduled'); } },
@@ -895,6 +899,18 @@ function WorkbenchApp() {
                     <button
                       type="button"
                       role="tab"
+                      aria-selected={workTab === 'projects'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'projects' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('projects')}
+                      data-testid="work-tab-projects"
+                    >
+                      <FolderKanban size={13} aria-hidden="true" />
+                      Projects
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
                       aria-selected={workTab === 'threads'}
                       className="wb-btn min-h-[40px]"
                       style={workTab === 'threads' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
@@ -975,7 +991,17 @@ function WorkbenchApp() {
                   </button>
                 </div>
 
-                {workTab === 'threads' ? (
+                {workTab === 'projects' ? (
+                  <ProjectsWorkspaceView
+                    workspace={workspace}
+                    onOpenThread={(tid) => {
+                      setActiveThreadId(tid);
+                      setWorkTab('threads');
+                    }}
+                    onStatus={setStatusNote}
+                    onError={setErrorMsg}
+                  />
+                ) : workTab === 'threads' ? (
                   <ThreadWorkspaceView
                     workspace={workspace}
                     threads={threads}

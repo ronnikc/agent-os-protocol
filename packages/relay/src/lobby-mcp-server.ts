@@ -32,6 +32,7 @@ import {
   validateLobbyMessageContent,
   validateSkillRecord,
   isLobbyMessageType,
+  isHumanOnlyProjectCategory,
   LOBBY_MESSAGE_TYPES,
   type DecisionReceipt,
   type HandRaise,
@@ -106,6 +107,24 @@ export interface LobbyMcpBackend {
     terms_digest?: string;
     decision_receipt: DecisionReceipt | null;
   } | undefined>;
+  // Phase 47 WP-B: Canonical server-side structured Project coordination backend hooks
+  createProjectChildThread?(
+    lobbyId: string,
+    projectId: string,
+    input: { title: string; parent_thread_id?: string; assigned_agents?: string[]; boss_mode?: string; boss_agent_id?: string | null },
+  ): Promise<Record<string, unknown>>;
+  dispatchProjectWorkUnit?(
+    lobbyId: string,
+    projectId: string,
+    input: { idempotency_key: string; node: Record<string, unknown> },
+  ): Promise<Record<string, unknown>>;
+  inspectProjectBoard?(lobbyId: string, projectId: string): Promise<Record<string, unknown>>;
+  triageProjectRequest?(
+    lobbyId: string,
+    projectId: string,
+    requestId: string,
+    input: { actor_kind: 'boss' | 'human'; decision: string; notes?: string },
+  ): Promise<Record<string, unknown>>;
 }
 
 export interface WatercoolerRecallToolResult {
@@ -320,6 +339,86 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
         request_id: { type: 'string', description: 'The LobbyRequest ID returned by request_approval.' },
       },
       required: ['request_id'],
+    },
+  },
+  // Phase 47 WP-B: Canonical Provider-Neutral Structured Project Orchestration Tools
+  {
+    name: 'create_project_child_thread',
+    description: 'Create a server-validated child Thread inside a Project respecting depth, concurrency, and selected_roster_ids.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string', description: 'Canonical project_id.' },
+        title: { type: 'string', description: 'Child thread title.' },
+        parent_thread_id: { type: 'string', description: 'Optional parent thread ID within the same project (defaults to root_thread_id).' },
+        assigned_agents: { type: 'array', items: { type: 'string' }, description: 'Canonical agent IDs strictly inside project.selected_roster_ids.' },
+        boss_mode: { type: 'string', enum: ['inherit', 'assigned', 'none'] },
+        boss_agent_id: { type: 'string' },
+      },
+      required: ['project_id', 'title'],
+    },
+  },
+  {
+    name: 'assign_project_task',
+    description: 'Durably dispatch a tracked Project work unit (persisting project_dispatch_outbox, atomic child Thread, canonical Task, and isolated worktree ONLY for code_repo units).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        idempotency_key: { type: 'string' },
+        work_unit_id: { type: 'string' },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        deliverable_kind: { type: 'string', enum: ['code_repo', 'docs_text', 'review'] },
+        assignee_agent_id: { type: 'string' },
+        reviewer_agent_id: { type: 'string' },
+        depends_on: { type: 'array', items: { type: 'string' } },
+        target_paths: { type: 'array', items: { type: 'string' } },
+        acceptance_checks: { type: 'array', items: { type: 'string' } },
+        requires_human_approval: { type: 'boolean' },
+        approval_category: { type: 'string' },
+      },
+      required: ['project_id', 'idempotency_key', 'work_unit_id', 'title', 'deliverable_kind', 'assignee_agent_id'],
+    },
+  },
+  {
+    name: 'inspect_project_board',
+    description: 'Inspect the authoritative Project board (Root Thread, Child Threads, Task DAG, durable Outbox states, Requests, and completion readiness).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+      },
+      required: ['project_id'],
+    },
+  },
+  {
+    name: 'ask_project_agent',
+    description: 'Send a scoped advisory consultation to a named canonical roster agent inside a Project thread WITHOUT creating a tracked task or worktree.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        thread_id: { type: 'string' },
+        to_agent_id: { type: 'string' },
+        question: { type: 'string' },
+      },
+      required: ['project_id', 'thread_id', 'to_agent_id', 'question'],
+    },
+  },
+  {
+    name: 'triage_project_request',
+    description: 'Triage a Boss-eligible coordination request (hand_raise, clarification, within_mandate_reassign). Human-only authority categories strictly fail closed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        request_id: { type: 'string' },
+        category: { type: 'string' },
+        decision: { type: 'string', enum: ['approved', 'rejected', 'deferred'] },
+        notes: { type: 'string' },
+      },
+      required: ['project_id', 'request_id', 'decision'],
     },
   },
 ];
@@ -709,6 +808,156 @@ export class LobbyMcpServer {
       return this.toolResult({ ok: true, ...found });
     }
 
+    // ── Phase 47 WP-B: Structured Project Orchestration Tools ──
+    if (name === 'create_project_child_thread') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      if (!projectId || !title) {
+        return this.toolResult({ error: 'project_id and title are required.' }, true);
+      }
+      if (!backend.createProjectChildThread) {
+        return this.toolResult({ error: 'Project orchestration backend is not enabled.' }, true);
+      }
+      const res = await backend.createProjectChildThread(lobbyId, projectId, {
+        title,
+        parent_thread_id: typeof args.parent_thread_id === 'string' ? args.parent_thread_id.trim() : undefined,
+        assigned_agents: Array.isArray(args.assigned_agents) ? args.assigned_agents.map(String) : undefined,
+        boss_mode: typeof args.boss_mode === 'string' ? args.boss_mode : undefined,
+        boss_agent_id: typeof args.boss_agent_id === 'string' ? args.boss_agent_id : null,
+      });
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, ...res });
+    }
+
+    if (name === 'assign_project_task') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      const idempotencyKey = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
+      const workUnitId = typeof args.work_unit_id === 'string' ? args.work_unit_id.trim() : '';
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const assignee = typeof args.assignee_agent_id === 'string' ? args.assignee_agent_id.trim() : '';
+      const kind = typeof args.deliverable_kind === 'string' ? args.deliverable_kind.trim() : 'docs_text';
+      if (!projectId || !idempotencyKey || !workUnitId || !title || !assignee) {
+        return this.toolResult({ error: 'project_id, idempotency_key, work_unit_id, title, and assignee_agent_id are required.' }, true);
+      }
+      if (args.reviewer_agent_id && String(args.reviewer_agent_id).trim() === assignee) {
+        return this.toolResult({ error: 'SELF_REVIEW_FORBIDDEN: reviewer_agent_id cannot equal assignee_agent_id.', code: 'SELF_REVIEW_FORBIDDEN' }, true);
+      }
+      if (!backend.dispatchProjectWorkUnit) {
+        return this.toolResult({ error: 'Project dispatch backend is not enabled.' }, true);
+      }
+      const res = await backend.dispatchProjectWorkUnit(lobbyId, projectId, {
+        idempotency_key: idempotencyKey,
+        node: {
+          work_unit_id: workUnitId,
+          title,
+          description: typeof args.description === 'string' ? args.description : '',
+          deliverable_kind: kind,
+          assignee_agent_id: assignee,
+          reviewer_agent_id: typeof args.reviewer_agent_id === 'string' ? args.reviewer_agent_id.trim() : null,
+          depends_on: Array.isArray(args.depends_on) ? args.depends_on.map(String) : [],
+          target_paths: Array.isArray(args.target_paths) ? args.target_paths.map(String) : [],
+          acceptance_checks: Array.isArray(args.acceptance_checks) ? args.acceptance_checks.map(String) : [],
+          requires_human_approval: args.requires_human_approval === true,
+          approval_category: typeof args.approval_category === 'string' ? args.approval_category : undefined,
+        },
+      });
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, ...res });
+    }
+
+    if (name === 'inspect_project_board') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      if (!projectId) return this.toolResult({ error: 'project_id is required.' }, true);
+      if (!backend.inspectProjectBoard) {
+        return this.toolResult({ error: 'Project board backend is not enabled.' }, true);
+      }
+      const res = await backend.inspectProjectBoard(lobbyId, projectId);
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, ...res });
+    }
+
+    if (name === 'ask_project_agent') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      const threadId = typeof args.thread_id === 'string' ? args.thread_id.trim() : '';
+      const toAgentId = typeof args.to_agent_id === 'string' ? args.to_agent_id.trim() : '';
+      const question = typeof args.question === 'string' ? args.question.trim() : '';
+      if (!projectId || !threadId || !toAgentId || !question) {
+        return this.toolResult({ error: 'project_id, thread_id, to_agent_id, and question are required.' }, true);
+      }
+      if (['all', '*', 'broadcast'].includes(toAgentId.toLowerCase())) {
+        return this.toolResult({ error: 'ask_project_agent requires a named canonical agent_id, never broadcast.' }, true);
+      }
+      const room = await backend.getRoom(lobbyId, threadId);
+      if (!room || room.project_id !== projectId) {
+        return this.toolResult({ error: `Thread "${threadId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, true);
+      }
+      if (!canAccessRoom(room, agentId, agentRole)) {
+        return this.toolResult({ error: `Agent "${agentId}" is not authorized to access thread "${threadId}".`, code: 'THREAD_ACCESS_DENIED' }, true);
+      }
+      if (backend.inspectProjectBoard) {
+        const board = await backend.inspectProjectBoard(lobbyId, projectId);
+        const roster = Array.isArray((board.project as { selected_roster_ids?: string[] } | undefined)?.selected_roster_ids)
+          ? (board.project as { selected_roster_ids: string[] }).selected_roster_ids
+          : null;
+        if (roster && !roster.includes(toAgentId)) {
+          return this.toolResult({ error: `Recipient "${toAgentId}" is not in project.selected_roster_ids.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, true);
+        }
+      }
+      const validated = validateLobbyMessageContent(question);
+      if (!validated.ok) return this.toolResult({ error: validated.error }, true);
+      const seq = await this.nextSeq();
+      const msg: LobbyMessage = {
+        message_id: randomUUID(),
+        seq,
+        from_agent_id: agentId,
+        to_agent_id: toAgentId,
+        message_type: 'coordination',
+        content: `[ADVISORY CONSULTATION] ${validated.content}`,
+        created_at: new Date().toISOString(),
+        delivered: false,
+        room_id: threadId,
+        thread_id: threadId,
+      };
+      await backend.sendMessage(lobbyId, msg);
+      return this.toolResult({
+        ok: true,
+        advisory_only: true,
+        task_created: false,
+        message_id: msg.message_id,
+        thread_id: threadId,
+        to_agent_id: toAgentId,
+      });
+    }
+
+    if (name === 'triage_project_request') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      const requestId = typeof args.request_id === 'string' ? args.request_id.trim() : '';
+      const decision = typeof args.decision === 'string' ? args.decision.trim() : '';
+      const category = typeof args.category === 'string' ? args.category.trim() : '';
+      if (!projectId || !requestId || !['approved', 'rejected', 'deferred'].includes(decision)) {
+        return this.toolResult({ error: 'project_id, request_id, and valid decision (approved|rejected|deferred) are required.' }, true);
+      }
+      if (category && isHumanOnlyProjectCategory(category)) {
+        return this.toolResult(
+          {
+            error: `Category "${category}" requires authorized human DecisionReceipt approval; Boss MCP cannot self-approve.`,
+            code: 'HUMAN_AUTHORITY_REQUIRED',
+          },
+          true,
+        );
+      }
+      if (!backend.triageProjectRequest) {
+        return this.toolResult({ error: 'Project triage backend is not enabled.' }, true);
+      }
+      const res = await backend.triageProjectRequest(lobbyId, projectId, requestId, {
+        actor_kind: 'boss',
+        decision,
+        notes: typeof args.notes === 'string' ? args.notes : undefined,
+      });
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, ...res });
+    }
+
     return this.toolResult({ error: `Unknown tool: ${name}` }, true);
   }
 
@@ -859,7 +1108,15 @@ export function createHttpLobbyMcpBackend(
   };
   const api = async (path: string, init?: RequestInit) => {
     const res = await doFetch(`${cleanBase}${path}`, { ...init, headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) } });
-    return res.json().catch(() => ({})) as Promise<Record<string, unknown>>;
+    const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ...parsed,
+        error: typeof parsed.error === 'string' && parsed.error ? parsed.error : `HTTP ${res.status}`,
+        status: res.status,
+      };
+    }
+    return parsed;
   };
   const agentToken = options.watercoolerAgentToken?.trim();
   const recallWatercooler: LobbyMcpBackend['recallWatercooler'] = agentToken
@@ -902,10 +1159,11 @@ export function createHttpLobbyMcpBackend(
       return Array.isArray(d.messages) ? (d.messages as LobbyMessage[]) : [];
     },
     async sendMessage(lobbyId, message) {
-      await api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, {
+      const res = await api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, {
         method: 'POST',
         body: JSON.stringify(message),
       });
+      if (res.error) throw new Error(String(res.error));
     },
     async raiseHand(_lobbyId, _raise) {
       // Hand raises in HTTP bridge mode are emitted as coordination messages when WS isn't attached.
@@ -943,6 +1201,27 @@ export function createHttpLobbyMcpBackend(
         ...(typeof d.terms_digest === 'string' ? { terms_digest: d.terms_digest } : {}),
         decision_receipt: (d.decision_receipt as DecisionReceipt | null) ?? null,
       };
+    },
+    async createProjectChildThread(lobbyId, projectId, input) {
+      return api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/threads`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+    },
+    async dispatchProjectWorkUnit(lobbyId, projectId, input) {
+      return api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/dispatch`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+    },
+    async inspectProjectBoard(lobbyId, projectId) {
+      return api(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/board`);
+    },
+    async triageProjectRequest(lobbyId, projectId, requestId, input) {
+      return api(
+        `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/requests/${encodeURIComponent(requestId)}/triage`,
+        { method: 'POST', body: JSON.stringify(input) },
+      );
     },
   };
 }

@@ -199,6 +199,7 @@
     "agent-os/scripts/verify-phase46-harness-migration.ts",
     "agent-os/scripts/panel-routes/desktop-project-routes.ts",
     "agent-os/scripts/verify-phase47-projects-domain.ts",
+    "agent-os/scripts/verify-phase47-projects-orchestration.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
