@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.0.0',
+    slug: 'v7.0.0',
+    date: '2026-12-27',
+    phase: 'Phase 47 (Sprints 47.0.0–47.0.6) — First-Class Projects, Roster-Based Project Boss Orchestration & Durable Outbox, Canonical project:<id> Scoped Context & Controlled OFF-by-Default Forge Datasets/CPU Classifier, 60-Second Onboarding, Public Proof Pack (/proof-pack/) & Hardened Signed Release Engineering',
+    category: 'major',
+    badge: 'Major Release',
+    headline: 'Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack & Hardened Release Engineering',
+    summary:
+      'v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP, and all 4 language SDKs: introduces First-Class Projects persisted in Hosted SQLite v3 (with automatic lossless v2->v3 backup/rollback/re-migration) and Desktop CAS stores (preserving WorkbenchThread.projectDir as a filesystem path), atomically provisioning private-by-default Root Threads, bounded child Threads (#general refused), deterministic Project Boss resolution with zero silent global Lobby Boss fallback, and unified 6-role cross-project RBAC with live WebSocket revocation (#822, #827); delivers roster-based Project Boss DAG orchestration with durable project_dispatch_outbox fencing (409 WORK_UNIT_FENCED), result_id deduplication, independent maker/checker review gates, scoped Requests with single-use Ed25519 DecisionReceipts, 7 Project and Context MCP tools (21 total Lobby MCP tools), real isolated Git worktrees for code_repo units versus zero-worktree docs_text units, confirmed-start Hosted execution with policy and spend checks, and serialized Hosted pause/archive run cancellation and outbox fencing plus child-thread ACL checks on /control and /reconcile (#823, #827, #828); ships canonical project:<id> scoped shared context with overlapping-roster canary isolation, strictest ACL inheritance, secret/CoT/prompt-injection firewalls, withdrawal and revocation eviction, and an OFF-by-default Project-to-Forge learning loop gated by 5 separate human-only owner grants, authoritative-only curation (400 UNTRUSTED_CANDIDATES_FORBIDDEN), frontier-provider exclusion, SHA-256 verified portable archives, frozen leak-free splits, and a bounded Desktop CPU response classifier with measured held-out scoring, explicit activation, restart durability, rollback, and quarantine (#825, #827, #828); upgrades Desktop FirstLaunchWizard and Hosted Overview for Projects-ready 60-second onboarding backed by real loopback hardware profiling (sharedMemoryCountedOnce=true), adds Category 8 multi-project SQLite v3 performance benchmarks alongside Phase 43 25,000+/5,000-event benchmarks and full T01–T20 + 116 Phase 42 evidence traceability, and launches the strict-CSP Public Proof Pack (/proof-pack/) with 6-class evidence separation (#826, #827); and hardens Desktop release engineering (E47-07) with pluggable Windows Authenticode signing and verification (sign-windows-authenticode.ps1, Tauri v2 bundle.windows.signCommand), macOS Developer ID / Hardened Runtime / outer .dmg notarization checks (verify-macos-signing.sh, entitlements.plist), exact 6-installer SHA-256 and signing-report verification (verify-desktop-assets.mjs), and pre-registry desktop gating in publish-sdk.yml (#824, #827). Honest disclosures: SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned); Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside synthetic-ci-fixture GRPO workers (gpuRunVerified=false), with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled post-v7.0.0; and opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Unifying First-Class Projects, private-by-default multi-agent DAG execution, scoped shared context, strictly opt-in Forge dataset curation, universal providers, native OS sandboxing, 4-language governance, and reproducible public proof under one audited Apache-2.0 release makes Agent OS Protocol ready for daily multi-project engineering across local Desktop and hosted Swarm Lobbies.',
+    highlights: [
+      {
+        title: 'First-Class Projects, Root/Child Threads & Unified 6-Role Isolation (#822, #827)',
+        body: 'Persists private-by-default Projects across Hosted SQLite v3 and Desktop CAS with deterministic Project Boss resolution, bounded child threads, live WebSocket revocation, and lossless v2->v3 backup/rollback migrations.',
+      },
+      {
+        title: 'Roster-Based Boss DAG, Fenced Outbox & Real Worktree Separation (#823, #827, #828)',
+        body: 'Coordinates parallel specialists through durable outbox fencing (409 WORK_UNIT_FENCED), real isolated Git worktrees for code_repo vs zero-worktree docs_text, single-use Ed25519 DecisionReceipts, 21 Lobby MCP tools, and serialized pause/archive cancellation.',
+      },
+      {
+        title: 'Scoped project:<id> Context & OFF-by-Default Project Forge Loop (#825, #827, #828)',
+        body: 'Enforces canary-tested project context isolation and strict 5-grant owner consent for dataset curation, SHA-256 verified portable archives, frontier-provider exclusion, and bounded local CPU classifier training, activation, rollback, and quarantine.',
+      },
+      {
+        title: '60s Onboarding, Public Proof Pack (/proof-pack/) & Signed Release Engineering (#824, #826, #827)',
+        body: 'Pairs Projects-ready Desktop/Hosted onboarding and strict-CSP 6-class Proof Pack evidence with hardened Windows Authenticode, macOS notarization/Hardened Runtime, and pre-registry 6-installer SHA-256 verification gates.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase47 && npm run verify-release-workflows && npm run verify-phase46 && npm run verify-all',
+    tags: ['v7.0.0', 'Major Release', 'Phase 47', 'First-Class Projects', 'Scoped Context', 'Forge Datasets', 'Public Proof Pack', 'Release Engineering'],
+  },
+  {
     version: '6.9.0',
     slug: 'v6.9.0',
     date: '2026-12-26',
