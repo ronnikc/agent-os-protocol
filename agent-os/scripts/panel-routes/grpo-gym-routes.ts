@@ -42,6 +42,7 @@ import {
   FORGE_TERMINAL_RUN_STATUSES,
   ForgeError,
   GrpoGymStore,
+  canonicalizeRepoPatchRelPath,
   compileForgeDataset,
   computeGrpoPromptFingerprint,
   detectHeldOutPromptDisclosure,
@@ -435,18 +436,19 @@ function parseAndApplyForkFileEdits(
   const blockRe = /===\s*FILE:\s*([^\r\n]+?)\s*===\r?\n([\s\S]*?)\r?\n===\s*END FILE\s*===/g;
   let match: RegExpExecArray | null;
   while ((match = blockRe.exec(completionText)) !== null) {
-    const rawRel = (match[1] ?? '').trim().replace(/\\/g, '/');
+    const rawRel = canonicalizeRepoPatchRelPath(match[1] ?? '');
     const content = match[2] ?? '';
     if (
       !rawRel ||
       isAbsolute(rawRel) ||
       rawRel.startsWith('/') ||
-      rawRel.includes('..') ||
+      /^[A-Za-z]:/.test(rawRel) ||
       rawRel.includes('\0') ||
+      rawRel.split('/').some((p) => !p || p === '.' || p === '..') ||
       rawRel === '.git' ||
       rawRel.startsWith('.git/')
     ) {
-      rejectedPaths.push(rawRel || '<empty>');
+      rejectedPaths.push((match[1] ?? '').trim() || '<empty>');
       continue;
     }
     const baseName = rawRel.split('/').pop() ?? '';

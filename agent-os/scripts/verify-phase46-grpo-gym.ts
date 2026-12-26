@@ -2732,6 +2732,397 @@ async function main(): Promise<void> {
       }
     });
 
+    await check('[CI-FIXTURE] Fifth independent review regressions: real loopback HTTP overlapping recovery (rollback-reply-in-flight & two-panels-reconcile + failed restore/restart), Desktop explicit checkpoint-id conflict refusal, and ./path + UTF-16 Unicode manifest parity', async () => {
+      const { spawnSync } = await import('node:child_process');
+      const { verifyAdapterArtifactOnDisk } = await import('@agent-os/forge');
+      const { createProductionDesktopGrpoRolloutExecutor } = await import('./panel-routes/grpo-gym-routes.js');
+      const { binding, executeDesktop } = await import('./panel-routes/desktop-execution.js');
+
+      // ── 1 & 2: Real ephemeral loopback HTTP overlapping recovery races + Desktop explicit checkpoint-id checks ──
+      for (const order of ['serial-control', 'rollback-reply-in-flight', 'two-panels-reconcile', 'two-panels-failed-restore'] as const) {
+        const modes = order === 'two-panels-failed-restore'
+          ? (['activation-reply-lost'] as const)
+          : (['verified', 'readiness-failure', 'activation-reply-lost'] as const);
+        for (const mode of modes) {
+          const cRoot = join(tmp, `r5-http-${order}-${mode}`);
+          const ws = join(cRoot, 'workspace');
+          const deskDir = join(cRoot, 'desktop-workspaces');
+          mkdirSync(ws, { recursive: true });
+          mkdirSync(deskDir, { recursive: true });
+          const stateFile = join(cRoot, 'gym.json');
+          const store = new GrpoGymStore(stateFile);
+          const pool = new GoldenSnapshotPool({ poolDir: join(cRoot, 'pool') });
+
+          const httpSrv = createServer();
+          await new Promise<void>((ready, reject) => httpSrv.once('error', reject).listen(0, '127.0.0.1', ready));
+          const addr = httpSrv.address();
+          assert.ok(addr && typeof addr === 'object');
+          const endpoint = { backend: 'openai-compatible' as const, baseUrl: `http://127.0.0.1:${addr.port}` };
+
+          try {
+            const ckpts: any[] = [];
+            for (const [i, id] of ['one', 'two'].entries()) {
+              const artDir = join(cRoot, id);
+              mkdirSync(artDir, { recursive: true });
+              writeFileSync(join(artDir, 'adapter_config.json'), JSON.stringify({ peft_type: 'LORA', r: 8 }));
+              writeFileSync(join(artDir, 'adapter_model.safetensors'), `r5-http-${order}-${mode}-${id}`);
+              const digest = await verifyAdapterArtifactOnDisk(artDir);
+              const ck = {
+                workspaceDir: ws,
+                checkpointId: id,
+                generation: i + 1,
+                artifactDir: artDir,
+                adapterDigestSha256: digest,
+                runId: id,
+                baseModelId: 'base-fixture',
+                forgeRunId: id,
+                recipe: 'qlora-sft' as const,
+                baselineScore: 0.5,
+                checkpointReloadVerified: true,
+                workerKind: 'deterministic-test-worker' as const,
+                evidenceClass: 'synthetic-ci-fixture' as const,
+                hardwareProfile: { backend: 'synthetic-fixture' },
+              };
+              ckpts.push(ck);
+              store.recordRunAndCheckpoint({ runId: id, workspaceDir: ws, completedAt: new Date().toISOString() } as any, ck as any, 'fixture');
+              store.markCheckpointPromoted(id, 'fixture', { evalReportId: 'ev' } as any, { securityReportId: 'sec' } as any, Date.now(), {
+                ...ck,
+                runtimeBackend: endpoint.backend,
+                runtimeEndpoint: endpoint.baseUrl,
+                modelRef: `mock-${id}`,
+                activatedAt: new Date().toISOString(),
+                activatedBy: 'fixture',
+                lastProbeVerifiedAt: new Date().toISOString(),
+                lastProbeDigestSha256: digest,
+                previousCheckpointId: i === 1 ? 'one' : null,
+              });
+            }
+            writeFileSync(join(deskDir, 'desktop-agents.json'), JSON.stringify([{ id: 'fixture', name: 'Fixture', purpose: 'Summarize', modelBinding: 'grpo-active' }]));
+            const svc: any = { listManagedServers: () => ({ servers: [] }) };
+            const bridge = createForgeServiceGrpoTrainerBridge(svc, { overrideEndpoint: endpoint });
+
+            let live = 'two';
+            let slow = false;
+            let failToSeed = false;
+            let lateApplied = false;
+            let failRestoreOne = order === 'two-panels-failed-restore';
+            let headerMode: 'match' | 'bad-digest' | 'bad-id' | 'omitted-digest-bad-id' = 'match';
+            const competing = order === 'two-panels-reconcile' || order === 'two-panels-failed-restore';
+            let started!: () => void;
+            let finish!: () => void;
+            let readied!: () => void;
+            let deliver!: () => void;
+            const entered = new Promise<void>((r) => {
+              started = r;
+            });
+            const release = new Promise<void>((r) => {
+              finish = r;
+            });
+            const waitingForReady = new Promise<void>((r) => {
+              readied = r;
+            });
+            const responseGate = new Promise<void>((r) => {
+              deliver = r;
+            });
+
+            httpSrv.on('request', async (req, res) => {
+              const send = (data: unknown, status = 200) => {
+                res.writeHead(status, { 'content-type': 'application/json' });
+                res.end(JSON.stringify(data));
+              };
+              const digestOf = (id: string) => ckpts.find((x) => x.checkpointId === id)?.adapterDigestSha256;
+              try {
+                if (req.url === '/v1/adapters/active') {
+                  return send({ ok: true, checkpointId: live, adapterDigestSha256: digestOf(live) });
+                }
+                const chunks: Buffer[] = [];
+                for await (const ch of req) chunks.push(Buffer.from(ch));
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                if (req.url === '/v1/adapters/activate') {
+                  if (body.checkpointId === 'one' && body.recovery && failRestoreOne) {
+                    res.destroy();
+                    return;
+                  }
+                  const late = body.checkpointId === 'two' && Boolean(body.recovery) === competing && slow;
+                  if (late) {
+                    slow = false;
+                    started();
+                    await release;
+                    lateApplied = true;
+                  }
+                  live = body.checkpointId;
+                  if (late && mode === 'activation-reply-lost') {
+                    res.destroy();
+                    return;
+                  }
+                  return send({ ok: true, checkpointId: live, adapterDigestSha256: digestOf(live) });
+                }
+                const id = String(req.headers['x-agent-os-adapter-checkpoint-id'] ?? '');
+                const prompt = String(body.messages?.at(-1)?.content ?? '');
+                if (prompt.startsWith('READINESS_PROBE:') && (failToSeed || (mode === 'readiness-failure' && lateApplied)) && id === 'two') {
+                  return send({ error: 'fixture temporarily unavailable' }, 503);
+                }
+                const other = live === 'one' ? 'two' : 'one';
+                const hdrs: Record<string, string> = {
+                  'content-type': 'application/json',
+                  'x-agent-os-fixture-runtime': '1',
+                  'x-agent-os-served-checkpoint-id': headerMode === 'bad-id' || headerMode === 'omitted-digest-bad-id' ? other : live,
+                };
+                if (headerMode !== 'omitted-digest-bad-id') {
+                  hdrs['x-agent-os-served-adapter-digest'] = digestOf(headerMode === 'bad-digest' ? other : live);
+                }
+                res.writeHead(200, hdrs);
+                const payload = JSON.stringify({ choices: [{ message: { role: 'assistant', content: '42' }, finish_reason: 'stop' }] });
+                if (prompt === 'READINESS_PROBE:one' && order === 'rollback-reply-in-flight') {
+                  res.write(payload.slice(0, 1));
+                  readied();
+                  await responseGate;
+                  res.end(payload.slice(1));
+                  return;
+                }
+                res.end(payload);
+              } catch (err) {
+                res.destroy(err instanceof Error ? err : undefined);
+              }
+            });
+
+            const route = async (suffix: string) => {
+              const { ctx, getResult } = makeMockCtx(suffix === 'overview' ? 'GET' : 'POST', '/api/forge/grpo-gym/' + suffix, { actor: 'fixture' });
+              await handleDesktopGrpoGymRoutes(ctx, {
+                getActiveWorkspaceDir: () => ws,
+                stateDir: cRoot,
+                pool,
+                store: new GrpoGymStore(stateFile),
+                trainerBridge: bridge,
+                localInferenceEndpoint: endpoint,
+              });
+              return getResult();
+            };
+            const snap = () => {
+              const fresh = new GrpoGymStore(stateFile);
+              const d = {
+                grpoActiveCheckpointId: () => fresh.getActiveCheckpointId(ws),
+                grpoPendingOperation: () => fresh.getPendingOperation(ws),
+                grpoActiveBinding: () => fresh.getActiveBinding(ws),
+              };
+              return {
+                active: fresh.getActiveCheckpointId(ws),
+                bound: fresh.getActiveBinding(ws)?.checkpointId ?? null,
+                pending: fresh.getPendingOperation(ws),
+                dispatch: binding(deskDir, 'fixture', d)?.grpo?.checkpointId ?? null,
+                deskDeps: d,
+              };
+            };
+
+            if (competing) {
+              failToSeed = true;
+              await route('checkpoints/two/load');
+              failToSeed = false;
+              assert.ok(snap().pending && !snap().dispatch, 'must seed durable recovery state');
+            }
+
+            slow = true;
+            const pA = route(competing ? 'reconcile' : 'checkpoints/two/load');
+            await entered;
+            const recRes = await route('reconcile');
+            assert.equal(recRes.status, 200);
+            const pB = route('checkpoints/one/rollback');
+            if (order === 'rollback-reply-in-flight') {
+              await Promise.race([waitingForReady, pB]);
+            } else {
+              await pB;
+            }
+            finish();
+            const lateRes = await pA;
+            deliver();
+            const rbRes = await pB;
+            assert.equal(rbRes.status, 200, `${order}/${mode}: rollback must succeed`);
+            assert.equal(lateRes.status, 409, `${order}/${mode}: stale late op must return 409`);
+
+            const after = snap();
+            if (order === 'two-panels-failed-restore') {
+              // When late compensation restore ALSO fails, state must pause dispatch durably across restart
+              // AND recover cleanly via ordinary /reconcile (without needing manual /load)!
+              assert.ok(after.pending && after.pending.phase === 'compensation-failed', 'failed restore must persist compensation-failed recovery op');
+              assert.equal(after.bound, null);
+              assert.equal(after.dispatch, null);
+              failRestoreOne = false;
+              const retryRec = await route('reconcile');
+              assert.equal(retryRec.status, 200, 'ordinary /reconcile must repair failed restore without manual /load');
+              const repaired = snap();
+              assert.equal(repaired.active, 'one');
+              assert.equal(repaired.bound, 'one');
+              assert.equal(repaired.pending, null);
+              assert.equal(live, 'one');
+              const selR = binding(deskDir, 'fixture', repaired.deskDeps)!;
+              const jobR = await executeDesktop(deskDir, repaired.deskDeps, 'job-repaired', 'fixture', selR.revision, 'Summarize', false);
+              assert.ok(jobR.source.endsWith(' · one'));
+            } else {
+              assert.equal(after.active, 'one', `${order}/${mode}: committed active must be one`);
+              assert.equal(after.bound, 'one', `${order}/${mode}: activeBinding must be one`);
+              assert.equal(after.pending, null, `${order}/${mode}: no stale pending journal left behind`);
+              assert.equal(live, 'one', `${order}/${mode}: live HTTP runtime must serve one`);
+              const sel = binding(deskDir, 'fixture', after.deskDeps)!;
+              const job = await executeDesktop(deskDir, after.deskDeps, `job-${order}-${mode}`, 'fixture', sel.revision, 'Summarize', false);
+              assert.ok(job.source.endsWith(' · one'), `${order}/${mode}: Desktop job must succeed cleanly on generation 1`);
+            }
+
+            if (order === 'serial-control' && mode === 'verified') {
+              // Finding 2: Desktop jobs & services must reject explicit conflicting checkpoint ID even when digest matches or before managed fallback!
+              const curSnap = snap();
+              const managedDeskDeps = {
+                ...curSnap.deskDeps,
+                verifyManagedGrpoBinding: async () => true,
+              };
+              for (const hm of ['match', 'bad-digest', 'bad-id', 'omitted-digest-bad-id'] as const) {
+                headerMode = hm;
+                for (const isService of [false, true]) {
+                  const sel = binding(deskDir, 'fixture', managedDeskDeps)!;
+                  if (hm === 'match') {
+                    const out = await executeDesktop(deskDir, managedDeskDeps, `id-${hm}-${isService}`, 'fixture', sel.revision, 'Summarize', isService);
+                    assert.ok(out.source.endsWith(' · one'));
+                  } else {
+                    await assert.rejects(
+                      () => executeDesktop(deskDir, managedDeskDeps, `id-${hm}-${isService}`, 'fixture', sel.revision, 'Summarize', isService),
+                      /FORGE_ADAPTER_RUNTIME_MISMATCH/,
+                      `Desktop ${isService ? 'service' : 'job'} must reject ${hm}`,
+                    );
+                  }
+                }
+              }
+              headerMode = 'match';
+            }
+          } finally {
+            httpSrv.closeAllConnections();
+            await new Promise<void>((done) => httpSrv.close(() => done()));
+          }
+        }
+      }
+
+      // ── 3: Equivalent ./ relative paths & UTF-16 Unicode filename ordering (Ａ.txt + 𠮷.txt) ──
+      const pyCandidates = [process.env.PYTHON, process.platform === 'win32' ? 'python' : 'python3', 'python3', 'python'].filter(
+        (v): v is string => Boolean(v && v.trim()),
+      );
+      let pyBin: string | null = null;
+      for (const cand of pyCandidates) {
+        if (spawnSync(cand, ['--version'], { encoding: 'utf8' }).status === 0) {
+          pyBin = cand;
+          break;
+        }
+      }
+      assert.ok(pyBin, 'Python 3 must be available for path/Unicode parity checks');
+      const pyEvalScript = [
+        'import runpy, json, sys',
+        "w = runpy.run_path('packages/forge/worker/forge_worker.py')",
+        'row, answers = json.load(sys.stdin)',
+        "kind, item = w['classify_row'](row, 1)",
+        "assert kind == 'grpo'",
+        "reward = w['make_grpo_reward'](w['VerifierRuntime'](), w['RewardVarianceGuard'](len(answers), 8))",
+        "print(json.dumps(reward(prompts=[item['prompt']]*len(answers), completions=answers, verifier_id=[item['verifier_id']]*len(answers), expected_assertions=[item['expected_assertions']]*len(answers))))",
+      ].join('\n');
+
+      const prevFetch = globalThis.fetch;
+      const ep = { backend: 'openai-compatible' as const, baseUrl: 'http://127.0.0.1:49971' };
+      const pairs = 'module.exports=[[2,2,4],[2,4,6],[1,4,5]];';
+      try {
+        for (const scenario of ['bare', 'dot-prefix', 'bare-unchanged', 'dot-unchanged', 'cross-alias-revert', 'unicode-bmp', 'unicode-supplementary', 'unicode-both'] as const) {
+          const pRoot = join(tmp, `r5-path-${scenario}`);
+          const ws = join(pRoot, 'repo');
+          mkdirSync(ws, { recursive: true });
+          const noop = scenario.endsWith('unchanged') || scenario === 'cross-alias-revert';
+          writeFileSync(join(ws, 'add.cjs'), noop ? 'module.exports=(a,b)=>a+b;' : 'module.exports=(a,b)=>a-b;');
+          writeFileSync(
+            join(ws, 'check.test.js'),
+            "const assert=require('node:assert/strict');const add=require('./add.cjs');const pairs=require('./values.cjs');for(const [x,y,z] of pairs)assert.equal(add(x,y),z);",
+          );
+          writeFileSync(join(ws, 'values.cjs'), pairs);
+          if (scenario === 'unicode-bmp' || scenario === 'unicode-both') writeFileSync(join(ws, '\uFF21.txt'), 'notes');
+          if (scenario === 'unicode-supplementary' || scenario === 'unicode-both') writeFileSync(join(ws, '\u{20BB7}.txt'), 'notes');
+
+          let answer0 = '=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===';
+          if (scenario === 'dot-prefix') answer0 = '=== FILE: ./add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===';
+          else if (scenario === 'bare-unchanged') answer0 = `=== FILE: values.cjs ===\n${pairs}\n=== END FILE ===`;
+          else if (scenario === 'dot-unchanged') answer0 = `=== FILE: ./values.cjs ===\n${pairs}\n=== END FILE ===`;
+          else if (scenario === 'cross-alias-revert') {
+            answer0 = '=== FILE: add.cjs ===\nmodule.exports=(a,b)=>a*b;\n=== END FILE ===\n=== FILE: ./add.cjs ===\nmodule.exports=(a,b)=>a+b;\n=== END FILE ===';
+          }
+          const answers = [answer0, '42'];
+
+          let compiledRow: any = null;
+          let preTrainRewards: number[] | null = null;
+          const stubSvc: any = {
+            listManagedServers: () => ({ servers: [] }),
+            permissionStore: { issueGrant: () => ({ grantId: 'g-r5' }), revokeGrant: () => {} },
+            startTraining: async (dir: string, opt: { datasetId: string }) => {
+              compiledRow = JSON.parse(
+                readFileSync(join(dir, '.agent-os', 'forge', 'datasets', opt.datasetId, 'grpo.train.jsonl'), 'utf8').trim(),
+              );
+              throw new Error('fixture-stop-before-training');
+            },
+          };
+          const exec = createProductionDesktopGrpoRolloutExecutor(stubSvc, { overrideEndpoint: ep });
+          const bridge = createForgeServiceGrpoTrainerBridge(stubSvc, { overrideEndpoint: ep });
+          const pPool = new GoldenSnapshotPool({ poolDir: join(pRoot, 'pool') });
+          const pStore = new GrpoGymStore(join(pRoot, 'gym.json'));
+          const pGrant = pStore.grantOptIn({ workspaceDir: ws, grantedBy: 'fixture', allowPrivateRepo: true });
+          globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+            assert.ok(String(url).startsWith(ep.baseUrl + '/'));
+            const prompt = JSON.parse(String(init?.body ?? '{}')).messages[0].content;
+            const idx = Number(String(prompt).match(/rollout=(\d+)/)?.[1] ?? 0);
+            return Response.json({
+              choices: [{ message: { role: 'assistant', content: answers[idx] }, finish_reason: 'stop' }],
+            });
+          }) as typeof fetch;
+
+          try {
+            await executeGrpoGymRun({
+              pool: pPool,
+              store: pStore,
+              sourceDir: ws,
+              grantId: pGrant.grantId,
+              recipe: 'grpo-qlora',
+              baseModelId: 'fixture',
+              steps: 1,
+              groupSize: 2,
+              tasks: [
+                {
+                  taskId: `r5-${scenario}`,
+                  taskKind: 'repo-patch',
+                  prompt: 'Fix add.cjs.',
+                  verifierId: 'repo-patch-test',
+                  expectedAssertions: [],
+                  verificationCommand: ['node', 'check.test.js'],
+                },
+              ],
+              baselineScore: 0.5,
+              trainerBridge: {
+                ...bridge,
+                trainAdapter: async (trainIn) => {
+                  preTrainRewards = [...trainIn.rollouts].sort((a, b) => a.rolloutIndex - b.rolloutIndex).map((r) => r.rawReward);
+                  return bridge.trainAdapter(trainIn);
+                },
+              },
+              executeRollout: exec.executeRollout,
+            });
+          } catch (err) {
+            if (!compiledRow) throw err;
+          }
+
+          const expected = [noop ? 0 : 1, 0];
+          assert.deepEqual(preTrainRewards, expected, `${scenario}: Stage 1 rewards must match ${JSON.stringify(expected)}`);
+          const pyOut: { status: number | null; stdout: string; stderr: string } = spawnSync(pyBin as string, ['-X', 'utf8', '-c', pyEvalScript], {
+            encoding: 'utf8',
+            input: JSON.stringify([compiledRow, answers]),
+          });
+          assert.equal(pyOut.status, 0, `${scenario}: Python worker failed: ${String(pyOut.stderr ?? '')}`);
+          const actual = JSON.parse(String(pyOut.stdout ?? '').trim());
+          assert.deepEqual(actual, expected, `${scenario}: Stage 2 Python rewards must match ${JSON.stringify(expected)}`);
+        }
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+
     await forgeSvc.shutdown();
   } finally {
     await runtimeSrv.close();

@@ -1325,6 +1325,99 @@ class RepoPatchTestVerifierTest(unittest.TestCase):
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    def test_dot_slash_canonicalization_and_utf16_unicode_manifest_ordering(self):
+        import hashlib  # noqa: PLC0415
+
+        work = Path(tempfile.mkdtemp(prefix="forge-snap-unicode-"))
+        try:
+            snap_id = "snap_fedcba9876543210"
+            snap_root = work / snap_id
+            tree_dir = snap_root / "tree"
+            tree_dir.mkdir(parents=True)
+
+            # U+FF21 ('Ａ.txt') sorts AFTER U+20BB7 ('𠮷.txt') under JS UTF-16 code units,
+            # and BEFORE it under Unicode code points. Worker must match JS UTF-16 order.
+            file_map = {
+                "add.py": "def add(a, b):\n    return a - b\n",
+                "values.py": "PAIRS = [(2, 2, 4), (1, 4, 5)]\n",
+                "check_test.py": "from add import add\nfrom values import PAIRS\nfor x, y, z in PAIRS:\n    assert add(x, y) == z\n",
+                "\uff21.txt": "bmp fullwidth A\n",
+                "\U00020bb7.txt": "supplementary ideograph\n",
+            }
+            manifest_files = {}
+            total_bytes = 0
+            for rel, text in file_map.items():
+                full = tree_dir / Path(*rel.split("/"))
+                full.parent.mkdir(parents=True, exist_ok=True)
+                raw = text.encode("utf-8")
+                full.write_bytes(raw)
+                manifest_files[rel] = {
+                    "relPath": rel,
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "size": len(raw),
+                    "binary": False,
+                    "executable": False,
+                }
+                total_bytes += len(raw)
+
+            # Produce JS UTF-16 code-unit sorted fingerprint (UTF-16BE byte order)
+            utf16_sorted = sorted(manifest_files.keys(), key=lambda s: s.encode("utf-16-be"))
+            self.assertLess(utf16_sorted.index("\U00020bb7.txt"), utf16_sorted.index("\uff21.txt"))
+            fp_rows = [[p, manifest_files[p]["sha256"], manifest_files[p]["size"], False] for p in utf16_sorted]
+            source_fp = hashlib.sha256(json.dumps(fp_rows, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+            manifest_obj = {
+                "schema": "agent-os-golden-snapshot/v1",
+                "snapshotId": snap_id,
+                "secretScanPassed": True,
+                "sourceFingerprint": source_fp,
+                "fileCount": len(manifest_files),
+                "totalBytes": total_bytes,
+                "files": manifest_files,
+            }
+            manifest_path = snap_root / "snapshot-manifest.json"
+            manifest_raw = (json.dumps(manifest_obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            manifest_path.write_bytes(manifest_raw)
+            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+
+            spec = json.dumps({
+                "verificationCommand": ["python", "./check_test.py"],
+                "snapshot": {
+                    "snapshotId": snap_id,
+                    "snapshotDir": str(tree_dir),
+                    "manifestPath": str(manifest_path),
+                    "manifestSha256": manifest_sha,
+                    "sourceFingerprint": source_fp,
+                    "fileCount": len(manifest_files),
+                    "totalBytes": total_bytes,
+                },
+                "timeoutMs": 15000,
+            })
+            row = {"prompt": "Fix add.py", "verifierId": "repo-patch-test", "expectedAssertions": [spec]}
+            kind, item = fw.classify_row(row, 1)
+            self.assertEqual(kind, "grpo")
+
+            rt = fw.VerifierRuntime()
+            # Valid ./add.py & ././add.py edits pass; unchanged ./values.py, cross-alias revert,
+            # traversal ./../escape.py, and sensitive ./.env all score 0.0!
+            self.assertEqual(rt.score("repo-patch-test", "=== FILE: ./add.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===", [spec]), 1.0)
+            self.assertEqual(rt.score("repo-patch-test", "=== FILE: ././add.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===", [spec]), 1.0)
+            self.assertEqual(rt.score("repo-patch-test", f"=== FILE: ./values.py ===\n{file_map['values.py']}=== END FILE ===", [spec]), 0.0)
+            self.assertEqual(
+                rt.score(
+                    "repo-patch-test",
+                    "=== FILE: add.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===\n"
+                    f"=== FILE: ./add.py ===\n{file_map['add.py']}=== END FILE ===",
+                    [spec],
+                ),
+                0.0,
+            )
+            self.assertEqual(rt.score("repo-patch-test", "=== FILE: ./../escape.py ===\n1\n=== END FILE ===", [spec]), 0.0)
+            self.assertEqual(rt.score("repo-patch-test", "=== FILE: ./.env ===\nSECRET=1\n=== END FILE ===", [spec]), 0.0)
+            self.assertEqual(rt.score("repo-patch-test", "=== FILE: src/./add.py ===\n1\n=== END FILE ===", [spec]), 0.0)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

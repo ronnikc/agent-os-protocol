@@ -191,6 +191,7 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
             ? grpo.runtimeBackend
             : 'openai-compatible';
         let servedDigest: string | null = null;
+        let servedCheckpointId: string | null = null;
         const effectiveModel = (grpo.modelRef || grpo.baseModelId || '').trim();
         if (!effectiveModel) throw new Error('GRPO active binding missing base model identifier');
         const client = createLoopbackChatClient({
@@ -204,15 +205,21 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
             headers.set('x-agent-os-adapter-digest', grpo.adapterDigestSha256);
             const res = await fetch(reqUrl, { ...init, headers, redirect: 'error', signal });
             servedDigest = res.headers.get('x-agent-os-served-adapter-digest')?.trim() || null;
+            servedCheckpointId = res.headers.get('x-agent-os-served-checkpoint-id')?.trim() || null;
             return res;
           },
         });
         const reply = await client.chat([{ role: 'user', content: text }]);
         content = typeof reply === 'string' ? reply : String((reply as { content?: string })?.content ?? '');
-        // Explicit conflicting response digest ALWAYS fails closed, even on managed servers!
+        // Explicit conflicting response digest or checkpoint ID ALWAYS fails closed before any managed fallback!
         if (servedDigest && servedDigest !== grpo.adapterDigestSha256) {
           throw new Error(
             'FORGE_ADAPTER_RUNTIME_MISMATCH: GRPO runtime served mismatched adapter digest.',
+          );
+        }
+        if (servedCheckpointId && servedCheckpointId !== grpo.checkpointId) {
+          throw new Error(
+            'FORGE_ADAPTER_RUNTIME_MISMATCH: GRPO runtime served mismatched checkpoint id.',
           );
         }
         if (!servedDigest) {

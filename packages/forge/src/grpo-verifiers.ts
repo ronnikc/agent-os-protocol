@@ -142,8 +142,16 @@ const SNAPSHOT_ID_RE = /^snap_[0-9a-f]{16}$/i;
 const DIRECT_SCRIPT_RUNNERS = new Set(['node', 'tsx', 'python', 'python3', 'pytest']);
 const SCRIPT_FLAG_TAKES_VALUE = new Set(['-e', '--eval', '-p', '--print', '-c', '-m', '-r', '--require', '--import', '-k', '--test-name-pattern']);
 
+export function canonicalizeRepoPatchRelPath(rawRel: string): string {
+  let rel = String(rawRel ?? '').trim().replace(/\\/g, '/');
+  while (rel.startsWith('./')) {
+    rel = rel.slice(2);
+  }
+  return rel;
+}
+
 export function isSafeRepoPatchRelPath(rawRel: string): boolean {
-  const rel = rawRel.trim().replace(/\\/g, '/');
+  const rel = canonicalizeRepoPatchRelPath(rawRel);
   if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.includes('\0')) return false;
   const parts = rel.split('/');
   if (parts.some((p) => !p || p === '.' || p === '..')) return false;
@@ -200,7 +208,7 @@ export function validateRepoPatchCommandAgainstFiles(
         }
         continue;
       }
-      const norm = arg.replace(/\\/g, '/').replace(/^\.\//, '');
+      const norm = canonicalizeRepoPatchRelPath(arg);
       if (!isSafeRepoPatchRelPath(norm)) {
         return `repo-patch-test command target '${arg.slice(0, 60)}' is not a safe snapshot path`;
       }
@@ -291,7 +299,7 @@ export function grpoVerifierArgsError(verifierId: string, assertions: readonly s
       for (const [rel, body] of entries) {
         if (!isSafeRepoPatchRelPath(rel)) return `repo-patch-test pinned file path '${rel.slice(0, 60)}' is unsafe`;
         if (typeof body !== 'string') return `repo-patch-test pinned file '${rel.slice(0, 60)}' must be a string`;
-        fileNames.add(rel.trim().replace(/\\/g, '/'));
+        fileNames.add(canonicalizeRepoPatchRelPath(rel));
       }
       const targetErr = validateRepoPatchCommandAgainstFiles(o.verificationCommand as string[], fileNames);
       if (targetErr) return targetErr;

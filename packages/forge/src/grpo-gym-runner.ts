@@ -81,13 +81,15 @@ export type GrpoTrainingProvenance = 'recorded' | 'unknown-historical';
 
 export interface GrpoPendingRuntimeOperation {
   operationId: string;
-  kind: 'promote' | 'rollback' | 'load';
+  kind: 'promote' | 'rollback' | 'load' | 'reconcile';
   workspaceDir: string;
   targetCheckpointId: string;
   previousCheckpointId: string | null;
   actor: string;
   startedAt: string;
   phase: 'activating-runtime' | 'committing-store' | 'compensation-failed';
+  /** Set atomically by any superseded/stale operation whose runtime call ran while this operation owned the journal. */
+  runtimeTaintedBy?: string;
   lastError?: string;
 }
 
@@ -2135,62 +2137,76 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
     });
   };
 
-  let activationBinding: GrpoActiveRuntimeBinding | null = null;
-  if (input.trainerBridge?.loadActiveAdapter) {
-    try {
-      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt, actor });
-      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-        throw new ForgeError(
-          'FORGE_ADAPTER_LOAD_FAILED',
-          `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load verification before promotion.`,
-          409,
-        );
+  // Activate + verify + fenced commit inside a bounded taint-retry loop so if a stale operation
+  // mutates the runtime while our probe is in flight and signals `runtimeTaintedBy`, we re-activate
+  // and re-verify the target cleanly before committing instead of committing stale probe evidence!
+  const maxAttempts = hasRuntimeActivation ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let activationBinding: GrpoActiveRuntimeBinding | null = null;
+    if (input.trainerBridge?.loadActiveAdapter) {
+      try {
+        const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt, actor });
+        if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+          throw new ForgeError(
+            'FORGE_ADAPTER_LOAD_FAILED',
+            `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load verification before promotion.`,
+            409,
+          );
+        }
+        const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+        activationBinding = {
+          workspaceDir: ckpt.workspaceDir,
+          checkpointId: ckpt.checkpointId,
+          generation: ckpt.generation,
+          forgeRunId: ckpt.forgeRunId,
+          baseModelId: ckpt.baseModelId,
+          artifactDir: loaded.artifactDir,
+          adapterDigestSha256: loaded.artifactDigestSha256,
+          modelRef: loaded.modelRef,
+          runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+          runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
+          ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+          ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+          evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+          activatedAt: at,
+          activatedBy: actor,
+          lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+          lastProbeVerifiedAt: at,
+          ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+          previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
+        };
+      } catch (loadErr) {
+        await compensateRuntimeFailure('promote-activation', loadErr);
+        throw loadErr;
       }
-      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-      activationBinding = {
-        workspaceDir: ckpt.workspaceDir,
-        checkpointId: ckpt.checkpointId,
-        generation: ckpt.generation,
-        forgeRunId: ckpt.forgeRunId,
-        baseModelId: ckpt.baseModelId,
-        artifactDir: loaded.artifactDir,
-        adapterDigestSha256: loaded.artifactDigestSha256,
-        modelRef: loaded.modelRef,
-        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
-        runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
-        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-        evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
-        activatedAt: at,
-        activatedBy: actor,
-        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
-        lastProbeVerifiedAt: at,
-        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-        previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
-      };
-    } catch (loadErr) {
-      await compensateRuntimeFailure('promote-activation', loadErr);
-      throw loadErr;
     }
-  }
 
-  // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
-  try {
-    return input.store.markCheckpointPromoted(
-      ckpt.checkpointId,
-      actor,
-      ev,
-      sec,
-      now(),
-      activationBinding ?? undefined,
-      hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
-    );
-  } catch (commitErr) {
-    if (hasRuntimeActivation) {
-      await compensateRuntimeFailure('promote-durable-commit', commitErr);
+    // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+    try {
+      return input.store.markCheckpointPromoted(
+        ckpt.checkpointId,
+        actor,
+        ev,
+        sec,
+        now(),
+        activationBinding ?? undefined,
+        hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
+      );
+    } catch (commitErr) {
+      if (hasRuntimeActivation && commitErr instanceof ForgeError && commitErr.code === 'FORGE_RUNTIME_TAINTED' && attempt < maxAttempts) {
+        const ack = input.store.acknowledgeRuntimeTaintIfOwner(ckpt.workspaceDir, opId);
+        if (ack) {
+          transitionStateSeq = ack.stateSeq;
+          continue;
+        }
+      }
+      if (hasRuntimeActivation) {
+        await compensateRuntimeFailure('promote-durable-commit', commitErr);
+      }
+      throw commitErr;
     }
-    throw commitErr;
   }
+  throw new ForgeError('FORGE_RUNTIME_TAINTED', `Promotion of "${ckpt.checkpointId}" could not commit cleanly after repeated concurrent runtime interference.`, 409);
 }
 
 /**
@@ -2271,74 +2287,89 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
     });
   };
 
-  let restoredBinding: GrpoActiveRuntimeBinding | null = null;
-  if (input.trainerBridge?.loadActiveAdapter) {
-    try {
-      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target, actor });
-      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter activation/load check.`, 409);
+  // Bounded taint-retry loop: if a stale operation mutates the runtime while our rollback probe is
+  // in flight and taints `opId`, re-activate & re-verify the rollback target before committing!
+  const maxAttempts = hasRuntimeActivation ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let restoredBinding: GrpoActiveRuntimeBinding | null = null;
+    if (input.trainerBridge?.loadActiveAdapter) {
+      try {
+        const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target, actor });
+        if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+          throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter activation/load check.`, 409);
+        }
+        const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+        restoredBinding = {
+          workspaceDir: target.workspaceDir,
+          checkpointId: target.checkpointId,
+          generation: target.generation,
+          forgeRunId: target.forgeRunId,
+          baseModelId: target.baseModelId,
+          artifactDir: loaded.artifactDir,
+          adapterDigestSha256: loaded.artifactDigestSha256,
+          modelRef: loaded.modelRef,
+          runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+          runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
+          ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+          ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+          evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
+          activatedAt: at,
+          activatedBy: actor,
+          lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+          lastProbeVerifiedAt: at,
+          ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+          previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
+        };
+      } catch (loadErr) {
+        await compensateRuntimeFailure('rollback-activation', loadErr);
+        throw loadErr;
       }
-      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-      restoredBinding = {
-        workspaceDir: target.workspaceDir,
-        checkpointId: target.checkpointId,
-        generation: target.generation,
-        forgeRunId: target.forgeRunId,
-        baseModelId: target.baseModelId,
-        artifactDir: loaded.artifactDir,
-        adapterDigestSha256: loaded.artifactDigestSha256,
-        modelRef: loaded.modelRef,
-        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
-        runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
-        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-        evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
-        activatedAt: at,
-        activatedBy: actor,
-        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
-        lastProbeVerifiedAt: at,
-        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-        previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
-      };
-    } catch (loadErr) {
-      await compensateRuntimeFailure('rollback-activation', loadErr);
-      throw loadErr;
     }
-  }
 
-  // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
-  try {
-    const rolled = input.store.rollbackToCheckpoint(
-      input.targetCheckpointId,
-      actor,
-      input.reason ?? 'operator-rollback',
-      now(),
-      restoredBinding ?? undefined,
-      hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
-    );
-    return {
-      ...rolled,
-      activeBinding: restoredBinding ?? input.store.getActiveBinding(target.workspaceDir),
-    };
-  } catch (commitErr) {
-    if (hasRuntimeActivation) {
-      await compensateRuntimeFailure('rollback-durable-commit', commitErr);
+    // Single atomic fenced commit of activeCheckpointByWorkspace + activeBindingByWorkspace + clearing pendingOperation!
+    try {
+      const rolled = input.store.rollbackToCheckpoint(
+        input.targetCheckpointId,
+        actor,
+        input.reason ?? 'operator-rollback',
+        now(),
+        restoredBinding ?? undefined,
+        hasRuntimeActivation ? { expectedOperationId: opId, expectedStateSeq: transitionStateSeq } : undefined,
+      );
+      return {
+        ...rolled,
+        activeBinding: restoredBinding ?? input.store.getActiveBinding(target.workspaceDir),
+      };
+    } catch (commitErr) {
+      if (hasRuntimeActivation && commitErr instanceof ForgeError && commitErr.code === 'FORGE_RUNTIME_TAINTED' && attempt < maxAttempts) {
+        const ack = input.store.acknowledgeRuntimeTaintIfOwner(target.workspaceDir, opId);
+        if (ack) {
+          transitionStateSeq = ack.stateSeq;
+          continue;
+        }
+      }
+      if (hasRuntimeActivation) {
+        await compensateRuntimeFailure('rollback-durable-commit', commitErr);
+      }
+      throw commitErr;
     }
-    throw commitErr;
   }
+  throw new ForgeError('FORGE_RUNTIME_TAINTED', `Rollback to "${target.checkpointId}" could not commit cleanly after repeated concurrent runtime interference.`, 409);
 }
 
 /**
  * Ownership-safe compensating recovery helper shared by `promoteGrpoCheckpoint`,
- * `rollbackGrpoCheckpoint`, and `loadActiveGrpoCheckpoint`.
+ * `rollbackGrpoCheckpoint`, `loadActiveGrpoCheckpoint`, and `reconcilePendingGrpoTransition`.
  *
- * - Never clears or overwrites a pending transition owned by a different operation.
+ * - Never clears, replaces, or deletes a binding/journal owned by a different operation.
+ * - If another newer operation currently owns the journal, atomically signals `runtimeTaintedBy`
+ *   on that owner (bumping `stateSeq`) so the active owner re-activates & re-verifies before commit.
  * - If our operation was superseded and no other operation holds the workspace lock, acquires a
  *   fenced recovery transition before restoring the runtime back to the latest committed checkpoint.
- * - Restores the latest committed checkpoint AND requires live readiness confirmation before
- *   clearing the pending journal; otherwise persists a durable indeterminate recovery state
- *   (`phase: 'compensation-failed'`, `activeBinding: null`) that pauses Desktop dispatch across
- *   restarts until `/reconcile` succeeds.
+ * - Restores the latest committed checkpoint AND requires live readiness confirmation (plus clean
+ *   untainted commit) before clearing the pending journal; otherwise persists a durable indeterminate
+ *   recovery state (`phase: 'compensation-failed'`, `activeBinding: null`) that pauses Desktop
+ *   dispatch across restarts until `/reconcile` succeeds.
  */
 async function recoverRuntimeToCommitted(params: {
   store: GrpoGymStore;
@@ -2349,25 +2380,39 @@ async function recoverRuntimeToCommitted(params: {
   cause: unknown;
   trainerBridge?: GrpoGymTrainerBridge;
   now: () => number;
+  /** When true (used by reconcile), if we still own `opId` directly, mark indeterminate without re-probing the same failing checkpoint. */
+  skipSelfRestoreIfStillOwner?: boolean;
 }): Promise<void> {
-  const { store, workspaceDir, opId, actor, phaseLabel, cause, trainerBridge, now } = params;
+  const { store, workspaceDir, opId, actor, phaseLabel, cause, trainerBridge, now, skipSelfRestoreIfStillOwner } = params;
   const causeText = cause instanceof Error ? cause.message : String(cause);
-  const currentPending = store.getPendingOperation(workspaceDir);
 
-  if (currentPending && currentPending.operationId !== opId) {
-    // Another newer operation owns the workspace transition; preserve its ownership strictly.
+  // Atomically determine ownership AND signal taint to any newer active owner in one lock acquisition!
+  const ownership = store.flagRuntimeTaintedOnActiveOperation(workspaceDir, opId, `${phaseLabel}:${causeText}`, now());
+  if (ownership.status === 'tainted-active-owner') {
+    // Preserved the newer owner's journal strictly and signaled it to re-verify before committing.
     return;
   }
 
   let activeOpId = opId;
-  if (!currentPending) {
-    const currentActiveId = store.getActiveCheckpointId(workspaceDir);
+  if (ownership.status === 'still-owner') {
+    if (skipSelfRestoreIfStillOwner) {
+      try {
+        store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}:${causeText}`, now(), opId);
+      } catch {
+        // Leave pending operation on disk for restart reconciliation.
+      }
+      return;
+    }
+  } else {
+    // status === 'no-pending': our stale op was superseded & the newer op already committed!
+    // Acquire a fenced recovery operation so our restoration is coordinated across panels.
+    const currentActiveId = ownership.activeCheckpointId;
     if (!currentActiveId) return;
     const recoveryOpId = `op_recover_${now()}_${randomBytes(4).toString('hex')}`;
     try {
       store.beginRuntimeTransition({
         operationId: recoveryOpId,
-        kind: 'load',
+        kind: 'reconcile',
         workspaceDir,
         targetCheckpointId: currentActiveId,
         previousCheckpointId: currentActiveId,
@@ -2378,91 +2423,96 @@ async function recoverRuntimeToCommitted(params: {
       });
       activeOpId = recoveryOpId;
     } catch {
+      // Another operation grabbed the lock concurrently; signal taint to it if it is active!
+      store.flagRuntimeTaintedOnActiveOperation(workspaceDir, opId, `${phaseLabel}:${causeText}`, now());
       return;
     }
   }
 
-  const committedId = store.getActiveCheckpointId(workspaceDir);
-  const committedCkpt = committedId ? store.getCheckpoint(committedId) : null;
-  if (!committedCkpt) {
-    try {
-      store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}-no-committed:${causeText}`, now(), activeOpId);
-    } catch {
-      // Leave pending operation on disk for restart reconciliation.
+  const maxRestoreAttempts = 3;
+  for (let attempt = 1; attempt <= maxRestoreAttempts; attempt += 1) {
+    const committedId = store.getActiveCheckpointId(workspaceDir);
+    const committedCkpt = committedId ? store.getCheckpoint(committedId) : null;
+    if (!committedCkpt) {
+      try {
+        store.markTransitionIndeterminate(workspaceDir, actor, `${phaseLabel}-no-committed:${causeText}`, now(), activeOpId);
+      } catch {
+        // Leave pending operation on disk for restart reconciliation.
+      }
+      return;
     }
-    return;
-  }
 
-  let restoredOk = false;
-  let restoredBinding: GrpoActiveRuntimeBinding | null = null;
-  if (trainerBridge?.restoreRuntimeAdapter) {
-    try {
-      restoredOk = await trainerBridge.restoreRuntimeAdapter({ checkpoint: committedCkpt, actor });
-    } catch {
-      restoredOk = false;
-    }
-  } else if (trainerBridge?.loadActiveAdapter) {
-    try {
-      const liveDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
-      if (liveDigest === committedCkpt.adapterDigestSha256) {
-        const loaded = await trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
-        if (loaded.loaded && loaded.artifactDigestSha256 === liveDigest) {
-          const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-          const existingBinding = store.getActiveBinding(workspaceDir);
-          restoredBinding = {
-            workspaceDir: resolve(workspaceDir),
-            checkpointId: committedCkpt.checkpointId,
-            generation: committedCkpt.generation,
-            forgeRunId: committedCkpt.forgeRunId,
-            baseModelId: committedCkpt.baseModelId,
-            artifactDir: loaded.artifactDir,
-            adapterDigestSha256: loaded.artifactDigestSha256,
-            modelRef: loaded.modelRef,
-            runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
-            runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
-            ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-            ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-            evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
-            activatedAt: existingBinding?.checkpointId === committedCkpt.checkpointId ? existingBinding.activatedAt : at,
-            activatedBy: actor,
-            lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
-            lastProbeVerifiedAt: at,
-            ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-            previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
-          };
-          restoredOk = true;
+    let restoredOk = false;
+    let restoredBinding: GrpoActiveRuntimeBinding | null = null;
+    if (trainerBridge?.restoreRuntimeAdapter) {
+      try {
+        restoredOk = await trainerBridge.restoreRuntimeAdapter({ checkpoint: committedCkpt, actor });
+      } catch {
+        restoredOk = false;
+      }
+    } else if (trainerBridge?.loadActiveAdapter) {
+      try {
+        const liveDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
+        if (liveDigest === committedCkpt.adapterDigestSha256) {
+          const loaded = await trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
+          if (loaded.loaded && loaded.artifactDigestSha256 === liveDigest) {
+            const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+            const existingBinding = store.getActiveBinding(workspaceDir);
+            restoredBinding = {
+              workspaceDir: resolve(workspaceDir),
+              checkpointId: committedCkpt.checkpointId,
+              generation: committedCkpt.generation,
+              forgeRunId: committedCkpt.forgeRunId,
+              baseModelId: committedCkpt.baseModelId,
+              artifactDir: loaded.artifactDir,
+              adapterDigestSha256: loaded.artifactDigestSha256,
+              modelRef: loaded.modelRef,
+              runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
+              runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
+              ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+              ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+              evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
+              activatedAt: existingBinding?.checkpointId === committedCkpt.checkpointId ? existingBinding.activatedAt : at,
+              activatedBy: actor,
+              lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
+              lastProbeVerifiedAt: at,
+              ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+              previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
+            };
+            restoredOk = true;
+          }
         }
+      } catch {
+        restoredOk = false;
       }
-    } catch {
-      restoredOk = false;
     }
-  }
 
-  try {
-    const currentBinding = store.getActiveBinding(workspaceDir);
-    const bindingMatchesCommitted =
-      Boolean(restoredBinding) ||
-      Boolean(currentBinding && currentBinding.checkpointId === committedCkpt.checkpointId);
-    if (restoredOk && bindingMatchesCommitted) {
-      if (restoredBinding) {
-        store.completeReconciliation(
-          workspaceDir,
-          actor,
-          restoredBinding,
-          `${phaseLabel}-recovered:${causeText}`,
-          now(),
-          activeOpId,
-        );
-      } else {
-        store.clearPendingOperation(
-          workspaceDir,
-          actor,
-          `${phaseLabel}-compensated:${causeText}`,
-          now(),
-          activeOpId,
-        );
+    try {
+      const currentBinding = store.getActiveBinding(workspaceDir);
+      const bindingMatchesCommitted =
+        Boolean(restoredBinding) ||
+        Boolean(currentBinding && currentBinding.checkpointId === committedCkpt.checkpointId);
+      if (restoredOk && bindingMatchesCommitted) {
+        if (restoredBinding) {
+          store.completeReconciliation(
+            workspaceDir,
+            actor,
+            restoredBinding,
+            `${phaseLabel}-recovered:${causeText}`,
+            now(),
+            activeOpId,
+          );
+        } else {
+          store.clearPendingOperation(
+            workspaceDir,
+            actor,
+            `${phaseLabel}-compensated:${causeText}`,
+            now(),
+            activeOpId,
+          );
+        }
+        return;
       }
-    } else {
       store.markTransitionIndeterminate(
         workspaceDir,
         actor,
@@ -2470,9 +2520,30 @@ async function recoverRuntimeToCommitted(params: {
         now(),
         activeOpId,
       );
+      return;
+    } catch (finalizeErr) {
+      if (finalizeErr instanceof ForgeError && finalizeErr.code === 'FORGE_RUNTIME_TAINTED' && attempt < maxRestoreAttempts) {
+        const ack = store.acknowledgeRuntimeTaintIfOwner(workspaceDir, activeOpId);
+        if (ack) continue;
+      }
+      if (finalizeErr instanceof ForgeError && finalizeErr.code === 'FORGE_STALE_TRANSITION') {
+        // Another operation superseded activeOpId while we restored; signal taint if active!
+        store.flagRuntimeTaintedOnActiveOperation(workspaceDir, activeOpId, `${phaseLabel}-stale-restore:${causeText}`, now());
+        return;
+      }
+      try {
+        store.markTransitionIndeterminate(
+          workspaceDir,
+          actor,
+          `${phaseLabel}-finalize-error:${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`,
+          now(),
+          activeOpId,
+        );
+      } catch {
+        // Pending operation written before runtime switch remains on disk for restart reconciliation.
+      }
+      return;
     }
-  } catch {
-    // Pending operation written before runtime switch remains on disk for restart reconciliation.
   }
 }
 
@@ -2527,109 +2598,122 @@ export async function loadActiveGrpoCheckpoint(input: LoadActiveGrpoCheckpointIn
     actor,
     startedAt: new Date(now()).toISOString(),
   });
-  const transitionStateSeq = startedTx.stateSeq;
+  let transitionStateSeq = startedTx.stateSeq;
 
-  let loaded: Awaited<ReturnType<NonNullable<GrpoGymTrainerBridge['loadActiveAdapter']>>>;
-  try {
-    loaded = await input.trainerBridge.loadActiveAdapter({
-      checkpoint: ckpt,
-      agentId: input.agentId,
-      actor,
-    });
-    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDigest) {
-      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load check.`, 409);
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let loaded: Awaited<ReturnType<NonNullable<GrpoGymTrainerBridge['loadActiveAdapter']>>>;
+    try {
+      loaded = await input.trainerBridge.loadActiveAdapter({
+        checkpoint: ckpt,
+        agentId: input.agentId,
+        actor,
+      });
+      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDigest) {
+        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load check.`, 409);
+      }
+    } catch (loadErr) {
+      await recoverRuntimeToCommitted({
+        store: input.store,
+        workspaceDir: ws,
+        opId,
+        actor,
+        phaseLabel: 'load-activation',
+        cause: loadErr,
+        trainerBridge: input.trainerBridge,
+        now,
+      });
+      throw loadErr;
     }
-  } catch (loadErr) {
-    await recoverRuntimeToCommitted({
-      store: input.store,
-      workspaceDir: ws,
-      opId,
-      actor,
-      phaseLabel: 'load-activation',
-      cause: loadErr,
-      trainerBridge: input.trainerBridge,
-      now,
-    });
-    throw loadErr;
-  }
 
-  const existingBinding = input.store.getActiveBinding(ws);
-  const verifiedAt = loaded.verifiedAt ?? new Date(now()).toISOString();
-  const updatedBinding: GrpoActiveRuntimeBinding = {
-    workspaceDir: ws,
-    checkpointId: ckpt.checkpointId,
-    generation: ckpt.generation,
-    forgeRunId: ckpt.forgeRunId,
-    baseModelId: ckpt.baseModelId,
-    artifactDir: loaded.artifactDir,
-    adapterDigestSha256: loaded.artifactDigestSha256,
-    modelRef: loaded.modelRef,
-    runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
-    runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? ckpt.hardwareProfile.backend,
-    ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-    ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-    evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
-    activatedAt: existingBinding?.checkpointId === ckpt.checkpointId ? existingBinding.activatedAt : verifiedAt,
-    activatedBy: actor,
-    lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
-    lastProbeVerifiedAt: verifiedAt,
-    ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-    previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
-  };
-
-  let commit: ReturnType<GrpoGymStore['commitVerifiedBindingIfCurrent']>;
-  try {
-    commit = input.store.commitVerifiedBindingIfCurrent({
+    const existingBinding = input.store.getActiveBinding(ws);
+    const verifiedAt = loaded.verifiedAt ?? new Date(now()).toISOString();
+    const updatedBinding: GrpoActiveRuntimeBinding = {
       workspaceDir: ws,
       checkpointId: ckpt.checkpointId,
-      expectedOperationId: opId,
-      expectedStateSeq: transitionStateSeq,
-      binding: updatedBinding,
-    });
-  } catch (commitErr) {
-    await recoverRuntimeToCommitted({
-      store: input.store,
-      workspaceDir: ws,
-      opId,
-      actor,
-      phaseLabel: 'load-durable-commit',
-      cause: commitErr,
-      trainerBridge: input.trainerBridge,
-      now,
-    });
-    throw commitErr;
-  }
+      generation: ckpt.generation,
+      forgeRunId: ckpt.forgeRunId,
+      baseModelId: ckpt.baseModelId,
+      artifactDir: loaded.artifactDir,
+      adapterDigestSha256: loaded.artifactDigestSha256,
+      modelRef: loaded.modelRef,
+      runtimeEndpoint: loaded.runtimeEndpoint ?? existingBinding?.runtimeEndpoint ?? 'local-runtime',
+      runtimeBackend: loaded.runtimeBackend ?? existingBinding?.runtimeBackend ?? ckpt.hardwareProfile.backend,
+      ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+      ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+      evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+      activatedAt: existingBinding?.checkpointId === ckpt.checkpointId ? existingBinding.activatedAt : verifiedAt,
+      activatedBy: actor,
+      lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDigest,
+      lastProbeVerifiedAt: verifiedAt,
+      ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+      previousCheckpointId: existingBinding?.previousCheckpointId ?? null,
+    };
 
-  if (!commit.committed) {
-    const staleErr = new ForgeError(
-      'FORGE_STALE_TRANSITION',
-      `Verification for checkpoint "${ckpt.checkpointId}" was superseded by a newer transition (active=${commit.currentActiveCheckpointId ?? 'none'}, pending=${commit.hasPending}).`,
-      409,
-    );
-    await recoverRuntimeToCommitted({
-      store: input.store,
-      workspaceDir: ws,
-      opId,
-      actor,
-      phaseLabel: 'load-stale-commit',
-      cause: staleErr,
-      trainerBridge: input.trainerBridge,
-      now,
-    });
-    throw staleErr;
-  }
+    let commit: ReturnType<GrpoGymStore['commitVerifiedBindingIfCurrent']>;
+    try {
+      commit = input.store.commitVerifiedBindingIfCurrent({
+        workspaceDir: ws,
+        checkpointId: ckpt.checkpointId,
+        expectedOperationId: opId,
+        expectedStateSeq: transitionStateSeq,
+        binding: updatedBinding,
+      });
+    } catch (commitErr) {
+      await recoverRuntimeToCommitted({
+        store: input.store,
+        workspaceDir: ws,
+        opId,
+        actor,
+        phaseLabel: 'load-durable-commit',
+        cause: commitErr,
+        trainerBridge: input.trainerBridge,
+        now,
+      });
+      throw commitErr;
+    }
 
-  return {
-    adapter: loaded,
-    activeBinding: commit.binding ?? updatedBinding,
-  };
+    if (!commit.committed) {
+      if (commit.taintedBy && attempt < maxAttempts) {
+        const ack = input.store.acknowledgeRuntimeTaintIfOwner(ws, opId);
+        if (ack) {
+          transitionStateSeq = ack.stateSeq;
+          continue;
+        }
+      }
+      const staleErr = new ForgeError(
+        'FORGE_STALE_TRANSITION',
+        `Verification for checkpoint "${ckpt.checkpointId}" was superseded by a newer transition (active=${commit.currentActiveCheckpointId ?? 'none'}, pending=${commit.hasPending}).`,
+        409,
+      );
+      await recoverRuntimeToCommitted({
+        store: input.store,
+        workspaceDir: ws,
+        opId,
+        actor,
+        phaseLabel: 'load-stale-commit',
+        cause: staleErr,
+        trainerBridge: input.trainerBridge,
+        now,
+      });
+      throw staleErr;
+    }
+
+    return {
+      adapter: loaded,
+      activeBinding: commit.binding ?? updatedBinding,
+    };
+  }
+  throw new ForgeError('FORGE_RUNTIME_TAINTED', `Verification of "${ckpt.checkpointId}" could not commit cleanly after concurrent runtime interference.`, 409);
 }
 
 /**
- * Reconciles an interrupted promote/rollback/load runtime transition recorded in
- * `pendingOperationByWorkspace` on restart before allowing GRPO dispatch. Restores the live local
- * runtime to the durable committed `activeCheckpointId` (and verifies readiness), or marks the
- * binding cleared/indeterminate if the runtime cannot be restored.
+ * Reconciles an interrupted promote/rollback/load/reconcile runtime transition recorded in
+ * `pendingOperationByWorkspace` on restart before allowing GRPO dispatch.
+ *
+ * Claims an exclusive `operationId` (`kind: 'reconcile'`) BEFORE touching the runtime so two
+ * overlapping recoveries across panels are strictly fenced and a superseded recovery can never
+ * commit over or delete a newer transition's binding.
  */
 export async function reconcilePendingGrpoTransition(input: {
   store: GrpoGymStore;
@@ -2647,21 +2731,29 @@ export async function reconcilePendingGrpoTransition(input: {
   const now = input.nowMs ?? (() => Date.now());
   const actor = String(input.actor ?? 'restart-reconciler').trim() || 'restart-reconciler';
   const ws = resolve(input.workspaceDir);
-  const pending = input.store.getPendingOperation(ws);
-  const expectedStateSeq = input.store.getStateSeq();
-  const committedId = input.store.getActiveCheckpointId(ws);
-  if (!pending) {
+  const opId = `op_reconcile_${now()}_${randomBytes(4).toString('hex')}`;
+  const claimed = input.store.beginReconcileTransition({
+    operationId: opId,
+    workspaceDir: ws,
+    actor,
+    startedAt: new Date(now()).toISOString(),
+  });
+  if (!claimed.hadPending) {
     return {
       hadPending: false,
       reconciled: true,
-      activeCheckpointId: committedId,
-      activeBinding: input.store.getActiveBinding(ws),
+      activeCheckpointId: claimed.activeCheckpointId,
+      activeBinding: claimed.activeBinding,
       reason: 'no-pending-transition',
     };
   }
+  const committedId = claimed.activeCheckpointId;
+  let expectedStateSeq = claimed.stateSeq;
+  const priorPreviousId = claimed.operation.previousCheckpointId;
+
   if (!committedId) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-committed-checkpoint:${pending.operationId}`, now(), pending.operationId);
-    input.store.clearPendingOperation(ws, actor, `reconcile-cleared-unbound:${pending.operationId}`, now(), pending.operationId);
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-committed-checkpoint:${opId}`, now(), opId);
+    input.store.clearPendingOperation(ws, actor, `reconcile-cleared-unbound:${opId}`, now(), opId);
     return {
       hadPending: true,
       reconciled: true,
@@ -2672,7 +2764,7 @@ export async function reconcilePendingGrpoTransition(input: {
   }
   const committedCkpt = input.store.getCheckpoint(committedId);
   if (!committedCkpt) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-missing-checkpoint:${committedId}`, now(), pending.operationId);
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-missing-checkpoint:${committedId}`, now(), opId);
     return {
       hadPending: true,
       reconciled: false,
@@ -2682,7 +2774,7 @@ export async function reconcilePendingGrpoTransition(input: {
     };
   }
   if (!input.trainerBridge?.loadActiveAdapter && !input.trainerBridge?.restoreRuntimeAdapter) {
-    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-runtime-bridge:${pending.operationId}`, now(), pending.operationId);
+    input.store.markTransitionIndeterminate(ws, actor, `reconcile-no-runtime-bridge:${opId}`, now(), opId);
     return {
       hadPending: true,
       reconciled: false,
@@ -2691,90 +2783,108 @@ export async function reconcilePendingGrpoTransition(input: {
       reason: 'trainer-bridge-unavailable',
     };
   }
-  try {
-    const liveDiskDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
-    if (liveDiskDigest !== committedCkpt.adapterDigestSha256) {
-      throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Committed adapter bytes changed before reconciliation.', 409);
-    }
-    if (input.trainerBridge.loadActiveAdapter) {
-      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
-      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', 'Reconciliation readiness check failed.', 409);
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const liveDiskDigest = await verifyAdapterArtifactOnDisk(committedCkpt.artifactDir);
+      if (liveDiskDigest !== committedCkpt.adapterDigestSha256) {
+        throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Committed adapter bytes changed before reconciliation.', 409);
       }
-      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-      const reconciledBinding: GrpoActiveRuntimeBinding = {
-        workspaceDir: ws,
-        checkpointId: committedCkpt.checkpointId,
-        generation: committedCkpt.generation,
-        forgeRunId: committedCkpt.forgeRunId,
-        baseModelId: committedCkpt.baseModelId,
-        artifactDir: loaded.artifactDir,
-        adapterDigestSha256: loaded.artifactDigestSha256,
-        modelRef: loaded.modelRef,
-        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
-        runtimeBackend: loaded.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
-        ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
-        ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
-        evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
-        activatedAt: at,
-        activatedBy: actor,
-        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
-        lastProbeVerifiedAt: at,
-        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-        previousCheckpointId: pending.previousCheckpointId,
-      };
-      input.store.completeReconciliation(
-        ws,
-        actor,
-        reconciledBinding,
-        `reconciled-to-${committedCkpt.checkpointId}`,
-        now(),
-        pending.operationId,
-        expectedStateSeq,
-      );
+      if (input.trainerBridge.loadActiveAdapter) {
+        const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: committedCkpt, actor, recovery: true });
+        if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+          throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', 'Reconciliation readiness check failed.', 409);
+        }
+        const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+        const reconciledBinding: GrpoActiveRuntimeBinding = {
+          workspaceDir: ws,
+          checkpointId: committedCkpt.checkpointId,
+          generation: committedCkpt.generation,
+          forgeRunId: committedCkpt.forgeRunId,
+          baseModelId: committedCkpt.baseModelId,
+          artifactDir: loaded.artifactDir,
+          adapterDigestSha256: loaded.artifactDigestSha256,
+          modelRef: loaded.modelRef,
+          runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+          runtimeBackend: loaded.runtimeBackend ?? committedCkpt.hardwareProfile.backend,
+          ...(loaded.runtimeSource ? { runtimeSource: loaded.runtimeSource } : {}),
+          ...(loaded.identityProofKind ? { identityProofKind: loaded.identityProofKind } : {}),
+          evidenceClass: loaded.evidenceClass ?? committedCkpt.evidenceClass,
+          activatedAt: at,
+          activatedBy: actor,
+          lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+          lastProbeVerifiedAt: at,
+          ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+          previousCheckpointId: priorPreviousId,
+        };
+        input.store.completeReconciliation(
+          ws,
+          actor,
+          reconciledBinding,
+          `reconciled-to-${committedCkpt.checkpointId}`,
+          now(),
+          opId,
+          expectedStateSeq,
+        );
+        return {
+          hadPending: true,
+          reconciled: true,
+          activeCheckpointId: committedCkpt.checkpointId,
+          activeBinding: reconciledBinding,
+          reason: `reconciled-runtime-to-${committedCkpt.checkpointId}`,
+        };
+      }
+      const ok = await input.trainerBridge.restoreRuntimeAdapter!({ checkpoint: committedCkpt, actor });
+      if (!ok) {
+        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', 'runtime-restore-failed', 409);
+      }
+      input.store.clearPendingOperation(ws, actor, `reconciled-restore-${committedCkpt.checkpointId}`, now(), opId);
       return {
         hadPending: true,
         reconciled: true,
         activeCheckpointId: committedCkpt.checkpointId,
-        activeBinding: reconciledBinding,
-        reason: `reconciled-runtime-to-${committedCkpt.checkpointId}`,
+        activeBinding: input.store.getActiveBinding(ws),
+        reason: `reconciled-restore-${committedCkpt.checkpointId}`,
       };
-    }
-    const ok = await input.trainerBridge.restoreRuntimeAdapter!({ checkpoint: committedCkpt, actor });
-    if (!ok) {
-      input.store.markTransitionIndeterminate(ws, actor, `reconcile-restore-failed:${committedCkpt.checkpointId}`, now(), pending.operationId);
+    } catch (err) {
+      if (err instanceof ForgeError && err.code === 'FORGE_RUNTIME_TAINTED' && attempt < maxAttempts) {
+        const ack = input.store.acknowledgeRuntimeTaintIfOwner(ws, opId);
+        if (ack) {
+          expectedStateSeq = ack.stateSeq;
+          continue;
+        }
+      }
+      // Ownership-safe recovery: if our reconcile was superseded by a newer reconcile/rollback,
+      // preserve that newer owner's binding/journal, taint any active owner, or restore the
+      // newly committed generation if no op holds the lock!
+      await recoverRuntimeToCommitted({
+        store: input.store,
+        workspaceDir: ws,
+        opId,
+        actor,
+        phaseLabel: 'reconcile-error',
+        cause: err,
+        trainerBridge: input.trainerBridge,
+        now,
+        skipSelfRestoreIfStillOwner: true,
+      });
       return {
         hadPending: true,
         reconciled: false,
-        activeCheckpointId: committedCkpt.checkpointId,
-        activeBinding: null,
-        reason: 'runtime-restore-failed',
+        activeCheckpointId: input.store.getActiveCheckpointId(ws),
+        activeBinding: input.store.getActiveBinding(ws),
+        reason: err instanceof Error ? err.message : String(err),
       };
     }
-    input.store.clearPendingOperation(ws, actor, `reconciled-restore-${committedCkpt.checkpointId}`, now(), pending.operationId);
-    return {
-      hadPending: true,
-      reconciled: true,
-      activeCheckpointId: committedCkpt.checkpointId,
-      activeBinding: input.store.getActiveBinding(ws),
-      reason: `reconciled-restore-${committedCkpt.checkpointId}`,
-    };
-  } catch (err) {
-    input.store.markTransitionIndeterminate(
-      ws,
-      actor,
-      `reconcile-error:${err instanceof Error ? err.message : String(err)}`,
-      now(),
-      pending.operationId,
-    );
-    return {
-      hadPending: true,
-      reconciled: false,
-      activeCheckpointId: committedCkpt.checkpointId,
-      activeBinding: null,
-      reason: err instanceof Error ? err.message : String(err),
-    };
   }
+  return {
+    hadPending: true,
+    reconciled: false,
+    activeCheckpointId: input.store.getActiveCheckpointId(ws),
+    activeBinding: input.store.getActiveBinding(ws),
+    reason: 'reconcile-taint-retries-exhausted',
+  };
 }
 
 interface PersistedGrpoGymState {
@@ -3050,6 +3160,7 @@ export class GrpoGymStore {
     committed: boolean;
     currentActiveCheckpointId: string | null;
     hasPending: boolean;
+    taintedBy?: string;
     stateSeq: number;
     binding: GrpoActiveRuntimeBinding | null;
   } {
@@ -3062,6 +3173,16 @@ export class GrpoGymStore {
       const pendingOk = input.expectedOperationId
         ? Boolean(pending && pending.operationId === input.expectedOperationId)
         : !hasPending;
+      if (pendingOk && input.expectedOperationId && pending?.runtimeTaintedBy) {
+        return {
+          committed: false,
+          currentActiveCheckpointId: currentActive,
+          hasPending,
+          taintedBy: pending.runtimeTaintedBy,
+          stateSeq: st.stateSeq,
+          binding: st.activeBindingByWorkspace[key] ? structuredClone(st.activeBindingByWorkspace[key]!) : null,
+        };
+      }
       if (!pendingOk || currentActive !== input.checkpointId || st.stateSeq !== input.expectedStateSeq) {
         return {
           committed: false,
@@ -3092,6 +3213,125 @@ export class GrpoGymStore {
         stateSeq: st.stateSeq,
         binding: structuredClone(input.binding),
       };
+    });
+  }
+
+  /**
+   * Atomically claims an exclusive `operationId` (`kind: 'reconcile'`) for any existing pending
+   * transition BEFORE touching the runtime, superseding prior stalled/crashed operations so two
+   * panels cannot share the same journal ownership token.
+   */
+  public beginReconcileTransition(input: {
+    operationId: string;
+    workspaceDir: string;
+    actor: string;
+    startedAt: string;
+  }):
+    | {
+        hadPending: false;
+        activeCheckpointId: string | null;
+        activeBinding: GrpoActiveRuntimeBinding | null;
+      }
+    | {
+        hadPending: true;
+        operation: GrpoPendingRuntimeOperation;
+        stateSeq: number;
+        activeCheckpointId: string | null;
+      } {
+    return this.withStateLock(() => {
+      const ws = resolve(input.workspaceDir);
+      const key = normalizeWorkspaceKey(ws);
+      const st = this.loadState();
+      const existing = st.pendingOperationByWorkspace[key];
+      const committedId = st.activeCheckpointByWorkspace[key] ?? null;
+      if (!existing) {
+        return {
+          hadPending: false,
+          activeCheckpointId: committedId,
+          activeBinding: st.activeBindingByWorkspace[key] ? structuredClone(st.activeBindingByWorkspace[key]!) : null,
+        };
+      }
+      const op: GrpoPendingRuntimeOperation = {
+        operationId: input.operationId,
+        kind: 'reconcile',
+        workspaceDir: ws,
+        targetCheckpointId: committedId ?? existing.targetCheckpointId,
+        previousCheckpointId: existing.previousCheckpointId,
+        actor: input.actor,
+        startedAt: input.startedAt,
+        phase: 'activating-runtime',
+      };
+      st.pendingOperationByWorkspace[key] = structuredClone(op);
+      st.stateSeq += 1;
+      this.saveState(st);
+      return {
+        hadPending: true,
+        operation: structuredClone(op),
+        stateSeq: st.stateSeq,
+        activeCheckpointId: committedId,
+      };
+    });
+  }
+
+  /**
+   * Atomically inspects journal ownership for a stale/failed operation and, if a DIFFERENT active
+   * operation currently owns the workspace, records `runtimeTaintedBy` and bumps `stateSeq`
+   * (preserving the active owner's journal strictly while forcing it to re-verify before commit).
+   */
+  public flagRuntimeTaintedOnActiveOperation(
+    workspaceDir: string,
+    staleOperationId: string,
+    reason: string,
+    nowMs = Date.now(),
+  ):
+    | { status: 'still-owner'; activeCheckpointId: string | null }
+    | { status: 'no-pending'; activeCheckpointId: string | null }
+    | { status: 'tainted-active-owner'; ownerOperationId: string; activeCheckpointId: string | null } {
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      const pending = st.pendingOperationByWorkspace[key];
+      const activeId = st.activeCheckpointByWorkspace[key] ?? null;
+      if (!pending) {
+        return { status: 'no-pending', activeCheckpointId: activeId };
+      }
+      if (pending.operationId === staleOperationId) {
+        return { status: 'still-owner', activeCheckpointId: activeId };
+      }
+      pending.runtimeTaintedBy = staleOperationId;
+      st.stateSeq += 1;
+      st.lineage.push({
+        seq: st.stateSeq,
+        action: 'adapter-runtime-indeterminate',
+        actor: 'stale-op-guard',
+        subjectId: pending.targetCheckpointId,
+        detail: `tainted-by=${staleOperationId}:${reason}`,
+        at: new Date(nowMs).toISOString(),
+      });
+      this.saveState(st);
+      return { status: 'tainted-active-owner', ownerOperationId: pending.operationId, activeCheckpointId: activeId };
+    });
+  }
+
+  /**
+   * Atomically clears `runtimeTaintedBy` and bumps `stateSeq` iff `operationId` still owns the
+   * workspace journal, allowing the owner to re-activate and re-verify the target cleanly.
+   */
+  public acknowledgeRuntimeTaintIfOwner(
+    workspaceDir: string,
+    operationId: string,
+  ): { stateSeq: number; activeCheckpointId: string | null } | null {
+    return this.withStateLock(() => {
+      const key = normalizeWorkspaceKey(resolve(workspaceDir));
+      const st = this.loadState();
+      const pending = st.pendingOperationByWorkspace[key];
+      if (!pending || pending.operationId !== operationId || !pending.runtimeTaintedBy) {
+        return null;
+      }
+      delete pending.runtimeTaintedBy;
+      st.stateSeq += 1;
+      this.saveState(st);
+      return { stateSeq: st.stateSeq, activeCheckpointId: st.activeCheckpointByWorkspace[key] ?? null };
     });
   }
 
@@ -3201,9 +3441,29 @@ export class GrpoGymStore {
       const key = normalizeWorkspaceKey(resolve(workspaceDir));
       const st = this.loadState();
       const prev = st.pendingOperationByWorkspace[key];
-      if (!prev) return;
-      if (expectedOperationId && prev.operationId !== expectedOperationId) {
+      if (!prev) {
+        if (expectedOperationId) {
+          throw new ForgeError(
+            'FORGE_STALE_TRANSITION',
+            `Pending operation ${expectedOperationId} was already cleared or superseded.`,
+            409,
+          );
+        }
         return;
+      }
+      if (expectedOperationId && prev.operationId !== expectedOperationId) {
+        throw new ForgeError(
+          'FORGE_STALE_TRANSITION',
+          `Pending operation changed (expected ${expectedOperationId}, current ${prev.operationId}).`,
+          409,
+        );
+      }
+      if (expectedOperationId && prev.runtimeTaintedBy) {
+        throw new ForgeError(
+          'FORGE_RUNTIME_TAINTED',
+          `Operation ${expectedOperationId} was tainted by concurrent stale runtime activity (${prev.runtimeTaintedBy}); re-verify before clearing.`,
+          409,
+        );
       }
       delete st.pendingOperationByWorkspace[key];
       st.stateSeq += 1;
@@ -3230,7 +3490,9 @@ export class GrpoGymStore {
       const key = normalizeWorkspaceKey(resolve(workspaceDir));
       const st = this.loadState();
       const pending = st.pendingOperationByWorkspace[key];
-      if (expectedOperationId && pending && pending.operationId !== expectedOperationId) {
+      // Strict ownership guard: if expectedOperationId was supplied and the journal is ABSENT or
+      // owned by another operation, NEVER delete a newer committed activeBinding!
+      if (expectedOperationId && (!pending || pending.operationId !== expectedOperationId)) {
         return;
       }
       const prev = st.activeBindingByWorkspace[key];
@@ -3269,6 +3531,13 @@ export class GrpoGymStore {
         throw new ForgeError(
           'FORGE_STALE_TRANSITION',
           `Pending operation changed before reconciliation could commit (expected ${expectedOperationId}, current ${pending?.operationId ?? 'none'}).`,
+          409,
+        );
+      }
+      if (expectedOperationId && pending?.runtimeTaintedBy) {
+        throw new ForgeError(
+          'FORGE_RUNTIME_TAINTED',
+          `Reconciliation ${expectedOperationId} was tainted by concurrent stale runtime activity (${pending.runtimeTaintedBy}); re-verify before commit.`,
           409,
         );
       }
@@ -3437,6 +3706,13 @@ export class GrpoGymStore {
             409,
           );
         }
+        if (curOp.runtimeTaintedBy) {
+          throw new ForgeError(
+            'FORGE_RUNTIME_TAINTED',
+            `Promotion transition ${fencing.expectedOperationId} was tainted by concurrent stale runtime activity (${curOp.runtimeTaintedBy}); re-verify before commit.`,
+            409,
+          );
+        }
       }
       if (fencing?.expectedStateSeq !== undefined && st.stateSeq !== fencing.expectedStateSeq) {
         throw new ForgeError(
@@ -3514,6 +3790,13 @@ export class GrpoGymStore {
           throw new ForgeError(
             'FORGE_STALE_TRANSITION',
             `Rollback transition ${fencing.expectedOperationId} was superseded before commit.`,
+            409,
+          );
+        }
+        if (curOp.runtimeTaintedBy) {
+          throw new ForgeError(
+            'FORGE_RUNTIME_TAINTED',
+            `Rollback transition ${fencing.expectedOperationId} was tainted by concurrent stale runtime activity (${curOp.runtimeTaintedBy}); re-verify before commit.`,
             409,
           );
         }

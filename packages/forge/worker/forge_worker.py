@@ -473,8 +473,15 @@ DEFAULT_UNIT_TEST_TIMEOUT_S = 10
 DEFAULT_SMT_TIMEOUT_S = 10
 
 
-def _is_safe_repo_patch_rel_path(raw_rel: str) -> bool:
+def _canonicalize_repo_patch_rel_path(raw_rel: str) -> str:
     rel = str(raw_rel or "").strip().replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
+
+
+def _is_safe_repo_patch_rel_path(raw_rel: str) -> bool:
+    rel = _canonicalize_repo_patch_rel_path(raw_rel)
     if not rel or rel.startswith("/") or "\x00" in rel or re.match(r"^[A-Za-z]:", rel):
         return False
     parts = rel.split("/")
@@ -485,6 +492,11 @@ def _is_safe_repo_patch_rel_path(raw_rel: str) -> bool:
     if REPO_PATCH_SENSITIVE_RE.match(parts[-1]):
         return False
     return True
+
+
+def _utf16_sort_key(text: str) -> bytes:
+    """UTF-16 big-endian sort key matching JavaScript Array.prototype.sort() UTF-16 code-unit order."""
+    return text.encode("utf-16-be")
 
 
 def _is_abs_local_path(raw_path: str) -> bool:
@@ -508,9 +520,7 @@ def _validate_repo_patch_command_targets(cmd: List[str], file_set: set[str], lin
                 if arg in REPO_PATCH_FLAG_TAKES_VALUE:
                     skip_next = True
                 continue
-            norm = arg.replace("\\", "/")
-            if norm.startswith("./"):
-                norm = norm[2:]
+            norm = _canonicalize_repo_patch_rel_path(arg)
             if not _is_safe_repo_patch_rel_path(norm):
                 raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test command target {arg!r} is unsafe")
             in_files = norm in file_set
@@ -635,7 +645,7 @@ def _load_and_verify_repo_patch_snapshot(
     if len(manifest_files) > max_files:
         raise WorkerError(error_code, f"line {lineno}: repo-patch-test snapshot exceeds maxFiles ({len(manifest_files)} > {max_files})")
 
-    sorted_paths = sorted(manifest_files.keys())
+    sorted_paths = sorted(manifest_files.keys(), key=_utf16_sort_key)
     fp_rows: List[List[Any]] = []
     computed_total_bytes = 0
     for rel in sorted_paths:
@@ -740,7 +750,7 @@ def _validate_repo_patch_spec(arg: str, lineno: int, *, verify_snapshot_disk: bo
                 raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test pinned path {rel!r} is unsafe")
             if not isinstance(content, str):
                 raise WorkerError("dataset_error", f"line {lineno}: repo-patch-test file content for {rel!r} must be a string")
-            norm_files.add(rel.strip().replace("\\", "/"))
+            norm_files.add(_canonicalize_repo_patch_rel_path(rel))
         _validate_repo_patch_command_targets(cmd, norm_files, lineno)
     else:
         if verify_snapshot_disk:
@@ -2477,7 +2487,7 @@ class VerifierRuntime:
             else:
                 files: Dict[str, str] = spec["files"]
                 for rel, content in files.items():
-                    norm_rel = rel.strip().replace("\\", "/")
+                    norm_rel = _canonicalize_repo_patch_rel_path(rel)
                     target_path = os.path.realpath(os.path.join(fork_real, *norm_rel.split("/")))
                     if os.path.commonpath([fork_real, target_path]) != fork_real or target_path == fork_real:
                         raise WorkerError("verifier_unavailable", f"repo-patch-test baseline path {rel!r} escaped fork")
@@ -2491,7 +2501,7 @@ class VerifierRuntime:
             touched_paths: List[str] = []
             touched_seen: set[str] = set()
             for match in REPO_PATCH_FILE_BLOCK_RE.finditer(completion):
-                raw_rel = (match.group(1) or "").strip().replace("\\", "/")
+                raw_rel = _canonicalize_repo_patch_rel_path(match.group(1) or "")
                 body = match.group(2) or ""
                 if not _is_safe_repo_patch_rel_path(raw_rel):
                     return 0.0
