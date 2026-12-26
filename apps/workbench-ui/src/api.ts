@@ -699,12 +699,54 @@ export function describeApiError(err: unknown): string {
   return code ? `[${code}] ${message}` : message;
 }
 
+export interface WorkbenchThreadsPage {
+  items: WorkbenchThreadSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+function parseThreadsPage(raw: unknown, fallbackPage = 1, fallbackPageSize = 200): WorkbenchThreadsPage {
+  const items = unwrapArray<WorkbenchThreadSummary>(raw);
+  const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const page = typeof rec.page === 'number' && Number.isFinite(rec.page) && rec.page >= 1 ? rec.page : fallbackPage;
+  const pageSize =
+    typeof rec.page_size === 'number' && Number.isFinite(rec.page_size) && rec.page_size >= 1
+      ? rec.page_size
+      : fallbackPageSize;
+  const total =
+    typeof rec.total === 'number' && Number.isFinite(rec.total) && rec.total >= items.length
+      ? rec.total
+      : items.length;
+  const hasMore = typeof rec.hasMore === 'boolean' ? rec.hasMore : (page - 1) * pageSize + items.length < total;
+  return { items, total, page, pageSize, hasMore };
+}
+
+export async function listWorkbenchThreadsPage(opts: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  signal?: AbortSignal;
+} = {}): Promise<WorkbenchThreadsPage> {
+  const page = Math.max(1, Math.floor(opts.page ?? 1));
+  const pageSize = Math.min(200, Math.max(1, Math.floor(opts.pageSize ?? 200)));
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (opts.q && opts.q.trim()) params.set('q', opts.q.trim());
+  const raw = await fetchJson<unknown>(`/api/workbench/threads?${params.toString()}`, { signal: opts.signal });
+  return parseThreadsPage(raw, page, pageSize);
+}
+
 export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   capabilities: WorkbenchCapabilities;
   agents: AgentSummary[];
   tasks: TaskSummary[];
   lobby: LobbyStatusSummary | null;
   threads: WorkbenchThreadSummary[];
+  threadsTotal: number;
+  threadsPage: number;
+  threadsPageSize: number;
+  threadsHasMore: boolean;
   workspace: WorkspaceInfo | null;
 }> {
   const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', { signal });
@@ -713,7 +755,7 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
     fetchJson<unknown>('/api/agents?summary=1', { signal }),
     fetchJson<unknown>('/api/tasks', { signal }),
     fetchJson<LobbyStatusSummary>('/api/lobby/status', { signal }),
-    fetchJson<unknown>('/api/workbench/threads?page_size=200', { signal }),
+    fetchJson<unknown>('/api/workbench/threads?page=1&page_size=200', { signal }),
     fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal }),
   ]);
 
@@ -736,10 +778,24 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   }));
 
   const lobby = lobbyRes.status === 'fulfilled' ? lobbyRes.value : null;
-  const threads = threadsRes.status === 'fulfilled' ? unwrapArray<WorkbenchThreadSummary>(threadsRes.value) : [];
+  const parsedThreads =
+    threadsRes.status === 'fulfilled'
+      ? parseThreadsPage(threadsRes.value, 1, 200)
+      : { items: [], total: 0, page: 1, pageSize: 200, hasMore: false };
   const workspace = workspaceRes.status === 'fulfilled' ? workspaceRes.value : null;
 
-  return { capabilities, agents, tasks, lobby, threads, workspace };
+  return {
+    capabilities,
+    agents,
+    tasks,
+    lobby,
+    threads: parsedThreads.items,
+    threadsTotal: parsedThreads.total,
+    threadsPage: parsedThreads.page,
+    threadsPageSize: parsedThreads.pageSize,
+    threadsHasMore: parsedThreads.hasMore,
+    workspace,
+  };
 }
 
 export async function getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {

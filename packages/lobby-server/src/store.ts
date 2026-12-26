@@ -52,6 +52,44 @@ export interface LobbyWorkSession {
   pr_number: number | null;
 }
 
+export const CONFLICT_ROOM_PREFIX = '__conflict__:';
+
+export interface CanonicalMessageThreadResolution {
+  canonicalId: string;
+  conflict: boolean;
+  originalThreadId?: string;
+  originalRoomId?: string;
+}
+
+/**
+ * Resolves the canonical thread/room scope for a lobby message consistently across JSON snapshots,
+ * in-memory reads, and SQLite indexed queries. Flags genuinely conflicting non-empty `thread_id`
+ * and `room_id` values so callers can refuse or quarantine them safely instead of cross-leaking.
+ */
+export function resolveCanonicalMessageThreadId(
+  msg: Pick<LobbyMessage, 'thread_id' | 'room_id'>,
+): CanonicalMessageThreadResolution {
+  const tid = typeof msg.thread_id === 'string' && msg.thread_id.trim() ? msg.thread_id.trim() : undefined;
+  const rid = typeof msg.room_id === 'string' && msg.room_id.trim() ? msg.room_id.trim() : undefined;
+  if (tid && rid && tid !== rid) {
+    return { canonicalId: tid, conflict: true, originalThreadId: tid, originalRoomId: rid };
+  }
+  return { canonicalId: tid || rid || DEFAULT_ROOM_ID, conflict: false, originalThreadId: tid, originalRoomId: rid };
+}
+
+export interface ThreadMessageStats {
+  messageCount: number;
+  latestPreview?: string;
+  latestAt?: string;
+}
+
+export interface ThreadMessagePageResult {
+  messages: LobbyMessage[];
+  total: number;
+  hasOlder: boolean;
+  hasNewer: boolean;
+}
+
 export interface LobbyStore {
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
@@ -76,6 +114,12 @@ export interface LobbyStore {
 
   appendMessage(lobbyId: string, message: LobbyMessage): Promise<void>;
   listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]>;
+  getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>>;
+  listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult>;
   clearMessages(lobbyId: string, roomId?: string): Promise<void>;
 
   upsertRoom(room: LobbyRoom): Promise<LobbyRoom>;
@@ -354,13 +398,18 @@ export class InMemoryLobbyStore implements LobbyStore {
         if (!rooms.has(DEFAULT_ROOM_ID)) {
           rooms.set(DEFAULT_ROOM_ID, defaultGeneralRoom(item.id, item.lobby?.created_at || new Date().toISOString(), lobbyVis));
         }
-        const messages: LobbyMessage[] = Array.isArray(item.messages)
-          ? item.messages.map((m: LobbyMessage) => {
-              const scope = m.thread_id || m.room_id || DEFAULT_ROOM_ID;
-              if (m.thread_id !== scope || m.room_id !== scope) migratedLegacyThreads = true;
-              return { ...m, room_id: scope, thread_id: scope };
-            })
-          : [];
+        const messages: LobbyMessage[] = [];
+        if (Array.isArray(item.messages)) {
+          for (const m of item.messages as LobbyMessage[]) {
+            const res = resolveCanonicalMessageThreadId(m);
+            if (res.conflict) {
+              migratedLegacyThreads = true;
+              continue;
+            }
+            if (m.thread_id !== res.canonicalId || m.room_id !== res.canonicalId) migratedLegacyThreads = true;
+            messages.push({ ...m, room_id: res.canonicalId, thread_id: res.canonicalId });
+          }
+        }
         this.lobbies.set(item.id, {
           lobby: item.lobby,
           agents: new Map(item.agents || []),
@@ -620,15 +669,98 @@ export class InMemoryLobbyStore implements LobbyStore {
   }
 
   async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
-    const scope = message.thread_id || message.room_id || DEFAULT_ROOM_ID;
+    const res = resolveCanonicalMessageThreadId(message);
+    if (res.conflict) {
+      throw new Error(
+        `THREAD_ROOM_MISMATCH: Conflicting message thread_id ("${res.originalThreadId}") and room_id ("${res.originalRoomId}").`,
+      );
+    }
+    const scope = res.canonicalId;
     this.bucket(lobbyId)?.messages.push({ ...message, room_id: scope, thread_id: scope });
     this.queueSave();
   }
 
   async listMessages(lobbyId: string, roomId?: string): Promise<LobbyMessage[]> {
     const all = this.bucket(lobbyId)?.messages ?? [];
-    if (!roomId) return all;
-    return all.filter((m) => (m.thread_id ?? m.room_id ?? DEFAULT_ROOM_ID) === roomId);
+    const out: LobbyMessage[] = [];
+    for (const m of all) {
+      const res = resolveCanonicalMessageThreadId(m);
+      if (res.conflict || res.canonicalId.startsWith(CONFLICT_ROOM_PREFIX)) continue;
+      if (roomId && res.canonicalId !== roomId) continue;
+      out.push({ ...m, room_id: res.canonicalId, thread_id: res.canonicalId });
+    }
+    return out;
+  }
+
+  async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {
+    const all = this.bucket(lobbyId)?.messages ?? [];
+    const stats = new Map<string, ThreadMessageStats & { latestSeq: number }>();
+    for (const m of all) {
+      const res = resolveCanonicalMessageThreadId(m);
+      if (res.conflict || res.canonicalId.startsWith(CONFLICT_ROOM_PREFIX)) continue;
+      const tid = res.canonicalId;
+      const cur = stats.get(tid);
+      if (!cur) {
+        stats.set(tid, {
+          messageCount: 1,
+          latestSeq: m.seq,
+          latestPreview: String(m.content || '').slice(0, 140),
+          latestAt: m.created_at,
+        });
+      } else {
+        cur.messageCount += 1;
+        if (m.seq >= cur.latestSeq) {
+          cur.latestSeq = m.seq;
+          cur.latestPreview = String(m.content || '').slice(0, 140);
+          cur.latestAt = m.created_at;
+        }
+      }
+    }
+    const out = new Map<string, ThreadMessageStats>();
+    for (const [tid, s] of stats) {
+      out.set(tid, { messageCount: s.messageCount, latestPreview: s.latestPreview, latestAt: s.latestAt });
+    }
+    return out;
+  }
+
+  async listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult> {
+    if (!threadId || threadId.startsWith(CONFLICT_ROOM_PREFIX)) {
+      return { messages: [], total: 0, hasOlder: false, hasNewer: false };
+    }
+    const limit = Math.max(1, Math.floor(opts.limit));
+    const beforeSeq = opts.beforeSeq ?? null;
+    const afterSeq = opts.afterSeq ?? null;
+    const raw = this.bucket(lobbyId)?.messages ?? [];
+    const threadMsgs: LobbyMessage[] = [];
+    let isSorted = true;
+    let prevSeq = -Infinity;
+    for (const m of raw) {
+      const res = resolveCanonicalMessageThreadId(m);
+      if (res.conflict || res.canonicalId !== threadId) continue;
+      if (m.seq < prevSeq) isSorted = false;
+      prevSeq = m.seq;
+      threadMsgs.push({ ...m, room_id: res.canonicalId, thread_id: res.canonicalId });
+    }
+    if (!isSorted) threadMsgs.sort((a, b) => a.seq - b.seq);
+    const total = threadMsgs.length;
+    let slice = threadMsgs;
+    if (beforeSeq !== null) slice = slice.filter((m) => m.seq < beforeSeq);
+    if (afterSeq !== null) slice = slice.filter((m) => m.seq > afterSeq);
+
+    if (afterSeq !== null && beforeSeq === null) {
+      const page = slice.slice(0, limit);
+      const hasNewer = slice.length > page.length;
+      const hasOlder = total > 0 && page.length > 0 && page[0]!.seq > threadMsgs[0]!.seq;
+      return { messages: page, total, hasOlder, hasNewer };
+    }
+    const page = slice.length > limit ? slice.slice(-limit) : slice;
+    const hasOlder = slice.length > page.length;
+    const hasNewer = beforeSeq !== null && total > 0 && threadMsgs[total - 1]!.seq >= beforeSeq;
+    return { messages: page, total, hasOlder, hasNewer };
   }
 
   async clearMessages(lobbyId: string, roomId?: string): Promise<void> {

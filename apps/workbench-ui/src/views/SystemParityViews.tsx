@@ -9,7 +9,7 @@
  * - Setup Blueprints & Opt-In Voice (welcome-blueprints.js, voice-bar.js)
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -55,25 +55,51 @@ interface WagSummary {
   replayBlocks?: number;
 }
 
+function computeAgentCardBindingKey(card: AgentCardPayload | null): string {
+  if (!card) return '';
+  return JSON.stringify([
+    card.agentDid || card.concordiumDid || card.did || '',
+    card.concordiumNetwork || card.network || 'mainnet',
+    card.ownerAccount || card.concordiumAccount || '',
+    card.version || '',
+    card.updatedAt || '',
+    card.name || '',
+    card.registrationTxHash || '',
+  ]);
+}
+
 export function AgentIdentityCardView() {
   const [card, setCard] = useState<AgentCardPayload | null>(null);
   const [wag, setWag] = useState<WagSummary | null>(null);
   const [wagIdentities, setWagIdentities] = useState<Array<Record<string, unknown>>>([]);
-  const [cardValidation, setCardValidation] = useState<{ ok: boolean; hash?: string; errors?: string[] } | null>(null);
-  const [regPlan, setRegPlan] = useState<Record<string, unknown> | null>(null);
+  const [cardValidation, setCardValidation] = useState<{ bindingKey: string; ok: boolean; hash?: string; errors?: string[] } | null>(null);
+  const [regPlan, setRegPlan] = useState<{ bindingKey: string; data: Record<string, unknown> } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const refreshSeqRef = useRef(0);
+  const validateSeqRef = useRef(0);
+  const registerSeqRef = useRef(0);
+  const activeBindingKeyRef = useRef('');
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    // Invalidate any previous card's validation/registration outputs and cancel in-flight stale requests
+    ++validateSeqRef.current;
+    ++registerSeqRef.current;
+    setCardValidation(null);
+    setRegPlan(null);
+    setBusyAction(null);
     setLoading(true);
     setError(null);
     try {
       const [cardRes, wagRes] = await Promise.all([
-        fetchJson<{ card?: AgentCardPayload } & AgentCardPayload>('/api/identity/card').catch(() => null),
+        fetchJson<{ card?: AgentCardPayload } & AgentCardPayload>('/api/identity/card'),
         fetchJson<{ wag?: WagSummary; identities?: Array<Record<string, unknown>> }>('/api/ops/wag-identities').catch(() => ({ wag: undefined, identities: [] })),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       const resolvedCard = cardRes?.card ?? cardRes ?? null;
+      activeBindingKeyRef.current = computeAgentCardBindingKey(resolvedCard);
       setCard(resolvedCard);
       setWag(wagRes?.wag ?? null);
       const list = Array.isArray(wagRes?.identities) ? wagRes.identities : [];
@@ -92,9 +118,14 @@ export function AgentIdentityCardView() {
         setWagIdentities([]);
       }
     } catch (err) {
+      if (seq !== refreshSeqRef.current) return;
+      activeBindingKeyRef.current = '';
+      setCard(null);
+      setCardValidation(null);
+      setRegPlan(null);
       setError(extractErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -104,6 +135,9 @@ export function AgentIdentityCardView() {
 
   const validateCard = async () => {
     if (!card) return;
+    const reqKey = computeAgentCardBindingKey(card);
+    const reqSeq = ++validateSeqRef.current;
+    setCardValidation(null);
     setBusyAction('validate');
     setError(null);
     try {
@@ -112,16 +146,22 @@ export function AgentIdentityCardView() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ card }),
       });
-      setCardValidation(res);
+      if (reqSeq !== validateSeqRef.current || reqKey !== activeBindingKeyRef.current) return;
+      setCardValidation({ bindingKey: reqKey, ...res });
     } catch (err) {
+      if (reqSeq !== validateSeqRef.current || reqKey !== activeBindingKeyRef.current) return;
+      setCardValidation(null);
       setError(extractErrorMessage(err));
     } finally {
-      setBusyAction(null);
+      if (reqSeq === validateSeqRef.current) setBusyAction(null);
     }
   };
 
   const prepareConcordiumRegistration = async () => {
     if (!card) return;
+    const reqKey = computeAgentCardBindingKey(card);
+    const reqSeq = ++registerSeqRef.current;
+    setRegPlan(null);
     setBusyAction('register');
     setError(null);
     try {
@@ -130,13 +170,20 @@ export function AgentIdentityCardView() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ card, network: card.concordiumNetwork || card.network || 'mainnet' }),
       });
-      setRegPlan(res.plan ?? res);
+      if (reqSeq !== registerSeqRef.current || reqKey !== activeBindingKeyRef.current) return;
+      setRegPlan({ bindingKey: reqKey, data: res.plan ?? res });
     } catch (err) {
+      if (reqSeq !== registerSeqRef.current || reqKey !== activeBindingKeyRef.current) return;
+      setRegPlan(null);
       setError(extractErrorMessage(err));
     } finally {
-      setBusyAction(null);
+      if (reqSeq === registerSeqRef.current) setBusyAction(null);
     }
   };
+
+  const activeBindingKey = computeAgentCardBindingKey(card);
+  const visibleValidation = cardValidation && cardValidation.bindingKey === activeBindingKey ? cardValidation : null;
+  const visibleRegPlan = regPlan && regPlan.bindingKey === activeBindingKey ? regPlan.data : null;
 
   const resolvedDid = card?.agentDid || card?.concordiumDid || card?.did || '';
   const hasConcordiumDid = resolvedDid.startsWith('did:ccd:') || resolvedDid.startsWith('did:concordium:');
@@ -199,19 +246,19 @@ export function AgentIdentityCardView() {
           </div>
         </div>
 
-        {cardValidation && (
-          <div className={`mt-3 rounded-lg border p-3 text-xs ${cardValidation.ok ? 'wb-alert-success' : 'wb-alert-danger'}`} role="status">
-            {cardValidation.ok
-              ? `Agent Card valid — canonical SHA-256 hash: ${cardValidation.hash}`
-              : `Agent Card validation issues: ${(cardValidation.errors || []).join('; ')}`}
+        {visibleValidation && (
+          <div className={`mt-3 rounded-lg border p-3 text-xs ${visibleValidation.ok ? 'wb-alert-success' : 'wb-alert-danger'}`} role="status" data-testid="agent-card-validation-result">
+            {visibleValidation.ok
+              ? `Agent Card valid — canonical SHA-256 hash: ${visibleValidation.hash}`
+              : `Agent Card validation issues: ${(visibleValidation.errors || []).join('; ')}`}
           </div>
         )}
 
-        {regPlan && (
-          <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
+        {visibleRegPlan && (
+          <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs" data-testid="agent-card-registration-plan">
             <div className="font-semibold">Prepared Concordium Registry Registration Payload (Non-Custodial)</div>
             <pre className="wb-muted mt-1.5 max-h-36 overflow-auto font-mono text-[11px]">
-              {JSON.stringify(regPlan, null, 2)}
+              {JSON.stringify(visibleRegPlan, null, 2)}
             </pre>
           </div>
         )}

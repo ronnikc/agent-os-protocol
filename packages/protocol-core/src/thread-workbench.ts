@@ -392,6 +392,14 @@ export class ThreadWorkbenchManager {
     return removed;
   }
 
+  private requireMutableThread(threadId: string): WorkbenchThread {
+    const t = this.requireThread(threadId);
+    if (t.archived) {
+      throw new Error('THREAD_ARCHIVED: Cannot modify an archived thread.');
+    }
+    return t;
+  }
+
   /** Update Phase 43 team assignment, preset provenance, and per-thread Boss configuration. */
   updateThreadCoordination(
     threadId: string,
@@ -406,8 +414,7 @@ export class ThreadWorkbenchManager {
       linkedSprintId?: string | null;
     },
   ): WorkbenchThread {
-    const t = this.requireThread(threadId);
-    if (t.archived) throw new Error('THREAD_ARCHIVED: Cannot modify an archived thread.');
+    const t = this.requireMutableThread(threadId);
     if (typeof patch.title === 'string' && patch.title.trim()) t.title = patch.title.trim();
     if (Array.isArray(patch.assignedAgents)) {
       t.assignedAgents = [...new Set(patch.assignedAgents.map((s) => String(s).trim()).filter(Boolean))];
@@ -448,7 +455,7 @@ export class ThreadWorkbenchManager {
     threadId: string,
     next: { workspaceMode: 'dedicated'; branch: string; worktreePath: string } | { workspaceMode: 'shared' },
   ): WorkbenchThread {
-    const t = this.requireThread(threadId);
+    const t = this.requireMutableThread(threadId);
     if (next.workspaceMode === 'shared') {
       t.workspaceMode = 'shared';
       t.branch = null;
@@ -477,7 +484,7 @@ export class ThreadWorkbenchManager {
   }
 
   setPermissionMode(threadId: string, mode: WorkbenchPermissionMode): WorkbenchThread {
-    const t = this.requireThread(threadId);
+    const t = this.requireMutableThread(threadId);
     t.permissionMode = WORKBENCH_PERMISSION_MODES[mode] ? mode : 'supervised';
     t.updatedAt = new Date().toISOString();
     this.persist();
@@ -485,7 +492,7 @@ export class ThreadWorkbenchManager {
   }
 
   switchThreadModel(threadId: string, next: { provider: string; model: string }): WorkbenchThread {
-    const t = this.requireThread(threadId);
+    const t = this.requireMutableThread(threadId);
     const now = new Date().toISOString();
     t.handoffHistory.push({
       fromProvider: t.provider,
@@ -502,7 +509,7 @@ export class ThreadWorkbenchManager {
   }
 
   appendMessage(threadId: string, role: 'user' | 'assistant' | 'system', content: string): WorkbenchMessage {
-    const t = this.requireThread(threadId);
+    const t = this.requireMutableThread(threadId);
     const msg: WorkbenchMessage = {
       id: `msg_${randomUUID().slice(0, 8)}`,
       role,
@@ -545,7 +552,7 @@ export class ThreadWorkbenchManager {
   }
 
   recordWorktreeDiff(threadId: string, files: WorkbenchDiffFile[]): { diffSha256: string; additions: number; deletions: number } {
-    const t = this.requireThread(threadId);
+    const t = this.requireMutableThread(threadId);
     t.diffFiles = files.map((f) => ({ ...f }));
     t.diffSha256 = files.length > 0 ? computeDiffDigest(t.diffFiles) : null;
     t.updatedAt = new Date().toISOString();
