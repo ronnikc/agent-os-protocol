@@ -20,7 +20,14 @@ import {
   type LobbyRequest,
   type LobbyTask,
 } from '@agent-os-protocol/protocol-core';
-import { InMemoryLobbyStore, type LobbyStore } from './store.js';
+import {
+  CONFLICT_ROOM_PREFIX,
+  InMemoryLobbyStore,
+  resolveCanonicalMessageThreadId,
+  type LobbyStore,
+  type ThreadMessagePageResult,
+  type ThreadMessageStats,
+} from './store.js';
 
 interface SqliteStatementLike {
   run(...params: unknown[]): unknown;
@@ -107,8 +114,153 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         payload TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_lobby_requests_lobby_status ON lobby_requests(lobby_id, status);
+
+      CREATE TABLE IF NOT EXISTS message_thread_conflicts (
+        message_id TEXT PRIMARY KEY,
+        lobby_id TEXT NOT NULL,
+        indexed_room_id TEXT NOT NULL,
+        payload_thread_id TEXT NOT NULL,
+        payload_room_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        detected_at TEXT NOT NULL
+      );
     `);
     this.loadFromSqlite();
+  }
+
+  /**
+   * Idempotently reconciles indexed `messages.room_id` and serialized JSON `payload`
+   * (`thread_id` + `room_id`) for databases migrated by earlier releases.
+   *
+   * - Single-ID forms (`{thread_id}`, `{room_id}`, or matching `{thread_id, room_id}`) normalize
+   *   to one canonical ID in both the indexed column and serialized JSON payload.
+   * - Genuinely conflicting IDs (`thread_id !== room_id`, both non-empty) are quarantined into
+   *   `message_thread_conflicts` and scoped under `__conflict__:<message_id>` so they never leak
+   *   into `#general` or another thread.
+   * - Re-running on an already-reconciled database performs zero writes (`repaired: 0`).
+   */
+  reconcileMessageThreadMembership(): { scanned: number; repaired: number; quarantinedConflicts: number } {
+    if (this.closed) return { scanned: 0, repaired: 0, quarantinedConflicts: 0 };
+    const rows = this.db.prepare('SELECT message_id, lobby_id, room_id, payload FROM messages').all();
+    const repairs: Array<{ messageId: string; roomId: string; payload: string }> = [];
+    const conflicts: Array<{
+      messageId: string;
+      lobbyId: string;
+      indexedRoomId: string;
+      payloadThreadId: string;
+      payloadRoomId: string;
+      payload: string;
+      quarantineScope: string;
+    }> = [];
+
+    for (const row of rows) {
+      const messageId = String(row.message_id);
+      const lobbyId = String(row.lobby_id);
+      const indexedRoomId = String(row.room_id ?? '');
+      const rawPayload = String(row.payload ?? '');
+      let parsed: LobbyMessage;
+      try {
+        parsed = JSON.parse(rawPayload) as LobbyMessage;
+      } catch {
+        continue;
+      }
+      const res = resolveCanonicalMessageThreadId(parsed);
+      if (res.conflict) {
+        const quarantineScope = `${CONFLICT_ROOM_PREFIX}${messageId}`;
+        if (indexedRoomId !== quarantineScope) {
+          conflicts.push({
+            messageId,
+            lobbyId,
+            indexedRoomId,
+            payloadThreadId: res.originalThreadId ?? '',
+            payloadRoomId: res.originalRoomId ?? '',
+            payload: rawPayload,
+            quarantineScope,
+          });
+        }
+        continue;
+      }
+      if (
+        indexedRoomId !== res.canonicalId ||
+        parsed.thread_id !== res.canonicalId ||
+        parsed.room_id !== res.canonicalId
+      ) {
+        const normalized: LobbyMessage = { ...parsed, room_id: res.canonicalId, thread_id: res.canonicalId };
+        repairs.push({ messageId, roomId: res.canonicalId, payload: JSON.stringify(normalized) });
+      }
+    }
+
+    if (repairs.length === 0 && conflicts.length === 0) {
+      return { scanned: rows.length, repaired: 0, quarantinedConflicts: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updateMsg = this.db.prepare('UPDATE messages SET room_id = ?, payload = ? WHERE message_id = ?');
+      for (const r of repairs) {
+        updateMsg.run(r.roomId, r.payload, r.messageId);
+      }
+      const upsertConflict = this.db.prepare(
+        `INSERT OR REPLACE INTO message_thread_conflicts(
+          message_id, lobby_id, indexed_room_id, payload_thread_id, payload_room_id, payload, detected_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const updateConflictScope = this.db.prepare('UPDATE messages SET room_id = ? WHERE message_id = ?');
+      for (const c of conflicts) {
+        upsertConflict.run(
+          c.messageId,
+          c.lobbyId,
+          c.indexedRoomId,
+          c.payloadThreadId,
+          c.payloadRoomId,
+          c.payload,
+          nowIso,
+        );
+        updateConflictScope.run(c.quarantineScope, c.messageId);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+
+    return { scanned: rows.length, repaired: repairs.length, quarantinedConflicts: conflicts.length };
+  }
+
+  /** Lists any legacy messages quarantined due to genuinely conflicting `thread_id` vs `room_id`. */
+  listMessageThreadConflicts(lobbyId?: string): Array<{
+    message_id: string;
+    lobby_id: string;
+    indexed_room_id: string;
+    payload_thread_id: string;
+    payload_room_id: string;
+    detected_at: string;
+  }> {
+    if (this.closed) return [];
+    const rows = lobbyId
+      ? this.db
+          .prepare(
+            'SELECT message_id, lobby_id, indexed_room_id, payload_thread_id, payload_room_id, detected_at FROM message_thread_conflicts WHERE lobby_id = ? ORDER BY detected_at ASC',
+          )
+          .all(lobbyId)
+      : this.db
+          .prepare(
+            'SELECT message_id, lobby_id, indexed_room_id, payload_thread_id, payload_room_id, detected_at FROM message_thread_conflicts ORDER BY detected_at ASC',
+          )
+          .all();
+    return rows.map((r) => ({
+      message_id: String(r.message_id),
+      lobby_id: String(r.lobby_id),
+      indexed_room_id: String(r.indexed_room_id),
+      payload_thread_id: String(r.payload_thread_id),
+      payload_room_id: String(r.payload_room_id),
+      detected_at: String(r.detected_at),
+    }));
   }
 
   private loadFromSqlite(): void {
@@ -121,23 +273,34 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         console.error('[SQLite Lobby Store] Failed to parse kv snapshot:', err);
       }
     }
+    // Idempotently repair any previously migrated rows whose indexed `room_id` disagreed with
+    // canonical `thread_id`/`room_id` before reconciling the in-memory mirror.
+    this.reconcileMessageThreadMembership();
+
     // Reconcile indexed row tables (messages, tasks, events) so row-level writes survive even
     // if the snapshot wasn't rewritten after every message/event.
-    const msgRows = this.db.prepare('SELECT lobby_id, payload FROM messages ORDER BY seq ASC').all();
+    const msgRows = this.db
+      .prepare('SELECT lobby_id, room_id, payload FROM messages WHERE room_id NOT LIKE ? ORDER BY seq ASC')
+      .all(`${CONFLICT_ROOM_PREFIX}%`);
     const msgsByLobby = new Map<string, LobbyMessage[]>();
     for (const row of msgRows) {
       const lid = String(row.lobby_id);
       const list = msgsByLobby.get(lid) ?? [];
-      try { list.push(JSON.parse(String(row.payload)) as LobbyMessage); } catch {}
+      try {
+        const msg = JSON.parse(String(row.payload)) as LobbyMessage;
+        const res = resolveCanonicalMessageThreadId(msg);
+        if (!res.conflict && res.canonicalId === String(row.room_id)) {
+          list.push({ ...msg, room_id: res.canonicalId, thread_id: res.canonicalId });
+        }
+      } catch {}
       msgsByLobby.set(lid, list);
     }
     for (const [lid, list] of msgsByLobby) {
-      // Seed via public methods only if lobby exists; avoid duplicate entries
-      const existing = new Set((this.serializeSnapshot().lobbies as any[]).find(l => l.id === lid)?.messages?.map((m: LobbyMessage) => m.message_id) ?? []);
+      // Replace lobby messages cleanly from authoritative reconciled SQLite rows so kv_snapshot
+      // never retains stale/conflicting pre-reconciliation copies.
+      void super.clearMessages(lid);
       for (const m of list) {
-        if (!existing.has(m.message_id)) {
-          void super.appendMessage(lid, m);
-        }
+        void super.appendMessage(lid, m);
       }
     }
     const taskRows = this.db.prepare('SELECT lobby_id, payload FROM tasks ORDER BY seq ASC').all();
@@ -187,6 +350,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     const ok = await super.deleteLobby(lobbyId);
     if (!this.closed && ok) {
       this.db.prepare('DELETE FROM messages WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM message_thread_conflicts WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM tasks WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM events WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM lobby_requests WHERE lobby_id = ?').run(lobbyId);
@@ -195,22 +359,137 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   }
 
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
-    await super.appendMessage(lobbyId, message);
+    const res = resolveCanonicalMessageThreadId(message);
+    if (res.conflict) {
+      throw new Error(
+        `THREAD_ROOM_MISMATCH: Conflicting message thread_id ("${res.originalThreadId}") and room_id ("${res.originalRoomId}").`,
+      );
+    }
+    const scope = res.canonicalId;
+    const normalized: LobbyMessage = { ...message, room_id: scope, thread_id: scope };
+    await super.appendMessage(lobbyId, normalized);
     if (this.closed) return;
     this.db.prepare(
       `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      message.message_id,
+      normalized.message_id,
       lobbyId,
-      message.room_id || DEFAULT_ROOM_ID,
-      message.seq,
-      message.from_agent_id,
-      message.to_agent_id,
-      message.content,
-      message.created_at,
-      JSON.stringify(message),
+      scope,
+      normalized.seq,
+      normalized.from_agent_id,
+      normalized.to_agent_id,
+      normalized.content,
+      normalized.created_at,
+      JSON.stringify(normalized),
     );
+  }
+
+  override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {
+    if (this.closed) return new Map();
+    const rows = this.db.prepare(
+      `SELECT agg.room_id AS room_id, agg.cnt AS cnt, latest.content AS content, latest.created_at AS created_at, latest.payload AS payload
+       FROM (
+         SELECT room_id, COUNT(*) AS cnt, MAX(seq) AS max_seq
+         FROM messages
+         WHERE lobby_id = ? AND room_id NOT LIKE ?
+         GROUP BY room_id
+       ) agg
+       LEFT JOIN messages latest
+         ON latest.lobby_id = ? AND latest.room_id = agg.room_id AND latest.seq = agg.max_seq`,
+    ).all(lobbyId, `${CONFLICT_ROOM_PREFIX}%`, lobbyId);
+    const out = new Map<string, ThreadMessageStats>();
+    for (const row of rows) {
+      const tid = String(row.room_id || DEFAULT_ROOM_ID);
+      if (tid.startsWith(CONFLICT_ROOM_PREFIX)) continue;
+      let validPreview = typeof row.content === 'string' ? row.content.slice(0, 140) : undefined;
+      let validLatestAt = typeof row.created_at === 'string' ? row.created_at : undefined;
+      if (typeof row.payload === 'string') {
+        try {
+          const parsed = JSON.parse(row.payload) as LobbyMessage;
+          const res = resolveCanonicalMessageThreadId(parsed);
+          if (res.conflict || res.canonicalId !== tid) {
+            validPreview = undefined;
+            validLatestAt = undefined;
+          }
+        } catch {
+          // ignore malformed payload preview
+        }
+      }
+      out.set(tid, {
+        messageCount: Number(row.cnt ?? 0),
+        latestPreview: validPreview,
+        latestAt: validLatestAt,
+      });
+    }
+    return out;
+  }
+
+  override async listThreadMessagesPage(
+    lobbyId: string,
+    threadId: string,
+    opts: { limit: number; beforeSeq?: number | null; afterSeq?: number | null },
+  ): Promise<ThreadMessagePageResult> {
+    if (this.closed || !threadId || threadId.startsWith(CONFLICT_ROOM_PREFIX)) {
+      return { messages: [], total: 0, hasOlder: false, hasNewer: false };
+    }
+    const limit = Math.max(1, Math.floor(opts.limit));
+    const beforeSeq = opts.beforeSeq ?? null;
+    const afterSeq = opts.afterSeq ?? null;
+
+    const parseValidated = (rawRows: Array<Record<string, unknown>>): LobbyMessage[] => {
+      const validated: LobbyMessage[] = [];
+      for (const r of rawRows) {
+        try {
+          const msg = JSON.parse(String(r.payload)) as LobbyMessage;
+          const res = resolveCanonicalMessageThreadId(msg);
+          // Validate canonical thread membership on read so mismatched/conflicting rows never cross threads!
+          if (res.conflict || res.canonicalId !== threadId) continue;
+          validated.push({ ...msg, room_id: res.canonicalId, thread_id: res.canonicalId });
+        } catch {
+          // skip corrupt row
+        }
+      }
+      return validated;
+    };
+
+    const countRow = this.db.prepare(
+      'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE lobby_id = ? AND room_id = ?',
+    ).get(lobbyId, threadId);
+    const total = Number(countRow?.cnt ?? 0);
+    if (total === 0) return { messages: [], total: 0, hasOlder: false, hasNewer: false };
+    const minSeq = Number(countRow?.min_seq ?? 0);
+    const maxSeq = Number(countRow?.max_seq ?? 0);
+
+    if (afterSeq !== null && beforeSeq === null) {
+      const rows = this.db.prepare(
+        'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
+      ).all(lobbyId, threadId, afterSeq, limit + 1);
+      const hasNewer = rows.length > limit;
+      const pageRows = hasNewer ? rows.slice(0, limit) : rows;
+      const messages = parseValidated(pageRows);
+      const hasOlder = messages.length > 0 && messages[0]!.seq > minSeq;
+      return { messages, total, hasOlder, hasNewer };
+    }
+
+    const rows =
+      beforeSeq !== null && afterSeq !== null
+        ? this.db.prepare(
+            'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq < ? AND seq > ? ORDER BY seq DESC LIMIT ?',
+          ).all(lobbyId, threadId, beforeSeq, afterSeq, limit + 1)
+        : beforeSeq !== null
+          ? this.db.prepare(
+              'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
+            ).all(lobbyId, threadId, beforeSeq, limit + 1)
+          : this.db.prepare(
+              'SELECT payload FROM messages WHERE lobby_id = ? AND room_id = ? ORDER BY seq DESC LIMIT ?',
+            ).all(lobbyId, threadId, limit + 1);
+
+    const hasOlder = rows.length > limit;
+    const pageRows = (hasOlder ? rows.slice(0, limit) : rows).reverse();
+    const messages = parseValidated(pageRows);
+    const hasNewer = beforeSeq !== null && maxSeq >= beforeSeq;
+    return { messages, total, hasOlder, hasNewer };
   }
 
   override async clearMessages(lobbyId: string, roomId?: string): Promise<void> {
@@ -340,25 +619,62 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         }
       }
       const rawLobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
+      const conflictInsert = this.db.prepare(
+        `INSERT OR REPLACE INTO message_thread_conflicts(
+          message_id, lobby_id, indexed_room_id, payload_thread_id, payload_room_id, payload, detected_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const nowIso = new Date().toISOString();
       for (const lobby of rawLobbies as Array<Record<string, unknown>>) {
         const lid = String(lobby.id ?? '');
         if (!lid) continue;
         if (Array.isArray(lobby.messages)) {
           for (const msg of lobby.messages as LobbyMessage[]) {
             if (msg?.message_id) {
+              const res = resolveCanonicalMessageThreadId(msg);
+              if (res.conflict) {
+                const quarantineScope = `${CONFLICT_ROOM_PREFIX}${msg.message_id}`;
+                const rawJson = JSON.stringify(msg);
+                conflictInsert.run(
+                  msg.message_id,
+                  lid,
+                  res.originalRoomId ?? '',
+                  res.originalThreadId ?? '',
+                  res.originalRoomId ?? '',
+                  rawJson,
+                  nowIso,
+                );
+                this.db.prepare(
+                  `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ).run(
+                  msg.message_id,
+                  lid,
+                  quarantineScope,
+                  msg.seq ?? 0,
+                  msg.from_agent_id,
+                  msg.to_agent_id,
+                  msg.content,
+                  msg.created_at,
+                  rawJson,
+                );
+                continue;
+              }
+              const canonical = res.canonicalId;
+              const normalizedMsg: LobbyMessage = { ...msg, room_id: canonical, thread_id: canonical };
               this.db.prepare(
                 `INSERT OR REPLACE INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               ).run(
-                msg.message_id,
+                normalizedMsg.message_id,
                 lid,
-                msg.room_id || DEFAULT_ROOM_ID,
-                msg.seq ?? 0,
-                msg.from_agent_id,
-                msg.to_agent_id,
-                msg.content,
-                msg.created_at,
-                JSON.stringify(msg),
+                canonical,
+                normalizedMsg.seq ?? 0,
+                normalizedMsg.from_agent_id,
+                normalizedMsg.to_agent_id,
+                normalizedMsg.content,
+                normalizedMsg.created_at,
+                JSON.stringify(normalizedMsg),
               );
               messageCount++;
             }
