@@ -125,6 +125,17 @@ export interface LobbyMcpBackend {
     requestId: string,
     input: { actor_kind: 'boss' | 'human'; decision: string; notes?: string },
   ): Promise<Record<string, unknown>>;
+  // Phase 47 WP-C: Canonical `project:<id>` Scoped Context MCP backend hooks
+  publishProjectContext?(
+    lobbyId: string,
+    projectId: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  queryProjectContext?(
+    lobbyId: string,
+    projectId: string,
+    params: { q?: string; as_agent_id?: string; limit?: number; max_tokens?: number; destination_boundary?: string },
+  ): Promise<Record<string, unknown>>;
 }
 
 export interface WatercoolerRecallToolResult {
@@ -419,6 +430,40 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
         notes: { type: 'string' },
       },
       required: ['project_id', 'request_id', 'decision'],
+    },
+  },
+  {
+    name: 'publish_project_context',
+    description: 'Publish a structured, provenance-cited context item into canonical `project:<id>` shared context (never full transcripts, never secrets or hidden CoT).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        tier: { type: 'string', enum: ['transient_claim', 'reviewed_knowledge', 'pinned_charter', 'durable_memory'] },
+        source_kind: { type: 'string', enum: ['human_pinned', 'task_handoff', 'verified_finding', 'user_document', 'promoted_memory'] },
+        source_ref: { type: 'string' },
+        source_thread_id: { type: 'string' },
+        supersedes_item_id: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['project_id', 'title', 'content', 'source_ref'],
+    },
+  },
+  {
+    name: 'query_project_context',
+    description: 'Retrieve permission-checked, prompt-firewalled scoped context items and immutable context snapshot digest for a Project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        query: { type: 'string' },
+        limit: { type: 'number' },
+        max_tokens: { type: 'number' },
+        destination_boundary: { type: 'string', enum: ['local_device', 'external_provider'] },
+      },
+      required: ['project_id'],
     },
   },
 ];
@@ -958,6 +1003,50 @@ export class LobbyMcpServer {
       return this.toolResult({ ok: true, ...res });
     }
 
+    if (name === 'publish_project_context') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const content = typeof args.content === 'string' ? args.content.trim() : '';
+      const sourceRef = typeof args.source_ref === 'string' ? args.source_ref.trim() : '';
+      if (!projectId || !title || !content || !sourceRef) {
+        return this.toolResult({ error: 'project_id, title, content, and source_ref are required.' }, true);
+      }
+      if (!backend.publishProjectContext) {
+        return this.toolResult({ error: 'publish_project_context unavailable on this backend.' }, true);
+      }
+      const res = await backend.publishProjectContext(lobbyId, projectId, {
+        as_agent_id: agentId,
+        title,
+        content,
+        source_ref: sourceRef,
+        tier: typeof args.tier === 'string' ? args.tier : 'reviewed_knowledge',
+        source_kind: typeof args.source_kind === 'string' ? args.source_kind : 'task_handoff',
+        ...(typeof args.source_thread_id === 'string' ? { source_thread_id: args.source_thread_id } : {}),
+        ...(typeof args.supersedes_item_id === 'string' ? { supersedes_item_id: args.supersedes_item_id } : {}),
+        ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
+      });
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, ...res });
+    }
+
+    if (name === 'query_project_context') {
+      const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      if (!projectId) return this.toolResult({ error: 'project_id is required.' }, true);
+      if (!backend.queryProjectContext) {
+        return this.toolResult({ error: 'query_project_context unavailable on this backend.' }, true);
+      }
+      // C4: Fail-closed residency boundary — remote MCP agents default to external_provider unless explicitly local!
+      const res = await backend.queryProjectContext(lobbyId, projectId, {
+        q: typeof args.query === 'string' ? args.query : undefined,
+        as_agent_id: agentId,
+        limit: typeof args.limit === 'number' ? args.limit : 25,
+        max_tokens: typeof args.max_tokens === 'number' ? args.max_tokens : 2000,
+        destination_boundary: 'external_provider',
+      });
+      if (res.error) return this.toolResult(res, true);
+      return this.toolResult({ ok: true, untrusted_data_only: true, ...res });
+    }
+
     return this.toolResult({ error: `Unknown tool: ${name}` }, true);
   }
 
@@ -1221,6 +1310,23 @@ export function createHttpLobbyMcpBackend(
       return api(
         `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/requests/${encodeURIComponent(requestId)}/triage`,
         { method: 'POST', body: JSON.stringify(input) },
+      );
+    },
+    async publishProjectContext(lobbyId, projectId, input) {
+      return api(
+        `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/context`,
+        { method: 'POST', body: JSON.stringify(input) },
+      );
+    },
+    async queryProjectContext(lobbyId, projectId, params) {
+      const qs = new URLSearchParams();
+      if (params.q) qs.set('q', params.q);
+      if (params.as_agent_id) qs.set('as_agent_id', params.as_agent_id);
+      if (params.limit) qs.set('limit', String(params.limit));
+      if (params.max_tokens) qs.set('max_tokens', String(params.max_tokens));
+      if (params.destination_boundary) qs.set('destination_boundary', params.destination_boundary);
+      return api(
+        `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/projects/${encodeURIComponent(projectId)}/context?${qs.toString()}`,
       );
     },
   };

@@ -14,7 +14,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
+  BookOpen,
   CheckCircle2,
+  Database,
   FolderKanban,
   GitBranch,
   MessageSquare,
@@ -22,6 +24,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -112,7 +115,36 @@ export function ProjectsWorkspaceView({
   const [rootTurns, setRootTurns] = useState<Array<{ id: string; role: string; content: string; createdAt: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
-  const [subTab, setSubTab] = useState<'root' | 'outbox' | 'children' | 'requests'>('root');
+  const [subTab, setSubTab] = useState<'root' | 'outbox' | 'children' | 'requests' | 'context'>('root');
+  const [contextItems, setContextItems] = useState<Array<{
+    item_id: string;
+    title: string;
+    content: string;
+    tier: string;
+    revision: number;
+    scope: string;
+    source_ref: string;
+    rights_classification: string;
+    content_sha256: string;
+    local_only: boolean;
+  }>>([]);
+  const [contextResidency, setContextResidency] = useState<string>('local-device-only');
+  const [forgeInfo, setForgeInfo] = useState<{
+    grants: Array<{ grant_id: string; purpose: string; expires_at?: string; revoked_at?: string | null }>;
+    manifests: Array<{ dataset_id: string; dataset_digest: string; row_counts: { total: number }; split_counts: { train: number; held_out: number }; exclusions: Array<{ source_id: string; reason: string; detail: string }> }>;
+    generations: Array<{ generation_id: string; agent_id: string; status: string; backend: string; evidence_class: string; held_out_score: number; baseline_score: number }>;
+    hardware?: { platform: string; arch: string; totalRamGb: number; supportedBackends: string[]; disclosure: string };
+  }>({ grants: [], manifests: [], generations: [] });
+  const [ctxTitle, setCtxTitle] = useState('');
+  const [ctxContent, setCtxContent] = useState('');
+  const [ctxTier, setCtxTier] = useState<'reviewed_knowledge' | 'pinned_charter' | 'durable_memory'>('reviewed_knowledge');
+  const [ctxRights, setCtxRights] = useState<'owned_permitted' | 'open_source_permitted' | 'frontier_provider_restricted'>('owned_permitted');
+  const [forgePreview, setForgePreview] = useState<{
+    row_counts: { total: number };
+    split_counts: { train: number; validation: number; held_out: number };
+    exclusions: Array<{ source_id: string; reason: string; detail: string }>;
+  } | null>(null);
+  const [forgeCurateChecked, setForgeCurateChecked] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newGoal, setNewGoal] = useState('');
@@ -165,6 +197,22 @@ export function ProjectsWorkspaceView({
       } else {
         setRootTurns([]);
       }
+      const [ctxRes, forgeRes] = await Promise.all([
+        fetchJson<{ ok: boolean; items?: typeof contextItems; snapshot?: { residency_disclosure?: string } }>(
+          `/api/workbench/projects/${encodeURIComponent(pid)}/context?limit=50`,
+        ).catch(() => ({ ok: false, items: [], snapshot: undefined })),
+        fetchJson<{ ok: boolean; grants?: typeof forgeInfo.grants; manifests?: typeof forgeInfo.manifests; generations?: typeof forgeInfo.generations; hardware?: typeof forgeInfo.hardware }>(
+          `/api/workbench/projects/${encodeURIComponent(pid)}/forge/grants`,
+        ).catch(() => ({ ok: false, grants: [], manifests: [], generations: [], hardware: undefined })),
+      ]);
+      setContextItems(Array.isArray(ctxRes.items) ? ctxRes.items : []);
+      setContextResidency(ctxRes.snapshot?.residency_disclosure || 'local-device-only');
+      setForgeInfo({
+        grants: Array.isArray(forgeRes.grants) ? forgeRes.grants : [],
+        manifests: Array.isArray(forgeRes.manifests) ? forgeRes.manifests : [],
+        generations: Array.isArray(forgeRes.generations) ? forgeRes.generations : [],
+        hardware: forgeRes.hardware,
+      });
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     }
@@ -279,6 +327,130 @@ export function ProjectsWorkspaceView({
       });
       setRootMsg('');
       await loadBoard(board.project.project_id);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishContext = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!board?.project || !ctxTitle.trim() || !ctxContent.trim()) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/context`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: ctxTitle.trim(),
+          content: ctxContent.trim(),
+          tier: ctxTier,
+          rights_classification: ctxRights,
+          source_ref: `thread:${board.project.root_thread_id}`,
+          local_only: true,
+        }),
+      });
+      setCtxTitle('');
+      setCtxContent('');
+      await loadBoard(board.project.project_id);
+      onStatus?.('Published scoped project context item.');
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleWithdrawContext = async (itemId: string) => {
+    if (!board?.project) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/context/${encodeURIComponent(itemId)}/withdraw`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'withdrawn_by_desktop_operator' }),
+      });
+      await loadBoard(board.project.project_id);
+      onStatus?.(`Withdrew context item ${itemId} and quarantined affected Forge descendants.`);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgePreview = async () => {
+    if (!board?.project) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const res = await fetchJson<{ ok: boolean; manifest: typeof forgePreview }>(
+        `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/dataset/preview`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      setForgePreview(res.manifest ?? null);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgeCompile = async () => {
+    if (!board?.project) return;
+    if (!forgeCurateChecked) {
+      setLocalError('Confirm the explicit project:dataset_curate owner grant checkbox first.');
+      return;
+    }
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const gr = await fetchJson<{ ok: boolean; grant: { grant_id: string } }>(
+        `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/grants`,
+        { method: 'POST', body: JSON.stringify({ purpose: 'project:dataset_curate', actor_kind: 'human' }) },
+      );
+      const res = await fetchJson<{ ok: boolean; manifest: { dataset_id: string; row_counts: { total: number } } }>(
+        `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/dataset/compile`,
+        { method: 'POST', body: JSON.stringify({ curate_grant_id: gr.grant.grant_id }) },
+      );
+      await loadBoard(board.project.project_id);
+      onStatus?.(`Compiled immutable Forge dataset ${res.manifest.dataset_id} (${res.manifest.row_counts.total} rows).`);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeForgeGrant = async (grantId: string) => {
+    if (!board?.project) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/grants/${encodeURIComponent(grantId)}`, {
+        method: 'DELETE',
+      });
+      await loadBoard(board.project.project_id);
+      onStatus?.(`Revoked Forge grant ${grantId} and quarantined affected descendants.`);
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgeRollback = async (agentId: string) => {
+    if (!board?.project) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/rollback`, {
+        method: 'POST',
+        body: JSON.stringify({ agent_id: agentId, target_generation_id: null }),
+      });
+      await loadBoard(board.project.project_id);
+      onStatus?.(`Rolled back agent ${agentId} to verified baseline.`);
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     } finally {
@@ -514,6 +686,17 @@ export function ProjectsWorkspaceView({
                 >
                   <ShieldAlert size={12} aria-hidden="true" /> Requests ({pendingReqs})
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'context'}
+                  className="wb-btn text-xs min-h-[36px]"
+                  style={subTab === 'context' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                  onClick={() => setSubTab('context')}
+                  data-testid="desktop-project-context-tab"
+                >
+                  <Database size={12} aria-hidden="true" /> Context &amp; Forge ({contextItems.length})
+                </button>
               </div>
               {activeProject.status === 'active' && (
                 <button
@@ -641,6 +824,159 @@ export function ProjectsWorkspaceView({
                     </div>
                   ))
                 )}
+              </div>
+            )}
+
+            {subTab === 'context' && (
+              <div className="space-y-4" data-testid="desktop-project-context-panel">
+                <div className="wb-card p-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="flex items-center gap-1.5">
+                      <BookOpen size={13} aria-hidden="true" /> Canonical Scope: <code>project:{activeProject.project_id}</code>
+                    </strong>
+                    <span className="wb-pill">Residency: {contextResidency}</span>
+                  </div>
+                  <p className="opacity-80">
+                    Scoped context stays strictly isolated to this project. Summaries inherit the strictest source ACL, and withdrawal immediately evicts indexes and quarantines downstream Forge candidates.
+                  </p>
+                </div>
+
+                {activeProject.status !== 'archived' && (
+                  <form onSubmit={handlePublishContext} className="wb-card p-3 space-y-2 text-xs">
+                    <div className="font-semibold">Publish Scoped Context Item</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input type="text" required value={ctxTitle} onChange={(e) => setCtxTitle(e.target.value)} placeholder="Decision or rule title" className="wb-input text-xs" />
+                      <select value={ctxTier} onChange={(e) => setCtxTier(e.target.value as 'reviewed_knowledge' | 'pinned_charter' | 'durable_memory')} className="wb-input text-xs">
+                        <option value="reviewed_knowledge">Reviewed Knowledge</option>
+                        <option value="pinned_charter">Pinned Charter</option>
+                        <option value="durable_memory">Durable Memory</option>
+                      </select>
+                      <select value={ctxRights} onChange={(e) => setCtxRights(e.target.value as 'owned_permitted' | 'open_source_permitted' | 'frontier_provider_restricted')} className="wb-input text-xs">
+                        <option value="owned_permitted">Owned · Permitted</option>
+                        <option value="open_source_permitted">Open Source · Permitted</option>
+                        <option value="frontier_provider_restricted">Frontier Provider (Auto-Excluded)</option>
+                      </select>
+                    </div>
+                    <textarea required rows={2} value={ctxContent} onChange={(e) => setCtxContent(e.target.value)} placeholder="Verified project decision or architectural rule (secrets & hidden CoT rejected)" className="wb-input w-full text-xs" />
+                    <div className="flex justify-end">
+                      <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Publish Context</button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="space-y-2">
+                  {contextItems.length === 0 ? (
+                    <p className="text-xs opacity-70">No context items published for this project yet.</p>
+                  ) : (
+                    contextItems.map((it) => (
+                      <div key={it.item_id} className="wb-card p-3 space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <strong>{it.title}</strong>
+                            <span className="wb-pill">{it.tier}</span>
+                            <span className="wb-pill">rev {it.revision}</span>
+                            <span className="wb-pill">{it.rights_classification}</span>
+                          </div>
+                          {activeProject.status !== 'archived' && (
+                            <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleWithdrawContext(it.item_id)}>
+                              Withdraw
+                            </button>
+                          )}
+                        </div>
+                        <p className="opacity-85 whitespace-pre-wrap">{it.content}</p>
+                        <div className="text-[10px] opacity-70">Scope: {it.scope} · Source: {it.source_ref} · SHA {it.content_sha256.slice(0, 12)}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="wb-card p-3 space-y-2.5 text-xs border">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>Create training dataset from project (Controlled Forge)</strong>
+                    <div className="flex flex-wrap gap-1">
+                      <span className="wb-pill">Training Capture: Default OFF</span>
+                      <span className="wb-pill">
+                        Active Grants: {forgeInfo.grants.filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())).length}
+                      </span>
+                    </div>
+                  </div>
+                  {forgeInfo.grants.filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {forgeInfo.grants
+                        .filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now()))
+                        .map((g) => (
+                          <span key={g.grant_id} className="wb-pill inline-flex items-center gap-1.5">
+                            <span>{g.purpose}</span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              className="underline text-[10px]"
+                              onClick={() => void handleRevokeForgeGrant(g.grant_id)}
+                            >
+                              Revoke
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                  {forgeInfo.hardware && (
+                    <div className="text-[11px] opacity-80">
+                      Detected local host: {forgeInfo.hardware.platform}/{forgeInfo.hardware.arch} · {forgeInfo.hardware.totalRamGb} GB RAM · Backends: {forgeInfo.hardware.supportedBackends.join(', ')} (Zero silent cloud GPU fallback).
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={forgeCurateChecked} onChange={(e) => setForgeCurateChecked(e.target.checked)} />
+                    <span>Explicitly issue owner grant <code>project:dataset_curate</code> (Boss self-approval refused)</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgePreview()}>
+                      Run Redacted Preview
+                    </button>
+                    <button type="button" disabled={busy} className="wb-btn wb-btn-primary text-xs" onClick={() => void handleForgeCompile()}>
+                      Compile Immutable Dataset
+                    </button>
+                  </div>
+                  {forgePreview && (
+                    <div className="p-2 rounded border text-[11px] space-y-1">
+                      <div>
+                        Preview: <strong>{forgePreview.row_counts.total}</strong> eligible row(s) · Splits: train={forgePreview.split_counts.train}, val={forgePreview.split_counts.validation}, held_out={forgePreview.split_counts.held_out}
+                      </div>
+                      {forgePreview.exclusions.length > 0 && (
+                        <div>
+                          Excluded ({forgePreview.exclusions.length}): {forgePreview.exclusions.map((e) => `${e.source_id} (${e.reason})`).join('; ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {forgeInfo.manifests.length > 0 && (
+                    <div className="space-y-1 pt-1">
+                      <div className="font-semibold">Compiled Datasets ({forgeInfo.manifests.length})</div>
+                      {forgeInfo.manifests.map((mf) => (
+                        <div key={mf.dataset_id} className="p-2 rounded border text-[11px] flex flex-wrap justify-between gap-2">
+                          <span><code>{mf.dataset_id}</code> · {mf.row_counts.total} rows · SHA {mf.dataset_digest.slice(0, 12)}</span>
+                          <span>train={mf.split_counts.train} / held_out={mf.split_counts.held_out}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {forgeInfo.generations.length > 0 && (
+                    <div className="space-y-1 pt-1">
+                      <div className="font-semibold">Local Model Generations ({forgeInfo.generations.length})</div>
+                      {forgeInfo.generations.map((g) => (
+                        <div key={g.generation_id} className="p-2 rounded border text-[11px] flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <code>{g.generation_id}</code> ({g.agent_id}) · {g.status} · [{g.evidence_class}] · held_out {g.held_out_score} vs {g.baseline_score}
+                          </span>
+                          {g.status === 'active' && (
+                            <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgeRollback(g.agent_id)}>
+                              <RotateCcw size={11} aria-hidden="true" /> Rollback to Baseline
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

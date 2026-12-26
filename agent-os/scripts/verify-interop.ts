@@ -63,9 +63,9 @@ async function getFreePort(): Promise<number> {
 async function main(): Promise<void> {
   console.log('verify-interop — Sprint 9.3.0 External Agent Kit Interop\n');
 
-  await check('LobbyMcpServer exposes 19 tools including request_approval, get_decision_receipt, watercooler_recall and 5 project tools', async () => {
+  await check('LobbyMcpServer exposes 21 tools including request_approval, get_decision_receipt, watercooler_recall and 7 project tools', async () => {
     const names = LOBBY_MCP_TOOLS.map((t) => t.name);
-    assert.equal(LOBBY_MCP_TOOLS.length, 19);
+    assert.equal(LOBBY_MCP_TOOLS.length, 21);
     assert.ok(names.includes('watercooler_recall'));
     assert.ok(names.includes('request_approval'));
     assert.ok(names.includes('get_decision_receipt'));
@@ -75,6 +75,8 @@ async function main(): Promise<void> {
       'inspect_project_board',
       'ask_project_agent',
       'triage_project_request',
+      'publish_project_context',
+      'query_project_context',
     ]) {
       assert.ok(names.includes(projectTool), `Expected Project MCP tool ${projectTool}`);
     }

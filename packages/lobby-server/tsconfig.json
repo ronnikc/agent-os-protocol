@@ -8,6 +8,7 @@
   "references": [
     { "path": "../protocol-core" },
     { "path": "../adapters" },
+    { "path": "../forge" },
     { "path": "../concordium-commerce" },
     { "path": "../providers" },
     { "path": "../identity-concordium" },

@@ -104,6 +104,7 @@ import {
   exportOrgGovernanceAuditBundle,
   isValidOrgMemberRole,
   normalizeOrgMemberRole,
+  ProjectContextSearchIndex,
   type AgentToLobbyMessage,
   type LobbyToAgentMessage,
   type DecisionReceipt,
@@ -125,8 +126,10 @@ import {
   parseBoundedLimit,
   MESSAGE_LIST_MAX_LIMIT,
 } from './routes/thread-routes.js';
+import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
+import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -846,6 +849,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     : resolveHostedLobbyStore();
   const store = resolvedStore.store;
+  const projectContextIndex = new ProjectContextSearchIndex();
+  for (const existingItem of store.listAllProjectContextItems()) {
+    projectContextIndex.indexItem(existingItem);
+  }
+  const projectForgeController = new ProjectForgeController({
+    initialSnapshot: store.getProjectForgeSnapshot() as any,
+    onStateChange: (snap) => {
+      try {
+        store.saveProjectForgeSnapshot(snap as unknown as Record<string, unknown>);
+      } catch (err) {
+        console.warn('[project-forge] Failed to persist Forge snapshot:', err);
+      }
+    },
+  });
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
@@ -10036,6 +10053,28 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Phase 47 / Sprint 47.0.0 WP-C — Canonical `project:<id>` Scoped Context & Controlled Forge Dataset Pipeline
+    if (
+      await handleProjectContextRoutes({
+        path,
+        url,
+        req,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        recordEvent,
+        contextIndex: projectContextIndex,
+        forgeController: projectForgeController,
+      })
+    ) {
+      return;
+    }
+
     // Phase 47 / Sprint 47.0.0 WP-B — Project Boss Orchestration, Durable Outbox, DAG & Scoped Requests
     if (
       await handleProjectOrchestrationRoutes({
@@ -10127,6 +10166,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         recordEvent,
         exportRateLimiter: threadExportRateLimiter,
         onProjectMemberRevoked: async (lobbyId, projectId, principalId) => {
+          projectContextIndex.evictPrincipal(lobbyId, projectId, principalId);
           const projectRooms = (await store.listRooms(lobbyId)).filter((r) => r.project_id === projectId);
           for (const cid of lobbyConns.get(lobbyId) ?? []) {
             const targetConn = connObjects.get(cid);
@@ -10140,6 +10180,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }
         },
         onProjectArchived: async (lobbyId, projectId) => {
+          projectContextIndex.invalidateProjectCache(lobbyId, projectId);
           const projectRooms = (await store.listRooms(lobbyId)).filter((r) => r.project_id === projectId);
           for (const cid of lobbyConns.get(lobbyId) ?? []) {
             const targetConn = connObjects.get(cid);
@@ -10721,9 +10762,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         } catch { /* best-effort */ }
       }
       if (status !== 'active') {
-        // Kick / demotion: revoke Watercooler access in EVERY room of this lobby (live streams,
-        // in-flight deliveries and cached recall included).
+        // Kick / demotion: revoke Watercooler access AND Project Context query cache across EVERY project in this lobby!
         watercoolerBus.revokeMemberFromLobby(lobbyId, updated.identity_ref, `member ${status}`);
+        const lobbyProjects = await store.listProjects(lobbyId);
+        for (const p of lobbyProjects) {
+          projectContextIndex.evictPrincipal(lobbyId, p.project_id, updated.identity_ref);
+        }
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,

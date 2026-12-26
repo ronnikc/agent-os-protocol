@@ -28,9 +28,11 @@ import {
 } from './hosted-threads-view.js';
 import {
   exportProjectBoundedJson,
+  openCreateProjectDatasetDialog,
   openDispatchProjectUnitDialog,
   openNewProjectChildThreadDialog,
   openNewProjectDialog,
+  openPublishProjectContextDialog,
   renderProjectsWorkspace,
 } from './hosted-projects-view.js';
 import {
@@ -455,13 +457,19 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
             ? threadCtx.activeProjectId
             : (projects[0]?.project_id || null);
         const activeProject = projects.find((p) => p.project_id === activeProjectId) || null;
-        const [boardRes, rootMsgRes] = await Promise.all([
+        const [boardRes, rootMsgRes, ctxRes, forgeRes] = await Promise.all([
           activeProjectId && !activeProject?.redacted
             ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/board', null)
             : null,
           activeProject?.root_thread_id && !activeProject?.redacted
             ? softGet(get, base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100', { messages: [] })
             : { messages: [] },
+          activeProjectId && !activeProject?.redacted
+            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?limit=50', { items: [], snapshot: null })
+            : { items: [], snapshot: null },
+          activeProjectId && !activeProject?.redacted
+            ? softGet(get, base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants', { grants: [], manifests: [], default_capture_enabled: false })
+            : { grants: [], manifests: [], default_capture_enabled: false },
         ]);
         return {
           threadsMode: 'projects',
@@ -469,6 +477,9 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
           activeProjectId,
           activeProjectBoard: boardRes || null,
           projectRootMessages: Array.isArray(rootMsgRes?.messages) ? rootMsgRes.messages : [],
+          projectContextItems: Array.isArray(ctxRes?.items) ? ctxRes.items : [],
+          projectContextSnapshot: ctxRes?.snapshot || null,
+          projectForge: forgeRes || { grants: [], manifests: [], default_capture_enabled: false },
           projectSubView: threadCtx.projectSubView || 'root',
           projectSearch: threadCtx.projectSearch || '',
           agents,
@@ -2335,6 +2346,129 @@ export async function initHostedRolePanelShell(readSession) {
         )
           .then(() => refresh(`Project request ${reqId} marked ${decision}.`))
           .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not triage request.'));
+      }
+      return;
+    }
+    if (model && action === 'project-publish-context') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
+      if (proj) {
+        openPublishProjectContextDialog(
+          root,
+          model,
+          proj,
+          request,
+          (item) => void refresh(item ? `Published project context "${item.title}".` : 'Context item published.'),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'project-withdraw-context') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const itemId = btn.getAttribute('data-item-id') || '';
+      if (pid && itemId) {
+        btn.disabled = true;
+        void request(
+          model.base + 'projects/' + encodeURIComponent(pid) + '/context/' + encodeURIComponent(itemId) + '/withdraw',
+          model.session,
+          AbortSignal.timeout(12000),
+          { reason: 'withdrawn_by_owner_in_panel' },
+          'POST',
+        )
+          .then(() => refresh(`Withdrew context item ${itemId} and evicted index/cache.`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not withdraw context item.'));
+      }
+      return;
+    }
+    if (model && action === 'project-forge-dataset-modal') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
+      if (proj) {
+        openCreateProjectDatasetDialog(
+          root,
+          model,
+          proj,
+          request,
+          (mf) => void refresh(mf ? `Compiled immutable Forge dataset ${mf.dataset_id} (${mf.row_counts?.total ?? 0} rows).` : 'Dataset compiled.'),
+          accessChanged,
+        );
+      }
+      return;
+    }
+    if (model && action === 'project-forge-revoke-grant') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const grantId = btn.getAttribute('data-grant-id') || '';
+      if (pid && grantId) {
+        btn.disabled = true;
+        void request(
+          model.base + 'projects/' + encodeURIComponent(pid) + '/forge/grants/' + encodeURIComponent(grantId),
+          model.session,
+          AbortSignal.timeout(12000),
+          undefined,
+          'DELETE',
+        )
+          .then(() => refresh(`Revoked Forge grant ${grantId} and quarantined affected descendants.`))
+          .catch((err) => [401, 403].includes(err.status) ? accessChanged(model.session) : refresh(err.serverError || err.message || 'Could not revoke grant.'));
+      }
+      return;
+    }
+    if (model && action === 'project-forge-export') {
+      const pid = btn.getAttribute('data-project-id') || '';
+      const dsId = btn.getAttribute('data-dataset-id') || '';
+      const dsDigest = btn.getAttribute('data-dataset-digest') || '';
+      if (pid && dsId && dsDigest) {
+        // L1: Explicit owner confirmation before issuing `project:dataset_export` grant!
+        root.querySelector('[data-project-dialog]')?.remove();
+        const dlg = document.createElement('dialog');
+        dlg.setAttribute('data-project-dialog', 'forge-export-confirm');
+        dlg.setAttribute('aria-labelledby', 'p47-exp-confirm-title');
+        dlg.innerHTML = `
+          <form class="p43-dialog-form" data-forge-export-confirm-form>
+            <h2 id="p47-exp-confirm-title">Authorize Portable Forge Export</h2>
+            <p class="p39-note">Issuing an explicit owner grant <code>project:dataset_export</code> pinned to dataset <code>${dsId.replace(/[<>&"']/g, '')}</code> (${dsDigest.slice(0, 12).replace(/[<>&"']/g, '')}). Hosted never runs cloud training.</p>
+            <label class="p43-checkbox-row"><input type="checkbox" name="confirm_export" required /><span>I authorize exporting this redacted private dataset archive</span></label>
+            <div class="p39-hosted-actions">
+              <button type="submit" class="p39-btn-primary">Authorize &amp; Download</button>
+              <button type="button" class="p39-btn-secondary" data-close-modal>Cancel</button>
+            </div>
+          </form>`;
+        root.append(dlg);
+        dlg.querySelector('[data-close-modal]')?.addEventListener('click', () => dlg.close());
+        dlg.addEventListener('close', () => dlg.remove());
+        dlg.querySelector('[data-forge-export-confirm-form]')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          dlg.close();
+          btn.disabled = true;
+          try {
+            const gr = await request(
+              model.base + 'projects/' + encodeURIComponent(pid) + '/forge/grants',
+              model.session,
+              AbortSignal.timeout(12000),
+              { purpose: 'project:dataset_export', actor_kind: 'human', dataset_id: dsId, dataset_digest: dsDigest },
+              'POST',
+            );
+            const exp = await request(
+              model.base + 'projects/' + encodeURIComponent(pid) + '/forge/dataset/export',
+              model.session,
+              AbortSignal.timeout(15000),
+              { dataset_id: dsId, export_grant_id: gr?.grant?.grant_id },
+              'POST',
+            );
+            const blob = new Blob([JSON.stringify(exp, null, 2)], { type: 'application/json' });
+            const u = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = u;
+            a.download = exp?.archive_filename || `forge-${dsId}.archive.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(u), 1000);
+            void refresh(`Exported portable private Forge archive (${String(exp?.archive_digest || '').slice(0, 12)}).`);
+          } catch (err) {
+            if ([401, 403].includes(err?.status)) accessChanged(model.session);
+            else void refresh(err?.serverError || err?.message || 'Could not export Forge dataset.');
+          }
+        });
+        dlg.showModal();
       }
       return;
     }

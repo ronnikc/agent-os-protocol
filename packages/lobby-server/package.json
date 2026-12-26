@@ -14,6 +14,7 @@
     "@agent-os-protocol/concordium-commerce": "*",
     "@agent-os-protocol/protocol-core": "*",
     "@agent-os/adapters": "*",
+    "@agent-os/forge": "*",
     "@agent-os/identity-concordium": "*",
     "@agent-os/identity-derived": "*",
     "@agent-os/memory": "*",
