@@ -25,7 +25,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -1046,12 +1046,26 @@ async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
   throw new Error(`Timed out waiting for Panel on ${port}`);
 }
 
-async function stopPanel(child: ChildProcess | null): Promise<void> {
+async function stopPanel(child: ChildProcess | null, port?: number): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  child.kill('SIGTERM');
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } catch {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    }
+  } else {
+    child.kill('SIGTERM');
+  }
   await new Promise<void>((done) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      done();
+      return;
+    }
     const t = setTimeout(() => {
-      if (child.exitCode === null) child.kill('SIGKILL');
+      if (child.exitCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
       done();
     }, 8_000);
     child.once('exit', () => {
@@ -1059,6 +1073,17 @@ async function stopPanel(child: ChildProcess | null): Promise<void> {
       done();
     });
   });
+  if (port) {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      try {
+        await api(port, 'GET', '/api/watercooler/context');
+        await sleep(100);
+      } catch {
+        break;
+      }
+    }
+  }
 }
 
 async function panelSuite(tmp: string): Promise<void> {
@@ -1242,7 +1267,7 @@ async function panelSuite(tmp: string): Promise<void> {
     });
 
     await check('Local Mode bus persists across a Panel restart (same user-data dir & port)', async () => {
-      await stopPanel(panel);
+      await stopPanel(panel, port);
       panel = bootPanel(port, env);
       await waitForPanel(port, panel);
       const list = await api(port, 'GET', wc('?roomId=general'));
