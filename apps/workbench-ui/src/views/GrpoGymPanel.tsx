@@ -18,7 +18,7 @@
  *    switching the live local runtime back to any previously promoted generation.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractErrorMessage, fetchJson } from '../api';
 
 interface GrpoGrant {
@@ -194,18 +194,46 @@ export function GrpoGymPanel({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  // A failed runtime action can still change the live binding or pause dispatch.
+  const nextOverview = useRef(0);
+  const appliedOverview = useRef(0);
+  const load = useCallback(async ({ runtimeChanged = false } = {}) => {
+    const request = ++nextOverview.current;
+    const clearVerification = () =>
+      setData((prev) => prev && { ...prev, activeBindingVerification: null });
+    if (runtimeChanged) {
+      // Ignore earlier requests even if they arrive before this refresh completes.
+      appliedOverview.current = request;
+      clearVerification();
+    }
     try {
       const res = await fetchJson<GrpoOverview>('/api/forge/grpo-gym/overview');
+      if (request < appliedOverview.current) return;
+      appliedOverview.current = request;
       setData(res);
     } catch (err) {
+      if (request < appliedOverview.current) return;
+      appliedOverview.current = request;
+      clearVerification();
       setErrorMsg(extractErrorMessage(err));
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const refresh = () => void load();
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
   }, [load]);
+
+  // Another panel might still be committing. Only re-read status, never retry an action.
+  const pendingId = data?.pendingOperation?.operationId;
+  const pendingPhase = data?.pendingOperation?.phase;
+  useEffect(() => {
+    if (!pendingId || pendingPhase === 'compensation-failed') return;
+    const timers = [1500, 3500, 7500].map((delay) => window.setTimeout(() => void load(), delay));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [pendingId, pendingPhase, load]);
 
   // Poll overview every 1.5s while a run is in flight so live activeRunIds appear for Stop/Revoke!
   useEffect(() => {
@@ -397,10 +425,10 @@ export function GrpoGymPanel({
           ? `✓ Reconciled pending runtime transition (${res.reason}; active=${res.activeCheckpointId ?? 'none'}).`
           : `⚠ Pending transition could not be reconciled cleanly (${res.reason}).`,
       );
-      await load();
     } catch (err) {
       reportFailure(err);
     } finally {
+      await load({ runtimeChanged: true });
       setActionBusy(false);
     }
   };
@@ -427,10 +455,10 @@ export function GrpoGymPanel({
       reportSuccess(
         `✓ Promoted & activated adapter ${ckpt.checkpointId} (digest ${ckpt.adapterDigestSha256.slice(0, 12)}${res.activeBinding ? `, runtime=${res.activeBinding.runtimeEndpoint}, probe=${res.activeBinding.lastProbeDigestSha256.slice(0, 12)}` : ''}).`,
       );
-      await load();
     } catch (err) {
       reportFailure(err);
     } finally {
+      await load({ runtimeChanged: true });
       setActionBusy(false);
     }
   };
@@ -448,10 +476,10 @@ export function GrpoGymPanel({
       reportSuccess(
         `✓ Verified & live-probed active adapter ${res.adapter.modelRef} (bytes SHA-256 ${res.adapter.artifactDigestSha256.slice(0, 12)}${res.adapter.probeDigestSha256 ? `, live probe ${res.adapter.probeDigestSha256.slice(0, 12)}` : ''}).`,
       );
-      await load();
     } catch (err) {
       reportFailure(err);
     } finally {
+      await load({ runtimeChanged: true });
       setActionBusy(false);
     }
   };
@@ -471,10 +499,10 @@ export function GrpoGymPanel({
       reportSuccess(
         `✓ Rolled back & reactivated ${res.activeCheckpointId} (from ${res.previousCheckpointId ?? 'none'}${res.activeBinding ? `, live runtime=${res.activeBinding.runtimeEndpoint}, probe=${res.activeBinding.lastProbeDigestSha256.slice(0, 12)}` : ''}).`,
       );
-      await load();
     } catch (err) {
       reportFailure(err);
     } finally {
+      await load({ runtimeChanged: true });
       setActionBusy(false);
     }
   };
