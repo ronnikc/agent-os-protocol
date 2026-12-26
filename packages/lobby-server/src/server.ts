@@ -11979,6 +11979,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!delIdentity && !isVerifiedPlatformAdminReq) {
         return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
       }
+      if (marketplaceDelivery.isMarketplaceTask(lobbyId, taskId)) {
+        return json({ error: 'Use the engagement delivery controls for this assignment.' }, 409);
+      }
       const existingTask = await store.getTask(lobbyId, taskId);
       if (existingTask?.project_id) {
         const delScope = await resolveAndAuthorizeProjectScope(
@@ -11991,9 +11994,6 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
       } else if (!isVerifiedPlatformAdminReq && (!delIdentity || !(await isLobbyManager(store, lobbyId, delIdentity)))) {
         return json({ error: 'lobby manager required to delete tasks', code: 'ROLE_FORBIDDEN' }, 403);
-      }
-      if (marketplaceDelivery.isMarketplaceTask(lobbyId, taskId)) {
-        return json({ error: 'Use the engagement delivery controls for this assignment.' }, 409);
       }
       const deletedCoord = await store.deleteTask(lobbyId, taskId);
       if (!deletedCoord) await store.deleteMarketplaceTask(lobbyId, taskId);
