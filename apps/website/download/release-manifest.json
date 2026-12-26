@@ -1,10 +1,10 @@
 {
   "schema": "agent-os/desktop-release-manifest/v1",
-  "version": "6.8.0",
-  "tag": "v6.8.0",
-  "publishedAt": "2026-12-25",
-  "releaseUrl": "https://github.com/ronnikc/agent-os-protocol/releases/tag/v6.8.0",
-  "checksumsUrl": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/SHA256SUMS.txt",
+  "version": "6.9.0",
+  "tag": "v6.9.0",
+  "publishedAt": "2026-12-26",
+  "releaseUrl": "https://github.com/ronnikc/agent-os-protocol/releases/tag/v6.9.0",
+  "checksumsUrl": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/SHA256SUMS.txt",
   "license": "Apache-2.0",
   "bundledLlm": false,
   "defaultSpendMode": "Browse only · $0",
@@ -18,20 +18,20 @@
       "label": "Windows (x64)",
       "signingStatus": "Optionally unsigned under the open-source signing policy. Inspect Authenticode status and verify SHA256SUMS.txt before installation.",
       "packageManagerCmd": "winget install RonniKC.AgentOSProtocol",
-      "verifyCmd": "certutil -hashfile AgentOS_6.8.0_x64-setup.exe SHA256",
+      "verifyCmd": "certutil -hashfile AgentOS_6.9.0_x64-setup.exe SHA256",
       "assets": [
         {
           "kind": "NSIS Installer (.exe)",
-          "filename": "AgentOS_6.8.0_x64-setup.exe",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_x64-setup.exe",
-          "sha256": "ea46f38f6097b15bf460719beb7eb9c2d2ae90f61d7e7d1dda34de910dfbb945",
+          "filename": "AgentOS_6.9.0_x64-setup.exe",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_x64-setup.exe",
+          "sha256": "fb6c8adecd4c561f1e6531161cf62ac1f175289f00514a07a95ce2506e17f234",
           "status": "published"
         },
         {
           "kind": "Windows Installer (.msi)",
-          "filename": "AgentOS_6.8.0_x64_en-US.msi",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_x64_en-US.msi",
-          "sha256": "9437304966eefc760eb034ea6244e944a40730b54d82b371c2789ad3bafa20c2",
+          "filename": "AgentOS_6.9.0_x64_en-US.msi",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_x64_en-US.msi",
+          "sha256": "38bca1456f68569ea899ffb96cf72527339dbe0aa330806d9d2b49247d052126",
           "status": "published"
         }
       ]
@@ -43,13 +43,13 @@
       "label": "macOS (Apple silicon)",
       "signingStatus": "Ad-hoc signed without an Apple Developer ID certificate or Apple notarization. macOS Gatekeeper may block first launch — verify SHA256SUMS.txt and build provenance before deciding whether to open. Never bypass OS warnings for unverified binaries.",
       "packageManagerCmd": "brew install --cask agent-os",
-      "verifyCmd": "shasum -a 256 AgentOS_6.8.0_aarch64.dmg",
+      "verifyCmd": "shasum -a 256 AgentOS_6.9.0_aarch64.dmg",
       "assets": [
         {
           "kind": "Apple silicon Disk Image (.dmg)",
-          "filename": "AgentOS_6.8.0_aarch64.dmg",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_aarch64.dmg",
-          "sha256": "ef28b31fa992736f8f27adfb0530c44534f8a20a13d1d630bb8f8d9a5993e4b2",
+          "filename": "AgentOS_6.9.0_aarch64.dmg",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_aarch64.dmg",
+          "sha256": "6e32f434a2c070375a3771b3cd8ac5c8bf7ab9ea07c2899acb39c40d5bbafcf4",
           "status": "published"
         }
       ]
@@ -61,13 +61,13 @@
       "label": "macOS (Intel)",
       "signingStatus": "Ad-hoc signed without an Apple Developer ID certificate or Apple notarization. macOS Gatekeeper may block first launch — verify SHA256SUMS.txt and build provenance before deciding whether to open. Never bypass OS warnings for unverified binaries.",
       "packageManagerCmd": "brew install --cask agent-os",
-      "verifyCmd": "shasum -a 256 AgentOS_6.8.0_x64.dmg",
+      "verifyCmd": "shasum -a 256 AgentOS_6.9.0_x64.dmg",
       "assets": [
         {
           "kind": "Intel Disk Image (.dmg)",
-          "filename": "AgentOS_6.8.0_x64.dmg",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_x64.dmg",
-          "sha256": "2c142b3efe5bb3e5b69e9ba2f547a1ee1677829ba3288b6b8c81ea1a3d193d3c",
+          "filename": "AgentOS_6.9.0_x64.dmg",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_x64.dmg",
+          "sha256": "70ab29d39c76446f61222ce79ee8678b38ac2ec49d00f847dcd031cc97a0e77f",
           "status": "published"
         }
       ]
@@ -78,21 +78,21 @@
       "arch": "x86-64 (amd64)",
       "label": "Linux (x86-64)",
       "signingStatus": "Open-source GitHub Actions build with published SHA-256 checksums. Verify SHA256SUMS.txt before granting execute permissions or installing the Debian package.",
-      "packageManagerCmd": "sudo dpkg -i AgentOS_6.8.0_amd64.deb",
-      "verifyCmd": "sha256sum AgentOS_6.8.0_amd64.AppImage AgentOS_6.8.0_amd64.deb",
+      "packageManagerCmd": "sudo dpkg -i AgentOS_6.9.0_amd64.deb",
+      "verifyCmd": "sha256sum AgentOS_6.9.0_amd64.AppImage AgentOS_6.9.0_amd64.deb",
       "assets": [
         {
           "kind": "AppImage (.AppImage)",
-          "filename": "AgentOS_6.8.0_amd64.AppImage",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_amd64.AppImage",
-          "sha256": "703a150df253ee4ebe2c0fd6cc6fee048020a13fef45aee7e4ee8aa8f1b5bf71",
+          "filename": "AgentOS_6.9.0_amd64.AppImage",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_amd64.AppImage",
+          "sha256": "bd65cda6efa824c79bc357ec203c574644cce8b66d42dcdd66f484477bf6c7d6",
           "status": "published"
         },
         {
           "kind": "Debian / Ubuntu Package (.deb)",
-          "filename": "AgentOS_6.8.0_amd64.deb",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.8.0/AgentOS_6.8.0_amd64.deb",
-          "sha256": "cd6224ecac6fae62127a4ebcbdf7d951d78610965ba213d5a86e6cf819b7e8c1",
+          "filename": "AgentOS_6.9.0_amd64.deb",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v6.9.0/AgentOS_6.9.0_amd64.deb",
+          "sha256": "9a1201bc0e3789d2b968ae5b50456b70111ca47c11c52ab6b29621f228745a72",
           "status": "published"
         }
       ]
