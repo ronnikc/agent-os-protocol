@@ -207,6 +207,7 @@ Usage:
   agent-os pay setup --network <ccd:mainnet|ccd:testnet> --payer <ccdAddr> --pubkey <hex> --owner <ownerCcdAddr> [--item-price-atomic <microCcd>]
   agent-os pay <slug-or-url> --chain <caip2> --asset <symbol> [--profile <name> | --budget <budgetId>] [options]
   agent-os pay status <orderId> [--profile <name>] [--json]
+  agent-os pay fizzl-testnet quote | run --approve-1000-microccd | recover (isolated Testnet QA only)
   agent-os pay <forge-url> --adapter fizzl-pay --dry-run
   agent-os pay <status|resume|recover> <orderRef> --adapter fizzl-pay (read-only local receipt)
   agent-os pay resume <orderId> [--profile <name>] [--out <file>] [--json]
@@ -231,6 +232,12 @@ Options:
 }
 
 async function main(): Promise<void> {
+  // Separate single-use QA wallet and ledger. Never route Fizzl Pay URLs into the Testnet demo.
+  if (process.argv[2] === 'fizzl-testnet') {
+    const { fizzlTestnet } = await import('./fizzl-testnet-cli.js');
+    console.log(JSON.stringify(await fizzlTestnet(process.argv.slice(3))));
+    return;
+  }
   const { positionals, flags } = parseFlags(process.argv.slice(2));
   const sub = positionals[0];
   const asJson = Boolean(flags.json);

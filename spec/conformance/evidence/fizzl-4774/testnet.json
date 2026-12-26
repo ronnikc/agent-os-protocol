@@ -1,0 +1,46 @@
+{
+  "case": "fizzl-sponsored-ccd-dropped-v1",
+  "planCommit": "5a9e455d3d753c97fac4d6140a084f606b7edf31",
+  "adapterCommit": "3b510a5bdb03452e876420439521ade5ec0fda1c",
+  "adapter": "agent-os-fizzl-testnet/1",
+  "dateUtc": "2026-12-23",
+  "scope": "Agent OS buyer against the independent Fizzl dropped-response Testnet demo. Buyer-side observations only.",
+  "method": "GET",
+  "resource": "https://ccd-facilitator.fizzl.eu/demo/paid-dropped",
+  "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "scheme": "exact",
+  "asset": "CCD",
+  "observed": {
+    "challenge": 402,
+    "requiredIdentifier": true,
+    "firstPaidResponse": 502,
+    "recoveryStatus": 200,
+    "repeatStatus": 200,
+    "samePaymentHeader": true,
+    "sameReceipt": true,
+    "sameRecoveredBytes": true,
+    "signatureCount": 1,
+    "finalizedBuyerTransfers": 1,
+    "buyerDebitMicroCcd": "1000",
+    "sponsorPaidFee": true,
+    "answerSha256": "01b734f453d744ebd8fc3cbe702ff45dba0eb2f55a976f256aa5a35e764e4aeb"
+  },
+  "finalizedChainCrossCheck": {
+    "reservations": 1,
+    "confirmed": true,
+    "parentToSettlementNonceDelta": 1,
+    "debitMicroCcd": "1000",
+    "additionalDebits": false,
+    "pendingTransactions": false,
+    "sponsoredFeePositive": true
+  },
+  "discrepancies": [
+    "The plan lists HTTP 502 as a string among the allowed first responses. The CLI records the status as a number. The observed HTTP sequence matches after converting that status to text."
+  ],
+  "unverified": [
+    "Contents of the intentionally dropped response. Equality covers only the two recovered responses.",
+    "Merchant execution count, refund behavior, cache lifetime and server restart durability.",
+    "Mainnet Fizzl Pay, Forge, the Base leg and any cross-network recovery."
+  ],
+  "privacy": "The report omits the payer, transaction hash, payment header, identifier, response body and receipt. The answer digest covers the exact recovered bytes. This is a redacted run report, not a public chain proof."
+}
