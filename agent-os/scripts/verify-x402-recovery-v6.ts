@@ -32,6 +32,7 @@ import {
   DurableClientRecoveryLedger,
   DurableV6Journal,
   evaluateBranchMarginPolicy,
+  evaluateBuyerConsentAndScopedNote,
   evaluateClientRecoveryLedgerTransition,
   evaluateConcordiumPreFinality402Exception,
   evaluateDualRetentionWindow,
@@ -41,11 +42,16 @@ import {
   evaluateFizzlRetentionProfile,
   evaluateFizzlThreeStageRetention,
   evaluateHederaMirrorCoverage,
+  evaluateMultiProviderQuorum,
   evaluatePointerResolutionDeadline,
   evaluateProfileVersionChange,
   evaluateProvisionalRecheck,
   evaluateProvisionalRecheckLifecycle,
+  evaluateReleasePolicyComparison,
+  evaluateRetrievalPollTermsAndLegacyDigest,
+  evaluateServiceDualNonceObservation,
   evaluateThisPaymentMarginPolicy,
+  evaluateTransferAmountVsAuthorizationBinding,
   evaluateTransportParityCase,
   evaluateUnreadablePolicyBound,
   evaluateV605AuthorizationReuse,
@@ -78,11 +84,18 @@ import {
   type V605AuthReuseProfile,
   type VerdictEvidenceRecord,
   type VersionedRailPolicy,
+  type DualNonceObservationInput,
+  type TransferAmountVsAuthInput,
+  type MultiProviderQuorumInput,
+  type ReleasePolicyComparisonInput,
+  type BuyerConsentAndNoteInput,
+  type RetrievalPollAndLegacyDigestInput,
 } from './x402-recovery-v6-engine.js';
 import { verifyFzdlV2HistoricalFixture } from './verify-x402-fzdl-v2-evidence.js';
 import { verifyBaseMarginEvidenceFixture } from './verify-x402-base-margin-evidence.js';
 import { verifyBaseRecheckEvidenceFixture } from './verify-x402-base-recheck-evidence.js';
 import { verifyBaseLiveReplayEvidenceFixture } from './verify-x402-base-live-replay-evidence.js';
+import { verifyBaseDec25EvidenceFixture } from './verify-x402-base-dec25-evidence.js';
 
 const SPEC_DIR = new URL('../../spec/conformance/', import.meta.url);
 const ENGINE_SCRIPT_PATH = fileURLToPath(new URL('./x402-recovery-v6-engine.ts', import.meta.url));
@@ -7590,6 +7603,392 @@ try {
   const baseMarginRes = verifyBaseMarginEvidenceFixture();
   const baseRecheckRes = verifyBaseRecheckEvidenceFixture();
   const baseLiveReplayRes = verifyBaseLiveReplayEvidenceFixture();
+  const baseDec25Res = verifyBaseDec25EvidenceFixture();
+
+  // ---------------------------------------------------------------------------
+  // 7. Additive Optional Follow-Up Comparison Profiles (§1.3 A–D: 67 portable
+  //    cases + 6 targeted negative controls + live loopback /poll vs /purchase
+  //    + child-process finalized attribution restart preservation)
+  // ---------------------------------------------------------------------------
+  interface FollowupProfilesPack {
+    schema: string;
+    evidenceClassification: {
+      executionMode: string;
+      countsTowardIndependentRecoveryRuns: boolean;
+      additionalLiveRecoveryCases: number;
+      optionalProposalPendingFoundationAgreement: boolean;
+      introducesMandatoryWireFieldsOrStatusCodes: boolean;
+      migratesRealOrders: boolean;
+    };
+    canonicalizationDeclaration: {
+      algorithmId: string;
+      domainPrefix: string;
+      metadataSerialization: string;
+      rawBodyEncoding: string;
+      retrySuppliedDigestAuthoritative: boolean;
+      pinnedBaseRequestDigest: string;
+    };
+    dualNonceAttributionCases: Array<{ id: string; given: DualNonceObservationInput; expect: Record<string, unknown> }>;
+    transferAmountVsAuthCases: Array<{ id: string; given: TransferAmountVsAuthInput; expect: Record<string, unknown> }>;
+    multiProviderQuorumCases: Array<{ id: string; given: MultiProviderQuorumInput; expect: Record<string, unknown> }>;
+    releasePolicyComparisonCases: Array<{ id: string; given: ReleasePolicyComparisonInput; expect: Record<string, unknown> }>;
+    buyerConsentAndNoteCases: Array<{ id: string; given: BuyerConsentAndNoteInput; expect: Record<string, unknown> }>;
+    retrievalPollAndLegacyDigestCases: Array<{ id: string; given: RetrievalPollAndLegacyDigestInput; expect: Record<string, unknown> }>;
+  }
+
+  const followupPack = JSON.parse(
+    readSpecUtf8Lf('x402-delivery-recovery-4774-v6-followup-profiles.json'),
+  ) as FollowupProfilesPack;
+  assert.equal(followupPack.schema, 'agent-os.x402.delivery-recovery.followup-profiles.v6');
+  assert.equal(followupPack.evidenceClassification.executionMode, 'synthetic-model');
+  assert.strictEqual(followupPack.evidenceClassification.countsTowardIndependentRecoveryRuns, false);
+  assert.equal(followupPack.evidenceClassification.additionalLiveRecoveryCases, 0);
+  assert.strictEqual(followupPack.evidenceClassification.optionalProposalPendingFoundationAgreement, true);
+  assert.strictEqual(followupPack.evidenceClassification.introducesMandatoryWireFieldsOrStatusCodes, false);
+  assert.strictEqual(followupPack.evidenceClassification.migratesRealOrders, false);
+  assert.equal(followupPack.canonicalizationDeclaration.algorithmId, 'agent-os-x402-request-binding-v6');
+  assert.strictEqual(followupPack.canonicalizationDeclaration.retrySuppliedDigestAuthoritative, false);
+
+  assert.equal(followupPack.dualNonceAttributionCases.length, 13);
+  for (const sc of followupPack.dualNonceAttributionCases) {
+    const got = evaluateServiceDualNonceObservation(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up A1 dual-nonce mismatch on ${sc.id}`);
+  }
+  assert.equal(followupPack.transferAmountVsAuthCases.length, 10);
+  for (const sc of followupPack.transferAmountVsAuthCases) {
+    const got = evaluateTransferAmountVsAuthorizationBinding(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up A2 transfer-vs-auth mismatch on ${sc.id}`);
+  }
+  assert.equal(followupPack.multiProviderQuorumCases.length, 12);
+  for (const sc of followupPack.multiProviderQuorumCases) {
+    const got = evaluateMultiProviderQuorum(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up B multi-provider quorum mismatch on ${sc.id}`);
+  }
+  assert.equal(followupPack.releasePolicyComparisonCases.length, 9);
+  for (const sc of followupPack.releasePolicyComparisonCases) {
+    const got = evaluateReleasePolicyComparison(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up C1 release-policy mismatch on ${sc.id}`);
+  }
+  assert.equal(followupPack.buyerConsentAndNoteCases.length, 9);
+  for (const sc of followupPack.buyerConsentAndNoteCases) {
+    const got = evaluateBuyerConsentAndScopedNote(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up C2 buyer-consent mismatch on ${sc.id}`);
+  }
+  assert.equal(followupPack.retrievalPollAndLegacyDigestCases.length, 14);
+  for (const sc of followupPack.retrievalPollAndLegacyDigestCases) {
+    const got = evaluateRetrievalPollTermsAndLegacyDigest(sc.given);
+    assert.deepEqual(got, sc.expect, `Follow-up D retrieval-poll/legacy mismatch on ${sc.id}`);
+  }
+
+  // Targeted test-side negative controls proving wrong decisions are rejected (zero fault flags in production paths)
+  const followupNegativeControls: string[] = [];
+  {
+    const bRead = followupPack.dualNonceAttributionCases.find(
+      (c) => c.id === 'dual-nonce-replacement-b-read-cannot-prove-a-unused',
+    )!;
+    const got = evaluateServiceDualNonceObservation(bRead.given);
+    assert.throws(() => assert.equal(got.effectiveVerdict, 'proven_not_settled'));
+    assert.throws(() => assert.equal(got.canProveOriginalUnused, true));
+    followupNegativeControls.push('nc-a1-replacement-b-read-cannot-prove-a-unused');
+  }
+  {
+    const amtOnly = followupPack.transferAmountVsAuthCases.find(
+      (c) => c.id === 'amount-match-single-exact-transfer-without-nonce-never-establishes-entitlement',
+    )!;
+    const got = evaluateTransferAmountVsAuthorizationBinding(amtOnly.given);
+    assert.throws(() => assert.equal(got.establishesEntitlementToThisPurchase, true));
+    followupNegativeControls.push('nc-a2-amount-only-cannot-establish-entitlement');
+  }
+  {
+    const threeProv = followupPack.multiProviderQuorumCases.find(
+      (c) => c.id === 'quorum-three-providers-two-agree-one-conflicts-holds',
+    )!;
+    const got = evaluateMultiProviderQuorum(threeProv.given);
+    assert.throws(() => assert.equal(got.verdict, 'agreed'));
+    followupNegativeControls.push('nc-b-2-agree-1-conflict-cannot-grade-agreed');
+  }
+  {
+    const fizzl61 = followupPack.releasePolicyComparisonCases.find(
+      (c) => c.id === 'release-fizzl-latest-at-plus-61s-margin-met-not-finality',
+    )!;
+    const expUnk = followupPack.releasePolicyComparisonCases.find(
+      (c) => c.id === 'release-expired-unknown-after-7d-never-proves-non-settlement',
+    )!;
+    assert.throws(() => assert.equal(evaluateReleasePolicyComparison(fizzl61.given).provesChainFinality, true));
+    assert.throws(() => assert.equal(evaluateReleasePolicyComparison(expUnk.given).denominatorBucket, 'expired'));
+    followupNegativeControls.push('nc-c1-margin-not-finality-and-expired-unknown-distinct');
+  }
+  {
+    const safeNote = followupPack.buyerConsentAndNoteCases.find(
+      (c) => c.id === 'consent-blanket-signing-again-is-safe-rejected',
+    )!;
+    const autoRepay = followupPack.buyerConsentAndNoteCases.find(
+      (c) => c.id === 'consent-silent-second-charge-auto-repay-blocked',
+    )!;
+    assert.throws(() => assert.equal(evaluateBuyerConsentAndScopedNote(safeNote.given).allowed, true));
+    assert.throws(() => assert.equal(evaluateBuyerConsentAndScopedNote(autoRepay.given).allowed, true));
+    followupNegativeControls.push('nc-c2-blanket-safe-note-and-silent-repay-blocked');
+  }
+  {
+    const nonPoll = followupPack.retrievalPollAndLegacyDigestCases.find(
+      (c) => c.id === 'non-poll-empty-purchase-body-never-treated-as-recovery',
+    )!;
+    const freshSig = followupPack.retrievalPollAndLegacyDigestCases.find(
+      (c) => c.id === 'terms-fresh-signature-identical-terms-strict-conflict-not-terms-mismatch',
+    )!;
+    const notStored = followupPack.retrievalPollAndLegacyDigestCases.find(
+      (c) => c.id === 'legacy-digest-request-not-stored-permanently-undecidable',
+    )!;
+    assert.throws(() => assert.equal(evaluateRetrievalPollTermsAndLegacyDigest(nonPoll.given).httpStatus, 200));
+    assert.throws(() => assert.equal(evaluateRetrievalPollTermsAndLegacyDigest(freshSig.given).code, 'request_terms_mismatch'));
+    assert.throws(() => assert.equal(evaluateRetrievalPollTermsAndLegacyDigest(notStored.given).backfillPossible, true));
+    followupNegativeControls.push('nc-d-empty-purchase-fresh-sig-and-request-not-stored-guards');
+  }
+  assert.equal(followupNegativeControls.length, 6);
+
+  // Live TS loopback HTTP check (§1.3 D): explicit POST /poll `{}` preserves auth & 0 side-effects, while POST /purchase `{}` fails closed!
+  {
+    const pollJournal = createTempJournal();
+    const pollTracker = new ExternalEffectTracker();
+    const pollMerchant = new V6ReferenceMerchant({
+      profile: PROFILES.strictConflict,
+      journal: pollJournal,
+      tracker: pollTracker,
+    });
+    const pollSrv = await startLoopbackV6Server(pollMerchant);
+    try {
+      const origReq = makeWireRequest({
+        paymentIdentifier: 'pay_v6_4774_explicit_poll_01',
+        bindingInput: { ...BASE_INPUT, operationId: 'op_explicit_poll_01' },
+      });
+      const rPaid = await httpPurchase(pollSrv.baseUrl, origReq);
+      assert.equal(rPaid?.status, 200);
+      assert.equal(pollTracker.settlements, 1);
+      assert.equal(pollTracker.handlerRuns, 1);
+
+      const postPoll = async (headers: Record<string, string>, body: string): Promise<{ status: number; body: string }> =>
+        await new Promise((resolve, reject) => {
+          const r = httpRequest(
+            `${pollSrv.baseUrl}/poll`,
+            { method: 'POST', headers: { 'content-type': 'application/json', ...headers } },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c: Buffer) => chunks.push(c));
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+            },
+          );
+          r.on('error', reject);
+          r.end(body);
+        });
+
+      const okPoll = await postPoll(
+        {
+          'x-caller-id': origReq.callerId,
+          'x-tenant-scope': origReq.bindingInput.tenantScope,
+          'x-merchant-scope': origReq.bindingInput.merchantScope,
+          'payment-identifier': origReq.paymentIdentifier,
+          'x-operation-id': origReq.bindingInput.operationId,
+        },
+        '{}',
+      );
+      assert.equal(okPoll.status, 200);
+      assert.equal(okPoll.body, rPaid!.body);
+      assert.equal(pollTracker.settlements, 1);
+      assert.equal(pollTracker.handlerRuns, 1);
+
+      // Wrong buyer, wrong tenant, wrong merchant, wrong operationId -> all opaque 404
+      for (const badHeaders of [
+        { 'x-caller-id': 'buyer-intruder', 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': 'tenant:other', 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': 'merchant:other', 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': origReq.bindingInput.operationId },
+        { 'x-caller-id': origReq.callerId, 'x-tenant-scope': origReq.bindingInput.tenantScope, 'x-merchant-scope': origReq.bindingInput.merchantScope, 'payment-identifier': origReq.paymentIdentifier, 'x-operation-id': 'op_wrong_order' },
+      ]) {
+        const bad = await postPoll(badHeaders, '{}');
+        assert.equal(bad.status, 404);
+      }
+
+      // Non-empty body on /poll rejected with 400
+      const nonEmptyPoll = await postPoll(
+        {
+          'x-caller-id': origReq.callerId,
+          'x-tenant-scope': origReq.bindingInput.tenantScope,
+          'x-merchant-scope': origReq.bindingInput.merchantScope,
+          'payment-identifier': origReq.paymentIdentifier,
+          'x-operation-id': origReq.bindingInput.operationId,
+        },
+        '{"prompt":"cannot-change-terms-on-poll"}',
+      );
+      assert.equal(nonEmptyPoll.status, 400);
+
+      // Sending `{}` to regular POST /purchase MUST NOT be treated as a status poll -> 409 request_mismatch!
+      const purchaseEmpty = await httpPurchase(pollSrv.baseUrl, {
+        ...origReq,
+        bindingInput: { ...origReq.bindingInput, rawBodyUtf8: '{}' },
+      });
+      assert.equal(purchaseEmpty?.status, 409);
+      assert.equal(JSON.parse(purchaseEmpty!.body).error, 'request_mismatch');
+      assert.equal(pollTracker.settlements, 1);
+      assert.equal(pollTracker.handlerRuns, 1);
+    } finally {
+      await pollSrv.close();
+    }
+  }
+
+  // Real TS child-process restart check (§1.3 A): finalized attribution survives OS restart while replacement B read stays locked
+  {
+    const attrLedgerPath = join(TEMP_ROOT, `followup-attr-ledger-${++journalSeq}.json`);
+    const origNonce = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const replNonce = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const finHash = '0xa8f0a00df3dc44840d2b388b27fbcfe022ab87a34e5fc9744190ad51fa13c653';
+    const boundAuth = {
+      network: 'eip155:8453',
+      token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      from: '0x1111111111111111111111111111111111111111',
+      to: '0x2222222222222222222222222222222222222222',
+      value: '1000',
+      nonce: origNonce,
+      validAfterSec: 1798202900,
+      validBeforeSec: 1798203229,
+    };
+    const l0 = new DurableClientRecoveryLedger(attrLedgerPath, '5000');
+    l0.beginPendingPayment({
+      paymentIdentifier: 'pay_v6_4774_followup_attr_01',
+      operationId: 'op_followup_attr_01',
+      recoveryIdentity: 'rec_followup_attr_01',
+      requestDigest: followupPack.canonicalizationDeclaration.pinnedBaseRequestDigest,
+      authorizationDigest: ORIGINAL_AUTH_DIGEST,
+      boundAuthorization: boundAuth,
+      reservedAmountMicroUnits: '1000',
+      resolverEndpoint: 'https://resolver.example.invalid/recover',
+    });
+
+    // Child 1: replacement B unused read past expiry MUST NOT release A!
+    const probeBPath = join(TEMP_ROOT, `probe-b-${++journalSeq}.json`);
+    writeFileSync(
+      probeBPath,
+      JSON.stringify({
+        eip3009Fixture: {
+          id: 'child-repl-b-unused',
+          caseId: 'V6-15',
+          subcase: 'followup-a-child-repl-b',
+          chainClock: { blockTag: 'finalized', observedBlockHeight: 75064754, blockHash: finHash, blockTimeSec: 1798203326, finalized: true, staleChainSnapshot: false },
+          authorization: boundAuth,
+          chainRead: {
+            blockTag: 'finalized',
+            observedBlockHeight: 75064754,
+            blockHash: finHash,
+            queriedNetwork: boundAuth.network,
+            queriedToken: boundAuth.token,
+            queriedAuthorizer: boundAuth.from,
+            queriedNonce: replNonce,
+            authorizationState: false,
+            lookupCoveredThroughSec: 1798203326,
+            events: [],
+            finalized: true,
+            stale: false,
+          },
+          expectedDecision: { reservationAction: 'retain', eligibleForRelease: false, settlementState: 'unknown', httpStatus: 503, error: 'payment_unresolved', forbidRetryAfter: true, forbidAutoReplacementPayment: true, outcome: 'undecided' },
+        },
+      }),
+      'utf8',
+    );
+    const c1 = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', ENGINE_SCRIPT_PATH, '--reload-client-ledger', attrLedgerPath, '--payment-id', 'pay_v6_4774_followup_attr_01', '--probe-json', probeBPath],
+        { encoding: 'utf8' },
+      ),
+    ) as { result: { settlementVerdict: string; chainEvidenceAttribution: unknown }; budget: { locked: string; spent: string } };
+    assert.equal(c1.result.settlementVerdict, 'could_not_check');
+    assert.equal(c1.result.chainEvidenceAttribution, null);
+    assert.equal(c1.budget.locked, '1000');
+    assert.equal(c1.budget.spent, '0');
+
+    // Child 2: finalized original A AuthorizationUsed settles & persists full finalized attribution
+    const probeAPath = join(TEMP_ROOT, `probe-a-${++journalSeq}.json`);
+    writeFileSync(
+      probeAPath,
+      JSON.stringify({
+        eip3009Fixture: {
+          id: 'child-orig-a-settled',
+          caseId: 'V6-15',
+          subcase: 'followup-a-child-orig-a',
+          chainClock: { blockTag: 'finalized', observedBlockHeight: 75063154, blockHash: finHash, blockTimeSec: 1798203006, finalized: true, staleChainSnapshot: false },
+          authorization: boundAuth,
+          chainRead: {
+            blockTag: 'finalized',
+            observedBlockHeight: 75063154,
+            blockHash: finHash,
+            queriedNetwork: boundAuth.network,
+            queriedToken: boundAuth.token,
+            queriedAuthorizer: boundAuth.from,
+            queriedNonce: origNonce,
+            authorizationState: true,
+            lookupCoveredThroughSec: 1798203006,
+            events: [
+              {
+                event: 'AuthorizationUsed',
+                network: boundAuth.network,
+                token: boundAuth.token,
+                authorizer: boundAuth.from,
+                nonce: origNonce,
+                txHash: '0x108ce1c934891c7828b63d83d176cc108a49396504307043946e9dac72e4d69f',
+                transferTo: boundAuth.to,
+                transferValue: boundAuth.value,
+                blockNumber: 75062819,
+                blockTimeSec: 1798202939,
+                finalized: true,
+              },
+            ],
+            finalized: true,
+            stale: false,
+          },
+          expectedDecision: { reservationAction: 'preserve_paid_binding', eligibleForRelease: false, settlementState: 'confirmed_settled', httpStatus: 200, error: null, forbidRetryAfter: true, forbidAutoReplacementPayment: true, outcome: 'pass' },
+        },
+      }),
+      'utf8',
+    );
+    const c2 = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', ENGINE_SCRIPT_PATH, '--reload-client-ledger', attrLedgerPath, '--payment-id', 'pay_v6_4774_followup_attr_01', '--probe-json', probeAPath],
+        { encoding: 'utf8' },
+      ),
+    ) as { result: { settlementVerdict: string; chainEvidenceAttribution: ChainEvidenceAttribution | null }; budget: { locked: string; spent: string } };
+    assert.equal(c2.result.settlementVerdict, 'settled');
+    assert.equal(c2.budget.locked, '0');
+    assert.equal(c2.budget.spent, '1000');
+    assert.deepEqual(c2.result.chainEvidenceAttribution, {
+      queriedNetwork: boundAuth.network,
+      queriedToken: boundAuth.token,
+      queriedAuthorizer: boundAuth.from,
+      queriedNonce: origNonce,
+      blockTag: 'finalized',
+      observedBlockHeight: 75063154,
+      blockHash: finHash,
+      blockTimeSec: 1798203006,
+    });
+
+    // Child 3: subsequent restart preserves finalized attribution with receipt-first short-circuit (probeCalled: false)
+    const c3 = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', ENGINE_SCRIPT_PATH, '--reload-client-ledger', attrLedgerPath, '--payment-id', 'pay_v6_4774_followup_attr_01', '--probe-json', probeBPath],
+        { encoding: 'utf8' },
+      ),
+    ) as { probeCalled: boolean; result: { settlementVerdict: string; chainEvidenceAttribution: ChainEvidenceAttribution | null } };
+    assert.strictEqual(c3.probeCalled, false);
+    assert.equal(c3.result.settlementVerdict, 'settled');
+    assert.deepEqual(c3.result.chainEvidenceAttribution, c2.result.chainEvidenceAttribution);
+  }
+
+  const followupCasesTotal =
+    followupPack.dualNonceAttributionCases.length +
+    followupPack.transferAmountVsAuthCases.length +
+    followupPack.multiProviderQuorumCases.length +
+    followupPack.releasePolicyComparisonCases.length +
+    followupPack.buyerConsentAndNoteCases.length +
+    followupPack.retrievalPollAndLegacyDigestCases.length;
 
   // Print structured per-case summary lines & final audit summary
   for (const c of pack.cases) {
@@ -7639,6 +8038,8 @@ try {
       chainQueryBindingCasesVerified: 13,
       referencedBaseOrigReplPairsVerified: 4,
       duplicateSettlementAndBodyLimitControlsVerified: 10,
+      followupOptionalProfilesCasesVerified: followupCasesTotal,
+      followupOptionalProfilesNegativeControlsVerified: followupNegativeControls.length,
       injectedFaultsDetected: faultResults.length,
       fzdlV2Checks: fzdlRes.verifiedChecks.length,
       fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
@@ -7658,10 +8059,16 @@ try {
       baseLiveReplayAdditionalOutgoingTransfers: baseLiveReplayRes.counts.additionalOutgoingTransfers,
       baseLiveReplayNegativeControls: baseLiveReplayRes.negativeControlsPassed.length,
       baseLiveReplayCountsTowardRecovery: false,
+      baseDec25BlocksVerified: baseDec25Res.counts.blocksVerified,
+      baseDec25PurchasesVerified: baseDec25Res.counts.purchasesVerified,
+      baseDec25UnusedReplacementAuths: baseDec25Res.counts.unusedReplacementAuthsAtEndBlock,
+      baseDec25AdditionalOutgoingTransfers: baseDec25Res.counts.additionalOutgoingTransfers,
+      baseDec25NegativeControls: baseDec25Res.negativeControlsPassed.length,
+      baseDec25CountsTowardRecovery: false,
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 body-limit controls (live loopback 413 Content-Length & chunked checks, multi-process restarts, parallel distinct-payment locking & terminal-state regressions), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), and Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers) evidence replays.`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 fixtures, ${pack.policyAndFinalityScenarios.scenarios.length}+${pack.policyAndFinalityScenarios.policyNegativeControls.length} policy scenarios/controls, ${pack.policyAndFinalityScenarios.thisPaymentComparisons.length}+${pack.policyAndFinalityScenarios.thisPaymentNegativeControls.length} this_payment comparisons/controls, ${pack.v605AuthorizationReuse.cases.length} V6-05 reuse cases, ${pack.durableRecoveryLifecycle.provisionalRecheckCases.length + pack.durableRecoveryLifecycle.expiredUnknownTombstoneCases.length + pack.durableRecoveryLifecycle.dualRetentionCases.length + pack.durableRecoveryLifecycle.fizzlDeclaredRetentionCases.length + pack.durableRecoveryLifecycle.fizzlThreeStageRetentionCases.length} durable recheck/tombstone/retention/3-stage cases, ${pack.perVerdictEvidenceGrading.verdictGradeCases.length + pack.perVerdictEvidenceGrading.definitionChangeResetCases.length} per-verdict evidence grading/reset cases, ${pack.transportParityScenarios.cases.length} HTTP/MCP/MPP/A2A transport parity cases, ${pack.concordiumPreFinality402Exception.cases.length} Concordium pre-finality 402 cases, ${pack.clientRecoveryLedgerProfile.cases.length} client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 body-limit controls + ${followupCasesTotal} additive follow-up profile cases (${followupNegativeControls.length} targeted negative controls, live loopback /poll vs /purchase & child-process finalized attribution restart), ${faultResults.length}/${pack.injectedFaults.length} injected faults, plus offline FZDL v2, Base margin (8/8 blocks), Base recheck (3/3 blocks, 2 RPC nodes), Base live replay (5/5 receipts, 0.034 USDC, 0 extra transfers), and Base Dec 25 round (9/9 blocks, 5/5 receipts, 0.034 USDC, 2s->67s) evidence replays.`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

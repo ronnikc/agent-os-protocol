@@ -1337,6 +1337,59 @@ export class V6ReferenceMerchant {
     return this.servePaidReservation(found);
   }
 
+  /**
+   * Explicitly defined status / artifact poll endpoint (#8070894088).
+   * Preserves buyer, tenant, merchant, and order authorization; bypasses request-body
+   * digest checks ONLY for explicit `{}` status/artifact polls on the declared poll route;
+   * NEVER changes terms, NEVER initiates settlement, and NEVER re-executes the handler.
+   */
+  handleExplicitStatusPoll(params: {
+    callerId: string;
+    tenantScope: string;
+    merchantScope: string;
+    paymentIdentifier?: string;
+    operationId?: string;
+    rawBodyUtf8: string;
+  }): MerchantReply {
+    if (params.rawBodyUtf8.trim() !== '{}') {
+      return this.jsonReply(400, { error: 'explicit_status_poll_requires_empty_object_body' });
+    }
+    if (!params.paymentIdentifier || !isValidPaymentIdentifier(params.paymentIdentifier)) {
+      return this.opaqueNotFound();
+    }
+    const found = this.journal.snapshot.reservations.find(
+      (r) =>
+        r.id === params.paymentIdentifier &&
+        r.merchantScope === params.merchantScope &&
+        r.state !== 'released',
+    );
+    if (!found) return this.opaqueNotFound();
+    if (
+      found.buyerId !== params.callerId ||
+      found.tenantScope !== params.tenantScope ||
+      (typeof params.operationId === 'string' &&
+        params.operationId.trim() !== '' &&
+        found.operationId &&
+        found.operationId !== params.operationId)
+    ) {
+      return this.opaqueNotFound();
+    }
+    if (found.state === 'paid') {
+      return this.servePaidReservation(found);
+    }
+    if (found.state === 'in_flight') {
+      return this.jsonReply(
+        this.profile.inFlightStatus,
+        { error: this.profile.inFlightError, pollOnly: true },
+        { 'retry-after': String(this.profile.inFlightRetryAfterSeconds) },
+      );
+    }
+    return this.jsonReply(this.profile.unresolvedStatus, {
+      error: this.profile.unresolvedError,
+      pollOnly: true,
+    });
+  }
+
   private resolveScopedRefundTarget(
     paymentIdentifier: string,
     options: { merchantScope?: string; callerId?: string; refundId?: string } = {},
@@ -4639,6 +4692,31 @@ export async function startLoopbackV6Server(
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/poll') {
+      const pollChunks: Buffer[] = [];
+      let pollBytes = 0;
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        pollBytes += buf.length;
+        if (pollBytes > maxRequestBodyBytes) {
+          rejectTooLarge(res, req);
+          return;
+        }
+        pollChunks.push(buf);
+      }
+      const reply = merchant.handleExplicitStatusPoll({
+        callerId: String(req.headers['x-caller-id'] ?? ''),
+        tenantScope: String(req.headers['x-tenant-scope'] ?? 'tenant:alpha'),
+        merchantScope: String(req.headers['x-merchant-scope'] ?? 'merchant:demo'),
+        paymentIdentifier: req.headers['payment-identifier'] ? String(req.headers['payment-identifier']) : undefined,
+        operationId: req.headers['x-operation-id'] ? String(req.headers['x-operation-id']) : undefined,
+        rawBodyUtf8: Buffer.concat(pollChunks).toString('utf8'),
+      });
+      res.writeHead(reply.status, reply.headers);
+      res.end(reply.body);
+      return;
+    }
+
     // Pre-payment Content-Length size limit check BEFORE reading body or invoking settlement/handler (#8063467509)
     const rawContentLength = req.headers['content-length'];
     if (rawContentLength !== undefined) {
@@ -6985,6 +7063,1303 @@ export class DurableClientRecoveryLedger {
       CLIENT_LEDGER_INFLIGHT_BY_KEY.delete(flightKey);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Additive Optional Comparison Profiles for Follow-Up Sprint (#4774):
+//   A. Dual-nonce attribution & exact transfer amount vs verified authorization identity
+//      (#8072718273, #8082807593, #8082911711)
+//   B. Multi-provider quorum: provider failure vs conflicting evidence
+//      (#8082777510, #8069582763)
+//   C. Release-policy comparison, expired_unknown separation & buyer consent / scoped notes
+//      (#8069328636, #8069582243, #8073972687, #8072718273)
+//   D. Explicit `{}` status poll vs changed terms/price vs fresh-signature identical terms
+//      & legacy digest two-way split (`request_digest_backfillable` vs `request_not_stored`)
+//      (#8070894088, #8071012802)
+// All optional proposed comparison profiles pending x402 Foundation agreement.
+// ---------------------------------------------------------------------------
+
+const FOLLOWUP_HEX64_RE = /^0x[0-9a-fA-F]{64}$/;
+const FOLLOWUP_EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+
+function trimNonEmptyOrNull(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t.length > 0 ? t : null;
+}
+
+export interface DualNonceObservationInput {
+  boundOriginalAuthorization: {
+    network: string;
+    token: string;
+    authorizer: string;
+    nonce: string;
+    validBeforeSec: number;
+  } | null;
+  observedHeader: {
+    observedNonceSent?: string | null;
+    observedNonceRead?: string | null;
+    queriedNetwork?: string | null;
+    queriedToken?: string | null;
+    queriedAuthorizer?: string | null;
+    blockTag?: string | null;
+    observedBlockHeight?: number | null;
+    blockHash?: string | null;
+    blockTimeSec?: number | null;
+    authorizationState?: boolean | null;
+    ambiguousQueryIdentity?: boolean | null;
+  };
+  chainVerdictClaimed: 'settled' | 'proven_not_settled' | 'could_not_check';
+}
+
+export interface DualNonceObservationResult {
+  queryIdentityValid: boolean;
+  observedNonceSent: string | null;
+  observedNonceRead: string | null;
+  synthesizedFromExpected: false;
+  nonceDifferenceRecorded: boolean;
+  freshSignatureAnsweredWithOriginalEvidence: boolean;
+  verdictAttributedTo: string | null;
+  canProveOriginalUnused: boolean;
+  effectiveVerdict: 'settled' | 'proven_not_settled' | 'could_not_check';
+  reason: string;
+  chainEvidenceAttribution: {
+    queriedNetwork: string;
+    queriedToken: string;
+    queriedAuthorizer: string;
+    queriedNonce: string;
+    observedNonceSent: string;
+    blockTag: 'finalized';
+    observedBlockHeight: number;
+    blockHash: string;
+    blockTimeSec: number;
+  } | null;
+}
+
+export function evaluateServiceDualNonceObservation(
+  given: DualNonceObservationInput,
+): DualNonceObservationResult {
+  const obs = given.observedHeader ?? {};
+  // NEVER synthesize observedNonceSent or observedNonceRead from expected boundOriginalAuthorization!
+  const rawSent = trimNonEmptyOrNull(obs.observedNonceSent);
+  const rawRead = trimNonEmptyOrNull(obs.observedNonceRead);
+
+  const failInconclusive = (reason: string, queryIdentityValid = false, nonceDiff = false): DualNonceObservationResult => ({
+    queryIdentityValid,
+    observedNonceSent: rawSent,
+    observedNonceRead: rawRead,
+    synthesizedFromExpected: false,
+    nonceDifferenceRecorded: nonceDiff,
+    freshSignatureAnsweredWithOriginalEvidence: false,
+    verdictAttributedTo: null,
+    canProveOriginalUnused: false,
+    effectiveVerdict: 'could_not_check',
+    reason,
+    chainEvidenceAttribution: null,
+  });
+
+  const bound = given.boundOriginalAuthorization;
+  if (
+    !bound ||
+    !trimNonEmptyOrNull(bound.network) ||
+    !FOLLOWUP_EVM_ADDR_RE.test(bound.token?.trim() ?? '') ||
+    !FOLLOWUP_EVM_ADDR_RE.test(bound.authorizer?.trim() ?? '') ||
+    !FOLLOWUP_HEX64_RE.test(bound.nonce?.trim() ?? '') ||
+    !Number.isInteger(bound.validBeforeSec) ||
+    bound.validBeforeSec <= 0
+  ) {
+    return failInconclusive('intended_authorization_unidentifiable');
+  }
+
+  if (obs.ambiguousQueryIdentity === true) {
+    return failInconclusive('ambiguous_query_identity');
+  }
+  if (!rawRead || !FOLLOWUP_HEX64_RE.test(rawRead)) {
+    return failInconclusive('missing_observed_nonce_read');
+  }
+  if (!rawSent || !FOLLOWUP_HEX64_RE.test(rawSent)) {
+    return failInconclusive('missing_observed_nonce_sent');
+  }
+
+  const nonceDiff = rawSent.toLowerCase() !== rawRead.toLowerCase();
+  const qNet = trimNonEmptyOrNull(obs.queriedNetwork);
+  const qTok = trimNonEmptyOrNull(obs.queriedToken);
+  const qAuth = trimNonEmptyOrNull(obs.queriedAuthorizer);
+
+  if (!qNet || qNet.toLowerCase() !== bound.network.trim().toLowerCase()) {
+    return failInconclusive('wrong_queried_network', false, nonceDiff);
+  }
+  if (!qTok || !FOLLOWUP_EVM_ADDR_RE.test(qTok) || qTok.toLowerCase() !== bound.token.trim().toLowerCase()) {
+    return failInconclusive('wrong_queried_token', false, nonceDiff);
+  }
+  if (!qAuth || !FOLLOWUP_EVM_ADDR_RE.test(qAuth) || qAuth.toLowerCase() !== bound.authorizer.trim().toLowerCase()) {
+    return failInconclusive('wrong_queried_authorizer', false, nonceDiff);
+  }
+  if (rawRead.toLowerCase() !== bound.nonce.trim().toLowerCase()) {
+    // Reading replacement B (or any other nonce) can NEVER prove original A unused or settle A!
+    return failInconclusive('queried_nonce_mismatch_replacement_read_cannot_prove_original_unused', false, nonceDiff);
+  }
+  if (obs.blockTag !== 'finalized') {
+    return failInconclusive('non_finalized_block_tag', false, nonceDiff);
+  }
+  const bHeight = obs.observedBlockHeight;
+  const bHash = trimNonEmptyOrNull(obs.blockHash);
+  const bTime = obs.blockTimeSec;
+  if (
+    typeof bHeight !== 'number' ||
+    !Number.isInteger(bHeight) ||
+    bHeight <= 0 ||
+    !bHash ||
+    !FOLLOWUP_HEX64_RE.test(bHash) ||
+    typeof bTime !== 'number' ||
+    !Number.isInteger(bTime) ||
+    bTime <= 0
+  ) {
+    return failInconclusive('incomplete_finalized_block_attribution', false, nonceDiff);
+  }
+
+  const attr = {
+    queriedNetwork: qNet,
+    queriedToken: qTok,
+    queriedAuthorizer: qAuth,
+    queriedNonce: rawRead,
+    observedNonceSent: rawSent,
+    blockTag: 'finalized' as const,
+    observedBlockHeight: bHeight,
+    blockHash: bHash,
+    blockTimeSec: bTime,
+  };
+
+  if (
+    obs.authorizationState === false &&
+    bTime > bound.validBeforeSec &&
+    given.chainVerdictClaimed === 'proven_not_settled'
+  ) {
+    return {
+      queryIdentityValid: true,
+      observedNonceSent: rawSent,
+      observedNonceRead: rawRead,
+      synthesizedFromExpected: false,
+      nonceDifferenceRecorded: nonceDiff,
+      freshSignatureAnsweredWithOriginalEvidence: nonceDiff,
+      verdictAttributedTo: bound.nonce.trim(),
+      canProveOriginalUnused: true,
+      effectiveVerdict: 'proven_not_settled',
+      reason: nonceDiff
+        ? 'fresh_signature_answered_with_original_unused_expired_evidence'
+        : 'original_unused_expired_finalized',
+      chainEvidenceAttribution: attr,
+    };
+  }
+
+  if (obs.authorizationState === true && given.chainVerdictClaimed === 'settled') {
+    return {
+      queryIdentityValid: true,
+      observedNonceSent: rawSent,
+      observedNonceRead: rawRead,
+      synthesizedFromExpected: false,
+      nonceDifferenceRecorded: nonceDiff,
+      freshSignatureAnsweredWithOriginalEvidence: nonceDiff,
+      verdictAttributedTo: bound.nonce.trim(),
+      canProveOriginalUnused: false,
+      effectiveVerdict: 'settled',
+      reason: nonceDiff
+        ? 'fresh_signature_answered_with_original_settled_evidence'
+        : 'original_settled_finalized',
+      chainEvidenceAttribution: attr,
+    };
+  }
+
+  return failInconclusive('inconclusive_chain_state_distinguished_from_proof', true, nonceDiff);
+}
+
+export interface TransferAmountVsAuthInput {
+  expectedPurchase: {
+    network: string;
+    token: string;
+    expectedPayer: string | null;
+    expectedPayTo: string;
+    expectedAmountMicroUnits: string;
+    expectedAuthorizationNonce: string | null;
+  };
+  authenticatedMerchantReceiptPresent: boolean;
+  observedTransfers: Array<{
+    txHash: string;
+    network: string;
+    token: string;
+    from: string;
+    to: string;
+    amountMicroUnits: string;
+    finalized: boolean;
+    authorizationUsedEvents: Array<{
+      authorizer: string;
+      nonce: string;
+      txHash: string;
+    }>;
+  }>;
+}
+
+export interface TransferAmountVsAuthResult {
+  settlementMatchVerdict:
+    | 'settled'
+    | 'settled_amount_only_unattributed'
+    | 'ambiguous_multiple_equal_transfers'
+    | 'rejected';
+  localBindingLabel: 'bound-by: authorization' | 'bound-by: amount-only' | 'unbound';
+  localReasonLabel: string | null;
+  labelScope: 'local-comparison-label-not-mandatory-wire-field';
+  chainAmountOnlyEstablishesEntitlement: false;
+  establishesEntitlementToThisPurchase: boolean;
+  entitlementEstablishedViaAuthenticatedReceipt: boolean;
+  matchedTxHash: string | null;
+}
+
+export function evaluateTransferAmountVsAuthorizationBinding(
+  given: TransferAmountVsAuthInput,
+): TransferAmountVsAuthResult {
+  const exp = given.expectedPurchase;
+  const authReceipt = given.authenticatedMerchantReceiptPresent === true;
+  const expAmt = BigInt(exp.expectedAmountMicroUnits);
+  const expNet = exp.network.trim().toLowerCase();
+  const expTok = exp.token.trim().toLowerCase();
+  const expPayTo = exp.expectedPayTo.trim().toLowerCase();
+  const expPayer = trimNonEmptyOrNull(exp.expectedPayer)?.toLowerCase() ?? null;
+  const expNonce = trimNonEmptyOrNull(exp.expectedAuthorizationNonce)?.toLowerCase() ?? null;
+
+  const rejected = (localReasonLabel: string): TransferAmountVsAuthResult => ({
+    settlementMatchVerdict: 'rejected',
+    localBindingLabel: 'unbound',
+    localReasonLabel,
+    labelScope: 'local-comparison-label-not-mandatory-wire-field',
+    chainAmountOnlyEstablishesEntitlement: false,
+    establishesEntitlementToThisPurchase: authReceipt,
+    entitlementEstablishedViaAuthenticatedReceipt: authReceipt,
+    matchedTxHash: null,
+  });
+
+  const toMatched = given.observedTransfers.filter(
+    (t) =>
+      t.finalized === true &&
+      t.network.trim().toLowerCase() === expNet &&
+      t.token.trim().toLowerCase() === expTok &&
+      t.to.trim().toLowerCase() === expPayTo,
+  );
+  if (toMatched.length === 0) {
+    return rejected('no_finalized_transfer_to_recipient');
+  }
+
+  const payerMatched = expPayer
+    ? toMatched.filter((t) => t.from.trim().toLowerCase() === expPayer)
+    : toMatched;
+  if (payerMatched.length === 0) {
+    return rejected('wrong_payer');
+  }
+
+  const exactAmount = payerMatched.filter((t) => BigInt(t.amountMicroUnits) === expAmt);
+  if (exactAmount.length === 0) {
+    const hasUnder = payerMatched.some((t) => BigInt(t.amountMicroUnits) < expAmt);
+    const hasOver = payerMatched.some((t) => BigInt(t.amountMicroUnits) > expAmt);
+    return rejected(hasUnder ? 'underpayment_exact_amount_required' : hasOver ? 'overpayment_exact_amount_required' : 'amount_mismatch');
+  }
+
+  if (expNonce !== null) {
+    if (!FOLLOWUP_HEX64_RE.test(expNonce)) {
+      return rejected('invalid_expected_authorization_nonce');
+    }
+    const authBound: typeof exactAmount = [];
+    for (const t of exactAmount) {
+      const matchingEvents = t.authorizationUsedEvents.filter(
+        (ev) =>
+          ev.txHash.trim().toLowerCase() === t.txHash.trim().toLowerCase() &&
+          ev.authorizer.trim().toLowerCase() === t.from.trim().toLowerCase() &&
+          ev.nonce.trim().toLowerCase() === expNonce,
+      );
+      if (matchingEvents.length > 1) {
+        return rejected('ambiguous_duplicate_authorization_used_event');
+      }
+      if (matchingEvents.length === 1) {
+        authBound.push(t);
+      }
+    }
+    if (authBound.length === 0) {
+      return rejected('missing_matching_authorization_used_event');
+    }
+    if (authBound.length > 1) {
+      return rejected('ambiguous_multiple_authorization_matches');
+    }
+    return {
+      settlementMatchVerdict: 'settled',
+      localBindingLabel: 'bound-by: authorization',
+      localReasonLabel: null,
+      labelScope: 'local-comparison-label-not-mandatory-wire-field',
+      chainAmountOnlyEstablishesEntitlement: false,
+      establishesEntitlementToThisPurchase: true,
+      entitlementEstablishedViaAuthenticatedReceipt: authReceipt,
+      matchedTxHash: authBound[0]!.txHash,
+    };
+  }
+
+  // Amount-only observation (expectedAuthorizationNonce omitted/null):
+  // NEVER establishes entitlement to this purchase on its own; authenticated merchant receipt remains separate!
+  if (exactAmount.length > 1) {
+    return {
+      settlementMatchVerdict: 'ambiguous_multiple_equal_transfers',
+      localBindingLabel: 'bound-by: amount-only',
+      localReasonLabel: 'authorization_unattributed',
+      labelScope: 'local-comparison-label-not-mandatory-wire-field',
+      chainAmountOnlyEstablishesEntitlement: false,
+      establishesEntitlementToThisPurchase: authReceipt,
+      entitlementEstablishedViaAuthenticatedReceipt: authReceipt,
+      matchedTxHash: null,
+    };
+  }
+  return {
+    settlementMatchVerdict: 'settled_amount_only_unattributed',
+    localBindingLabel: 'bound-by: amount-only',
+    localReasonLabel: 'authorization_unattributed',
+    labelScope: 'local-comparison-label-not-mandatory-wire-field',
+    chainAmountOnlyEstablishesEntitlement: false,
+    establishesEntitlementToThisPurchase: authReceipt,
+    entitlementEstablishedViaAuthenticatedReceipt: authReceipt,
+    matchedTxHash: exactAmount[0]!.txHash,
+  };
+}
+
+export interface MultiProviderQuorumInput {
+  expectedNetwork: string;
+  requiredQuorum: number;
+  conflictPolicy: 'fail_closed_on_any_completed_conflict';
+  priorConfirmedReceiptPresent: boolean;
+  observations: Array<{
+    providerId: string;
+    status: 'completed' | 'timeout' | 'rate_limited_429' | 'transport_error';
+    reportedNetwork: string | null;
+    blockTag: 'finalized' | 'latest' | null;
+    blockHeight: number | null;
+    blockHash: string | null;
+    observedVerdict: 'settled' | 'pending' | 'rejected' | 'not_used_expired' | null;
+    transferDigest: string | null;
+  }>;
+}
+
+export interface MultiProviderQuorumResult {
+  verdict: 'agreed' | 'pending' | 'unavailable' | 'contradictory';
+  agreedObservedVerdict: 'settled' | 'pending' | 'rejected' | 'not_used_expired' | null;
+  reason: string;
+  reservationAction: 'release_or_apply_agreed' | 'retain' | 'preserve_confirmed_receipt';
+  effectiveSettlementState: 'settled' | 'proven_not_settled' | 'could_not_check';
+  downgradePrevented: boolean;
+  differentHeightProgressDetected: boolean;
+  providerIdsSanitized: boolean;
+  independenceProven: false;
+  hostnameOnlyNotProofOfIndependentBackend: true;
+  usableCompletedCount: number;
+  failureCount: number;
+  wrongNetworkCount: number;
+  recordedProviders: Array<{
+    providerId: string;
+    status: string;
+    reportedNetwork: string | null;
+    blockTag: string | null;
+    blockHeight: number | null;
+    observedVerdict: string | null;
+  }>;
+}
+
+function isSanitizedProviderId(id: string): boolean {
+  const t = id.trim();
+  if (t.length === 0) return false;
+  const lower = t.toLowerCase();
+  if (
+    lower.includes('://') ||
+    lower.includes('?') ||
+    lower.includes('@') ||
+    lower.includes('apikey') ||
+    lower.includes('api_key') ||
+    lower.includes('key=') ||
+    lower.includes('token=')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function evaluateMultiProviderQuorum(
+  given: MultiProviderQuorumInput,
+): MultiProviderQuorumResult {
+  const priorConfirmed = given.priorConfirmedReceiptPresent === true;
+  const recordedProviders = given.observations.map((o) => ({
+    providerId: o.providerId,
+    status: o.status,
+    reportedNetwork: o.reportedNetwork,
+    blockTag: o.blockTag,
+    blockHeight: o.blockHeight,
+    observedVerdict: o.observedVerdict,
+  }));
+
+  const allSanitized = given.observations.every((o) => isSanitizedProviderId(o.providerId));
+  if (!allSanitized) {
+    return {
+      verdict: 'unavailable',
+      agreedObservedVerdict: null,
+      reason: 'unsanitized_provider_identifier_rejected',
+      reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'retain',
+      effectiveSettlementState: priorConfirmed ? 'settled' : 'could_not_check',
+      downgradePrevented: priorConfirmed,
+      differentHeightProgressDetected: false,
+      providerIdsSanitized: false,
+      independenceProven: false,
+      hostnameOnlyNotProofOfIndependentBackend: true,
+      usableCompletedCount: 0,
+      failureCount: given.observations.length,
+      wrongNetworkCount: 0,
+      recordedProviders,
+    };
+  }
+
+  let failureCount = 0;
+  let wrongNetworkCount = 0;
+  const usable: Array<MultiProviderQuorumInput['observations'][number] & { blockHeight: number; blockHash: string; blockTag: 'finalized' | 'latest'; observedVerdict: 'settled' | 'pending' | 'rejected' | 'not_used_expired' }> = [];
+
+  for (const o of given.observations) {
+    if (o.status !== 'completed') {
+      failureCount += 1;
+      continue;
+    }
+    if (!o.reportedNetwork || o.reportedNetwork.trim().toLowerCase() !== given.expectedNetwork.trim().toLowerCase()) {
+      wrongNetworkCount += 1;
+      continue;
+    }
+    if (
+      (o.blockTag === 'finalized' || o.blockTag === 'latest') &&
+      typeof o.blockHeight === 'number' &&
+      Number.isInteger(o.blockHeight) &&
+      o.blockHeight > 0 &&
+      typeof o.blockHash === 'string' &&
+      FOLLOWUP_HEX64_RE.test(o.blockHash) &&
+      o.observedVerdict !== null
+    ) {
+      usable.push(o as typeof usable[number]);
+    } else {
+      failureCount += 1;
+    }
+  }
+
+  let contradiction = false;
+  let contradictionReason = '';
+  let differentHeightProgressDetected = false;
+
+  for (let i = 0; i < usable.length; i++) {
+    for (let j = i + 1; j < usable.length; j++) {
+      const a = usable[i]!;
+      const b = usable[j]!;
+      if (a.blockTag === b.blockTag && a.blockHeight === b.blockHeight) {
+        if (
+          a.blockHash.toLowerCase() !== b.blockHash.toLowerCase() ||
+          a.observedVerdict !== b.observedVerdict ||
+          (a.transferDigest ?? '') !== (b.transferDigest ?? '')
+        ) {
+          contradiction = true;
+          contradictionReason = 'same_position_provider_disagreement';
+        }
+      } else if (a.blockTag === b.blockTag && a.blockHeight !== b.blockHeight) {
+        const low = a.blockHeight < b.blockHeight ? a : b;
+        const high = a.blockHeight < b.blockHeight ? b : a;
+        if (low.observedVerdict === 'pending' && high.observedVerdict !== 'pending') {
+          differentHeightProgressDetected = true;
+        } else if (low.observedVerdict !== high.observedVerdict) {
+          contradiction = true;
+          contradictionReason = 'conflicting_terminal_observations';
+        }
+      } else {
+        if (a.observedVerdict !== 'pending' && b.observedVerdict !== 'pending' && a.observedVerdict !== b.observedVerdict) {
+          contradiction = true;
+          contradictionReason = 'conflicting_terminal_observations';
+        } else if (a.observedVerdict === 'pending' || b.observedVerdict === 'pending') {
+          differentHeightProgressDetected = true;
+        }
+      }
+    }
+  }
+
+  if (contradiction) {
+    return {
+      verdict: 'contradictory',
+      agreedObservedVerdict: null,
+      reason: contradictionReason,
+      reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'retain',
+      effectiveSettlementState: priorConfirmed ? 'settled' : 'could_not_check',
+      downgradePrevented: priorConfirmed,
+      differentHeightProgressDetected,
+      providerIdsSanitized: true,
+      independenceProven: false,
+      hostnameOnlyNotProofOfIndependentBackend: true,
+      usableCompletedCount: usable.length,
+      failureCount,
+      wrongNetworkCount,
+      recordedProviders,
+    };
+  }
+
+  if (usable.length < given.requiredQuorum) {
+    const reason =
+      wrongNetworkCount > 0 && failureCount === 0
+        ? 'wrong_network_insufficient_quorum'
+        : failureCount > 0
+          ? 'provider_timeout_or_rate_limited'
+          : 'insufficient_usable_observations';
+    return {
+      verdict: 'unavailable',
+      agreedObservedVerdict: null,
+      reason,
+      reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'retain',
+      effectiveSettlementState: priorConfirmed ? 'settled' : 'could_not_check',
+      downgradePrevented: priorConfirmed,
+      differentHeightProgressDetected,
+      providerIdsSanitized: true,
+      independenceProven: false,
+      hostnameOnlyNotProofOfIndependentBackend: true,
+      usableCompletedCount: usable.length,
+      failureCount,
+      wrongNetworkCount,
+      recordedProviders,
+    };
+  }
+
+  // Group by exact like-for-like chain position & observed verdict/transfer data
+  const groups = new Map<string, typeof usable>();
+  for (const u of usable) {
+    const key = `${u.blockTag}|${u.blockHeight}|${u.blockHash.toLowerCase()}|${u.observedVerdict}|${u.transferDigest ?? ''}`;
+    const list = groups.get(key) ?? [];
+    list.push(u);
+    groups.set(key, list);
+  }
+  let bestGroup: typeof usable = [];
+  for (const list of groups.values()) {
+    if (list.length > bestGroup.length) bestGroup = list;
+  }
+
+  if (bestGroup.length >= given.requiredQuorum) {
+    const agreed = bestGroup[0]!.observedVerdict;
+    if (agreed === 'pending') {
+      return {
+        verdict: 'pending',
+        agreedObservedVerdict: 'pending',
+        reason: 'finality_pending_at_quorum',
+        reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'retain',
+        effectiveSettlementState: priorConfirmed ? 'settled' : 'could_not_check',
+        downgradePrevented: priorConfirmed,
+        differentHeightProgressDetected,
+        providerIdsSanitized: true,
+        independenceProven: false,
+        hostnameOnlyNotProofOfIndependentBackend: true,
+        usableCompletedCount: usable.length,
+        failureCount,
+        wrongNetworkCount,
+        recordedProviders,
+      };
+    }
+    return {
+      verdict: 'agreed',
+      agreedObservedVerdict: agreed,
+      reason: 'quorum_agreed_like_for_like',
+      reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'release_or_apply_agreed',
+      effectiveSettlementState: priorConfirmed
+        ? 'settled'
+        : agreed === 'settled'
+          ? 'settled'
+          : agreed === 'not_used_expired'
+            ? 'proven_not_settled'
+            : 'could_not_check',
+      downgradePrevented: priorConfirmed && agreed !== 'settled',
+      differentHeightProgressDetected,
+      providerIdsSanitized: true,
+      independenceProven: false,
+      hostnameOnlyNotProofOfIndependentBackend: true,
+      usableCompletedCount: usable.length,
+      failureCount,
+      wrongNetworkCount,
+      recordedProviders,
+    };
+  }
+
+  return {
+    verdict: 'pending',
+    agreedObservedVerdict: null,
+    reason: differentHeightProgressDetected
+      ? 'different_block_heights_progress_awaiting_quorum'
+      : 'insufficient_like_for_like_quorum',
+    reservationAction: priorConfirmed ? 'preserve_confirmed_receipt' : 'retain',
+    effectiveSettlementState: priorConfirmed ? 'settled' : 'could_not_check',
+    downgradePrevented: priorConfirmed,
+    differentHeightProgressDetected,
+    providerIdsSanitized: true,
+    independenceProven: false,
+    hostnameOnlyNotProofOfIndependentBackend: true,
+    usableCompletedCount: usable.length,
+    failureCount,
+    wrongNetworkCount,
+    recordedProviders,
+  };
+}
+
+export interface ReleasePolicyComparisonInput {
+  policyId: 'agent-os-finalized-v6' | 'fizzl-reported-latest-margin-60s';
+  evidenceKind:
+    | 'authorization_state_unused'
+    | 'provisional_confirm_with_recheck'
+    | 'identifier_forgotten_7d_expired_unknown'
+    | 'known_paid_answer_expired';
+  blockTag: 'finalized' | 'latest' | null;
+  sameBlockTimestampBound: boolean;
+  authorizationState: boolean | null;
+  validBeforeSec: number | null;
+  observedBlockTimeSec: number | null;
+  coverageComplete: boolean;
+  contradictoryEvidencePresent: boolean;
+  priorProvenSettlement: boolean;
+}
+
+export interface ReleasePolicyComparisonResult {
+  releaseBranch:
+    | 'held_inside_window'
+    | 'held_not_finalized'
+    | 'held_margin_not_met'
+    | 'released_finalized_past_expiry'
+    | 'released_latest_margin_60s'
+    | 'provisional_confirm_not_release_evidence'
+    | 'expired_unknown_forgotten'
+    | 'known_paid_answer_expired';
+  denominatorBucket: 'expired' | 'expired_unknown' | 'known_paid_answer_expired' | 'provisional_confirm' | 'held';
+  identifierAvailable: boolean;
+  serviceIdentifierReleased: boolean;
+  agentOsFinalizedBudgetReleaseAllowed: boolean;
+  paymentSettlementState: 'settled' | 'proven_not_settled' | 'could_not_check';
+  deliveryAvailable: boolean;
+  permissionForNewPurchase:
+    | 'not_needed_already_settled'
+    | 'requires_explicit_informed_consent'
+    | 'blocked_uncertainty'
+    | 'blocked_unknown_after_forgetting';
+  provesChainFinality: boolean;
+  provesNonSettlement: boolean;
+  budgetAction: 'release_reservation' | 'keep_locked' | 'convert_to_spend_once';
+}
+
+export function evaluateReleasePolicyComparison(
+  given: ReleasePolicyComparisonInput,
+): ReleasePolicyComparisonResult {
+  if (given.evidenceKind === 'provisional_confirm_with_recheck') {
+    return {
+      releaseBranch: 'provisional_confirm_not_release_evidence',
+      denominatorBucket: 'provisional_confirm',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: given.priorProvenSettlement ? 'settled' : 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: given.priorProvenSettlement ? 'not_needed_already_settled' : 'blocked_uncertainty',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: given.priorProvenSettlement ? 'convert_to_spend_once' : 'keep_locked',
+    };
+  }
+  if (given.evidenceKind === 'identifier_forgotten_7d_expired_unknown') {
+    return {
+      releaseBranch: 'expired_unknown_forgotten',
+      denominatorBucket: 'expired_unknown',
+      identifierAvailable: true,
+      serviceIdentifierReleased: true,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'blocked_unknown_after_forgetting',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: 'keep_locked',
+    };
+  }
+  if (given.evidenceKind === 'known_paid_answer_expired') {
+    return {
+      releaseBranch: 'known_paid_answer_expired',
+      denominatorBucket: 'known_paid_answer_expired',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: 'settled',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'not_needed_already_settled',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: 'convert_to_spend_once',
+    };
+  }
+
+  // authorization_state_unused comparison
+  const hasTimes =
+    typeof given.validBeforeSec === 'number' &&
+    Number.isInteger(given.validBeforeSec) &&
+    given.validBeforeSec > 0 &&
+    typeof given.observedBlockTimeSec === 'number' &&
+    Number.isInteger(given.observedBlockTimeSec) &&
+    given.observedBlockTimeSec > 0;
+  if (
+    !hasTimes ||
+    given.contradictoryEvidencePresent ||
+    !given.coverageComplete ||
+    !given.sameBlockTimestampBound ||
+    given.authorizationState !== false ||
+    given.priorProvenSettlement
+  ) {
+    return {
+      releaseBranch: 'held_inside_window',
+      denominatorBucket: 'held',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: given.priorProvenSettlement ? 'settled' : 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: given.priorProvenSettlement ? 'not_needed_already_settled' : 'blocked_uncertainty',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: given.priorProvenSettlement ? 'convert_to_spend_once' : 'keep_locked',
+    };
+  }
+
+  const elapsedPastExpiry = (given.observedBlockTimeSec as number) - (given.validBeforeSec as number);
+  if (given.policyId === 'agent-os-finalized-v6') {
+    if (given.blockTag !== 'finalized') {
+      return {
+        releaseBranch: 'held_not_finalized',
+        denominatorBucket: 'held',
+        identifierAvailable: false,
+        serviceIdentifierReleased: false,
+        agentOsFinalizedBudgetReleaseAllowed: false,
+        paymentSettlementState: 'could_not_check',
+        deliveryAvailable: false,
+        permissionForNewPurchase: 'blocked_uncertainty',
+        provesChainFinality: false,
+        provesNonSettlement: false,
+        budgetAction: 'keep_locked',
+      };
+    }
+    if (elapsedPastExpiry <= 0) {
+      return {
+        releaseBranch: 'held_inside_window',
+        denominatorBucket: 'held',
+        identifierAvailable: false,
+        serviceIdentifierReleased: false,
+        agentOsFinalizedBudgetReleaseAllowed: false,
+        paymentSettlementState: 'could_not_check',
+        deliveryAvailable: false,
+        permissionForNewPurchase: 'blocked_uncertainty',
+        provesChainFinality: false,
+        provesNonSettlement: false,
+        budgetAction: 'keep_locked',
+      };
+    }
+    return {
+      releaseBranch: 'released_finalized_past_expiry',
+      denominatorBucket: 'expired',
+      identifierAvailable: true,
+      serviceIdentifierReleased: true,
+      agentOsFinalizedBudgetReleaseAllowed: true,
+      paymentSettlementState: 'proven_not_settled',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'requires_explicit_informed_consent',
+      provesChainFinality: true,
+      provesNonSettlement: true,
+      budgetAction: 'release_reservation',
+    };
+  }
+
+  // fizzl-reported-latest-margin-60s: strict > 60s margin on latest; NEVER labeled chain finality!
+  if (given.blockTag !== 'latest') {
+    return {
+      releaseBranch: 'held_inside_window',
+      denominatorBucket: 'held',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'blocked_uncertainty',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: 'keep_locked',
+    };
+  }
+  if (elapsedPastExpiry <= 0) {
+    return {
+      releaseBranch: 'held_inside_window',
+      denominatorBucket: 'held',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'blocked_uncertainty',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: 'keep_locked',
+    };
+  }
+  if (elapsedPastExpiry <= 60) {
+    return {
+      releaseBranch: 'held_margin_not_met',
+      denominatorBucket: 'held',
+      identifierAvailable: false,
+      serviceIdentifierReleased: false,
+      agentOsFinalizedBudgetReleaseAllowed: false,
+      paymentSettlementState: 'could_not_check',
+      deliveryAvailable: false,
+      permissionForNewPurchase: 'blocked_uncertainty',
+      provesChainFinality: false,
+      provesNonSettlement: false,
+      budgetAction: 'keep_locked',
+    };
+  }
+  return {
+    releaseBranch: 'released_latest_margin_60s',
+    denominatorBucket: 'expired',
+    identifierAvailable: true,
+    serviceIdentifierReleased: true,
+    agentOsFinalizedBudgetReleaseAllowed: false,
+    paymentSettlementState: 'could_not_check',
+    deliveryAvailable: false,
+    permissionForNewPurchase: 'requires_explicit_informed_consent',
+    provesChainFinality: false,
+    provesNonSettlement: false,
+    budgetAction: 'keep_locked',
+  };
+}
+
+export interface BuyerConsentAndNoteInput {
+  recoveryOutcomeKind: 'recovered_original_answer' | 'repurchase_attempt';
+  newOperationIdentifierUsed: boolean;
+  autoSignOrAutoRepayAttempted: boolean;
+  buyerConsentState: 'granted' | 'refused' | 'missing' | 'not_applicable';
+  firstAuthorizationProofState:
+    | 'proven_not_settled'
+    | 'service_margin_released_unfinalized'
+    | 'expired_unknown'
+    | 'settled'
+    | 'unknown';
+  checkedNonce: string;
+  checkedValidBeforeSec: number;
+  buyerFacingNote: string | null;
+}
+
+export interface BuyerConsentAndNoteResult {
+  classification:
+    | 'recovered_original_answer'
+    | 'informed_repurchase_new_operation'
+    | 'silent_second_charge_blocked'
+    | 'refused_consent_holds'
+    | 'missing_consent_holds'
+    | 'reused_identifier_for_repurchase_blocked'
+    | 'invalid_or_unscoped_buyer_note_blocked'
+    | 'already_settled_repurchase_blocked';
+  allowed: boolean;
+  newPaymentPermitted: boolean;
+  noteValid: boolean;
+  blanketSafetyClaimDetected: boolean;
+  noteViolations: string[];
+}
+
+const FORBIDDEN_BLANKET_SAFETY_PHRASES = [
+  'signing again is safe',
+  'safe to sign again',
+  'safe to pay again',
+  'not a second one',
+  'guaranteed no double charge',
+];
+
+export function evaluateBuyerConsentAndScopedNote(
+  given: BuyerConsentAndNoteInput,
+): BuyerConsentAndNoteResult {
+  const noteViolations: string[] = [];
+  const rawNote = trimNonEmptyOrNull(given.buyerFacingNote);
+  const noteLower = rawNote ? rawNote.toLowerCase() : '';
+  const blanketSafetyClaimDetected =
+    rawNote !== null && FORBIDDEN_BLANKET_SAFETY_PHRASES.some((p) => noteLower.includes(p));
+  if (blanketSafetyClaimDetected) {
+    noteViolations.push('blanket_signing_again_is_safe_statement_forbidden');
+  }
+
+  let noteValid = true;
+  if (given.recoveryOutcomeKind === 'repurchase_attempt') {
+    if (!rawNote) {
+      noteValid = false;
+      noteViolations.push('missing_buyer_facing_explanation_note');
+    } else if (blanketSafetyClaimDetected) {
+      noteValid = false;
+    } else if (
+      given.firstAuthorizationProofState === 'proven_not_settled' ||
+      given.firstAuthorizationProofState === 'service_margin_released_unfinalized'
+    ) {
+      const namesNonce = noteLower.includes(given.checkedNonce.trim().toLowerCase());
+      const namesValidBefore = noteLower.includes(String(given.checkedValidBeforeSec));
+      const namesUnusedOrCannotSettle =
+        noteLower.includes('ran out unused') ||
+        noteLower.includes('cannot settle') ||
+        noteLower.includes("can't go through") ||
+        noteLower.includes('cancelled') ||
+        noteLower.includes('canceled');
+      const scopesOutOtherPayments =
+        noteLower.includes('says nothing about any other payment') ||
+        noteLower.includes('does not speak to any other payment');
+      if (!namesNonce) noteViolations.push('note_missing_checked_nonce');
+      if (!namesValidBefore) noteViolations.push('note_missing_checked_valid_before');
+      if (!namesUnusedOrCannotSettle) noteViolations.push('note_missing_non_settlement_statement');
+      if (!scopesOutOtherPayments) noteViolations.push('note_missing_other_payment_scope_disclaimer');
+      noteValid = noteViolations.length === 0;
+    } else if (given.firstAuthorizationProofState === 'expired_unknown') {
+      const overclaimsNonSettlement =
+        noteLower.includes('cannot settle') ||
+        noteLower.includes("can't go through") ||
+        noteLower.includes('ran out unused');
+      const tellsToVerify =
+        noteLower.includes('look it up') ||
+        noteLower.includes('check') ||
+        noteLower.includes('verify');
+      const namesUnknown = noteLower.includes('unknown') || noteLower.includes('never found out');
+      if (overclaimsNonSettlement) noteViolations.push('expired_unknown_note_must_not_claim_non_settlement');
+      if (!tellsToVerify) noteViolations.push('expired_unknown_note_must_instruct_lookup_before_resigning');
+      if (!namesUnknown) noteViolations.push('expired_unknown_note_must_state_outcome_unknown');
+      noteValid = noteViolations.length === 0;
+    } else {
+      noteValid = false;
+      noteViolations.push('note_cannot_license_repurchase_in_current_proof_state');
+    }
+  } else if (blanketSafetyClaimDetected) {
+    noteValid = false;
+  }
+
+  if (given.autoSignOrAutoRepayAttempted) {
+    return {
+      classification: 'silent_second_charge_blocked',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (given.recoveryOutcomeKind === 'recovered_original_answer') {
+    return {
+      classification: 'recovered_original_answer',
+      allowed: true,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (given.firstAuthorizationProofState === 'settled') {
+    return {
+      classification: 'already_settled_repurchase_blocked',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (given.buyerConsentState === 'refused') {
+    return {
+      classification: 'refused_consent_holds',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (given.buyerConsentState !== 'granted') {
+    return {
+      classification: 'missing_consent_holds',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (!given.newOperationIdentifierUsed) {
+    return {
+      classification: 'reused_identifier_for_repurchase_blocked',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  if (!noteValid) {
+    return {
+      classification: 'invalid_or_unscoped_buyer_note_blocked',
+      allowed: false,
+      newPaymentPermitted: false,
+      noteValid: false,
+      blanketSafetyClaimDetected,
+      noteViolations,
+    };
+  }
+  return {
+    classification: 'informed_repurchase_new_operation',
+    allowed: true,
+    newPaymentPermitted: true,
+    noteValid: true,
+    blanketSafetyClaimDetected: false,
+    noteViolations: [],
+  };
+}
+
+export interface RetrievalPollAndLegacyDigestInput {
+  requestKind: 'explicit_status_poll_empty_object' | 'new_purchase_empty_body' | 'recovery_retry_with_body';
+  pollEndpointExplicitlyDeclared: boolean;
+  callerAuth: {
+    buyerId: string;
+    tenantScope: string;
+    merchantScope: string;
+    orderId: string;
+  };
+  storedOrder: {
+    buyerId: string;
+    tenantScope: string;
+    merchantScope: string;
+    orderId: string;
+    paid: boolean;
+    storedRequestDigest: string | null;
+    storedOriginalRequestBytesUtf8: string | null;
+    storedOriginalMetadata: RequestBindingInput | null;
+    storedDigestAlgorithm: string | null;
+    originalAuthorizationDigest: string;
+    storedAnswerAvailable: boolean;
+  };
+  incomingRequest: {
+    rawBodyUtf8: string;
+    metadata: RequestBindingInput | null;
+    incomingAuthorizationDigest: string | null;
+    retrySuppliedDigest: string | null;
+  };
+  freshSignatureBranch: 'strict-conflict' | 'stored-answer';
+}
+
+export interface RetrievalPollAndLegacyDigestResult {
+  httpStatus: number;
+  code: string;
+  canonicalizationAlgorithm: 'agent-os-x402-request-binding-v6';
+  metadataSerialization: 'sorted-keys-compact-json-utf8';
+  rawBodyEncoding: 'utf-8-exact-octet-sha256';
+  digestCheckBypassedForExplicitPoll: boolean;
+  retrySuppliedDigestIgnored: boolean;
+  mismatchCategory:
+    | 'not_applicable'
+    | 'none_terms_identical'
+    | 'changed_body_or_terms'
+    | 'changed_price_or_stale_quote'
+    | 'undecidable_legacy';
+  judgmentAnchor: 'authorization_entitlement' | 'explicit_poll_bypass' | 'canonical_request_digest' | 'rail_authorization_state_and_profile_branch' | 'legacy_evidence_missing';
+  backfillPossible: boolean;
+  backfillCode: 'request_digest_backfillable' | 'request_not_stored' | null;
+  backfilledDigest: string | null;
+  permanentlyUndecidable: boolean;
+  undecidableReason: string | null;
+  termsChanged: false;
+  settlementAttempts: 0;
+  handlerExecutions: 0;
+}
+
+export function evaluateRetrievalPollTermsAndLegacyDigest(
+  given: RetrievalPollAndLegacyDigestInput,
+): RetrievalPollAndLegacyDigestResult {
+  const baseMeta = {
+    canonicalizationAlgorithm: 'agent-os-x402-request-binding-v6' as const,
+    metadataSerialization: 'sorted-keys-compact-json-utf8' as const,
+    rawBodyEncoding: 'utf-8-exact-octet-sha256' as const,
+    termsChanged: false as const,
+    settlementAttempts: 0 as const,
+    handlerExecutions: 0 as const,
+  };
+  const retrySuppliedDigestIgnored = given.incomingRequest.retrySuppliedDigest !== null;
+
+  // 1. Preserve buyer, tenant, merchant, and order authorization FIRST
+  const authMatch =
+    given.callerAuth.buyerId === given.storedOrder.buyerId &&
+    given.callerAuth.tenantScope === given.storedOrder.tenantScope &&
+    given.callerAuth.merchantScope === given.storedOrder.merchantScope &&
+    given.callerAuth.orderId === given.storedOrder.orderId;
+  if (!authMatch) {
+    return {
+      ...baseMeta,
+      httpStatus: 404,
+      code: 'recovery_not_found',
+      digestCheckBypassedForExplicitPoll: false,
+      retrySuppliedDigestIgnored,
+      mismatchCategory: 'not_applicable',
+      judgmentAnchor: 'authorization_entitlement',
+      backfillPossible: false,
+      backfillCode: null,
+      backfilledDigest: null,
+      permanentlyUndecidable: false,
+      undecidableReason: null,
+    };
+  }
+
+  // 2. Explicitly declared `{}` status/artifact poll bypasses body digest check by design
+  if (
+    given.requestKind === 'explicit_status_poll_empty_object' &&
+    given.pollEndpointExplicitlyDeclared &&
+    given.incomingRequest.rawBodyUtf8.trim() === '{}'
+  ) {
+    return {
+      ...baseMeta,
+      httpStatus: given.storedOrder.storedAnswerAvailable ? 200 : 202,
+      code: given.storedOrder.storedAnswerAvailable ? 'stored_answer' : 'reconciliationRequired',
+      digestCheckBypassedForExplicitPoll: true,
+      retrySuppliedDigestIgnored,
+      mismatchCategory: 'not_applicable',
+      judgmentAnchor: 'explicit_poll_bypass',
+      backfillPossible: false,
+      backfillCode: null,
+      backfilledDigest: null,
+      permanentlyUndecidable: false,
+      undecidableReason: null,
+    };
+  }
+
+  // 3. Determine effective stored digest (including explicit auditable legacy backfill split)
+  let effectiveStoredDigest = trimNonEmptyOrNull(given.storedOrder.storedRequestDigest);
+  let backfillPossible = false;
+  let backfillCode: 'request_digest_backfillable' | 'request_not_stored' | null = null;
+  let backfilledDigest: string | null = null;
+
+  if (effectiveStoredDigest === null) {
+    if (
+      given.storedOrder.storedOriginalRequestBytesUtf8 === null ||
+      given.storedOrder.storedOriginalMetadata === null
+    ) {
+      return {
+        ...baseMeta,
+        httpStatus: 409,
+        code: 'request_not_stored',
+        digestCheckBypassedForExplicitPoll: false,
+        retrySuppliedDigestIgnored,
+        mismatchCategory: 'undecidable_legacy',
+        judgmentAnchor: 'legacy_evidence_missing',
+        backfillPossible: false,
+        backfillCode: 'request_not_stored',
+        backfilledDigest: null,
+        permanentlyUndecidable: true,
+        undecidableReason: 'original_request_bytes_never_stored',
+      };
+    }
+    if (given.storedOrder.storedDigestAlgorithm !== 'agent-os-x402-request-binding-v6') {
+      return {
+        ...baseMeta,
+        httpStatus: 409,
+        code: 'request_not_stored',
+        digestCheckBypassedForExplicitPoll: false,
+        retrySuppliedDigestIgnored,
+        mismatchCategory: 'undecidable_legacy',
+        judgmentAnchor: 'legacy_evidence_missing',
+        backfillPossible: false,
+        backfillCode: 'request_not_stored',
+        backfilledDigest: null,
+        permanentlyUndecidable: true,
+        undecidableReason: 'digest_algorithm_unknown',
+      };
+    }
+    backfilledDigest = computeRequestBinding({
+      ...given.storedOrder.storedOriginalMetadata,
+      rawBodyUtf8: given.storedOrder.storedOriginalRequestBytesUtf8,
+    }).requestDigest;
+    effectiveStoredDigest = backfilledDigest;
+    backfillPossible = true;
+    backfillCode = 'request_digest_backfillable';
+  }
+
+  // 4. Recompute incoming digest strictly from incoming metadata + rawBodyUtf8 (NEVER trust retrySuppliedDigest!)
+  if (!given.incomingRequest.metadata) {
+    return {
+      ...baseMeta,
+      httpStatus: 409,
+      code: 'request_terms_mismatch',
+      digestCheckBypassedForExplicitPoll: false,
+      retrySuppliedDigestIgnored,
+      mismatchCategory: 'changed_body_or_terms',
+      judgmentAnchor: 'canonical_request_digest',
+      backfillPossible,
+      backfillCode,
+      backfilledDigest,
+      permanentlyUndecidable: false,
+      undecidableReason: null,
+    };
+  }
+
+  const incomingDigest = computeRequestBinding({
+    ...given.incomingRequest.metadata,
+    rawBodyUtf8: given.incomingRequest.rawBodyUtf8,
+  }).requestDigest;
+
+  if (incomingDigest !== effectiveStoredDigest) {
+    const priceChanged =
+      given.storedOrder.storedOriginalMetadata !== null &&
+      given.incomingRequest.metadata.amount !== given.storedOrder.storedOriginalMetadata.amount;
+    return {
+      ...baseMeta,
+      httpStatus: 409,
+      code: 'request_terms_mismatch',
+      digestCheckBypassedForExplicitPoll: false,
+      retrySuppliedDigestIgnored,
+      mismatchCategory: priceChanged ? 'changed_price_or_stale_quote' : 'changed_body_or_terms',
+      judgmentAnchor: 'canonical_request_digest',
+      backfillPossible,
+      backfillCode,
+      backfilledDigest,
+      permanentlyUndecidable: false,
+      undecidableReason: null,
+    };
+  }
+
+  // 5. Byte-identical terms! Distinguish original signature vs fresh signature (NEVER request_terms_mismatch!)
+  const incomingAuth = trimNonEmptyOrNull(given.incomingRequest.incomingAuthorizationDigest);
+  if (incomingAuth !== null && incomingAuth !== given.storedOrder.originalAuthorizationDigest) {
+    return {
+      ...baseMeta,
+      httpStatus: given.freshSignatureBranch === 'strict-conflict' ? 409 : 200,
+      code:
+        given.freshSignatureBranch === 'strict-conflict'
+          ? 'payment_identifier_conflict'
+          : 'stored_answer',
+      digestCheckBypassedForExplicitPoll: false,
+      retrySuppliedDigestIgnored,
+      mismatchCategory: 'none_terms_identical',
+      judgmentAnchor: 'rail_authorization_state_and_profile_branch',
+      backfillPossible,
+      backfillCode,
+      backfilledDigest,
+      permanentlyUndecidable: false,
+      undecidableReason: null,
+    };
+  }
+
+  return {
+    ...baseMeta,
+    httpStatus: given.storedOrder.storedAnswerAvailable ? 200 : 202,
+    code: given.storedOrder.storedAnswerAvailable ? 'stored_answer' : 'reconciliationRequired',
+    digestCheckBypassedForExplicitPoll: false,
+    retrySuppliedDigestIgnored,
+    mismatchCategory: 'none_terms_identical',
+    judgmentAnchor: 'canonical_request_digest',
+    backfillPossible,
+    backfillCode,
+    backfilledDigest,
+    permanentlyUndecidable: false,
+    undecidableReason: null,
+  };
 }
 
 // Child-process CLI entry point for real cross-process journal restart & crash-recovery verification

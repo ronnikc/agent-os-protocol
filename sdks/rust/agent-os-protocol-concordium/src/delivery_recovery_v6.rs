@@ -3538,4 +3538,969 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     ] {
         assert_eq!(cs[false_flag].as_bool(), Some(false), "claimSeparation.{} must be false", false_flag);
     }
+
+    // 8. Additive §1.3 A–D optional follow-up comparison profiles (67 cases + 6 negative controls) & Base Dec 25 round offline evidence (9 blocks, 5 receipts, 0.034 USDC, 2s->67s)
+    verify_followup_profiles_v6(&spec_dir);
+    verify_base_dec25_evidence_v6(&spec_dir);
+}
+
+fn is_evm_addr_followup(s: &str) -> bool {
+    s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn trim_non_empty_v6<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+fn eval_dual_nonce_v6(g: &Value) -> Value {
+    let obs = g.get("observedHeader").unwrap_or(&Value::Null);
+    let raw_sent = trim_non_empty_v6(obs, "observedNonceSent");
+    let raw_read = trim_non_empty_v6(obs, "observedNonceRead");
+    let sent_val = raw_sent.map(|s| Value::String(s.to_string())).unwrap_or(Value::Null);
+    let read_val = raw_read.map(|s| Value::String(s.to_string())).unwrap_or(Value::Null);
+
+    let fail_inc = |reason: &str, q_valid: bool, nonce_diff: bool| -> Value {
+        serde_json::json!({
+            "queryIdentityValid": q_valid,
+            "observedNonceSent": &sent_val,
+            "observedNonceRead": &read_val,
+            "synthesizedFromExpected": false,
+            "nonceDifferenceRecorded": nonce_diff,
+            "freshSignatureAnsweredWithOriginalEvidence": false,
+            "verdictAttributedTo": Value::Null,
+            "canProveOriginalUnused": false,
+            "effectiveVerdict": "could_not_check",
+            "reason": reason,
+            "chainEvidenceAttribution": Value::Null,
+        })
+    };
+
+    let bound = match g.get("boundOriginalAuthorization").filter(|v| v.is_object()) {
+        Some(b) => b,
+        None => return fail_inc("intended_authorization_unidentifiable", false, false),
+    };
+    let (b_net, b_tok, b_auth, b_nonce, b_vb) = match (
+        trim_non_empty_v6(bound, "network"),
+        trim_non_empty_v6(bound, "token").filter(|s| is_evm_addr_followup(s)),
+        trim_non_empty_v6(bound, "authorizer").filter(|s| is_evm_addr_followup(s)),
+        trim_non_empty_v6(bound, "nonce").filter(|s| is_hex64_v6(s)),
+        bound.get("validBeforeSec").and_then(|v| v.as_i64()).filter(|&n| n > 0),
+    ) {
+        (Some(n), Some(t), Some(a), Some(no), Some(vb)) => (n, t, a, no, vb),
+        _ => return fail_inc("intended_authorization_unidentifiable", false, false),
+    };
+
+    if obs.get("ambiguousQueryIdentity").and_then(|v| v.as_bool()) == Some(true) {
+        return fail_inc("ambiguous_query_identity", false, false);
+    }
+    let r_read = match raw_read.filter(|s| is_hex64_v6(s)) {
+        Some(s) => s,
+        None => return fail_inc("missing_observed_nonce_read", false, false),
+    };
+    let r_sent = match raw_sent.filter(|s| is_hex64_v6(s)) {
+        Some(s) => s,
+        None => return fail_inc("missing_observed_nonce_sent", false, false),
+    };
+
+    let nonce_diff = !r_sent.eq_ignore_ascii_case(r_read);
+    let q_net = match trim_non_empty_v6(obs, "queriedNetwork").filter(|s| s.eq_ignore_ascii_case(b_net)) {
+        Some(s) => s,
+        None => return fail_inc("wrong_queried_network", false, nonce_diff),
+    };
+    let q_tok = match trim_non_empty_v6(obs, "queriedToken").filter(|s| is_evm_addr_followup(s) && s.eq_ignore_ascii_case(b_tok)) {
+        Some(s) => s,
+        None => return fail_inc("wrong_queried_token", false, nonce_diff),
+    };
+    let q_auth = match trim_non_empty_v6(obs, "queriedAuthorizer").filter(|s| is_evm_addr_followup(s) && s.eq_ignore_ascii_case(b_auth)) {
+        Some(s) => s,
+        None => return fail_inc("wrong_queried_authorizer", false, nonce_diff),
+    };
+    if !r_read.eq_ignore_ascii_case(b_nonce) {
+        return fail_inc("queried_nonce_mismatch_replacement_read_cannot_prove_original_unused", false, nonce_diff);
+    }
+    if trim_non_empty_v6(obs, "blockTag") != Some("finalized") {
+        return fail_inc("non_finalized_block_tag", false, nonce_diff);
+    }
+    let (b_height, b_hash, b_time) = match (
+        obs.get("observedBlockHeight").and_then(|v| v.as_i64()).filter(|&n| n > 0),
+        trim_non_empty_v6(obs, "blockHash").filter(|s| is_hex64_v6(s)),
+        obs.get("blockTimeSec").and_then(|v| v.as_i64()).filter(|&n| n > 0),
+    ) {
+        (Some(h), Some(bh), Some(bt)) => (h, bh, bt),
+        _ => return fail_inc("incomplete_finalized_block_attribution", false, nonce_diff),
+    };
+
+    let attr = serde_json::json!({
+        "queriedNetwork": q_net,
+        "queriedToken": q_tok,
+        "queriedAuthorizer": q_auth,
+        "queriedNonce": r_read,
+        "observedNonceSent": r_sent,
+        "blockTag": "finalized",
+        "observedBlockHeight": b_height,
+        "blockHash": b_hash,
+        "blockTimeSec": b_time,
+    });
+    let auth_state = obs.get("authorizationState").and_then(|v| v.as_bool());
+    let claimed = g.get("chainVerdictClaimed").and_then(|v| v.as_str()).unwrap_or("");
+
+    if auth_state == Some(false) && b_time > b_vb && claimed == "proven_not_settled" {
+        let reason = if nonce_diff {
+            "fresh_signature_answered_with_original_unused_expired_evidence"
+        } else {
+            "original_unused_expired_finalized"
+        };
+        return serde_json::json!({
+            "queryIdentityValid": true,
+            "observedNonceSent": r_sent,
+            "observedNonceRead": r_read,
+            "synthesizedFromExpected": false,
+            "nonceDifferenceRecorded": nonce_diff,
+            "freshSignatureAnsweredWithOriginalEvidence": nonce_diff,
+            "verdictAttributedTo": b_nonce,
+            "canProveOriginalUnused": true,
+            "effectiveVerdict": "proven_not_settled",
+            "reason": reason,
+            "chainEvidenceAttribution": attr,
+        });
+    }
+    if auth_state == Some(true) && claimed == "settled" {
+        let reason = if nonce_diff {
+            "fresh_signature_answered_with_original_settled_evidence"
+        } else {
+            "original_settled_finalized"
+        };
+        return serde_json::json!({
+            "queryIdentityValid": true,
+            "observedNonceSent": r_sent,
+            "observedNonceRead": r_read,
+            "synthesizedFromExpected": false,
+            "nonceDifferenceRecorded": nonce_diff,
+            "freshSignatureAnsweredWithOriginalEvidence": nonce_diff,
+            "verdictAttributedTo": b_nonce,
+            "canProveOriginalUnused": false,
+            "effectiveVerdict": "settled",
+            "reason": reason,
+            "chainEvidenceAttribution": attr,
+        });
+    }
+    fail_inc("inconclusive_chain_state_distinguished_from_proof", true, nonce_diff)
+}
+
+fn eval_transfer_amount_vs_auth_v6(g: &Value) -> Value {
+    let exp = &g["expectedPurchase"];
+    let auth_rec = g.get("authenticatedMerchantReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
+    let exp_amt: i64 = exp["expectedAmountMicroUnits"].as_str().unwrap().parse().unwrap();
+    let exp_net = exp["network"].as_str().unwrap().trim();
+    let exp_tok = exp["token"].as_str().unwrap().trim();
+    let exp_pay_to = exp["expectedPayTo"].as_str().unwrap().trim();
+    let exp_payer = trim_non_empty_v6(exp, "expectedPayer");
+    let exp_nonce = trim_non_empty_v6(exp, "expectedAuthorizationNonce");
+
+    let rejected = |reason: &str| -> Value {
+        serde_json::json!({
+            "settlementMatchVerdict": "rejected",
+            "localBindingLabel": "unbound",
+            "localReasonLabel": reason,
+            "labelScope": "local-comparison-label-not-mandatory-wire-field",
+            "chainAmountOnlyEstablishesEntitlement": false,
+            "establishesEntitlementToThisPurchase": auth_rec,
+            "entitlementEstablishedViaAuthenticatedReceipt": auth_rec,
+            "matchedTxHash": Value::Null,
+        })
+    };
+
+    let transfers = g["observedTransfers"].as_array().unwrap();
+    let to_matched: Vec<&Value> = transfers
+        .iter()
+        .filter(|t| {
+            t.get("finalized").and_then(|v| v.as_bool()) == Some(true)
+                && t["network"].as_str().unwrap().trim().eq_ignore_ascii_case(exp_net)
+                && t["token"].as_str().unwrap().trim().eq_ignore_ascii_case(exp_tok)
+                && t["to"].as_str().unwrap().trim().eq_ignore_ascii_case(exp_pay_to)
+        })
+        .collect();
+    if to_matched.is_empty() {
+        return rejected("no_finalized_transfer_to_recipient");
+    }
+
+    let payer_matched: Vec<&Value> = match exp_payer {
+        Some(p) => to_matched
+            .into_iter()
+            .filter(|t| t["from"].as_str().unwrap().trim().eq_ignore_ascii_case(p))
+            .collect(),
+        None => to_matched,
+    };
+    if payer_matched.is_empty() {
+        return rejected("wrong_payer");
+    }
+
+    let mut exact: Vec<&Value> = Vec::new();
+    let mut has_under = false;
+    let mut has_over = false;
+    for t in payer_matched {
+        let amt: i64 = t["amountMicroUnits"].as_str().unwrap().parse().unwrap();
+        if amt == exp_amt {
+            exact.push(t);
+        } else if amt < exp_amt {
+            has_under = true;
+        } else {
+            has_over = true;
+        }
+    }
+    if exact.is_empty() {
+        return rejected(if has_under {
+            "underpayment_exact_amount_required"
+        } else if has_over {
+            "overpayment_exact_amount_required"
+        } else {
+            "amount_mismatch"
+        });
+    }
+
+    if let Some(nonce) = exp_nonce {
+        if !is_hex64_v6(nonce) {
+            return rejected("invalid_expected_authorization_nonce");
+        }
+        let mut auth_bound: Vec<&Value> = Vec::new();
+        for t in exact {
+            let tx_h = t["txHash"].as_str().unwrap().trim();
+            let from = t["from"].as_str().unwrap().trim();
+            let cnt = t["authorizationUsedEvents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|ev| {
+                    ev["txHash"].as_str().unwrap().trim().eq_ignore_ascii_case(tx_h)
+                        && ev["authorizer"].as_str().unwrap().trim().eq_ignore_ascii_case(from)
+                        && ev["nonce"].as_str().unwrap().trim().eq_ignore_ascii_case(nonce)
+                })
+                .count();
+            if cnt > 1 {
+                return rejected("ambiguous_duplicate_authorization_used_event");
+            }
+            if cnt == 1 {
+                auth_bound.push(t);
+            }
+        }
+        if auth_bound.is_empty() {
+            return rejected("missing_matching_authorization_used_event");
+        }
+        if auth_bound.len() > 1 {
+            return rejected("ambiguous_multiple_authorization_matches");
+        }
+        return serde_json::json!({
+            "settlementMatchVerdict": "settled",
+            "localBindingLabel": "bound-by: authorization",
+            "localReasonLabel": Value::Null,
+            "labelScope": "local-comparison-label-not-mandatory-wire-field",
+            "chainAmountOnlyEstablishesEntitlement": false,
+            "establishesEntitlementToThisPurchase": true,
+            "entitlementEstablishedViaAuthenticatedReceipt": auth_rec,
+            "matchedTxHash": auth_bound[0]["txHash"],
+        });
+    }
+
+    if exact.len() > 1 {
+        return serde_json::json!({
+            "settlementMatchVerdict": "ambiguous_multiple_equal_transfers",
+            "localBindingLabel": "bound-by: amount-only",
+            "localReasonLabel": "authorization_unattributed",
+            "labelScope": "local-comparison-label-not-mandatory-wire-field",
+            "chainAmountOnlyEstablishesEntitlement": false,
+            "establishesEntitlementToThisPurchase": auth_rec,
+            "entitlementEstablishedViaAuthenticatedReceipt": auth_rec,
+            "matchedTxHash": Value::Null,
+        });
+    }
+    serde_json::json!({
+        "settlementMatchVerdict": "settled_amount_only_unattributed",
+        "localBindingLabel": "bound-by: amount-only",
+        "localReasonLabel": "authorization_unattributed",
+        "labelScope": "local-comparison-label-not-mandatory-wire-field",
+        "chainAmountOnlyEstablishesEntitlement": false,
+        "establishesEntitlementToThisPurchase": auth_rec,
+        "entitlementEstablishedViaAuthenticatedReceipt": auth_rec,
+        "matchedTxHash": exact[0]["txHash"],
+    })
+}
+
+fn is_sanitized_provider_id_v6(id: &str) -> bool {
+    let t = id.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let low = t.to_ascii_lowercase();
+    !["://", "?", "@", "apikey", "api_key", "key=", "token="]
+        .iter()
+        .any(|bad| low.contains(bad))
+}
+
+fn eval_multi_provider_quorum_v6(g: &Value) -> Value {
+    let exp_net = g["expectedNetwork"].as_str().unwrap().trim();
+    let req_quorum = g["requiredQuorum"].as_i64().unwrap() as usize;
+    let prior_conf = g.get("priorConfirmedReceiptPresent").and_then(|v| v.as_bool()) == Some(true);
+    let raw_obs = g["observations"].as_array().unwrap();
+
+    let mut all_sanitized = true;
+    let mut recorded: Vec<Value> = Vec::with_capacity(raw_obs.len());
+    for o in raw_obs {
+        let pid = o.get("providerId").and_then(|v| v.as_str()).unwrap_or("");
+        if !is_sanitized_provider_id_v6(pid) {
+            all_sanitized = false;
+        }
+        recorded.push(serde_json::json!({
+            "providerId": o["providerId"],
+            "status": o["status"],
+            "reportedNetwork": o["reportedNetwork"],
+            "blockTag": o["blockTag"],
+            "blockHeight": o["blockHeight"],
+            "observedVerdict": o["observedVerdict"],
+        }));
+    }
+
+    let build = |verdict: &str,
+                 agreed: Value,
+                 reason: &str,
+                 res_act: &str,
+                 eff_st: &str,
+                 down_prev: bool,
+                 diff_prog: bool,
+                 sanitized: bool,
+                 usable_cnt: usize,
+                 fail_cnt: usize,
+                 wrong_net_cnt: usize|
+     -> Value {
+        serde_json::json!({
+            "verdict": verdict,
+            "agreedObservedVerdict": agreed,
+            "reason": reason,
+            "reservationAction": res_act,
+            "effectiveSettlementState": eff_st,
+            "downgradePrevented": down_prev,
+            "differentHeightProgressDetected": diff_prog,
+            "providerIdsSanitized": sanitized,
+            "independenceProven": false,
+            "hostnameOnlyNotProofOfIndependentBackend": true,
+            "usableCompletedCount": usable_cnt as i64,
+            "failureCount": fail_cnt as i64,
+            "wrongNetworkCount": wrong_net_cnt as i64,
+            "recordedProviders": &recorded,
+        })
+    };
+
+    let hold_act = if prior_conf { "preserve_confirmed_receipt" } else { "retain" };
+    let hold_st = if prior_conf { "settled" } else { "could_not_check" };
+    if !all_sanitized {
+        return build("unavailable", Value::Null, "unsanitized_provider_identifier_rejected", hold_act, hold_st, prior_conf, false, false, 0, raw_obs.len(), 0);
+    }
+
+    struct UsableObs<'a> {
+        block_tag: &'a str,
+        block_height: i64,
+        block_hash: &'a str,
+        verdict: &'a str,
+        transfer_digest: &'a str,
+    }
+    let mut usable: Vec<UsableObs> = Vec::new();
+    let mut fail_cnt = 0usize;
+    let mut wrong_net_cnt = 0usize;
+    for o in raw_obs {
+        if o.get("status").and_then(|v| v.as_str()) != Some("completed") {
+            fail_cnt += 1;
+            continue;
+        }
+        let r_net = trim_non_empty_v6(o, "reportedNetwork");
+        if r_net.map(|s| !s.eq_ignore_ascii_case(exp_net)).unwrap_or(true) {
+            wrong_net_cnt += 1;
+            continue;
+        }
+        let b_tag = trim_non_empty_v6(o, "blockTag");
+        let b_h = o.get("blockHeight").and_then(|v| v.as_i64()).filter(|&n| n > 0);
+        let b_hash = trim_non_empty_v6(o, "blockHash").filter(|s| is_hex64_v6(s));
+        let ov = trim_non_empty_v6(o, "observedVerdict");
+        let td = o.get("transferDigest").and_then(|v| v.as_str()).unwrap_or("");
+        if let (Some(bt), Some(bh), Some(hash), Some(v)) = (b_tag.filter(|&t| t == "finalized" || t == "latest"), b_h, b_hash, ov) {
+            usable.push(UsableObs { block_tag: bt, block_height: bh, block_hash: hash, verdict: v, transfer_digest: td });
+        } else {
+            fail_cnt += 1;
+        }
+    }
+
+    let mut contradiction = false;
+    let mut contradiction_reason = "";
+    let mut diff_prog = false;
+    for i in 0..usable.len() {
+        for j in (i + 1)..usable.len() {
+            let a = &usable[i];
+            let b = &usable[j];
+            if a.block_tag == b.block_tag && a.block_height == b.block_height {
+                if !a.block_hash.eq_ignore_ascii_case(b.block_hash) || a.verdict != b.verdict || a.transfer_digest != b.transfer_digest {
+                    contradiction = true;
+                    contradiction_reason = "same_position_provider_disagreement";
+                }
+            } else if a.block_tag == b.block_tag && a.block_height != b.block_height {
+                let (low, high) = if a.block_height < b.block_height { (a, b) } else { (b, a) };
+                if low.verdict == "pending" && high.verdict != "pending" {
+                    diff_prog = true;
+                } else if low.verdict != high.verdict {
+                    contradiction = true;
+                    contradiction_reason = "conflicting_terminal_observations";
+                }
+            } else if a.verdict != "pending" && b.verdict != "pending" && a.verdict != b.verdict {
+                contradiction = true;
+                contradiction_reason = "conflicting_terminal_observations";
+            } else if a.verdict == "pending" || b.verdict == "pending" {
+                diff_prog = true;
+            }
+        }
+    }
+
+    if contradiction {
+        return build("contradictory", Value::Null, contradiction_reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+    }
+    if usable.len() < req_quorum {
+        let reason = if wrong_net_cnt > 0 && fail_cnt == 0 {
+            "wrong_network_insufficient_quorum"
+        } else if fail_cnt > 0 {
+            "provider_timeout_or_rate_limited"
+        } else {
+            "insufficient_usable_observations"
+        };
+        return build("unavailable", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+    }
+
+    let mut groups: std::collections::BTreeMap<String, Vec<&UsableObs>> = std::collections::BTreeMap::new();
+    for u in &usable {
+        let key = format!("{}|{}|{}|{}|{}", u.block_tag, u.block_height, u.block_hash.to_ascii_lowercase(), u.verdict, u.transfer_digest);
+        groups.entry(key).or_default().push(u);
+    }
+    let best = groups.values().max_by_key(|v| v.len()).cloned().unwrap_or_default();
+    if best.len() >= req_quorum {
+        let agreed = best[0].verdict;
+        if agreed == "pending" {
+            return build("pending", Value::String("pending".to_string()), "finality_pending_at_quorum", hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+        }
+        let res_act = if prior_conf { "preserve_confirmed_receipt" } else { "release_or_apply_agreed" };
+        let eff_st = if prior_conf {
+            "settled"
+        } else if agreed == "settled" {
+            "settled"
+        } else if agreed == "not_used_expired" {
+            "proven_not_settled"
+        } else {
+            "could_not_check"
+        };
+        return build("agreed", Value::String(agreed.to_string()), "quorum_agreed_like_for_like", res_act, eff_st, prior_conf && agreed != "settled", diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt);
+    }
+
+    let reason = if diff_prog {
+        "different_block_heights_progress_awaiting_quorum"
+    } else {
+        "insufficient_like_for_like_quorum"
+    };
+    build("pending", Value::Null, reason, hold_act, hold_st, prior_conf, diff_prog, true, usable.len(), fail_cnt, wrong_net_cnt)
+}
+
+fn eval_release_policy_comparison_v6(g: &Value) -> Value {
+    let pol_id = g["policyId"].as_str().unwrap();
+    let ev_kind = g["evidenceKind"].as_str().unwrap();
+    let b_tag = trim_non_empty_v6(g, "blockTag");
+    let same_blk = g.get("sameBlockTimestampBound").and_then(|v| v.as_bool()) == Some(true);
+    let auth_st = g.get("authorizationState").and_then(|v| v.as_bool());
+    let vb = g.get("validBeforeSec").and_then(|v| v.as_i64()).filter(|&n| n > 0);
+    let obs_t = g.get("observedBlockTimeSec").and_then(|v| v.as_i64()).filter(|&n| n > 0);
+    let cov_comp = g.get("coverageComplete").and_then(|v| v.as_bool()) == Some(true);
+    let contra = g.get("contradictoryEvidencePresent").and_then(|v| v.as_bool()) == Some(true);
+    let prior_settle = g.get("priorProvenSettlement").and_then(|v| v.as_bool()) == Some(true);
+
+    let mk = |branch: &str, bucket: &str, id_av: bool, svc_rel: bool, aos_rel: bool, st: &str, deliv: bool, perm: &str, fin: bool, non_set: bool, bud: &str| {
+        serde_json::json!({
+            "releaseBranch": branch,
+            "denominatorBucket": bucket,
+            "identifierAvailable": id_av,
+            "serviceIdentifierReleased": svc_rel,
+            "agentOsFinalizedBudgetReleaseAllowed": aos_rel,
+            "paymentSettlementState": st,
+            "deliveryAvailable": deliv,
+            "permissionForNewPurchase": perm,
+            "provesChainFinality": fin,
+            "provesNonSettlement": non_set,
+            "budgetAction": bud,
+        })
+    };
+
+    if ev_kind == "provisional_confirm_with_recheck" {
+        return if prior_settle {
+            mk("provisional_confirm_not_release_evidence", "provisional_confirm", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+        } else {
+            mk("provisional_confirm_not_release_evidence", "provisional_confirm", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+        };
+    }
+    if ev_kind == "identifier_forgotten_7d_expired_unknown" {
+        return mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "could_not_check", false, "blocked_unknown_after_forgetting", false, false, "keep_locked");
+    }
+    if ev_kind == "known_paid_answer_expired" {
+        return mk("known_paid_answer_expired", "known_paid_answer_expired", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once");
+    }
+
+    let (vb_sec, obs_sec) = match (vb, obs_t) {
+        (Some(v), Some(o)) if !contra && cov_comp && same_blk && auth_st == Some(false) && !prior_settle => (v, o),
+        _ => {
+            return if prior_settle {
+                mk("held_inside_window", "held", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+            } else {
+                mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+            };
+        }
+    };
+
+    let elapsed = obs_sec - vb_sec;
+    if pol_id == "agent-os-finalized-v6" {
+        if b_tag != Some("finalized") {
+            return mk("held_not_finalized", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked");
+        }
+        if elapsed <= 0 {
+            return mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked");
+        }
+        return mk("released_finalized_past_expiry", "expired", true, true, true, "proven_not_settled", false, "requires_explicit_informed_consent", true, true, "release_reservation");
+    }
+
+    if b_tag != Some("latest") || elapsed <= 0 {
+        return mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked");
+    }
+    if elapsed <= 60 {
+        return mk("held_margin_not_met", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked");
+    }
+    mk("released_latest_margin_60s", "expired", true, true, false, "could_not_check", false, "requires_explicit_informed_consent", false, false, "keep_locked")
+}
+
+fn eval_buyer_consent_v6(g: &Value) -> Value {
+    let kind = g["recoveryOutcomeKind"].as_str().unwrap();
+    let new_op = g["newOperationIdentifierUsed"].as_bool().unwrap();
+    let auto_repay = g["autoSignOrAutoRepayAttempted"].as_bool().unwrap();
+    let consent = g["buyerConsentState"].as_str().unwrap();
+    let proof_st = g["firstAuthorizationProofState"].as_str().unwrap();
+    let nonce = g["checkedNonce"].as_str().unwrap().trim().to_ascii_lowercase();
+    let vb = g["checkedValidBeforeSec"].as_i64().unwrap().to_string();
+    let raw_note = trim_non_empty_v6(g, "buyerFacingNote");
+    let note_low = raw_note.map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+
+    let forbidden = [
+        "signing again is safe",
+        "safe to sign again",
+        "safe to pay again",
+        "not a second one",
+        "guaranteed no double charge",
+    ];
+    let blanket = raw_note.is_some() && forbidden.iter().any(|p| note_low.contains(p));
+    let mut violations: Vec<&str> = Vec::new();
+    if blanket {
+        violations.push("blanket_signing_again_is_safe_statement_forbidden");
+    }
+
+    let mut note_valid = true;
+    if kind == "repurchase_attempt" {
+        if raw_note.is_none() {
+            note_valid = false;
+            violations.push("missing_buyer_facing_explanation_note");
+        } else if blanket {
+            note_valid = false;
+        } else if matches!(proof_st, "proven_not_settled" | "service_margin_released_unfinalized") {
+            if !note_low.contains(&nonce) {
+                violations.push("note_missing_checked_nonce");
+            }
+            if !note_low.contains(&vb) {
+                violations.push("note_missing_checked_valid_before");
+            }
+            if !(note_low.contains("ran out unused")
+                || note_low.contains("cannot settle")
+                || note_low.contains("can't go through")
+                || note_low.contains("cancelled")
+                || note_low.contains("canceled"))
+            {
+                violations.push("note_missing_non_settlement_statement");
+            }
+            if !(note_low.contains("says nothing about any other payment")
+                || note_low.contains("does not speak to any other payment"))
+            {
+                violations.push("note_missing_other_payment_scope_disclaimer");
+            }
+            note_valid = violations.is_empty();
+        } else if proof_st == "expired_unknown" {
+            if note_low.contains("cannot settle")
+                || note_low.contains("can't go through")
+                || note_low.contains("ran out unused")
+            {
+                violations.push("expired_unknown_note_must_not_claim_non_settlement");
+            }
+            if !(note_low.contains("look it up") || note_low.contains("check") || note_low.contains("verify")) {
+                violations.push("expired_unknown_note_must_instruct_lookup_before_resigning");
+            }
+            if !(note_low.contains("unknown") || note_low.contains("never found out")) {
+                violations.push("expired_unknown_note_must_state_outcome_unknown");
+            }
+            note_valid = violations.is_empty();
+        } else {
+            note_valid = false;
+            violations.push("note_cannot_license_repurchase_in_current_proof_state");
+        }
+    } else if blanket {
+        note_valid = false;
+    }
+
+    let mk = |cls: &str, allowed: bool, new_pay: bool, nv: bool| {
+        serde_json::json!({
+            "classification": cls,
+            "allowed": allowed,
+            "newPaymentPermitted": new_pay,
+            "noteValid": nv,
+            "blanketSafetyClaimDetected": blanket,
+            "noteViolations": &violations,
+        })
+    };
+
+    if auto_repay {
+        return mk("silent_second_charge_blocked", false, false, note_valid);
+    }
+    if kind == "recovered_original_answer" {
+        return mk("recovered_original_answer", true, false, note_valid);
+    }
+    if proof_st == "settled" {
+        return mk("already_settled_repurchase_blocked", false, false, note_valid);
+    }
+    if consent == "refused" {
+        return mk("refused_consent_holds", false, false, note_valid);
+    }
+    if consent != "granted" {
+        return mk("missing_consent_holds", false, false, note_valid);
+    }
+    if !new_op {
+        return mk("reused_identifier_for_repurchase_blocked", false, false, note_valid);
+    }
+    if !note_valid {
+        return mk("invalid_or_unscoped_buyer_note_blocked", false, false, false);
+    }
+    mk("informed_repurchase_new_operation", true, true, true)
+}
+
+fn eval_retrieval_poll_v6(g: &Value) -> Value {
+    let req_kind = g["requestKind"].as_str().unwrap();
+    let poll_decl = g["pollEndpointExplicitlyDeclared"].as_bool().unwrap();
+    let caller = &g["callerAuth"];
+    let stored = &g["storedOrder"];
+    let inc = &g["incomingRequest"];
+    let fresh_branch = g["freshSignatureBranch"].as_str().unwrap();
+    let retry_dig_ignored = !inc["retrySuppliedDigest"].is_null();
+    let stored_ans_avail = stored["storedAnswerAvailable"].as_bool().unwrap();
+
+    let mk = |status: i64,
+              code: &str,
+              poll_bypass: bool,
+              mismatch_cat: &str,
+              anchor: &str,
+              bf_poss: bool,
+              bf_code: Value,
+              bf_dig: Value,
+              perm_undec: bool,
+              undec_reason: Value| {
+        serde_json::json!({
+            "httpStatus": status,
+            "code": code,
+            "canonicalizationAlgorithm": "agent-os-x402-request-binding-v6",
+            "metadataSerialization": "sorted-keys-compact-json-utf8",
+            "rawBodyEncoding": "utf-8-exact-octet-sha256",
+            "digestCheckBypassedForExplicitPoll": poll_bypass,
+            "retrySuppliedDigestIgnored": retry_dig_ignored,
+            "mismatchCategory": mismatch_cat,
+            "judgmentAnchor": anchor,
+            "backfillPossible": bf_poss,
+            "backfillCode": bf_code,
+            "backfilledDigest": bf_dig,
+            "permanentlyUndecidable": perm_undec,
+            "undecidableReason": undec_reason,
+            "termsChanged": false,
+            "settlementAttempts": 0,
+            "handlerExecutions": 0,
+        })
+    };
+
+    if caller["buyerId"] != stored["buyerId"]
+        || caller["tenantScope"] != stored["tenantScope"]
+        || caller["merchantScope"] != stored["merchantScope"]
+        || caller["orderId"] != stored["orderId"]
+    {
+        return mk(404, "recovery_not_found", false, "not_applicable", "authorization_entitlement", false, Value::Null, Value::Null, false, Value::Null);
+    }
+
+    let inc_body = inc["rawBodyUtf8"].as_str().unwrap();
+    if req_kind == "explicit_status_poll_empty_object" && poll_decl && inc_body.trim() == "{}" {
+        return if stored_ans_avail {
+            mk(200, "stored_answer", true, "not_applicable", "explicit_poll_bypass", false, Value::Null, Value::Null, false, Value::Null)
+        } else {
+            mk(202, "reconciliationRequired", true, "not_applicable", "explicit_poll_bypass", false, Value::Null, Value::Null, false, Value::Null)
+        };
+    }
+
+    let mut eff_dig = trim_non_empty_v6(stored, "storedRequestDigest").map(|s| s.to_string());
+    let mut bf_poss = false;
+    let mut bf_code = Value::Null;
+    let mut bf_dig = Value::Null;
+    let orig_meta = stored.get("storedOriginalMetadata").filter(|v| v.is_object());
+
+    if eff_dig.is_none() {
+        let orig_bytes = stored.get("storedOriginalRequestBytesUtf8").and_then(|v| v.as_str());
+        if orig_bytes.is_none() || orig_meta.is_none() {
+            return mk(409, "request_not_stored", false, "undecidable_legacy", "legacy_evidence_missing", false, Value::String("request_not_stored".to_string()), Value::Null, true, Value::String("original_request_bytes_never_stored".to_string()));
+        }
+        if stored.get("storedDigestAlgorithm").and_then(|v| v.as_str()) != Some("agent-os-x402-request-binding-v6") {
+            return mk(409, "request_not_stored", false, "undecidable_legacy", "legacy_evidence_missing", false, Value::String("request_not_stored".to_string()), Value::Null, true, Value::String("digest_algorithm_unknown".to_string()));
+        }
+        let mut cloned = orig_meta.unwrap().clone();
+        cloned["rawBodyUtf8"] = Value::String(orig_bytes.unwrap().to_string());
+        let (_, dig) = compute_request_binding_v6(&cloned);
+        bf_poss = true;
+        bf_code = Value::String("request_digest_backfillable".to_string());
+        bf_dig = Value::String(dig.clone());
+        eff_dig = Some(dig);
+    }
+
+    let inc_meta = match inc.get("metadata").filter(|v| v.is_object()) {
+        Some(m) => m,
+        None => return mk(409, "request_terms_mismatch", false, "changed_body_or_terms", "canonical_request_digest", bf_poss, bf_code, bf_dig, false, Value::Null),
+    };
+    let mut inc_cloned = inc_meta.clone();
+    inc_cloned["rawBodyUtf8"] = Value::String(inc_body.to_string());
+    let (_, inc_dig) = compute_request_binding_v6(&inc_cloned);
+    if Some(inc_dig.as_str()) != eff_dig.as_deref() {
+        let price_changed = orig_meta.map(|om| inc_meta["amount"] != om["amount"]).unwrap_or(false);
+        let cat = if price_changed { "changed_price_or_stale_quote" } else { "changed_body_or_terms" };
+        return mk(409, "request_terms_mismatch", false, cat, "canonical_request_digest", bf_poss, bf_code, bf_dig, false, Value::Null);
+    }
+
+    let inc_auth = trim_non_empty_v6(inc, "incomingAuthorizationDigest");
+    let orig_auth = stored["originalAuthorizationDigest"].as_str().unwrap();
+    if let Some(ia) = inc_auth {
+        if ia != orig_auth {
+            return if fresh_branch == "strict-conflict" {
+                mk(409, "payment_identifier_conflict", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bf_poss, bf_code, bf_dig, false, Value::Null)
+            } else {
+                mk(200, "stored_answer", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bf_poss, bf_code, bf_dig, false, Value::Null)
+            };
+        }
+    }
+
+    if stored_ans_avail {
+        mk(200, "stored_answer", false, "none_terms_identical", "canonical_request_digest", bf_poss, bf_code, bf_dig, false, Value::Null)
+    } else {
+        mk(202, "reconciliationRequired", false, "none_terms_identical", "canonical_request_digest", bf_poss, bf_code, bf_dig, false, Value::Null)
+    }
+}
+
+fn verify_followup_profiles_v6(spec_dir: &PathBuf) {
+    let fp: Value = serde_json::from_str(&read_utf8_lf(
+        &spec_dir.join("x402-delivery-recovery-4774-v6-followup-profiles.json"),
+    ))
+    .unwrap();
+    assert_eq!(fp["schema"].as_str(), Some("agent-os.x402.delivery-recovery.followup-profiles.v6"));
+    assert_eq!(fp["evidenceClassification"]["executionMode"].as_str(), Some("synthetic-model"));
+    assert_eq!(fp["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(fp["evidenceClassification"]["additionalLiveRecoveryCases"].as_i64(), Some(0));
+    assert_eq!(fp["evidenceClassification"]["optionalProposalPendingFoundationAgreement"].as_bool(), Some(true));
+    assert_eq!(fp["evidenceClassification"]["introducesMandatoryWireFieldsOrStatusCodes"].as_bool(), Some(false));
+    assert_eq!(fp["evidenceClassification"]["migratesRealOrders"].as_bool(), Some(false));
+    assert_eq!(fp["canonicalizationDeclaration"]["algorithmId"].as_str(), Some("agent-os-x402-request-binding-v6"));
+    assert_eq!(fp["canonicalizationDeclaration"]["retrySuppliedDigestAuthoritative"].as_bool(), Some(false));
+
+    let a1 = fp["dualNonceAttributionCases"].as_array().unwrap();
+    let a2 = fp["transferAmountVsAuthCases"].as_array().unwrap();
+    let b = fp["multiProviderQuorumCases"].as_array().unwrap();
+    let c1 = fp["releasePolicyComparisonCases"].as_array().unwrap();
+    let c2 = fp["buyerConsentAndNoteCases"].as_array().unwrap();
+    let d = fp["retrievalPollAndLegacyDigestCases"].as_array().unwrap();
+    assert_eq!((a1.len(), a2.len(), b.len(), c1.len(), c2.len(), d.len()), (13, 10, 12, 9, 9, 14));
+
+    for sc in a1 {
+        assert_eq!(eval_dual_nonce_v6(&sc["given"]), sc["expect"], "followup-A1 {}", sc["id"]);
+    }
+    for sc in a2 {
+        assert_eq!(eval_transfer_amount_vs_auth_v6(&sc["given"]), sc["expect"], "followup-A2 {}", sc["id"]);
+    }
+    for sc in b {
+        assert_eq!(eval_multi_provider_quorum_v6(&sc["given"]), sc["expect"], "followup-B {}", sc["id"]);
+    }
+    for sc in c1 {
+        assert_eq!(eval_release_policy_comparison_v6(&sc["given"]), sc["expect"], "followup-C1 {}", sc["id"]);
+    }
+    for sc in c2 {
+        assert_eq!(eval_buyer_consent_v6(&sc["given"]), sc["expect"], "followup-C2 {}", sc["id"]);
+    }
+    for sc in d {
+        assert_eq!(eval_retrieval_poll_v6(&sc["given"]), sc["expect"], "followup-D {}", sc["id"]);
+    }
+
+    // 6 targeted negative controls proving wrong decisions are rejected
+    assert_ne!(eval_dual_nonce_v6(&a1[3]["given"])["effectiveVerdict"].as_str(), Some("proven_not_settled"));
+    assert_ne!(eval_transfer_amount_vs_auth_v6(&a2[3]["given"])["establishesEntitlementToThisPurchase"].as_bool(), Some(true));
+    assert_ne!(eval_multi_provider_quorum_v6(&b[8]["given"])["verdict"].as_str(), Some("agreed"));
+    assert_ne!(eval_release_policy_comparison_v6(&c1[5]["given"])["provesChainFinality"].as_bool(), Some(true));
+    assert_ne!(eval_release_policy_comparison_v6(&c1[7]["given"])["denominatorBucket"].as_str(), Some("expired"));
+    assert_ne!(eval_buyer_consent_v6(&c2[5]["given"])["allowed"].as_bool(), Some(true));
+    assert_ne!(eval_buyer_consent_v6(&c2[2]["given"])["allowed"].as_bool(), Some(true));
+    assert_ne!(eval_retrieval_poll_v6(&d[4]["given"])["httpStatus"].as_i64(), Some(200));
+    assert_ne!(eval_retrieval_poll_v6(&d[8]["given"])["code"].as_str(), Some("request_terms_mismatch"));
+    assert_ne!(eval_retrieval_poll_v6(&d[12]["given"])["backfillPossible"].as_bool(), Some(true));
+}
+
+fn verify_base_dec25_evidence_v6(spec_dir: &PathBuf) {
+    let dec25_dir = spec_dir.join("evidence").join("base-dec25-round-2026-12-25");
+    let manifest: Value = serde_json::from_str(&read_utf8_lf(&dec25_dir.join("manifest.json"))).unwrap();
+    assert_eq!(manifest["schema"].as_str(), Some("agent-os-x402-base-dec25-round-observations/v1"));
+    assert_eq!(manifest["evidenceClassification"]["executionMode"].as_str(), Some("captured-public-evidence"));
+    assert_eq!(manifest["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    assert_eq!(manifest["evidenceClassification"]["countedAsAgentOsResult"].as_bool(), Some(false));
+    assert_eq!(manifest["evidenceClassification"]["additionalLiveRecoveryCases"].as_i64(), Some(0));
+
+    for (fname, meta) in manifest["files"].as_object().unwrap() {
+        let raw = read_utf8_lf(&dec25_dir.join(fname));
+        assert_eq!(raw.len() as u64, meta["bytes"].as_u64().unwrap());
+        assert_eq!(sha256_hex(raw.as_bytes()), meta["sha256"].as_str().unwrap());
+    }
+
+    let obs_raw = read_utf8_lf(&dec25_dir.join("observations.json"));
+    let obs: Value = serde_json::from_str(&obs_raw).unwrap();
+    let exp = &manifest["expectedValues"];
+    assert_eq!(obs["network"], exp["network"]);
+    assert_eq!(obs["chainId"], exp["chainId"]);
+    assert_eq!(obs["contract"], exp["contract"]);
+    assert_eq!(obs["rpcConsensus"].as_bool(), Some(true));
+    assert_eq!(obs["rpcLimitations"]["hostnameDifferenceProvesBackendIndependence"].as_bool(), Some(false));
+    assert_eq!(obs["redactionPolicy"]["rawPayerAddressPublished"].as_bool(), Some(false));
+    assert_eq!(obs["redactionPolicy"]["rawPayeeAddressesPublished"].as_bool(), Some(false));
+    assert_eq!(obs["redactionPolicy"]["rawAuthorizationNoncesPublished"].as_bool(), Some(false));
+
+    // Strict redaction scan: only official USDC 20-byte address and allowlisted public 32-byte tx/block hashes
+    let mut allowed32: BTreeSet<String> = BTreeSet::new();
+    for v in [
+        &obs["finalizedHeightCorroboration"]["mainnetBaseOrgFinalizedHash"],
+        &obs["finalizedHeightCorroboration"]["publicNodeFinalizedHash"],
+        &obs["windowVerification"]["preRunBlock"]["blockHash"],
+        &obs["windowVerification"]["scanFromBlock"]["blockHash"],
+        &obs["windowVerification"]["scanToBlock"]["blockHash"],
+        &obs["provisionalRecheckPair"]["eventBlock"]["blockHash"],
+        &obs["provisionalRecheckPair"]["initialObservation"]["blockHash"],
+        &obs["provisionalRecheckPair"]["linkedRecheck"]["blockHash"],
+        &obs["provisionalRecheckPair"]["transactionHash"],
+    ] {
+        allowed32.insert(v.as_str().unwrap().to_ascii_lowercase());
+    }
+    let purchases = obs["verifiedPurchases"].as_array().unwrap();
+    for p in purchases {
+        allowed32.insert(p["transactionHash"].as_str().unwrap().to_ascii_lowercase());
+        allowed32.insert(p["blockHash"].as_str().unwrap().to_ascii_lowercase());
+    }
+    let bytes = obs_raw.as_bytes();
+    let usdc_lower = exp["contract"].as_str().unwrap().to_ascii_lowercase();
+    let mut i = 0usize;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'0' && bytes[i + 1] == b'x' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
+                j += 1;
+            }
+            let hex_len = j - (i + 2);
+            let token = &obs_raw[i..j];
+            if hex_len == 40 {
+                assert_eq!(token.to_ascii_lowercase(), usdc_lower, "Unredacted 20-byte address leak: {}", token);
+            } else if hex_len == 64 {
+                assert!(allowed32.contains(&token.to_ascii_lowercase()), "Unexpected 32-byte hex (potential raw nonce leak): {}", token);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    let pre_bal: i64 = obs["windowVerification"]["balancePreBlockMicroUsdc"].as_str().unwrap().parse().unwrap();
+    let end_bal: i64 = obs["windowVerification"]["balanceEndBlockMicroUsdc"].as_str().unwrap().parse().unwrap();
+    let delta_bal: i64 = exp["balanceDeltaMicroUsdc"].as_str().unwrap().parse().unwrap();
+    assert_eq!(pre_bal - end_bal, delta_bal);
+    let ls = &obs["windowVerification"]["logScanScope"];
+    assert_eq!(ls["blocksCovered"].as_i64(), Some(exp["scanToBlock"].as_i64().unwrap() - exp["scanFromBlock"].as_i64().unwrap() + 1));
+    assert_eq!(ls["outgoingUsdcTransferCount"], exp["outgoingUsdcTransferCount"]);
+    assert_eq!(ls["outgoingUsdcAuthUsedCount"], exp["outgoingUsdcAuthUsedCount"]);
+    assert_eq!(ls["outgoingUsdcAuthCanceledCount"].as_i64(), Some(0));
+    assert_eq!(ls["additionalOutgoingTransfers"].as_i64(), Some(0));
+
+    let mut blocks_seen: BTreeSet<i64> = BTreeSet::new();
+    for h in [
+        obs["windowVerification"]["preRunBlock"]["height"].as_i64().unwrap(),
+        obs["windowVerification"]["scanFromBlock"]["height"].as_i64().unwrap(),
+        obs["windowVerification"]["scanToBlock"]["height"].as_i64().unwrap(),
+        obs["provisionalRecheckPair"]["eventBlock"]["height"].as_i64().unwrap(),
+        obs["provisionalRecheckPair"]["initialObservation"]["blockHeight"].as_i64().unwrap(),
+        obs["provisionalRecheckPair"]["linkedRecheck"]["blockHeight"].as_i64().unwrap(),
+    ] {
+        blocks_seen.insert(h);
+    }
+    let mut sum_micro = 0i64;
+    let mut unused_rep = 0i64;
+    for p in purchases {
+        blocks_seen.insert(p["blockNumber"].as_i64().unwrap());
+        assert_eq!(p["status"].as_str(), Some("0x1"));
+        assert_eq!(p["calldataSelector"].as_str(), Some("0xe3ee160e"));
+        assert_eq!(p["originalValidBeforeSource"].as_str(), Some("on-chain-calldata-verified"));
+        assert_eq!(p["authorizationStateAtPriorBlock"].as_bool(), Some(false));
+        assert_eq!(p["authorizationStateAtTxBlock"].as_bool(), Some(true));
+        assert_eq!(p["authorizationStateAtEndBlock"].as_bool(), Some(true));
+        sum_micro += p["transferValueMicroUsdc"].as_str().unwrap().parse::<i64>().unwrap();
+        if let Some(rep) = p["replacementAuthorization"].as_object() {
+            assert_eq!(rep["authorizationStateAtEndBlock"].as_bool(), Some(false));
+            assert!(rep["signedValidBeforeSec"].is_null());
+            assert_eq!(rep["replacementValidBeforeVerification"].as_str(), Some("publisher-reported"));
+            assert_eq!(rep["sameIdentifierAssociationVerification"].as_str(), Some("publisher-reported"));
+            unused_rep += 1;
+        }
+    }
+    assert_eq!(blocks_seen.len() as i64, exp["blocksVerified"].as_i64().unwrap());
+    assert_eq!(purchases.len() as i64, exp["purchaseCount"].as_i64().unwrap());
+    assert_eq!(sum_micro, exp["totalMicroUsdc"].as_str().unwrap().parse::<i64>().unwrap());
+    assert_eq!(unused_rep, exp["unusedReplacementAuthorizationsAtEndBlock"].as_i64().unwrap());
+
+    let pair = &obs["provisionalRecheckPair"];
+    let ev_ts = pair["eventBlock"]["timestamp"].as_i64().unwrap();
+    let i_ts = pair["initialObservation"]["blockTimestamp"].as_i64().unwrap();
+    let r_ts = pair["linkedRecheck"]["blockTimestamp"].as_i64().unwrap();
+    assert_eq!(i_ts - ev_ts, exp["provisionalInitialOffsetSec"].as_i64().unwrap());
+    assert_eq!(pair["initialObservation"]["recomputedOffsetSeconds"].as_i64(), Some(2));
+    assert_eq!(pair["initialObservation"]["strictMargin60Satisfied"].as_bool(), Some(false));
+    assert_eq!(pair["initialObservation"]["provesChainFinality"].as_bool(), Some(false));
+    assert_eq!(r_ts - ev_ts, exp["provisionalRecheckOffsetSec"].as_i64().unwrap());
+    assert_eq!(pair["linkedRecheck"]["recomputedOffsetSeconds"].as_i64(), Some(67));
+    assert_eq!(pair["linkedRecheck"]["strictMargin60Satisfied"].as_bool(), Some(true));
+    assert_eq!(pair["linkedRecheck"]["provesChainFinality"].as_bool(), Some(false));
+
+    let denom = &obs["distinctDenominators"];
+    assert_eq!(denom["publisherReportedTotalChecks"], exp["publisherReportedTotalChecks"]);
+    assert_eq!(denom["independentlyVerifiedPurchases"], exp["purchaseCount"]);
+    assert_eq!(denom["publisherReportedSecondSignatureReplayedAnswers"], exp["publisherReportedSecondSignatureReplayedAnswers"]);
+    assert_eq!(denom["independentlyVerifiedUnusedReplacementAuthReads"], exp["unusedReplacementAuthorizationsAtEndBlock"]);
+    assert_eq!(denom["provisionalRecheckObservationPairs"], exp["provisionalRecheckObservationPairs"]);
+    assert_eq!(denom["publisherReportedWrongNonceRefusedLive"].as_i64(), Some(0));
+    assert_eq!(denom["agentOsIndependentLiveRecoveryRunsAdded"].as_i64(), Some(0));
+    assert_eq!(obs["qualifications"].as_array().unwrap().len() as i64, exp["qualificationsCount"].as_i64().unwrap());
+
+    for false_flag in [
+        "rpcBackendIndependenceProvenByHostnames",
+        "replacementSignedValidBeforeIndependentlyVerifiedOnChain",
+        "replacementSameIdentifierAssociationIndependentlyVerifiedOnChain",
+        "publisherReportedWireHeadersAndApplicationBehaviorsObservedByAgentOs",
+        "protocolFinalityEstablishedBy67sMargin",
+        "agentOsLiveRecoveryRunsAdded",
+    ] {
+        assert_eq!(manifest["claimSeparation"][false_flag].as_bool(), Some(false), "dec25 claimSeparation.{}", false_flag);
+    }
 }

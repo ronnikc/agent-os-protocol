@@ -4585,5 +4585,1153 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 controls, upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), and FZDL v2 offline evidence checks.")
+	// 8. Additive §1.3 A–D optional follow-up comparison profiles (67 cases + 6 negative controls) & Base Dec 25 round offline evidence (9 blocks, 5 receipts, 0.034 USDC, 2s->67s)
+	verifyFollowupProfilesGo(t, specDir)
+	verifyBaseDec25EvidenceGo(t, specDir)
+
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 10 EIP-3009 fixtures, 3 rail policies, 28+10 policy scenarios/controls, 10+8 this_payment comparisons/controls, 16 V6-05 reuse cases, 55 durable recheck/tombstone/retention/3-stage cases, 39 per-verdict evidence grading/reset cases, 31 HTTP/MCP/MPP/A2A transport parity cases, 16 Concordium pre-finality 402 cases, 42 client recovery ledger cases + 13 strict chain-query-binding cases (4 redacted Base orig/repl pairs referenced) + 10 duplicate_settlement/already_executed/413 controls + 67 follow-up optional comparison profile cases (6 targeted negative controls), upstream V6-01..V6-06 draft pack, and separate Base margin (8 blocks), Base recheck (3 blocks, 2 RPC nodes), Base live replay (5 receipts, 0.034 USDC, 0 extra transfers + corrections.json), Base Dec 25 round (9 blocks, 5 receipts, 0.034 USDC, 2s->67s), and FZDL v2 offline evidence checks.")
+}
+
+var (
+	v6FollowupEvmAddrRe = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	v6FollowupAddr20Re  = regexp.MustCompile(`0x[0-9a-fA-F]{40}`)
+	v6FollowupHex64Any  = regexp.MustCompile(`0x[0-9a-fA-F]{64}`)
+)
+
+func trimNonEmptyGo(m map[string]any, key string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	s, ok := asStrMapGo(m, key)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func evalDualNonceGo(g map[string]any) map[string]any {
+	obs, _ := g["observedHeader"].(map[string]any)
+	rawSent, hasSent := trimNonEmptyGo(obs, "observedNonceSent")
+	rawRead, hasRead := trimNonEmptyGo(obs, "observedNonceRead")
+	var sentVal any = nil
+	if hasSent {
+		sentVal = rawSent
+	}
+	var readVal any = nil
+	if hasRead {
+		readVal = rawRead
+	}
+	failInconclusive := func(reason string, qValid bool, nonceDiff bool) map[string]any {
+		return map[string]any{
+			"queryIdentityValid":                         qValid,
+			"observedNonceSent":                          sentVal,
+			"observedNonceRead":                          readVal,
+			"synthesizedFromExpected":                    false,
+			"nonceDifferenceRecorded":                    nonceDiff,
+			"freshSignatureAnsweredWithOriginalEvidence": false,
+			"verdictAttributedTo":                        nil,
+			"canProveOriginalUnused":                     false,
+			"effectiveVerdict":                           "could_not_check",
+			"reason":                                     reason,
+			"chainEvidenceAttribution":                   nil,
+		}
+	}
+
+	bound, hasBound := g["boundOriginalAuthorization"].(map[string]any)
+	if !hasBound || bound == nil {
+		return failInconclusive("intended_authorization_unidentifiable", false, false)
+	}
+	bNet, okNet := trimNonEmptyGo(bound, "network")
+	bTok, okTok := trimNonEmptyGo(bound, "token")
+	bAuth, okAuth := trimNonEmptyGo(bound, "authorizer")
+	bNonce, okNonce := trimNonEmptyGo(bound, "nonce")
+	bVB, okVB := asInt64MapGo(bound, "validBeforeSec")
+	if !okNet || !okTok || !v6FollowupEvmAddrRe.MatchString(bTok) || !okAuth || !v6FollowupEvmAddrRe.MatchString(bAuth) || !okNonce || !v6HexHash64Re.MatchString(bNonce) || !okVB || bVB <= 0 {
+		return failInconclusive("intended_authorization_unidentifiable", false, false)
+	}
+
+	if amb, ok := asBoolMapGo(obs, "ambiguousQueryIdentity"); ok && amb {
+		return failInconclusive("ambiguous_query_identity", false, false)
+	}
+	if !hasRead || !v6HexHash64Re.MatchString(rawRead) {
+		return failInconclusive("missing_observed_nonce_read", false, false)
+	}
+	if !hasSent || !v6HexHash64Re.MatchString(rawSent) {
+		return failInconclusive("missing_observed_nonce_sent", false, false)
+	}
+
+	nonceDiff := !strings.EqualFold(rawSent, rawRead)
+	qNet, okQNet := trimNonEmptyGo(obs, "queriedNetwork")
+	qTok, okQTok := trimNonEmptyGo(obs, "queriedToken")
+	qAuth, okQAuth := trimNonEmptyGo(obs, "queriedAuthorizer")
+	if !okQNet || !strings.EqualFold(qNet, bNet) {
+		return failInconclusive("wrong_queried_network", false, nonceDiff)
+	}
+	if !okQTok || !v6FollowupEvmAddrRe.MatchString(qTok) || !strings.EqualFold(qTok, bTok) {
+		return failInconclusive("wrong_queried_token", false, nonceDiff)
+	}
+	if !okQAuth || !v6FollowupEvmAddrRe.MatchString(qAuth) || !strings.EqualFold(qAuth, bAuth) {
+		return failInconclusive("wrong_queried_authorizer", false, nonceDiff)
+	}
+	if !strings.EqualFold(rawRead, bNonce) {
+		return failInconclusive("queried_nonce_mismatch_replacement_read_cannot_prove_original_unused", false, nonceDiff)
+	}
+	bTag, _ := trimNonEmptyGo(obs, "blockTag")
+	if bTag != "finalized" {
+		return failInconclusive("non_finalized_block_tag", false, nonceDiff)
+	}
+	bHeight, okH := asInt64MapGo(obs, "observedBlockHeight")
+	bHash, okHash := trimNonEmptyGo(obs, "blockHash")
+	bTime, okTime := asInt64MapGo(obs, "blockTimeSec")
+	if !okH || bHeight <= 0 || !okHash || !v6HexHash64Re.MatchString(bHash) || !okTime || bTime <= 0 {
+		return failInconclusive("incomplete_finalized_block_attribution", false, nonceDiff)
+	}
+
+	attr := map[string]any{
+		"queriedNetwork":      qNet,
+		"queriedToken":        qTok,
+		"queriedAuthorizer":   qAuth,
+		"queriedNonce":        rawRead,
+		"observedNonceSent":   rawSent,
+		"blockTag":            "finalized",
+		"observedBlockHeight": float64(bHeight),
+		"blockHash":           bHash,
+		"blockTimeSec":        float64(bTime),
+	}
+	authState, hasAuthState := asBoolMapGo(obs, "authorizationState")
+	claimed, _ := asStrMapGo(g, "chainVerdictClaimed")
+
+	if hasAuthState && !authState && bTime > bVB && claimed == "proven_not_settled" {
+		reason := "original_unused_expired_finalized"
+		if nonceDiff {
+			reason = "fresh_signature_answered_with_original_unused_expired_evidence"
+		}
+		return map[string]any{
+			"queryIdentityValid":                         true,
+			"observedNonceSent":                          rawSent,
+			"observedNonceRead":                          rawRead,
+			"synthesizedFromExpected":                    false,
+			"nonceDifferenceRecorded":                    nonceDiff,
+			"freshSignatureAnsweredWithOriginalEvidence": nonceDiff,
+			"verdictAttributedTo":                        bNonce,
+			"canProveOriginalUnused":                     true,
+			"effectiveVerdict":                           "proven_not_settled",
+			"reason":                                     reason,
+			"chainEvidenceAttribution":                   attr,
+		}
+	}
+	if hasAuthState && authState && claimed == "settled" {
+		reason := "original_settled_finalized"
+		if nonceDiff {
+			reason = "fresh_signature_answered_with_original_settled_evidence"
+		}
+		return map[string]any{
+			"queryIdentityValid":                         true,
+			"observedNonceSent":                          rawSent,
+			"observedNonceRead":                          rawRead,
+			"synthesizedFromExpected":                    false,
+			"nonceDifferenceRecorded":                    nonceDiff,
+			"freshSignatureAnsweredWithOriginalEvidence": nonceDiff,
+			"verdictAttributedTo":                        bNonce,
+			"canProveOriginalUnused":                     false,
+			"effectiveVerdict":                           "settled",
+			"reason":                                     reason,
+			"chainEvidenceAttribution":                   attr,
+		}
+	}
+	return failInconclusive("inconclusive_chain_state_distinguished_from_proof", true, nonceDiff)
+}
+
+func evalTransferAmountVsAuthGo(g map[string]any) map[string]any {
+	exp := g["expectedPurchase"].(map[string]any)
+	authRec, _ := asBoolMapGo(g, "authenticatedMerchantReceiptPresent")
+	expAmtStr, _ := asStrMapGo(exp, "expectedAmountMicroUnits")
+	expAmt, _ := strconv.ParseInt(expAmtStr, 10, 64)
+	expNet, _ := trimNonEmptyGo(exp, "network")
+	expTok, _ := trimNonEmptyGo(exp, "token")
+	expPayTo, _ := trimNonEmptyGo(exp, "expectedPayTo")
+	expPayer, hasPayer := trimNonEmptyGo(exp, "expectedPayer")
+	expNonce, hasNonce := trimNonEmptyGo(exp, "expectedAuthorizationNonce")
+
+	rejected := func(reason string) map[string]any {
+		return map[string]any{
+			"settlementMatchVerdict":                        "rejected",
+			"localBindingLabel":                             "unbound",
+			"localReasonLabel":                              reason,
+			"labelScope":                                    "local-comparison-label-not-mandatory-wire-field",
+			"chainAmountOnlyEstablishesEntitlement":         false,
+			"establishesEntitlementToThisPurchase":          authRec,
+			"entitlementEstablishedViaAuthenticatedReceipt": authRec,
+			"matchedTxHash":                                 nil,
+		}
+	}
+
+	rawTransfers, _ := g["observedTransfers"].([]any)
+	var toMatched []map[string]any
+	for _, item := range rawTransfers {
+		tm := item.(map[string]any)
+		fin, _ := asBoolMapGo(tm, "finalized")
+		net, _ := trimNonEmptyGo(tm, "network")
+		tok, _ := trimNonEmptyGo(tm, "token")
+		to, _ := trimNonEmptyGo(tm, "to")
+		if fin && strings.EqualFold(net, expNet) && strings.EqualFold(tok, expTok) && strings.EqualFold(to, expPayTo) {
+			toMatched = append(toMatched, tm)
+		}
+	}
+	if len(toMatched) == 0 {
+		return rejected("no_finalized_transfer_to_recipient")
+	}
+
+	var payerMatched []map[string]any
+	if hasPayer {
+		for _, tm := range toMatched {
+			from, _ := trimNonEmptyGo(tm, "from")
+			if strings.EqualFold(from, expPayer) {
+				payerMatched = append(payerMatched, tm)
+			}
+		}
+	} else {
+		payerMatched = toMatched
+	}
+	if len(payerMatched) == 0 {
+		return rejected("wrong_payer")
+	}
+
+	var exact []map[string]any
+	hasUnder, hasOver := false, false
+	for _, tm := range payerMatched {
+		amtStr, _ := asStrMapGo(tm, "amountMicroUnits")
+		amt, _ := strconv.ParseInt(amtStr, 10, 64)
+		if amt == expAmt {
+			exact = append(exact, tm)
+		} else if amt < expAmt {
+			hasUnder = true
+		} else {
+			hasOver = true
+		}
+	}
+	if len(exact) == 0 {
+		if hasUnder {
+			return rejected("underpayment_exact_amount_required")
+		}
+		if hasOver {
+			return rejected("overpayment_exact_amount_required")
+		}
+		return rejected("amount_mismatch")
+	}
+
+	if hasNonce {
+		if !v6HexHash64Re.MatchString(expNonce) {
+			return rejected("invalid_expected_authorization_nonce")
+		}
+		var authBound []map[string]any
+		for _, tm := range exact {
+			txHash, _ := trimNonEmptyGo(tm, "txHash")
+			from, _ := trimNonEmptyGo(tm, "from")
+			rawEvs, _ := tm["authorizationUsedEvents"].([]any)
+			cnt := 0
+			for _, evItem := range rawEvs {
+				ev := evItem.(map[string]any)
+				eTx, _ := trimNonEmptyGo(ev, "txHash")
+				eAuth, _ := trimNonEmptyGo(ev, "authorizer")
+				eNonce, _ := trimNonEmptyGo(ev, "nonce")
+				if strings.EqualFold(eTx, txHash) && strings.EqualFold(eAuth, from) && strings.EqualFold(eNonce, expNonce) {
+					cnt++
+				}
+			}
+			if cnt > 1 {
+				return rejected("ambiguous_duplicate_authorization_used_event")
+			}
+			if cnt == 1 {
+				authBound = append(authBound, tm)
+			}
+		}
+		if len(authBound) == 0 {
+			return rejected("missing_matching_authorization_used_event")
+		}
+		if len(authBound) > 1 {
+			return rejected("ambiguous_multiple_authorization_matches")
+		}
+		txHash, _ := asStrMapGo(authBound[0], "txHash")
+		return map[string]any{
+			"settlementMatchVerdict":                        "settled",
+			"localBindingLabel":                             "bound-by: authorization",
+			"localReasonLabel":                              nil,
+			"labelScope":                                    "local-comparison-label-not-mandatory-wire-field",
+			"chainAmountOnlyEstablishesEntitlement":         false,
+			"establishesEntitlementToThisPurchase":          true,
+			"entitlementEstablishedViaAuthenticatedReceipt": authRec,
+			"matchedTxHash":                                 txHash,
+		}
+	}
+
+	if len(exact) > 1 {
+		return map[string]any{
+			"settlementMatchVerdict":                        "ambiguous_multiple_equal_transfers",
+			"localBindingLabel":                             "bound-by: amount-only",
+			"localReasonLabel":                              "authorization_unattributed",
+			"labelScope":                                    "local-comparison-label-not-mandatory-wire-field",
+			"chainAmountOnlyEstablishesEntitlement":         false,
+			"establishesEntitlementToThisPurchase":          authRec,
+			"entitlementEstablishedViaAuthenticatedReceipt": authRec,
+			"matchedTxHash":                                 nil,
+		}
+	}
+	txHash, _ := asStrMapGo(exact[0], "txHash")
+	return map[string]any{
+		"settlementMatchVerdict":                        "settled_amount_only_unattributed",
+		"localBindingLabel":                             "bound-by: amount-only",
+		"localReasonLabel":                              "authorization_unattributed",
+		"labelScope":                                    "local-comparison-label-not-mandatory-wire-field",
+		"chainAmountOnlyEstablishesEntitlement":         false,
+		"establishesEntitlementToThisPurchase":          authRec,
+		"entitlementEstablishedViaAuthenticatedReceipt": authRec,
+		"matchedTxHash":                                 txHash,
+	}
+}
+
+func isSanitizedProviderIdGo(id string) bool {
+	t := strings.TrimSpace(id)
+	if t == "" {
+		return false
+	}
+	low := strings.ToLower(t)
+	for _, bad := range []string{"://", "?", "@", "apikey", "api_key", "key=", "token="} {
+		if strings.Contains(low, bad) {
+			return false
+		}
+	}
+	return true
+}
+
+func evalMultiProviderQuorumGo(g map[string]any) map[string]any {
+	expNet, _ := trimNonEmptyGo(g, "expectedNetwork")
+	reqQuorum, _ := asInt64MapGo(g, "requiredQuorum")
+	priorConf, _ := asBoolMapGo(g, "priorConfirmedReceiptPresent")
+	rawObs, _ := g["observations"].([]any)
+
+	recorded := make([]any, 0, len(rawObs))
+	allSanitized := true
+	for _, item := range rawObs {
+		o := item.(map[string]any)
+		pid, _ := asStrMapGo(o, "providerId")
+		if !isSanitizedProviderIdGo(pid) {
+			allSanitized = false
+		}
+		recorded = append(recorded, map[string]any{
+			"providerId":      o["providerId"],
+			"status":          o["status"],
+			"reportedNetwork": o["reportedNetwork"],
+			"blockTag":        o["blockTag"],
+			"blockHeight":     o["blockHeight"],
+			"observedVerdict": o["observedVerdict"],
+		})
+	}
+
+	buildRes := func(verdict string, agreed any, reason string, resAction string, effState string, downPrev bool, diffProg bool, sanitized bool, usableCnt int, failCnt int, wrongNetCnt int) map[string]any {
+		return map[string]any{
+			"verdict":                                  verdict,
+			"agreedObservedVerdict":                    agreed,
+			"reason":                                   reason,
+			"reservationAction":                        resAction,
+			"effectiveSettlementState":                 effState,
+			"downgradePrevented":                       downPrev,
+			"differentHeightProgressDetected":          diffProg,
+			"providerIdsSanitized":                     sanitized,
+			"independenceProven":                       false,
+			"hostnameOnlyNotProofOfIndependentBackend": true,
+			"usableCompletedCount":                     float64(usableCnt),
+			"failureCount":                             float64(failCnt),
+			"wrongNetworkCount":                        float64(wrongNetCnt),
+			"recordedProviders":                        recorded,
+		}
+	}
+
+	holdAction := "retain"
+	holdState := "could_not_check"
+	if priorConf {
+		holdAction = "preserve_confirmed_receipt"
+		holdState = "settled"
+	}
+
+	if !allSanitized {
+		return buildRes("unavailable", nil, "unsanitized_provider_identifier_rejected", holdAction, holdState, priorConf, false, false, 0, len(rawObs), 0)
+	}
+
+	type usableObs struct {
+		blockTag       string
+		blockHeight    int64
+		blockHash      string
+		verdict        string
+		transferDigest string
+	}
+	var usable []usableObs
+	failCnt, wrongNetCnt := 0, 0
+	for _, item := range rawObs {
+		o := item.(map[string]any)
+		st, _ := asStrMapGo(o, "status")
+		if st != "completed" {
+			failCnt++
+			continue
+		}
+		rNet, okNet := trimNonEmptyGo(o, "reportedNetwork")
+		if !okNet || !strings.EqualFold(rNet, expNet) {
+			wrongNetCnt++
+			continue
+		}
+		bTag, _ := trimNonEmptyGo(o, "blockTag")
+		bH, okH := asInt64MapGo(o, "blockHeight")
+		bHash, okHash := trimNonEmptyGo(o, "blockHash")
+		ov, okOv := trimNonEmptyGo(o, "observedVerdict")
+		td, _ := asStrMapGo(o, "transferDigest")
+		if (bTag == "finalized" || bTag == "latest") && okH && bH > 0 && okHash && v6HexHash64Re.MatchString(bHash) && okOv {
+			usable = append(usable, usableObs{blockTag: bTag, blockHeight: bH, blockHash: bHash, verdict: ov, transferDigest: td})
+		} else {
+			failCnt++
+		}
+	}
+
+	contradiction := false
+	contradictionReason := ""
+	diffProg := false
+	for i := 0; i < len(usable); i++ {
+		for j := i + 1; j < len(usable); j++ {
+			a, b := usable[i], usable[j]
+			if a.blockTag == b.blockTag && a.blockHeight == b.blockHeight {
+				if !strings.EqualFold(a.blockHash, b.blockHash) || a.verdict != b.verdict || a.transferDigest != b.transferDigest {
+					contradiction = true
+					contradictionReason = "same_position_provider_disagreement"
+				}
+			} else if a.blockTag == b.blockTag && a.blockHeight != b.blockHeight {
+				low, high := a, b
+				if b.blockHeight < a.blockHeight {
+					low, high = b, a
+				}
+				if low.verdict == "pending" && high.verdict != "pending" {
+					diffProg = true
+				} else if low.verdict != high.verdict {
+					contradiction = true
+					contradictionReason = "conflicting_terminal_observations"
+				}
+			} else {
+				if a.verdict != "pending" && b.verdict != "pending" && a.verdict != b.verdict {
+					contradiction = true
+					contradictionReason = "conflicting_terminal_observations"
+				} else if a.verdict == "pending" || b.verdict == "pending" {
+					diffProg = true
+				}
+			}
+		}
+	}
+
+	if contradiction {
+		return buildRes("contradictory", nil, contradictionReason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+	}
+	if int64(len(usable)) < reqQuorum {
+		reason := "insufficient_usable_observations"
+		if wrongNetCnt > 0 && failCnt == 0 {
+			reason = "wrong_network_insufficient_quorum"
+		} else if failCnt > 0 {
+			reason = "provider_timeout_or_rate_limited"
+		}
+		return buildRes("unavailable", nil, reason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+	}
+
+	groups := map[string][]usableObs{}
+	for _, u := range usable {
+		k := fmt.Sprintf("%s|%d|%s|%s|%s", u.blockTag, u.blockHeight, strings.ToLower(u.blockHash), u.verdict, u.transferDigest)
+		groups[k] = append(groups[k], u)
+	}
+	var best []usableObs
+	for _, list := range groups {
+		if len(list) > len(best) {
+			best = list
+		}
+	}
+	if int64(len(best)) >= reqQuorum {
+		agreed := best[0].verdict
+		if agreed == "pending" {
+			return buildRes("pending", "pending", "finality_pending_at_quorum", holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+		}
+		resAct := "release_or_apply_agreed"
+		effSt := "could_not_check"
+		if agreed == "settled" {
+			effSt = "settled"
+		} else if agreed == "not_used_expired" {
+			effSt = "proven_not_settled"
+		}
+		if priorConf {
+			resAct = "preserve_confirmed_receipt"
+			effSt = "settled"
+		}
+		return buildRes("agreed", agreed, "quorum_agreed_like_for_like", resAct, effSt, priorConf && agreed != "settled", diffProg, true, len(usable), failCnt, wrongNetCnt)
+	}
+
+	reason := "insufficient_like_for_like_quorum"
+	if diffProg {
+		reason = "different_block_heights_progress_awaiting_quorum"
+	}
+	return buildRes("pending", nil, reason, holdAction, holdState, priorConf, diffProg, true, len(usable), failCnt, wrongNetCnt)
+}
+
+func evalReleasePolicyComparisonGo(g map[string]any) map[string]any {
+	polID, _ := asStrMapGo(g, "policyId")
+	evKind, _ := asStrMapGo(g, "evidenceKind")
+	bTag, _ := trimNonEmptyGo(g, "blockTag")
+	sameBlk, _ := asBoolMapGo(g, "sameBlockTimestampBound")
+	authSt, hasAuthSt := asBoolMapGo(g, "authorizationState")
+	vb, hasVB := asInt64MapGo(g, "validBeforeSec")
+	obsT, hasObsT := asInt64MapGo(g, "observedBlockTimeSec")
+	covComp, _ := asBoolMapGo(g, "coverageComplete")
+	contra, _ := asBoolMapGo(g, "contradictoryEvidencePresent")
+	priorSettle, _ := asBoolMapGo(g, "priorProvenSettlement")
+
+	mk := func(branch, bucket string, idAvail, svcRel, aosRel bool, settleSt string, delivAvail bool, perm string, provFin, provNonSettle bool, budAct string) map[string]any {
+		return map[string]any{
+			"releaseBranch":                        branch,
+			"denominatorBucket":                    bucket,
+			"identifierAvailable":                  idAvail,
+			"serviceIdentifierReleased":            svcRel,
+			"agentOsFinalizedBudgetReleaseAllowed": aosRel,
+			"paymentSettlementState":               settleSt,
+			"deliveryAvailable":                    delivAvail,
+			"permissionForNewPurchase":             perm,
+			"provesChainFinality":                  provFin,
+			"provesNonSettlement":                  provNonSettle,
+			"budgetAction":                         budAct,
+		}
+	}
+
+	if evKind == "provisional_confirm_with_recheck" {
+		if priorSettle {
+			return mk("provisional_confirm_not_release_evidence", "provisional_confirm", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+		}
+		return mk("provisional_confirm_not_release_evidence", "provisional_confirm", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+	}
+	if evKind == "identifier_forgotten_7d_expired_unknown" {
+		return mk("expired_unknown_forgotten", "expired_unknown", true, true, false, "could_not_check", false, "blocked_unknown_after_forgetting", false, false, "keep_locked")
+	}
+	if evKind == "known_paid_answer_expired" {
+		return mk("known_paid_answer_expired", "known_paid_answer_expired", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+	}
+
+	if !hasVB || vb <= 0 || !hasObsT || obsT <= 0 || contra || !covComp || !sameBlk || !hasAuthSt || authSt || priorSettle {
+		if priorSettle {
+			return mk("held_inside_window", "held", false, false, false, "settled", false, "not_needed_already_settled", false, false, "convert_to_spend_once")
+		}
+		return mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+	}
+
+	elapsed := obsT - vb
+	if polID == "agent-os-finalized-v6" {
+		if bTag != "finalized" {
+			return mk("held_not_finalized", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+		}
+		if elapsed <= 0 {
+			return mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+		}
+		return mk("released_finalized_past_expiry", "expired", true, true, true, "proven_not_settled", false, "requires_explicit_informed_consent", true, true, "release_reservation")
+	}
+
+	if bTag != "latest" || elapsed <= 0 {
+		return mk("held_inside_window", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+	}
+	if elapsed <= 60 {
+		return mk("held_margin_not_met", "held", false, false, false, "could_not_check", false, "blocked_uncertainty", false, false, "keep_locked")
+	}
+	return mk("released_latest_margin_60s", "expired", true, true, false, "could_not_check", false, "requires_explicit_informed_consent", false, false, "keep_locked")
+}
+
+func evalBuyerConsentGo(g map[string]any) map[string]any {
+	kind, _ := asStrMapGo(g, "recoveryOutcomeKind")
+	newOp, _ := asBoolMapGo(g, "newOperationIdentifierUsed")
+	autoRepay, _ := asBoolMapGo(g, "autoSignOrAutoRepayAttempted")
+	consent, _ := asStrMapGo(g, "buyerConsentState")
+	proofSt, _ := asStrMapGo(g, "firstAuthorizationProofState")
+	nonce, _ := asStrMapGo(g, "checkedNonce")
+	vb, _ := asInt64MapGo(g, "checkedValidBeforeSec")
+	rawNote, hasNote := trimNonEmptyGo(g, "buyerFacingNote")
+	noteLow := strings.ToLower(rawNote)
+
+	forbidden := []string{
+		"signing again is safe",
+		"safe to sign again",
+		"safe to pay again",
+		"not a second one",
+		"guaranteed no double charge",
+	}
+	blanket := false
+	var violations []any
+	if hasNote {
+		for _, p := range forbidden {
+			if strings.Contains(noteLow, p) {
+				blanket = true
+				break
+			}
+		}
+	}
+	if blanket {
+		violations = append(violations, "blanket_signing_again_is_safe_statement_forbidden")
+	}
+
+	noteValid := true
+	if kind == "repurchase_attempt" {
+		if !hasNote {
+			noteValid = false
+			violations = append(violations, "missing_buyer_facing_explanation_note")
+		} else if blanket {
+			noteValid = false
+		} else if proofSt == "proven_not_settled" || proofSt == "service_margin_released_unfinalized" {
+			if !strings.Contains(noteLow, strings.ToLower(strings.TrimSpace(nonce))) {
+				violations = append(violations, "note_missing_checked_nonce")
+			}
+			if !strings.Contains(noteLow, strconv.FormatInt(vb, 10)) {
+				violations = append(violations, "note_missing_checked_valid_before")
+			}
+			if !strings.Contains(noteLow, "ran out unused") && !strings.Contains(noteLow, "cannot settle") && !strings.Contains(noteLow, "can't go through") && !strings.Contains(noteLow, "cancelled") && !strings.Contains(noteLow, "canceled") {
+				violations = append(violations, "note_missing_non_settlement_statement")
+			}
+			if !strings.Contains(noteLow, "says nothing about any other payment") && !strings.Contains(noteLow, "does not speak to any other payment") {
+				violations = append(violations, "note_missing_other_payment_scope_disclaimer")
+			}
+			noteValid = len(violations) == 0
+		} else if proofSt == "expired_unknown" {
+			if strings.Contains(noteLow, "cannot settle") || strings.Contains(noteLow, "can't go through") || strings.Contains(noteLow, "ran out unused") {
+				violations = append(violations, "expired_unknown_note_must_not_claim_non_settlement")
+			}
+			if !strings.Contains(noteLow, "look it up") && !strings.Contains(noteLow, "check") && !strings.Contains(noteLow, "verify") {
+				violations = append(violations, "expired_unknown_note_must_instruct_lookup_before_resigning")
+			}
+			if !strings.Contains(noteLow, "unknown") && !strings.Contains(noteLow, "never found out") {
+				violations = append(violations, "expired_unknown_note_must_state_outcome_unknown")
+			}
+			noteValid = len(violations) == 0
+		} else {
+			noteValid = false
+			violations = append(violations, "note_cannot_license_repurchase_in_current_proof_state")
+		}
+	} else if blanket {
+		noteValid = false
+	}
+	if violations == nil {
+		violations = []any{}
+	}
+
+	mk := func(cls string, allowed, newPay, nv bool) map[string]any {
+		return map[string]any{
+			"classification":             cls,
+			"allowed":                    allowed,
+			"newPaymentPermitted":        newPay,
+			"noteValid":                  nv,
+			"blanketSafetyClaimDetected": blanket,
+			"noteViolations":             violations,
+		}
+	}
+
+	if autoRepay {
+		return mk("silent_second_charge_blocked", false, false, noteValid)
+	}
+	if kind == "recovered_original_answer" {
+		return mk("recovered_original_answer", true, false, noteValid)
+	}
+	if proofSt == "settled" {
+		return mk("already_settled_repurchase_blocked", false, false, noteValid)
+	}
+	if consent == "refused" {
+		return mk("refused_consent_holds", false, false, noteValid)
+	}
+	if consent != "granted" {
+		return mk("missing_consent_holds", false, false, noteValid)
+	}
+	if !newOp {
+		return mk("reused_identifier_for_repurchase_blocked", false, false, noteValid)
+	}
+	if !noteValid {
+		return mk("invalid_or_unscoped_buyer_note_blocked", false, false, false)
+	}
+	return mk("informed_repurchase_new_operation", true, true, true)
+}
+
+func decodeBindingInputGo(t *testing.T, m map[string]any, bodyOverride string) v6RequestBindingInput {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal binding input: %v", err)
+	}
+	var in v6RequestBindingInput
+	if err := json.Unmarshal(b, &in); err != nil {
+		t.Fatalf("unmarshal binding input: %v", err)
+	}
+	in.RawBodyUTF8 = bodyOverride
+	return in
+}
+
+func evalRetrievalPollGo(t *testing.T, g map[string]any) map[string]any {
+	t.Helper()
+	reqKind, _ := asStrMapGo(g, "requestKind")
+	pollDecl, _ := asBoolMapGo(g, "pollEndpointExplicitlyDeclared")
+	caller := g["callerAuth"].(map[string]any)
+	stored := g["storedOrder"].(map[string]any)
+	inc := g["incomingRequest"].(map[string]any)
+	freshBranch, _ := asStrMapGo(g, "freshSignatureBranch")
+	retryDigIgnored := inc["retrySuppliedDigest"] != nil
+	storedAnsAvail, _ := asBoolMapGo(stored, "storedAnswerAvailable")
+
+	mk := func(status int, code string, pollBypass bool, mismatchCat, anchor string, bfPoss bool, bfCode, bfDig any, permUndec bool, undecReason any) map[string]any {
+		return map[string]any{
+			"httpStatus":                         float64(status),
+			"code":                               code,
+			"canonicalizationAlgorithm":          "agent-os-x402-request-binding-v6",
+			"metadataSerialization":              "sorted-keys-compact-json-utf8",
+			"rawBodyEncoding":                    "utf-8-exact-octet-sha256",
+			"digestCheckBypassedForExplicitPoll": pollBypass,
+			"retrySuppliedDigestIgnored":         retryDigIgnored,
+			"mismatchCategory":                   mismatchCat,
+			"judgmentAnchor":                     anchor,
+			"backfillPossible":                   bfPoss,
+			"backfillCode":                       bfCode,
+			"backfilledDigest":                   bfDig,
+			"permanentlyUndecidable":             permUndec,
+			"undecidableReason":                  undecReason,
+			"termsChanged":                       false,
+			"settlementAttempts":                 float64(0),
+			"handlerExecutions":                  float64(0),
+		}
+	}
+
+	if caller["buyerId"] != stored["buyerId"] ||
+		caller["tenantScope"] != stored["tenantScope"] ||
+		caller["merchantScope"] != stored["merchantScope"] ||
+		caller["orderId"] != stored["orderId"] {
+		return mk(404, "recovery_not_found", false, "not_applicable", "authorization_entitlement", false, nil, nil, false, nil)
+	}
+
+	incBody, _ := asStrMapGo(inc, "rawBodyUtf8")
+	if reqKind == "explicit_status_poll_empty_object" && pollDecl && strings.TrimSpace(incBody) == "{}" {
+		if storedAnsAvail {
+			return mk(200, "stored_answer", true, "not_applicable", "explicit_poll_bypass", false, nil, nil, false, nil)
+		}
+		return mk(202, "reconciliationRequired", true, "not_applicable", "explicit_poll_bypass", false, nil, nil, false, nil)
+	}
+
+	effDig, hasEffDig := trimNonEmptyGo(stored, "storedRequestDigest")
+	bfPoss := false
+	var bfCode any = nil
+	var bfDig any = nil
+	storedOrigMeta, hasOrigMeta := stored["storedOriginalMetadata"].(map[string]any)
+	if !hasEffDig {
+		origBytes, hasOrigBytes := asStrMapGo(stored, "storedOriginalRequestBytesUtf8")
+		if !hasOrigBytes || stored["storedOriginalRequestBytesUtf8"] == nil || !hasOrigMeta || storedOrigMeta == nil {
+			return mk(409, "request_not_stored", false, "undecidable_legacy", "legacy_evidence_missing", false, "request_not_stored", nil, true, "original_request_bytes_never_stored")
+		}
+		alg, _ := asStrMapGo(stored, "storedDigestAlgorithm")
+		if alg != "agent-os-x402-request-binding-v6" {
+			return mk(409, "request_not_stored", false, "undecidable_legacy", "legacy_evidence_missing", false, "request_not_stored", nil, true, "digest_algorithm_unknown")
+		}
+		_, dig, err := computeRequestBindingV6Go(decodeBindingInputGo(t, storedOrigMeta, origBytes))
+		if err != nil {
+			t.Fatalf("compute backfill digest: %v", err)
+		}
+		effDig = dig
+		bfPoss = true
+		bfCode = "request_digest_backfillable"
+		bfDig = dig
+	}
+
+	incMeta, hasIncMeta := inc["metadata"].(map[string]any)
+	if !hasIncMeta || incMeta == nil {
+		return mk(409, "request_terms_mismatch", false, "changed_body_or_terms", "canonical_request_digest", bfPoss, bfCode, bfDig, false, nil)
+	}
+	_, incDig, err := computeRequestBindingV6Go(decodeBindingInputGo(t, incMeta, incBody))
+	if err != nil {
+		t.Fatalf("compute incoming digest: %v", err)
+	}
+	if incDig != effDig {
+		cat := "changed_body_or_terms"
+		if hasOrigMeta && storedOrigMeta != nil && incMeta["amount"] != storedOrigMeta["amount"] {
+			cat = "changed_price_or_stale_quote"
+		}
+		return mk(409, "request_terms_mismatch", false, cat, "canonical_request_digest", bfPoss, bfCode, bfDig, false, nil)
+	}
+
+	incAuth, hasIncAuth := trimNonEmptyGo(inc, "incomingAuthorizationDigest")
+	origAuth, _ := asStrMapGo(stored, "originalAuthorizationDigest")
+	if hasIncAuth && incAuth != origAuth {
+		if freshBranch == "strict-conflict" {
+			return mk(409, "payment_identifier_conflict", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
+		}
+		return mk(200, "stored_answer", false, "none_terms_identical", "rail_authorization_state_and_profile_branch", bfPoss, bfCode, bfDig, false, nil)
+	}
+	if storedAnsAvail {
+		return mk(200, "stored_answer", false, "none_terms_identical", "canonical_request_digest", bfPoss, bfCode, bfDig, false, nil)
+	}
+	return mk(202, "reconciliationRequired", false, "none_terms_identical", "canonical_request_digest", bfPoss, bfCode, bfDig, false, nil)
+}
+
+func verifyFollowupProfilesGo(t *testing.T, specDir string) {
+	t.Helper()
+	type followupCase struct {
+		ID     string         `json:"id"`
+		Given  map[string]any `json:"given"`
+		Expect map[string]any `json:"expect"`
+	}
+	var fp struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                              string `json:"executionMode"`
+			CountsTowardIndependentRecoveryRuns        bool   `json:"countsTowardIndependentRecoveryRuns"`
+			AdditionalLiveRecoveryCases                int    `json:"additionalLiveRecoveryCases"`
+			OptionalProposalPendingFoundationAgreement bool   `json:"optionalProposalPendingFoundationAgreement"`
+			IntroducesMandatoryWireFieldsOrStatusCodes bool   `json:"introducesMandatoryWireFieldsOrStatusCodes"`
+			MigratesRealOrders                         bool   `json:"migratesRealOrders"`
+		} `json:"evidenceClassification"`
+		CanonicalizationDeclaration struct {
+			AlgorithmID                     string `json:"algorithmId"`
+			RetrySuppliedDigestAuthoritative bool  `json:"retrySuppliedDigestAuthoritative"`
+		} `json:"canonicalizationDeclaration"`
+		DualNonceCases      []followupCase `json:"dualNonceAttributionCases"`
+		TransferAmountCases []followupCase `json:"transferAmountVsAuthCases"`
+		MultiProviderCases  []followupCase `json:"multiProviderQuorumCases"`
+		ReleasePolicyCases  []followupCase `json:"releasePolicyComparisonCases"`
+		BuyerConsentCases   []followupCase `json:"buyerConsentAndNoteCases"`
+		RetrievalPollCases  []followupCase `json:"retrievalPollAndLegacyDigestCases"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, specDir, "x402-delivery-recovery-4774-v6-followup-profiles.json")), &fp); err != nil {
+		t.Fatalf("parse followup-profiles pack: %v", err)
+	}
+	if fp.Schema != "agent-os.x402.delivery-recovery.followup-profiles.v6" ||
+		fp.EvidenceClassification.ExecutionMode != "synthetic-model" ||
+		fp.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		fp.EvidenceClassification.AdditionalLiveRecoveryCases != 0 ||
+		!fp.EvidenceClassification.OptionalProposalPendingFoundationAgreement ||
+		fp.EvidenceClassification.IntroducesMandatoryWireFieldsOrStatusCodes ||
+		fp.EvidenceClassification.MigratesRealOrders ||
+		fp.CanonicalizationDeclaration.AlgorithmID != "agent-os-x402-request-binding-v6" ||
+		fp.CanonicalizationDeclaration.RetrySuppliedDigestAuthoritative {
+		t.Fatalf("followup-profiles metadata mismatch")
+	}
+
+	assertCanonEq := func(label string, got map[string]any, want map[string]any) {
+		gStr, err1 := canonicalJsonV6Go(got)
+		wStr, err2 := canonicalJsonV6Go(want)
+		if err1 != nil || err2 != nil || gStr != wStr {
+			t.Fatalf("%s mismatch:\n got=%s (err=%v)\nwant=%s (err=%v)", label, gStr, err1, wStr, err2)
+		}
+	}
+
+	if len(fp.DualNonceCases) != 13 || len(fp.TransferAmountCases) != 10 || len(fp.MultiProviderCases) != 12 ||
+		len(fp.ReleasePolicyCases) != 9 || len(fp.BuyerConsentCases) != 9 || len(fp.RetrievalPollCases) != 14 {
+		t.Fatalf("unexpected followup-profiles case counts")
+	}
+	for _, sc := range fp.DualNonceCases {
+		assertCanonEq("followup-A1:"+sc.ID, evalDualNonceGo(sc.Given), sc.Expect)
+	}
+	for _, sc := range fp.TransferAmountCases {
+		assertCanonEq("followup-A2:"+sc.ID, evalTransferAmountVsAuthGo(sc.Given), sc.Expect)
+	}
+	for _, sc := range fp.MultiProviderCases {
+		assertCanonEq("followup-B:"+sc.ID, evalMultiProviderQuorumGo(sc.Given), sc.Expect)
+	}
+	for _, sc := range fp.ReleasePolicyCases {
+		assertCanonEq("followup-C1:"+sc.ID, evalReleasePolicyComparisonGo(sc.Given), sc.Expect)
+	}
+	for _, sc := range fp.BuyerConsentCases {
+		assertCanonEq("followup-C2:"+sc.ID, evalBuyerConsentGo(sc.Given), sc.Expect)
+	}
+	for _, sc := range fp.RetrievalPollCases {
+		assertCanonEq("followup-D:"+sc.ID, evalRetrievalPollGo(t, sc.Given), sc.Expect)
+	}
+
+	// 6 targeted negative controls proving wrong decisions are rejected
+	if evalDualNonceGo(fp.DualNonceCases[3].Given)["effectiveVerdict"] == "proven_not_settled" {
+		t.Fatalf("NC A1 failed: replacement B read must never prove original A unused")
+	}
+	if evalTransferAmountVsAuthGo(fp.TransferAmountCases[3].Given)["establishesEntitlementToThisPurchase"] == true {
+		t.Fatalf("NC A2 failed: amount-only observation must never establish purchase entitlement")
+	}
+	if evalMultiProviderQuorumGo(fp.MultiProviderCases[8].Given)["verdict"] == "agreed" {
+		t.Fatalf("NC B failed: 2-agree + 1-conflict must never grade agreed")
+	}
+	if evalReleasePolicyComparisonGo(fp.ReleasePolicyCases[5].Given)["provesChainFinality"] == true ||
+		evalReleasePolicyComparisonGo(fp.ReleasePolicyCases[7].Given)["denominatorBucket"] == "expired" {
+		t.Fatalf("NC C1 failed: latest margin is not finality and expired_unknown is distinct from expired")
+	}
+	if evalBuyerConsentGo(fp.BuyerConsentCases[5].Given)["allowed"] == true ||
+		evalBuyerConsentGo(fp.BuyerConsentCases[2].Given)["allowed"] == true {
+		t.Fatalf("NC C2 failed: blanket safe note and silent auto-repay must be blocked")
+	}
+	if evalRetrievalPollGo(t, fp.RetrievalPollCases[4].Given)["httpStatus"] == float64(200) ||
+		evalRetrievalPollGo(t, fp.RetrievalPollCases[8].Given)["code"] == "request_terms_mismatch" ||
+		evalRetrievalPollGo(t, fp.RetrievalPollCases[12].Given)["backfillPossible"] == true {
+		t.Fatalf("NC D failed: non-poll empty body, fresh-sig identical terms, and request_not_stored guards failed")
+	}
+}
+
+func verifyBaseDec25EvidenceGo(t *testing.T, specDir string) {
+	t.Helper()
+	dec25Dir := filepath.Join(specDir, "evidence", "base-dec25-round-2026-12-25")
+	var manifest struct {
+		Schema                 string `json:"schema"`
+		EvidenceClassification struct {
+			ExecutionMode                       string `json:"executionMode"`
+			CountsTowardIndependentRecoveryRuns bool   `json:"countsTowardIndependentRecoveryRuns"`
+			CountedAsAgentOsResult              bool   `json:"countedAsAgentOsResult"`
+			AdditionalLiveRecoveryCases         int    `json:"additionalLiveRecoveryCases"`
+		} `json:"evidenceClassification"`
+		ExpectedValues struct {
+			Network                                         string `json:"network"`
+			ChainID                                         int64  `json:"chainId"`
+			Contract                                        string `json:"contract"`
+			PreRunBlock                                     int64  `json:"preRunBlock"`
+			ScanFromBlock                                   int64  `json:"scanFromBlock"`
+			ScanToBlock                                     int64  `json:"scanToBlock"`
+			ScanToBlockTimestamp                            int64  `json:"scanToBlockTimestamp"`
+			BlocksVerified                                  int    `json:"blocksVerified"`
+			PurchaseCount                                   int    `json:"purchaseCount"`
+			ConsumedOriginalAuthorizations                  int    `json:"consumedOriginalAuthorizations"`
+			UnusedReplacementAuthorizationsAtEndBlock       int    `json:"unusedReplacementAuthorizationsAtEndBlock"`
+			AdditionalOutgoingTransfers                     int    `json:"additionalOutgoingTransfers"`
+			TotalMicroUsdc                                  string `json:"totalMicroUsdc"`
+			BalanceDeltaMicroUsdc                           string `json:"balanceDeltaMicroUsdc"`
+			ProvisionalInitialOffsetSec                     int64  `json:"provisionalInitialOffsetSec"`
+			ProvisionalRecheckOffsetSec                     int64  `json:"provisionalRecheckOffsetSec"`
+			PublisherReportedTotalChecks                    int    `json:"publisherReportedTotalChecks"`
+			PublisherReportedSecondSignatureReplayedAnswers int    `json:"publisherReportedSecondSignatureReplayedAnswers"`
+			ProvisionalRecheckObservationPairs              int    `json:"provisionalRecheckObservationPairs"`
+			QualificationsCount                             int    `json:"qualificationsCount"`
+		} `json:"expectedValues"`
+		ClaimSeparation map[string]bool `json:"claimSeparation"`
+		Files           map[string]struct {
+			SHA256 string `json:"sha256"`
+			Bytes  int    `json:"bytes"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(readUtf8LfGo(t, dec25Dir, "manifest.json")), &manifest); err != nil {
+		t.Fatalf("parse Dec 25 manifest: %v", err)
+	}
+	if manifest.Schema != "agent-os-x402-base-dec25-round-observations/v1" ||
+		manifest.EvidenceClassification.ExecutionMode != "captured-public-evidence" ||
+		manifest.EvidenceClassification.CountsTowardIndependentRecoveryRuns ||
+		manifest.EvidenceClassification.CountedAsAgentOsResult ||
+		manifest.EvidenceClassification.AdditionalLiveRecoveryCases != 0 {
+		t.Fatalf("Dec 25 evidence classification mismatch")
+	}
+	for fname, meta := range manifest.Files {
+		raw := []byte(readUtf8LfGo(t, dec25Dir, fname))
+		if len(raw) != meta.Bytes || sha256HexBytesGo(raw) != meta.SHA256 {
+			t.Fatalf("Dec 25 file %s integrity mismatch", fname)
+		}
+	}
+
+	obsRaw := readUtf8LfGo(t, dec25Dir, "observations.json")
+	var obs struct {
+		Network        string `json:"network"`
+		ChainID        int64  `json:"chainId"`
+		Contract       string `json:"contract"`
+		RpcConsensus   bool   `json:"rpcConsensus"`
+		RpcLimitations struct {
+			HostnameDifferenceProvesBackendIndependence bool `json:"hostnameDifferenceProvesBackendIndependence"`
+		} `json:"rpcLimitations"`
+		RedactionPolicy struct {
+			RawPayerAddressPublished        bool   `json:"rawPayerAddressPublished"`
+			RawPayeeAddressesPublished      bool   `json:"rawPayeeAddressesPublished"`
+			RawAuthorizationNoncesPublished bool   `json:"rawAuthorizationNoncesPublished"`
+			PayerAddressSha256              string `json:"payerAddressSha256"`
+		} `json:"redactionPolicy"`
+		FinalizedHeightCorroboration struct {
+			MainnetBaseOrgFinalizedHash string `json:"mainnetBaseOrgFinalizedHash"`
+			PublicNodeFinalizedHash     string `json:"publicNodeFinalizedHash"`
+		} `json:"finalizedHeightCorroboration"`
+		WindowVerification struct {
+			PreRunBlock            struct{ Height int64; BlockHash string; Timestamp int64 } `json:"preRunBlock"`
+			ScanFromBlock          struct{ Height int64; BlockHash string; Timestamp int64 } `json:"scanFromBlock"`
+			ScanToBlock            struct{ Height int64; BlockHash string; Timestamp int64 } `json:"scanToBlock"`
+			BalancePreBlockMicro   string                                                    `json:"balancePreBlockMicroUsdc"`
+			BalanceEndBlockMicro   string                                                    `json:"balanceEndBlockMicroUsdc"`
+			BalanceDeltaMicroUsdc  string                                                    `json:"balanceDeltaMicroUsdc"`
+			TotalMicroUsdc         string                                                    `json:"totalMicroUsdc"`
+			LogScanScope           struct {
+				FromBlock                   int64 `json:"fromBlock"`
+				ToBlock                     int64 `json:"toBlock"`
+				BlocksCovered               int64 `json:"blocksCovered"`
+				OutgoingUsdcTransferCount   int   `json:"outgoingUsdcTransferCount"`
+				OutgoingUsdcAuthUsedCount   int   `json:"outgoingUsdcAuthUsedCount"`
+				OutgoingUsdcAuthCanceledCnt int   `json:"outgoingUsdcAuthCanceledCount"`
+				AdditionalOutgoingTransfers int   `json:"additionalOutgoingTransfers"`
+			} `json:"logScanScope"`
+		} `json:"windowVerification"`
+		VerifiedPurchases []struct {
+			ID                             string `json:"id"`
+			TransactionHash                string `json:"transactionHash"`
+			Status                         string `json:"status"`
+			BlockNumber                    int64  `json:"blockNumber"`
+			BlockHash                      string `json:"blockHash"`
+			BlockTimestamp                 int64  `json:"blockTimestamp"`
+			CalldataSelector               string `json:"calldataSelector"`
+			OriginalValidBeforeSource      string `json:"originalValidBeforeSource"`
+			OriginalNonceSha256            string `json:"originalNonceSha256"`
+			TransferValueMicroUsdc         string `json:"transferValueMicroUsdc"`
+			AuthorizationStateAtPriorBlock bool   `json:"authorizationStateAtPriorBlock"`
+			AuthorizationStateAtTxBlock    bool   `json:"authorizationStateAtTxBlock"`
+			AuthorizationStateAtEndBlock   bool   `json:"authorizationStateAtEndBlock"`
+			ReplacementAuthorization       *struct {
+				ReplacementNonceSha256              string `json:"replacementNonceSha256"`
+				AuthorizationStateAtEndBlock        bool   `json:"authorizationStateAtEndBlock"`
+				SignedValidBeforeSec                *int64 `json:"signedValidBeforeSec"`
+				ReplacementValidBeforeVerification  string `json:"replacementValidBeforeVerification"`
+				SameIdentifierAssociationVerif      string `json:"sameIdentifierAssociationVerification"`
+			} `json:"replacementAuthorization"`
+		} `json:"verifiedPurchases"`
+		ProvisionalRecheckPair struct {
+			TransactionHash string `json:"transactionHash"`
+			EventBlock      struct{ Height int64; BlockHash string; Timestamp int64 } `json:"eventBlock"`
+			InitialObs      struct {
+				BlockHeight             int64  `json:"blockHeight"`
+				BlockHash               string `json:"blockHash"`
+				BlockTimestamp          int64  `json:"blockTimestamp"`
+				RecomputedOffsetSeconds int64  `json:"recomputedOffsetSeconds"`
+				StrictMargin60Satisfied bool   `json:"strictMargin60Satisfied"`
+				ProvesChainFinality     bool   `json:"provesChainFinality"`
+			} `json:"initialObservation"`
+			LinkedRecheck struct {
+				BlockHeight             int64  `json:"blockHeight"`
+				BlockHash               string `json:"blockHash"`
+				BlockTimestamp          int64  `json:"blockTimestamp"`
+				RecomputedOffsetSeconds int64  `json:"recomputedOffsetSeconds"`
+				StrictMargin60Satisfied bool   `json:"strictMargin60Satisfied"`
+				ProvesChainFinality     bool   `json:"provesChainFinality"`
+			} `json:"linkedRecheck"`
+		} `json:"provisionalRecheckPair"`
+		DistinctDenominators struct {
+			PublisherReportedTotalChecks                    int `json:"publisherReportedTotalChecks"`
+			IndependentlyVerifiedPurchases                  int `json:"independentlyVerifiedPurchases"`
+			PublisherReportedSecondSignatureReplayedAnswers int `json:"publisherReportedSecondSignatureReplayedAnswers"`
+			IndependentlyVerifiedUnusedReplacementAuthReads int `json:"independentlyVerifiedUnusedReplacementAuthReads"`
+			ProvisionalRecheckObservationPairs              int `json:"provisionalRecheckObservationPairs"`
+			PublisherReportedWrongNonceRefusedLive          int `json:"publisherReportedWrongNonceRefusedLive"`
+			AgentOsIndependentLiveRecoveryRunsAdded         int `json:"agentOsIndependentLiveRecoveryRunsAdded"`
+		} `json:"distinctDenominators"`
+		Qualifications []string `json:"qualifications"`
+	}
+	if err := json.Unmarshal([]byte(obsRaw), &obs); err != nil {
+		t.Fatalf("parse Dec 25 observations.json: %v", err)
+	}
+
+	exp := manifest.ExpectedValues
+	if obs.Network != exp.Network || obs.ChainID != exp.ChainID || obs.Contract != exp.Contract || !obs.RpcConsensus ||
+		obs.RpcLimitations.HostnameDifferenceProvesBackendIndependence ||
+		obs.RedactionPolicy.RawPayerAddressPublished || obs.RedactionPolicy.RawPayeeAddressesPublished || obs.RedactionPolicy.RawAuthorizationNoncesPublished {
+		t.Fatalf("Dec 25 top-level/redaction checks failed")
+	}
+
+	// Redaction check: strip all 32-byte hashes first, then ensure only official USDC contract 20-byte address appears
+	allowed32 := map[string]bool{
+		strings.ToLower(obs.FinalizedHeightCorroboration.MainnetBaseOrgFinalizedHash): true,
+		strings.ToLower(obs.FinalizedHeightCorroboration.PublicNodeFinalizedHash):     true,
+		strings.ToLower(obs.WindowVerification.PreRunBlock.BlockHash):                 true,
+		strings.ToLower(obs.WindowVerification.ScanFromBlock.BlockHash):               true,
+		strings.ToLower(obs.WindowVerification.ScanToBlock.BlockHash):                 true,
+		strings.ToLower(obs.ProvisionalRecheckPair.EventBlock.BlockHash):              true,
+		strings.ToLower(obs.ProvisionalRecheckPair.InitialObs.BlockHash):              true,
+		strings.ToLower(obs.ProvisionalRecheckPair.LinkedRecheck.BlockHash):           true,
+		strings.ToLower(obs.ProvisionalRecheckPair.TransactionHash):                   true,
+	}
+	for _, p := range obs.VerifiedPurchases {
+		allowed32[strings.ToLower(p.TransactionHash)] = true
+		allowed32[strings.ToLower(p.BlockHash)] = true
+	}
+	for _, h := range v6FollowupHex64Any.FindAllString(obsRaw, -1) {
+		if !allowed32[strings.ToLower(h)] {
+			t.Fatalf("Dec 25 unexpected 32-byte hex (possible raw nonce leak): %s", h)
+		}
+	}
+	stripped := v6FollowupHex64Any.ReplaceAllString(obsRaw, "")
+	for _, a := range v6FollowupAddr20Re.FindAllString(stripped, -1) {
+		if !strings.EqualFold(a, exp.Contract) {
+			t.Fatalf("Dec 25 unredacted 20-byte address leak: %s", a)
+		}
+	}
+
+	preBal, _ := strconv.ParseInt(obs.WindowVerification.BalancePreBlockMicro, 10, 64)
+	endBal, _ := strconv.ParseInt(obs.WindowVerification.BalanceEndBlockMicro, 10, 64)
+	deltaBal, _ := strconv.ParseInt(exp.BalanceDeltaMicroUsdc, 10, 64)
+	if preBal-endBal != deltaBal ||
+		obs.WindowVerification.LogScanScope.BlocksCovered != exp.ScanToBlock-exp.ScanFromBlock+1 ||
+		obs.WindowVerification.LogScanScope.OutgoingUsdcTransferCount != exp.PurchaseCount ||
+		obs.WindowVerification.LogScanScope.OutgoingUsdcAuthUsedCount != exp.PurchaseCount ||
+		obs.WindowVerification.LogScanScope.OutgoingUsdcAuthCanceledCnt != 0 ||
+		obs.WindowVerification.LogScanScope.AdditionalOutgoingTransfers != 0 {
+		t.Fatalf("Dec 25 window/balance/logScan verification failed")
+	}
+
+	blocksSeen := map[int64]bool{
+		obs.WindowVerification.PreRunBlock.Height:       true,
+		obs.WindowVerification.ScanFromBlock.Height:     true,
+		obs.WindowVerification.ScanToBlock.Height:       true,
+		obs.ProvisionalRecheckPair.EventBlock.Height:    true,
+		obs.ProvisionalRecheckPair.InitialObs.BlockHeight: true,
+		obs.ProvisionalRecheckPair.LinkedRecheck.BlockHeight: true,
+	}
+	var sumMicro int64
+	unusedRep := 0
+	for _, p := range obs.VerifiedPurchases {
+		blocksSeen[p.BlockNumber] = true
+		if p.Status != "0x1" || p.CalldataSelector != "0xe3ee160e" || p.OriginalValidBeforeSource != "on-chain-calldata-verified" ||
+			p.AuthorizationStateAtPriorBlock || !p.AuthorizationStateAtTxBlock || !p.AuthorizationStateAtEndBlock {
+			t.Fatalf("Dec 25 purchase %s verification failed", p.ID)
+		}
+		v, _ := strconv.ParseInt(p.TransferValueMicroUsdc, 10, 64)
+		sumMicro += v
+		if p.ReplacementAuthorization != nil {
+			rep := p.ReplacementAuthorization
+			if rep.AuthorizationStateAtEndBlock || rep.SignedValidBeforeSec != nil ||
+				rep.ReplacementValidBeforeVerification != "publisher-reported" ||
+				rep.SameIdentifierAssociationVerif != "publisher-reported" {
+				t.Fatalf("Dec 25 replacement %s verification/qualification failed", p.ID)
+			}
+			unusedRep++
+		}
+	}
+	wantTotal, _ := strconv.ParseInt(exp.TotalMicroUsdc, 10, 64)
+	if len(blocksSeen) != exp.BlocksVerified || len(obs.VerifiedPurchases) != exp.PurchaseCount || sumMicro != wantTotal || unusedRep != exp.UnusedReplacementAuthorizationsAtEndBlock {
+		t.Fatalf("Dec 25 aggregate counts mismatch: blocks=%d purchases=%d sum=%d rep=%d", len(blocksSeen), len(obs.VerifiedPurchases), sumMicro, unusedRep)
+	}
+
+	pair := obs.ProvisionalRecheckPair
+	if pair.InitialObs.BlockTimestamp-pair.EventBlock.Timestamp != exp.ProvisionalInitialOffsetSec ||
+		pair.InitialObs.RecomputedOffsetSeconds != exp.ProvisionalInitialOffsetSec ||
+		pair.InitialObs.StrictMargin60Satisfied || pair.InitialObs.ProvesChainFinality ||
+		pair.LinkedRecheck.BlockTimestamp-pair.EventBlock.Timestamp != exp.ProvisionalRecheckOffsetSec ||
+		pair.LinkedRecheck.RecomputedOffsetSeconds != exp.ProvisionalRecheckOffsetSec ||
+		!pair.LinkedRecheck.StrictMargin60Satisfied || pair.LinkedRecheck.ProvesChainFinality {
+		t.Fatalf("Dec 25 provisional/recheck arithmetic mismatch")
+	}
+
+	d := obs.DistinctDenominators
+	if d.PublisherReportedTotalChecks != exp.PublisherReportedTotalChecks ||
+		d.IndependentlyVerifiedPurchases != exp.PurchaseCount ||
+		d.PublisherReportedSecondSignatureReplayedAnswers != exp.PublisherReportedSecondSignatureReplayedAnswers ||
+		d.IndependentlyVerifiedUnusedReplacementAuthReads != exp.UnusedReplacementAuthorizationsAtEndBlock ||
+		d.ProvisionalRecheckObservationPairs != exp.ProvisionalRecheckObservationPairs ||
+		d.PublisherReportedWrongNonceRefusedLive != 0 ||
+		d.AgentOsIndependentLiveRecoveryRunsAdded != 0 ||
+		len(obs.Qualifications) != exp.QualificationsCount {
+		t.Fatalf("Dec 25 distinct denominators mismatch")
+	}
+	for _, k := range []string{
+		"rpcBackendIndependenceProvenByHostnames",
+		"replacementSignedValidBeforeIndependentlyVerifiedOnChain",
+		"replacementSameIdentifierAssociationIndependentlyVerifiedOnChain",
+		"publisherReportedWireHeadersAndApplicationBehaviorsObservedByAgentOs",
+		"protocolFinalityEstablishedBy67sMargin",
+		"agentOsLiveRecoveryRunsAdded",
+	} {
+		if manifest.ClaimSeparation[k] {
+			t.Fatalf("Dec 25 claimSeparation.%s must be false", k)
+		}
+	}
 }
