@@ -52,7 +52,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Get-Sha256Hex([string]$Path) {
-  return (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sha256 = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $hashBytes = $sha256.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+    $sha256.Dispose()
+  }
 }
 
 function Resolve-TargetList([string[]]$Patterns, [string]$Label) {
@@ -189,7 +197,10 @@ if ($Provider -eq 'none' -or $DryRun.IsPresent) {
   $allInspected = @($resolvedSignFiles + $resolvedVerifyOnlyFiles | Sort-Object -Unique)
   foreach ($f in $allInspected) {
     $sha = Get-Sha256Hex $f
-    $sig = Get-AuthenticodeSignature -FilePath $f -ErrorAction SilentlyContinue
+    $sig = $null
+    if (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue) {
+      $sig = Get-AuthenticodeSignature -FilePath $f -ErrorAction SilentlyContinue
+    }
     $entries += [ordered]@{
       file = (Split-Path -Leaf $f)
       action = $(if ($resolvedVerifyOnlyFiles -contains $f) { 'verify-only' } else { 'sign-skipped' })

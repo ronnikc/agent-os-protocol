@@ -1062,6 +1062,7 @@ async function main() {
       assert.ok(distDoc.includes('SignPath Foundation declined'), 'distribution-and-signing.md must reflect SignPath Foundation declined');
 
       if (process.platform === 'win32') {
+        const psExe = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], { encoding: 'utf8' }).status === 0 ? 'pwsh' : 'powershell.exe';
         const winScript = join(REPO_ROOT, 'scripts', 'release', 'sign-windows-authenticode.ps1');
         const bin1 = join(scratch, 'AgentOS_6.9.0_x64.msi');
         const bin2 = join(scratch, 'AgentOS_6.9.0_x64-setup.exe');
@@ -1076,7 +1077,7 @@ async function main() {
           `$p = @{ Provider = 'none'; DryRun = $true; VerifyOnlyTargets = @('${bin1.replace(/'/g, "''")}', '${bin2.replace(/'/g, "''")}', '${bin3.replace(/'/g, "''")}'); ReportPath = '${reportJson.replace(/'/g, "''")}' }`,
           `& '${winScript.replace(/'/g, "''")}' @p`,
         ].join('; ');
-        const okRun = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMulti], { encoding: 'utf8' });
+        const okRun = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMulti], { encoding: 'utf8' });
         assert.equal(okRun.status, 0, `Multi-target dry-run failed: ${okRun.stderr}`);
         const parsed = JSON.parse(readFileSync(reportJson, 'utf8'));
         assert.equal(parsed.mode, 'unsigned');
@@ -1090,7 +1091,7 @@ async function main() {
 
         // 2) Negative control: -RequireSigning with -Provider none (no -DryRun) MUST fail closed!
         const failRun = spawnSync(
-          'powershell.exe',
+          psExe,
           ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winScript, '-Provider', 'none', '-RequireSigning', '-Targets', bin1, '-ReportPath', reportJson],
           { encoding: 'utf8' },
         );
@@ -1101,7 +1102,7 @@ async function main() {
           `$p = @{ Provider = 'none'; DryRun = $true; VerifyOnlyTargets = @('${bin1.replace(/'/g, "''")}', '${join(scratch, 'does-not-exist-*.exe').replace(/'/g, "''")}'); ReportPath = '${reportJson.replace(/'/g, "''")}' }`,
           `& '${winScript.replace(/'/g, "''")}' @p`,
         ].join('; ');
-        const missingRun = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMissing], { encoding: 'utf8' });
+        const missingRun = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psMissing], { encoding: 'utf8' });
         assert.notEqual(missingRun.status, 0, 'Missing target glob pattern must fail closed even when other patterns match');
       }
 
