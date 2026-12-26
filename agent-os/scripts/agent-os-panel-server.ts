@@ -41,7 +41,6 @@ import { DesktopAgentSreController, handleDesktopAgentSreRoutes } from './panel-
 import { handleDesktopShootoutRoutes } from './panel-routes/shootout-routes.js';
 import {
   createExplicitNonProductionFixtureForgeWorker,
-  createProductionDesktopGrpoRolloutExecutor,
   handleDesktopGrpoGymRoutes,
 } from './panel-routes/grpo-gym-routes.js';
 import { handleDesktopMigrateRoutes } from './panel-routes/migrate-routes.js';
@@ -446,7 +445,6 @@ const forgeService = new ForgeService({
     : {}),
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
 });
-const desktopGrpoRolloutRuntime = createProductionDesktopGrpoRolloutExecutor(forgeService);
 // Phase 46 singleton snapshot pool & stores (probed once at startup instead of per-request)
 const desktopShootoutSnapshotPool = new GoldenSnapshotPool({ poolDir: join(USER_DATA_DIR, 'shootout-arena', 'snapshot-pool') });
 const desktopShootoutStore = new ShootoutArenaStore(join(USER_DATA_DIR, 'shootout-arena', 'shootout-arena.json'));
@@ -3866,7 +3864,6 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       forgeService,
       fixtureWorkerActive: Boolean(explicitNonProdFixtureForgeWorker),
-      executeRollout: desktopGrpoRolloutRuntime.resolveTarget() ? desktopGrpoRolloutRuntime.executeRollout : undefined,
       operator: operatorAuthority,
       enforceSreGate: (gateIn) =>
         desktopAgentSreController.authorizeExecution({

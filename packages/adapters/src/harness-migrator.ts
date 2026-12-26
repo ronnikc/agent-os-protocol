@@ -578,13 +578,33 @@ function sanitizeJsonValue(
 
 function makeSimpleDiff(relPath: string, oldText: string | null, newText: string): string {
   if (oldText === null) {
-    const previewLines = newText.split('\n').slice(0, 24).map((l) => `+${l}`);
+    const previewLines = newText.split('\n').map((l) => `+${l}`);
     return `--- /dev/null\n+++ b/${relPath}\n${previewLines.join('\n')}`;
   }
   if (oldText === newText) return '';
-  const oldLines = oldText.split('\n').slice(0, 12).map((l) => `-${l}`);
-  const newLines = newText.split('\n').slice(0, 12).map((l) => `+${l}`);
-  return `--- a/${relPath}\n+++ b/${relPath}\n${oldLines.join('\n')}\n${newLines.join('\n')}`;
+  const oldLines = oldText.split('\n');
+  const newLines = newText.split('\n');
+  // Preserve every changed line completely (never truncate tail instructions before approval)
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const hunkLines: string[] = [];
+  const ctxStart = Math.max(0, prefix - 2);
+  for (let i = ctxStart; i < prefix; i++) hunkLines.push(` ${oldLines[i]}`);
+  for (let i = prefix; i < oldLines.length - suffix; i++) hunkLines.push(`-${oldLines[i]}`);
+  for (let i = prefix; i < newLines.length - suffix; i++) hunkLines.push(`+${newLines[i]}`);
+  const ctxEnd = Math.min(oldLines.length, oldLines.length - suffix + 2);
+  for (let i = oldLines.length - suffix; i < ctxEnd; i++) hunkLines.push(` ${oldLines[i]}`);
+  return `--- a/${relPath}\n+++ b/${relPath}\n@@ -${ctxStart + 1} +${ctxStart + 1} @@\n${hunkLines.join('\n')}`;
 }
 
 export interface VirtualFileInput {
@@ -610,6 +630,30 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
   const mcpServers: MigratedMcpServerEntry[] = [];
   const detectedFormatsSet = new Set<HarnessSourceFormat>();
   const plannedMap = new Map<string, string>();
+  const usedArtifactIds = new Set<string>();
+  const allocateArtifactId = (sourceRel: string): string => {
+    const baseId = `art_${slugifyPath(sourceRel)}`;
+    if (!usedArtifactIds.has(baseId)) {
+      usedArtifactIds.add(baseId);
+      return baseId;
+    }
+    const disambiguated = `${baseId}_${sha256Text(sourceRel).slice(0, 6)}`;
+    usedArtifactIds.add(disambiguated);
+    return disambiguated;
+  };
+  const disambiguateSlugForTarget = (
+    baseSlug: string,
+    sourceRel: string,
+    buildTarget: (slug: string) => string,
+  ): { slug: string; targetRelPath: string } => {
+    const initialTarget = buildTarget(baseSlug);
+    if (!plannedMap.has(initialTarget)) {
+      return { slug: baseSlug, targetRelPath: initialTarget };
+    }
+    const suffix = sha256Text(sourceRel).slice(0, 6);
+    const uniqueSlug = `${baseSlug.slice(0, 56)}-${suffix}`;
+    return { slug: uniqueSlug, targetRelPath: buildTarget(uniqueSlug) };
+  };
   const instructionSections: Array<{ heading: string; sourcePath: string; body: string }> = [];
   const claudeSettingsEntries: Array<{ sourcePath: string; sanitized: unknown }> = [];
 
@@ -672,14 +716,18 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       }
       detectedFormatsSet.add('cursor-rule');
       const scrubbed = scrubTextAndRecordSecrets(rel, vf.content, excludedSecrets).trim();
-      const ruleSlug = slugifyPath(rel.slice('.cursor/rules/'.length));
-      const targetRelPath = `.agent-os/instructions/rules/${ruleSlug}.md`;
+      const baseRuleSlug = slugifyPath(rel.slice('.cursor/rules/'.length));
+      const { slug: ruleSlug, targetRelPath } = disambiguateSlugForTarget(
+        baseRuleSlug,
+        rel,
+        (s) => `.agent-os/instructions/rules/${s}.md`,
+      );
       plannedMap.set(
         targetRelPath,
         `<!-- Migrated from ${rel} (autoExecuted=false, secrets excluded) -->\n\n${scrubbed}\n`,
       );
       artifacts.push({
-        id: `art_${slugifyPath(rel)}`,
+        id: allocateArtifactId(rel),
         format: 'cursor-rule',
         sourcePath: rel,
         targetRelPath,
@@ -844,9 +892,13 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
 
       if (!isCmd && !isAgent) {
         // REAL Agent OS local custom skill workflow (`agent-os/training/skills/<slug>/SKILL.md` + `metadata.json`, status='draft')!
-        const skillSlug = makeSkillSlug(rel);
+        const baseSkillSlug = makeSkillSlug(rel);
+        const { slug: skillSlug, targetRelPath: skillMdRel } = disambiguateSlugForTarget(
+          baseSkillSlug,
+          rel,
+          (s) => `agent-os/training/skills/${s}/SKILL.md`,
+        );
         const title = (firstHeading || `Imported Skill: ${basename(rel, ext)}`).slice(0, 120);
-        const skillMdRel = `agent-os/training/skills/${skillSlug}/SKILL.md`;
         const metaRel = `agent-os/training/skills/${skillSlug}/metadata.json`;
         const skillMd = [
           '---',
@@ -886,7 +938,7 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
         plannedMap.set(skillMdRel, skillMd);
         plannedMap.set(metaRel, metadataJson);
         artifacts.push({
-          id: `art_${slugifyPath(rel)}`,
+          id: allocateArtifactId(rel),
           format,
           sourcePath: rel,
           targetRelPath: skillMdRel,
@@ -901,15 +953,19 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
 
       if (isAgent) {
         // REAL Agent OS custom agent draft (`agent-os/training/agents/<slug>.md`, status: draft)
-        const agentSlug = makeSkillSlug(rel);
+        const baseAgentSlug = makeSkillSlug(rel);
+        const { slug: agentSlug, targetRelPath } = disambiguateSlugForTarget(
+          baseAgentSlug,
+          rel,
+          (s) => `agent-os/training/agents/${s}.md`,
+        );
         const title = (firstHeading || `Imported Agent: ${basename(rel, ext)}`).slice(0, 120);
-        const targetRelPath = `agent-os/training/agents/${agentSlug}.md`;
         plannedMap.set(
           targetRelPath,
           `---\nslug: ${agentSlug}\ntitle: ${JSON.stringify(title)}\nstatus: draft\norigin: imported\nsource: ${JSON.stringify(rel)}\nreview_required: true\nauto_executed: false\n---\n\n${scrubbed}\n`,
         );
         artifacts.push({
-          id: `art_${slugifyPath(rel)}`,
+          id: allocateArtifactId(rel),
           format,
           sourcePath: rel,
           targetRelPath,
@@ -923,14 +979,18 @@ export function buildHarnessMigrationPreviewFromFiles(input: {
       }
 
       // Custom command -> `.agent-os/commands/imported-<slug>.md` (disabled until explicitly reviewed!)
-      const cmdSlug = slugifyPath(rel);
-      const targetRelPath = `.agent-os/commands/imported-${cmdSlug}.md`;
+      const baseCmdSlug = slugifyPath(rel);
+      const { slug: cmdSlug, targetRelPath } = disambiguateSlugForTarget(
+        baseCmdSlug,
+        rel,
+        (s) => `.agent-os/commands/imported-${s}.md`,
+      );
       plannedMap.set(
         targetRelPath,
         `---\ncommand_id: ${cmdSlug}\nsource: ${JSON.stringify(rel)}\nenabled: false\nauto_executed: false\nreview_required: true\n---\n\n${scrubbed}\n`,
       );
       artifacts.push({
-        id: `art_${slugifyPath(rel)}`,
+        id: allocateArtifactId(rel),
         format,
         sourcePath: rel,
         targetRelPath,

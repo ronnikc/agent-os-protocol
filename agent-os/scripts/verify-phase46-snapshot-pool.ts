@@ -374,6 +374,45 @@ async function main(): Promise<void> {
       );
     });
 
+    await test('[CI-FIXTURE] Committed executable files preserve executable metadata & POSIX +x mode across build, fork, suspend & restore (C7)', () => {
+      const execRepo = join(tmpRoot, 'exec-repo');
+      mkdirSync(execRepo, { recursive: true });
+      writeFileSync(join(execRepo, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(execRepo, 'readme.txt'), 'hello\n', { mode: 0o644 });
+      writeFileSync(join(execRepo, 'release-notes.md'), 'dash\n');
+      writeFileSync(join(execRepo, 'release_notes.mdc'), 'underscore\n');
+      execFileSync('git', ['init', '-b', 'main'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.email', 'test@agent-os-protocol.local'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['add', '.'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['update-index', '--chmod=+x', 'run.sh'], { cwd: execRepo, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'add executable script'], { cwd: execRepo, stdio: 'pipe' });
+
+      const execPool = new GoldenSnapshotPool({ poolDir: join(tmpRoot, 'pool-exec') });
+      const snap = execPool.build({ sourceDir: execRepo });
+      assert.equal(snap.files['run.sh']?.executable, true, 'snapshot manifest MUST record committed 100755 executable flag');
+      assert.equal(snap.files['readme.txt']?.executable, false);
+
+      const fork = execPool.fork(snap.snapshotId, { ownerTag: 'exec-test' });
+      if (process.platform !== 'win32') {
+        assert.ok(Boolean(lstatSync(join(fork.forkDir, 'run.sh')).mode & 0o100), 'forked run.sh must keep POSIX +x');
+      }
+      writeFileSync(join(fork.forkDir, 'run.sh'), '#!/bin/sh\necho updated\nexit 0\n', { mode: 0o755 });
+      const diff = execPool.diffFork(fork.forkId);
+      assert.equal(diff.changes.find((c) => c.relPath === 'run.sh')?.executable, true);
+
+      const { manifest } = execPool.suspend(fork.forkId);
+      assert.equal(manifest.addedOrModified['run.sh']?.executable, true);
+
+      const restored = execPool.restore(fork.forkId);
+      if (process.platform !== 'win32') {
+        assert.ok(Boolean(lstatSync(join(restored.forkDir, 'run.sh')).mode & 0o100), 'restored run.sh must keep POSIX +x');
+      }
+      assert.equal(readFileSync(join(restored.forkDir, 'run.sh'), 'utf8'), '#!/bin/sh\necho updated\nexit 0\n');
+      execPool.cleanup(fork.forkId);
+    });
+
     await test('[NATIVE-CANDIDATE] Measured cold/warm snapshot pool timings (p50/p95)', () => {
       const bench = benchmarkSnapshotPool({
         sourceDir: repoDir,

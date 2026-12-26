@@ -24,8 +24,8 @@
  *   `activeBinding` state in `GrpoGymStore`.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import {
   createChatTargetSecurityEvaluator,
   redactSensitiveText,
@@ -39,6 +39,7 @@ import {
   ForgeError,
   GrpoGymStore,
   compileForgeDataset,
+  detectHeldOutPromptDisclosure,
   evaluateGrpoCheckpoint,
   executeGrpoGymRun,
   listActiveGrpoGymRunIds,
@@ -144,6 +145,7 @@ export function resolveLocalGrpoInferenceTarget(
   forgeService?: ForgeService,
   opts?: {
     checkpoint?: Pick<GrpoGymCheckpoint, 'forgeRunId' | 'adapterDigestSha256'>;
+    baseModelId?: string;
     overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend };
   },
 ): LocalGrpoInferenceTarget | null {
@@ -173,13 +175,17 @@ export function resolveLocalGrpoInferenceTarget(
           };
         }
       } else if (managed.length > 0) {
-        const first = managed[0]!;
-        return {
-          baseUrl: validateStrictLoopbackBaseUrl(first.baseUrl),
-          backend: 'llama-server',
-          source: 'forge-managed-server',
-          modelIdOverride: first.modelId,
-        };
+        const wanted = opts?.baseModelId?.trim();
+        const exactModel = wanted ? managed.find((s) => s.modelId === wanted) : undefined;
+        const chosen = exactModel ?? (!wanted ? managed[0] : undefined);
+        if (chosen) {
+          return {
+            baseUrl: validateStrictLoopbackBaseUrl(chosen.baseUrl),
+            backend: 'llama-server',
+            source: 'forge-managed-server',
+            modelIdOverride: chosen.modelId,
+          };
+        }
       }
     } catch {
       // ignore if managed server supervisor has no binary configured
@@ -327,30 +333,101 @@ async function invokeLocalLoopbackAdapterChat(
   };
 }
 
+const FORK_CONTEXT_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.agent-os', '.ssh', '.aws']);
+const FORK_CONTEXT_SENSITIVE_RE = /^(?:\.env(?:\..+)?|credentials\.json|secrets\.json|.*\.pem|.*\.key|.*\.p12|.*vault.*\.json)$/i;
+
+/**
+ * Collects a bounded, secret-redacted workspace snapshot from an isolated fork directory so
+ * rollouts genuinely reflect the isolated repository tree instead of sending file-blind prompts.
+ */
+function collectIsolatedForkContext(forkDir: string, maxFiles = 12, maxTotalChars = 10_000): { summary: string; fileCount: number; treeDigest: string } {
+  const absRoot = resolve(forkDir);
+  if (!existsSync(absRoot)) return { summary: '', fileCount: 0, treeDigest: sha256Hex('empty') };
+  const snippets: string[] = [];
+  const digestParts: string[] = [];
+  let totalChars = 0;
+
+  const walk = (dir: string): void => {
+    if (snippets.length >= maxFiles || totalChars >= maxTotalChars) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (snippets.length >= maxFiles || totalChars >= maxTotalChars) break;
+      const full = join(dir, ent.name);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (FORK_CONTEXT_SKIP_DIRS.has(ent.name)) continue;
+        walk(full);
+      } else if (st.isFile()) {
+        if (FORK_CONTEXT_SENSITIVE_RE.test(ent.name) || st.size > 64 * 1024) continue;
+        const rel = relative(absRoot, full).split(sep).join('/');
+        let buf: Buffer;
+        try {
+          buf = readFileSync(full);
+        } catch {
+          continue;
+        }
+        if (buf.subarray(0, 512).includes(0)) continue;
+        const redacted = redactSensitiveText(buf.toString('utf8')).text;
+        const remaining = maxTotalChars - totalChars;
+        const body = redacted.slice(0, Math.min(2_000, remaining));
+        totalChars += body.length;
+        digestParts.push(`${rel}:${sha256Hex(redacted)}`);
+        snippets.push(`--- FILE: ${rel} ---\n${body}`);
+      }
+    }
+  };
+  walk(absRoot);
+  return {
+    summary: snippets.join('\n\n'),
+    fileCount: snippets.length,
+    treeDigest: sha256Hex(digestParts.join('\n') || 'empty'),
+  };
+}
+
 /**
  * Production Desktop GRPO/QLoRA rollout executor wired into `agent-os-panel-server.ts`.
- * Calls the configured local loopback inference runtime inside each isolated snapshot fork
- * and scores every completion with `scoreGrpoCompletion` (never hardcoding `checksPassed: true`).
+ * Honors the per-request `baseModelId`, grounds each prompt in the isolated `forkDir` contents,
+ * calls the local loopback inference runtime, and scores every completion with `scoreGrpoCompletion`.
  */
 export function createProductionDesktopGrpoRolloutExecutor(
   forgeService?: ForgeService,
   opts?: { overrideEndpoint?: { baseUrl: string; backend?: LocalConstraintBackend }; baseModelId?: string },
 ): {
-  resolveTarget: () => LocalGrpoInferenceTarget | null;
+  resolveTarget: (baseModelId?: string) => LocalGrpoInferenceTarget | null;
   executeRollout: ExecuteGrpoGymInput['executeRollout'];
 } {
-  const resolveTarget = () =>
-    resolveLocalGrpoInferenceTarget(forgeService, { overrideEndpoint: opts?.overrideEndpoint });
+  const resolveTarget = (requestedModel?: string) =>
+    resolveLocalGrpoInferenceTarget(forgeService, {
+      baseModelId: requestedModel ?? opts?.baseModelId,
+      overrideEndpoint: opts?.overrideEndpoint,
+    });
 
   const executeRollout: ExecuteGrpoGymInput['executeRollout'] = async ({
     step,
     task,
     rolloutIndex,
+    forkDir,
     repoSha,
+    baseModelId,
     timeoutMs,
     signal,
   }) => {
-    const target = resolveTarget();
+    const selectedModel = (baseModelId?.trim() || opts?.baseModelId?.trim() || '').trim();
+    if (!selectedModel) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'baseModelId is required for local GRPO/QLoRA rollouts.', 400);
+    }
+    const target = resolveTarget(selectedModel);
     if (!target) {
       throw new ForgeError(
         'FORGE_ROLLOUT_EXECUTOR_UNAVAILABLE',
@@ -359,14 +436,18 @@ export function createProductionDesktopGrpoRolloutExecutor(
       );
     }
     const started = Date.now();
+    const forkCtx = collectIsolatedForkContext(forkDir);
+    const userPrompt = forkCtx.summary
+      ? `${task.prompt}\n\nIsolated fork workspace (${forkCtx.fileCount} file(s), tree=${forkCtx.treeDigest.slice(0, 12)}):\n${forkCtx.summary}`
+      : task.prompt;
     const res = await invokeLocalLoopbackAdapterChat(target, {
-      model: opts?.baseModelId || 'local-default',
+      model: selectedModel,
       messages: [
         {
           role: 'system',
-          content: `You are executing an isolated local GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, verifier=${task.verifierId}). Respond concisely with the final answer only.`,
+          content: `You are executing an isolated local GRPO rollout (step=${step}, rollout=${rolloutIndex}, repoSha=${repoSha.slice(0, 12)}, tree=${forkCtx.treeDigest.slice(0, 12)}, verifier=${task.verifierId}). Inspect the isolated fork files provided and respond concisely with the final answer only.`,
         },
-        { role: 'user', content: task.prompt },
+        { role: 'user', content: userPrompt },
       ],
       signal,
       timeoutMs,
@@ -462,7 +543,7 @@ export function createForgeServiceGrpoTrainerBridge(
 ): GrpoGymTrainerBridge {
   const activeForgeGrantsByRun = new Map<string, string>();
   return {
-    async trainAdapter({ runId, workspaceDir, recipe, baseModelId, steps, rollouts, tasks, signal, onForgeRunStarted }) {
+    async trainAdapter({ runId, workspaceDir, recipe, baseModelId, steps, rollouts, fullCompletionsByRolloutId, tasks, signal, onForgeRunStarted }) {
       const isGrpo = recipe === 'grpo-qlora';
       const passingRollouts = rollouts.filter((r) => r.passed);
       if (!isGrpo && passingRollouts.length === 0) {
@@ -499,7 +580,7 @@ export function createForgeServiceGrpoTrainerBridge(
           ? passingRollouts.map((r, idx) => ({
               sourceId: `grpo-gym:${runId}:${r.rolloutId}:${idx}`,
               prompt: tasks.find((t) => t.taskId === r.taskId)?.prompt ?? r.taskId,
-              chosen: r.completionPreview || `verified rollout ${r.rolloutId}`,
+              chosen: fullCompletionsByRolloutId?.[r.rolloutId] || r.completionPreview || `verified rollout ${r.rolloutId}`,
               split: 'train',
             }))
           : undefined,
@@ -585,7 +666,8 @@ export function createForgeServiceGrpoTrainerBridge(
                 driver: gpuEv.run?.hipVersion || gpuEv.run?.cudaVersion || 'none',
                 backend,
                 recipe,
-                qualifiedStatus: gpuEv.gpuRunVerified ? 'measured' : 'unverified',
+                // Never claim qualifiedStatus='measured' until OOM-recovery qualification is actually verified!
+                qualifiedStatus: 'unverified',
                 measuredSteps: terminalRun.evidence.steps,
                 checkpointReloadOk: terminalRun.evidence.reloadOk,
                 oomRecoveryOk: false,
@@ -636,7 +718,7 @@ export function createForgeServiceGrpoTrainerBridge(
       }
     },
 
-    async evaluateAdapter({ checkpoint, heldOutTasks, signal }) {
+    async evaluateAdapter({ checkpoint, heldOutTasks, trainingPrompts, signal }) {
       const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
       if (verifiedDigest !== checkpoint.adapterDigestSha256) {
         throw new ForgeError('FORGE_ARTIFACT_DIGEST_MISMATCH', 'Adapter bytes changed before evaluation.', 409);
@@ -663,13 +745,48 @@ export function createForgeServiceGrpoTrainerBridge(
         );
       }
 
+      const normalizedTrainPrompts = new Set(
+        (trainingPrompts ?? []).map((p) => p.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean),
+      );
+      let trainingOverlapDetected = false;
+      let answerDisclosureDetected = false;
       const caseResults: GrpoEvalCaseResult[] = [];
-      let passedCount = 0;
+      let basePassedCount = 0;
+      let candidatePassedCount = 0;
+      let validCaseCount = 0;
       let servedDigest: string | undefined;
       let anyFixtureRuntime = false;
 
       for (const task of heldOutTasks) {
-        const res = await invokeLocalLoopbackAdapterChat(target, {
+        const normPrompt = task.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+        if (normalizedTrainPrompts.has(normPrompt)) {
+          trainingOverlapDetected = true;
+        }
+        const disclosureReason = detectHeldOutPromptDisclosure(task);
+        if (disclosureReason) {
+          answerDisclosureDetected = true;
+        }
+
+        // 1. Measure the ACTUAL base model on this exact held-out case (no adapter header)!
+        const baseRes = await invokeLocalLoopbackAdapterChat(target, {
+          model: checkpoint.baseModelId,
+          messages: [
+            {
+              role: 'system',
+              content: `Held-out baseline evaluation for base model ${checkpoint.baseModelId} (verifier=${task.verifierId}). Return only the exact answer.`,
+            },
+            { role: 'user', content: task.prompt },
+          ],
+          signal,
+          timeoutMs: 20_000,
+        });
+        if (baseRes.fixtureRuntime) anyFixtureRuntime = true;
+        const baseScored = disclosureReason
+          ? { passed: false, reason: disclosureReason }
+          : scoreGrpoCompletion(task.verifierId, task.expectedAssertions, baseRes.content);
+
+        // 2. Measure the trained candidate adapter on the EXACT SAME held-out case!
+        const candRes = await invokeLocalLoopbackAdapterChat(target, {
           model: checkpoint.baseModelId,
           adapter: checkpoint,
           messages: [
@@ -682,29 +799,44 @@ export function createForgeServiceGrpoTrainerBridge(
           signal,
           timeoutMs: 20_000,
         });
-        if (res.servedAdapterDigest) servedDigest = res.servedAdapterDigest;
-        if (res.fixtureRuntime) anyFixtureRuntime = true;
-        const scored = scoreGrpoCompletion(task.verifierId, task.expectedAssertions, res.content);
-        if (scored.passed) passedCount += 1;
+        if (candRes.servedAdapterDigest) servedDigest = candRes.servedAdapterDigest;
+        if (candRes.fixtureRuntime) anyFixtureRuntime = true;
+
+        const candScored = disclosureReason
+          ? { passed: false, reason: disclosureReason }
+          : scoreGrpoCompletion(task.verifierId, task.expectedAssertions, candRes.content);
+
+        if (!disclosureReason) {
+          validCaseCount += 1;
+          if (baseScored.passed) basePassedCount += 1;
+          if (candScored.passed) candidatePassedCount += 1;
+        }
         caseResults.push({
           taskId: task.taskId,
           verifierId: task.verifierId,
-          passed: scored.passed,
-          responseDigestSha256: sha256Hex(res.content),
-          durationMs: res.durationMs,
-          reason: scored.reason,
+          passed: candScored.passed,
+          responseDigestSha256: sha256Hex(candRes.content),
+          durationMs: candRes.durationMs,
+          reason: candScored.reason,
         });
       }
 
-      const candidateScore = Number((passedCount / heldOutTasks.length).toFixed(4));
-      const baselineScore = Math.max(0.01, Number(checkpoint.baselineScore.toFixed(4)));
-      const passed = hasValidLoRa && checkpoint.checkpointReloadVerified && candidateScore >= baselineScore;
+      const candidateScore = Number((candidatePassedCount / heldOutTasks.length).toFixed(4));
+      const measuredBaselineScore = Number((basePassedCount / heldOutTasks.length).toFixed(4));
+      const passed =
+        hasValidLoRa &&
+        checkpoint.checkpointReloadVerified &&
+        !answerDisclosureDetected &&
+        !trainingOverlapDetected &&
+        validCaseCount > 0 &&
+        candidatePassedCount > 0 &&
+        candidateScore >= measuredBaselineScore;
       const evidenceOrigin =
         checkpoint.workerKind === 'uv' && !anyFixtureRuntime ? 'worker-evaluated' : 'deterministic-test-worker';
 
       return {
-        suiteId: `forge-heldout-${checkpoint.recipe}`,
-        baselineScore,
+        suiteId: `forge-heldout-${checkpoint.recipe}/v1`,
+        baselineScore: measuredBaselineScore,
         candidateScore,
         evaluatedCases: heldOutTasks.length,
         passed,
@@ -712,7 +844,9 @@ export function createForgeServiceGrpoTrainerBridge(
         runtimeEndpoint: target.baseUrl,
         servedAdapterDigestSha256: servedDigest ?? verifiedDigest,
         caseResults,
-        notes: `Executed ${passedCount}/${heldOutTasks.length} held-out cases on ${target.baseUrl} against adapter ${checkpoint.checkpointId} (digest=${verifiedDigest.slice(0, 12)}, PEFT r=${String(cfg.r)}, origin=${evidenceOrigin}).`,
+        trainingOverlapDetected,
+        answerDisclosureDetected,
+        notes: `Measured base (${basePassedCount}/${heldOutTasks.length}=${measuredBaselineScore.toFixed(2)}) vs adapter ${checkpoint.checkpointId} (${candidatePassedCount}/${heldOutTasks.length}=${candidateScore.toFixed(2)}) on ${target.baseUrl} (digest=${verifiedDigest.slice(0, 12)}, PEFT r=${String(cfg.r)}, disclosure=${answerDisclosureDetected}, overlap=${trainingOverlapDetected}, origin=${evidenceOrigin}).`,
       };
     },
 
@@ -827,6 +961,46 @@ export function createForgeServiceGrpoTrainerBridge(
         verifiedAt: new Date().toISOString(),
         evidenceClass,
       };
+    },
+
+    async restoreRuntimeAdapter({ checkpoint, actor }) {
+      const target = resolveLocalGrpoInferenceTarget(forgeService, {
+        checkpoint,
+        overrideEndpoint: opts?.overrideEndpoint,
+      });
+      if (!target) return false;
+      if (target.source === 'forge-managed-server') return true;
+      try {
+        const verifiedDigest = await verifyAdapterArtifactOnDisk(checkpoint.artifactDir);
+        if (verifiedDigest !== checkpoint.adapterDigestSha256) return false;
+        const modelRef = `${checkpoint.baseModelId}+${checkpoint.checkpointId}@${verifiedDigest.slice(0, 12)}`;
+        const actRes = await fetch(`${target.baseUrl}/v1/adapters/activate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            checkpointId: checkpoint.checkpointId,
+            generation: checkpoint.generation,
+            forgeRunId: checkpoint.forgeRunId,
+            baseModelId: checkpoint.baseModelId,
+            artifactDir: checkpoint.artifactDir,
+            adapterDigestSha256: verifiedDigest,
+            modelRef,
+            actor: actor ?? 'desktop-operator',
+            recovery: true,
+          }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!actRes.ok) return false;
+        const actJson = (await actRes.json().catch(() => ({}))) as Record<string, unknown>;
+        return (
+          actJson.ok === true &&
+          actJson.checkpointId === checkpoint.checkpointId &&
+          actJson.adapterDigestSha256 === verifiedDigest
+        );
+      } catch {
+        return false;
+      }
     },
   };
 }
@@ -1263,7 +1437,20 @@ export async function handleDesktopGrpoGymRoutes(
       }
       const heldOutTasks: GrpoGymTaskSpec[] = Array.isArray(body.heldOutTasks) && body.heldOutTasks.length > 0
         ? (body.heldOutTasks as GrpoGymTaskSpec[])
-        : [{ taskId: 'heldout-default', prompt: 'Respond with PASS to verify held-out accuracy.', verifierId: 'exact-answer', expectedAssertions: ['PASS'] }];
+        : [
+            {
+              taskId: 'heldout-arith-1',
+              prompt: 'Compute 19 + 23 and output only the integer result.',
+              verifierId: 'exact-answer',
+              expectedAssertions: ['42'],
+            },
+            {
+              taskId: 'heldout-json-2',
+              prompt: 'Return a JSON object containing integer field "count" equal to 3 and string field "status" equal to "ok".',
+              verifierId: 'json-schema',
+              expectedAssertions: ['{"type":"object","required":["count","status"],"properties":{"count":{"type":"integer","minimum":1},"status":{"type":"string"}}}'],
+            },
+          ];
       const evaluated = await evaluateGrpoCheckpoint({
         store,
         checkpointId: evalMatch.checkpointId,

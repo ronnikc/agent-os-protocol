@@ -896,6 +896,172 @@ async function main(): Promise<void> {
       }
     });
 
+    await test('[CI-FIXTURE] C5/C6/C7 independent regressions: failed/0-0 tests never recommended, test-report fork isolation, 17-run snapshot reuse & local full-harness tools', async () => {
+      const regRepo = join(tmpRoot, 'reg-c567-repo');
+      const regSha = createFixtureRepo(regRepo);
+      const regPool = new GoldenSnapshotPool({ poolDir: join(tmpRoot, 'reg-c567-pool') });
+      const regStore = new ShootoutArenaStore(join(tmpRoot, 'reg-c567-store.json'));
+      const baseInput = {
+        store: regStore,
+        pool: regPool,
+        sourceWorkspaceDir: regRepo,
+        expectedRepoSha: regSha,
+        title: 'C5/C6/C7 regression',
+        prompt: 'Fix calc',
+        repositoryVisibility: 'synthetic' as const,
+        contenders: [
+          { contenderId: 'alpha', label: 'alpha', provider: 'local-ollama' as const, model: 'alpha', executionMode: 'model-only' as const, billingMode: 'local-free' as const },
+          { contenderId: 'beta', label: 'beta', provider: 'local-ollama' as const, model: 'beta', executionMode: 'model-only' as const, billingMode: 'local-free' as const },
+        ],
+        consent: { paidUsageApproved: false, maxTotalBudgetUsd: 0, externalCodeSharingApproved: false, localOnly: true },
+        executeContender: async ({ forkDir, contender }: any) => {
+          writeFileSync(join(forkDir, 'src', 'calc.mjs'), `export const who = "${contender.label}";\n`);
+          return { summary: 'edit' };
+        },
+        runSecurityCheck: async () => ({ status: 'passed' as const, totalCases: 1, failedCases: 0, note: 'ok' }),
+      };
+
+      // C5: 0/1 failing tests, 0/0 untested patches, mixed pass/fail & nonzero exit -> NO winner, NOT adoptable!
+      for (const acc of [
+        { exitCode: 1, passedCount: 0, totalCount: 1, durationMs: 1, summary: 'failed 0/1' },
+        { exitCode: 0, passedCount: 0, totalCount: 0, durationMs: 1, summary: 'untested 0/0' },
+        { exitCode: 0, passedCount: 1, totalCount: 2, durationMs: 1, summary: 'mixed 1/2' },
+        { exitCode: 1, passedCount: 1, totalCount: 1, durationMs: 1, summary: 'nonzero exit' },
+      ]) {
+        const res = await executeShootoutArena({ ...baseInput, runAcceptanceTests: async () => acc });
+        assert.equal(res.recommendedContenderId, null, `expected no winner for ${acc.summary}`);
+        assert.ok(res.contenders.every((c) => c.adoptable === false && c.diff.patchDigestSha256 === null));
+      }
+
+      // C6: acceptance test writing test-report.txt MUST NOT alter retained fork digest!
+      const withReport = await executeShootoutArena({
+        ...baseInput,
+        runAcceptanceTests: async ({ forkDir }) => {
+          writeFileSync(join(forkDir, 'test-report.txt'), 'generated during test');
+          return { exitCode: 0, passedCount: 1, totalCount: 1, durationMs: 1, summary: 'passed 1/1' };
+        },
+      });
+      assert.ok(withReport.recommendedContenderId);
+      const card = withReport.contenders[0]!;
+      assert.equal(card.adoptable, true);
+      assert.equal(card.suspendedForReview, true);
+      regPool.restore(card.forkId);
+      const liveDiff = regPool.diffFork(card.forkId);
+      assert.equal(liveDiff.patchDigestSha256, card.diff.patchDigestSha256, 'test-generated report MUST NOT pollute retained review fork');
+      assert.deepEqual(liveDiff.changes.map((c) => c.relPath), ['src/calc.mjs']);
+      regPool.cleanup(card.forkId);
+
+      // C7: 17 repeated comparisons against unchanged commit reuse ONE immutable snapshot (zero ceiling failure!)
+      const reusePool = new GoldenSnapshotPool({ poolDir: join(tmpRoot, 'reg-c7-reuse-pool') });
+      for (let i = 0; i < 17; i++) {
+        await executeShootoutArena({
+          ...baseInput,
+          pool: reusePool,
+          executeContender: async () => ({ unavailable: true, summary: 'unconfigured' }),
+          runAcceptanceTests: async () => ({ exitCode: 1, passedCount: 0, totalCount: 1, durationMs: 1, summary: 'none' }),
+        });
+      }
+      assert.equal(reusePool.listSnapshots().length, 1, '17 comparisons on unchanged commit MUST reuse 1 snapshot');
+
+      // C6: local full-harness sends OpenAI tools + workspace file context, and declines when endpoint rejects tools
+      const { createProductionDesktopContenderExecutor } = await import('./panel-routes/shootout-routes.js');
+      const prevFetch = globalThis.fetch;
+      const prevUrl = process.env.OLLAMA_BASE_URL;
+      const sentBodies: any[] = [];
+      let rejectTools = false;
+      try {
+        process.env.OLLAMA_BASE_URL = 'http://127.0.0.1:51991';
+        globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+          const parsed = JSON.parse(String(init?.body ?? '{}'));
+          sentBodies.push(parsed);
+          if (rejectTools) {
+            return new Response('tools parameter not supported by model', { status: 400 });
+          }
+          return Response.json({ choices: [{ message: { role: 'assistant', content: 'Summary complete' }, finish_reason: 'stop' }] });
+        }) as typeof fetch;
+        const execLocal = createProductionDesktopContenderExecutor();
+        const fDir = join(tmpRoot, 'c6-local-harness');
+        mkdirSync(fDir, { recursive: true });
+        writeFileSync(join(fDir, 'note.txt'), 'FIRST_VERSION_TOKEN\n');
+        await execLocal({ forkDir: fDir, forkId: 'f1', repoSha: regSha, prompt: 'Inspect note.txt', contender: { ...baseInput.contenders[0]!, executionMode: 'full-harness' } });
+        writeFileSync(join(fDir, 'note.txt'), 'SECOND_VERSION_TOKEN\n');
+        await execLocal({ forkDir: fDir, forkId: 'f2', repoSha: regSha, prompt: 'Inspect note.txt', contender: { ...baseInput.contenders[0]!, executionMode: 'full-harness' } });
+        assert.ok(sentBodies[0].tools?.length >= 4, 'local full-harness MUST supply repository tools');
+        assert.ok(JSON.stringify(sentBodies[0]).includes('FIRST_VERSION_TOKEN'));
+        assert.ok(JSON.stringify(sentBodies[1]).includes('SECOND_VERSION_TOKEN'));
+        assert.notEqual(JSON.stringify(sentBodies[0]), JSON.stringify(sentBodies[1]));
+
+        rejectTools = true;
+        const declined = await execLocal({ forkDir: fDir, forkId: 'f3', repoSha: regSha, prompt: 'Inspect', contender: { ...baseInput.contenders[0]!, executionMode: 'full-harness' } });
+        assert.equal(declined.unavailable, true, 'local full-harness MUST decline cleanly when endpoint rejects tools');
+      } finally {
+        globalThis.fetch = prevFetch;
+        if (prevUrl === undefined) delete process.env.OLLAMA_BASE_URL;
+        else process.env.OLLAMA_BASE_URL = prevUrl;
+      }
+
+      // C5 Hosted: 0/0 untested Hosted patch is NOT adoptable and NOT recommended!
+      const hDb = join(tmpRoot, 'hosted-c5.db');
+      const hStore = new SqliteLobbyStore(hDb);
+      const nowIso = new Date().toISOString();
+      const hLobby = await hStore.createLobby({
+        lobby_id: 'lob-c5',
+        org_id: 'org-c5',
+        name: 'C5 Lobby',
+        visibility: 'public',
+        connected_agent_ids: [],
+        message_seq: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+        created_by: 'owner-c5',
+        status: 'active',
+      });
+      await hStore.addMember({ id: 'c5m1', lobby_id: 'lob-c5', identity_ref: 'owner-c5', role: 'owner', status: 'active' });
+      try {
+        let outPayload: any = null;
+        await handleHostedShootoutRoutes({
+          path: '/api/v1/agent-lobby/lobbies/lob-c5/shootout/runs',
+          req: { method: 'POST' } as IncomingMessage,
+          store: hStore,
+          scopedLobby: hLobby,
+          isVerifiedPlatformAdminReq: false,
+          verifiedAdminIdentity: null,
+          sessionIdentity: () => 'owner-c5',
+          isLobbyManager: async () => true,
+          readBody: async () => ({
+            title: 'Hosted 0/0 test',
+            prompt: 'Fix',
+            repoSha: regSha,
+            contenders: [
+              { contenderId: 'h1', label: 'h1', provider: 'openai', model: 'gpt-4.1', executionMode: 'model-only' },
+              { contenderId: 'h2', label: 'h2', provider: 'anthropic', model: 'claude-sonnet', executionMode: 'model-only' },
+            ],
+            consent: { paidUsageApproved: true, maxTotalBudgetUsd: 1, externalCodeSharingApproved: true },
+          }),
+          json: (d) => {
+            outPayload = d;
+          },
+          executeHostedContender: async () => ({
+            status: 'completed',
+            passedCount: 0,
+            totalCount: 0,
+            exitCode: 0,
+            elapsedMs: 12,
+            summary: 'Patch only, zero tests ran',
+            costStatus: 'unavailable',
+            costAmountUsd: null,
+            linesAdded: 1,
+            linesRemoved: 0,
+            patchFiles: [{ path: 'src/calc.mjs', content: 'export const x = 1;\n' }],
+          }),
+        });
+        assert.equal(outPayload.run.recommendedContenderId, null, 'Hosted 0/0 untested patch MUST NOT be recommended');
+        assert.ok(outPayload.run.contenders.every((c: any) => c.adoptable === false && c.patchDigestSha256 === null));
+      } finally {
+        hStore.close();
+      }
+    });
+
     console.log(`\nverify-phase46-shootout-arena: ${passed} passed, 0 failed ✓`);
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });

@@ -605,6 +605,119 @@ async function main(): Promise<void> {
         await liveSrv.close();
       }
     });
+
+    await check('[CI-FIXTURE] C8 independent regressions: colliding rules preserved, full 41-line diff preview, Hosted size rejection & CLI --on-conflict hint', async () => {
+      const { execFileSync } = await import('node:child_process');
+      // 1. Colliding Cursor rules (`release-notes.md` & `release_notes.mdc`) MUST both be preserved!
+      const colDir = join(tmp, 'c8-collide');
+      mkdirSync(join(colDir, '.cursor', 'rules'), { recursive: true });
+      writeFileSync(join(colDir, '.cursor', 'rules', 'release-notes.md'), 'First rule body\n');
+      writeFileSync(join(colDir, '.cursor', 'rules', 'release_notes.mdc'), 'Second rule body\n');
+      const colPrev = previewHarnessMigration(colDir);
+      const cursorArts = colPrev.artifacts.filter((a) => a.format === 'cursor-rule');
+      assert.equal(cursorArts.length, 2);
+      assert.notEqual(cursorArts[0]!.targetRelPath, cursorArts[1]!.targetRelPath, 'colliding rules must map to distinct targets');
+      const colApplied = applyHarnessMigration({
+        sourceDir: colDir,
+        actor: 'c8-test',
+        explicitApproval: true,
+        approvedPreviewDigestSha256: colPrev.previewDigestSha256,
+      });
+      const ruleTexts = colApplied.writtenFiles
+        .filter((p) => p.includes('/rules/'))
+        .map((p) => readFileSync(join(colDir, p), 'utf8'))
+        .join('\n');
+      assert.ok(ruleTexts.includes('First rule body') && ruleTexts.includes('Second rule body'));
+      assert.ok(colApplied.backupId);
+      rollbackHarnessMigration({ sourceDir: colDir, actor: 'c8-test', backupId: colApplied.backupId! });
+      assert.ok(colApplied.writtenFiles.every((p) => !existsSync(join(colDir, p))));
+
+      // 2. 41-line instruction file shows final line in BOTH addition and replacement diffPreview
+      const longDir = join(tmp, 'c8-long');
+      mkdirSync(longDir, { recursive: true });
+      const base40 = Array.from({ length: 40 }, (_, i) => `Instruction ${i + 1}`).join('\n');
+      writeFileSync(join(longDir, 'AGENTS.md'), `${base40}\nFinal important revision`);
+      const longPrev = previewHarnessMigration(longDir);
+      const instrAdd = longPrev.plannedFiles.find((f) => f.targetRelPath.endsWith('imported-instructions.md'));
+      assert.ok(instrAdd?.diffPreview.includes('Final important revision'), 'addition diffPreview MUST include final line');
+
+      applyHarnessMigration({
+        sourceDir: longDir,
+        actor: 'c8-test',
+        explicitApproval: true,
+        approvedPreviewDigestSha256: longPrev.previewDigestSha256,
+      });
+      writeFileSync(join(longDir, 'AGENTS.md'), `${base40}\nUpdated line 41 instruction`);
+      const repPrev = previewHarnessMigration(longDir, { conflictPolicy: 'backup-and-overwrite' });
+      const instrRep = repPrev.plannedFiles.find((f) => f.targetRelPath.endsWith('imported-instructions.md'));
+      assert.ok(instrRep?.diffPreview.includes('Updated line 41 instruction'), 'replacement diffPreview MUST include changed final line');
+
+      // 3. CLI default preview prints full diff AND includes `--on-conflict <policy>` in apply command!
+      const cliOut = execFileSync(
+        process.execPath,
+        ['--import', 'tsx', join(process.cwd(), 'agent-os', 'scripts', 'migrate-cli.ts'), longDir, '--on-conflict', 'backup-and-overwrite'],
+        { encoding: 'utf8', windowsHide: true },
+      );
+      assert.ok(cliOut.includes('Updated line 41 instruction'), 'CLI preview must display the effective diff');
+      assert.ok(cliOut.includes('--on-conflict backup-and-overwrite'), 'CLI apply hint must preserve selected conflict policy');
+
+      // 4. Hosted oversized artifact explicitly flagged in preview & refused 422 on apply (zero silent truncation!)
+      const ovDb = join(tmp, 'c8-hosted-oversized.sqlite');
+      const ovStore = new SqliteLobbyStore(ovDb);
+      const nowIso = new Date().toISOString();
+      const ovLobby = await ovStore.createLobby({
+        lobby_id: 'lob_c8_ov',
+        org_id: 'org_c8_ov',
+        name: 'Oversized Lobby',
+        visibility: 'private',
+        connected_agent_ids: [],
+        message_seq: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+        created_by: 'owner-c8',
+        status: 'active',
+      });
+      await ovStore.addMember({ id: 'c8m1', lobby_id: 'lob_c8_ov', identity_ref: 'owner-c8', role: 'owner', status: 'active' });
+      try {
+        const bigSha = 'e'.repeat(40);
+        const hugeAgent = '# Huge Agent\n' + 'X'.repeat(9_000);
+        const callOv = async (actionPath: string, body: Record<string, unknown>) => {
+          let res = { status: 0, body: null as any };
+          await handleHostedMigrateRoutes({
+            path: `/api/v1/agent-lobby/lobbies/lob_c8_ov/migrate/${actionPath}`,
+            req: { method: 'POST' } as any,
+            store: ovStore,
+            scopedLobby: ovLobby,
+            isVerifiedPlatformAdminReq: false,
+            verifiedAdminIdentity: null,
+            sessionIdentity: () => 'owner-c8',
+            isLobbyManager: async () => true,
+            readBody: async () => body,
+            json: (d, s = 200) => {
+              res = { status: s, body: d };
+            },
+            resolveAuthorizedRepoSnapshot: async () => ({
+              repoFullName: 'org/huge-repo',
+              revisionSha: bigSha,
+              files: [{ relPath: '.claude/agents/huge.md', content: hugeAgent }],
+            }),
+          });
+          return res;
+        };
+        const ovPrev = await callOv('preview', {});
+        assert.equal(ovPrev.status, 200);
+        assert.equal(ovPrev.body.oversizedItems.length, 1);
+        const ovApply = await callOv('apply', {
+          explicitApproval: true,
+          approvedPreviewDigestSha256: ovPrev.body.preview.previewDigestSha256,
+          sourceRevisionSha: bigSha,
+        });
+        assert.equal(ovApply.status, 422);
+        assert.equal(ovApply.body.code, 'MIGRATE_ARTIFACT_TOO_LARGE');
+      } finally {
+        ovStore.close();
+      }
+    });
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

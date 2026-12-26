@@ -1654,8 +1654,8 @@ export async function initHostedRolePanelShell(readSession) {
       const contenderObj = (runObj?.contenders || []).find((c) => c.contenderId === contenderId);
       const patchFiles = Array.isArray(contenderObj?.patchFiles) ? contenderObj.patchFiles : [];
       const diffHtml = patchFiles.length
-        ? `<details open><summary>Review Patch Files (${esc(String(patchFiles.length))})</summary>${patchFiles
-            .map((pf) => `<div class="p39-card"><strong class="p39-mono">${esc(pf.path)}</strong><pre class="p39-mono">${esc(String(pf.content || '').slice(0, 1400))}</pre></div>`)
+        ? `<details open><summary>Review Complete Patch Files (${esc(String(patchFiles.length))})</summary>${patchFiles
+            .map((pf) => `<div class="p39-card"><strong class="p39-mono">${esc(pf.path)}</strong><pre class="p39-mono" style="max-height:24rem;overflow:auto">${esc(String(pf.content || ''))}</pre></div>`)
             .join('')}</details>`
         : '<p class="p39-mono">No inline file preview attached.</p>';
       const dialog = document.createElement('dialog');
@@ -1774,16 +1774,20 @@ export async function initHostedRolePanelShell(readSession) {
           latestPreview = res;
           const p = res.preview;
           const artifacts = Array.isArray(p.artifacts) ? p.artifacts : [];
+          const plannedFiles = Array.isArray(p.plannedFiles) ? p.plannedFiles : [];
           const mcps = Array.isArray(p.mcpServers) ? p.mcpServers : [];
           const secrets = Array.isArray(p.excludedSecrets) ? p.excludedSecrets : [];
           const conflicts = Array.isArray(res.hostedConflicts) ? res.hostedConflicts : [];
+          const oversized = Array.isArray(res.oversizedItems) ? res.oversizedItems : [];
           previewBox.innerHTML = `<p class="p39-mono"><strong>${esc(res.sourceRepo)}@${esc(String(res.sourceRevisionSha || '').slice(0, 12))}</strong> · Digest: ${esc(String(p.previewDigestSha256 || '').slice(0, 16))}…</p>
-            <p class="p39-mono">Formats: ${esc((p.detectedFormats || []).join(', ') || 'none')} · Artifacts: ${esc(String(artifacts.length))} · MCP (disabled): ${esc(String(mcps.length))} · Conflicts: ${esc(String(conflicts.length))} · Secrets excluded: ${esc(String(secrets.length))}</p>
+            <p class="p39-mono">Formats: ${esc((p.detectedFormats || []).join(', ') || 'none')} · Artifacts: ${esc(String(artifacts.length))} · MCP (disabled): ${esc(String(mcps.length))} · Conflicts: ${esc(String(conflicts.length))} · Oversized: ${esc(String(oversized.length))} · Secrets excluded: ${esc(String(secrets.length))}</p>
+            ${oversized.length ? `<div class="p39-card" role="alert"><strong class="p39-mono">Size Rejection (${esc(String(oversized.length))} artifact(s) exceed Hosted limits — apply blocked to avoid silent truncation)</strong><ul class="p39-mono">${oversized.map((o) => `<li>${esc(o.sourcePath)} (${esc(o.format)}): ${esc(String(o.actualChars))} chars &gt; max ${esc(String(o.maxChars))} chars</li>`).join('')}</ul></div>` : ''}
             ${artifacts.length ? `<details open><summary>Planned Imports (${esc(String(artifacts.length))})</summary><ul class="p39-mono">${artifacts.map((a) => `<li>[${esc(a.format)}] ${esc(a.sourcePath)} → ${esc(a.title)}</li>`).join('')}</ul></details>` : ''}
+            ${plannedFiles.length ? `<details open><summary>Complete Planned File Diffs (${esc(String(plannedFiles.length))})</summary>${plannedFiles.map((pf) => `<div class="p39-card"><strong class="p39-mono">[${esc(pf.kind)}] ${esc(pf.targetRelPath)}</strong>${pf.diffPreview ? `<pre class="p39-mono" style="max-height:20rem;overflow:auto">${esc(pf.diffPreview)}</pre>` : ''}</div>`).join('')}</details>` : ''}
             ${mcps.length ? `<details><summary>Disabled MCP Servers (${esc(String(mcps.length))})</summary><ul class="p39-mono">${mcps.map((s) => `<li>${esc(s.name)} (${esc(s.transport)}, env=${esc((s.requiredEnvVarNames || []).join(',') || 'none')})</li>`).join('')}</ul></details>` : ''}
             ${secrets.length ? `<details><summary>Excluded Secret Locations (${esc(String(secrets.length))})</summary><ul class="p39-mono">${secrets.map((s) => `<li>${esc(s.sourcePath)} (${esc(s.fieldOrLine)}): ${esc(s.reason)}</li>`).join('')}</ul></details>` : ''}`;
           previewBox.hidden = false;
-          if (artifacts.length > 0 || mcps.length > 0) {
+          if ((artifacts.length > 0 || mcps.length > 0) && oversized.length === 0) {
             if (approveWrap) approveWrap.hidden = false;
             if (readonlyNote) readonlyNote.hidden = false;
           }

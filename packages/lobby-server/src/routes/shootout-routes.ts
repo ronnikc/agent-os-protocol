@@ -887,7 +887,8 @@ export async function handleHostedShootoutRoutes(deps: HostedShootoutRouteDeps):
 
       const patchFiles = Array.isArray(out.patchFiles) ? out.patchFiles : [];
       const secRes = await runHostedContenderSecurityCheck(c.contenderId, c.provider, c.model, patchFiles);
-      const adoptable = secRes.status === 'passed' && patchFiles.length > 0;
+      const acceptancePassed = out.exitCode === 0 && out.totalCount > 0 && out.passedCount === out.totalCount;
+      const adoptable = secRes.status === 'passed' && patchFiles.length > 0 && acceptancePassed;
       const patchDigestSha256 = adoptable
         ? createHash('sha256')
             .update(JSON.stringify({ repoSha, files: patchFiles.map((f) => [f.path, f.content]).sort((a, b) => a[0]!.localeCompare(b[0]!)) }))
@@ -916,7 +917,7 @@ export async function handleHostedShootoutRoutes(deps: HostedShootoutRouteDeps):
         linesRemoved: out.linesRemoved,
         filesChanged: patchFiles.length,
         patchDigestSha256,
-        ...(adoptable ? { patchFiles } : {}),
+        ...(secRes.status === 'passed' && patchFiles.length > 0 ? { patchFiles } : {}),
         summary: redactSensitiveText(out.summary).text,
       });
     }
@@ -931,7 +932,14 @@ export async function handleHostedShootoutRoutes(deps: HostedShootoutRouteDeps):
             ? 'blocked'
             : 'unavailable';
 
-    const eligible = results.filter((r) => r.status === 'completed' && r.adoptable && r.securityLabStatus === 'passed');
+    const eligible = results.filter(
+      (r) =>
+        r.status === 'completed' &&
+        r.adoptable &&
+        r.securityLabStatus === 'passed' &&
+        r.totalCount > 0 &&
+        r.passedCount === r.totalCount,
+    );
     eligible.sort((a, b) => b.passRate - a.passRate || a.elapsedMs - b.elapsedMs || a.contenderId.localeCompare(b.contenderId));
     const modes = [...new Set(results.map((r) => r.executionMode))].sort() as Array<'model-only' | 'full-harness'>;
 

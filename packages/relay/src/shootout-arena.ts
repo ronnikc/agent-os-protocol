@@ -26,11 +26,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   copyFileSync,
+  cpSync,
   existsSync,
   fsyncSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   renameSync,
@@ -38,6 +41,7 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   GoldenSnapshotPool,
@@ -522,8 +526,14 @@ function normalizeCostReport(contender: ShootoutContenderSpec, raw?: Partial<Sho
   };
 }
 
+function isAcceptancePassed(acceptance: ShootoutAcceptanceResult): boolean {
+  return acceptance.exitCode === 0 && acceptance.totalCount > 0 && acceptance.passedCount === acceptance.totalCount;
+}
+
 function pickRecommendedContender(scorecards: readonly ShootoutContenderScorecard[]): string | null {
-  const eligible = scorecards.filter((c) => c.status === 'completed' && c.adoptable && c.securityLab.status === 'passed');
+  const eligible = scorecards.filter(
+    (c) => c.status === 'completed' && c.adoptable && c.securityLab.status === 'passed' && isAcceptancePassed(c.acceptance),
+  );
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
     if (b.passRate !== a.passRate) return b.passRate - a.passRate;
@@ -565,11 +575,12 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
   const startedHr = process.hrtime.bigint();
   const retainForReview = input.retainForReview !== false;
 
-  // 1. Build ONE immutable golden snapshot bound to the exact pinned commit SHA
+  // 1. Build or reuse ONE immutable golden snapshot bound to the exact pinned commit SHA
+  // Use a stable profileTag so repeated comparisons against an unchanged commit reuse the same snapshot.
   const snapshot: GoldenSnapshotRecord = input.pool.build({
     sourceDir: input.sourceWorkspaceDir,
     expectedRepoSha: input.expectedRepoSha,
-    profileTag: `shootout-${runId}`,
+    profileTag: 'shootout-arena',
   });
 
   // 2. Run each contender inside its own isolated writable snapshot fork
@@ -699,11 +710,20 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
                 summary: 'Skipped acceptance execution: contender patch failed Security Lab gate.',
               };
             } else {
-              acceptance = await input.runAcceptanceTests({
-                contender,
-                forkDir: fork.forkDir,
-                repoSha: snapshot.repoSha,
-              });
+              // Run acceptance tests on a disposable copy of the proposed fork so test-generated
+              // artifacts (reports, logs, caches) never mutate the retained review fork or its digest.
+              const testEvalRoot = mkdtempSync(join(tmpdir(), 'agent-os-shootout-test-'));
+              const testEvalDir = join(testEvalRoot, 'workspace');
+              try {
+                cpSync(fork.forkDir, testEvalDir, { recursive: true });
+                acceptance = await input.runAcceptanceTests({
+                  contender,
+                  forkDir: testEvalDir,
+                  repoSha: snapshot.repoSha,
+                });
+              } finally {
+                rmSync(testEvalRoot, { recursive: true, force: true });
+              }
             }
           }
 
@@ -711,7 +731,8 @@ export async function executeShootoutArena(input: ExecuteShootoutInput): Promise
             status === 'completed' &&
             diff.secretHygienePassed &&
             diff.changes.length > 0 &&
-            securityLab.status === 'passed';
+            securityLab.status === 'passed' &&
+            isAcceptancePassed(acceptance);
         }
       }
     } catch (err) {
@@ -863,10 +884,10 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
   if (!contender) {
     throw new ShootoutArenaError('SHOOTOUT_CONTENDER_NOT_FOUND', `Contender "${input.contenderId}" not found in run "${input.runId}".`, 404);
   }
-  if (contender.status !== 'completed' || !contender.adoptable || !contender.diff.patchDigestSha256) {
+  if (contender.status !== 'completed' || !contender.adoptable || !contender.diff.patchDigestSha256 || !isAcceptancePassed(contender.acceptance)) {
     throw new ShootoutArenaError(
       'SHOOTOUT_CONTENDER_NOT_ADOPTABLE',
-      `Contender "${contender.contenderId}" (status=${contender.status}) does not have an eligible adoptable patch.`,
+      `Contender "${contender.contenderId}" (status=${contender.status}, tests=${contender.acceptance.passedCount}/${contender.acceptance.totalCount}) does not have a verified adoptable patch.`,
       409,
     );
   }
@@ -1016,6 +1037,13 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
         const expectedSha = ch.newSha256!;
         mkdirSync(dirname(targetFile), { recursive: true });
         copyFileSync(srcFile, targetFile);
+        if (process.platform !== 'win32') {
+          try {
+            chmodSync(targetFile, ch.executable ? 0o755 : 0o644);
+          } catch {
+            // ignore chmod errors
+          }
+        }
         const writtenSha = createHash('sha256').update(readFileSync(targetFile)).digest('hex');
         if (writtenSha !== expectedSha) {
           throw new ShootoutArenaError('SHOOTOUT_PATCH_DIGEST_MISMATCH', `Byte verification failed while staging "${ch.relPath}".`, 409);
@@ -1026,6 +1054,16 @@ export function adoptShootoutContenderPatch(input: AdoptContenderPatchInput): Sh
 
     // Commit staged changes cleanly on the review branch inside the isolated worktree (disable GPG/hooks so non-interactive review commits never hang)
     gitExec(['add', '-A'], adoptedWorktreeDir);
+    for (const ch of verifiedDiff.changes) {
+      if (ch.kind === 'deleted') continue;
+      if (ch.executable) {
+        try {
+          gitExec(['update-index', '--chmod=+x', '--', ch.relPath], adoptedWorktreeDir);
+        } catch {
+          // ignore if path is unchanged in index
+        }
+      }
+    }
     gitExec(
       [
         '-c',

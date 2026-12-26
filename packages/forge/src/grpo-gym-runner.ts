@@ -59,7 +59,7 @@ import {
 } from './hardware-matrix.js';
 import { computeDirectoryDigest } from './uv-worker-runner.js';
 
-export type GrpoGymEvidenceClass = 'measured-hardware' | 'synthetic-ci-fixture';
+export type GrpoGymEvidenceClass = 'measured-hardware' | 'hardware-unqualified' | 'synthetic-ci-fixture';
 export type GrpoGymHardwareBackend = 'rocm-radeon' | 'cuda' | 'apple-mlx' | 'cpu' | 'synthetic-fixture';
 export type GrpoGymRecipe = 'grpo-qlora' | 'qlora-sft';
 export type GrpoGymCheckpointStatus = 'candidate' | 'promoted' | 'superseded' | 'rejected' | 'rolled-back';
@@ -96,6 +96,7 @@ export interface GrpoGymRolloutExecutionInput {
   forkId: string;
   forkDir: string;
   repoSha: string;
+  baseModelId?: string;
   timeoutMs: number;
   signal: AbortSignal;
 }
@@ -207,6 +208,8 @@ export interface GrpoGymTrainerBridge {
     baseModelId: string;
     steps: number;
     rollouts: readonly GrpoGymRolloutRecord[];
+    /** Full un-truncated verified completion text keyed by rolloutId (never truncated to UI preview length). */
+    fullCompletionsByRolloutId?: Readonly<Record<string, string>>;
     tasks: readonly GrpoGymTaskSpec[];
     signal: AbortSignal;
     onForgeRunStarted?: (forgeRunId: string) => void;
@@ -217,6 +220,8 @@ export interface GrpoGymTrainerBridge {
   evaluateAdapter: (input: {
     checkpoint: GrpoGymCheckpoint;
     heldOutTasks: readonly GrpoGymTaskSpec[];
+    /** Optional training prompts to detect held-out/training overlap. */
+    trainingPrompts?: readonly string[];
     signal?: AbortSignal;
   }) => Promise<{
     suiteId: string;
@@ -228,6 +233,8 @@ export interface GrpoGymTrainerBridge {
     runtimeEndpoint?: string;
     servedAdapterDigestSha256?: string;
     caseResults?: GrpoEvalCaseResult[];
+    trainingOverlapDetected?: boolean;
+    answerDisclosureDetected?: boolean;
     notes?: string;
   }>;
   /** Verifies, activates, and probes an active promoted/rolled-back adapter on the live local inference runtime. */
@@ -248,6 +255,11 @@ export interface GrpoGymTrainerBridge {
     verifiedAt?: string;
     evidenceClass?: GrpoGymEvidenceClass;
   }>;
+  /** Compensating recovery hook restoring the prior adapter on the live runtime when activation/readiness fails mid-transition. */
+  restoreRuntimeAdapter?: (input: {
+    checkpoint: GrpoGymCheckpoint;
+    actor?: string;
+  }) => Promise<boolean>;
 }
 
 export interface GrpoGymEvalGateEvidence {
@@ -369,7 +381,8 @@ export interface GrpoGymLineageEvent {
     | 'checkpoint-promoted'
     | 'checkpoint-rejected'
     | 'checkpoint-rolled-back'
-    | 'adapter-runtime-activated';
+    | 'adapter-runtime-activated'
+    | 'adapter-runtime-indeterminate';
   actor: string;
   subjectId: string;
   detail: string;
@@ -458,6 +471,186 @@ const MAX_ALLOWED_PARALLEL_FORKS = 8;
 const MAX_ALLOWED_STEPS = 16;
 const SHA256_RE = /^(?!0+$)[a-f0-9]{64}$/i;
 
+const SUPPORTED_JSON_SCHEMA_KEYWORDS = new Set([
+  'type',
+  'required',
+  'properties',
+  'additionalProperties',
+  'items',
+  'enum',
+  'const',
+  'minimum',
+  'maximum',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'minItems',
+  'maxItems',
+  'description',
+  'title',
+  '$schema',
+]);
+
+function matchesJsonType(value: unknown, expectedType: string): boolean {
+  switch (expectedType) {
+    case 'null':
+      return value === null;
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    default:
+      return false;
+  }
+}
+
+function validateJsonSchemaNode(
+  schema: unknown,
+  value: unknown,
+  path: string,
+  depth = 0,
+): { passed: boolean; reason: string } {
+  if (depth > 16) return { passed: false, reason: `json-schema depth limit exceeded at ${path}` };
+  if (typeof schema === 'boolean') {
+    return schema
+      ? { passed: true, reason: 'json-schema true' }
+      : { passed: false, reason: `json-schema false at ${path}` };
+  }
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { passed: false, reason: `invalid json-schema node at ${path}` };
+  }
+  const s = schema as Record<string, unknown>;
+  for (const key of Object.keys(s)) {
+    if (!SUPPORTED_JSON_SCHEMA_KEYWORDS.has(key)) {
+      return { passed: false, reason: `unsupported json-schema keyword "${key}" at ${path}` };
+    }
+  }
+  if ('type' in s) {
+    const types = Array.isArray(s.type) ? s.type : [s.type];
+    if (types.length === 0 || !types.every((t) => typeof t === 'string')) {
+      return { passed: false, reason: `invalid type constraint at ${path}` };
+    }
+    const known = new Set(['null', 'boolean', 'string', 'number', 'integer', 'array', 'object']);
+    for (const t of types) {
+      if (!known.has(t)) return { passed: false, reason: `unsupported json-schema type "${t}" at ${path}` };
+    }
+    if (!types.some((t) => matchesJsonType(value, t))) {
+      return { passed: false, reason: `value at ${path} does not match expected type ${types.join('|')}` };
+    }
+  }
+  if ('const' in s && JSON.stringify(value) !== JSON.stringify(s.const)) {
+    return { passed: false, reason: `value at ${path} does not equal const` };
+  }
+  if ('enum' in s) {
+    if (!Array.isArray(s.enum)) return { passed: false, reason: `invalid enum at ${path}` };
+    const serialized = JSON.stringify(value);
+    if (!s.enum.some((opt) => JSON.stringify(opt) === serialized)) {
+      return { passed: false, reason: `value at ${path} not in enum` };
+    }
+  }
+  if (typeof value === 'number') {
+    if (typeof s.minimum === 'number' && value < s.minimum) {
+      return { passed: false, reason: `value at ${path} < minimum ${s.minimum}` };
+    }
+    if (typeof s.maximum === 'number' && value > s.maximum) {
+      return { passed: false, reason: `value at ${path} > maximum ${s.maximum}` };
+    }
+  }
+  if (typeof value === 'string') {
+    if (typeof s.minLength === 'number' && value.length < s.minLength) {
+      return { passed: false, reason: `string at ${path} shorter than minLength ${s.minLength}` };
+    }
+    if (typeof s.maxLength === 'number' && value.length > s.maxLength) {
+      return { passed: false, reason: `string at ${path} longer than maxLength ${s.maxLength}` };
+    }
+    if (typeof s.pattern === 'string') {
+      if (s.pattern.length > 256) return { passed: false, reason: `pattern too long at ${path}` };
+      try {
+        if (!new RegExp(s.pattern).test(value)) {
+          return { passed: false, reason: `string at ${path} failed pattern` };
+        }
+      } catch {
+        return { passed: false, reason: `invalid pattern at ${path}` };
+      }
+    }
+  }
+  if (Array.isArray(value)) {
+    if (typeof s.minItems === 'number' && value.length < s.minItems) {
+      return { passed: false, reason: `array at ${path} has fewer than ${s.minItems} items` };
+    }
+    if (typeof s.maxItems === 'number' && value.length > s.maxItems) {
+      return { passed: false, reason: `array at ${path} has more than ${s.maxItems} items` };
+    }
+    if ('items' in s) {
+      for (let i = 0; i < value.length; i += 1) {
+        const res = validateJsonSchemaNode(s.items, value[i], `${path}[${i}]`, depth + 1);
+        if (!res.passed) return res;
+      }
+    }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if ('required' in s) {
+      if (!Array.isArray(s.required)) return { passed: false, reason: `invalid required array at ${path}` };
+      for (const reqKey of s.required) {
+        if (typeof reqKey === 'string' && !Object.prototype.hasOwnProperty.call(obj, reqKey)) {
+          return { passed: false, reason: `missing required JSON key "${reqKey}" at ${path}` };
+        }
+      }
+    }
+    const props =
+      s.properties && typeof s.properties === 'object' && !Array.isArray(s.properties)
+        ? (s.properties as Record<string, unknown>)
+        : {};
+    for (const [k, propSchema] of Object.entries(props)) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        const res = validateJsonSchemaNode(propSchema, obj[k], `${path}.${k}`, depth + 1);
+        if (!res.passed) return res;
+      }
+    }
+    if (s.additionalProperties === false) {
+      for (const k of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(props, k)) {
+          return { passed: false, reason: `unexpected additional property "${k}" at ${path}` };
+        }
+      }
+    } else if (s.additionalProperties && typeof s.additionalProperties === 'object') {
+      for (const k of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(props, k)) {
+          const res = validateJsonSchemaNode(s.additionalProperties, obj[k], `${path}.${k}`, depth + 1);
+          if (!res.passed) return res;
+        }
+      }
+    }
+  }
+  return { passed: true, reason: 'json-schema validated' };
+}
+
+/**
+ * Detects when an evaluation prompt discloses its own exact expected answer verbatim,
+ * which would allow a weak echo-only model to pass without solving the task.
+ */
+export function detectHeldOutPromptDisclosure(task: Pick<GrpoGymTaskSpec, 'prompt' | 'verifierId' | 'expectedAssertions'>): string | null {
+  if (task.verifierId !== 'exact-answer') return null;
+  const expected = String(task.expectedAssertions[0] ?? '').trim();
+  const prompt = String(task.prompt ?? '').trim();
+  if (!expected || !prompt) return null;
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const boundaryRe = new RegExp(`(?:^|[^A-Za-z0-9_])${escaped}(?:$|[^A-Za-z0-9_])`);
+  if (boundaryRe.test(prompt)) {
+    return `Held-out prompt discloses expected exact-answer "${expected.slice(0, 40)}" verbatim.`;
+  }
+  return null;
+}
+
 /**
  * Deterministic executable completion verifier scoring used consistently by both local
  * rollout execution and held-out adapter evaluation (mirrors `forge_worker.py` semantics).
@@ -502,10 +695,10 @@ export function scoreGrpoCompletion(
   }
 
   if (verifierId === 'json-schema') {
-    let schema: Record<string, unknown>;
+    let schema: unknown;
     let parsed: unknown;
     try {
-      schema = JSON.parse(expected) as Record<string, unknown>;
+      schema = JSON.parse(expected) as unknown;
     } catch {
       return { passed: false, reason: 'json-schema expectedAssertion is not valid JSON' };
     }
@@ -514,25 +707,7 @@ export function scoreGrpoCompletion(
     } catch {
       return { passed: false, reason: 'completion is not valid JSON' };
     }
-    if (schema.type === 'object') {
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { passed: false, reason: 'JSON value is not an object' };
-      }
-      const obj = parsed as Record<string, unknown>;
-      if (Array.isArray(schema.required)) {
-        for (const reqKey of schema.required) {
-          if (typeof reqKey === 'string' && !(reqKey in obj)) {
-            return { passed: false, reason: `missing required JSON key "${reqKey}"` };
-          }
-        }
-      }
-      return { passed: true, reason: 'json-schema object passed' };
-    }
-    if (schema.type === 'array') {
-      const ok = Array.isArray(parsed);
-      return { passed: ok, reason: ok ? 'json-schema array passed' : 'JSON value is not an array' };
-    }
-    return { passed: true, reason: 'json-schema parsed' };
+    return validateJsonSchemaNode(schema, parsed, '$');
   }
 
   return {
@@ -665,11 +840,26 @@ export function validateGrpoHardwareEvidence(
   hw: GrpoGymHardwareProfile,
   measuredReference?: HardwareMatrixRow,
 ): void {
-  if (evidenceClass !== 'measured-hardware' && evidenceClass !== 'synthetic-ci-fixture') {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'evidenceClass must be "measured-hardware" or "synthetic-ci-fixture".', 400);
+  if (
+    evidenceClass !== 'measured-hardware' &&
+    evidenceClass !== 'hardware-unqualified' &&
+    evidenceClass !== 'synthetic-ci-fixture'
+  ) {
+    throw new ForgeError(
+      'FORGE_INVALID_REQUEST',
+      'evidenceClass must be "measured-hardware", "hardware-unqualified", or "synthetic-ci-fixture".',
+      400,
+    );
   }
   if (hw.ownerPhysicalLaptopRequired !== false) {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'ownerPhysicalLaptopRequired must remain false (owner laptop is post-v7.0.0).', 400);
+  }
+  if (evidenceClass === 'hardware-unqualified' && hw.qualifiedStatus === 'measured') {
+    throw new ForgeError(
+      'FORGE_GYM_SYNTHETIC_HARDWARE_CONFLATION',
+      'An unqualified hardware run must not report qualifiedStatus="measured".',
+      409,
+    );
   }
   if (evidenceClass === 'measured-hardware') {
     if (
@@ -873,6 +1063,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
   };
 
   const allRollouts: GrpoGymRolloutRecord[] = [];
+  const fullCompletionsByRolloutId: Record<string, string> = Object.create(null);
   const rewardCurve: GrpoGymRewardPoint[] = [];
   let forksCreated = 0;
   let forksCleanedUp = 0;
@@ -892,6 +1083,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
           forkId: string;
           score: ReturnType<typeof evaluateIndependentCompletionReward>;
           diff: SnapshotForkDiffResult;
+          fullCompletionText: string;
           completionPreview: string;
           durationMs: number;
         }> = [];
@@ -932,6 +1124,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
                   forkId: fork.forkId,
                   forkDir: fork.forkDir,
                   repoSha: snapshot.repoSha,
+                  baseModelId,
                   timeoutMs: rolloutTimeoutMs,
                   signal: rolloutAc.signal,
                 });
@@ -960,13 +1153,15 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
                   proofRef: out.proofRef,
                 });
                 const durationMs = out.durationMs ?? Math.max(0, now() - rStart);
+                const fullCompletionText = String(out.completionText ?? '');
                 return {
                   rolloutId: `roll_${step}_${task.taskId}_${rolloutIndex}_${randomBytes(2).toString('hex')}`,
                   rolloutIndex,
                   forkId: fork.forkId,
                   score,
                   diff,
-                  completionPreview: String(out.completionText ?? '').slice(0, 240),
+                  fullCompletionText,
+                  completionPreview: fullCompletionText.slice(0, 240),
                   durationMs,
                 };
               } finally {
@@ -1020,6 +1215,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
           };
           stepRollouts.push(rec);
           allRollouts.push(rec);
+          fullCompletionsByRolloutId[rec.rolloutId] = g.fullCompletionText;
         }
       }
 
@@ -1078,6 +1274,7 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
         baseModelId,
         steps,
         rollouts: allRollouts,
+        fullCompletionsByRolloutId,
         tasks: input.tasks,
         signal: controller.signal,
         onForgeRunStarted: (fid) => {
@@ -1095,14 +1292,19 @@ export async function executeGrpoGymRun(input: ExecuteGrpoGymInput): Promise<{
     // 6. Re-check opt-in/revocation/timeout AFTER training returns so a revoked run NEVER registers a checkpoint!
     checkAbortAndAuth('post-trainer');
 
-    // 7. Derive evidenceClass strictly from the worker & validate hardware profile
+    // 7. Derive evidenceClass strictly from the worker & validate hardware profile.
+    // A completed real uv GPU run without full OOM-recovery qualification is retained honestly as
+    // `hardware-unqualified` (never promoted to `measured-hardware` and never fabricating oomRecoveryOk).
     const evidenceClass: GrpoGymEvidenceClass =
       artifact.workerKind === 'uv' &&
       artifact.gpuRunVerified === true &&
       artifact.hardwareProfile.backend !== 'synthetic-fixture' &&
-      artifact.hardwareProfile.qualifiedStatus === 'measured'
+      artifact.hardwareProfile.qualifiedStatus === 'measured' &&
+      artifact.hardwareProfile.oomRecoveryOk === true
         ? 'measured-hardware'
-        : 'synthetic-ci-fixture';
+        : artifact.workerKind === 'uv' && artifact.hardwareProfile.backend !== 'synthetic-fixture'
+          ? 'hardware-unqualified'
+          : 'synthetic-ci-fixture';
     validateGrpoHardwareEvidence(evidenceClass, artifact.hardwareProfile, input.measuredHardwareReference);
 
     // 8. Compute adapterDigestSha256 EXCLUSIVELY from REAL on-disk checkpoint bytes!
@@ -1446,37 +1648,59 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
   }
 
   // 4. Verify & activate promoted adapter on the live local runtime before committing promotion!
+  // On failure after activation attempt, restore prior serving adapter or clear stale verified binding.
   const previousActiveId = input.store.getActiveCheckpointId(ckpt.workspaceDir);
+  const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
   let activationBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
-    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt, actor });
-    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-      throw new ForgeError(
-        'FORGE_ADAPTER_LOAD_FAILED',
-        `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load verification before promotion.`,
-        409,
-      );
+    try {
+      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: ckpt, actor });
+      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+        throw new ForgeError(
+          'FORGE_ADAPTER_LOAD_FAILED',
+          `Checkpoint "${ckpt.checkpointId}" failed adapter activation/load verification before promotion.`,
+          409,
+        );
+      }
+      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+      activationBinding = {
+        workspaceDir: ckpt.workspaceDir,
+        checkpointId: ckpt.checkpointId,
+        generation: ckpt.generation,
+        forgeRunId: ckpt.forgeRunId,
+        baseModelId: ckpt.baseModelId,
+        artifactDir: loaded.artifactDir,
+        adapterDigestSha256: loaded.artifactDigestSha256,
+        modelRef: loaded.modelRef,
+        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+        runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
+        evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
+        activatedAt: at,
+        activatedBy: actor,
+        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+        lastProbeVerifiedAt: at,
+        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+        previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
+      };
+    } catch (loadErr) {
+      let restoredPrior = false;
+      if (previousCheckpoint && input.trainerBridge.restoreRuntimeAdapter) {
+        try {
+          restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
+        } catch {
+          restoredPrior = false;
+        }
+      }
+      if (!restoredPrior) {
+        input.store.clearActiveBinding(
+          ckpt.workspaceDir,
+          actor,
+          `promote-activation-failed:${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
+          now(),
+        );
+      }
+      throw loadErr;
     }
-    const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-    activationBinding = {
-      workspaceDir: ckpt.workspaceDir,
-      checkpointId: ckpt.checkpointId,
-      generation: ckpt.generation,
-      forgeRunId: ckpt.forgeRunId,
-      baseModelId: ckpt.baseModelId,
-      artifactDir: loaded.artifactDir,
-      adapterDigestSha256: loaded.artifactDigestSha256,
-      modelRef: loaded.modelRef,
-      runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
-      runtimeBackend: loaded.runtimeBackend ?? ckpt.hardwareProfile.backend,
-      evidenceClass: loaded.evidenceClass ?? ckpt.evidenceClass,
-      activatedAt: at,
-      activatedBy: actor,
-      lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
-      lastProbeVerifiedAt: at,
-      ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-      previousCheckpointId: previousActiveId && previousActiveId !== ckpt.checkpointId ? previousActiveId : null,
-    };
   }
 
   const promoted = input.store.markCheckpointPromoted(ckpt.checkpointId, actor, ev, sec, now());
@@ -1488,8 +1712,8 @@ export async function promoteGrpoCheckpoint(input: PromoteGrpoCheckpointInput): 
 
 /**
  * One-click atomic rollback to a previously promoted checkpoint in the same workspace lineage,
- * after re-verifying its on-disk adapter bytes match `target.adapterDigestSha256` and switching
- * the live local inference runtime back to the restored generation.
+ * after pre-validating authorization + on-disk adapter bytes and switching the live local runtime
+ * with compensating recovery (or clearing stale verified binding on indeterminate state).
  */
 export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput): Promise<{
   activeCheckpointId: string;
@@ -1506,6 +1730,22 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
   if (!target) {
     throw new ForgeError('GENERATION_NOT_FOUND', `Target checkpoint "${input.targetCheckpointId}" not found.`, 404);
   }
+  // Pre-validate rollback authorization & state BEFORE touching the live runtime!
+  if (!target.promotedAt) {
+    throw new ForgeError(
+      'FORGE_GENERATION_NOT_AUTHORIZED',
+      `Checkpoint "${target.checkpointId}" was never promoted through Eval + Security Lab gates and cannot be rolled back to.`,
+      409,
+    );
+  }
+  const previousActiveId = input.store.getActiveCheckpointId(target.workspaceDir);
+  if (previousActiveId === target.checkpointId) {
+    throw new ForgeError(
+      'FORGE_GENERATION_ALREADY_ACTIVE',
+      `Checkpoint "${target.checkpointId}" is already active.`,
+      409,
+    );
+  }
   const liveDiskDigest = await verifyAdapterArtifactOnDisk(target.artifactDir);
   if (liveDiskDigest !== target.adapterDigestSha256) {
     throw new ForgeError(
@@ -1514,33 +1754,53 @@ export async function rollbackGrpoCheckpoint(input: RollbackGrpoCheckpointInput)
       409,
     );
   }
-  const previousActiveId = input.store.getActiveCheckpointId(target.workspaceDir);
+  const previousCheckpoint = previousActiveId ? input.store.getCheckpoint(previousActiveId) : null;
   let restoredBinding: GrpoActiveRuntimeBinding | null = null;
   if (input.trainerBridge?.loadActiveAdapter) {
-    const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target, actor });
-    if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
-      throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter activation/load check.`, 409);
+    try {
+      const loaded = await input.trainerBridge.loadActiveAdapter({ checkpoint: target, actor });
+      if (!loaded.loaded || loaded.artifactDigestSha256 !== liveDiskDigest) {
+        throw new ForgeError('FORGE_ADAPTER_LOAD_FAILED', `Rollback target "${target.checkpointId}" failed adapter activation/load check.`, 409);
+      }
+      const at = loaded.verifiedAt ?? new Date(now()).toISOString();
+      restoredBinding = {
+        workspaceDir: target.workspaceDir,
+        checkpointId: target.checkpointId,
+        generation: target.generation,
+        forgeRunId: target.forgeRunId,
+        baseModelId: target.baseModelId,
+        artifactDir: loaded.artifactDir,
+        adapterDigestSha256: loaded.artifactDigestSha256,
+        modelRef: loaded.modelRef,
+        runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
+        runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
+        evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
+        activatedAt: at,
+        activatedBy: actor,
+        lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
+        lastProbeVerifiedAt: at,
+        ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
+        previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
+      };
+    } catch (loadErr) {
+      let restoredPrior = false;
+      if (previousCheckpoint && input.trainerBridge.restoreRuntimeAdapter) {
+        try {
+          restoredPrior = await input.trainerBridge.restoreRuntimeAdapter({ checkpoint: previousCheckpoint, actor });
+        } catch {
+          restoredPrior = false;
+        }
+      }
+      if (!restoredPrior) {
+        input.store.clearActiveBinding(
+          target.workspaceDir,
+          actor,
+          `rollback-activation-failed:${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
+          now(),
+        );
+      }
+      throw loadErr;
     }
-    const at = loaded.verifiedAt ?? new Date(now()).toISOString();
-    restoredBinding = {
-      workspaceDir: target.workspaceDir,
-      checkpointId: target.checkpointId,
-      generation: target.generation,
-      forgeRunId: target.forgeRunId,
-      baseModelId: target.baseModelId,
-      artifactDir: loaded.artifactDir,
-      adapterDigestSha256: loaded.artifactDigestSha256,
-      modelRef: loaded.modelRef,
-      runtimeEndpoint: loaded.runtimeEndpoint ?? 'local-runtime',
-      runtimeBackend: loaded.runtimeBackend ?? target.hardwareProfile.backend,
-      evidenceClass: loaded.evidenceClass ?? target.evidenceClass,
-      activatedAt: at,
-      activatedBy: actor,
-      lastProbeDigestSha256: loaded.probeDigestSha256 ?? liveDiskDigest,
-      lastProbeVerifiedAt: at,
-      ...(loaded.probeResponsePreview ? { probeResponsePreview: loaded.probeResponsePreview } : {}),
-      previousCheckpointId: previousActiveId && previousActiveId !== target.checkpointId ? previousActiveId : null,
-    };
   }
   const rolled = input.store.rollbackToCheckpoint(input.targetCheckpointId, actor, input.reason ?? 'operator-rollback', now());
   if (restoredBinding) {
@@ -1747,6 +2007,23 @@ export class GrpoGymStore {
     });
     this.saveState(st);
     return structuredClone(binding);
+  }
+
+  public clearActiveBinding(workspaceDir: string, actor: string, reason: string, nowMs = Date.now()): void {
+    const key = normalizeWorkspaceKey(resolve(workspaceDir));
+    const st = this.loadState();
+    const prev = st.activeBindingByWorkspace[key];
+    delete st.activeBindingByWorkspace[key];
+    st.stateSeq += 1;
+    st.lineage.push({
+      seq: st.stateSeq,
+      action: 'adapter-runtime-indeterminate',
+      actor,
+      subjectId: prev?.checkpointId ?? 'none',
+      detail: reason,
+      at: new Date(nowMs).toISOString(),
+    });
+    this.saveState(st);
   }
 
   public listLineage(limit = 100): GrpoGymLineageEvent[] {

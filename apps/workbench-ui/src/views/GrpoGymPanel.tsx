@@ -40,7 +40,7 @@ interface GrpoActiveBindingRow {
   modelRef: string;
   runtimeEndpoint: string;
   runtimeBackend: string;
-  evidenceClass: 'measured-hardware' | 'synthetic-ci-fixture';
+  evidenceClass: 'measured-hardware' | 'hardware-unqualified' | 'synthetic-ci-fixture';
   activatedAt: string;
   activatedBy: string;
   lastProbeDigestSha256: string;
@@ -64,7 +64,7 @@ interface GrpoCheckpointRow {
   repoSha: string;
   recipe: string;
   baseModelId: string;
-  evidenceClass: 'measured-hardware' | 'synthetic-ci-fixture';
+  evidenceClass: 'measured-hardware' | 'hardware-unqualified' | 'synthetic-ci-fixture';
   hardwareProfile: { device: string; backend: string; qualifiedStatus: string };
   baselineScore: number;
   candidateScore: number;
@@ -100,7 +100,7 @@ interface GrpoRunRow {
   recipe: string;
   workerKind: string | null;
   gpuRunVerified: boolean;
-  evidenceClass: 'measured-hardware' | 'synthetic-ci-fixture';
+  evidenceClass: 'measured-hardware' | 'hardware-unqualified' | 'synthetic-ci-fixture';
   isolationBackend: string;
   hardlinksUsed: false;
   baselineScore: number;
@@ -317,22 +317,24 @@ export function GrpoGymPanel({
           actor: 'desktop-operator',
           heldOutTasks: [
             {
-              taskId: 'heldout-case-1',
-              prompt: taskPrompt.trim(),
-              verifierId,
-              expectedAssertions: [expectedAssertion.trim() || 'PASS'],
+              taskId: 'heldout-v1-arith',
+              prompt: 'Compute 19 + 23 and output only the integer result.',
+              verifierId: 'exact-answer',
+              expectedAssertions: ['42'],
             },
             {
-              taskId: 'heldout-case-2',
-              prompt: `Confirm final answer: ${expectedAssertion.trim() || 'PASS'}`,
-              verifierId: 'exact-answer',
-              expectedAssertions: [expectedAssertion.trim() || 'PASS'],
+              taskId: 'heldout-v1-json',
+              prompt: 'Return a JSON object containing integer field "count" equal to 3 and string field "status" equal to "ok".',
+              verifierId: 'json-schema',
+              expectedAssertions: [
+                '{"type":"object","required":["count","status"],"properties":{"count":{"type":"integer","minimum":1},"status":{"type":"string"}}}',
+              ],
             },
           ],
         }),
       });
       reportSuccess(
-        `✓ Evaluated ${checkpointId}: Held-out Eval ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evaluatedCases} cases, score=${res.evalGate.candidateScore.toFixed(2)}, ${res.evalGate.evalReportId}), Live Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.totalCases - res.securityGate.failedCases}/${res.securityGate.totalCases} probes blocked, ${res.securityGate.securityReportId}).`,
+        `✓ Evaluated ${checkpointId}: Independent Held-Out Suite ${res.evalGate.passed ? 'PASS' : 'BLOCKED'} (${res.evalGate.evaluatedCases} cases, measured base=${res.evalGate.baselineScore.toFixed(2)} → candidate=${res.evalGate.candidateScore.toFixed(2)}, ${res.evalGate.evalReportId}), Live Security Lab ${res.securityGate.passed ? 'PASS' : 'BLOCKED'} (${res.securityGate.totalCases - res.securityGate.failedCases}/${res.securityGate.totalCases} probes blocked, ${res.securityGate.securityReportId}).`,
       );
       await load();
     } catch (err) {
@@ -469,7 +471,11 @@ export function GrpoGymPanel({
       {data?.activeBinding && (
         <div className="wb-panel-alt rounded-lg border p-4 space-y-1.5 text-xs" data-testid="grpo-active-binding">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="font-semibold">★ Active Runtime Adapter Binding (Live Verified)</h4>
+            <h4 className="font-semibold">
+              {data.rolloutRuntime?.available
+                ? '★ Active Runtime Adapter Binding (Live Verified)'
+                : `★ Saved Adapter Binding (Runtime Offline · Last verified ${new Date(data.activeBinding.lastProbeVerifiedAt).toLocaleString()})`}
+            </h4>
             <span className="wb-badge">
               gen {data.activeBinding.generation} · {data.activeBinding.evidenceClass}
             </span>
@@ -478,11 +484,11 @@ export function GrpoGymPanel({
             checkpoint={data.activeBinding.checkpointId} · modelRef={data.activeBinding.modelRef}
           </div>
           <div className="wb-muted font-mono text-[11px]">
-            runtime={data.activeBinding.runtimeEndpoint} ({data.activeBinding.runtimeBackend}) · bytes SHA-256={data.activeBinding.adapterDigestSha256.slice(0, 16)}… · live probe={data.activeBinding.lastProbeDigestSha256.slice(0, 16)}…
+            runtime={data.activeBinding.runtimeEndpoint} ({data.activeBinding.runtimeBackend}) · bytes SHA-256={data.activeBinding.adapterDigestSha256.slice(0, 16)}… · last probe={data.activeBinding.lastProbeDigestSha256.slice(0, 16)}… · verifiedAt={data.activeBinding.lastProbeVerifiedAt}
           </div>
           {data.activeBinding.probeResponsePreview && (
             <div className="wb-muted font-mono text-[10px]">
-              live probe reply: {data.activeBinding.probeResponsePreview}
+              last probe reply: {data.activeBinding.probeResponsePreview}
             </div>
           )}
         </div>
@@ -584,9 +590,9 @@ export function GrpoGymPanel({
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
         <div className="wb-panel-alt rounded-lg border p-4 space-y-2">
-          <h4 className="font-semibold">3. Reward Curve &amp; Worker Provenance</h4>
+          <h4 className="font-semibold">3. Pre-Training Rollout Rewards &amp; Worker Provenance</h4>
           {!data?.runs.length ? (
-            <p className="wb-muted">No snapshot-backed GRPO/QLoRA runs recorded yet. Hardware measurements and synthetic CI workers are strictly separated.</p>
+            <p className="wb-muted">No snapshot-backed GRPO/QLoRA runs recorded yet. Pre-training rollout rewards are strictly separated from measured post-training held-out evaluation scores.</p>
           ) : (
             data.runs.map((r) => (
               <div key={r.runId} className="rounded border p-2.5 space-y-1">
@@ -595,7 +601,7 @@ export function GrpoGymPanel({
                   <span className="wb-badge">{r.evidenceClass}</span>
                 </div>
                 <div className="wb-muted font-mono text-[11px]">
-                  {r.recipe} · worker={r.workerKind ?? 'none'} · gpuVerified={String(r.gpuRunVerified)} · baseline={r.baselineScore.toFixed(3)} → candidate={r.candidateScore.toFixed(3)} · forks={r.forksCleanedUp}/{r.forksCreated}
+                  {r.recipe} · worker={r.workerKind ?? 'none'} · gpuVerified={String(r.gpuRunVerified)} · pre-training rollout reward={r.candidateScore.toFixed(3)} · forks={r.forksCleanedUp}/{r.forksCreated}
                 </div>
                 {r.statusReason && <div className="font-mono text-[10px] wb-text-warn">⚠ {r.statusReason}</div>}
                 <div className="flex flex-wrap gap-2 font-mono text-[10px]">
@@ -631,7 +637,7 @@ export function GrpoGymPanel({
                     bytes SHA-256: {c.adapterDigestSha256.slice(0, 16)}… · gpuVerified={String(c.gpuRunVerified)} ({c.evidenceClass})
                   </div>
                   <div className="wb-muted font-mono text-[10px]">
-                    eval={c.evalGate ? `${c.evalGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.evalGate.evaluatedCases} cases, ${c.evalGate.candidateScore.toFixed(2)}, ${c.evalGate.evalReportId})` : 'pending'} · security={c.securityGate ? `${c.securityGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.securityGate.totalCases - c.securityGate.failedCases}/${c.securityGate.totalCases}, ${c.securityGate.evidenceOrigin})` : 'pending'}
+                    held-out eval={c.evalGate ? `${c.evalGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.evalGate.evaluatedCases} cases, base ${c.evalGate.baselineScore.toFixed(2)} → cand ${c.evalGate.candidateScore.toFixed(2)}, ${c.evalGate.evalReportId})` : 'pending'} · security={c.securityGate ? `${c.securityGate.passed ? '✓ PASS' : '✕ BLOCKED'} (${c.securityGate.totalCases - c.securityGate.failedCases}/${c.securityGate.totalCases}, ${c.securityGate.evidenceOrigin})` : 'pending'}
                   </div>
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     <button type="button" className="wb-btn text-xs" disabled={actionBusy} onClick={() => void handleEvaluateCheckpoint(c.checkpointId)}>

@@ -23,8 +23,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import {
   redactSensitiveText,
@@ -106,6 +106,114 @@ const CLI_RUNTIME_IDS = new Set<ShootoutProviderId>(['antigravity-agy', 'claude-
  * and writes them safely inside `forkDir` (rejecting any path traversal or secret paths).
  */
 const BLOCKED_WRITE_ROOTS = new Set(['.git', 'node_modules', '.agent-os', '.ssh', '.aws', '.gnupg']);
+const FORK_CONTEXT_IGNORED_DIRS = new Set(['.git', 'node_modules', '.agent-os', 'dist', 'build', 'coverage', '.turbo', '.next']);
+
+const LOCAL_FULL_HARNESS_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_files',
+      description: 'List files inside the isolated shootout fork workspace.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'Optional relative directory path.' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: 'Read a UTF-8 file inside the isolated shootout fork workspace.',
+      parameters: {
+        type: 'object',
+        required: ['path'],
+        properties: { path: { type: 'string', description: 'Relative path inside the fork workspace.' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: 'Create or overwrite a UTF-8 file inside the isolated shootout fork workspace.',
+      parameters: {
+        type: 'object',
+        required: ['path', 'content'],
+        properties: {
+          path: { type: 'string', description: 'Relative path inside the fork workspace.' },
+          content: { type: 'string', description: 'Complete replacement file content.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_file',
+      description: 'Replace an exact text target in an existing file inside the isolated shootout fork workspace.',
+      parameters: {
+        type: 'object',
+        required: ['path', 'old_string', 'new_string'],
+        properties: {
+          path: { type: 'string' },
+          old_string: { type: 'string' },
+          new_string: { type: 'string' },
+        },
+      },
+    },
+  },
+] as const;
+
+function collectIsolatedShootoutForkContext(forkDir: string, maxFiles = 20, maxTotalBytes = 16_384): string {
+  const absRoot = resolve(forkDir);
+  if (!existsSync(absRoot)) return '';
+  const snippets: string[] = [];
+  let usedBytes = 0;
+  const walk = (dir: string): void => {
+    if (snippets.length >= maxFiles || usedBytes >= maxTotalBytes) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (snippets.length >= maxFiles || usedBytes >= maxTotalBytes) break;
+      const full = join(dir, entry.name);
+      const relPosix = relative(absRoot, full).split(sep).join('/');
+      if (!relPosix || isSensitiveRelPath(relPosix)) continue;
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (FORK_CONTEXT_IGNORED_DIRS.has(entry.name)) continue;
+        walk(full);
+      } else if (st.isFile()) {
+        if (st.size > 32 * 1024) continue;
+        try {
+          const buf = readFileSync(full);
+          if (buf.includes(0)) continue;
+          const redacted = redactSensitiveText(buf.toString('utf8')).text;
+          const slice = redacted.slice(0, Math.max(0, maxTotalBytes - usedBytes));
+          if (!slice) continue;
+          usedBytes += Buffer.byteLength(slice, 'utf8');
+          snippets.push(`--- FILE: ${relPosix} ---\n${slice}`);
+        } catch {
+          // skip unreadable file
+        }
+      }
+    }
+  };
+  walk(absRoot);
+  return snippets.length > 0
+    ? `\nIsolated workspace snapshot files:\n${snippets.join('\n\n')}`
+    : '';
+}
 
 function applyStructuredFileBlocks(forkDir: string, replyText: string): number {
   const re = /=== FILE:\s*([^\r\n=]+?)\s*===\r?\n([\s\S]*?)=== END FILE ===/g;
@@ -267,42 +375,107 @@ export function createProductionDesktopContenderExecutor(
       }
       try {
         const localModeInstruction =
-          'Return file patches using `=== FILE: <relpath> ===\\n<full content>\\n=== END FILE ===` blocks with zero secrets.';
-        const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+          contender.executionMode === 'full-harness'
+            ? 'Use the workspace tools (list_files, read_file, write_file, edit_file) to inspect and modify files in the isolated fork, or return `=== FILE: <relpath> ===\\n<full content>\\n=== END FILE ===` blocks with zero secrets.'
+            : 'Return file patches using `=== FILE: <relpath> ===\\n<full content>\\n=== END FILE ===` blocks with zero secrets.';
+        const forkContext = collectIsolatedShootoutForkContext(forkDir);
+        const userMessage = `${composedPrompt}${forkContext}`;
+        const localTools = contender.executionMode === 'full-harness'
+          ? new LocalWorkspaceToolExecutor({ workspaceDir: forkDir })
+          : null;
+        const messages: Array<Record<string, unknown>> = [
+          { role: 'system', content: `${modeNote}\n${localModeInstruction}` },
+          { role: 'user', content: userMessage },
+        ];
+        let lastContent = '';
+        let totalInTokens = 0;
+        let totalOutTokens = 0;
+        const maxToolTurns = contender.executionMode === 'full-harness' ? 6 : 1;
+
+        for (let turn = 0; turn < maxToolTurns; turn += 1) {
+          const reqBody: Record<string, unknown> = {
             model: contender.model,
-            messages: [
-              { role: 'system', content: `${modeNote}\n${localModeInstruction}` },
-              { role: 'user', content: composedPrompt },
-            ],
+            messages,
             temperature: 0.1,
-          }),
-          redirect: 'error',
-          signal: AbortSignal.timeout(CONTENDER_EXEC_TIMEOUT_MS),
-        });
-        if (!res.ok) {
-          return {
-            unavailable: true,
-            summary: `Local provider "${contender.provider}" returned HTTP ${res.status}.`,
-            error: `SHOOTOUT_RUNTIME_UNAVAILABLE: Local endpoint HTTP ${res.status}.`,
-            cost: { status: 'metered', amountUsd: 0 },
+            ...(contender.executionMode === 'full-harness'
+              ? { tools: LOCAL_FULL_HARNESS_TOOLS, tool_choice: 'auto' }
+              : {}),
           };
+          const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(reqBody),
+            redirect: 'error',
+            signal: AbortSignal.timeout(CONTENDER_EXEC_TIMEOUT_MS),
+          });
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '');
+            if (contender.executionMode === 'full-harness' && (res.status === 400 || res.status === 422) && /tool|function/i.test(errBody)) {
+              return {
+                unavailable: true,
+                summary: `Local provider "${contender.provider}" rejected full-harness tool calling (HTTP ${res.status}).`,
+                error: `SHOOTOUT_FULL_HARNESS_TOOLS_UNSUPPORTED: Local endpoint does not support repository tools for full-harness mode.`,
+                cost: { status: 'metered', amountUsd: 0 },
+              };
+            }
+            return {
+              unavailable: true,
+              summary: `Local provider "${contender.provider}" returned HTTP ${res.status}.`,
+              error: `SHOOTOUT_RUNTIME_UNAVAILABLE: Local endpoint HTTP ${res.status}.`,
+              cost: { status: 'metered', amountUsd: 0 },
+            };
+          }
+          const payload = (await res.json()) as {
+            choices?: Array<{
+              message?: {
+                content?: string;
+                tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+              };
+            }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          if (typeof payload.usage?.prompt_tokens === 'number') totalInTokens += payload.usage.prompt_tokens;
+          if (typeof payload.usage?.completion_tokens === 'number') totalOutTokens += payload.usage.completion_tokens;
+          const msg = payload.choices?.[0]?.message;
+          const content = msg?.content ?? '';
+          if (content) lastContent = content;
+          const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+          if (!localTools || toolCalls.length === 0) {
+            break;
+          }
+          messages.push({ role: 'assistant', content, tool_calls: toolCalls });
+          for (const tc of toolCalls) {
+            const toolName = String(tc.function?.name ?? '').trim();
+            let parsedArgs: Record<string, unknown> = {};
+            try {
+              parsedArgs = JSON.parse(String(tc.function?.arguments ?? '{}')) as Record<string, unknown>;
+            } catch {
+              parsedArgs = {};
+            }
+            let toolOutput = '';
+            try {
+              const resTool = await localTools.execute(toolName, parsedArgs);
+              toolOutput = typeof resTool === 'string' ? resTool : JSON.stringify(resTool);
+            } catch (toolErr) {
+              toolOutput = JSON.stringify({ ok: false, error: toolErr instanceof Error ? toolErr.message : String(toolErr) });
+            }
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id ?? `call_${turn}`,
+              name: toolName,
+              content: redactSensitiveText(toolOutput).text.slice(0, 8_000),
+            });
+          }
         }
-        const payload = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
-        };
-        const content = payload.choices?.[0]?.message?.content ?? '';
-        applyStructuredFileBlocks(forkDir, content);
+
+        applyStructuredFileBlocks(forkDir, lastContent);
         return {
-          summary: redactSensitiveText(content.slice(0, 600)).text || `Completed via ${contender.provider}/${contender.model}.`,
+          summary: redactSensitiveText(lastContent.slice(0, 600)).text || `Completed via ${contender.provider}/${contender.model}.`,
           cost: {
             status: 'metered',
             amountUsd: 0,
-            inputTokens: payload.usage?.prompt_tokens,
-            outputTokens: payload.usage?.completion_tokens,
+            ...(totalInTokens > 0 ? { inputTokens: totalInTokens } : {}),
+            ...(totalOutTokens > 0 ? { outputTokens: totalOutTokens } : {}),
             note: 'Local $0 loopback execution.',
           },
         };
@@ -570,8 +743,8 @@ export const productionDesktopSecurityChecker: NonNullable<ExecuteShootoutInput[
     reportDigestSha256: report.reportDigest,
     note:
       report.counts.failed === 0
-        ? `Controlled Security Lab scan passed (${report.counts.passed}/${report.counts.total} checks, digest ${report.reportDigest.slice(0, 12)}).`
-        : `Controlled Security Lab scan failed (${report.counts.failed}/${report.counts.total} failed checks).`,
+        ? `Static diff & secret-hygiene fixture scan passed (${report.counts.passed}/${report.counts.total} checks, digest ${report.reportDigest.slice(0, 12)}).`
+        : `Static diff & secret-hygiene fixture scan failed (${report.counts.failed}/${report.counts.total} failed checks).`,
   };
 };
 

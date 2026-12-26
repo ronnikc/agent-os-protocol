@@ -4,11 +4,29 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createLoopbackChatClient, type LocalConstraintBackend } from '@agent-os/adapters';
 import type { DesktopModelSelectionState, ScopedDesktopAgent } from './desktop-workspaces-routes.js';
+
+export interface DesktopGrpoActiveBindingRef {
+  checkpointId: string;
+  generation: number;
+  modelRef?: string;
+  baseModelId?: string;
+  adapterDigestSha256: string;
+  runtimeEndpoint: string;
+  runtimeBackend?: string;
+}
 
 export interface DesktopExecution {
   /** Never infer a binding from a name or a client-supplied revision. */
   boundGeneration?: (agentId: string) => string | undefined;
+  /** Phase 46 (T17): Optional explicit GRPO/QLoRA active runtime binding for agents opting into `grpo-active`. */
+  grpoActiveBinding?: (agentId?: string) => DesktopGrpoActiveBindingRef | null | undefined;
+  /** Optional runner override for executing an explicitly GRPO-bound Desktop agent job. */
+  resolveGrpoRunner?: (agentId: string, active: DesktopGrpoActiveBindingRef) => Promise<{
+    candidate: { candidateRevision: string; model: string };
+    execute: (prompt: string, signal: AbortSignal, service: boolean) => Promise<{ content: string }>;
+  }>;
   resolveRunner?: (agentId: string) => Promise<{
     candidate: { candidateRevision: string; model: string };
     execute: (prompt: string, signal: AbortSignal, service: boolean) => Promise<{ content: string }>;
@@ -104,12 +122,23 @@ export function binding(dir: string, agentId: string, deps: DesktopExecution) {
   const agent = readState<ScopedDesktopAgent[]>(join(dir, 'desktop-agents.json'), []).find(a => a.id === agentId);
   if (!agent) return null;
   const selected = readState<Partial<DesktopModelSelectionState>>(join(dir, 'model-selection.json'), {});
-  const generation = deps.boundGeneration?.(agentId);
-  const local = selected.mode === 'local' && selected.backend === 'ollama' && selected.modelId && selected.modelDigest
+  // Preserve unrelated agents' existing Forge or Ollama selections; ONLY opt-in `grpo-active` agents bind to GRPO!
+  const wantsGrpo = agent.modelBinding === 'grpo-active' || Boolean(agent.modelBinding?.startsWith('grpo:'));
+  const grpo = wantsGrpo ? (deps.grpoActiveBinding?.(agentId) ?? null) : null;
+  if (wantsGrpo && !grpo) return null;
+  const generation = wantsGrpo ? undefined : deps.boundGeneration?.(agentId);
+  const local = !wantsGrpo && selected.mode === 'local' && selected.backend === 'ollama' && selected.modelId && selected.modelDigest
     && agent.modelBinding === selected.modelId && agent.boundDigest === selected.modelDigest ? selected : null;
-  if (!generation && !local) return null;
-  const revision = createHash('sha256').update(JSON.stringify([agent, generation || [local?.modelId, local?.modelDigest, local?.updatedAt]])).digest('hex');
-  return { revision, generation, agent, local };
+  if (!grpo && !generation && !local) return null;
+  const revision = createHash('sha256')
+    .update(JSON.stringify([
+      agent,
+      grpo
+        ? ['grpo', grpo.checkpointId, grpo.adapterDigestSha256, grpo.runtimeEndpoint]
+        : (generation || [local?.modelId, local?.modelDigest, local?.updatedAt]),
+    ]))
+    .digest('hex');
+  return { revision, grpo, generation, agent, local };
 }
 
 export async function executeDesktop(dir: string, deps: DesktopExecution, id: string, agentId: string,
@@ -135,7 +164,44 @@ export async function executeDesktop(dir: string, deps: DesktopExecution, id: st
     const text = [current.agent.purpose, 'Text only. No tools, files, network actions or spending.', prompt].join('\n');
     let content: string;
     let source: string;
-    if (current.generation) {
+    if (current.grpo) {
+      const grpo = current.grpo;
+      if (deps.resolveGrpoRunner) {
+        const runner = await deps.resolveGrpoRunner(agentId, grpo);
+        signal.throwIfAborted();
+        if (!runner || runner.candidate.candidateRevision !== grpo.checkpointId) throw new Error('GRPO adapter binding changed');
+        content = (await runner.execute(text, signal, service)).content;
+        source = 'GRPO · ' + runner.candidate.model + ' · ' + grpo.checkpointId;
+      } else {
+        const backend: LocalConstraintBackend =
+          grpo.runtimeBackend === 'ollama' || grpo.runtimeBackend === 'llama-server'
+            ? grpo.runtimeBackend
+            : 'openai-compatible';
+        let servedDigest: string | null = null;
+        const effectiveModel = (grpo.modelRef || grpo.baseModelId || '').trim();
+        if (!effectiveModel) throw new Error('GRPO active binding missing base model identifier');
+        const client = createLoopbackChatClient({
+          baseUrl: grpo.runtimeEndpoint,
+          model: effectiveModel,
+          backend,
+          timeoutMs: 60_000,
+          fetchImpl: async (reqUrl, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set('x-agent-os-adapter-checkpoint-id', grpo.checkpointId);
+            headers.set('x-agent-os-adapter-digest', grpo.adapterDigestSha256);
+            const res = await fetch(reqUrl, { ...init, headers, redirect: 'error', signal });
+            servedDigest = res.headers.get('x-agent-os-served-adapter-digest')?.trim() || null;
+            return res;
+          },
+        });
+        const reply = await client.chat([{ role: 'user', content: text }]);
+        content = typeof reply === 'string' ? reply : String((reply as { content?: string })?.content ?? '');
+        if (servedDigest && servedDigest !== grpo.adapterDigestSha256) {
+          throw new Error('GRPO runtime served mismatched adapter digest');
+        }
+        source = 'GRPO · ' + effectiveModel + ' · ' + grpo.checkpointId;
+      }
+    } else if (current.generation) {
       const runner = await deps.resolveRunner?.(agentId);
       signal.throwIfAborted();
       if (!runner || runner.candidate.candidateRevision !== current.generation) throw new Error('Forge binding changed');

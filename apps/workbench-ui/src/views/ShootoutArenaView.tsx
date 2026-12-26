@@ -588,13 +588,14 @@ export function ShootoutArenaView() {
                       {c.diff.changes && c.diff.changes.length > 0 && (
                         <details className="rounded border p-2">
                           <summary className="cursor-pointer font-mono text-[11px]">
-                            Inspect Diff Preview ({c.diff.changes.length} file change(s))
+                            Inspect Complete Diff ({c.diff.changes.length} file change(s))
+                            {!c.adoptable ? ' · Manual Inspection Only (Not Verified for Adoption)' : ''}
                           </summary>
-                          <div className="mt-2 max-h-48 overflow-auto space-y-2 font-mono text-[10px]">
+                          <div className="mt-2 max-h-96 overflow-auto space-y-2 font-mono text-[10px]">
                             {c.diff.changes.map((ch) => (
                               <div key={ch.relPath}>
                                 <div className="font-semibold">[{ch.kind}] {ch.relPath}</div>
-                                {ch.diff && <pre className="whitespace-pre-wrap opacity-85">{ch.diff.slice(0, 1200)}</pre>}
+                                {ch.diff && <pre className="whitespace-pre-wrap opacity-85">{ch.diff}</pre>}
                               </div>
                             ))}
                           </div>

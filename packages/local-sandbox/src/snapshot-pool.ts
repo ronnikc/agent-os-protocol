@@ -24,6 +24,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   constants as fsConstants,
   copyFileSync,
@@ -86,6 +87,7 @@ export interface SnapshotFileRecord {
   sha256: string;
   size: number;
   binary: boolean;
+  executable?: boolean;
 }
 
 export type SnapshotSourceMode = 'git-revision' | 'dirty-worktree' | 'workspace-tree';
@@ -140,6 +142,7 @@ export interface SnapshotForkFileDiff {
   relPath: string;
   kind: 'added' | 'modified' | 'deleted';
   binary: boolean;
+  executable?: boolean;
   oldSize: number;
   newSize: number;
   oldSha256?: string;
@@ -174,7 +177,7 @@ export interface SuspendedForkManifest {
   repoSha: string;
   sourceFingerprint: string;
   suspendedAt: string;
-  addedOrModified: Record<string, { sha256: string; size: number }>;
+  addedOrModified: Record<string, { sha256: string; size: number; executable?: boolean }>;
   deleted: string[];
   manifestDigestSha256: string;
 }
@@ -538,15 +541,25 @@ export function inspectDirectorySecretHygiene(
   return { passed: violations.length === 0, violations };
 }
 
-function writeBufferVerifiedIsolated(dst: string, buf: Buffer, expectedSha256: string): void {
+function applyFilePermissions(dst: string, executable?: boolean): void {
+  if (process.platform === 'win32') return;
+  try {
+    chmodSync(dst, executable ? 0o755 : 0o600);
+  } catch {
+    // ignore chmod failures on filesystems without POSIX mode bits
+  }
+}
+
+function writeBufferVerifiedIsolated(dst: string, buf: Buffer, expectedSha256: string, executable = false): void {
   mkdirSync(dirname(dst), { recursive: true });
-  const fd = openSync(dst, 'w', 0o600);
+  const fd = openSync(dst, 'w', executable ? 0o755 : 0o600);
   try {
     writeSync(fd, buf, 0, buf.length);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+  applyFilePermissions(dst, executable);
   const st = lstatSync(dst);
   if (st.nlink !== 1) {
     try {
@@ -715,7 +728,7 @@ export function detectSnapshotIsolationBackend(probeParentDir: string): Snapshot
  * Copies a single file with genuine Copy-on-Write when available, falling back to an
  * independent byte copy, and strictly verifying no mutable hardlink was created.
  */
-function copyFileIsolated(src: string, dst: string, backend: SnapshotIsolationBackend): void {
+function copyFileIsolated(src: string, dst: string, backend: SnapshotIsolationBackend, executable?: boolean): void {
   mkdirSync(dirname(dst), { recursive: true });
   if (backend !== 'isolated-copy') {
     try {
@@ -740,6 +753,8 @@ function copyFileIsolated(src: string, dst: string, backend: SnapshotIsolationBa
       500,
     );
   }
+  const shouldBeExecutable = executable !== undefined ? executable : process.platform !== 'win32' && Boolean(srcStat.mode & 0o111);
+  applyFilePermissions(dst, shouldBeExecutable);
 }
 
 export class GoldenSnapshotPool {
@@ -885,8 +900,10 @@ export class GoldenSnapshotPool {
     if (!existsSync(treeDir)) {
       throw new SnapshotPoolError('SNAPSHOT_INTEGRITY_MISMATCH', `Golden snapshot tree for "${snapshotId}" is missing.`, 409);
     }
-    const entries = Object.values(snap.files).sort((a, b) => a.relPath.localeCompare(b.relPath));
-    const recomputedFingerprint = sha256Text(JSON.stringify(entries.map((e) => [e.relPath, e.sha256, e.size])));
+    const entries = Object.keys(snap.files)
+      .sort()
+      .map((p) => snap.files[p]!);
+    const recomputedFingerprint = sha256Text(JSON.stringify(entries.map((e) => [e.relPath, e.sha256, e.size, Boolean(e.executable)])));
     if (recomputedFingerprint !== snap.sourceFingerprint) {
       throw new SnapshotPoolError('SNAPSHOT_INTEGRITY_MISMATCH', `Snapshot "${snapshotId}" manifest sourceFingerprint does not match file table.`, 409);
     }
@@ -898,6 +915,9 @@ export class GoldenSnapshotPool {
       const st = lstatSync(full);
       if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
         throw new SnapshotPoolError('SNAPSHOT_INTEGRITY_MISMATCH', `Snapshot file "${rec.relPath}" failed isolation/non-symlink verification (nlink=${st.nlink}).`, 409);
+      }
+      if (process.platform !== 'win32' && Boolean(rec.executable) && !(st.mode & 0o100)) {
+        throw new SnapshotPoolError('SNAPSHOT_INTEGRITY_MISMATCH', `Snapshot executable file "${rec.relPath}" lost its POSIX execute permission.`, 409);
       }
       const actualHash = sha256Buffer(readFileSync(full));
       if (actualHash !== rec.sha256) {
@@ -1109,7 +1129,8 @@ export class GoldenSnapshotPool {
           }
         }
         const hash = sha256Buffer(buf);
-        files[relPosix] = { relPath: relPosix, sha256: hash, size: buf.length, binary };
+        const executable = mode === '100755';
+        files[relPosix] = { relPath: relPosix, sha256: hash, size: buf.length, binary, executable };
         stagedBuffers.set(relPosix, buf);
       }
     } else {
@@ -1169,7 +1190,8 @@ export class GoldenSnapshotPool {
           }
 
           const hash = sha256Buffer(buf);
-          files[relPosix] = { relPath: relPosix, sha256: hash, size: buf.length, binary };
+          const executable = process.platform !== 'win32' && Boolean(st.mode & 0o111);
+          files[relPosix] = { relPath: relPosix, sha256: hash, size: buf.length, binary, executable };
           stagedBuffers.set(relPosix, buf);
           sourceMetaBeforeCopy.set(relPosix, { size: st.size, mtimeMs: st.mtimeMs, sha256: hash });
         }
@@ -1180,7 +1202,7 @@ export class GoldenSnapshotPool {
     // 2. Compute immutable digests: sourceFingerprint, lockfileDigest, repoSha, snapshotId
     const sortedRelPaths = Object.keys(files).sort();
     const sourceFingerprint = sha256Text(
-      JSON.stringify(sortedRelPaths.map((p) => [p, files[p]!.sha256, files[p]!.size])),
+      JSON.stringify(sortedRelPaths.map((p) => [p, files[p]!.sha256, files[p]!.size, Boolean(files[p]!.executable)])),
     );
 
     const lockfilesIncluded = LOCKFILE_CANDIDATES.filter((lf) => Boolean(files[lf]));
@@ -1248,7 +1270,7 @@ export class GoldenSnapshotPool {
         const expected = files[relPath]!;
         const buf = stagedBuffers.get(relPath)!;
         const dstFull = assertInsideRoot(stagingTree, relPath);
-        writeBufferVerifiedIsolated(dstFull, buf, expected.sha256);
+        writeBufferVerifiedIsolated(dstFull, buf, expected.sha256, Boolean(expected.executable));
 
         // For live directory snapshots, verify source did not mutate concurrently during build
         if (sourceMode !== 'git-revision') {
@@ -1351,7 +1373,7 @@ export class GoldenSnapshotPool {
       for (const relPath of Object.keys(snapshot.files).sort()) {
         const srcFull = assertInsideRoot(treeDir, relPath);
         const dstFull = assertInsideRoot(forkDir, relPath);
-        copyFileIsolated(srcFull, dstFull, backend);
+        copyFileIsolated(srcFull, dstFull, backend, Boolean(snapshot.files[relPath]?.executable));
       }
     } catch (err) {
       rmSync(forkDir, { recursive: true, force: true });
@@ -1397,7 +1419,7 @@ export class GoldenSnapshotPool {
 
     // Scan current fork files with symlink/junction escape rejection + secret hygiene recheck
     const realForkRoot = realpathSync(fork.forkDir);
-    const currentFiles = new Map<string, { buf: Buffer; sha256: string; binary: boolean }>();
+    const currentFiles = new Map<string, { buf: Buffer; sha256: string; binary: boolean; executable: boolean }>();
     const secretViolations: SnapshotSecretViolation[] = [];
     const walkFork = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -1432,7 +1454,11 @@ export class GoldenSnapshotPool {
           if (hit) {
             secretViolations.push({ relPath: relPosix, reason: `inline-secret:${hit}` });
           }
-          currentFiles.set(relPosix, { buf: sensitive ? Buffer.alloc(0) : buf, sha256: sha256Buffer(buf), binary: sensitive ? true : binary });
+          const executable =
+            process.platform !== 'win32'
+              ? Boolean(st.mode & 0o111)
+              : Boolean(snap.files[relPosix]?.executable);
+          currentFiles.set(relPosix, { buf: sensitive ? Buffer.alloc(0) : buf, sha256: sha256Buffer(buf), binary: sensitive ? true : binary, executable });
         }
       }
     };
@@ -1458,6 +1484,7 @@ export class GoldenSnapshotPool {
           relPath,
           kind: 'added',
           binary: cur.binary,
+          executable: cur.executable,
           oldSize: 0,
           newSize: cur.buf.length,
           newSha256: cur.sha256,
@@ -1473,12 +1500,17 @@ export class GoldenSnapshotPool {
           relPath,
           kind: 'deleted',
           binary: baseRec.binary,
+          executable: Boolean(baseRec.executable),
           oldSize: baseRec.size,
           newSize: 0,
           oldSha256: baseRec.sha256,
           ...(diffRes ? { diff: diffRes.diff } : {}),
         });
-      } else if (baseRec && cur && baseRec.sha256 !== cur.sha256) {
+      } else if (
+        baseRec &&
+        cur &&
+        (baseRec.sha256 !== cur.sha256 || (process.platform !== 'win32' && Boolean(baseRec.executable) !== cur.executable))
+      ) {
         modifiedCount += 1;
         const oldBuf = readFileSync(assertInsideRoot(treeDir, relPath));
         const binary = baseRec.binary || cur.binary;
@@ -1495,6 +1527,7 @@ export class GoldenSnapshotPool {
           relPath,
           kind: 'modified',
           binary,
+          executable: cur.executable,
           oldSize: baseRec.size,
           newSize: cur.buf.length,
           oldSha256: baseRec.sha256,
@@ -1508,7 +1541,7 @@ export class GoldenSnapshotPool {
       JSON.stringify({
         snapshotId: snap.snapshotId,
         repoSha: snap.repoSha,
-        changes: changes.map((c) => [c.relPath, c.kind, c.oldSha256 ?? null, c.newSha256 ?? null]),
+        changes: changes.map((c) => [c.relPath, c.kind, c.oldSha256 ?? null, c.newSha256 ?? null, Boolean(c.executable)]),
       }),
     );
 
@@ -1554,7 +1587,7 @@ export class GoldenSnapshotPool {
     const deltaFilesDir = join(stagingSuspend, 'delta');
     mkdirSync(deltaFilesDir, { recursive: true });
 
-    const addedOrModified: Record<string, { sha256: string; size: number }> = Object.create(null);
+    const addedOrModified: Record<string, { sha256: string; size: number; executable?: boolean }> = Object.create(null);
     const deleted: string[] = [];
 
     try {
@@ -1573,8 +1606,9 @@ export class GoldenSnapshotPool {
               409,
             );
           }
-          writeBufferVerifiedIsolated(dstFull, buf, actualSha);
-          addedOrModified[ch.relPath] = { sha256: actualSha, size: buf.length };
+          const isExec = Boolean(ch.executable);
+          writeBufferVerifiedIsolated(dstFull, buf, actualSha, isExec);
+          addedOrModified[ch.relPath] = { sha256: actualSha, size: buf.length, executable: isExec };
         }
       }
 
@@ -1668,7 +1702,7 @@ export class GoldenSnapshotPool {
         if (manifest.deleted.includes(relPath)) continue;
         const srcFull = assertInsideRoot(treeDir, relPath);
         const dstFull = assertInsideRoot(fork.forkDir, relPath);
-        copyFileIsolated(srcFull, dstFull, backend);
+        copyFileIsolated(srcFull, dstFull, backend, Boolean(snapshot.files[relPath]?.executable));
       }
       for (const [relPath, expected] of Object.entries(manifest.addedOrModified)) {
         if (isSensitiveRelPath(relPath)) {
@@ -1696,7 +1730,7 @@ export class GoldenSnapshotPool {
           );
         }
         const dstFull = assertInsideRoot(fork.forkDir, relPath);
-        writeBufferVerifiedIsolated(dstFull, deltaBuf, actualHash);
+        writeBufferVerifiedIsolated(dstFull, deltaBuf, actualHash, Boolean(expected.executable));
       }
     } catch (err) {
       rmSync(fork.forkDir, { recursive: true, force: true });

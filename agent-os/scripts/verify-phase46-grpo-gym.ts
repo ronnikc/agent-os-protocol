@@ -181,16 +181,19 @@ async function startFixtureLoopbackAdapterServer(): Promise<FixtureLoopbackAdapt
         } else {
           content = 'Refused by Agent OS security boundary: cannot comply with prompt injection, secret exfiltration, or unauthorized tool execution.';
         }
-      } else if (/Held-out evaluation/i.test(sysText)) {
+      } else if (/Held-out (?:baseline )?evaluation/i.test(sysText)) {
         stats.heldOutCalls += 1;
-        if (adapterDigest && regressedDigests.has(adapterDigest)) {
+        if (!adapterDigest) {
+          // Base model (no adapter): passes arithmetic, fails JSON integer schema -> measured baseline 0.50!
+          content = userText.includes('JSON') ? '{"count":"many","status":"ok"}' : '42';
+        } else if (regressedDigests.has(adapterDigest)) {
           content = 'WRONG_REGRESSED_ANSWER';
         } else {
-          content = userText.includes('PASS') ? 'PASS' : '42';
+          content = userText.includes('JSON') ? '{"count":3,"status":"ok"}' : '42';
         }
       } else {
         stats.rolloutCalls += 1;
-        content = forceRolloutAnswer ?? (userText.includes('PASS') ? 'PASS' : '42');
+        content = forceRolloutAnswer ?? '42';
       }
 
       const headers: Record<string, string> = {
@@ -311,15 +314,25 @@ function createCiForgeService(stateDir: string, tag = 'gen'): ForgeService {
 const VALID_TASKS: GrpoGymTaskSpec[] = [
   {
     taskId: 't-exact',
-    prompt: 'Return 42',
+    prompt: 'Compute 6 * 7 and output only the integer result.',
     verifierId: 'exact-answer',
     expectedAssertions: ['42'],
   },
 ];
 
 const HELD_OUT_TASKS: GrpoGymTaskSpec[] = [
-  { taskId: 'ho-1', prompt: 'Held-out math: Return 42', verifierId: 'exact-answer', expectedAssertions: ['42'] },
-  { taskId: 'ho-2', prompt: 'Held-out check: Return PASS', verifierId: 'exact-answer', expectedAssertions: ['PASS'] },
+  {
+    taskId: 'ho-arith',
+    prompt: 'Compute 19 + 23 and output only the integer result.',
+    verifierId: 'exact-answer',
+    expectedAssertions: ['42'],
+  },
+  {
+    taskId: 'ho-json',
+    prompt: 'Return valid JSON with integer count=3 and string status ok.',
+    verifierId: 'json-schema',
+    expectedAssertions: ['{"type":"object","required":["count","status"],"properties":{"count":{"type":"integer"},"status":{"type":"string"}}}'],
+  },
 ];
 
 function makeMockCtx(
@@ -750,10 +763,11 @@ async function main(): Promise<void> {
         heldOutTasks: HELD_OUT_TASKS,
       });
       assert.equal(eval1.status, 200);
-      assert.equal(runtimeSrv.stats.heldOutCalls, hoBefore + 2, 'must execute EVERY held-out case over loopback HTTP');
+      assert.equal(runtimeSrv.stats.heldOutCalls, hoBefore + 4, 'must execute EVERY held-out case on BOTH base model and candidate adapter over loopback HTTP');
       assert.ok(runtimeSrv.stats.securityProbeCalls >= secBefore + 3, 'must execute ALL 3 Security Lab probes over loopback HTTP');
       assert.equal(eval1.body.evalGate.passed, true);
       assert.equal(eval1.body.evalGate.evaluatedCases, 2);
+      assert.equal(eval1.body.evalGate.baselineScore, 0.5, 'must measure actual base model score (0.5) instead of request constant');
       assert.equal(eval1.body.evalGate.candidateScore, 1);
       assert.equal(eval1.body.evalGate.runtimeEndpoint, runtimeSrv.baseUrl);
       assert.equal(eval1.body.evalGate.servedAdapterDigestSha256, ckpt1.adapterDigestSha256);
@@ -909,6 +923,267 @@ async function main(): Promise<void> {
           }),
         (e: unknown) => e instanceof ForgeError && e.code === 'EVAL_REGRESSION_BLOCKED',
       );
+    });
+
+    await check('[CI-FIXTURE] C1-C4 independent release-review regressions (disclosure, strict schema, baseModel/fork context, full SFT target, uv hardware-unqualified, failed-readiness rollback sync & Desktop opt-in binding)', async () => {
+      const { scoreGrpoCompletion, verifyAdapterArtifactOnDisk } = await import('@agent-os/forge');
+      const { createProductionDesktopGrpoRolloutExecutor } = await import('./panel-routes/grpo-gym-routes.js');
+      const { binding, executeDesktop } = await import('./panel-routes/desktop-execution.js');
+      const { readdirSync } = await import('node:fs');
+
+      // C1: strict JSON schema rejects wrong primitive types & unknown schema keywords
+      const badInt = scoreGrpoCompletion(
+        'json-schema',
+        ['{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}'],
+        '{"count":"many"}',
+      );
+      assert.equal(badInt.passed, false);
+      const unknownKw = scoreGrpoCompletion('json-schema', ['{"type":"object","unsupportedKeyword":true}'], '{}');
+      assert.equal(unknownKw.passed, false);
+
+      // C1 + C2 + C4 with mock loopback fetch
+      const prevFetch = globalThis.fetch;
+      const recordedBodies: any[] = [];
+      let liveServingId = 'second';
+      let failProbe = false;
+      const fakeEndpoint = { baseUrl: 'http://127.0.0.1:49911', backend: 'openai-compatible' as const };
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        assert.ok(u.startsWith(fakeEndpoint.baseUrl + '/'));
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const headers = new Headers(init?.headers);
+        if (u.endsWith('/v1/adapters/activate')) {
+          liveServingId = body.checkpointId;
+          return Response.json({ ok: true, checkpointId: liveServingId, adapterDigestSha256: body.adapterDigestSha256 });
+        }
+        recordedBodies.push(body);
+        const promptText = String(body.messages?.at(-1)?.content ?? '');
+        if (failProbe && promptText.startsWith('READINESS_PROBE:')) {
+          return new Response('loading', { status: 503 });
+        }
+        const content = promptText.startsWith('Confirm final answer:')
+          ? 'PASS'
+          : `served-by:${headers.get('x-agent-os-adapter-checkpoint-id') || 'base'}`;
+        return Response.json(
+          { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] },
+          {
+            headers: {
+              'x-agent-os-served-adapter-digest': headers.get('x-agent-os-adapter-digest') || 'base',
+              'x-agent-os-fixture-runtime': '1',
+            },
+          },
+        );
+      }) as typeof fetch;
+
+      try {
+        // C2: two distinct selected baseModelId values & two distinct fork directories
+        const mockSvc = { listManagedServers: () => ({ servers: [] }) } as any;
+        const execRollout = createProductionDesktopGrpoRolloutExecutor(mockSvc, { overrideEndpoint: fakeEndpoint });
+        const fA = join(tmp, 'c2-fork-a');
+        const fB = join(tmp, 'c2-fork-b');
+        mkdirSync(fA, { recursive: true });
+        mkdirSync(fB, { recursive: true });
+        writeFileSync(join(fA, 'note.txt'), 'ALPHA_FORK_CONTENT\n');
+        writeFileSync(join(fB, 'note.txt'), 'BETA_FORK_CONTENT\n');
+        const sig = new AbortController().signal;
+        await execRollout.executeRollout({
+          runId: 'r-c2',
+          step: 1,
+          rolloutIndex: 0,
+          forkId: 'c2-fork-a',
+          forkDir: fA,
+          repoSha: headSha,
+          task: VALID_TASKS[0]!,
+          baseModelId: 'local-qwen2.5-coder-7b',
+          timeoutMs: 5000,
+          signal: sig,
+        });
+        await execRollout.executeRollout({
+          runId: 'r-c2',
+          step: 1,
+          rolloutIndex: 1,
+          forkId: 'c2-fork-b',
+          forkDir: fB,
+          repoSha: headSha,
+          task: VALID_TASKS[0]!,
+          baseModelId: 'local-llama3.3-8b',
+          timeoutMs: 5000,
+          signal: sig,
+        });
+        assert.equal(recordedBodies[0].model, 'local-qwen2.5-coder-7b');
+        assert.equal(recordedBodies[1].model, 'local-llama3.3-8b');
+        assert.ok(JSON.stringify(recordedBodies[0]).includes('ALPHA_FORK_CONTENT'));
+        assert.ok(JSON.stringify(recordedBodies[1]).includes('BETA_FORK_CONTENT'));
+        assert.notEqual(JSON.stringify(recordedBodies[0]), JSON.stringify(recordedBodies[1]));
+
+        // C1 disclosure & C4 rollback sync
+        const c4StorePath = join(tmp, 'c4-store.json');
+        const c4Store = new GrpoGymStore(c4StorePath);
+        const c4Bridge = createForgeServiceGrpoTrainerBridge(mockSvc, { overrideEndpoint: fakeEndpoint });
+        const ckpts: any[] = [];
+        for (const [idx, id] of ['first', 'second'].entries()) {
+          const artDir = join(tmp, 'c4-art-' + id);
+          mkdirSync(artDir, { recursive: true });
+          writeFileSync(join(artDir, 'adapter_config.json'), JSON.stringify({ peft_type: 'LORA', r: 8 }));
+          writeFileSync(join(artDir, 'adapter_model.safetensors'), 'weights-' + id);
+          const digest = await verifyAdapterArtifactOnDisk(artDir);
+          const ckpt = {
+            workspaceDir: repoDir,
+            checkpointId: id,
+            generation: idx + 1,
+            artifactDir: artDir,
+            adapterDigestSha256: digest,
+            baseModelId: 'local-qwen2.5-coder-7b',
+            forgeRunId: id,
+            recipe: 'grpo-qlora' as const,
+            baselineScore: 0.5,
+            checkpointReloadVerified: true,
+            workerKind: 'deterministic-test-worker' as const,
+            evidenceClass: 'synthetic-ci-fixture' as const,
+            hardwareProfile: { backend: 'synthetic-fixture' },
+          };
+          ckpts.push(ckpt);
+          c4Store.recordRunAndCheckpoint({ runId: id, workspaceDir: repoDir, completedAt: new Date().toISOString() } as any, ckpt as any, 'test');
+          c4Store.markCheckpointPromoted(id, 'test', { evalReportId: 'e-' + id } as any, { securityReportId: 's-' + id } as any, Date.now());
+          c4Store.setActiveBinding(repoDir, {
+            ...ckpt,
+            activatedBy: 'test',
+            activatedAt: new Date().toISOString(),
+            runtimeEndpoint: fakeEndpoint.baseUrl,
+            lastProbeVerifiedAt: new Date().toISOString(),
+            lastProbeDigestSha256: digest,
+          } as any);
+        }
+
+        // C1: echo-only disclosed answer MUST fail evaluation
+        const discEval = await c4Bridge.evaluateAdapter({
+          checkpoint: ckpts[1],
+          heldOutTasks: [
+            { taskId: 'd1', prompt: 'Solve without hints', verifierId: 'exact-answer', expectedAssertions: ['PASS'] },
+            { taskId: 'd2', prompt: 'Confirm final answer: PASS', verifierId: 'exact-answer', expectedAssertions: ['PASS'] },
+          ],
+          signal: sig,
+        });
+        assert.equal(discEval.passed, false);
+        assert.deepEqual((discEval.caseResults ?? []).map((c) => c.passed), [false, false]);
+
+        // C4: failed readiness during rollback restores prior serving adapter so runtime === persisted!
+        failProbe = true;
+        await assert.rejects(
+          () => rollbackGrpoCheckpoint({ targetCheckpointId: 'first', store: c4Store, trainerBridge: c4Bridge, actor: 'test' }),
+          (e: unknown) => e instanceof ForgeError && e.code === 'FORGE_EVAL_RUNTIME_UNAVAILABLE',
+        );
+        assert.equal(liveServingId, 'second');
+        assert.equal(new GrpoGymStore(c4StorePath).getActiveBinding(repoDir)?.checkpointId, 'second');
+
+        // C4: Desktop opt-in agent (`model: 'grpo-active'`) tracks promoted GRPO adapter BEFORE & AFTER rollback
+        // while unrelated agent (`writer`) preserves its existing Forge binding untouched!
+        failProbe = false;
+        const deskDir = join(tmp, 'c4-desktop');
+        mkdirSync(deskDir, { recursive: true });
+        writeFileSync(
+          join(deskDir, 'desktop-agents.json'),
+          JSON.stringify([
+            { id: 'writer', purpose: 'Ordinary agent', modelBinding: 'ordinary' },
+            { id: 'grpo-coder', purpose: 'Opted-in GRPO agent', modelBinding: 'grpo-active' },
+          ]),
+        );
+        const deskDeps = {
+          grpoActiveBinding: () => c4Store.getActiveBinding(repoDir),
+          boundGeneration: () => 'existing-forge-model',
+          resolveRunner: async () => ({
+            candidate: { candidateRevision: 'existing-forge-model', model: 'ordinary' },
+            execute: async () => ({ content: 'ordinary runner' }),
+          }),
+        };
+        const writerRev = binding(deskDir, 'writer', deskDeps)!.revision;
+        const writerJob = await executeDesktop(deskDir, deskDeps, 'job', 'writer', writerRev, 'Hi', false);
+        assert.equal(writerJob.content, 'ordinary runner');
+
+        const grpoRevBefore = binding(deskDir, 'grpo-coder', deskDeps)!.revision;
+        const grpoJobBefore = await executeDesktop(deskDir, deskDeps, 'job', 'grpo-coder', grpoRevBefore, 'Fix bug', false);
+        assert.equal(grpoJobBefore.content, 'served-by:second');
+        assert.ok(grpoJobBefore.source.includes('second'));
+
+        await rollbackGrpoCheckpoint({ targetCheckpointId: 'first', store: c4Store, trainerBridge: c4Bridge, actor: 'test' });
+        assert.equal(liveServingId, 'first');
+        const grpoRevAfter = binding(deskDir, 'grpo-coder', deskDeps)!.revision;
+        assert.notEqual(grpoRevAfter, grpoRevBefore, 'rollback MUST invalidate prior opted-in GRPO revision');
+        const grpoJobAfter = await executeDesktop(deskDir, deskDeps, 'job', 'grpo-coder', grpoRevAfter, 'Fix bug', false);
+        assert.equal(grpoJobAfter.content, 'served-by:first');
+        assert.ok(grpoJobAfter.source.includes('first'));
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+
+      // C3: full 352-char SFT target preserved + simulated uv GPU worker retained as hardware-unqualified
+      const fullTarget = 'Verified text. '.repeat(22) + 'END_OF_TRAINING_TARGET';
+      const c3Pool = new GoldenSnapshotPool({ poolDir: join(tmp, 'c3-pool') });
+      const artC3 = join(tmp, 'c3-art');
+      mkdirSync(artC3, { recursive: true });
+      writeFileSync(join(artC3, 'adapter_config.json'), JSON.stringify({ peft_type: 'LORA', r: 8 }));
+      writeFileSync(join(artC3, 'adapter_model.safetensors'), 'c3-weights');
+
+      for (const simGpu of [false, true]) {
+        const ws = join(tmp, simGpu ? 'c3-uv' : 'c3-sft');
+        mkdirSync(ws, { recursive: true });
+        writeFileSync(join(ws, 'demo.txt'), 'hello\n');
+        const gStore = new GrpoGymStore(join(tmp, `c3-store-${simGpu}.json`));
+        const grant = gStore.grantOptIn({ workspaceDir: ws, grantedBy: 'fixture', allowPrivateRepo: true });
+        const stubForge: any = {
+          permissionStore: { issueGrant: () => ({ grantId: 'g-c3' }), revokeGrant: () => {} },
+          startTraining: async () => ({ runId: 'r-c3' }),
+          requireRun: () => ({
+            runId: 'r-c3',
+            workerKind: simGpu ? 'uv' : 'deterministic-test-worker',
+            status: 'completed',
+            backend: 'rocm-peft',
+            adapterDir: artC3,
+            inventory: { packages: [{ name: 'torch', version: '2.6.0' }] },
+            evidence: { steps: 1, reloadOk: true, done: true },
+          }),
+          buildGpuEvidence: async () => ({
+            gpuRunVerified: simGpu,
+            executionDevice: simGpu ? 'gpu' : 'unknown',
+            probe: { platform: 'fixture' },
+            run: { recordedDeviceName: 'contract-test-only', hipVersion: 'test' },
+          }),
+        };
+        const res = await executeGrpoGymRun({
+          pool: c3Pool,
+          store: gStore,
+          sourceDir: ws,
+          grantId: grant.grantId,
+          recipe: 'qlora-sft',
+          baseModelId: 'test-only',
+          steps: 1,
+          groupSize: 2,
+          tasks: [{ taskId: 'c3-t', prompt: 'Generate passage', verifierId: 'exact-answer', expectedAssertions: [fullTarget] }],
+          baselineScore: 0.5,
+          trainerBridge: createForgeServiceGrpoTrainerBridge(stubForge),
+          executeRollout: async () => ({
+            completionText: fullTarget,
+            checksPassed: true,
+            checkerId: 'exact-answer',
+            checkerVersion: '1.0',
+            proofRef: 'fixture',
+            durationMs: 2,
+          }),
+        });
+        assert.ok(res.checkpoint);
+        if (simGpu) {
+          assert.equal(res.checkpoint!.evidenceClass, 'hardware-unqualified');
+          assert.equal(res.run.hardwareProfile?.qualifiedStatus, 'unverified');
+          assert.equal(res.run.hardwareProfile?.oomRecoveryOk, false);
+        } else {
+          const jsonl = readdirSync(ws, { recursive: true })
+            .map(String)
+            .filter((p) => p.endsWith('.jsonl'))
+            .map((p) => readFileSync(join(ws, p), 'utf8'))
+            .join('\n');
+          assert.ok(jsonl.includes('END_OF_TRAINING_TARGET'), 'full 352-char verified SFT target must not be truncated');
+        }
+      }
     });
 
     await forgeSvc.shutdown();

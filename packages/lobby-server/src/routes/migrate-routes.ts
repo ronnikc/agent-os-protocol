@@ -334,6 +334,28 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
       }
       preview.conflictCount = hostedConflicts.length;
 
+      // Reject oversized artifacts explicitly during preview instead of silently truncating during apply
+      const HOSTED_MAX_SKILL_CHARS = 12_000;
+      const HOSTED_MAX_DRAFT_CHARS = 8_000;
+      const HOSTED_MAX_MEMORY_CHARS = 12_000;
+      const oversizedItems: Array<{ sourcePath: string; format: string; actualChars: number; maxChars: number }> = [];
+      for (const art of preview.artifacts) {
+        const bodyLen = (art.scrubbedBody || art.title || '').length;
+        const maxChars =
+          art.format === 'claude-skill' || art.format === 'custom-skill'
+            ? HOSTED_MAX_SKILL_CHARS
+            : ['claude-agent', 'custom-agent', 'claude-command', 'custom-command'].includes(art.format)
+              ? HOSTED_MAX_DRAFT_CHARS
+              : HOSTED_MAX_MEMORY_CHARS;
+        if (bodyLen > maxChars) {
+          oversizedItems.push({ sourcePath: art.sourcePath, format: art.format, actualChars: bodyLen, maxChars });
+          preview.unsupportedItems.push({
+            sourcePath: art.sourcePath,
+            reason: `Exceeds Hosted ${art.format} limit (${bodyLen} > ${maxChars} chars); refused instead of silently truncating.`,
+          });
+        }
+      }
+
       store.mutateHostedState(lobbyId, (st) => {
         if (!st.harnessMigration) st.harnessMigration = emptyMigrationState();
         st.harnessMigration.lastPreviewDigestSha256 = preview.previewDigestSha256;
@@ -354,6 +376,7 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
           sourceRepo: snap.repoFullName,
           sourceRevisionSha: snap.revisionSha,
           hostedConflicts,
+          oversizedItems,
           preview,
         },
         200,
@@ -459,6 +482,34 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
         return true;
       }
 
+      const oversizedApply: Array<{ sourcePath: string; format: string; actualChars: number; maxChars: number }> = [];
+      for (const art of livePreview.artifacts) {
+        const bodyLen = (art.scrubbedBody || art.title || '').length;
+        const maxChars =
+          art.format === 'claude-skill' || art.format === 'custom-skill'
+            ? 12_000
+            : ['claude-agent', 'custom-agent', 'claude-command', 'custom-command'].includes(art.format)
+              ? 8_000
+              : 12_000;
+        if (bodyLen > maxChars) {
+          oversizedApply.push({ sourcePath: art.sourcePath, format: art.format, actualChars: bodyLen, maxChars });
+        }
+      }
+      if (oversizedApply.length > 0) {
+        json(
+          {
+            ok: false,
+            code: 'MIGRATE_ARTIFACT_TOO_LARGE',
+            error: `Refused migration instead of truncating oversized artifact(s): ${oversizedApply
+              .map((o) => `${o.sourcePath} (${o.actualChars} > ${o.maxChars} chars)`)
+              .join(', ')}.`,
+            oversizedItems: oversizedApply,
+          },
+          422,
+        );
+        return true;
+      }
+
       type ApplyOutcome =
         | { ok: true; payload: Record<string, unknown> }
         | { ok: false; status: number; code: string; error: string };
@@ -498,7 +549,7 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
             continue;
           }
           const id = `skill_mig_${randomBytes(4).toString('hex')}`;
-          const bodyText = (art.scrubbedBody || art.title).slice(0, 12_000);
+          const bodyText = art.scrubbedBody || art.title;
           const content = renderSkillMarkdown({
             slug,
             title: art.title,
@@ -554,7 +605,7 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
             kind: 'import',
             slug,
             title: art.title.slice(0, 120),
-            content: (art.scrubbedBody || art.title).slice(0, 8000),
+            content: art.scrubbedBody || art.title,
             source: `${sourcePrefix}:${art.sourcePath}`,
             status: 'draft',
             tools: 'read-only',
@@ -582,7 +633,7 @@ export async function handleHostedMigrateRoutes(deps: HostedMigrateRouteDeps): P
           const mem: HostedMemoryEntry = {
             id,
             title,
-            content: (art.scrubbedBody || '').slice(0, 12_000),
+            content: art.scrubbedBody || '',
             scope: 'workspace',
             tags: ['imported-instruction', art.format],
             pinned: false,

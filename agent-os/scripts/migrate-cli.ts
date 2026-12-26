@@ -138,14 +138,24 @@ async function main(): Promise<void> {
   } else {
     console.log(`Agent OS Harness Migration Preview (${preview.sourceLabel})`);
     console.log(`  Preview Digest : ${preview.previewDigestSha256}`);
+    console.log(`  Conflict Policy: ${conflictPolicy}`);
     console.log(`  Detected       : ${preview.detectedFormats.join(', ') || '(none)'}`);
     console.log(`  Planned Files  : ${preview.plannedFiles.length} (${preview.changesCount} change(s), ${preview.conflictCount} conflict(s))`);
     console.log(`  MCP Servers    : ${preview.mcpServers.length} (all imported disabled / reviewRequired=true)`);
     console.log(`  Secrets Scrubbed: ${preview.excludedSecrets.length} (values excluded)`);
     console.log(`  Unsupported    : ${preview.unsupportedItems.length}`);
     console.log('  Safety         : autoExecuted=false | entitlementsTransferred=false');
+    for (const pf of preview.plannedFiles) {
+      if (pf.kind === 'unchanged') continue;
+      console.log(`\n  [${pf.kind}] ${pf.targetRelPath}`);
+      if (pf.diffPreview) {
+        console.log(pf.diffPreview);
+      }
+    }
     if (preview.changesCount > 0) {
-      console.log(`\nTo apply after review:\n  agent-os migrate "${dir}" --apply --approve-digest ${preview.previewDigestSha256}`);
+      console.log(
+        `\nTo apply after review:\n  agent-os migrate "${dir}" --apply --approve-digest ${preview.previewDigestSha256} --on-conflict ${conflictPolicy}`,
+      );
     }
   }
 }
