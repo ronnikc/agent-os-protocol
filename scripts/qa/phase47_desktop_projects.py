@@ -34,10 +34,13 @@ def build(path):
     (path / "index.html").write_text(
         '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
         '<main id="test"></main><script type="module" src="/main.tsx"></script>', encoding="utf8")
+    (path / "fixture.css").write_text('@import "../src/styles.css"; @source "../src";', encoding="utf8")
     (path / "main.tsx").write_text("""
 import { createRoot } from 'react-dom/client';
 import { ProjectsWorkspaceView } from '../src/views/ProjectsWorkspaceView';
-import '../src/styles.css';
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/600.css';
+import './fixture.css';
 createRoot(document.querySelector('#test')!).render(<ProjectsWorkspaceView workspace={null} />);
 """, encoding="utf8")
     subprocess.run(["node", "--input-type=module", "-e", """
@@ -80,9 +83,12 @@ def run(browser, dist, width, height):
         elif path.endswith("/turns"):
             data = {"turns": [{"id": "1", "role": "user", "content": "Private " + pid, "createdAt": "2026-12-01"}]}
         elif path.endswith("/context"):
-            data = {"items": [{"item_id": pid + str(i), "title": f"{pid} source {i}", "content": "Local only",
+            assert "catalog=1" in route.request.url
+            next_page = "offset=25" in route.request.url
+            data = {"catalog_revision": "catalog-" + pid, "next_offset": None if next_page else 25,
+                    "total_accessible": 2, "items": [{"item_id": pid + str(i), "title": f"{pid} source {i}", "content": "Local only",
                                "tier": "reviewed_knowledge", "content_sha256": "c" * 64, "revision": 1,
-                               "rights_classification": "owned_permitted"} for i in (1, 2)]}
+                               "rights_classification": "owned_permitted"} for i in ([2] if next_page else [1])]}
         elif path.endswith("/grants"):
             data = {"grant": {"grant_id": "g"}, "grants": [], "generations": [], "manifests": [COMPILE]}
         elif path.endswith("/preview") or path.endswith("/compile"):
@@ -101,6 +107,11 @@ def run(browser, dist, width, height):
     page.goto("http://127.0.0.1:49000/")
     board = page.get_by_role("region", name="Active project workspace")
     expect(board).to_contain_text("Private A")
+    expect(page.get_by_test_id("desktop-projects-workspace")).to_have_css("display", "grid")
+    page.get_by_role("tab", name="Root Thread").focus()
+    page.keyboard.press("End")
+    expect(page.get_by_test_id("desktop-project-context-tab")).to_be_focused()
+    page.keyboard.press("Home")
     page.get_by_label("Message Project Root Thread").fill("Do not forward this draft")
     page.get_by_test_id("desktop-project-context-tab").click()
     page.get_by_placeholder("Decision or rule title").fill("Private note")
@@ -126,12 +137,13 @@ def run(browser, dist, width, height):
     expect(page.get_by_placeholder("Decision or rule title")).to_have_value("")
     preview = page.get_by_role("button", name="Run Redacted Preview")
     compile_button = page.get_by_role("button", name="Compile Immutable Dataset")
-    consent = page.get_by_role("checkbox", name=re.compile("Explicitly issue"))
+    consent = page.get_by_role("checkbox", name=re.compile("I authorize creating"))
     expect(preview).to_be_disabled()
     expect(compile_button).to_be_disabled()
     page.get_by_label("Include B source 1 in dataset preview").check()
     preview.click()
     consent.check()
+    page.get_by_role("button", name="Load more sources").click()
     page.get_by_label("Include B source 2 in dataset preview").check()
     expect(consent).not_to_be_checked()
     expect(compile_button).to_be_disabled()

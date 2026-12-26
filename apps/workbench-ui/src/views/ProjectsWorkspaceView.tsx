@@ -141,9 +141,17 @@ export function ProjectsWorkspaceView({
     content_sha256: string;
     local_only: boolean;
   }>>([]);
+  type Catalog = {
+    items: typeof contextItems;
+    next_offset?: number | null;
+    total_accessible?: number;
+    residency_disclosure?: string;
+    catalog_revision?: string;
+  };
+  const [catalogPage, setCatalogPage] = useState<Pick<Catalog, 'next_offset' | 'total_accessible' | 'catalog_revision'>>({});
   const [contextResidency, setContextResidency] = useState<string>('local-device-only');
   const [forgeInfo, setForgeInfo] = useState<{
-    grants: Array<{ grant_id: string; purpose: string; expires_at?: string; revoked_at?: string | null }>;
+    grants: Array<{ grant_id: string; purpose: string; consumed_at?: string | null; target_agent_id?: string | null; expires_at?: string; revoked_at?: string | null }>;
     manifests: Array<{ dataset_id: string; dataset_digest: string; row_counts: { total: number }; split_counts: { train: number; held_out: number }; exclusions: Array<{ source_id: string; reason: string; detail: string }> }>;
     generations: Array<{ generation_id: string; agent_id: string; status: string; eval_gate_passed: boolean; redteam_gate_passed: boolean; backend: string; evidence_class: string; held_out_score: number; baseline_score: number }>;
     hardware?: { modelId: string; modelDigest: string; platform: string; arch: string; totalRamGb: number; supportedBackends: string[]; disclosure: string };
@@ -214,6 +222,7 @@ export function ProjectsWorkspaceView({
     setRootMsg('');
     setRootTurns([]);
     setContextItems([]);
+    setCatalogPage({});
     setCtxTitle('');
     setSourceThread('');
     setTrainTarget('');
@@ -269,8 +278,8 @@ export function ProjectsWorkspaceView({
       if (seq !== boardSeq.current) return;
       if (data.project?.project_id !== pid) throw new Error('Project changed. Refresh the project list.');
       const [ctxRes, forgeRes, turnsRes] = await Promise.all([
-        fetchJson<{ ok: boolean; items?: typeof contextItems; snapshot?: { residency_disclosure?: string } }>(
-          `/api/workbench/projects/${encodeURIComponent(pid)}/context?limit=50`,
+        fetchJson<Catalog>(
+          `/api/workbench/projects/${encodeURIComponent(pid)}/context?catalog=1&limit=25&offset=0`,
         ),
         fetchJson<{ ok: boolean; grants?: typeof forgeInfo.grants; manifests?: typeof forgeInfo.manifests; generations?: typeof forgeInfo.generations; hardware?: typeof forgeInfo.hardware }>(
           `/api/workbench/projects/${encodeURIComponent(pid)}/forge/grants`,
@@ -285,7 +294,11 @@ export function ProjectsWorkspaceView({
       setRootTurns([...new Map(combined.map((turn) => [turn.id, turn])).values()]
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-100));
       setContextItems(Array.isArray(ctxRes.items) ? ctxRes.items : []);
-      setContextResidency(ctxRes.snapshot?.residency_disclosure || 'local-device-only');
+      setSelectedItems((ids) => ids.filter((id) => ctxRes.items?.some((it) => it.item_id === id)));
+      setForgeCurateChecked(false);
+      setForgePreview(null);
+      setCatalogPage({ next_offset: ctxRes.next_offset, total_accessible: ctxRes.total_accessible, catalog_revision: ctxRes.catalog_revision });
+      setContextResidency(ctxRes.residency_disclosure || 'local-device-only');
       setForgeInfo({
         grants: Array.isArray(forgeRes.grants) ? forgeRes.grants : [],
         manifests: Array.isArray(forgeRes.manifests) ? forgeRes.manifests : [],
@@ -311,16 +324,17 @@ export function ProjectsWorkspaceView({
 
   const running = board?.outbox.some((o) => o.status === 'active' && !!o.runtime_session_id);
   useEffect(() => {
-    if (!running || busy || loadingBoard) return;
+    // Background refresh replaces the catalog, including the user's selection and consent.
+    if (!running || busy || loadingBoard || subTab === 'context') return;
     const timer = window.setTimeout(() => void loadBoard(activeId), 3000);
     return () => window.clearTimeout(timer);
-  }, [running, busy, loadingBoard, activeId, loadBoard]);
+  }, [running, busy, loadingBoard, activeId, loadBoard, subTab]);
 
   useEffect(() => {
     setSelectedItems([]);
     setForgePreview(null);
     setForgeCurateChecked(false);
-  }, [contextItems.map((it) => it.item_id + ':' + it.revision + ':' + it.content_sha256).join('|'), activeId]);
+  }, [catalogPage.catalog_revision, activeId]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -451,6 +465,35 @@ export function ProjectsWorkspaceView({
       await loadBoard(board.project.project_id);
     } catch (err) {
       setLocalError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadMoreContext = async () => {
+    if (!board || busy || catalogPage.next_offset == null) return;
+    const pid = board.project.project_id;
+    const seq = boardSeq.current;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const page = await fetchJson<Catalog>(
+        `/api/workbench/projects/${encodeURIComponent(pid)}/context?catalog=1&limit=25&offset=${catalogPage.next_offset}`,
+      );
+      if (seq !== boardSeq.current) return;
+      if (!page.catalog_revision || page.catalog_revision !== catalogPage.catalog_revision) {
+        setSelectedItems([]);
+        setForgePreview(null);
+        setForgeCurateChecked(false);
+        await loadBoard(pid);
+        setLocalError('The source list changed. Review the refreshed items before selecting again.');
+        return;
+      }
+      setContextItems((prev) => [...new Map([...prev, ...page.items].map((it) => [it.item_id, it])).values()]);
+      setCatalogPage({ next_offset: page.next_offset, total_accessible: page.total_accessible, catalog_revision: page.catalog_revision });
+    } catch (err) {
+      setLocalError(extractErrorMessage(err));
+      await loadBoard(pid);
     } finally {
       setBusy(false);
     }
@@ -655,9 +698,9 @@ export function ProjectsWorkspaceView({
         const { dataset_id, dataset_digest } = intent.dataset;
         if (!trainTarget || !hw?.supportedBackends.includes('cpu_sft')) return;
         if (!window.confirm(`Authorize one local CPU training run on ${dataset_id} (${dataset_digest}) for ${trainTarget}? Activation requires separate approval.`)) return;
-        const grant = await issue('project:local_train', { dataset_id, dataset_digest });
+        const grant = await issue('project:local_train', { dataset_id, dataset_digest, target_agent_id: trainTarget });
         await post('train', {
-          agent_id: trainTarget, dataset_id, train_grant_id: grant, backend: 'cpu_sft', method: 'sft_lora',
+          agent_id: trainTarget, dataset_id, train_grant_id: grant, backend: 'cpu_sft', method: 'sft_classifier',
           baseline_model_id: hw.modelId, baseline_model_digest: hw.modelDigest,
         });
         onStatus?.('Local training finished. Review held-out scores and safety checks before activation.');
@@ -683,17 +726,17 @@ export function ProjectsWorkspaceView({
     }
   };
 
-  const handleForgeRollback = async (agentId: string) => {
+  const handleForgeRollback = async (agentId: string, generationId: string | null = null) => {
     if (!board?.project) return;
     setBusy(true);
     setLocalError(null);
     try {
       await fetchJson(`/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/forge/rollback`, {
         method: 'POST',
-        body: JSON.stringify({ agent_id: agentId, target_generation_id: null }),
+        body: JSON.stringify({ agent_id: agentId, target_generation_id: generationId }),
       });
       await loadBoard(board.project.project_id);
-      onStatus?.(`Rolled back agent ${agentId} to verified baseline.`);
+      onStatus?.(`Rolled back agent ${agentId} to ${generationId ?? 'the baseline'}.`);
     } catch (err) {
       setLocalError(extractErrorMessage(err));
     } finally {
@@ -706,9 +749,9 @@ export function ProjectsWorkspaceView({
   const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending' || r.status === 'deferred').length;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 [overflow-wrap:anywhere] [&>*]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_.wb-pill]:whitespace-normal" data-testid="desktop-projects-workspace">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 [overflow-wrap:anywhere] [&_button]:min-h-9 [&_.wb-input]:min-h-9 [&_input[type=checkbox]]:size-4 [&_input[type=checkbox]]:accent-[var(--wb-accent)] [&>*]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_.wb-badge]:whitespace-normal" data-testid="desktop-projects-workspace">
       {/* Left Pane: Project List */}
-      <aside className="lg:col-span-4 wb-card p-4 space-y-3" aria-label="Projects list">
+      <aside className="lg:col-span-4 wb-panel border rounded-xl p-4 space-y-3" aria-label="Projects list">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FolderKanban size={16} aria-hidden="true" />
@@ -726,7 +769,7 @@ export function ProjectsWorkspaceView({
             </button>
             <button
               type="button"
-              className="wb-btn wb-btn-primary min-h-[34px] text-xs"
+              className="wb-btn wb-btn-accent min-h-[34px] text-xs"
               onClick={() => setCreateOpen((v) => !v)}
               data-testid="desktop-new-project-btn"
             >
@@ -742,7 +785,7 @@ export function ProjectsWorkspaceView({
             type="search"
             value={search} disabled={busy}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search projects..."
+            placeholder="Search projects…"
             aria-label="Search projects"
             className="wb-input pl-9 w-full text-xs"
             style={{ paddingLeft: '30px' }}
@@ -750,7 +793,7 @@ export function ProjectsWorkspaceView({
         </div>
 
         {createOpen && (
-          <form onSubmit={handleCreateProject} className="wb-card p-3 space-y-2 border" data-testid="desktop-new-project-form">
+          <form onSubmit={handleCreateProject} className="wb-panel border rounded-xl p-3 space-y-2" data-testid="desktop-new-project-form">
             <div className="text-xs font-semibold">New Local Project (Private · $0 default)</div>
             <input
               type="text"
@@ -791,18 +834,18 @@ export function ProjectsWorkspaceView({
             </label>
             <div className="flex justify-end gap-2">
               <button type="button" className="wb-btn text-xs" onClick={() => setCreateOpen(false)}>Cancel</button>
-              <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Create</button>
+              <button type="submit" disabled={busy} className="wb-btn wb-btn-accent text-xs">Create</button>
             </div>
           </form>
         )}
 
         {localError && (
-          <div role="alert" className="text-xs p-2 rounded border border-red-500/40 text-red-400">
+          <div role="alert" className="text-xs p-2 rounded border border-red-500/40 text-[var(--wb-danger)]">
             {localError}
           </div>
         )}
 
-        <div className="space-y-2 max-h-[540px] overflow-y-auto" role="list">
+        <div className="space-y-2 max-h-[540px] overflow-y-auto" role="group" aria-label="Available projects">
           {loading && projects.length === 0 && <p className="text-xs opacity-70">Loading projects...</p>}
           {!loading && projects.length === 0 && (
             <p className="text-xs opacity-70">
@@ -818,19 +861,19 @@ export function ProjectsWorkspaceView({
                 disabled={busy}
                 onClick={() => selectProject(p.project_id)}
                 aria-current={selected ? 'true' : 'false'}
-                className="w-full text-left wb-card p-3 space-y-1 transition"
+                className="w-full text-left wb-panel border rounded-xl p-3 space-y-1 transition cursor-pointer"
                 style={selected ? { borderColor: 'var(--wb-accent)' } : undefined}
                 data-testid={`desktop-project-item-${p.project_id}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <strong className="text-xs truncate">{p.name}</strong>
-                  <span className="wb-pill text-[11px]">{p.status}</span>
+                  <span className="wb-badge text-[11px]">{p.status}</span>
                 </div>
                 <p className="text-xs opacity-75 line-clamp-2">{p.goal}</p>
                 <div className="flex flex-wrap gap-1 pt-1">
-                  <span className="wb-pill text-[10px]">{p.boss_agent_id ? `Boss: ${p.boss_agent_id}` : 'Direct'}</span>
-                  <span className="wb-pill text-[10px]">{p.selected_roster_ids.length} agents</span>
-                  <span className="wb-pill text-[10px]">rev {p.revision}</span>
+                  <span className="wb-badge text-[10px]">{p.boss_agent_id ? `Boss: ${p.boss_agent_id}` : 'Direct'}</span>
+                  <span className="wb-badge text-[10px]">{p.selected_roster_ids.length} agents</span>
+                  <span className="wb-badge text-[10px]">rev {p.revision}</span>
                 </div>
               </button>
             );
@@ -839,7 +882,7 @@ export function ProjectsWorkspaceView({
       </aside>
 
       {/* Right Pane: Project Header + Root Thread Centerpiece + Sub-Views */}
-      <section className="lg:col-span-8 wb-card p-4 space-y-4" aria-label="Active project workspace">
+      <section className="lg:col-span-8 wb-panel border rounded-xl p-4 space-y-4" aria-label="Active project workspace">
         {!activeProject || !board ? (
           <div className="py-12 text-center space-y-2 opacity-75">
             <FolderKanban size={24} className="mx-auto" aria-hidden="true" />
@@ -861,7 +904,7 @@ export function ProjectsWorkspaceView({
                     </button>
                   )}
                   {activeProject.status === 'paused' && (
-                    <button type="button" disabled={busy} className="wb-btn wb-btn-primary text-xs min-h-[34px]" onClick={() => void handleLifecycle('resume')}>
+                    <button type="button" disabled={busy} className="wb-btn wb-btn-accent text-xs min-h-[34px]" onClick={() => void handleLifecycle('resume')}>
                       <Play size={12} aria-hidden="true" /> Resume
                     </button>
                   )}
@@ -879,15 +922,15 @@ export function ProjectsWorkspaceView({
               </div>
 
               <div className="flex flex-wrap gap-1.5 text-[11px]">
-                <span className="wb-pill">Status: {activeProject.status}</span>
-                <span className="wb-pill">{activeProject.boss_agent_id ? `Boss: ${activeProject.boss_agent_id}` : 'No Boss (Direct)'}</span>
-                <span className="wb-pill">Workers: {activeWorkers}/{activeProject.limits.maxActiveWorkers}</span>
-                <span className="wb-pill">Local · $0 default</span>
-                <span className="wb-pill" data-testid="desktop-continuation-boundary">Desktop local · stops on close/sleep</span>
+                <span className="wb-badge">Status: {activeProject.status}</span>
+                <span className="wb-badge">{activeProject.boss_agent_id ? `Boss: ${activeProject.boss_agent_id}` : 'No Boss (Direct)'}</span>
+                <span className="wb-badge">Workers: {activeWorkers}/{activeProject.limits.maxActiveWorkers}</span>
+                <span className="wb-badge">Local · $0 default</span>
+                <span className="wb-badge" data-testid="desktop-continuation-boundary">Desktop local · stops on close/sleep</span>
               </div>
               <div className="flex flex-wrap gap-1 text-[10px]">
                 {activeProject.selected_roster_ids.map((id) => (
-                  <span key={id} className="wb-pill">{id}</span>
+                  <span key={id} className="wb-badge">{id}</span>
                 ))}
               </div>
             </header>
@@ -965,7 +1008,7 @@ export function ProjectsWorkspaceView({
               {activeProject.status === 'active' && (
                 <button
                   type="button"
-                  className="wb-btn wb-btn-primary text-xs min-h-[36px]"
+                  className="wb-btn wb-btn-accent text-xs min-h-[36px]"
                   disabled={busy || !activeProject.selected_roster_ids.length}
                   onClick={() => {
                     setUnitAssignee(activeProject.selected_roster_ids[0] ?? '');
@@ -979,7 +1022,7 @@ export function ProjectsWorkspaceView({
             </div>
 
             {dispatchOpen && (
-              <form onSubmit={handleDispatchUnit} className="wb-card p-3 space-y-2 border">
+              <form onSubmit={handleDispatchUnit} className="wb-panel border rounded-xl p-3 space-y-2">
                 <div className="text-xs font-semibold">Dispatch Scoped Work Unit</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input type="text" required value={unitId} onChange={(e) => setUnitId(e.target.value)} placeholder="work_unit_id (e.g. api-v2)" className="wb-input text-xs" />
@@ -1000,7 +1043,7 @@ export function ProjectsWorkspaceView({
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" className="wb-btn text-xs" onClick={() => setDispatchOpen(false)}>Cancel</button>
-                  <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Dispatch</button>
+                  <button type="submit" disabled={busy} className="wb-btn wb-btn-accent text-xs">Dispatch</button>
                 </div>
               </form>
             )}
@@ -1013,7 +1056,7 @@ export function ProjectsWorkspaceView({
                     <p className="text-xs opacity-70">Root Project Thread is ready. Coordinate your Project Boss or dispatch tracked tasks above.</p>
                   ) : (
                     rootTurns.map((m) => (
-                      <div key={m.id} className="wb-card p-2.5 text-xs space-y-1">
+                      <div key={m.id} className="wb-panel border rounded-xl p-2.5 text-xs space-y-1">
                         <div className="font-semibold opacity-80">{m.role}</div>
                         <div className="whitespace-pre-wrap">{m.content}</div>
                       </div>
@@ -1030,7 +1073,7 @@ export function ProjectsWorkspaceView({
                       aria-label="Message Project Root Thread"
                       className="wb-input flex-1 text-xs"
                     />
-                    <button type="submit" disabled={busy || !rootMsg.trim()} className="wb-btn wb-btn-primary text-xs">
+                    <button type="submit" disabled={busy || !rootMsg.trim()} className="wb-btn wb-btn-accent text-xs">
                       <Send size={12} aria-hidden="true" /> Add note
                     </button>
                   </form>
@@ -1047,13 +1090,13 @@ export function ProjectsWorkspaceView({
                   <p className="text-xs opacity-70">No work units dispatched yet.</p>
                 ) : (
                   board.outbox.map((o) => (
-                    <div key={o.operation_id} className="wb-card p-3 space-y-1.5 text-xs">
+                    <div key={o.operation_id} className="wb-panel border rounded-xl p-3 space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong>{o.work_unit_id}</strong>
                         <div className="flex flex-wrap gap-1">
-                          <span className="wb-pill">{o.status}</span>
-                          <span className="wb-pill">{o.deliverable_kind}</span>
-                          <span className="wb-pill">rev {o.assignment_revision}</span>
+                          <span className="wb-badge">{o.status}</span>
+                          <span className="wb-badge">{o.deliverable_kind}</span>
+                          <span className="wb-badge">rev {o.assignment_revision}</span>
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-1.5 text-[11px] opacity-85">
@@ -1062,7 +1105,7 @@ export function ProjectsWorkspaceView({
                         <span>· {o.billing_mode} ({o.estimated_cost_usd > 0 ? `$${o.estimated_cost_usd.toFixed(4)}` : '$0'})</span>
                         <span>· {o.requires_worktree ? (o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree') : 'No worktree'}</span>
                       </div>
-                      {o.blocked_reason && <div className="text-[11px] text-amber-400">Blocked: {o.blocked_reason}</div>}
+                      {o.blocked_reason && <div className="text-[11px] text-[var(--wb-warn)]">Blocked: {o.blocked_reason}</div>}
                       {activeProject.status === 'active' && o.status === 'active' && !o.blocked_reason && (
                         o.runtime_session_id ? <p role="status">Running locally</p> :
                           <div className="flex flex-wrap items-center gap-2">
@@ -1096,7 +1139,7 @@ export function ProjectsWorkspaceView({
                   <p className="text-xs opacity-70">No child threads yet.</p>
                 ) : (
                   board.childThreads.map((ct) => (
-                    <div key={ct.threadId} className="wb-card p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div key={ct.threadId} className="wb-panel border rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="space-y-0.5">
                         <strong>{ct.title}</strong>
                         <div className="text-[11px] opacity-75">
@@ -1116,12 +1159,12 @@ export function ProjectsWorkspaceView({
 
             {subTab === 'context' && (
               <div className="space-y-4" data-testid="desktop-project-context-panel">
-                <div className="wb-card p-3 space-y-2 text-xs">
+                <div className="wb-panel border rounded-xl p-3 space-y-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong className="flex items-center gap-1.5">
                       <BookOpen size={13} aria-hidden="true" /> Canonical Scope: <code>project:{activeProject.project_id}</code>
                     </strong>
-                    <span className="wb-pill">Residency: {contextResidency}</span>
+                    <span className="wb-badge">Residency: {contextResidency}</span>
                   </div>
                   <p className="opacity-80">
                     Scoped context stays strictly isolated to this project. Summaries inherit the strictest source ACL, and withdrawal immediately evicts indexes and quarantines downstream Forge candidates.
@@ -1129,7 +1172,7 @@ export function ProjectsWorkspaceView({
                 </div>
 
                 {activeProject.status !== 'archived' && (
-                  <form onSubmit={handlePublishContext} className="wb-card p-3 space-y-2 text-xs">
+                  <form onSubmit={handlePublishContext} className="wb-panel border rounded-xl p-3 space-y-2 text-xs">
                     <div className="font-semibold">Publish Scoped Context Item</div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <select aria-label="Source thread" value={sourceThread} onChange={(e) => setSourceThread(e.target.value)} className="wb-input text-xs">
@@ -1150,17 +1193,18 @@ export function ProjectsWorkspaceView({
                     </div>
                     <textarea required rows={2} aria-label="Reviewed context" value={ctxContent} onChange={(e) => setCtxContent(e.target.value)} placeholder="Verified project decision or architectural rule (secrets & hidden CoT rejected)" className="wb-input w-full text-xs" />
                     <div className="flex justify-end">
-                      <button type="submit" disabled={busy} className="wb-btn wb-btn-primary text-xs">Publish Context</button>
+                      <button type="submit" disabled={busy} className="wb-btn wb-btn-accent text-xs">Publish Context</button>
                     </div>
                   </form>
                 )}
 
                 <div className="space-y-2">
+                  <p role="status" className="text-xs wb-muted">Reviewed sources · {contextItems.length} of {catalogPage.total_accessible ?? contextItems.length}</p>
                   {contextItems.length === 0 ? (
-                    <p className="text-xs opacity-70">No context items published for this project yet.</p>
+                    <p className="text-xs opacity-70">No reviewed sources are available yet.</p>
                   ) : (
                     contextItems.map((it) => (
-                      <div key={it.item_id} className="wb-card p-3 space-y-1 text-xs">
+                      <div key={it.item_id} className="wb-panel border rounded-xl p-3 space-y-1 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <label className="flex items-center gap-2">
@@ -1173,9 +1217,9 @@ export function ProjectsWorkspaceView({
                                 }} />
                               <strong>{it.title}</strong>
                             </label>
-                            <span className="wb-pill">{it.tier}</span>
-                            <span className="wb-pill">rev {it.revision}</span>
-                            <span className="wb-pill">{it.rights_classification}</span>
+                            <span className="wb-badge">{it.tier.replaceAll('_', ' ')}</span>
+                            <span className="wb-badge">rev {it.revision}</span>
+                            <span className="wb-badge">{it.rights_classification.replaceAll('_', ' ')}</span>
                           </div>
                           {activeProject.status !== 'archived' && (
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleWithdrawContext(it.item_id)}>
@@ -1188,25 +1232,28 @@ export function ProjectsWorkspaceView({
                       </div>
                     ))
                   )}
+                  {catalogPage.next_offset != null && (
+                    <button type="button" className="wb-btn" disabled={busy} onClick={() => void loadMoreContext()}>Load more sources</button>
+                  )}
                 </div>
 
-                <div className="wb-card p-3 space-y-2.5 text-xs border">
+                <div className="wb-panel border rounded-xl p-3 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong>Create training dataset from project (Controlled Forge)</strong>
                     <div className="flex flex-wrap gap-1">
-                      <span className="wb-pill">Training Capture: Default OFF</span>
-                      <span className="wb-pill">
-                        Active Grants: {forgeInfo.grants.filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())).length}
+                      <span className="wb-badge">Training Capture: Default OFF</span>
+                      <span className="wb-badge">
+                        Available grants: {forgeInfo.grants.filter((g) => !g.consumed_at && !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())).length}
                       </span>
                     </div>
                   </div>
-                  {forgeInfo.grants.filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())).length > 0 && (
+                  {forgeInfo.grants.some((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now())) && (
                     <div className="flex flex-wrap gap-1.5">
                       {forgeInfo.grants
                         .filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > Date.now()))
                         .map((g) => (
-                          <span key={g.grant_id} className="wb-pill inline-flex items-center gap-1.5">
-                            <span>{g.purpose}</span>
+                          <span key={g.grant_id} className="wb-badge inline-flex items-center gap-1.5">
+                            <span>{g.purpose}{g.target_agent_id ? ` · ${g.target_agent_id}` : ''}{g.consumed_at ? ' · used' : ''}</span>
                             <button
                               type="button"
                               disabled={busy}
@@ -1224,16 +1271,16 @@ export function ProjectsWorkspaceView({
                       Detected local host: {forgeInfo.hardware.platform}/{forgeInfo.hardware.arch} · {forgeInfo.hardware.totalRamGb} GB RAM · Backends: {forgeInfo.hardware.supportedBackends.join(', ') || 'none'} · {forgeInfo.hardware.disclosure}
                     </div>
                   )}
-                  <label className="flex items-center gap-2 cursor-pointer">
+                  <label className="flex items-center gap-2 cursor-pointer min-h-10">
                     <input type="checkbox" disabled={busy || !forgePreview?.row_counts.total} checked={forgeCurateChecked} onChange={(e) => setForgeCurateChecked(e.target.checked)} />
-                    <span>Explicitly issue owner grant <code>project:dataset_curate</code> (Boss self-approval refused)</span>
+                    <span>I authorize creating this dataset from the reviewed selection.</span>
                   </label>
                   <div className="flex flex-wrap gap-2">
                     <span className="self-center" role="status">{selectedItems.length ? `${selectedItems.length} selected` : 'Select context items above to preview.'}</span>
                     <button type="button" disabled={busy || !selectedItems.length} className="wb-btn text-xs" onClick={() => void handleForgePreview()}>
                       Run Redacted Preview
                     </button>
-                    <button type="button" disabled={busy || !forgeCurateChecked || !forgePreview?.row_counts.total} className="wb-btn wb-btn-primary text-xs" onClick={() => void handleForgeCompile()}>
+                    <button type="button" disabled={busy || !forgeCurateChecked || !forgePreview?.row_counts.total} className="wb-btn wb-btn-accent text-xs" onClick={() => void handleForgeCompile()}>
                       Compile Immutable Dataset
                     </button>
                   </div>
@@ -1299,6 +1346,11 @@ export function ProjectsWorkspaceView({
                               {prediction?.generation === g.generation_id && <p role="status">{prediction.text}</p>}
                             </form>
                           )}
+                          {g.status === 'rolled_back' && g.eval_gate_passed && g.redteam_gate_passed && activeProject.status === 'active' && (
+                            <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgeRollback(g.agent_id, g.generation_id)}>
+                              Restore this generation
+                            </button>
+                          )}
                           {g.status === 'active' && (
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleForgeRollback(g.agent_id)}>
                               <RotateCcw size={11} aria-hidden="true" /> Rollback to Baseline
@@ -1318,10 +1370,10 @@ export function ProjectsWorkspaceView({
                   <p className="text-xs opacity-70">No scoped requests pending. Human-only actions escalate here with single-use DecisionReceipts.</p>
                 ) : (
                   board.requests.map((r) => (
-                    <div key={r.request_id} className="wb-card p-3 space-y-1 text-xs">
+                    <div key={r.request_id} className="wb-panel border rounded-xl p-3 space-y-1 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <strong>{r.title}</strong>
-                        <span className="wb-pill">{r.category} · {r.status}</span>
+                        <span className="wb-badge">{r.category} · {r.status}</span>
                       </div>
                       <p className="opacity-80">{r.description}</p>
                       <p>Agent {r.agent_id} · Request {r.request_id}</p>

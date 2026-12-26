@@ -30,6 +30,7 @@ import {
   exportProjectBoundedJson,
   openCreateProjectDatasetDialog,
   openDispatchProjectUnitDialog,
+  handleHostedDraftAction,
   openNewProjectChildThreadDialog,
   openNewProjectDialog,
   openPublishProjectContextDialog,
@@ -467,7 +468,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
             ? get(base + 'threads/' + encodeURIComponent(activeProject.root_thread_id) + '/messages?limit=100')
             : { messages: [] },
           activeProjectId && !activeProject?.redacted
-            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?limit=50')
+            ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/context?catalog=1&limit=25&offset=0')
             : { items: [], snapshot: null },
           activeProjectId && !activeProject?.redacted
             ? get(base + 'projects/' + encodeURIComponent(activeProjectId) + '/forge/grants').catch((err) => {
@@ -483,7 +484,10 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
           activeProjectBoard: boardRes || null,
           projectRootMessages: Array.isArray(rootMsgRes?.messages) ? rootMsgRes.messages : [],
           projectContextItems: Array.isArray(ctxRes?.items) ? ctxRes.items : [],
-          projectContextSnapshot: ctxRes?.snapshot || null,
+          projectContextSnapshot: ctxRes ? {
+            next_offset: ctxRes.next_offset, total_accessible: ctxRes.total_accessible,
+            residency_disclosure: ctxRes.residency_disclosure, catalog_revision: ctxRes.catalog_revision,
+          } : null,
           projectForge: forgeRes || { grants: [], manifests: [], default_capture_enabled: false },
           projectSubView: threadCtx.projectSubView || 'root',
           projectSearch: threadCtx.projectSearch || '',
@@ -2340,6 +2344,24 @@ export async function initHostedRolePanelShell(readSession) {
       }
       return;
     }
+    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit'].includes(action)) {
+      const prior = model;
+      const seq = revision;
+      const op = prior.activeProjectBoard?.outbox?.find(o => o.operation_id === btn.getAttribute('data-operation-id'));
+      if (!op || !prior.activeProjectId || btn.disabled) return;
+      const reviewer = action === 'project-review-draft' && prior.activeProjectBoard.reviewable_operation_ids?.includes(op.operation_id);
+      if (!reviewer && !prior.activeProjectBoard.permissions?.can_manage) return;
+      const current = () => seq === revision && model === prior && btn.isConnected;
+      const fail = err => {
+        if (!current()) return;
+        if (err.status === 401 || (err.status === 403 && !err.serverError)) accessChanged(prior.session);
+        else void refresh(err.serverError || err.message || 'Assignment update failed.');
+      };
+      btn.disabled = true;
+      void handleHostedDraftAction(root, prior, op, action, request, current, refresh, fail)
+        .catch(fail).finally(() => { if (current()) btn.disabled = false; });
+      return;
+    }
     if (model && action === 'project-dispatch-unit') {
       const pid = btn.getAttribute('data-project-id') || '';
       const proj = model.activeProjectBoard?.project || (model.projects || []).find((p) => p.project_id === pid);
@@ -2349,7 +2371,7 @@ export async function initHostedRolePanelShell(readSession) {
           model,
           proj,
           request,
-          (outbox) => void refresh(outbox ? `Dispatched work unit "${outbox.work_unit_id}".` : 'Work unit dispatched.'),
+          (outbox) => void refresh(outbox ? `Assignment "${outbox.work_unit_id}" saved.` : 'Assignment saved.'),
           accessChanged,
         );
       }
@@ -2420,6 +2442,32 @@ export async function initHostedRolePanelShell(readSession) {
             error.textContent = err.serverError || err.message || 'Could not review request.';
           });
       }
+      return;
+    }
+    if (model && action === 'project-context-more') {
+      const current = model;
+      const pid = current.activeProjectId;
+      const info = current.projectContextSnapshot;
+      if (!pid || info?.next_offset == null || btn.disabled) return;
+      btn.disabled = true;
+      void request(
+        current.base + 'projects/' + encodeURIComponent(pid) + '/context?catalog=1&limit=25&offset=' + info.next_offset,
+        current.session, AbortSignal.timeout(12000),
+      ).then((page) => {
+        if (model !== current || !btn.isConnected) return;
+        if (!page.catalog_revision || page.catalog_revision !== info.catalog_revision) {
+          return refresh('The source list changed. Review the refreshed items before selecting again.');
+        }
+        current.projectContextItems = [...new Map([...current.projectContextItems, ...page.items].map((it) => [it.item_id, it])).values()];
+        info.next_offset = page.next_offset;
+        const container = btn.closest('[data-testid="hosted-projects-workspace"]');
+        if (!container) return;
+        container.outerHTML = renderProjectsWorkspace(current);
+        root.querySelector('[data-context-item-id="' + CSS.escape(page.items[0]?.item_id || '') + '"]')?.focus();
+      }).catch((err) => {
+        if (current !== model) return;
+        return [401, 403].includes(err.status) ? accessChanged(current.session) : refresh('Could not load more sources.');
+      });
       return;
     }
     if (model && action === 'project-publish-context') {

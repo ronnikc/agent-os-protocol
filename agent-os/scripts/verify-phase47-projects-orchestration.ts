@@ -1240,6 +1240,140 @@ async function main(): Promise<void> {
     else process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS = prevTrustedEnv;
   }
 
+  await test('6b. Hosted named worker: single isolated provider turn, signed spend, blocked fallback and explicit draft acceptance', async () => {
+    // All requests terminate in this injected provider fixture. No provider account or real spend.
+    const isolated = new SqliteLobbyStore(join(tmpBase, 'hosted-drafts.sqlite'));
+    const calls: Record<string, any>[] = [];
+    const text = 'Isolated text draft for operator review.';
+    const server = await startLobbyServer({ port: 0, store: isolated, apiRuntimeFetch: async (_url, init) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        id: 'fixture-completion', model: 'fixture-one', object: 'chat.completion',
+        choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 18, completion_tokens: 7, total_tokens: 25 },
+      });
+    } });
+    const lid = 'hosted_draft_fixture';
+    const root = '/api/v1/agent-lobby/lobbies/' + lid;
+    const token = issueSessionToken(ownerDid, lid);
+    const call = (path: string, body?: unknown, method?: string) => httpJson('http://127.0.0.1:' + server.port, root + path,
+      { token, method: method ?? (body === undefined ? 'GET' : 'POST'), body });
+    const oldFile = process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+    const oldGrants = process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+    const oldTrusted = process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS;
+    try {
+      delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+      delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+      process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS = trustedPubPem;
+      const date = new Date().toISOString();
+      await isolated.createLobby({
+        lobby_id: lid, org_id: 'org_draft_fixture', name: 'Draft fixture', status: 'active', visibility: 'public',
+        join_policy: 'none', allowlist: [], connected_agent_ids: [], message_seq: 0,
+        created_by: ownerDid, created_at: date, updated_at: date,
+      });
+      await isolated.addMember({ id: 'owner_draft', lobby_id: lid, identity_ref: ownerDid, role: 'owner', status: 'active' });
+      const configured = await call('/hosted-controls', {
+        workspaceEnabled: false, computePerRun: 0, computePerPeriod: 0, periodHours: 24,
+        modelPerRun: 32_768, modelPerPeriod: 131_072, concurrency: 2, deadlineMs: 30_000,
+      }, 'PUT');
+      assert.equal(configured.status, 200);
+      const credential = 'fixture-only-no-provider-access';
+      assert.equal((await call('/provider-keys', { provider: 'openai', api_key: credential, model: 'fixture-one' })).status, 201);
+      const launched = await call('/hosted-agents', { name: 'Draft Writer', provider: 'openai', model: 'fixture-one' });
+      assert.equal(launched.status, 201);
+      const agent = launched.body.agent_id;
+      const created = await call('/projects', {
+        name: 'Draft project', goal: 'Draft a text note', visibility: 'private', selected_roster_ids: [agent],
+        idempotency_key: 'hosted-draft-fixture',
+      });
+      assert.equal(created.status, 201);
+      const path = '/projects/' + created.body.project.project_id;
+      const board = async () => (await call(path + '/board')).body;
+      const runtime = (await board()).hosted_runtimes[0];
+      assert.equal(runtime.billing_mode, 'metered_api', 'BYOK has no implicit included plan');
+      const dispatch = async (id: string, extra: Record<string, unknown>) => {
+        const result = await call(path + '/dispatch', { idempotency_key: id, node: {
+          work_unit_id: id, title: 'Write fixture note', description: 'Outline one next step.',
+          deliverable_kind: 'docs_text', assignee_agent_id: agent, provider_profile: runtime.provider_profile,
+          depends_on: [], acceptance_checks: ['Review the draft'], local_only: false, ...extra,
+        } });
+        assert.equal(result.status, 201);
+        return result.body;
+      };
+      const submit = (unit: any, confirmed = true) => call(path + '/outbox/' + unit.operation_id + '/start', {
+        confirmed, expected_assignment_revision: unit.assignment_revision,
+      });
+      const waitForDraft = async (opId: string) => {
+        for (let i = 0; i < 100; i++) {
+          const op = (await board()).outbox.find((item: any) => item.operation_id === opId);
+          if (op.status !== 'active') return op;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('Hosted fixture draft did not finish');
+      };
+      const pending = await dispatch('metered-draft', {
+        billing_mode: 'metered_api', requires_human_approval: true, approval_category: 'financial_spend', estimated_cost_usd: 0.01,
+      });
+      assert.equal((await submit(pending.outbox)).status, 409);
+      const request = pending.blocking_request;
+      const receipt = signDecisionReceiptEd25519({
+        version: 1, request_id: request.request_id, lobby_id: lid, decision: 'approved', agent_id: agent,
+        terms_digest: request.terms_digest, decided_by: ownerDid, decided_at: new Date().toISOString(),
+      }, { signerId: 'trusted-owner', privateKey: trustedKeys.privateKey });
+      const approval = await call(path + '/requests/' + request.request_id + '/triage', {
+        actor_kind: 'human', decision: 'approved', decision_receipt: receipt,
+      });
+      assert.equal(approval.status, 200);
+      const [approved] = (await board()).outbox;
+      assert.equal((await submit(approved, false)).status, 409);
+      assert.equal(calls.length, 0, 'Approval and assignment alone must not start a model');
+      const race = await Promise.all([submit(approved), submit(approved)]);
+      assert.deepEqual(race.map(x => x.status).sort(), [202, 409]);
+      const draft = await waitForDraft(approved.operation_id);
+      assert.equal(draft.status, 'in_review', draft.blocked_reason);
+      assert.ok((await board()).reviewable_operation_ids.includes(draft.operation_id));
+      const spoof = await call(path + '/outbox/' + draft.operation_id + '/report', { status: 'completed' });
+      assert.equal(spoof.body.code, 'HOSTED_DRAFT_RESERVED');
+      assert.equal(calls.length, 1);
+      assert.ok(!calls[0]?.tools?.length, 'No repository or lobby tools in a project draft');
+      assert.match(JSON.stringify(calls[0]?.messages), /Outline one next step/);
+      assert.ok(isolated.readHostedState(lid).runs.some(run => run.id === draft.runtime_session_id && run.taskId === draft.task_id));
+      const digest = createHash('sha256').update(text).digest('hex');
+      assert.equal(draft.evidence.output_digest, digest);
+      const child = await isolated.listMessages(lid, draft.child_thread_id);
+      assert.equal(child.find(m => m.message_id === draft.evidence.artifact_refs[0])?.content, text);
+      const accept = (output_digest: string) => call(path + '/outbox/' + draft.operation_id + '/accept',
+        { output_digest, expected_assignment_revision: draft.assignment_revision });
+      assert.equal((await accept('stale')).status, 409);
+      assert.equal((await accept(digest)).body.outbox.status, 'completed');
+      assert.equal((await submit(approved)).status, 409);
+      const included = await dispatch('included-draft', { billing_mode: 'included_plan', estimated_cost_usd: 0 });
+      assert.equal((await submit(included.outbox)).body.code, 'HOSTED_RUNTIME_UNAVAILABLE');
+      const grantPath = join(tmpBase, 'included-fixture.json');
+      process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE = grantPath;
+      writeFileSync(grantPath, JSON.stringify([{
+        lobby_id: lid, agent_id: agent, provider: 'openai', model: 'fixture-one', endpoint: 'default',
+        credential_sha256: createHash('sha256').update(credential).digest('hex'),
+      }]));
+      assert.equal((await board()).hosted_runtimes[0].billing_mode, 'included_plan');
+      assert.equal((await submit(included.outbox)).status, 202);
+      assert.equal((await waitForDraft(included.outbox.operation_id)).status, 'in_review');
+      const offline = await dispatch('offline-draft', { billing_mode: 'included_plan', estimated_cost_usd: 0 });
+      assert.equal((await call('/hosted-agents/' + agent, undefined, 'DELETE')).status, 200);
+      assert.equal((await submit(offline.outbox)).body.code, 'HOSTED_RUNTIME_UNAVAILABLE');
+      assert.equal(calls.length, 2);
+    } finally {
+      if (oldFile === undefined) delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+      else process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE = oldFile;
+      if (oldGrants === undefined) delete process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS;
+      else process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS = oldGrants;
+      if (oldTrusted === undefined) delete process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS;
+      else process.env.AGENT_OS_LOBBY_TRUSTED_SIGNERS = oldTrusted;
+      await server.close();
+      isolated.close();
+    }
+  });
+
   // ── 7. Real-Executing Disposable Two-Project Orchestration Exercise on Desktop (REAL git repo + REAL isolated worktree!) ──
   await test('7. Desktop Real-Executing Two-Project Exercise: REAL isolated git worktree for code_repo, ZERO worktree for docs_text, signed DecisionReceipt & completion gate', async () => {
     const repoDir = join(tmpBase, 'desktop-repo');

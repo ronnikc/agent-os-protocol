@@ -130,7 +130,7 @@ import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
-import { triageScopedProjectRequest, ProjectOrchestrationError } from './hosted/project-orchestrator.js';
+import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
@@ -2631,7 +2631,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // ── Hosted (server-side) agents — run on the lobby host via the API runtime, no relay/CLI ──
   const hostedAgents = new Map<string, { runner: HostedAgentRunner; connId: string; conn: Connection; role?: string; heartbeatInterval?: NodeJS.Timeout; repoClient?: GitHubRepoClient; taskRepository?: TaskRepository; workingBranch?: string;
     review: (prompt: string) => Promise<string>;
+    projectBinding: () => HostedDraftBinding | undefined;
+    projectDraft: (task: LobbyTask, binding: HostedDraftBinding, admit: (id: string) => Promise<string>) => Promise<string>;
     runWorkspace: (id: string, task: LobbyTask, tools: WorkspaceFileTools, signal: AbortSignal) => Promise<void> }>();
+  const projectRuns = new Map<string, { lobbyId: string; agentId: string }>();
+  const hostedProjectBinding = (lobbyId: string, agentId: string) => {
+    const entry = hostedAgents.get(agentId);
+    if (entry?.conn.lobbyId !== lobbyId || agentConn.get(agentId) !== entry.connId) return undefined;
+    return entry.projectBinding();
+  };
   const evidenceTask = new AsyncLocalStorage<{ lobbyId: string; taskId: string; agentId: string; active: boolean; lessonIds?: string; taskText?: string; roomId?: string }>();
   async function withEvidenceTask<T>(task: LobbyTask, agentId: string, run: () => Promise<T>): Promise<T> {
     const scope = {
@@ -2819,7 +2827,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     // result → report to the assigner (falling back to the Boss, then the lobby log).
     if (msg?.type === 'lobby-task-assigned') {
       const task = (msg as unknown as { task?: LobbyTask }).task;
-      if (!task?.task_id || task.assigned_to !== myId) return;
+      if (!task?.task_id || task.assigned_to !== myId || (task.project_id && task.context?.operation_id)) return;
       const taskId = task.task_id;
       if (!marketplaceDelivery.canExecute(conn.lobbyId, taskId)) return;
       if (task.output_mode === 'workspace') return;
@@ -3513,6 +3521,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // the lobby via a virtual socket so it shows in the roster and receives messages like any agent.
   async function spawnHostedAgent(params: {
     lobbyId: string; name: string; role?: string; apiKey: string; providerId: ProviderId;
+    providerName: string; agentRef: string | null;
     model: string; baseUrl?: string; systemPrompt?: string; joinToken?: string;
     harnessProfile?: HarnessProfile; maxToolTurns?: number; sandboxWorkDir?: string;
   }): Promise<string> {
@@ -3776,6 +3785,72 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     if (typeof heartbeatInterval.unref === 'function') heartbeatInterval.unref();
 
     hostedAgents.set(agentId, { runner, connId, conn, role: params.role, heartbeatInterval, repoClient, taskRepository, workingBranch: integration?.branch || 'main',
+      projectBinding() {
+        if (!params.apiKey.trim() || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,159}$/.test(params.model)) return undefined;
+        // Inclusion is a deployment contract for this one account and endpoint. A
+        // request, model name, agent role or a client-provided estimate cannot grant it.
+        const endpoint = params.baseUrl || 'default';
+        let included = false;
+        try {
+          // A mounted operator file can be updated after a new session receives its ID.
+          const path = process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE;
+          if (path && (!statSync(path).isFile() || statSync(path).size > 65_536)) return undefined;
+          const grants = JSON.parse(path ? readFileSync(path, 'utf8') : process.env.AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS || '[]');
+          included = Array.isArray(grants) && grants.some(g => g?.lobby_id === params.lobbyId
+            && g.agent_id === agentId && g.provider === params.providerName && g.model === params.model
+            && g.endpoint === endpoint && g.credential_sha256 === createHash('sha256').update(params.apiKey).digest('hex'));
+        } catch { /* Missing or malformed operator bindings grant nothing. */ }
+        const endpointId = createHash('sha256').update(endpoint).digest('hex').slice(0, 12);
+        return {
+          agent_id: agentId, provider_profile: params.providerName + '/' + params.model + '@' + endpointId,
+          billing_mode: included ? 'included_plan' : 'metered_api',
+        };
+      },
+      async projectDraft(task, binding, admit) {
+        const ensureAuthorized = async () => {
+          const credential = await resolveProviderKey(store, params.lobbyId, params.providerName, params.agentRef);
+          const live = hostedProjectBinding(params.lobbyId, agentId);
+          const gate = enforceHostedSreExecutionGate(store, params.lobbyId, {
+            action: 'hosted.project.draft:' + task.task_id, actionKind: 'dispatch', phase: 'queued',
+            threadId: task.room_id, executionRef: 'hosted-project:' + task.task_id,
+          });
+          if (!gate.allowed || !credential || credential.apiKey !== params.apiKey || credential.baseUrl !== params.baseUrl
+              || live?.provider_profile !== binding.provider_profile || live.billing_mode !== binding.billing_mode
+              || task.lobby_id !== params.lobbyId || task.assigned_to !== agentId
+              || !await canConnViewTask(params.lobbyId, conn, task)) throw new HostedControlError('Project worker is unavailable.');
+        };
+        if (runner.busy) throw new HostedControlError('Project worker is busy.');
+        let answer = '';
+        await runner.runTask(async () => {
+          await ensureAuthorized();
+          const id = budget.runId();
+          if (!id) throw new HostedControlError('Project reservation is unavailable.');
+          projectRuns.set(id, { lobbyId: params.lobbyId, agentId });
+          let prompt: string;
+          try { prompt = await admit(id); }
+          catch (error) { projectRuns.delete(id); throw error; }
+          // Keep the worker's provider and capacity. Do not inherit conversation,
+          // repository, sandbox, lobby, connector, tool or approval authority.
+          let sent = false;
+          const writer = new HostedAgentRunner(createApiRuntimeAdapter({
+            guardedCompletion: async (request, complete) => {
+              if (sent) throw new HostedControlError('Single-turn project budget exhausted.');
+              sent = true;
+              await ensureAuthorized();
+              return budget.guardedCompletion(request, complete);
+            },
+            workSignal: budget.workSignal,
+            provider: { id: params.providerId, model: params.model, baseUrl: params.baseUrl },
+            apiKey: params.apiKey, fetchFn: options.apiRuntimeFetch,
+          }));
+          try {
+            answer = await writer.respondTo(prompt);
+            if (!sent || !answer || answer.startsWith('⚠')) throw new HostedControlError('No project draft returned.');
+            await ensureAuthorized();
+          } finally { await writer.stop(); }
+        }, task.task_id);
+        return answer;
+      },
       async review(prompt) {
         const reviewer = new HostedAgentRunner(createApiRuntimeAdapter({
           guardedCompletion: budget.guardedCompletion,
@@ -3837,6 +3912,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   async function stopHostedAgent(agentId: string): Promise<boolean> {
     const entry = hostedAgents.get(agentId);
     if (!entry) return false;
+    for (const [runId, owner] of projectRuns) {
+      if (owner.agentId === agentId && owner.lobbyId === entry.conn.lobbyId) hosted.cancel(owner.lobbyId, runId, 'project-worker-stopped');
+    }
     if (entry.heartbeatInterval) clearInterval(entry.heartbeatInterval);
     await entry.runner.stop();
     const res = await coordinator.onDisconnect(entry.conn).catch(() => ({ out: [] as Outbound[] }));
@@ -3886,7 +3964,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const displayName = (spec.agent_role && nicknames[spec.agent_role]) || spec.name || 'Hosted Agent';
     return spawnHostedAgent({
       lobbyId: spec.lobby_id, name: displayName, role: spec.agent_role,
-      apiKey: resolved.apiKey, providerId: providerIdFor(providerName), model,
+      apiKey: resolved.apiKey, providerId: providerIdFor(providerName), providerName, agentRef, model,
       baseUrl: resolved.baseUrl, systemPrompt, joinToken: agentRef ?? definitionIdentity ?? undefined,
     });
   }
@@ -7250,6 +7328,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             role: typeof body.agent_role === 'string' ? body.agent_role : undefined,
             apiKey: resolved.apiKey,
             providerId: providerIdFor(providerName),
+            providerName, agentRef,
             model,
             baseUrl: resolved.baseUrl,
             systemPrompt,
@@ -10107,6 +10186,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               .filter(Boolean),
           ),
         dispatchHooks: {
+          hostedBinding: hostedProjectBinding,
+          activeHostedRuns: lid => new Set([...projectRuns].filter(([, owner]) => owner.lobbyId === lid).map(([id]) => id)),
+          stopHostedRun: (lid, id) => {
+            if (projectRuns.get(id)?.lobbyId === lid) hosted.cancel(lid, id, 'project-controller');
+          },
+          releaseHostedRun: (lid, id) => {
+            if (projectRuns.get(id)?.lobbyId === lid) projectRuns.delete(id);
+          },
+          runHostedDraft: async (task, binding, admit) => {
+            const entry = hostedAgents.get(binding.agent_id);
+            if (!entry || entry.conn.lobbyId !== task.lobby_id || task.assigned_to !== binding.agent_id) {
+              throw new HostedControlError('Named project worker unavailable.');
+            }
+            return entry.projectDraft(task, binding, admit);
+          },
           onTaskUpserted: async (lid, task) => {
             await broadcastTaskUpdateAuthorized(lid, task);
           },
@@ -10132,9 +10226,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                   if (!canActorAccessRoom(thread, { identity: idRef, role: mappedRole, isMember: true, isManager: false })) continue;
                 }
                 send(cid, outMsg);
-              } else if (proj.selected_roster_ids.includes(tc.agentId)) {
-                send(cid, outMsg);
               }
+              // Structured milestone updates are informational. Sending them to an
+              // agent's conversation adapter would initiate an unapproved model turn.
             }
           },
         },

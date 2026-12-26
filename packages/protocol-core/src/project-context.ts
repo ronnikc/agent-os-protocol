@@ -504,17 +504,7 @@ export function buildProjectContextItem(
   };
 }
 
-/**
- * Permission-checked, bounded retrieval of Project context items.
- * Enforces the strict intersection of:
- * 1. Exact `(lobby_id, project_id)` match
- * 2. Non-withdrawn & non-superseded status (unless requested)
- * 3. Source thread ACL (`canAccessThread` — even Root Project Boss cannot read private child threads without ACL!)
- * 4. `strictest_acl_principals` inheritance (summaries/embeddings never broaden source ACL)
- * 5. Destination runtime residency boundary (`local-device-only` vs `external-provider-api (<host>)`)
- * 6. Bounded `limit` and `maxTokens` + `InboundPromptFirewall` `<untrusted_data>` enveloping
- */
-export function queryProjectContextItems(input: {
+interface ProjectContextAccess {
   project: ProjectRecord;
   items: readonly ProjectContextItem[];
   principalId: string;
@@ -526,14 +516,11 @@ export function queryProjectContextItems(input: {
   externalProviderHost?: string;
   projectLocalOnly?: boolean;
   limit?: number;
-  maxTokens?: number;
-}): {
-  items: ProjectContextItem[];
-  snapshot: ProjectContextSnapshot;
-  totalAccessible: number;
-} {
-  const limit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(input.limit) ? input.limit! : 25)));
-  const maxTokens = Math.max(64, Math.min(8000, Math.floor(Number.isFinite(input.maxTokens) ? input.maxTokens! : 2000)));
+}
+
+/** Apply all membership, thread, inherited ACL and residency checks before
+ * sorting, counting, paging the catalog or budgeting a prompt snapshot. */
+function visibleProjectContext(input: ProjectContextAccess) {
   const dest = input.destinationBoundary ?? 'local_device';
   const residencyDisclosure =
     dest === 'external_provider'
@@ -619,6 +606,49 @@ export function queryProjectContextItems(input: {
       || a.item.item_id.localeCompare(b.item.item_id),
   );
 
+  return { scored, residencyDisclosure, excludedForAcl, excludedForResidency };
+}
+
+/** Full reviewed records for the operator's source picker. This is never a tool
+ * prompt or a dispatch snapshot. Recheck live permissions for every page. */
+export function browseProjectContextCatalog(input: ProjectContextAccess & { offset?: number }) {
+  const { scored, residencyDisclosure } = visibleProjectContext(input);
+  const reviewed = scored.filter(({ item }) => item.conflict_status === 'clean'
+    && (item.approval_state === 'reviewed' || item.approval_state === 'approved'));
+  const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(input.limit) ? input.limit! : 25)));
+  const offset = Number.isSafeInteger(input.offset) && input.offset! >= 0 ? input.offset! : 0;
+  const items = reviewed.slice(offset, offset + limit).map(({ item }) => item);
+  return {
+    items, limit, offset, total_accessible: reviewed.length,
+    next_offset: offset + items.length < reviewed.length ? offset + items.length : null,
+    residency_disclosure: residencyDisclosure,
+    catalog_revision: createHash('sha256').update(JSON.stringify([
+      input.project.lobby_id, input.project.project_id, input.principalId, residencyDisclosure,
+      reviewed.map(({ item }) => [item.item_id, item.revision, item.content_sha256]),
+    ])).digest('hex'),
+  };
+}
+
+/**
+ * Permission-checked, bounded retrieval of Project context items.
+ * Enforces the strict intersection of:
+ * 1. Exact `(lobby_id, project_id)` match
+ * 2. Non-withdrawn & non-superseded status (unless requested)
+ * 3. Source thread ACL (`canAccessThread` — even Root Project Boss cannot read private child threads without ACL!)
+ * 4. `strictest_acl_principals` inheritance (summaries/embeddings never broaden source ACL)
+ * 5. Destination runtime residency boundary (`local-device-only` vs `external-provider-api (<host>)`)
+ * 6. Bounded `limit` and `maxTokens` + `InboundPromptFirewall` `<untrusted_data>` enveloping
+ */
+export function queryProjectContextItems(input: ProjectContextAccess & {
+  maxTokens?: number;
+}): {
+  items: ProjectContextItem[];
+  snapshot: ProjectContextSnapshot;
+  totalAccessible: number;
+} {
+  const limit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(input.limit) ? input.limit! : 25)));
+  const maxTokens = Math.max(64, Math.min(8000, Math.floor(Number.isFinite(input.maxTokens) ? input.maxTokens! : 2000)));
+  const { scored, residencyDisclosure, excludedForAcl, excludedForResidency } = visibleProjectContext(input);
   const selected: ProjectContextItem[] = [];
   const envelopedParts: string[] = [];
   let usedTokens = 0;

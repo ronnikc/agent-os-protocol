@@ -138,6 +138,14 @@ Signing tracks remain optional pending owner provisioning. Each missing track em
 
 Configure the Panel with the independently distributed public key in `AGENT_OS_UPDATER_ED25519_PUBLIC_KEY_PEM`. Keep the corresponding private key exclusively in the release signer. The Panel uses the project release feed and refuses a verified update without the pinned key and a valid signature. The SDK's explicit `requireSignature: false` mode without a key returns version metadata only. It cannot offer an unsigned download.
 
+### Hosted Project text workers
+
+New Projects use manual assignment by default. Hosted drafts require a named running worker, an active Hosted model policy with quota, and a manager confirming one text-only turn. Existing BYOK credentials use `metered_api`. A positive estimate and a signed, single-use `financial_spend` approval must cover the exact task, provider profile, worker, context and project revision. The estimate is informational. Configure hard limits on the provider account and set Hosted token limits in Apps. Approval alone starts no work.
+
+Leave `AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS` unset unless the operator has independently verified a zero marginal cost account. This optional server-only JSON array defaults to empty. Each entry requires the exact `lobby_id`, live `agent_id`, configured `provider`, `model`, `endpoint` (the exact configured base URL or `default`), and `credential_sha256` (lowercase SHA-256 of the credential computed privately). For agents assigned an ID at launch, set `AGENT_OS_HOSTED_INCLUDED_PROJECT_BINDINGS_FILE` to a read-only mounted JSON file (up to 64 KiB) and update it atomically with the live session ID. The file takes precedence over the inline array. Only deployment operators may write it. Keep configuration in the deployment secret store. Never put a key or its fingerprint in the UI, logs or release evidence. A role, display name or client estimate cannot grant included billing. Verify the board shows the intended profile and billing mode before confirming.
+
+A closed browser leaves the server turn running. After a server restart or lost connection, reconcile interrupted work and explicitly resume. Verify the current roster and reassign disconnected workers before starting a new attempt. A replacement session cannot inherit a signed spend approval. Review the saved child-thread artifact before accepting. Repository changes still require an isolated worktree.
+
 ## Backfilling images and release assets
 
 Run backfills from `main` after this pipeline has landed there. The dispatched workflow must be

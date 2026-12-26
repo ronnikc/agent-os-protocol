@@ -151,13 +151,22 @@ export function renderProjectsWorkspace(m) {
         ? outbox
             .map((o) => {
               const ev = o.evidence;
+              const assigned = o.status === 'active' && !o.runtime_session_id;
+              const interrupted = board.interrupted_operation_ids?.includes(o.operation_id);
+              const enabled = canManage && activeProject.status === 'active';
+              const binding = board.hosted_runtimes?.find(r => r.agent_id === o.assignee_agent_id &&
+                r.billing_mode === o.billing_mode && r.provider_profile === o.provider_profile);
+              const mayStart = assigned && !!binding && !o.requires_worktree && !o.local_only && !o.blocked_by_request_id && !ev;
+              const operation = `data-operation-id="${esc(o.operation_id)}"`;
+              const mayReview = board.reviewable_operation_ids?.includes(o.operation_id);
+              const reviewable = o.status === 'in_review' && o.runtime_model && ev?.artifact_refs?.[0] === 'draft_' + o.attempt_id;
               const costBadge = o.estimated_cost_usd > 0 ? `$${Number(o.estimated_cost_usd).toFixed(4)} (${o.billing_mode})` : `$0 · ${o.billing_mode}`;
               return `
                 <article class="p39-card p47-outbox-card" data-operation-id="${esc(o.operation_id)}">
                   <div class="p39-hosted-banner">
                     <div>
                       <strong>${esc(o.work_unit_id)}</strong>
-                      ${pill(o.status, statusTone(o.status))}
+                      ${pill(interrupted ? 'Interrupted' : assigned ? 'Assigned' : o.status === 'active' ? 'Running' : o.status, statusTone(interrupted ? 'blocked' : o.status))}
                       ${pill(o.deliverable_kind)}
                       ${o.local_only ? pill('Local Only Lock', 'p39-pill-info') : ''}
                     </div>
@@ -167,11 +176,18 @@ export function renderProjectsWorkspace(m) {
                     ${pill(`Assignee: ${o.assignee_agent_id}`, 'p39-pill-info')}
                     ${o.reviewer_agent_id ? pill(`Reviewer: ${o.reviewer_agent_id}`) : ''}
                     ${pill(`Runtime: ${o.provider_profile || 'roster'}`)}
-                    ${pill('Hosted cloud · continues server-side')}
+                    ${o.billing_mode === 'free_local' ? pill('Manual assignment') : assigned && !binding ? pill('Runtime unavailable') : ''}
                     ${o.requires_worktree ? pill(o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree required') : pill('No worktree (text/review)')}
                   </div>
                   ${o.blocked_reason ? `<p class="p39-note">Blocked: <strong>${esc(o.blocked_reason)}</strong></p>` : ''}
                   ${ev ? `<p class="p39-output">Evidence (${esc(String(ev.output_digest ?? '').slice(0, 12))}): ${esc(ev.summary)}${ev.verified_tests_passed ? ' · Tests verified' : ''}${ev.review_verdict ? ` · Review: ${esc(ev.review_verdict)}` : ''}</p>` : ''}
+                  ${interrupted ? '<p class="p39-note">Reconcile the outbox, then resume this assignment. No automatic retry.</p>' : ''}
+                  ${enabled || (mayReview && activeProject.status === 'active') ? `<div class="p39-hosted-actions">
+                    ${enabled && mayStart ? smBtn('project-start-draft', 'Start hosted draft', 'primary', operation) : ''}
+                    ${reviewable ? smBtn('project-review-draft', 'Review draft', 'primary', operation) : ''}
+                    ${enabled && ['blocked', 'failed', 'paused'].includes(o.status) && !o.blocked_by_request_id ? smBtn('project-resume-unit', 'Resume assignment', 'secondary', operation) : ''}
+                    ${enabled && !['completed', 'cancelled'].includes(o.status) ? smBtn('project-cancel-unit', 'Cancel assignment', 'danger', operation) : ''}
+                  </div>` : ''}
                 </article>
               `;
             })
@@ -182,6 +198,7 @@ export function renderProjectsWorkspace(m) {
         <div class="p39-toolbar">
           <div class="p39-toolbar-group">
             ${canWrite && activeProject.status === 'active' && rosterIds.length ? smBtn('project-dispatch-unit', '+ Dispatch Work Unit', 'primary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
+            ${smBtn('project-subview', 'Refresh tasks', 'secondary', 'data-subview="dag"')}
             ${canManage && !isArchived ? smBtn('project-reconcile', 'Reconcile Outbox', 'secondary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
           </div>
           <span class="p43-thread-meta">${readiness.ready ? 'Completion gate: Ready' : `Completion gate: ${readiness.blocking_work_units.length} unit(s), ${readiness.blocking_requests.length} req(s) blocking`}</span>
@@ -237,7 +254,7 @@ export function renderProjectsWorkspace(m) {
         ? ctxItems
             .map(
               (it) => `
-                <article class="p39-card" data-context-item-id="${esc(it.item_id)}">
+                <article class="p39-card" tabindex="-1" data-context-item-id="${esc(it.item_id)}">
                   <div class="p39-hosted-banner">
                     <div>
                       <strong>${esc(it.title)}</strong>
@@ -254,7 +271,7 @@ export function renderProjectsWorkspace(m) {
               `,
             )
             .join('')
-        : '<p class="p39-empty">No scoped project context items yet. Publish reviewed decisions, pinned charter rules, or approved memory under <code>project:' + esc(activeProject.project_id) + '</code>.</p>';
+        : '<p class="p39-empty">No reviewed sources available yet. Publish reviewed decisions, pinned charter rules, or approved memory under <code>project:' + esc(activeProject.project_id) + '</code>.</p>';
 
       const manifestCards = forgeManifests.length
         ? forgeManifests
@@ -286,12 +303,14 @@ export function renderProjectsWorkspace(m) {
           <div class="p43-thread-badges">
             ${pill('Training Capture: Default OFF', 'p39-pill-ok')}
             ${pill('Hosted: Portable Private Export Only (Zero Cloud Training)', 'p39-pill-info')}
-            ${pill(`Active Owner Grants: ${activeGrants.length} / 5`)}
+            ${pill(`Owner grants: ${activeGrants.length}`)}
           </div>
           ${grantCards}
           <p class="p39-note">Frontier provider outputs (Claude, OpenAI/Codex, Gemini/Neon, Meta Muse, xAI/Grok) are automatically excluded with explicit reasons. Project Boss agents can never self-approve Forge grants.</p>
         </div>
+        <p class="p39-note" role="status">Reviewed sources · ${ctxItems.length} of ${esc(String(ctxSnap?.total_accessible ?? ctxItems.length))}</p>
         <div class="p47-outbox-grid">${ctxCards}</div>
+        ${ctxSnap?.next_offset != null ? smBtn('project-context-more', 'Load more sources') : ''}
         <h3 class="p43-section-heading">Compiled Project Datasets</h3>
         <div class="p47-outbox-grid">${manifestCards}</div>
       `;
@@ -424,7 +443,7 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
   dialog.innerHTML = `
     <form class="p43-dialog-form" data-new-project-form>
       <h2 id="p47-new-proj-title">Create New Project</h2>
-      <p class="p39-note">Projects stay <strong>Private</strong> by default (even inside public Lobbies) and atomically create one Root coordination Thread.</p>
+      <p class="p39-note">New projects start private, even in public lobbies. Your team will get a shared root thread.</p>
       <label>Project name
         <input type="text" name="name" required maxlength="100" placeholder="e.g. API v2 Hardening" />
       </label>
@@ -433,7 +452,7 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
       </label>
       <fieldset>
         <legend>Workspace agents</legend>
-        ${roster.map((a) => `<label class="p43-checkbox-row"><input type="checkbox" name="roster" value="${esc(a.agent_id)}" />${esc(a.display_name || a.agent_id)} · ${esc(a.agent_id)}</label>`).join('') ||
+        ${roster.map((a) => `<label class="p43-checkbox-row"><input type="checkbox" name="roster" value="${esc(a.agent_id)}" /><span>${esc(a.display_name || a.agent_id)}${a.display_name && a.agent_id !== a.display_name ? `<small>${esc(a.agent_id)}</small>` : ''}</span></label>`).join('') ||
           '<p class="p39-note">No registered agents. You can create a project without workers.</p>'}
       </fieldset>
       <label>Project Boss
@@ -504,6 +523,74 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
   dialog.showModal();
 }
 
+// Read the exact, authorized child artifact before allowing a manager decision.
+// Text is inert even when the model response contains markup.
+export async function handleHostedDraftAction(root, m, op, action, request, current, done, fail) {
+  const base = m.base + 'projects/' + encodeURIComponent(m.activeProjectId) + '/outbox/' + encodeURIComponent(op.operation_id);
+  const send = async (suffix, body, success) => {
+    if (!current()) return;
+    const res = await request(base + '/' + suffix, m.session, AbortSignal.timeout(15000),
+      { expected_assignment_revision: op.assignment_revision, ...body }, 'POST');
+    if (!res?.outbox) throw Error('Assignment update unconfirmed. Refresh tasks.');
+    if (current()) done(success);
+  };
+  if (action === 'project-start-draft') {
+    const charge = op.billing_mode === 'metered_api' ? `Metered API · estimated $${op.estimated_cost_usd}. Actual cost may vary.` : 'Included · $0';
+    if (confirm(`Send this task and approved context to ${op.provider_profile} for ${op.assignee_agent_id}?\n${charge}\nStart one draft for ${op.work_unit_id}?`)) {
+      await send('start', { confirmed: true }, 'Draft started. Refresh tasks to check the result.');
+    }
+    return;
+  }
+  if (action === 'project-cancel-unit' || action === 'project-resume-unit') {
+    const cancel = action === 'project-cancel-unit';
+    if (confirm(cancel ? 'Cancel this assignment? Charges already incurred may still apply.' : 'Resume this assignment? Starting a draft is a separate step.')) {
+      await send('control', { action: cancel ? 'cancel' : 'resume' }, cancel ? 'Assignment cancelled.' : 'Assignment resumed. Check for pending approvals.');
+    }
+    return;
+  }
+  if (action !== 'project-review-draft') return;
+  const signal = AbortSignal.timeout(15000);
+  const url = m.base + 'threads/' + encodeURIComponent(op.child_thread_id) + '/messages?limit=100';
+  const messageId = 'draft_' + op.attempt_id;
+  let before = null;
+  let draft;
+  do {
+    const page = await request(url + (before == null ? '' : '&before_seq=' + before), m.session, signal);
+    if (!current()) return;
+    draft = page?.messages?.find(msg => msg.message_id === messageId && msg.from_agent_id === op.assignee_agent_id);
+    const next = page?.next_before_seq;
+    if (!Number.isSafeInteger(next) || next <= 0 || (before !== null && next >= before)) break;
+    before = next;
+  } while (!draft && !signal.aborted);
+  if (typeof draft?.content !== 'string' || op.evidence?.artifact_refs?.[0] !== messageId) throw Error('Draft unavailable. Refresh tasks.');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(draft.content)));
+  const digest = Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
+  if (digest !== op.evidence.output_digest) throw Error('Draft changed. Refresh tasks before reviewing.');
+  if (!current()) return;
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('data-project-dialog', 'review');
+  dialog.setAttribute('aria-labelledby', 'p47-review-title');
+  dialog.innerHTML = `<div class="p43-dialog-form">
+    <h2 id="p47-review-title">Review draft · ${esc(op.work_unit_id)}</h2>
+    <p class="p39-note">Generated by ${esc(op.assignee_agent_id)}. Check the result before accepting.</p>
+    <pre class="p39-output" data-draft-output></pre>
+    <div class="p39-hosted-actions">
+      ${!m.activeProjectBoard.reviewable_operation_ids?.includes(op.operation_id) ? `<p>Independent review required by ${esc(op.reviewer_agent_id)}.</p>` :
+        '<button type="button" class="p39-btn-primary" data-accept-draft>Accept draft</button>'}
+      <button type="button" class="p39-btn-secondary" data-close-modal>Close</button>
+    </div>
+  </div>`;
+  dialog.querySelector('[data-draft-output]').textContent = draft.content;
+  dialog.querySelector('[data-close-modal]').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.querySelector('[data-accept-draft]')?.addEventListener('click', () => {
+    dialog.close();
+    void send('accept', { output_digest: digest }, 'Draft accepted.').catch(fail);
+  }, { once: true });
+  root.append(dialog);
+  dialog.showModal();
+}
+
 export function openDispatchProjectUnitDialog(root, m, project, request, onSuccess, onAccessChanged) {
   root.querySelector('[data-project-dialog]')?.remove();
   const rosterIds = Array.isArray(project?.selected_roster_ids) ? project.selected_roster_ids : [];
@@ -514,7 +601,7 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
   dialog.innerHTML = `
     <form class="p43-dialog-form" data-dispatch-unit-form>
       <h2 id="p47-dispatch-title">Dispatch Project Work Unit</h2>
-      <p class="p39-note">Creates a durable outbox record, linked Child Thread, and tracked Task before dispatch. Isolated worktrees are created only for <code>code_repo</code> units.</p>
+      <p class="p39-note">Creates a task and child thread. A manager must start hosted drafts separately. Code requires a worker with an isolated worktree.</p>
       <label>Work Unit ID
         <input type="text" name="work_unit_id" required maxlength="64" placeholder="e.g. unit-api-hardening" />
       </label>
@@ -534,6 +621,15 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
       <label>Independent reviewer
         <select name="reviewer_agent_id"><option value="">No reviewer</option>${choices}</select>
       </label>
+      <label>Execution
+        <select name="execution">
+          <option value="manual">Assign only · $0 · No model call</option>
+        </select>
+      </label>
+      <label hidden data-estimate>Estimated cost in USD
+        <input type="number" name="estimated_cost_usd" min="0.000001" step="any" disabled />
+        <span class="p39-note">This estimate is not a spending limit. Starting a metered draft requires a separate signed financial approval.</span>
+      </label>
       <p class="p39-form-err" data-dialog-err role="alert"></p>
       <div class="p39-hosted-actions">
         <button type="submit" class="p39-btn-primary">Dispatch Work Unit</button>
@@ -550,6 +646,32 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
     if (reviewer.value === assignee.value) reviewer.value = '';
     for (const option of reviewer.options) option.disabled = !!option.value && option.value === assignee.value;
   };
+  const execution = dialog.querySelector('[name="execution"]');
+  const estimate = dialog.querySelector('[name="estimated_cost_usd"]');
+  const deliverable = dialog.querySelector('[name="deliverable_kind"]');
+  const selectedRuntime = () => m.activeProjectBoard?.permissions?.can_manage && deliverable.value !== 'code_repo'
+    ? m.activeProjectBoard.hosted_runtimes?.find(r => r.agent_id === assignee.value) : null;
+  const syncCost = () => {
+    const metered = execution.value === 'hosted' && selectedRuntime()?.billing_mode === 'metered_api';
+    estimate.closest('label').hidden = !metered;
+    estimate.disabled = !metered;
+    estimate.required = metered;
+    estimate.value = '';
+  };
+  const syncRuntime = () => {
+    execution.options.length = 1;
+    execution.value = 'manual';
+    const target = selectedRuntime();
+    if (target) {
+      const mode = target.billing_mode === 'included_plan' ? 'Included · $0' : 'Metered API';
+      execution.add(new Option(`Hosted · ${target.provider_profile} · ${mode}`, 'hosted'));
+    }
+    syncCost();
+  };
+  execution.addEventListener('change', syncCost);
+  deliverable.addEventListener('change', syncRuntime);
+  assignee.addEventListener('change', syncRuntime);
+  syncRuntime();
   assignee.addEventListener('change', syncReviewer);
   syncReviewer();
   dialog.querySelector('[data-dispatch-unit-form]')?.addEventListener('submit', async (ev) => {
@@ -567,6 +689,10 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
     if (errEl) errEl.textContent = '';
     if (submitBtn) submitBtn.disabled = true;
     try {
+      const hosted = fd.get('execution') === 'hosted';
+      const target = hosted && selectedRuntime();
+      if (hosted && !target) throw Error('Refresh the project and select the runtime again.');
+      const metered = target?.billing_mode === 'metered_api';
       const res = await request(
         m.base + 'projects/' + encodeURIComponent(project.project_id) + '/dispatch',
         m.session,
@@ -582,8 +708,10 @@ export function openDispatchProjectUnitDialog(root, m, project, request, onSucce
             reviewer_agent_id: reviewer,
             depends_on: [],
             acceptance_checks: kind === 'code_repo' ? ['npm run typecheck'] : ['Reviewed output'],
-            billing_mode: 'free_local',
+            billing_mode: target?.billing_mode || 'free_local',
             local_only: false,
+            ...(target ? { provider_profile: target.provider_profile, estimated_cost_usd: metered ? Number(fd.get('estimated_cost_usd')) : 0 } : {}),
+            ...(metered ? { requires_human_approval: true, approval_category: 'financial_spend' } : {}),
           },
         },
         'POST',
@@ -619,9 +747,11 @@ export function openNewProjectChildThreadDialog(root, m, project, request, onSuc
       <label>Goal
         <textarea name="goal" rows="2" maxlength="400" placeholder="Concrete focus for this child thread"></textarea>
       </label>
-      <label>Assigned Roster Agents (comma-separated)
-        <input type="text" name="assigned" value="${esc(rosterIds.slice(0, 2).join(', '))}" />
-      </label>
+      <fieldset>
+        <legend>Assign project agents</legend>
+        ${rosterIds.map((id) => `<label class="p43-checkbox-row"><input type="checkbox" name="assigned" value="${esc(id)}" /><span>${esc(id)}</span></label>`).join('') ||
+          '<p class="p39-note">No agents on this project yet.</p>'}
+      </fieldset>
       <p class="p39-form-err" data-dialog-err role="alert"></p>
       <div class="p39-hosted-actions">
         <button type="submit" class="p39-btn-primary">Create Child Thread</button>
@@ -641,7 +771,7 @@ export function openNewProjectChildThreadDialog(root, m, project, request, onSuc
     const fd = new FormData(form);
     const title = String(fd.get('title') || '').trim();
     const goal = String(fd.get('goal') || '').trim();
-    const assigned = String(fd.get('assigned') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const assigned = fd.getAll('assigned');
     if (errEl) errEl.textContent = '';
     if (submitBtn) submitBtn.disabled = true;
     try {
@@ -711,6 +841,13 @@ export function openPublishProjectContextDialog(root, m, project, request, onSuc
           <option value="unknown">Unknown Rights (Excluded from Forge)</option>
         </select>
       </label>
+      <label>Source thread
+        <select name="context_source">
+          <option value="${esc(project.root_thread_id)}">Project root</option>
+          ${(m.activeProjectBoard?.child_threads || []).map((thread) =>
+            `<option value="${esc(thread.thread_id)}">${esc(thread.title || thread.thread_id)}</option>`).join('')}
+        </select>
+      </label>
       <label>Content
         <textarea name="content" required rows="4" maxlength="4000" placeholder="Verified decision, architecture rule, or summarized project evidence"></textarea>
       </label>
@@ -743,7 +880,8 @@ export function openPublishProjectContextDialog(root, m, project, request, onSuc
           tier: String(fd.get('tier') || 'reviewed_knowledge'),
           rights_classification: String(fd.get('rights_classification') || 'owned_permitted'),
           content: String(fd.get('content') || '').trim(),
-          source_ref: `thread:${project.root_thread_id}`,
+          source_thread_id: fd.get('context_source') || project.root_thread_id,
+          source_ref: `thread:${fd.get('context_source') || project.root_thread_id}`,
         },
         'POST',
       );
@@ -770,11 +908,12 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
   dialog.innerHTML = `
     <form class="p43-dialog-form" data-forge-dataset-form>
       <h2 id="p47-forge-ds-title">Create training dataset from project</h2>
-      <p class="p39-note"><strong>Default OFF · Owner-Controlled Opt-In.</strong> Preview applies redaction and automatically excludes unreviewed, withdrawn, unknown-rights, and frontier provider outputs. Compiling requires explicit <code>project:dataset_curate</code> owner authorization. Hosted never runs cloud GPU training.</p>
+      <p class="p39-note"><strong>Training is off.</strong> Choose sources and review any exclusions. Creating a dataset does not start training.</p>
+      ${m.projectContextSnapshot?.next_offset != null ? '<p class="p39-note">More sources are available on the Context tab. Load them before choosing additional items here.</p>' : ''}
       <fieldset data-source-items>
         <legend>Select context items to include</legend>
         ${(m.projectContextItems || []).map((it) =>
-          `<label class="p43-checkbox-row"><input type="checkbox" name="source" value="${esc(it.item_id)}" /><span>${esc(it.title)} · rev ${esc(String(it.revision))} · ${esc(it.rights_classification)}</span></label>`
+          `<label class="p43-checkbox-row"><input type="checkbox" name="source" value="${esc(it.item_id)}" /><span>${esc(it.title)}<small>Revision ${esc(String(it.revision))} · ${esc(String(it.rights_classification || 'unknown').replaceAll('_', ' '))}</small></span></label>`
         ).join('') || '<p class="p39-note">Publish reviewed project context before creating a dataset.</p>'}
       </fieldset>
       <div class="p39-card" data-forge-preview-box role="status">
@@ -782,7 +921,7 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
       </div>
       <label class="p43-checkbox-row">
         <input type="checkbox" name="grant_curate" />
-        <span>Explicitly issue owner grant <code>project:dataset_curate</code> for this project</span>
+        <span>I authorize creating this dataset from the reviewed selection.</span>
       </label>
       <p class="p39-form-err" data-dialog-err role="alert"></p>
       <div class="p39-hosted-actions">
@@ -845,7 +984,7 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
           ? `<ul class="p39-list">${mf.exclusions.map((e) => `<li><code>${esc(e.source_id)}</code>: ${esc(e.reason)} — ${esc(e.detail)}</li>`).join('')}</ul>`
           : '<p class="p39-note">0 excluded items.</p>';
         previewBox.innerHTML = `
-          <p class="p39-note"><strong>Preview ready · SHA ${esc(mf.dataset_digest.slice(0, 12))}</strong> ${esc(String(mf.row_counts?.total ?? 0))} eligible row(s) · Splits: train=${esc(String(mf.split_counts?.train ?? 0))}, val=${esc(String(mf.split_counts?.validation ?? 0))}, held_out=${esc(String(mf.split_counts?.held_out ?? 0))} · Cloud training started: <strong>false</strong></p>
+          <p class="p39-note"><strong>Preview ready · SHA ${esc(mf.dataset_digest.slice(0, 12))}</strong> ${esc(String(mf.row_counts?.total ?? 0))} eligible row(s) · Splits: train=${esc(String(mf.split_counts?.train ?? 0))}, val=${esc(String(mf.split_counts?.validation ?? 0))}, held_out=${esc(String(mf.split_counts?.held_out ?? 0))}</p>
           ${exclHtml}
         `;
       }

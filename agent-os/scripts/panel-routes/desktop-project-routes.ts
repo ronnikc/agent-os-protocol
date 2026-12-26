@@ -20,6 +20,7 @@ import {
   ProjectContextSearchIndex,
   buildProjectContextItem,
   detectStaleContextSnapshot,
+  browseProjectContextCatalog,
   queryProjectContextItems,
   projectContextWithdrawalIds,
   resolveProjectEffectiveBoss,
@@ -862,8 +863,8 @@ export async function handleDesktopProjectRoutes(
       const allItems = deps.projectStore.listContextItems(activeWs, projectId);
       const tiersRaw = url.searchParams.get('tiers');
       const tiers = tiersRaw ? (tiersRaw.split(',').map((s) => s.trim()).filter(Boolean) as ProjectContextTier[]) : undefined;
-      const dest = url.searchParams.get('destination_boundary') === 'external_provider' ? 'external_provider' : 'local_device';
-      const result = queryProjectContextItems({
+      const dest: 'local_device' | 'external_provider' = url.searchParams.get('destination_boundary') === 'external_provider' ? 'external_provider' : 'local_device';
+      const access = {
         project,
         items: allItems,
         principalId,
@@ -875,8 +876,13 @@ export async function handleDesktopProjectRoutes(
         externalProviderHost: url.searchParams.get('provider_host') ?? undefined,
         projectLocalOnly: url.searchParams.get('local_only') === '1',
         limit: Number(url.searchParams.get('limit') ?? 25),
-        maxTokens: Number(url.searchParams.get('max_tokens') ?? 2000),
-      });
+      };
+      if (url.searchParams.get('catalog') === '1') {
+        const page = browseProjectContextCatalog({ ...access, offset: Number(url.searchParams.get('offset') ?? 0) });
+        sendJson(res, { ok: true, ...page });
+        return true;
+      }
+      const result = queryProjectContextItems({ ...access, maxTokens: Number(url.searchParams.get('max_tokens') ?? 2000) });
       contextIndex.cacheStore(
         project.lobby_id,
         projectId,
@@ -1118,7 +1124,13 @@ export async function handleDesktopProjectRoutes(
           return true;
         }
         try {
+          const targetAgentId = typeof body.target_agent_id === 'string' ? body.target_agent_id.trim() : '';
+          if (body.purpose === 'project:local_train' && (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId))) {
+            sendJson(res, { ok: false, error: 'Choose a roster agent for this training run.', code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
+            return true;
+          }
           const grant = forgeController.issueGrant({
+            targetAgentId,
             projectId,
             lobbyId: project.lobby_id,
             purpose: body.purpose as ProjectForgeGrantPurpose,
@@ -1292,7 +1304,7 @@ export async function handleDesktopProjectRoutes(
           agentId: targetAgentId,
           baselineModelId: String(body.baseline_model_id ?? 'qwen2.5-coder:7b'),
           baselineModelDigest: String(body.baseline_model_digest ?? 'sha256:baseline-fixture'),
-          method: (body.method === 'dpo' || body.method === 'grpo' ? body.method : 'sft_lora'),
+          method: (body.method === 'sft_classifier' || body.method === 'dpo' || body.method === 'grpo' ? body.method : 'sft_lora'),
           backend: body.backend ?? 'cpu_fixture',
           trainGrantId: typeof body.train_grant_id === 'string' ? body.train_grant_id : undefined,
           overseerAgentId: typeof body.overseer_agent_id === 'string' ? body.overseer_agent_id : null,

@@ -23,6 +23,7 @@ import {
   buildProjectContextItem,
   detectStaleContextSnapshot,
   normalizeLobbyThread,
+  browseProjectContextCatalog,
   queryProjectContextItems,
   projectContextWithdrawalIds,
   type LobbyEventType,
@@ -217,7 +218,7 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
         dest = 'external_provider';
       }
     }
-    const result = queryProjectContextItems({
+    const access = {
       project: scope.project,
       items: allItems,
       principalId,
@@ -229,8 +230,13 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
       externalProviderHost: url.searchParams.get('provider_host') ?? undefined,
       projectLocalOnly: url.searchParams.get('local_only') === '1',
       limit: Number(url.searchParams.get('limit') ?? 25),
-      maxTokens: Number(url.searchParams.get('max_tokens') ?? 2000),
-    });
+    };
+    if (url.searchParams.get('catalog') === '1') {
+      const page = browseProjectContextCatalog({ ...access, offset: Number(url.searchParams.get('offset') ?? 0) });
+      json(page);
+      return true;
+    }
+    const result = queryProjectContextItems({ ...access, maxTokens: Number(url.searchParams.get('max_tokens') ?? 2000) });
     contextIndex.cacheStore(
       lobbyId,
       projectId,
@@ -486,7 +492,13 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
         return true;
       }
       try {
+        const targetAgentId = typeof body.target_agent_id === 'string' ? body.target_agent_id.trim() : '';
+        if (body.purpose === 'project:local_train' && (!targetAgentId || !scope.project.selected_roster_ids.includes(targetAgentId))) {
+          json({ error: 'Choose a roster agent for this training run.', code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
+          return true;
+        }
         const grant = forgeController.issueGrant({
+          targetAgentId,
           projectId,
           lobbyId,
           purpose: body.purpose as ProjectForgeGrantPurpose,

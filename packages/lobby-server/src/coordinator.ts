@@ -1083,6 +1083,9 @@ export class LobbyCoordinator {
     if (!existing) {
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `unknown task: ${msg.task_id}` } }] };
     }
+    if (existing.project_id && existing.context?.operation_id) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'Use the fenced project outbox report for this task.' } }] };
+    }
     // AUTHORITY: only the assignee (reporting its own progress/result), the current Boss, or a
     // human may update a task. Without this any connected agent could forge another agent's task
     // completion/failure by id — an accountability hole in a swarm of untrusted participants.
@@ -1264,6 +1267,7 @@ export class LobbyCoordinator {
     const out: Outbound[] = [];
     const ready = findNewlyReadyTasks(await this.store.listTasks(lobbyId));
     for (const nextTask of ready) {
+      if (nextTask.project_id && nextTask.context?.operation_id) continue;
       const promoted: LobbyTask = { ...nextTask, status: 'assigned', dag_state: 'ready' };
       await this.store.upsertTask(promoted);
       await this.event(lobbyId, 'task_updated', actorId, {
@@ -1287,6 +1291,7 @@ export class LobbyCoordinator {
     const out: Outbound[] = [];
     const blocked = findBlockedByFailureTasks(await this.store.listTasks(lobbyId));
     for (const { task: downstream, failedDeps } of blocked) {
+      if (downstream.project_id && downstream.context?.operation_id) continue;
       const marked: LobbyTask = {
         ...downstream,
         dag_state: 'failed',

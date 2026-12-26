@@ -142,6 +142,10 @@ export interface ProjectForgeGrant {
   dataset_id?: string | null;
   dataset_digest?: string | null;
   target_generation_id?: string | null;
+  /** Local training consent covers one roster agent and one committed native generation. */
+  target_agent_id?: string | null;
+  consumed_at?: string | null;
+  consumed_by_generation_id?: string | null;
   /** Optional explicit local-provider allowlist pinning `project:provider_output_reuse`. */
   allowed_providers?: string[] | null;
   issued_at: string;
@@ -241,7 +245,7 @@ export interface ProjectForgeModelGeneration {
   source_item_ids: string[];
   train_grant_id?: string | null;
   activate_grant_id?: string | null;
-  method: 'sft_lora' | 'dpo' | 'grpo';
+  method: 'sft_classifier' | 'sft_lora' | 'dpo' | 'grpo';
   backend: 'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
   evaluation?: CpuSftEvaluation;
   evidence_class: 'CI-FIXTURE' | 'NATIVE-CANDIDATE';
@@ -353,7 +357,7 @@ export class ProjectForgeController {
       const entry = this.manifests.get(generation.dataset_id);
       const metrics = generation.evaluation;
       return !!adapter && !!entry && !!metrics && generation.evidence_class === 'NATIVE-CANDIDATE'
-        && generation.method === 'sft_lora' && generation.baseline_model_id === CPU_MODEL_ID
+        && generation.method === 'sft_classifier' && generation.baseline_model_id === CPU_MODEL_ID
         && generation.baseline_model_digest === CPU_MODEL_DIGEST && adapter.base === CPU_MODEL_DIGEST
         && adapter.dataset === generation.dataset_digest && adapter.dataset === entry.manifest.dataset_digest
         && entry.manifest.project_id === generation.project_id && entry.manifest.lobby_id === generation.lobby_id
@@ -380,7 +384,23 @@ export class ProjectForgeController {
     this.committed = handler ? this.exportSnapshot() : undefined;
   }
 
+  // Treat expired approvals as inactive without discarding the verified model or its audit trail.
+  // A fresh generation-specific approval can authorize the candidate through /activate.
+  private expireActivations(nowMs = Date.now()): void {
+    for (const [id, gen] of this.generations) {
+      if (gen.status !== 'active' && gen.status !== 'rolled_back') continue;
+      if (this.checkGrant({
+        lobbyId: gen.lobby_id, projectId: gen.project_id, purpose: 'project:model_activate',
+        grantId: gen.activate_grant_id ?? undefined, targetGenerationId: id, requireExplicitGrantId: true, nowMs,
+      }).allowed) continue;
+      this.generations.set(id, { ...gen, status: 'candidate' });
+      const key = `${gen.lobby_id}::${gen.project_id}::${gen.agent_id}`;
+      if (this.activeGenerationByAgent.get(key) === id) this.activeGenerationByAgent.delete(key);
+    }
+  }
+
   exportSnapshot(): ProjectForgeSnapshot {
+    this.expireActivations();
     return {
       schemaVersion: 'phase47.forge_state.v1',
       stateSeq: this.stateSeq,
@@ -435,6 +455,7 @@ export class ProjectForgeController {
     for (const s of Array.isArray(snap.withdrawnSources) ? snap.withdrawnSources : []) {
       if (typeof s === 'string' && s) this.withdrawnSources.add(s);
     }
+    this.expireActivations();
     if (this.onStateChange) this.committed = this.exportSnapshot();
   }
 
@@ -478,6 +499,7 @@ export class ProjectForgeController {
     datasetId?: string | null;
     datasetDigest?: string | null;
     targetGenerationId?: string | null;
+    targetAgentId?: string | null;
     allowedProviders?: string[] | null;
     ttlMs?: number;
     nowMs?: number;
@@ -503,6 +525,9 @@ export class ProjectForgeController {
         FORGE_INVALID_GRANT_CODE,
         `Grant "${input.purpose}" must be pinned to exact dataset_id and dataset_digest.`,
       );
+    }
+    if (input.purpose === 'project:local_train' && !input.targetAgentId?.trim()) {
+      throw new ForgeError(FORGE_INVALID_GRANT_CODE, 'Local training requires an explicit target_agent_id.');
     }
     if (input.purpose === 'project:model_activate' && !input.targetGenerationId) {
       throw new ForgeError(
@@ -542,6 +567,9 @@ export class ProjectForgeController {
       dataset_id: input.datasetId ?? null,
       dataset_digest: input.datasetDigest ?? null,
       target_generation_id: input.targetGenerationId ?? null,
+      ...(input.purpose === 'project:local_train' ? {
+        target_agent_id: input.targetAgentId!.trim(), consumed_at: null, consumed_by_generation_id: null,
+      } : {}),
       allowed_providers: cleanAllowedProviders,
       issued_at: new Date(now).toISOString(),
       expires_at: new Date(now + ttl).toISOString(),
@@ -567,6 +595,7 @@ export class ProjectForgeController {
     datasetId?: string;
     datasetDigest?: string;
     targetGenerationId?: string;
+    targetAgentId?: string;
     providerId?: string;
     requireExplicitGrantId?: boolean;
     nowMs?: number;
@@ -601,6 +630,17 @@ export class ProjectForgeController {
         && (!g.dataset_id || !g.dataset_digest || g.dataset_id !== input.datasetId || g.dataset_digest !== input.datasetDigest)
       ) {
         continue;
+      }
+      if (input.purpose === 'project:local_train') {
+        // Older grants lack target_agent_id. They cannot authorize a new run.
+        if (!g.target_agent_id || g.target_agent_id !== input.targetAgentId) continue;
+        if (g.consumed_at || g.consumed_by_generation_id) {
+          if (input.grantId) return {
+            allowed: false, code: FORGE_PERMISSION_DENIED_CODE,
+            reason: 'This training grant was already used. Approve a new run for this agent.',
+          };
+          continue;
+        }
       }
       if (input.purpose === 'project:model_activate' && (!g.target_generation_id || g.target_generation_id !== input.targetGenerationId)) {
         continue;
@@ -1112,7 +1152,7 @@ export class ProjectForgeController {
     agentId: string;
     baselineModelId: string;
     baselineModelDigest: string;
-    method: 'sft_lora' | 'dpo' | 'grpo';
+    method: 'sft_classifier' | 'sft_lora' | 'dpo' | 'grpo';
     backend: 'cpu_sft' | 'cpu_fixture' | 'ollama_local' | 'unsloth_cuda' | 'rocm' | 'mlx';
     trainGrantId?: string;
     overseerAgentId?: string | null;
@@ -1136,6 +1176,7 @@ export class ProjectForgeController {
       projectId: input.projectId,
       purpose: 'project:local_train',
       grantId: input.trainGrantId,
+      targetAgentId: input.agentId,
       datasetId: entry.manifest.dataset_id,
       datasetDigest: entry.manifest.dataset_digest,
       requireExplicitGrantId: true,
@@ -1146,7 +1187,7 @@ export class ProjectForgeController {
     }
 
     const hw = this.localTrainingCapability();
-    if (!hw.supportedBackends.includes(input.backend) || (input.backend === 'cpu_sft' && input.method !== 'sft_lora')) {
+    if (!hw.supportedBackends.includes(input.backend) || ((input.backend === 'cpu_sft') !== (input.method === 'sft_classifier'))) {
       return {
         ok: false,
         code: 'UNSUPPORTED_LOCAL_BACKEND',
@@ -1160,7 +1201,7 @@ export class ProjectForgeController {
       || entry.manifest.residency_boundary !== 'local-device-only')) {
       throw new ForgeError('TRAINING_MODEL_MISMATCH', 'The local CPU classifier requires its exact base model and local approved dataset.');
     }
-    const format = input.method === 'sft_lora' ? 'sft' : input.method;
+    const format = input.method === 'sft_classifier' || input.method === 'sft_lora' ? 'sft' : input.method;
     if (!entry.rows.some((r) => r.format === format && r.split === 'train')
       || !entry.rows.some((r) => r.format === format && r.split === 'held_out')) {
       throw new ForgeError(
@@ -1227,7 +1268,15 @@ export class ProjectForgeController {
       activated_at: null,
       created_at: new Date(input.nowMs ?? Date.now()).toISOString(),
     };
-    if (fitted) this.cpuAdapters.set(gen.generation_id, fitted.adapter);
+    if (fitted) {
+      // Commit the native adapter, generation and receipt together. The same store CAS and
+      // failure rollback covers all three. The explicit fixture backend does not run training.
+      const grant = grantCheck.grant!;
+      this.grants.set(grant.grant_id, {
+        ...grant, consumed_at: gen.created_at, consumed_by_generation_id: gen.generation_id,
+      });
+      this.cpuAdapters.set(gen.generation_id, fitted.adapter);
+    }
     this.generations.set(gen.generation_id, gen);
     this.notifyChanged();
     return { ok: true, generation: structuredClone(gen), cloud_fallback_attempted: false };
@@ -1301,6 +1350,7 @@ export class ProjectForgeController {
     agentId: string;
     targetGenerationId: string | null;
   }): { active_generation_id: string | null; rolled_back_from: string | null } {
+    this.expireActivations();
     const agentKey = `${input.lobbyId}::${input.projectId}::${input.agentId}`;
     const currentId = this.activeGenerationByAgent.get(agentKey) ?? null;
 
@@ -1311,6 +1361,9 @@ export class ProjectForgeController {
       }
       if (target.status === 'quarantined') {
         throw new ForgeError('GENERATION_QUARANTINED', 'Cannot roll back onto a quarantined generation.');
+      }
+      if (target.status === 'candidate' && target.activated_at) {
+        throw new ForgeError(FORGE_PERMISSION_DENIED_CODE, 'Activation approval expired. Approve this candidate again before use.');
       }
       if (
         !this.evidenceVerified(target)
@@ -1448,6 +1501,7 @@ export class ProjectForgeController {
   }
 
   listGenerations(lobbyId: string, projectId: string): ProjectForgeModelGeneration[] {
+    this.expireActivations();
     return [...this.generations.values()]
       .filter((g) => g.lobby_id === lobbyId && g.project_id === projectId)
       .map((g) => structuredClone(g));
@@ -1471,6 +1525,7 @@ export class ProjectForgeController {
   }
 
   getActiveGenerationId(lobbyId: string, projectId: string, agentId: string): string | null {
+    this.expireActivations();
     return this.activeGenerationByAgent.get(`${lobbyId}::${projectId}::${agentId}`) ?? null;
   }
 }

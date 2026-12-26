@@ -26,6 +26,11 @@ import * as view from '/panel/hosted-projects-view.js';
 const root = document.getElementById('p41-hosted-panel-root');
 const model = {
   base: '/fixture/', session: 'synthetic',
+  activeProjectId: 'demo',
+  activeProjectBoard: {permissions: {can_manage: true}, hosted_runtimes: [
+    {agent_id: 'agent-a', provider_profile: 'synthetic-included', billing_mode: 'included_plan'},
+    {agent_id: 'agent-b', provider_profile: 'synthetic-metered', billing_mode: 'metered_api'},
+  ]},
   agents: [
     {agent_id: 'agent-a', display_name: 'Alba'},
     {agent_id: 'agent-b', display_name: 'Belen'},
@@ -61,6 +66,20 @@ const request = async (path, session, signal, body, method) => {
 window.create = () => view.openNewProjectDialog(root, model, request, success);
 window.dispatch = () => view.openDispatchProjectUnitDialog(root, model, window.results[0], request, success);
 window.dataset = () => view.openCreateProjectDatasetDialog(root, model, window.results[0], request, success);
+window.draft = async (mayReview, mismatch) => {
+  const content = '<strong>Plain text</strong> · Local fixture';
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+  const digest = [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+  model.activeProjectBoard.reviewable_operation_ids = mayReview ? ['op_demo'] : [];
+  const op = {operation_id:'op_demo', child_thread_id:'child', assignee_agent_id:'agent-a', reviewer_agent_id:'agent-b',
+    work_unit_id:'summary', attempt_id:'1', assignment_revision:7, evidence:{artifact_refs:['draft_1'], output_digest:digest}};
+  const fixture = async (path, session, signal, body, method) => {
+    if (!method) return {messages:[{message_id:'draft_1', from_agent_id:'agent-a', content: mismatch ? 'changed' : content}]};
+    window.accepted = {path, method, body};
+    return {outbox: {...op, status:'completed'}};
+  };
+  return view.handleHostedDraftAction(root, model, op, 'project-review-draft', fixture, () => true, success, err => {throw err;});
+};
 window.ready = true;
 """
 
@@ -119,11 +138,26 @@ def check(browser, width, height, screenshots):
 
     page.evaluate("window.dispatch()")
     assert locate("[name=assignee_agent_id] option").count() == 2
+    execution = locate("[name=execution]")
+    estimate = locate("[name=estimated_cost_usd]")
+    assert execution.input_value() == "manual" and not estimate.is_visible()
+    execution.select_option("hosted")
+    assert not estimate.is_visible()
     reviewer = locate("[name=reviewer_agent_id]")
     assert reviewer.locator("option[value=agent-a]").evaluate("el => el.disabled")
     reviewer.select_option("agent-b")
     locate("[name=assignee_agent_id]").select_option("agent-b")
     assert reviewer.input_value() == ""
+    assert execution.input_value() == "manual"
+    execution.select_option("hosted")
+    assert estimate.is_visible() and estimate.evaluate("el => el.required")
+    estimate.fill("1.5")
+    locate("[name=deliverable_kind]").select_option("code_repo")
+    assert execution.input_value() == "manual" and execution.locator("option").count() == 1
+    locate("[name=deliverable_kind]").select_option("docs_text")
+    execution.select_option("hosted")
+    assert estimate.input_value() == ""
+    estimate.fill("0.02")
     reviewer.select_option("agent-a")
     locate("[name=work_unit_id]").fill("summary")
     locate("[name=title]").fill("Prepare summary")
@@ -133,6 +167,9 @@ def check(browser, width, height, screenshots):
     node = page.evaluate("window.calls.at(-1).body.node")
     assert node["assignee_agent_id"] == "agent-b" and node["reviewer_agent_id"] == "agent-a"
 
+    assert node["billing_mode"] == "metered_api" and node["requires_human_approval"]
+    assert node["provider_profile"] == "synthetic-metered" and node["estimated_cost_usd"] == 0.02
+    assert node["approval_category"] == "financial_spend"
     page.evaluate("window.dataset()")
     preview = locate("[data-forge-preview-btn]")
     consent = locate("[name=grant_curate]")
@@ -167,9 +204,22 @@ def check(browser, width, height, screenshots):
         "expected_dataset_digest": "digest-one-two",
     }
     assert all(c["method"] == "POST" for c in calls)
+    message = page.evaluate("window.draft(true, true).catch(e => e.message)")
+    assert "Draft changed" in message and not locate("[data-accept-draft]").count()
+    page.evaluate("window.draft(false, false)")
+    assert not locate("[data-accept-draft]").count()
+    locate("[data-close-modal]").click()
+    page.evaluate("window.draft(true, false)")
+    assert not locate("[data-draft-output] strong").count()
+    assert "<strong>" in locate("[data-draft-output]").inner_text()
+    layout("review")
+    locate("[data-accept-draft]").click()
+    accepted = page.evaluate("window.accepted")
+    assert accepted["method"] == "POST" and accepted["path"] == "/fixture/projects/demo/outbox/op_demo/accept"
+    assert accepted["body"]["expected_assignment_revision"] == 7 and len(accepted["body"]["output_digest"]) == 64
     assert not errors, errors
     page.close()
-    print(f"PASS {width}x{height} — project creation, dispatch, preview, fresh consent and stale compile recovery")
+    print(f"PASS {width}x{height} — roster, metered opt-in, preview, consent, stale recovery, verified review")
 
 
 def main():

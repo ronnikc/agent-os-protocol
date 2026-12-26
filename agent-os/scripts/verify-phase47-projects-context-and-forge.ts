@@ -25,6 +25,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   DesktopProjectStore,
   ProjectContextSearchIndex,
+  browseProjectContextCatalog,
+  buildProjectContextItem,
+  queryProjectContextItems,
   ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -378,6 +381,17 @@ async function main(): Promise<void> {
       );
       assert.equal(secQ.status, 200);
       assert.equal(secQ.data.items.some((i: any) => i.content.includes('PRIV_CANARY_773')), true);
+
+      const catalogUrl = '/api/v1/agent-lobby/lobbies/' + lobbyId + '/projects/' + projectAId + '/context?catalog=1&limit=1&q=PRIV_CANARY_773';
+      const deniedCatalog = await httpJson(baseUrl, catalogUrl + '&as_agent_id=boss-agent', { token: ownerToken });
+      assert.equal(deniedCatalog.status, 200);
+      assert.equal(deniedCatalog.data.total_accessible, 0);
+      assert.deepEqual(deniedCatalog.data.items, []);
+      const approvedCatalog = await httpJson(baseUrl, catalogUrl, { token: ownerToken });
+      assert.equal(approvedCatalog.status, 200);
+      assert.equal(approvedCatalog.data.total_accessible, 1);
+      assert.equal(approvedCatalog.data.items[0].item_id, privItemId);
+      assert.equal(approvedCatalog.data.snapshot, undefined);
 
       // Summary derived from private item MUST inherit strictest ACL AND cannot launder thread scope by overriding source_thread_id!
       const sumRes = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/context`, {
@@ -788,6 +802,17 @@ async function main(): Promise<void> {
       assert.equal(reasons.get(idFrontierMuse), 'frontier_provider_terms_prohibited');
       assert.equal(reasons.get(idUnknown), 'unknown_or_missing_rights');
 
+      const grantsPath = `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/forge/grants`;
+      const trainConsent = { purpose: 'project:local_train', actor_kind: 'human',
+        dataset_id: hostedDatasetId, dataset_digest: hostedDatasetDigest };
+      const noAgent = await httpJson(baseUrl, grantsPath, { method: 'POST', token: ownerToken, body: trainConsent });
+      assert.equal(noAgent.status, 400);
+      const scopedTrain = await httpJson(baseUrl, grantsPath, { method: 'POST', token: ownerToken,
+        body: { ...trainConsent, target_agent_id: 'backend' } });
+      assert.equal(scopedTrain.status, 201);
+      assert.equal(scopedTrain.data.grant.target_agent_id, 'backend');
+      assert.equal(scopedTrain.data.grant.consumed_at, null);
+
       // Export without separate `project:dataset_export` grant MUST fail closed 403!
       const noExportGrant = await httpJson(baseUrl, `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectAId}/forge/dataset/export`, {
         method: 'POST',
@@ -881,6 +906,48 @@ async function main(): Promise<void> {
         ctxIds.push(c.data.item.item_id);
       }
 
+      // Browser selection must never be constrained to the dispatch prompt's token budget.
+      const longItems = Array.from({ length: 4 }, (_, i) => buildProjectContextItem(dProj.data.project, {
+        title: 'Catalog source ' + i, content: 'Reviewed content '.repeat(165),
+        tier: 'reviewed_knowledge', sourceThreadId: 'thread-' + i,
+        sourceKind: 'human_pinned', sourceRef: 'thread:thread-' + i, contributorId: 'desktop-owner', localOnly: true,
+      }));
+      const access = { project: dProj.data.project, items: longItems, principalId: 'desktop-owner', canAccessThread: () => true };
+      const prompt = queryProjectContextItems(access);
+      assert.ok(prompt.items.length < 4 && prompt.snapshot.estimated_tokens <= 2000);
+      const blocked = [
+        { ...longItems[0]!, project_id: 'other-project' },
+        { ...longItems[0]!, strictest_acl_principals: ['other-owner'] },
+        { ...longItems[0]!, required_thread_ids: ['private-thread'] },
+        { ...longItems[0]!, conflict_status: 'superseded' as const },
+        { ...longItems[0]!, approval_state: 'draft' as const },
+        { ...longItems[0]!, withdrawn_at: new Date().toISOString() },
+      ];
+      const scope = { ...access, items: [...blocked, ...longItems], limit: 2, canAccessThread: (id: string) => id !== 'private-thread' };
+      const page1 = browseProjectContextCatalog(scope);
+      assert.equal(page1.total_accessible, 4);
+      assert.equal(page1.next_offset, 2);
+      const page2 = browseProjectContextCatalog({ ...scope, offset: page1.next_offset! });
+      assert.equal(page2.next_offset, null);
+      assert.equal(page2.catalog_revision, page1.catalog_revision);
+      assert.deepEqual([...page1.items, ...page2.items].map(i => i.item_id).sort(), longItems.map(i => i.item_id).sort());
+      assert.equal(browseProjectContextCatalog({ ...scope, destinationBoundary: 'external_provider' }).total_accessible, 0);
+      const changed = browseProjectContextCatalog({ ...scope, canAccessThread: () => false, offset: 2 });
+      assert.notEqual(changed.catalog_revision, page1.catalog_revision);
+      assert.equal(changed.total_accessible, 0);
+      assert.deepEqual(changed.items, []);
+      assert.equal(browseProjectContextCatalog({ ...scope, limit: 9999 }).limit, 50);
+
+      const catalogPath = '/api/workbench/projects/' + dPid + '/context?catalog=1&limit=2&offset=';
+      const desktopFirst = await desktopInvoke(dDeps, 'GET', catalogPath + '0');
+      const desktopLast = await desktopInvoke(dDeps, 'GET', catalogPath + desktopFirst.data.next_offset);
+      assert.equal(desktopFirst.status, 200);
+      assert.equal(desktopFirst.data.total_accessible, 4);
+      assert.equal(desktopFirst.data.snapshot, undefined);
+      assert.equal(desktopLast.data.next_offset, null);
+      assert.equal(desktopLast.data.catalog_revision, desktopFirst.data.catalog_revision);
+      assert.deepEqual([...desktopFirst.data.items, ...desktopLast.data.items].map(i => i.item_id).sort(), ctxIds.slice().sort());
+
       const dispatch = desktopStore.dispatchWorkUnit(wsDir, dPid, threadMgr, {
         actorId: 'desktop-operator', idempotencyKey: 'snapshot-proof',
         node: { work_unit_id: 'summary', title: 'Prepare summary', description: 'Summarize patterns', deliverable_kind: 'docs_text',
@@ -925,6 +992,7 @@ async function main(): Promise<void> {
       const gTrain = await desktopInvoke(dDeps, 'POST', `/api/workbench/projects/${dPid}/forge/grants`, {
         purpose: 'project:local_train',
         actor_kind: 'human',
+        target_agent_id: 'backend',
         dataset_id: dsId,
         dataset_digest: dsDigest,
       });
@@ -1120,7 +1188,7 @@ async function main(): Promise<void> {
       const ctrl = new ProjectForgeController();
       const hw = ctrl.localTrainingCapability();
       const issue = (purpose: 'project:local_train' | 'project:dataset_curate' | 'project:model_activate',
-        extra: { datasetId?: string; datasetDigest?: string; targetGenerationId?: string } = {}) =>
+        extra: { datasetId?: string; datasetDigest?: string; targetGenerationId?: string; targetAgentId?: string } = {}) =>
         ctrl.issueGrant({ ...base, purpose, grantedBy: base.actorId, actorKind: 'human', ...extra }).grant_id;
       const candidates = Array.from({ length: 64 }, (_, i) => ({
         source_id: `source-${i}`, source_revision: 1, source_family: 'manual', project_id: base.projectId, task_id: `task-${i}`,
@@ -1134,14 +1202,29 @@ async function main(): Promise<void> {
       assert.notEqual(another.manifest.dataset_id, manifest.dataset_id);
       assert.equal(another.manifest.dataset_digest, manifest.dataset_digest);
       const train = {
-        ...base, ...dataset, backend: 'cpu_sft' as const, method: 'sft_lora' as const, agentId: 'backend',
-        baselineModelId: hw.modelId, baselineModelDigest: hw.modelDigest, trainGrantId: issue('project:local_train', dataset),
+        ...base, ...dataset, backend: 'cpu_sft' as const, method: 'sft_classifier' as const, agentId: 'backend',
+        baselineModelId: hw.modelId, baselineModelDigest: hw.modelDigest, trainGrantId: issue('project:local_train', { ...dataset, targetAgentId: 'backend' }),
         evalHeldOutScore: 0, baselineScore: 1, redteamGatePassed: false,
       };
+      assert.throws(() => ctrl.runLocalTrainingJob({ ...train, agentId: 'another' }), { code: 'FORGE_PERMISSION_DENIED' });
+      const old = ctrl.exportSnapshot();
+      delete old.grants.find((g) => g.grant_id === train.trainGrantId)!.target_agent_id;
+      assert.throws(() => new ProjectForgeController({ initialSnapshot: old }).runLocalTrainingJob(train), { code: 'FORGE_PERMISSION_DENIED' });
+      const failed = new ProjectForgeController({ initialSnapshot: ctrl.exportSnapshot(),
+        onStateChange: () => { throw new Error('simulated write failure'); } });
+      assert.throws(() => failed.runLocalTrainingJob(train), /simulated write failure/);
+      assert.equal(failed.exportSnapshot().generations.length, 0);
+      assert.equal(failed.exportSnapshot().grants.find((g) => g.grant_id === train.trainGrantId)?.consumed_at, null);
       assert.throws(() => ctrl.runLocalTrainingJob({ ...train, baselineModelDigest: 'other' }), { code: 'TRAINING_MODEL_MISMATCH' });
+      assert.equal(ctrl.runLocalTrainingJob({ ...train, method: 'sft_lora' }).ok, false);
       const result = ctrl.runLocalTrainingJob(train);
       assert.ok(result.ok);
       const gen = result.generation;
+      assert.equal(gen.method, 'sft_classifier');
+      assert.throws(() => ctrl.runLocalTrainingJob(train), { code: 'FORGE_PERMISSION_DENIED' });
+      const used = ctrl.exportSnapshot().grants.find((g) => g.grant_id === train.trainGrantId);
+      assert.equal(used?.consumed_by_generation_id, gen.generation_id);
+      assert.equal(used?.consumed_at, gen.created_at);
       assert.equal(gen.evaluation?.training_rows, manifest.split_counts.train);
       assert.equal(gen.evaluation?.held_out_rows, manifest.split_counts.held_out);
       assert.ok(gen.held_out_score > gen.baseline_score && gen.held_out_score === 1);
@@ -1154,6 +1237,25 @@ async function main(): Promise<void> {
       assert.equal(ctrl.predictActiveResponse(query).response, 'Use the blue umbrella.');
       assert.equal(ctrl.predictActiveResponse({ ...query, prompt: 'beach sun summer' }).response, 'Bring the yellow hat.');
       const snapshot = ctrl.exportSnapshot();
+      const expiredState = structuredClone(snapshot);
+      expiredState.grants.find((g) => g.grant_id === activateGrantId)!.expires_at = new Date(0).toISOString();
+      const expired = new ProjectForgeController({ initialSnapshot: expiredState });
+      assert.equal(expired.getActiveGenerationId(base.lobbyId, base.projectId, 'backend'), null);
+      assert.equal(expired.listGenerations(base.lobbyId, base.projectId)[0]?.status, 'candidate');
+      assert.throws(() => expired.predictActiveResponse(query), { code: 'FORGE_PERMISSION_DENIED' });
+      assert.throws(() => expired.activateGeneration({ ...base, generationId: gen.generation_id, activateGrantId }),
+        { code: 'FORGE_PERMISSION_DENIED' });
+      const renewed = expired.issueGrant({ ...base, purpose: 'project:model_activate', grantedBy: base.actorId,
+        actorKind: 'human', targetGenerationId: gen.generation_id });
+      expired.activateGeneration({ ...base, generationId: gen.generation_id, activateGrantId: renewed.grant_id });
+      assert.equal(expired.predictActiveResponse(query).response, 'Use the blue umbrella.');
+      expired.rollbackGeneration({ ...query, targetGenerationId: null });
+      const rolled = expired.exportSnapshot();
+      rolled.grants.find((g) => g.grant_id === renewed.grant_id)!.expires_at = new Date(0).toISOString();
+      const cold = new ProjectForgeController({ initialSnapshot: rolled });
+      assert.throws(() => cold.rollbackGeneration({ ...query, targetGenerationId: gen.generation_id }),
+        { code: 'FORGE_PERMISSION_DENIED' });
+      assert.equal(cold.getActiveGenerationId(base.lobbyId, base.projectId, 'backend'), null);
       const weights = snapshot.cpuAdapters![gen.generation_id]!;
       assert.ok(weights.rowIds.every((id) => rows.some((r) => r.row_id === id && r.split === 'train')));
       const restored = new ProjectForgeController({ initialSnapshot: snapshot });
@@ -1223,11 +1325,19 @@ async function main(): Promise<void> {
       assert.deepEqual(preview.manifest.split_counts, { train: 12, validation: 0, held_out: 4 });
       const { manifest } = await post('dataset/compile', { ...selection, curate_grant_id: curate.grant.grant_id,
         expected_dataset_digest: preview.manifest.dataset_digest });
-      const train = await post('grants', { purpose: 'project:local_train', actor_kind: 'human',
-        dataset_id: manifest.dataset_id, dataset_digest: manifest.dataset_digest });
-      const { generation } = await post('train', { agent_id: 'backend', dataset_id: manifest.dataset_id,
-        backend: 'cpu_sft', method: 'sft_lora', train_grant_id: train.grant.grant_id,
-        baseline_model_id: hardware.modelId, baseline_model_digest: hardware.modelDigest });
+      const consent = { purpose: 'project:local_train', actor_kind: 'human',
+        dataset_id: manifest.dataset_id, dataset_digest: manifest.dataset_digest };
+      assert.equal((await desktopInvoke(panel, 'POST', root + '/forge/grants', consent)).status, 400);
+      assert.equal((await desktopInvoke(panel, 'POST', root + '/forge/grants', { ...consent, target_agent_id: 'missing' })).status, 400);
+      const train = await post('grants', { ...consent, target_agent_id: 'backend' });
+      assert.equal(train.grant.target_agent_id, 'backend');
+      const job = { agent_id: 'backend', dataset_id: manifest.dataset_id,
+        backend: 'cpu_sft', method: 'sft_classifier', train_grant_id: train.grant.grant_id,
+        baseline_model_id: hardware.modelId, baseline_model_digest: hardware.modelDigest };
+      assert.equal((await desktopInvoke(panel, 'POST', root + '/forge/train', { ...job, agent_id: 'overseer-agent' })).status, 403);
+      const { generation } = await post('train', job);
+      assert.equal((await desktopInvoke(openPanel(), 'POST', root + '/forge/train', job)).status, 403);
+      assert.equal(openPanel().forgeController.listGenerations(project.lobby_id, project.project_id).length, 1);
       assert.equal(generation.held_out_score, 1);
       const activation = await post('grants', { purpose: 'project:model_activate', actor_kind: 'human',
         target_generation_id: generation.generation_id });

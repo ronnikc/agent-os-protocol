@@ -105,8 +105,8 @@ export const VALID_OUTBOX_CONTROL_ACTIONS = new Set([
 ] as const);
 export const VALID_REVIEW_VERDICTS = new Set(['approved', 'changes_requested'] as const);
 
-export function redactOutboxForBoard(rec: ProjectOutboxRecord): Omit<ProjectOutboxRecord, 'lease_token'> {
-  const { lease_token: _redacted, ...rest } = rec;
+export function redactOutboxForBoard(rec: ProjectOutboxRecord): Omit<ProjectOutboxRecord, 'lease_token' | 'runtime_started_by'> {
+  const { lease_token: _redacted, runtime_started_by: _controller, ...rest } = rec;
   return rest;
 }
 
@@ -233,6 +233,8 @@ export interface ProjectOutboxRecord {
   instruction?: string;
   runtime_model?: string;
   runtime_model_revision?: string;
+  /** Authenticated manager who initiated the Hosted turn. Excluded from board projections. */
+  runtime_started_by?: string;
   repo_sha: string | null;
   dependency_digests: Record<string, string>;
   deliverable_kind: ProjectDeliverableKind;
@@ -251,6 +253,10 @@ export interface ProjectOutboxRecord {
   local_only: boolean;
   estimated_cost_usd: number;
   blocked_by_request_id: string | null;
+  /** A signed authorization is consumed by one admission and never reused on retry. */
+  approved_request_id?: string | null;
+  /** SHA-256 of the canonical title/instructions at dispatch. */
+  task_input_digest?: string;
   blocked_reason: string | null;
   requires_human_approval?: boolean;
   approval_category?: string | null;
