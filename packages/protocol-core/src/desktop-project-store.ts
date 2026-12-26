@@ -68,6 +68,7 @@ import {
   type ProjectWorkUnitEvidence,
   type ProjectWorkUnitStatus,
 } from './project-orchestration.js';
+import type { ProjectContextItem } from './project-context.js';
 import type { ThreadWorkbenchManager, WorkbenchThread } from './thread-workbench.js';
 
 export const DESKTOP_PROJECT_STORE_SCHEMA_VERSION = 3 as const;
@@ -116,6 +117,8 @@ interface DesktopProjectStoreFile {
   outbox?: ProjectOutboxRecord[];
   requests?: DesktopProjectRequestRecord[];
   consumedReceiptDigests?: string[];
+  contextItems?: ProjectContextItem[];
+  forgeState?: Record<string, unknown> | null;
 }
 
 export interface CreateDesktopProjectInput {
@@ -188,6 +191,8 @@ export class DesktopProjectStore {
   private outbox = new Map<string, ProjectOutboxRecord>();
   private requests = new Map<string, DesktopProjectRequestRecord>();
   private consumedReceiptDigests = new Set<string>();
+  private contextItems = new Map<string, ProjectContextItem>();
+  private forgeState: Record<string, unknown> | null = null;
   private lastBackupPath: string | null = null;
 
   constructor(options: { stateFile?: string } = {}) {
@@ -300,6 +305,17 @@ export class DesktopProjectStore {
         if (typeof d === 'string' && d) this.consumedReceiptDigests.add(d);
       }
     }
+    this.contextItems.clear();
+    if (Array.isArray(parsed.contextItems)) {
+      for (const ci of parsed.contextItems) {
+        if (ci && typeof ci.item_id === 'string' && typeof ci.project_id === 'string') {
+          this.contextItems.set(`${ci.lobby_id}::${ci.project_id}::${ci.item_id}`, structuredClone(ci));
+        }
+      }
+    }
+    this.forgeState = parsed.forgeState && typeof parsed.forgeState === 'object'
+      ? structuredClone(parsed.forgeState)
+      : null;
   }
 
   private loadAndMigrateFromDisk(): void {
@@ -330,6 +346,8 @@ export class DesktopProjectStore {
       outbox: [...this.outbox.values()],
       requests: [...this.requests.values()],
       consumedReceiptDigests: [...this.consumedReceiptDigests],
+      contextItems: [...this.contextItems.values()],
+      forgeState: this.forgeState,
     };
     const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
     const fd = openSync(tmp, 'w', 0o600);
@@ -1853,6 +1871,128 @@ export class DesktopProjectStore {
         completionReadiness,
         continuationBoundary: 'desktop_local_stops_on_sleep',
       };
+    });
+  }
+
+  // ── Phase 47 WP-C: Canonical `project:<id>` Scoped Context Persistence ──
+
+  upsertContextItem(
+    workspaceDir: string,
+    projectId: string,
+    item: ProjectContextItem,
+    supersedesItemId?: string | null,
+  ): ProjectContextItem {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived and read-only.`, 409);
+      }
+      if (item.project_id !== projectId || item.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('SCOPE_MISMATCH', 'Context item project/workspace mismatch.', 403);
+      }
+      if (supersedesItemId) {
+        const prevKey = `${lobbyId}::${projectId}::${supersedesItemId}`;
+        const prev = this.contextItems.get(prevKey);
+        if (!prev) {
+          throw new DesktopProjectError('CONTEXT_ITEM_NOT_FOUND', `Supersede target "${supersedesItemId}" not found.`, 404);
+        }
+        if (prev.conflict_status === 'superseded' || prev.withdrawn_at) {
+          throw new DesktopProjectError('CONTEXT_SUPERSEDED', `Context item "${supersedesItemId}" was already superseded or withdrawn.`, 409);
+        }
+        this.contextItems.set(prevKey, {
+          ...prev,
+          conflict_status: 'superseded',
+          updated_at: new Date().toISOString(),
+        });
+      }
+      const key = `${lobbyId}::${projectId}::${item.item_id}`;
+      const stored = structuredClone(item);
+      this.contextItems.set(key, stored);
+      this.persistNoLock();
+      return structuredClone(stored);
+    });
+  }
+
+  getContextItem(workspaceDir: string, projectId: string, itemId: string): ProjectContextItem | undefined {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const found = this.contextItems.get(`${lobbyId}::${projectId}::${itemId}`);
+      return found ? structuredClone(found) : undefined;
+    });
+  }
+
+  listContextItems(workspaceDir: string, projectId: string): ProjectContextItem[] {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const prefix = `${lobbyId}::${projectId}::`;
+      const out: ProjectContextItem[] = [];
+      for (const [k, v] of this.contextItems.entries()) {
+        if (k.startsWith(prefix)) out.push(structuredClone(v));
+      }
+      return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    });
+  }
+
+  withdrawContextItem(
+    workspaceDir: string,
+    projectId: string,
+    itemId: string,
+    actorId: string,
+    reason: string,
+  ): ProjectContextItem | undefined {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const key = `${lobbyId}::${projectId}::${itemId}`;
+      const existing = this.contextItems.get(key);
+      if (!existing) return undefined;
+      const now = new Date().toISOString();
+      const updated: ProjectContextItem = {
+        ...existing,
+        approval_state: 'withdrawn',
+        rights_classification: 'withdrawn',
+        content: '[WITHDRAWN]',
+        withdrawn_at: now,
+        withdrawn_by: actorId,
+        withdrawal_reason: reason.slice(0, 300),
+        updated_at: now,
+      };
+      this.contextItems.set(key, updated);
+      this.persistNoLock();
+      return structuredClone(updated);
+    });
+  }
+
+  listAllContextItems(): ProjectContextItem[] {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      return [...this.contextItems.values()].map((i) => structuredClone(i));
+    });
+  }
+
+  getForgeSnapshot(): Record<string, unknown> | null {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      return this.forgeState ? structuredClone(this.forgeState) : null;
+    });
+  }
+
+  saveForgeSnapshot(snapshot: Record<string, unknown>): void {
+    this.withLock(() => {
+      this.reloadIfBacked();
+      this.forgeState = structuredClone(snapshot);
+      this.persistNoLock();
     });
   }
 }

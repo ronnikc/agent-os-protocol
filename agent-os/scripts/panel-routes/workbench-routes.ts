@@ -34,6 +34,7 @@ import {
   DesktopProjectStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
+  ProjectContextSearchIndex,
   ThreadWorkbenchManager,
   buildBrownfieldInception,
   computeWorkflowPlanApprovalTermsDigest,
@@ -58,6 +59,7 @@ import {
   type WorkbenchWorkspaceMode,
   type WorkflowExecutionLifecycleState,
 } from '@agent-os-protocol/protocol-core';
+import { ProjectForgeController } from '@agent-os/forge';
 import {
   McpGatewayError,
   applyMcpGatewaySync,
@@ -105,6 +107,9 @@ export interface WorkbenchRouteDeps {
   publisher: WorkbenchPublicationCoordinator;
   /** Phase 47 WP-A: Transactional CAS Desktop Project Store (`desktop-projects.json`). */
   projectStore?: DesktopProjectStore;
+  /** Phase 47 WP-C: Scoped `project:<id>` lexical context index + controlled local Forge pipeline. */
+  projectContextIndex?: ProjectContextSearchIndex;
+  projectForgeController?: ProjectForgeController;
   policyStore?: ExecutionPolicyStore;
   companionGrants?: CompanionThreadGrantStore;
   ptyManager?: ScopedPtyManager;
@@ -742,6 +747,8 @@ export async function handleWorkbenchRoutes(
         operator: deps.operator,
         getOperatorIdentity: deps.getOperatorIdentity,
         getTrustedSignerKeys: deps.getTrustedSignerKeys,
+        contextIndex: deps.projectContextIndex,
+        forgeController: deps.projectForgeController,
         onEvent: deps.onEvent,
       })
     ) {

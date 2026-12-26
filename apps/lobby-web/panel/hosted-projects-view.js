@@ -130,6 +130,7 @@ export function renderProjectsWorkspace(m) {
             ['dag', `Tasks & Outbox (${outbox.length})`],
             ['children', `Child Threads (${childThreads.length})`],
             ['requests', `Requests (${pendingReqCount})`],
+            ['context', `Context & Forge (${Array.isArray(m.projectContextItems) ? m.projectContextItems.length : 0})`],
           ]
             .map(
               ([id, lbl]) =>
@@ -215,6 +216,83 @@ export function renderProjectsWorkspace(m) {
           ${canWrite && !isArchived ? smBtn('project-new-child-thread', '+ New Child Thread', 'primary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
         </div>
         <div class="p47-outbox-grid">${childList}</div>
+      `;
+    } else if (subView === 'context') {
+      const ctxItems = Array.isArray(m.projectContextItems) ? m.projectContextItems : [];
+      const ctxSnap = m.projectContextSnapshot || null;
+      const forgeGrants = Array.isArray(m.projectForge?.grants) ? m.projectForge.grants : [];
+      const forgeManifests = Array.isArray(m.projectForge?.manifests) ? m.projectForge.manifests : [];
+      const nowMs = Date.now();
+      const activeGrants = forgeGrants.filter((g) => !g.revoked_at && (!g.expires_at || Date.parse(g.expires_at) > nowMs));
+      const grantCards = activeGrants.length
+        ? `<div class="p43-thread-badges">${activeGrants
+            .map(
+              (g) =>
+                `<span class="p39-hosted-pill">${esc(g.purpose)} ${canManage && !isArchived ? smBtn('project-forge-revoke-grant', 'Revoke', 'danger', `data-project-id="${esc(activeProject.project_id)}" data-grant-id="${esc(g.grant_id)}"`) : ''}</span>`,
+            )
+            .join('')}</div>`
+        : '';
+      const ctxCards = ctxItems.length
+        ? ctxItems
+            .map(
+              (it) => `
+                <article class="p39-card" data-context-item-id="${esc(it.item_id)}">
+                  <div class="p39-hosted-banner">
+                    <div>
+                      <strong>${esc(it.title)}</strong>
+                      ${pill(it.tier, 'p39-pill-info')}
+                      ${pill(`rev ${it.revision}`)}
+                      ${it.local_only ? pill('local-device-only', 'p39-pill-ok') : pill('residency-checked')}
+                      ${pill(it.rights_classification)}
+                    </div>
+                    ${canManage && !isArchived ? smBtn('project-withdraw-context', 'Withdraw', 'danger', `data-project-id="${esc(activeProject.project_id)}" data-item-id="${esc(it.item_id)}"`) : ''}
+                  </div>
+                  <p class="p39-output">${esc(it.content)}</p>
+                  <div class="p43-thread-meta">Scope: ${esc(it.scope)} · Source: ${esc(it.source_ref)} · SHA ${esc(String(it.content_sha256 || '').slice(0, 12))}</div>
+                </article>
+              `,
+            )
+            .join('')
+        : '<p class="p39-empty">No scoped project context items yet. Publish reviewed decisions, pinned charter rules, or approved memory under <code>project:' + esc(activeProject.project_id) + '</code>.</p>';
+
+      const manifestCards = forgeManifests.length
+        ? forgeManifests
+            .map(
+              (mf) => `
+                <article class="p39-card">
+                  <div class="p39-hosted-banner">
+                    <strong>Dataset ${esc(mf.dataset_id)}</strong>
+                    ${pill(`${mf.row_counts?.total ?? 0} rows`, 'p39-pill-ok')}
+                    ${pill(`train ${mf.split_counts?.train ?? 0} / held_out ${mf.split_counts?.held_out ?? 0}`)}
+                    ${canManage ? smBtn('project-forge-export', 'Export Portable Archive', 'secondary', `data-project-id="${esc(activeProject.project_id)}" data-dataset-id="${esc(mf.dataset_id)}" data-dataset-digest="${esc(mf.dataset_digest)}"`) : ''}
+                  </div>
+                  <div class="p43-thread-meta">Digest: ${esc(String(mf.dataset_digest || '').slice(0, 16))} · Boundary: ${esc(mf.residency_boundary)} · Exclusions: ${esc(String((mf.exclusions || []).length))}</div>
+                </article>
+              `,
+            )
+            .join('')
+        : '<p class="p39-empty">No compiled Forge dataset yet. Training capture is <strong>Default OFF</strong> until explicitly authorized by the project owner.</p>';
+
+      bodyHtml = `
+        <div class="p39-toolbar">
+          <div class="p39-toolbar-group">
+            ${canWrite && !isArchived ? smBtn('project-publish-context', '+ Publish Context Item', 'primary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
+            ${canManage && !isArchived ? smBtn('project-forge-dataset-modal', 'Create training dataset from project', 'secondary', `data-project-id="${esc(activeProject.project_id)}"`) : ''}
+          </div>
+          <span class="p43-thread-meta">Index: project:${esc(activeProject.project_id)} · ${ctxSnap ? esc(ctxSnap.residency_disclosure) : 'local-device-only'}</span>
+        </div>
+        <div class="p39-card" role="region" aria-label="Forge learning governance defaults">
+          <div class="p43-thread-badges">
+            ${pill('Training Capture: Default OFF', 'p39-pill-ok')}
+            ${pill('Hosted: Portable Private Export Only (Zero Cloud Training)', 'p39-pill-info')}
+            ${pill(`Active Owner Grants: ${activeGrants.length} / 5`)}
+          </div>
+          ${grantCards}
+          <p class="p39-note">Frontier provider outputs (Claude, OpenAI/Codex, Gemini/Neon, Meta Muse, xAI/Grok) are automatically excluded with explicit reasons. Project Boss agents can never self-approve Forge grants.</p>
+        </div>
+        <div class="p47-outbox-grid">${ctxCards}</div>
+        <h3 class="p43-section-heading">Compiled Project Datasets</h3>
+        <div class="p47-outbox-grid">${manifestCards}</div>
       `;
     } else if (subView === 'requests') {
       const reqCards = requests.length
@@ -573,4 +651,177 @@ export async function exportProjectBoundedJson(m, projectId, request) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return res;
+}
+
+export function openPublishProjectContextDialog(root, m, project, request, onSuccess, onAccessChanged) {
+  root.querySelector('[data-project-dialog]')?.remove();
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'p47-ctx-title');
+  dialog.setAttribute('data-project-dialog', 'publish-context');
+  dialog.innerHTML = `
+    <form class="p43-dialog-form" data-publish-ctx-form>
+      <h2 id="p47-ctx-title">Publish Project Context Item</h2>
+      <p class="p39-note">Stored under canonical scope <code>project:${esc(project.project_id)}</code>. Secrets and hidden chain-of-thought are stripped or rejected before storage.</p>
+      <label>Title
+        <input type="text" name="title" required maxlength="140" placeholder="e.g. API Rate-Limit Decision" />
+      </label>
+      <label>Tier
+        <select name="tier">
+          <option value="reviewed_knowledge">Reviewed Knowledge</option>
+          <option value="pinned_charter">Pinned Charter</option>
+          <option value="durable_memory">Durable Memory</option>
+          <option value="transient_claim">Transient Claim</option>
+        </select>
+      </label>
+      <label>Rights Classification
+        <select name="rights_classification">
+          <option value="owned_permitted">Owned · Permitted</option>
+          <option value="open_source_permitted">Open Source · Permitted</option>
+          <option value="frontier_provider_restricted">Frontier Provider · Restricted (Auto-Excluded from Forge)</option>
+          <option value="unknown">Unknown Rights (Excluded from Forge)</option>
+        </select>
+      </label>
+      <label>Content
+        <textarea name="content" required rows="4" maxlength="4000" placeholder="Verified decision, architecture rule, or summarized project evidence"></textarea>
+      </label>
+      <p class="p39-form-err" data-dialog-err role="alert"></p>
+      <div class="p39-hosted-actions">
+        <button type="submit" class="p39-btn-primary">Publish Context Item</button>
+        <button type="button" class="p39-btn-secondary" data-close-modal>Cancel</button>
+      </div>
+    </form>
+  `;
+  root.append(dialog);
+  dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.querySelector('[data-publish-ctx-form]')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const errEl = dialog.querySelector('[data-dialog-err]');
+    const submitBtn = form.querySelector('[type="submit"]');
+    if (submitBtn?.disabled) return;
+    const fd = new FormData(form);
+    if (errEl) errEl.textContent = '';
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await request(
+        m.base + 'projects/' + encodeURIComponent(project.project_id) + '/context',
+        m.session,
+        AbortSignal.timeout(12000),
+        {
+          title: String(fd.get('title') || '').trim(),
+          tier: String(fd.get('tier') || 'reviewed_knowledge'),
+          rights_classification: String(fd.get('rights_classification') || 'owned_permitted'),
+          content: String(fd.get('content') || '').trim(),
+          source_ref: `thread:${project.root_thread_id}`,
+        },
+        'POST',
+      );
+      dialog.close();
+      onSuccess?.(res?.item);
+    } catch (err) {
+      if (submitBtn) submitBtn.disabled = false;
+      if ([401, 403].includes(err?.status)) {
+        dialog.close();
+        onAccessChanged?.(m.session);
+        return;
+      }
+      if (errEl) errEl.textContent = err?.serverError || (err instanceof Error ? err.message : String(err));
+    }
+  });
+  dialog.showModal();
+}
+
+export function openCreateProjectDatasetDialog(root, m, project, request, onSuccess, onAccessChanged) {
+  root.querySelector('[data-project-dialog]')?.remove();
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'p47-forge-ds-title');
+  dialog.setAttribute('data-project-dialog', 'forge-dataset');
+  dialog.innerHTML = `
+    <form class="p43-dialog-form" data-forge-dataset-form>
+      <h2 id="p47-forge-ds-title">Create training dataset from project</h2>
+      <p class="p39-note"><strong>Default OFF · Owner-Controlled Opt-In.</strong> Preview applies redaction and automatically excludes unreviewed, withdrawn, unknown-rights, and frontier provider outputs. Compiling requires explicit <code>project:dataset_curate</code> owner authorization. Hosted never runs cloud GPU training.</p>
+      <div class="p39-card" data-forge-preview-box>
+        <p class="p39-note">Click <strong>Run Redacted Preview</strong> to inspect eligible rows, frozen splits, and per-row exclusion reasons before granting curation.</p>
+      </div>
+      <label class="p43-checkbox-row">
+        <input type="checkbox" name="grant_curate" />
+        <span>Explicitly issue owner grant <code>project:dataset_curate</code> for this project</span>
+      </label>
+      <p class="p39-form-err" data-dialog-err role="alert"></p>
+      <div class="p39-hosted-actions">
+        <button type="button" class="p39-btn-secondary" data-forge-preview-btn>Run Redacted Preview</button>
+        <button type="submit" class="p39-btn-primary">Compile Immutable Dataset</button>
+        <button type="button" class="p39-btn-secondary" data-close-modal>Cancel</button>
+      </div>
+    </form>
+  `;
+  root.append(dialog);
+  const previewBox = dialog.querySelector('[data-forge-preview-box]');
+  const errEl = dialog.querySelector('[data-dialog-err]');
+  dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.querySelector('[data-forge-preview-btn]')?.addEventListener('click', async () => {
+    if (errEl) errEl.textContent = '';
+    try {
+      const res = await request(
+        m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/dataset/preview',
+        m.session,
+        AbortSignal.timeout(12000),
+        {},
+        'POST',
+      );
+      const mf = res?.manifest;
+      if (previewBox && mf) {
+        const exclHtml = (mf.exclusions || []).length
+          ? `<ul class="p39-list">${mf.exclusions.map((e) => `<li><code>${esc(e.source_id)}</code>: ${esc(e.reason)} — ${esc(e.detail)}</li>`).join('')}</ul>`
+          : '<p class="p39-note">0 excluded items.</p>';
+        previewBox.innerHTML = `
+          <p class="p39-note"><strong>Preview Ready:</strong> ${esc(String(mf.row_counts?.total ?? 0))} eligible row(s) · Splits: train=${esc(String(mf.split_counts?.train ?? 0))}, val=${esc(String(mf.split_counts?.validation ?? 0))}, held_out=${esc(String(mf.split_counts?.held_out ?? 0))} · Cloud training started: <strong>false</strong></p>
+          ${exclHtml}
+        `;
+      }
+    } catch (err) {
+      if (errEl) errEl.textContent = err?.serverError || (err instanceof Error ? err.message : String(err));
+    }
+  });
+  dialog.querySelector('[data-forge-dataset-form]')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const submitBtn = form.querySelector('[type="submit"]');
+    const fd = new FormData(form);
+    if (errEl) errEl.textContent = '';
+    if (!fd.get('grant_curate')) {
+      if (errEl) errEl.textContent = 'Check the explicit project:dataset_curate owner authorization box before compiling.';
+      return;
+    }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const grantRes = await request(
+        m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/grants',
+        m.session,
+        AbortSignal.timeout(12000),
+        { purpose: 'project:dataset_curate', actor_kind: 'human' },
+        'POST',
+      );
+      const compRes = await request(
+        m.base + 'projects/' + encodeURIComponent(project.project_id) + '/forge/dataset/compile',
+        m.session,
+        AbortSignal.timeout(12000),
+        { curate_grant_id: grantRes?.grant?.grant_id },
+        'POST',
+      );
+      dialog.close();
+      onSuccess?.(compRes?.manifest);
+    } catch (err) {
+      if (submitBtn) submitBtn.disabled = false;
+      if ([401, 403].includes(err?.status)) {
+        dialog.close();
+        onAccessChanged?.(m.session);
+        return;
+      }
+      if (errEl) errEl.textContent = err?.serverError || (err instanceof Error ? err.message : String(err));
+    }
+  });
+  dialog.showModal();
 }

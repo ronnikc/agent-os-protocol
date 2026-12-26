@@ -23,6 +23,7 @@ import {
   type LobbySession,
   type LobbyTask,
   type LobbyThread,
+  type ProjectContextItem,
   type ProjectOutboxRecord,
   type ProjectPlanSpec,
   type ProjectRecord,
@@ -520,6 +521,13 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       try {
         const rec = JSON.parse(String(row.payload)) as ProjectOutboxRecord;
         this.projectOutbox.set(rec.operation_id, rec);
+      } catch {}
+    }
+    const ctxRows = this.db.prepare('SELECT payload FROM project_context_items ORDER BY updated_at ASC').all();
+    for (const row of ctxRows) {
+      try {
+        const item = JSON.parse(String(row.payload)) as ProjectContextItem;
+        this.projectContextItems.set(item.item_id, item);
       } catch {}
     }
     const roomRows = this.db.prepare('SELECT lobby_id, room_id, payload FROM project_rooms').all();
@@ -1085,6 +1093,108 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     }
   }
 
+  override async upsertProjectContextItem(
+    item: ProjectContextItem,
+    supersedeItemId?: string | null,
+  ): Promise<ProjectContextItem> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(item);
+    const prevOwn = this.projectContextItems.get(clone.item_id) ? structuredClone(this.projectContextItems.get(clone.item_id)!) : undefined;
+    let prevSuperseded: ProjectContextItem | undefined;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (supersedeItemId) {
+        const row = this.db
+          .prepare('SELECT payload FROM project_context_items WHERE item_id = ? AND lobby_id = ? AND project_id = ?')
+          .get(supersedeItemId, item.lobby_id, item.project_id) as { payload?: string } | undefined;
+        if (!row?.payload) {
+          throw new ProjectStoreError('CONTEXT_ITEM_NOT_FOUND', `Supersede target "${supersedeItemId}" not found.`, 404);
+        }
+        const target = JSON.parse(String(row.payload)) as ProjectContextItem;
+        if (target.conflict_status === 'superseded' || target.withdrawn_at) {
+          throw new ProjectStoreError('CONTEXT_SUPERSEDED', `Context item "${supersedeItemId}" was already superseded or withdrawn.`, 409);
+        }
+        prevSuperseded = structuredClone(target);
+        const marked: ProjectContextItem = {
+          ...target,
+          conflict_status: 'superseded',
+          updated_at: new Date().toISOString(),
+        };
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO project_context_items(item_id, project_id, lobby_id, scope, tier, revision, withdrawn_at, updated_at, payload)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(marked.item_id, marked.project_id, marked.lobby_id, marked.scope, marked.tier, marked.revision, marked.withdrawn_at ?? null, marked.updated_at, JSON.stringify(marked));
+        this.projectContextItems.set(supersedeItemId, marked);
+      }
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO project_context_items(item_id, project_id, lobby_id, scope, tier, revision, withdrawn_at, updated_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(clone.item_id, clone.project_id, clone.lobby_id, clone.scope, clone.tier, clone.revision, clone.withdrawn_at ?? null, clone.updated_at, JSON.stringify(clone));
+      this.projectContextItems.set(clone.item_id, clone);
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      if (prevOwn) this.projectContextItems.set(clone.item_id, prevOwn);
+      else this.projectContextItems.delete(clone.item_id);
+      if (supersedeItemId && prevSuperseded) this.projectContextItems.set(supersedeItemId, prevSuperseded);
+      throw err;
+    }
+  }
+
+  override async withdrawProjectContextItem(
+    lobbyId: string,
+    projectId: string,
+    itemId: string,
+    actorId: string,
+    reason: string,
+  ): Promise<ProjectContextItem | undefined> {
+    if (this.closed) throw new Error('Lobby store closed');
+    let prevCur: ProjectContextItem | undefined;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload FROM project_context_items WHERE item_id = ? AND lobby_id = ? AND project_id = ?')
+        .get(itemId, lobbyId, projectId) as { payload?: string } | undefined;
+      if (!row?.payload) {
+        this.db.exec('COMMIT');
+        return undefined;
+      }
+      const cur = JSON.parse(String(row.payload)) as ProjectContextItem;
+      prevCur = structuredClone(cur);
+      const now = new Date().toISOString();
+      const next: ProjectContextItem = {
+        ...cur,
+        approval_state: 'withdrawn',
+        rights_classification: 'withdrawn',
+        content: '[WITHDRAWN]',
+        withdrawn_at: now,
+        withdrawn_by: actorId,
+        withdrawal_reason: reason.slice(0, 300),
+        updated_at: now,
+      };
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO project_context_items(item_id, project_id, lobby_id, scope, tier, revision, withdrawn_at, updated_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(next.item_id, next.project_id, next.lobby_id, next.scope, next.tier, next.revision, next.withdrawn_at ?? null, next.updated_at, JSON.stringify(next));
+      this.projectContextItems.set(itemId, next);
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return structuredClone(next);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      if (prevCur) this.projectContextItems.set(itemId, prevCur);
+      throw err;
+    }
+  }
+
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
     const res = resolveCanonicalMessageThreadId(message);
     if (res.conflict) {
@@ -1490,6 +1600,14 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
             )
             .run(parts[0], parts[1], parts.slice(2).join('::'), idemRec.projectId, idemRec.createdAt || nowIso, JSON.stringify({ projectId: idemRec.projectId }));
         }
+      }
+      for (const ci of this.projectContextItems.values()) {
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO project_context_items(item_id, project_id, lobby_id, scope, tier, revision, withdrawn_at, updated_at, payload)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(ci.item_id, ci.project_id, ci.lobby_id, ci.scope, ci.tier, ci.revision, ci.withdrawn_at ?? null, ci.updated_at, JSON.stringify(ci));
       }
       this.db.exec('COMMIT');
       return { lobbyCount: rawLobbies.length, requestCount, taskCount, messageCount };

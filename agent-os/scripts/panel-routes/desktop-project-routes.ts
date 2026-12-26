@@ -16,13 +16,29 @@ import { resolve } from 'node:path';
 import {
   DesktopProjectError,
   DesktopProjectStore,
+  ProjectContextError,
+  ProjectContextSearchIndex,
+  buildProjectContextItem,
+  detectStaleContextSnapshot,
+  queryProjectContextItems,
   resolveProjectEffectiveBoss,
   type DecisionReceipt,
+  type ProjectContextItem,
+  type ProjectContextSourceKind,
+  type ProjectContextTier,
   type ProjectMemberRole,
   type ProjectPlanNode,
   type ProjectStatus,
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
+import {
+  ForgeError,
+  ProjectForgeController,
+  detectLocalTrainingCapability,
+  isFrontierRestrictedProvider,
+  type ProjectForgeCandidateItem,
+  type ProjectForgeGrantPurpose,
+} from '@agent-os/forge';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
@@ -34,8 +50,13 @@ export interface DesktopProjectRouteDeps {
   operator?: OperatorRequestCheck;
   getOperatorIdentity?: () => string;
   getTrustedSignerKeys?: () => string[];
+  contextIndex?: ProjectContextSearchIndex;
+  forgeController?: ProjectForgeController;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
+
+const fallbackDesktopContextIndex = new ProjectContextSearchIndex();
+const fallbackDesktopForgeController = new ProjectForgeController();
 
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
@@ -58,6 +79,22 @@ function parseBoundedDesktopLimit(raw: string | null, def: number, max: number):
 function sendProjectErr(ctx: PanelRouteContext, err: unknown): void {
   if (err instanceof DesktopProjectError) {
     ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, err.status);
+    return;
+  }
+  if (err instanceof ProjectContextError) {
+    ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code, ...err.details }, err.status);
+    return;
+  }
+  if (err instanceof ForgeError) {
+    const status =
+      err.code === 'FORGE_PERMISSION_DENIED' || err.code === 'FORGE_GRANT_REVOKED'
+        ? 403
+        : err.code === 'DATASET_NOT_FOUND' || err.code === 'GENERATION_NOT_FOUND'
+          ? 404
+          : err.code === 'FORGE_SPLIT_LEAKAGE_DETECTED' || err.code === 'DATASET_SOURCE_WITHDRAWN' || err.code === 'GENERATION_QUARANTINED'
+            ? 409
+            : 400;
+    ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, status);
     return;
   }
   const msg = err instanceof Error ? err.message : String(err);
@@ -86,14 +123,17 @@ export async function handleDesktopProjectRoutes(
 ): Promise<boolean> {
   const { method, path, req, res, sendJson, parseBody } = ctx;
   const match = path.match(
-    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage))?)?)?)?$/,
+    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
   );
   if (!match) return false;
 
   const projectId = match[1] ? decodeURIComponent(match[1]) : undefined;
   const sub = match[2];
   const subId = match[3] ? decodeURIComponent(match[3]) : undefined;
-  const subAction = match[4];
+  const subAction = match[4] ? decodeURIComponent(match[4]) : undefined;
+  const subLeaf = match[5] ? decodeURIComponent(match[5]) : undefined;
+  const contextIndex = deps.contextIndex ?? fallbackDesktopContextIndex;
+  const forgeController = deps.forgeController ?? fallbackDesktopForgeController;
   const activeWs = deps.getActiveWorkspaceDir();
   const url = new URL(req.url ?? path, 'http://127.0.0.1');
 
@@ -106,6 +146,16 @@ export async function handleDesktopProjectRoutes(
   const actorId = deps.getOperatorIdentity?.() || 'desktop-operator';
 
   const requirePairedOperator = (action = 'workbench.projects.mutate'): boolean => {
+    return !refuseWithoutOperator(ctx, deps.operator, action);
+  };
+
+  /** Same-origin GET requests from browsers omit `Origin` header, so accept `hasOperatorSession` (secret header) or full `isOperatorBrowserRequest`. */
+  const requirePairedOperatorRead = (action = 'workbench.projects.read'): boolean => {
+    if (deps.operator?.isOperatorBrowserRequest(req)) return true;
+    if (deps.operator?.hasOperatorSession?.(req)) {
+      const sfs = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+      if (!sfs || sfs === 'same-origin' || sfs === 'none') return true;
+    }
     return !refuseWithoutOperator(ctx, deps.operator, action);
   };
 
@@ -295,6 +345,9 @@ export async function handleDesktopProjectRoutes(
         actorId,
         deps.threadManager,
       );
+      if (action === 'archive') {
+        contextIndex.invalidateProjectCache(updated.lobby_id, projectId);
+      }
       deps.onEvent?.('project_lifecycle_changed', { projectId, action, status: updated.status });
       sendJson(res, { ok: true, project: updated });
     } catch (err) {
@@ -356,6 +409,7 @@ export async function handleDesktopProjectRoutes(
       const expectedRevision = revQuery && /^\d+$/.test(revQuery) ? Number.parseInt(revQuery, 10) : existing.revision;
       try {
         const updated = deps.projectStore.revokeMember(activeWs, projectId, subId, actorId, expectedRevision);
+        contextIndex.evictPrincipal(updated.lobby_id, projectId, subId);
         sendJson(res, { ok: true, project: updated, members: updated.members });
       } catch (err) {
         sendProjectErr(ctx, err);
@@ -669,6 +723,495 @@ export async function handleDesktopProjectRoutes(
       sendProjectErr(ctx, err);
     }
     return true;
+  }
+
+  // ── Phase 47 WP-C: Desktop Canonical `project:<id>` Context & Controlled Local Forge Routes ──
+  if (projectId && sub === 'context') {
+    // H1: Protect Desktop context reads (session secret) & writes (session secret + same-origin Origin)!
+    if (method === 'GET') {
+      if (!requirePairedOperatorRead('workbench.projects.context.read')) return true;
+    } else if (!requirePairedOperator('workbench.projects.context')) {
+      return true;
+    }
+    const project = deps.projectStore.getProject(activeWs, projectId);
+    if (!project) {
+      sendJson(res, { ok: false, error: 'Project not found in active workspace.', code: 'PROJECT_NOT_FOUND' }, 404);
+      return true;
+    }
+
+    const canAccessDesktopThread = (principalId: string) => (tid: string): boolean => {
+      const th = deps.threadManager.getThread(tid);
+      if (!th || th.projectId !== projectId || !samePath(th.projectDir, activeWs)) return false;
+      if (principalId !== actorId && Array.isArray(th.assignedAgents) && th.assignedAgents.length > 0) {
+        return th.assignedAgents.includes(principalId);
+      }
+      return true;
+    };
+
+    const canReadDesktopContextItem = (item: ProjectContextItem, principalId: string): boolean => {
+      if (item.project_id !== projectId || item.lobby_id !== project.lobby_id) return false;
+      const canTh = canAccessDesktopThread(principalId);
+      const reqThreads = new Set<string>();
+      if (item.source_thread_id) reqThreads.add(item.source_thread_id);
+      if (item.scope.startsWith('thread:')) {
+        const tid = item.scope.slice('thread:'.length).trim();
+        if (tid) reqThreads.add(tid);
+      }
+      for (const tid of item.required_thread_ids ?? []) reqThreads.add(tid);
+      for (const tid of reqThreads) {
+        if (!canTh(tid)) return false;
+      }
+      if (Array.isArray(item.strictest_acl_principals) && !item.strictest_acl_principals.includes(principalId)) {
+        return false;
+      }
+      return true;
+    };
+
+    const isDesktopPrincipalInProject = (principalId: string): boolean =>
+      principalId === actorId
+      || project.selected_roster_ids.includes(principalId)
+      || project.members.some((m) => m.principalId === principalId && m.status === 'active');
+
+    if (!subId && method === 'GET') {
+      const requestedAsAgent = url.searchParams.get('as_agent_id')?.trim() || '';
+      if (requestedAsAgent && !isDesktopPrincipalInProject(requestedAsAgent)) {
+        sendJson(res, { ok: false, error: `Agent "${requestedAsAgent}" is not on project "${projectId}" roster.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 403);
+        return true;
+      }
+      const principalId = String(requestedAsAgent || actorId).trim();
+      const allItems = deps.projectStore.listContextItems(activeWs, projectId);
+      const tiersRaw = url.searchParams.get('tiers');
+      const tiers = tiersRaw ? (tiersRaw.split(',').map((s) => s.trim()).filter(Boolean) as ProjectContextTier[]) : undefined;
+      const dest = url.searchParams.get('destination_boundary') === 'external_provider' ? 'external_provider' : 'local_device';
+      const result = queryProjectContextItems({
+        project,
+        items: allItems,
+        principalId,
+        canAccessThread: canAccessDesktopThread(principalId),
+        query: url.searchParams.get('q') ?? undefined,
+        tiers,
+        includeSuperseded: url.searchParams.get('include_superseded') === '1',
+        destinationBoundary: dest,
+        externalProviderHost: url.searchParams.get('provider_host') ?? undefined,
+        projectLocalOnly: url.searchParams.get('local_only') === '1',
+        limit: Number(url.searchParams.get('limit') ?? 25),
+        maxTokens: Number(url.searchParams.get('max_tokens') ?? 2000),
+      });
+      contextIndex.cacheStore(
+        project.lobby_id,
+        projectId,
+        principalId,
+        `${url.searchParams.get('q') ?? ''}:${dest}`,
+        result.snapshot.context_snapshot_digest,
+        result.items.map((i) => i.item_id),
+      );
+      sendJson(res, { ok: true, items: result.items, total_accessible: result.totalAccessible, snapshot: result.snapshot });
+      return true;
+    }
+
+    if (!subId && method === 'POST') {
+      const body = await readJsonBody();
+      if (!body) return true;
+      try {
+        const requestedAsAgent = typeof body.as_agent_id === 'string' ? body.as_agent_id.trim() : '';
+        if (requestedAsAgent && !isDesktopPrincipalInProject(requestedAsAgent)) {
+          sendJson(res, { ok: false, error: `Agent "${requestedAsAgent}" is not on project "${projectId}" roster.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 403);
+          return true;
+        }
+        const effectivePrincipal = requestedAsAgent || actorId;
+        // H1: Validate BOTH `body.scope` (`thread:<id>`) and `body.source_thread_id`!
+        const fromField = typeof body.source_thread_id === 'string' && body.source_thread_id.trim() ? body.source_thread_id.trim() : null;
+        const fromScope = typeof body.scope === 'string' && body.scope.trim().startsWith('thread:')
+          ? body.scope.trim().slice('thread:'.length).trim() || null
+          : null;
+        if (fromField && fromScope && fromField !== fromScope) {
+          sendJson(res, { ok: false, error: 'Conflicting scope thread and source_thread_id.', code: 'SCOPE_TUPLE_MISMATCH' }, 400);
+          return true;
+        }
+        const sourceThreadId = fromField ?? fromScope;
+        if (sourceThreadId) {
+          const th = deps.threadManager.getThread(sourceThreadId);
+          if (!th || th.projectId !== projectId || !samePath(th.projectDir, activeWs)) {
+            sendJson(res, { ok: false, error: `Source thread "${sourceThreadId}" does not belong to project "${projectId}".`, code: 'SCOPE_MISMATCH' }, 403);
+            return true;
+          }
+          if (!canAccessDesktopThread(effectivePrincipal)(sourceThreadId)) {
+            sendJson(res, { ok: false, error: `Actor "${effectivePrincipal}" lacks ACL access to thread "${sourceThreadId}".`, code: 'CONTEXT_ACL_DENIED' }, 403);
+            return true;
+          }
+        }
+        let supersedesItem: ProjectContextItem | null = null;
+        if (typeof body.supersedes_item_id === 'string' && body.supersedes_item_id.trim()) {
+          supersedesItem = deps.projectStore.getContextItem(activeWs, projectId, body.supersedes_item_id.trim()) ?? null;
+          if (!supersedesItem) {
+            sendJson(res, { ok: false, error: `Supersede target "${body.supersedes_item_id}" not found.`, code: 'CONTEXT_ITEM_NOT_FOUND' }, 404);
+            return true;
+          }
+          if (!canReadDesktopContextItem(supersedesItem, effectivePrincipal)) {
+            sendJson(res, { ok: false, error: `Cannot supersede restricted item "${supersedesItem.item_id}".`, code: 'CONTEXT_ACL_DENIED' }, 403);
+            return true;
+          }
+        }
+        const derivedFromItems: ProjectContextItem[] = [];
+        if (Array.isArray(body.derived_from_item_ids)) {
+          for (const rawId of body.derived_from_item_ids) {
+            const p = deps.projectStore.getContextItem(activeWs, projectId, String(rawId));
+            if (!p || p.withdrawn_at) {
+              sendJson(res, { ok: false, error: `Source context item "${String(rawId)}" not found or withdrawn.`, code: 'CONTEXT_ITEM_NOT_FOUND' }, 404);
+              return true;
+            }
+            if (!canReadDesktopContextItem(p, effectivePrincipal)) {
+              sendJson(res, { ok: false, error: `Cannot derive summary from restricted item "${p.item_id}".`, code: 'CONTEXT_ACL_DENIED' }, 403);
+              return true;
+            }
+            derivedFromItems.push(p);
+          }
+        }
+        const rawProv = typeof body.model_provider_id === 'string' && body.model_provider_id.trim() ? body.model_provider_id.trim() : null;
+        const effectiveRights = isFrontierRestrictedProvider(rawProv)
+          ? 'frontier_provider_restricted'
+          : (requestedAsAgent && (!body.rights_classification || body.rights_classification === 'owned_permitted')
+              ? 'unknown'
+              : body.rights_classification);
+        const built = buildProjectContextItem(project, {
+          scope: typeof body.scope === 'string' ? body.scope : undefined,
+          sourceThreadId,
+          tier: (body.tier ?? 'reviewed_knowledge') as ProjectContextTier,
+          sourceKind: (body.source_kind ?? (requestedAsAgent ? 'task_handoff' : 'human_pinned')) as ProjectContextSourceKind,
+          sourceRef: String(body.source_ref ?? `thread:${project.root_thread_id}`),
+          contributorId: effectivePrincipal,
+          modelProviderId: rawProv,
+          approvalState: requestedAsAgent ? 'draft' : body.approval_state,
+          rightsClassification: effectiveRights,
+          title: String(body.title ?? ''),
+          content: String(body.content ?? ''),
+          tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+          supersedesItem,
+          derivedFromItems,
+          explicitAclPrincipals: Array.isArray(body.acl_principals) ? body.acl_principals.map(String) : null,
+          localOnly: body.local_only === true,
+          allowDirectApprove: !requestedAsAgent,
+        });
+        const saved = deps.projectStore.upsertContextItem(activeWs, projectId, built, supersedesItem?.item_id ?? null);
+        if (supersedesItem) contextIndex.evictItem(project.lobby_id, projectId, supersedesItem.item_id);
+        contextIndex.indexItem(saved);
+        deps.onEvent?.('project_context_published', { projectId, itemId: saved.item_id, tier: saved.tier });
+        sendJson(res, { ok: true, item: saved }, 201);
+      } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+
+    if (subId === 'snapshot' && !subAction && method === 'POST') {
+      const body = await readJsonBody();
+      if (!body) return true;
+      const allItems = deps.projectStore.listContextItems(activeWs, projectId);
+      if (Array.isArray(body.expected_refs) && body.expected_refs.length > 0) {
+        const staleness = detectStaleContextSnapshot(body.expected_refs.map(String), allItems);
+        if (staleness.stale) {
+          sendJson(res, { ok: false, error: 'Pinned dispatch context snapshot is stale.', code: 'CONTEXT_SUPERSEDED', ...staleness }, 409);
+          return true;
+        }
+      }
+      const requestedAsAgent = typeof body.as_agent_id === 'string' && body.as_agent_id.trim() ? body.as_agent_id.trim() : '';
+      if (requestedAsAgent && !isDesktopPrincipalInProject(requestedAsAgent)) {
+        sendJson(res, { ok: false, error: `Agent "${requestedAsAgent}" is not on project "${projectId}" roster.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 403);
+        return true;
+      }
+      const principalId = requestedAsAgent || actorId;
+      const result = queryProjectContextItems({
+        project,
+        items: allItems,
+        principalId,
+        canAccessThread: canAccessDesktopThread(principalId),
+        query: typeof body.query === 'string' ? body.query : undefined,
+        destinationBoundary: body.destination_boundary === 'external_provider' ? 'external_provider' : 'local_device',
+        externalProviderHost: typeof body.provider_host === 'string' ? body.provider_host : undefined,
+        projectLocalOnly: body.local_only === true,
+        limit: typeof body.limit === 'number' ? body.limit : 25,
+        maxTokens: typeof body.max_tokens === 'number' ? body.max_tokens : 2000,
+      });
+      sendJson(res, { ok: true, snapshot: result.snapshot, items: result.items });
+      return true;
+    }
+
+    if (subId && subAction === 'withdraw' && !subLeaf && method === 'POST') {
+      if (project.status === 'archived') {
+        sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        return true;
+      }
+      const body = await readJsonBody();
+      if (!body) return true;
+      const reason = String(body.reason ?? 'withdrawn_by_operator');
+      const withdrawn = deps.projectStore.withdrawContextItem(activeWs, projectId, subId, actorId, reason);
+      if (!withdrawn) {
+        sendJson(res, { ok: false, error: `Context item "${subId}" not found.`, code: 'CONTEXT_ITEM_NOT_FOUND' }, 404);
+        return true;
+      }
+      contextIndex.evictItem(project.lobby_id, projectId, subId);
+      const forgeImpact = forgeController.withdrawSourceOrGrant({
+        lobbyId: project.lobby_id,
+        projectId,
+        sourceId: subId,
+        reason,
+      });
+      sendJson(res, { ok: true, item: withdrawn, evicted_from_index: true, ...forgeImpact });
+      return true;
+    }
+  }
+
+  if (projectId && sub === 'forge') {
+    if (method === 'GET') {
+      if (!requirePairedOperatorRead('workbench.projects.forge.read')) return true;
+    } else if (!requirePairedOperator('workbench.projects.forge')) {
+      return true;
+    }
+    const project = deps.projectStore.getProject(activeWs, projectId);
+    if (!project) {
+      sendJson(res, { ok: false, error: 'Project not found in active workspace.', code: 'PROJECT_NOT_FOUND' }, 404);
+      return true;
+    }
+
+    if (subId === 'grants') {
+      if (!subAction && method === 'GET') {
+        sendJson(res, {
+          ok: true,
+          grants: forgeController.listGrants(project.lobby_id, projectId),
+          manifests: forgeController.listManifests(project.lobby_id, projectId),
+          generations: forgeController.listGenerations(project.lobby_id, projectId),
+          hardware: detectLocalTrainingCapability(),
+          default_capture_enabled: false,
+        });
+        return true;
+      }
+      if (!subAction && method === 'POST') {
+        if (project.status === 'archived') {
+          sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+          return true;
+        }
+        const body = await readJsonBody();
+        if (!body) return true;
+        const callerIsBossOrAgent =
+          body.actor_kind === 'boss'
+          || typeof body.as_agent_id === 'string'
+          || actorId === project.boss_agent_id
+          || project.selected_roster_ids.includes(actorId);
+        if (callerIsBossOrAgent) {
+          sendJson(res, { ok: false, error: 'Only the authenticated human desktop operator may issue Project Forge grants.', code: 'FORGE_PERMISSION_DENIED' }, 403);
+          return true;
+        }
+        try {
+          const grant = forgeController.issueGrant({
+            projectId,
+            lobbyId: project.lobby_id,
+            purpose: body.purpose as ProjectForgeGrantPurpose,
+            grantedBy: actorId,
+            actorKind: 'human',
+            datasetId: typeof body.dataset_id === 'string' ? body.dataset_id : null,
+            datasetDigest: typeof body.dataset_digest === 'string' ? body.dataset_digest : null,
+            targetGenerationId: typeof body.target_generation_id === 'string' ? body.target_generation_id : null,
+            allowedProviders: Array.isArray(body.allowed_providers) ? body.allowed_providers.map(String) : null,
+            ttlMs: typeof body.ttl_ms === 'number' ? body.ttl_ms : undefined,
+          });
+          sendJson(res, { ok: true, grant }, 201);
+        } catch (err) {
+          sendProjectErr(ctx, err);
+        }
+        return true;
+      }
+      if (subAction && !subLeaf && method === 'DELETE') {
+        if (project.status === 'archived') {
+          sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+          return true;
+        }
+        const impact = forgeController.withdrawSourceOrGrant({
+          lobbyId: project.lobby_id,
+          projectId,
+          grantId: subAction,
+          reason: 'revoked_by_operator',
+        });
+        if (!impact.grant_found) {
+          sendJson(res, { ok: false, error: `Forge grant "${subAction}" not found in project "${projectId}".`, code: 'FORGE_GRANT_NOT_FOUND' }, 404);
+          return true;
+        }
+        sendJson(res, { ok: true, revoked: true, grant_id: subAction, ...impact });
+        return true;
+      }
+    }
+
+    if (subId === 'dataset' && method === 'POST') {
+      if (project.status === 'archived') {
+        sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        return true;
+      }
+      const body = await readJsonBody();
+      if (!body) return true;
+      try {
+        if (subAction === 'preview' || subAction === 'compile') {
+          // C1: Never trust raw caller-supplied candidates array — resolve strictly from stored Desktop context items!
+          if (Array.isArray(body.candidates)) {
+            sendJson(res, { ok: false, error: 'Direct caller-supplied candidates arrays are rejected; select authoritative stored project items via selected_item_ids / format_specs.', code: 'UNTRUSTED_CANDIDATES_FORBIDDEN' }, 400);
+            return true;
+          }
+          const selectedIds = Array.isArray(body.selected_item_ids) ? new Set(body.selected_item_ids.map(String)) : null;
+          const formatSpecs = new Map<string, Record<string, any>>();
+          if (Array.isArray(body.format_specs)) {
+            for (const fs of body.format_specs) {
+              if (fs && typeof fs.source_id === 'string') formatSpecs.set(fs.source_id, fs);
+            }
+          }
+          const items = deps.projectStore.listContextItems(activeWs, projectId);
+          const candidates: ProjectForgeCandidateItem[] = [];
+          for (const it of items) {
+            if (selectedIds && !selectedIds.has(it.item_id)) continue;
+            if (it.conflict_status === 'superseded') continue;
+            if (Array.isArray(it.strictest_acl_principals) && !it.strictest_acl_principals.includes(actorId)) continue;
+            const spec = formatSpecs.get(it.item_id);
+            const fmt: 'sft' | 'dpo' | 'grpo' = spec?.format === 'dpo' || spec?.format === 'grpo' ? spec.format : 'sft';
+            candidates.push({
+              source_id: it.item_id,
+              source_revision: it.revision,
+              source_family: it.source_kind,
+              project_id: it.project_id,
+              task_id: typeof spec?.task_id === 'string' ? spec.task_id : it.source_ref,
+              commit_sha: typeof spec?.commit_sha === 'string' ? spec.commit_sha : null,
+              kind: fmt === 'dpo' ? 'correction_dpo' : fmt === 'grpo' ? 'grpo_verifier_task' : it.tier === 'durable_memory' ? 'approved_memory' : 'reviewed_context',
+              format: fmt,
+              prompt: it.title,
+              response: it.content,
+              chosen: fmt === 'dpo' ? it.content : undefined,
+              rejected: fmt === 'dpo' && typeof spec?.rejected === 'string' ? spec.rejected : undefined,
+              verifier_command: fmt === 'grpo' && typeof spec?.verifier_command === 'string' ? spec.verifier_command : undefined,
+              verifier_expected: fmt === 'grpo' && typeof spec?.verifier_expected === 'string' ? spec.verifier_expected : undefined,
+              source_provider_id: it.model_provider_id ?? null,
+              rights_status: it.rights_classification,
+              reviewed: it.approval_state === 'reviewed' || it.approval_state === 'approved',
+              withdrawn_at: it.withdrawn_at ?? null,
+            });
+          }
+          const compiled = forgeController.compileProjectDataset({
+            lobbyId: project.lobby_id,
+            projectId,
+            actorId,
+            residencyBoundary: 'local-device-only',
+            candidates,
+            previewOnly: subAction === 'preview',
+            curateGrantId: typeof body.curate_grant_id === 'string' ? body.curate_grant_id : undefined,
+            providerReuseGrantId: typeof body.provider_reuse_grant_id === 'string' ? body.provider_reuse_grant_id : undefined,
+          });
+          sendJson(
+            res,
+            { ok: true, preview_only: subAction === 'preview', manifest: compiled.manifest, cloud_training_started: false },
+            subAction === 'compile' ? 201 : 200,
+          );
+          return true;
+        }
+        if (subAction === 'export') {
+          const exported = forgeController.exportPortableArchive({
+            lobbyId: project.lobby_id,
+            projectId,
+            datasetId: String(body.dataset_id ?? ''),
+            exportGrantId: typeof body.export_grant_id === 'string' ? body.export_grant_id : undefined,
+          });
+          sendJson(res, { ok: true, ...exported });
+          return true;
+        }
+      } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+
+    if (subId === 'train' && !subAction && method === 'POST') {
+      if (project.status === 'archived') {
+        sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        return true;
+      }
+      const body = await readJsonBody();
+      if (!body) return true;
+      const targetAgentId = String(body.agent_id ?? '').trim();
+      if (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId)) {
+        sendJson(res, { ok: false, error: `Agent "${targetAgentId}" must be on project "${projectId}" selected_roster_ids.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
+        return true;
+      }
+      try {
+        const out = forgeController.runLocalTrainingJob({
+          lobbyId: project.lobby_id,
+          projectId,
+          datasetId: String(body.dataset_id ?? ''),
+          agentId: targetAgentId,
+          baselineModelId: String(body.baseline_model_id ?? 'qwen2.5-coder:7b'),
+          baselineModelDigest: String(body.baseline_model_digest ?? 'sha256:baseline-fixture'),
+          method: (body.method === 'dpo' || body.method === 'grpo' ? body.method : 'sft_lora'),
+          backend: body.backend ?? 'cpu_fixture',
+          trainGrantId: typeof body.train_grant_id === 'string' ? body.train_grant_id : undefined,
+          overseerAgentId: typeof body.overseer_agent_id === 'string' ? body.overseer_agent_id : null,
+          overseerReviewTaskId: typeof body.overseer_review_task_id === 'string' ? body.overseer_review_task_id : null,
+          evalHeldOutScore: typeof body.eval_held_out_score === 'number' ? body.eval_held_out_score : Number.NaN,
+          baselineScore: typeof body.baseline_score === 'number' ? body.baseline_score : Number.NaN,
+          redteamGatePassed: body.redteam_gate_passed === true,
+        });
+        if (!out.ok) {
+          sendJson(res, { ok: false, code: out.code, error: out.error, cloud_fallback_attempted: false }, 422);
+          return true;
+        }
+        sendJson(res, { ok: true, generation: out.generation, cloud_fallback_attempted: false }, 201);
+      } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+
+    if (subId === 'generations' && subAction && subLeaf === 'activate' && method === 'POST') {
+      if (project.status === 'archived') {
+        sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        return true;
+      }
+      const body = await readJsonBody();
+      if (!body) return true;
+      try {
+        const gen = forgeController.activateGeneration({
+          lobbyId: project.lobby_id,
+          projectId,
+          generationId: subAction,
+          actorId,
+          activateGrantId: typeof body.activate_grant_id === 'string' ? body.activate_grant_id : undefined,
+        });
+        sendJson(res, { ok: true, generation: gen });
+      } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+
+    if (subId === 'rollback' && !subAction && method === 'POST') {
+      if (project.status === 'archived') {
+        sendJson(res, { ok: false, error: `Project "${projectId}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        return true;
+      }
+      const body = await readJsonBody();
+      if (!body) return true;
+      const targetAgentId = String(body.agent_id ?? '').trim();
+      if (!targetAgentId || !project.selected_roster_ids.includes(targetAgentId)) {
+        sendJson(res, { ok: false, error: `Agent "${targetAgentId}" must be on project "${projectId}" selected_roster_ids.`, code: 'AGENT_NOT_IN_PROJECT_ROSTER' }, 400);
+        return true;
+      }
+      try {
+        const rb = forgeController.rollbackGeneration({
+          lobbyId: project.lobby_id,
+          projectId,
+          agentId: targetAgentId,
+          targetGenerationId: typeof body.target_generation_id === 'string' && body.target_generation_id.trim()
+            ? body.target_generation_id.trim()
+            : null,
+        });
+        sendJson(res, { ok: true, ...rb });
+      } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
   }
 
   // ── GET /api/workbench/projects/:projectId/export ──

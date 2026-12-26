@@ -27,3 +27,4 @@ export * from './local-model-store.js';
 export * from './learning-scheduler.js';
 export * from './hardware-matrix.js';
 export * from './grpo-gym-runner.js';
+export * from './project-dataset-compiler.js';

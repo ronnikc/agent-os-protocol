@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord } from '@agent-os-protocol/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -271,6 +271,20 @@ export interface LobbyStore {
   ): Promise<ProjectOutboxRecord>;
   consumeProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean>;
   hasConsumedProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean>;
+  // Phase 47 WP-C — Canonical `project:<id>` Scoped Context Items
+  upsertProjectContextItem(item: ProjectContextItem, supersedeItemId?: string | null): Promise<ProjectContextItem>;
+  getProjectContextItem(lobbyId: string, projectId: string, itemId: string): Promise<ProjectContextItem | undefined>;
+  listProjectContextItems(lobbyId: string, projectId: string): Promise<ProjectContextItem[]>;
+  listAllProjectContextItems(): ProjectContextItem[];
+  withdrawProjectContextItem(
+    lobbyId: string,
+    projectId: string,
+    itemId: string,
+    actorId: string,
+    reason: string,
+  ): Promise<ProjectContextItem | undefined>;
+  getProjectForgeSnapshot(): Record<string, unknown> | null;
+  saveProjectForgeSnapshot(snapshot: Record<string, unknown>): void;
 }
 
 interface LobbyBucket {
@@ -342,6 +356,8 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected projectPlans = new Map<string, ProjectPlanSpec>(); // `${lobbyId}::${projectId}` -> latest plan
   protected projectOutbox = new Map<string, ProjectOutboxRecord>(); // operationId -> ProjectOutboxRecord
   protected projectConsumedReceipts = new Set<string>(); // `${lobbyId}::${digest}`
+  protected projectContextItems = new Map<string, ProjectContextItem>(); // itemId -> ProjectContextItem
+  protected projectForgeState: Record<string, unknown> | null = null;
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -441,6 +457,8 @@ export class InMemoryLobbyStore implements LobbyStore {
       projectPlans: Array.from(this.projectPlans.entries()),
       projectOutbox: Array.from(this.projectOutbox.entries()),
       projectConsumedReceipts: [...this.projectConsumedReceipts],
+      projectContextItems: Array.from(this.projectContextItems.entries()),
+      projectForgeState: this.projectForgeState,
     };
   }
 
@@ -513,6 +531,10 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (Array.isArray(data.projectPlans)) this.projectPlans = new Map(data.projectPlans);
     if (Array.isArray(data.projectOutbox)) this.projectOutbox = new Map(data.projectOutbox);
     if (Array.isArray(data.projectConsumedReceipts)) this.projectConsumedReceipts = new Set(data.projectConsumedReceipts);
+    if (Array.isArray(data.projectContextItems)) this.projectContextItems = new Map(data.projectContextItems);
+    if (data.projectForgeState && typeof data.projectForgeState === 'object') {
+      this.projectForgeState = structuredClone(data.projectForgeState);
+    }
     return migratedLegacyThreads;
   }
 
@@ -673,6 +695,24 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     for (const [ref, n] of this.nonces) {
       if (n.lobbyId === lobbyId) this.nonces.delete(ref);
+    }
+    for (const [key, proj] of this.projects) {
+      if (proj.lobby_id === lobbyId || key.startsWith(`${lobbyId}::`)) this.projects.delete(key);
+    }
+    for (const key of [...this.projectIdempotency.keys()]) {
+      if (key.startsWith(`${lobbyId}::`)) this.projectIdempotency.delete(key);
+    }
+    for (const [key, plan] of this.projectPlans) {
+      if (plan.lobby_id === lobbyId || key.startsWith(`${lobbyId}::`)) this.projectPlans.delete(key);
+    }
+    for (const [key, op] of this.projectOutbox) {
+      if (op.lobby_id === lobbyId) this.projectOutbox.delete(key);
+    }
+    for (const key of [...this.projectConsumedReceipts]) {
+      if (key.startsWith(`${lobbyId}::`)) this.projectConsumedReceipts.delete(key);
+    }
+    for (const [key, ci] of this.projectContextItems) {
+      if (ci.lobby_id === lobbyId) this.projectContextItems.delete(key);
     }
     for (const [taskId, task] of this.marketplaceTasks) {
       if (task.lobby_id === lobbyId) {
@@ -1533,5 +1573,102 @@ export class InMemoryLobbyStore implements LobbyStore {
 
   async hasConsumedProjectReceiptDigest(lobbyId: string, digest: string): Promise<boolean> {
     return this.projectConsumedReceipts.has(`${lobbyId}::${digest}`);
+  }
+
+  async upsertProjectContextItem(
+    item: ProjectContextItem,
+    supersedeItemId?: string | null,
+  ): Promise<ProjectContextItem> {
+    const clone = structuredClone(item);
+    let prevSuperseded: ProjectContextItem | undefined;
+    if (supersedeItemId) {
+      const target = this.projectContextItems.get(supersedeItemId);
+      if (target && target.lobby_id === item.lobby_id && target.project_id === item.project_id) {
+        if (target.conflict_status === 'superseded' || target.withdrawn_at) {
+          throw new ProjectStoreError('CONTEXT_SUPERSEDED', `Context item "${supersedeItemId}" was already superseded or withdrawn.`, 409);
+        }
+        prevSuperseded = structuredClone(target);
+        this.projectContextItems.set(supersedeItemId, {
+          ...target,
+          conflict_status: 'superseded',
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
+    this.projectContextItems.set(clone.item_id, clone);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectContextItems.delete(clone.item_id);
+      if (supersedeItemId && prevSuperseded) this.projectContextItems.set(supersedeItemId, prevSuperseded);
+      throw err;
+    }
+    return structuredClone(clone);
+  }
+
+  async getProjectContextItem(
+    lobbyId: string,
+    projectId: string,
+    itemId: string,
+  ): Promise<ProjectContextItem | undefined> {
+    const it = this.projectContextItems.get(itemId);
+    if (!it || it.lobby_id !== lobbyId || it.project_id !== projectId) return undefined;
+    return structuredClone(it);
+  }
+
+  async listProjectContextItems(lobbyId: string, projectId: string): Promise<ProjectContextItem[]> {
+    return [...this.projectContextItems.values()]
+      .filter((i) => i.lobby_id === lobbyId && i.project_id === projectId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((i) => structuredClone(i));
+  }
+
+  listAllProjectContextItems(): ProjectContextItem[] {
+    return [...this.projectContextItems.values()].map((i) => structuredClone(i));
+  }
+
+  getProjectForgeSnapshot(): Record<string, unknown> | null {
+    return this.projectForgeState ? structuredClone(this.projectForgeState) : null;
+  }
+
+  saveProjectForgeSnapshot(snapshot: Record<string, unknown>): void {
+    const prev = this.projectForgeState;
+    this.projectForgeState = structuredClone(snapshot);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectForgeState = prev;
+      throw err;
+    }
+  }
+
+  async withdrawProjectContextItem(
+    lobbyId: string,
+    projectId: string,
+    itemId: string,
+    actorId: string,
+    reason: string,
+  ): Promise<ProjectContextItem | undefined> {
+    const cur = this.projectContextItems.get(itemId);
+    if (!cur || cur.lobby_id !== lobbyId || cur.project_id !== projectId) return undefined;
+    const now = new Date().toISOString();
+    const next: ProjectContextItem = {
+      ...cur,
+      approval_state: 'withdrawn',
+      rights_classification: 'withdrawn',
+      content: '[WITHDRAWN]',
+      withdrawn_at: now,
+      withdrawn_by: actorId,
+      withdrawal_reason: reason.slice(0, 300),
+      updated_at: now,
+    };
+    this.projectContextItems.set(itemId, next);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectContextItems.set(itemId, cur);
+      throw err;
+    }
+    return structuredClone(next);
   }
 }

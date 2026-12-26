@@ -99,7 +99,7 @@ import {
 } from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
 import { GoldenSnapshotPool } from '@agent-os/local-sandbox';
-import { GrpoGymStore } from '@agent-os/forge';
+import { GrpoGymStore, ProjectForgeController } from '@agent-os/forge';
 import { ShootoutArenaStore } from '../../packages/relay/src/shootout-arena.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
@@ -146,6 +146,7 @@ import {
   DESKTOP_SESSION_COOKIE,
   DesktopProjectStore,
   DesktopSecretVault,
+  ProjectContextSearchIndex,
   ExecutionGovernancePipeline,
   ExecutionPolicyStore,
   JOG_CI_REFERRAL_URL,
@@ -391,6 +392,20 @@ const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 // Threads & Projects persist (atomic JSON, 0600, lockfile-fenced CAS) across Panel restarts.
 const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
 const desktopProjectStore = new DesktopProjectStore({ stateFile: join(USER_DATA_DIR, 'workbench', 'desktop-projects.json') });
+const desktopProjectContextIndex = new ProjectContextSearchIndex();
+for (const existingItem of desktopProjectStore.listAllContextItems()) {
+  desktopProjectContextIndex.indexItem(existingItem);
+}
+const desktopProjectForgeController = new ProjectForgeController({
+  initialSnapshot: desktopProjectStore.getForgeSnapshot() as any,
+  onStateChange: (snap) => {
+    try {
+      desktopProjectStore.saveForgeSnapshot(snap as unknown as Record<string, unknown>);
+    } catch (err) {
+      console.warn('[desktop-project-forge] Failed to persist Forge snapshot:', err);
+    }
+  },
+});
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
 /**
@@ -3982,6 +3997,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       manager: workbenchManager,
       publisher: workbenchPublisher,
       projectStore: desktopProjectStore,
+      projectContextIndex: desktopProjectContextIndex,
+      projectForgeController: desktopProjectForgeController,
       policyStore: executionPolicyStore,
       companionGrants: companionThreadGrants,
       ptyManager: scopedPtyManager,

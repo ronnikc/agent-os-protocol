@@ -430,8 +430,8 @@ export class OperatorAuthority {
 
 // ----- owner-consent gate for non-controller routes ---------------------------------
 
-/** What a route needs from the authority to gate a human-consent mutation. */
-export type OperatorRequestCheck = Pick<OperatorAuthority, 'isOperatorBrowserRequest'>;
+/** What a route needs from the authority to gate a human-consent mutation (and optional read check). */
+export type OperatorRequestCheck = Pick<OperatorAuthority, 'isOperatorBrowserRequest'> & Partial<Pick<OperatorAuthority, 'hasOperatorSession'>>;
 
 /**
  * Owner-consent gate for routes that record human consent or authorise spend / permissions (Forge

@@ -84,3 +84,4 @@ export * from './policy-hierarchy.js';
 export * from './agent-sre.js';
 export * from './desktop-project-store.js';
 export * from './project-orchestration.js';
+export * from './project-context.js';
