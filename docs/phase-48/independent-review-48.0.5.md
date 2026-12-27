@@ -40,9 +40,9 @@ The editor must support local operation without a network or credentials. Deskto
 
 1. In a disposable project, start with a failing test and leave an unrelated edit in the primary checkout. In Projects, dispatch a code assignment to the configured worker. Enter comma-separated paths and the configured check IDs in order. The assignment must match exactly one profile.
 2. Select **Run in isolated worktree**. Inspect the failed test before the run, passing evidence afterward and unchanged primary edit. The paired operator reviews the worker's changes.
-3. Open **Review changes and prepare draft PR**. Stage the repair and exclude an optional hunk. Review the selected files and digest. A changed selection must pass the approved checks again before a signing preview appears.
+3. Open **Review changes and prepare draft PR**. Stage the repair and exclude an optional hunk. Review the selected files and digest. Select **Review and retest selection**. Only a passing retest opens the signing preview. If a retest fails, change the selected hunks and run it again.
 4. Check the repository, base branch, source commit, selected tree, assignment revision and draft-only action. Sign the displayed terms digest with a trusted Ed25519 approver using the displayed request, lobby and agent IDs. Supply only the signed DecisionReceipt. A different push URL, changed base or unrelated PR must halt publication.
-5. After the draft is created, restart Desktop and confirm one open draft at the pushed commit. Verify that the Project delivery record references it. On interrupted publication, startup only looks for an existing draft. **Reconcile approved draft** explicitly resumes that same approved operation if a retry is necessary.
+5. After the draft is created, restart Desktop and confirm one open draft at the pushed commit. Choose **Inspect Delivery Record v1** and verify the PR URL, tested tree and reviewer. On interrupted publication, startup only looks for an existing draft. **Reconcile approved draft** explicitly resumes that same approved operation if a retry is necessary.
 
 ## Evidence limits
 

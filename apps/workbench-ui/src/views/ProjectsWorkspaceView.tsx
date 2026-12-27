@@ -126,6 +126,38 @@ export interface ProjectsWorkspaceViewProps {
   onError?: (msg: string | null) => void;
 }
 
+function DeliveryRecordView({ endpoint, id }: { endpoint: string; id: string }) {
+  const [record, setRecord] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const toggle = async () => {
+    if (record) { setRecord(null); return; }
+    setLoading(true);
+    setError('');
+    try {
+      const { deliveryRecord } = await fetchJson<{ deliveryRecord: { delivery_record_id: string } }>(
+        endpoint + '/delivery-record',
+      );
+      if (deliveryRecord?.delivery_record_id !== id) throw new Error('Refresh the project to check the linked record.');
+      setRecord(JSON.stringify(deliveryRecord, null, 2));
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="min-w-0 max-w-full">
+      <button type="button" className="wb-btn text-xs" data-testid="desktop-delivery-record-badge"
+        disabled={loading} aria-expanded={!!record} onClick={() => void toggle()}>
+        {record ? 'Hide' : 'Inspect'} Delivery Record v1 · {id.slice(0, 14)}
+      </button>
+      {error && <p role="alert">{error}</p>}
+      {record && <pre tabIndex={0} aria-label="Project delivery record" className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{record}</pre>}
+    </div>
+  );
+}
+
 export function ProjectsWorkspaceView({
   workspace,
   draft,
@@ -259,6 +291,9 @@ export function ProjectsWorkspaceView({
     setUnitKind('docs_text');
     setUnitAssignee('');
     setUnitReviewer('');
+    setReviewUnit('');
+    setUnitPaths('');
+    setUnitChecks('');
     setDispatchOpen(false);
     setForgeInfo({ grants: [], manifests: [], generations: [] });
     setSelectedItems([]);
@@ -444,6 +479,8 @@ export function ProjectsWorkspaceView({
       setSubTab('outbox');
       setUnitId('');
       setUnitTitle('');
+      setUnitPaths('');
+      setUnitChecks('');
       await loadBoard(board.project.project_id);
       onStatus?.(`Dispatched work unit "${unitId.trim()}" in project "${board.project.name}".`);
     } catch (err) {
@@ -1202,7 +1239,6 @@ export function ProjectsWorkspaceView({
                             {reviewUnit === o.operation_id && <WorktreeReviewPane
                               key={o.operation_id + '-' + o.assignment_revision} threadId={o.child_thread_id} thread={null}
                               projectUnit={{ endpoint, operationId: o.operation_id, revision: o.assignment_revision,
-                                tested: o.tested_tree_sha256, reviewed: o.reviewed_selection_digest,
                                 refresh: () => loadBoard(activeProject.project_id) }}
                               onError={setLocalError} onStatus={reviewStatus} />}
                           </>
@@ -1213,9 +1249,7 @@ export function ProjectsWorkspaceView({
                             Draft PR #{o.pr_number ?? '—'}
                           </a>
                           {o.delivery_record_id && (
-                            <span className="wb-badge" data-testid="desktop-delivery-record-badge">
-                              Delivery Record v1: {o.delivery_record_id.slice(0, 14)}
-                            </span>
+                            <DeliveryRecordView key={endpoint + ':' + o.delivery_record_id} endpoint={endpoint} id={o.delivery_record_id} />
                           )}
                         </div>
                       )}
@@ -1269,8 +1303,7 @@ export function ProjectsWorkspaceView({
                       {o.evidence && (
                         <div className="text-[11px] opacity-80">
                           Evidence ({o.evidence.output_digest.slice(0, 12)}): {o.evidence.summary}
-                          {o.evidence.verified_tests_passed ? ' · Tests verified' : ''}
-                          {o.runtime_session_id && o.status === 'in_review' && (draft ? (
+                          {o.runtime_session_id && o.execution_mode !== 'isolated_worktree' && o.status === 'in_review' && (draft ? (
                             <div className="my-2 space-y-2 text-sm">
                               <p className="whitespace-pre-wrap">{draft.content}</p>
                               {o.requires_worktree ? (

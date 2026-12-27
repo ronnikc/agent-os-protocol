@@ -50,6 +50,7 @@ import {
 import { verifyDecisionReceiptEd25519, type DecisionReceipt } from './decision-receipts.js';
 import {
   buildDeliveryRecord,
+  verifyDeliveryRecordIntegrity,
   type ProjectDeliveryRecord,
 } from './delivery-record.js';
 import {
@@ -2628,7 +2629,13 @@ export class DesktopProjectStore {
       if (!/^[a-f0-9]{64}$/.test(selDigest)) {
         throw new DesktopProjectError('INVALID_REQUEST', 'reviewedSelectionDigest is required.', 400);
       }
-      if (!hasAuthoritativeTestVerification(cur.evidence, cur.tested_tree_sha256)) {
+      const verified = hasAuthoritativeTestVerification(cur.evidence, cur.tested_tree_sha256);
+      // Only the same reviewer may replace a previously bound, stale selection.
+      // Never revive a pass even when the reviewer goes back to the first tree.
+      const pendingRetest = cur.execution_mode === 'isolated_worktree' && !!cur.reviewed_selection_digest
+        && cur.reviewer_agent_id === reviewerId && cur.evidence?.reviewer_agent_id === reviewerId
+        && cur.evidence.verification_provenance === 'aos_verified' && cur.evidence.verified_tests_passed === false;
+      if (!verified && !pendingRetest) {
         throw new DesktopProjectError(
           'VERIFICATION_REQUIRED',
           'Authoritative AOS or CI test verification is required before review selection binding; worker_reported claims are not sufficient.',
@@ -2636,7 +2643,7 @@ export class DesktopProjectStore {
         );
       }
       const now = new Date().toISOString();
-      const matched = cur.tested_tree_sha256 === selDigest;
+      const matched = verified && cur.tested_tree_sha256 === selDigest;
       const updated: ProjectOutboxRecord = {
         ...cur,
         reviewed_selection_digest: selDigest,
@@ -3067,7 +3074,14 @@ export class DesktopProjectStore {
         return null;
       }
       const rec = this.deliveryRecords.get(cur.delivery_record_id);
-      return rec ? structuredClone(rec) : null;
+      if (!rec || rec.delivery_record_id !== cur.delivery_record_id || rec.agreement?.project_id !== projectId
+          || rec.agreement.operation_id !== operationId || rec.changes?.pr_number !== cur.pr_number
+          || rec.changes?.pr_url !== cur.pr_url || rec.changes?.tested_tree_sha256 !== cur.tested_tree_sha256) return null;
+      try {
+        return verifyDeliveryRecordIntegrity(rec).valid ? structuredClone(rec) : null;
+      } catch {
+        return null;
+      }
     });
   }
 

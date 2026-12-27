@@ -423,6 +423,21 @@ async function main() {
       );
       assert.equal(createPrCalls, prevCreates, 'Zero GitHub writes allowed while retest is required');
 
+      // A failed selection must not permanently lock the reviewer into those hunks.
+      store.recordSelectionRetestVerdict(repoDir, projectId, manager, {
+        operationId: op.operation_id, expectedAssignmentRevision: rev, reviewedSelectionDigest: trimmedTreeDigest,
+        passed: false, verdicts: [], summary: 'First retest failed',
+      });
+      for (const replacement of [execRes.verification.testedTreeSha256, trimmedTreeDigest]) {
+        const retry = store.recordReviewedSelection(repoDir, projectId, {
+          operationId: op.operation_id, expectedAssignmentRevision: rev, reviewerId: 'reviewer-qa',
+          reviewedSelectionDigest: replacement,
+        });
+        assert.equal(retry.retestRequired, true);
+        assert.equal(retry.outbox.evidence?.verified_tests_passed, false);
+        assert.equal(retry.outbox.evidence?.review_verdict, undefined);
+      }
+
       // Now run independent AOS verifier on the exact materialized trimmed tree -> passes!
       const retestVer = runIndependentWorktreeVerifiers({
         taskId: op.task_id,
@@ -967,15 +982,18 @@ async function main() {
       });
       if (plan.action !== 'stage-for-pr') throw Error('Expected staged tree');
       const selected = {plan_id: plan.planId, expected_assignment_revision: unit.assignment_revision + 1};
-      const {reviewed_selection_digest} = await call(prefix + 'preview-selection', selected);
+      const {reviewed_selection_digest, retestRequired} = await call(prefix + 'preview-selection', selected);
+      assert.equal(retestRequired, available);
       const review = {...selected, reviewed_selection_digest};
       await call(prefix + 'review-selection', {...review, reviewed_selection_digest:'0'.repeat(64)}, 409);
+      await call(prefix + 'retest-selection', review, 409);
       await call(prefix + 'review-selection', review, available ? 409 : 200);
       if (available) {
         await call(prefix + 'preview-draft-pr', selected, 409);
-        const retested = await call(prefix + 'retest-selection', review);
+        const retested = await call(prefix + 'retest-selection', {...review, confirm_review: true});
         assert.equal(retested.verification.testedTreeSha256, reviewed_selection_digest);
         assert.equal(retested.verification.verdicts[0].exitCode, 0);
+        assert.equal((await call(prefix + 'preview-selection', selected)).retestRequired, false);
         console.log('        Native Project edit and trimmed selection retest passed with ' + isolation.driver);
       }
       const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
@@ -1009,6 +1027,10 @@ async function main() {
       assert.equal(readFileSync(join(ws, 'src/notes.txt'), 'utf8'), 'private change\n');
       assert.equal(git(ws, ['rev-parse','HEAD']), base);
       assert.equal(attempts, 1);
+      const altered = JSON.parse(readFileSync(serverFile, 'utf8'));
+      altered.deliveryRecords[record.delivery_record_id].changes.pr_number = 43;
+      writeFileSync(serverFile, JSON.stringify(altered));
+      assert.equal(connect().projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id), null);
     });
   } finally {
     try {

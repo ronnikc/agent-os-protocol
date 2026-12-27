@@ -45,8 +45,7 @@ import {
 } from '../workbench-state';
 
 interface WorktreeReviewPaneProps {
-  projectUnit?: { endpoint: string; operationId: string; revision: number; tested?: string | null;
-    reviewed?: string | null; refresh: () => Promise<void> };
+  projectUnit?: { endpoint: string; operationId: string; revision: number; refresh: () => Promise<void> };
   threadId: string;
   /** The selected thread as the server returned it (null for the shared workspace). */
   thread: WorkbenchThreadSummary | null;
@@ -82,6 +81,9 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [plan, setPlan] = useState<SelectionPlanResponse | null>(null);
+  const [selection, setSelection] = useState<{
+    reviewed_selection_digest: string; files: string[]; retestRequired: boolean;
+  } | null>(null);
   const [preview, setPreview] = useState<PrPreviewResponse | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [approvalPurpose, setApprovalPurpose] = useState<ApprovalPurpose>('publish');
@@ -206,6 +208,8 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
 
   useEffect(() => {
     if (!previewOpen) return;
+    const previous = document.activeElement;
+    modalRef.current?.querySelector('button')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPreviewOpen(false);
       if (e.key === 'Tab' && modalRef.current) {
@@ -225,10 +229,13 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
   }, [previewOpen]);
 
-  const selectionLocked = selectionLockedBy(recovery);
+  const selectionLocked = saving || selectionLockedBy(recovery);
 
   const toggleHunk = (id: string) => {
     if (selectionLocked) return;
@@ -282,6 +289,10 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
         untrackedPaths: Array.from(selectedUntracked),
         action: 'stage-for-pr',
       });
+      if (projectUnit) {
+        setPlan(null);
+        setSelection(await projectPost<NonNullable<typeof selection>>('preview-selection', {}, nextPlan));
+      }
       setPlan(nextPlan);
       setPreview(null);
       setOperation(null);
@@ -293,11 +304,11 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
     }
   };
 
-  const projectPost = async <T,>(action: string, fields: Record<string, unknown> = {}) => {
-    if (!projectUnit || !plan) throw new Error('Stage the Project selection first.');
+  const projectPost = async <T,>(action: string, fields: Record<string, unknown> = {}, staged = plan) => {
+    if (!projectUnit || !staged) throw new Error('Stage the Project selection first.');
     return fetchJson<T>(projectUnit.endpoint + '/' + action, {
       method: 'POST', body: JSON.stringify({ expected_assignment_revision: projectUnit.revision,
-        plan_id: plan.planId, ...fields }),
+        plan_id: staged.planId, ...fields }),
     });
   };
 
@@ -307,24 +318,24 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
     onError(null);
     try {
       if (projectUnit) {
-        const selection = await projectPost<{ reviewed_selection_digest: string; files: string[] }>('preview-selection');
+        if (!selection) throw new Error('Stage this selection again.');
         const digest = selection.reviewed_selection_digest;
-        const changed = projectUnit.tested !== digest;
-        const prompt = 'Approve the selected changes as the independent reviewer?\\n' + selection.files.join('\\n')
-          + '\\nSHA-256 ' + digest + (changed ? '\\nThis selection requires a new isolated test run.' : '')
-          + '\\nA separate signed approval is required to open a draft PR.';
+        const changed = selection.retestRequired;
+        const prompt = 'Approve the selected changes as the independent reviewer?\n' + selection.files.join('\n')
+          + '\nSHA-256 ' + digest + (changed ? '\nThis selection requires a new isolated test run.' : '')
+          + '\nA separate signed approval is required to open a draft PR.';
         if (!window.confirm(prompt)) return;
         const review = { reviewed_selection_digest: digest };
-        if (projectUnit.reviewed !== digest) {
-          try {
-            await projectPost('review-selection', review);
-          } catch (err) {
-            if (errorCode(err) !== 'SELECTION_RETEST_REQUIRED') throw err;
-          }
-        }
         if (changed) {
           onStatus('Running the approved checks on the exact selection…');
-          await projectPost('retest-selection', review);
+          try {
+            await projectPost('retest-selection', { ...review, confirm_review: true });
+            setSelection({ ...selection, retestRequired: false });
+          } finally {
+            await projectUnit.refresh();
+          }
+        } else {
+          await projectPost('review-selection', review);
         }
         const approved = await projectPost<PrPreviewResponse>('preview-draft-pr', {
           destination, base_branch: baseBranch, commit_message: commitMessage, pr_title: prTitle || commitMessage,
@@ -439,7 +450,7 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
       } else {
         onError(`Operation failed: ${extractErrorMessage(err)}`);
         // The request may have reached the server before the response was lost: look for the operation.
-        await discoverRecoverable().catch(() => null);
+        if (!projectUnit) await discoverRecoverable().catch(() => null);
       }
     } finally {
       setSaving(false);
@@ -766,14 +777,20 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
               </label>
             </div>
 
+            {projectUnit && selection?.retestRequired && (
+              <p role="status" className="mt-3 text-xs" style={{ color: 'var(--wb-warn)' }}>
+                The prior test pass does not cover these changes. Retest before signing.
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 className="wb-btn wb-btn-accent"
-                disabled={saving || !commitMessage.trim() || !destination.trim()}
+                disabled={saving || !commitMessage.trim() || !destination.trim() || (!!projectUnit && !selection)}
                 onClick={() => void handlePreviewTerms()}
               >
-                {projectUnit ? 'Review selection and preview draft PR' : 'Preview Exact PR Terms & Digest'}
+                {projectUnit ? (selection?.retestRequired ? 'Review and retest selection' : 'Review selection and preview draft PR')
+                  : 'Preview Exact PR Terms & Digest'}
               </button>
               <input
                 type="text"
@@ -943,7 +960,7 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
             role="dialog"
             aria-modal="true"
             aria-label={approvalTitle}
-            className="wb-panel w-full max-w-2xl rounded-xl border p-5 shadow-2xl"
+            className="wb-panel w-full max-w-2xl max-h-full overflow-auto rounded-xl border p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{approvalTitle}</h3>
@@ -963,7 +980,7 @@ export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, on
                 <code>AGENT_OS_WORKBENCH_TRUSTED_SIGNERS</code> to the approver&apos;s public key and restart the Panel.
               </p>
             )}
-            <div className="wb-panel-alt mt-3 rounded-lg border p-2.5 font-mono text-[11px]">
+            <div className="wb-panel-alt mt-3 break-all rounded-lg border p-2.5 font-mono text-[11px]">
               termsDigest: {preview.termsDigest}
             </div>
             <pre

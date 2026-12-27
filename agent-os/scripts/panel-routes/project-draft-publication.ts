@@ -62,9 +62,12 @@ export async function projectPublication(
     throw new DesktopProjectError('REVISION_MISMATCH', 'Use a current Project selection and its signed approval.', 409);
   }
   const prior = op.workbench_publish_op_id ? publisher.getOperation(op.child_thread_id, op.workbench_publish_op_id) : null;
-  if (op.delivery_record_id) {
-    return { ok: true, deliveryRecord: deps.projectStore.getDeliveryRecord(ws, op.project_id, op.operation_id) };
-  }
+  const completed = () => {
+    const deliveryRecord = deps.projectStore.getDeliveryRecord(ws, op.project_id, op.operation_id);
+    if (!deliveryRecord) throw new DesktopProjectError('DELIVERY_RECORD_INVALID', 'Check the saved delivery record before continuing.', 409);
+    return { ok: true, deliveryRecord };
+  };
+  if (op.delivery_record_id) return completed();
   const current = () => {
     const board = deps.projectStore.getProjectBoard(ws, op.project_id, deps.threadManager);
     const live = (board.outbox as Unit[]).find(item => item.operation_id === op.operation_id);
@@ -81,7 +84,11 @@ export async function projectPublication(
   const planId = op.publish_plan_id || String(body.plan_id || '');
   const plan = await publisher.projectSelection(op.child_thread_id, planId, op.worktree_path);
   const digest = await projectTreeDigest(op, plan);
-  if (action === 'preview-selection') return { ok: true, reviewed_selection_digest: digest, files: plan.filesAffected };
+  if (action === 'preview-selection') {
+    current();
+    return { ok: true, reviewed_selection_digest: digest, files: plan.filesAffected,
+      retestRequired: !hasAuthoritativeTestVerification(op.evidence, digest) || digest !== op.tested_tree_sha256 };
+  }
   if (digest !== op.reviewed_selection_digest || !hasAuthoritativeTestVerification(op.evidence, digest)
       || op.evidence?.review_verdict !== 'approved') {
     throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Review and test the selected tree first.', 409);
@@ -120,7 +127,7 @@ export async function projectPublication(
     targetRepo, targetBaseBranch: baseBranch, workbenchTermsDigest: preview.termsDigest, planId,
     receipt, trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
   });
-  if (intent.alreadyPublished) return { ok: true, deliveryRecord: deps.projectStore.getDeliveryRecord(ws, op.project_id, op.operation_id) };
+  if (intent.alreadyPublished) return completed();
   const result = await publisher.publishSelectedTreeAsPr({
     ...preview.publishTerms, operationId: intent.publishOpId, project: binding, draft: true, decisionReceipt: receipt,
     assertCurrent() {
