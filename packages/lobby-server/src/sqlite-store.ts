@@ -27,6 +27,7 @@ import {
   type ProjectOutboxRecord,
   type ProjectPlanSpec,
   type ProjectRecord,
+  type CheckObservationRecord,
 } from '@agent-os-protocol/protocol-core';
 import {
   CONFLICT_ROOM_PREFIX,
@@ -268,6 +269,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
           payload TEXT NOT NULL,
           PRIMARY KEY (lobby_id, scope, idempotency_key)
         );
+
+        CREATE TABLE IF NOT EXISTS reconciled_event_observations (
+          lobby_id TEXT NOT NULL,
+          observation_id TEXT NOT NULL,
+          subject_id TEXT NOT NULL,
+          commit_sha TEXT NOT NULL,
+          observed_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, observation_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_reconciled_obs_lobby_subject ON reconciled_event_observations(lobby_id, subject_id, observed_at);
       `);
 
       for (const col of ['project_id', 'root_thread_id', 'child_thread_id']) {
@@ -521,6 +533,14 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       try {
         const rec = JSON.parse(String(row.payload)) as ProjectOutboxRecord;
         this.projectOutbox.set(rec.operation_id, rec);
+      } catch {}
+    }
+    const obsRows = this.db.prepare('SELECT lobby_id, payload FROM reconciled_event_observations ORDER BY observed_at ASC').all();
+    for (const row of obsRows) {
+      try {
+        const obs = JSON.parse(String(row.payload)) as CheckObservationRecord;
+        const lid = String(row.lobby_id);
+        this.eventObservations.set(`${lid}::${obs.observation_id}`, { lobbyId: lid, observation: obs });
       } catch {}
     }
     const ctxRows = this.db.prepare('SELECT payload FROM project_context_items ORDER BY updated_at ASC').all();
@@ -1195,6 +1215,26 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     } catch (err) {
       try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
       if (prevCur) this.projectContextItems.set(itemId, prevCur);
+      throw err;
+    }
+  }
+
+  override async upsertEventObservation(lobbyId: string, observation: CheckObservationRecord): Promise<CheckObservationRecord> {
+    if (this.closed) return super.upsertEventObservation(lobbyId, observation);
+    const clone = structuredClone(observation);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO reconciled_event_observations(lobby_id, observation_id, subject_id, commit_sha, observed_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(lobbyId, clone.observation_id, clone.subject_id, clone.commit_sha, clone.observed_at, JSON.stringify(clone));
+      this.eventObservations.set(`${lobbyId}::${clone.observation_id}`, { lobbyId, observation: clone });
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
       throw err;
     }
   }

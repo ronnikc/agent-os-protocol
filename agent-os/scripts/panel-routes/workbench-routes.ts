@@ -32,6 +32,7 @@ import {
   DeliveryWorkflowError,
   DeliveryWorkflowStore,
   DesktopProjectStore,
+  EventHistoryStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
   ProjectContextSearchIndex,
@@ -101,12 +102,18 @@ import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
+import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
   publisher: WorkbenchPublicationCoordinator;
   /** Phase 47 WP-A: Transactional CAS Desktop Project Store (`desktop-projects.json`). */
   projectStore?: DesktopProjectStore;
+  /** Phase 48 Sprint 48.0.1: Restart-durable revision-pinned Event History store. */
+  eventHistoryStore?: EventHistoryStore;
+  eventHistoryFetch?: typeof fetch;
+  eventHistoryGithubApiBaseUrl?: string;
+  eventHistoryGetGithubToken?: () => Promise<string | null>;
   projectDraftRuntime?: import('./desktop-project-execution.js').ProjectDraftRuntime;
   /** Phase 47 WP-C: Scoped `project:<id>` lexical context index + controlled local Forge pipeline. */
   projectContextIndex?: ProjectContextSearchIndex;
@@ -732,10 +739,26 @@ export async function handleWorkbenchRoutes(
     || path.startsWith('/api/workbench/workflows/')
     || path === '/api/workbench/projects'
     || path.startsWith('/api/workbench/projects/')
+    || path.startsWith('/api/workbench/event-history/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
     sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
     return true;
+  }
+
+  // ── Phase 48 / Sprint 48.0.1 — Desktop Event History, Offline #827 Replay & Public PR Check ──
+  if (path.startsWith('/api/workbench/event-history/') && deps.eventHistoryStore) {
+    if (
+      await handleDesktopEventHistoryRoutes(ctx, {
+        eventHistoryStore: deps.eventHistoryStore,
+        fetchImpl: deps.eventHistoryFetch,
+        githubApiBaseUrl: deps.eventHistoryGithubApiBaseUrl,
+        getGithubToken: deps.eventHistoryGetGithubToken,
+        nowMs: deps.nowMs,
+      })
+    ) {
+      return true;
+    }
   }
 
   // ── Phase 47 / Sprint 47.0.0 WP-A — Desktop Workbench Projects (`/api/workbench/projects*`) ──
