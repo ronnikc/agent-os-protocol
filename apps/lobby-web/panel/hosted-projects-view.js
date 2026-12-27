@@ -169,6 +169,19 @@ export function renderProjectsWorkspace(m) {
               const reviewable = o.status === 'in_review' && o.runtime_model && ev?.artifact_refs?.[0] === 'draft_' + o.attempt_id;
               const costBadge = o.estimated_cost_usd > 0 ? estimateUsd(o.estimated_cost_usd)
                 : o.billing_mode === 'included_plan' ? 'Included · $0' : o.billing_mode === 'metered_api' ? 'Metered · estimate required' : '$0';
+              const prov = ev?.verification_provenance;
+              const provenanceBadge = prov === 'aos_verified'
+                ? pill('AOS verified', 'p39-pill-ok')
+                : prov === 'ci_observed'
+                  ? pill('CI observed', 'p39-pill-ok')
+                  : prov === 'legacy_worker_reported'
+                    ? pill('Legacy worker report', 'p39-pill-warn')
+                    : ev?.verified_tests_passed
+                      ? pill('Unverified worker report', 'p39-pill-warn')
+                      : '';
+              const execModeBadge = o.execution_mode === 'isolated_worktree'
+                ? pill('Isolated worktree', 'p39-pill-info')
+                : pill('Draft proposal');
               return `
                 <article class="p39-card p47-outbox-card" data-operation-id="${esc(o.operation_id)}">
                   <div class="p39-hosted-banner">
@@ -176,6 +189,8 @@ export function renderProjectsWorkspace(m) {
                       <strong>${esc(o.work_unit_id)}</strong>
                       ${pill(interrupted ? 'Interrupted' : assigned ? 'Assigned' : o.status === 'active' ? 'Running' : o.status, statusTone(interrupted ? 'blocked' : o.status))}
                       ${pill(({ docs_text: 'Text', code_repo: 'Code', review: 'Review' })[o.deliverable_kind] || o.deliverable_kind)}
+                      ${execModeBadge}
+                      ${provenanceBadge}
                       ${o.local_only ? pill('Local Only Lock', 'p39-pill-info') : ''}
                     </div>
                     <span class="p43-thread-meta">rev ${esc(String(o.assignment_revision))} · ${esc(costBadge)}</span>
@@ -187,8 +202,9 @@ export function renderProjectsWorkspace(m) {
                     ${o.billing_mode === 'free_local' ? pill('Manual assignment') : assigned && canManage && !binding ? pill('Runtime unavailable') : ''}
                     ${o.requires_worktree ? pill(o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree required') : pill('No worktree (text/review)')}
                   </div>
+                  ${o.capability_reason ? `<p class="p39-note" data-testid="hosted-capability-reason">${esc(o.capability_reason)}</p>` : ''}
                   ${o.blocked_reason ? `<p class="p39-note">Blocked: <strong>${esc(o.blocked_reason)}</strong></p>` : ''}
-                  ${ev ? `<p class="p39-output">Evidence (${esc(String(ev.output_digest ?? '').slice(0, 12))}): ${esc(ev.summary)}${ev.verified_tests_passed ? ' · Tests verified' : ''}${ev.review_verdict ? ` · Review: ${esc(ev.review_verdict)}` : ''}</p>` : ''}
+                  ${ev ? `<p class="p39-output">Evidence (${esc(String(ev.output_digest ?? '').slice(0, 12))}): ${esc(ev.summary)}${ev.verified_tests_passed ? (prov === 'aos_verified' ? ' · AOS verified' : prov === 'ci_observed' ? ' · CI observed' : ' · Unverified worker report') : ''}${ev.review_verdict ? ` · Review: ${esc(ev.review_verdict)}` : ''}</p>` : ''}
                   ${interrupted ? '<p class="p39-note">Reconcile the outbox, then resume this assignment. No automatic retry.</p>' : ''}
                   ${enabled || (mayReview && activeProject.status === 'active') ? `<div class="p39-hosted-actions">
                     ${enabled && mayStart ? smBtn('project-start-draft', 'Start hosted draft', 'primary', operation) : ''}

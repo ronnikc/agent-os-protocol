@@ -57,7 +57,9 @@ import {
   assertNoSilentBillingSwitch,
   computeProjectApprovalTermsDigest,
   evaluateProjectCompletionReadiness,
+  hasAuthoritativeTestVerification,
   isHumanOnlyProjectCategory,
+  normalizeLegacyOutboxRecord,
   pathsOverlapPrefix,
   projectActivationBlock,
   projectReviewMismatch,
@@ -65,12 +67,15 @@ import {
   redactOutboxForBoard,
   validateProjectPlanDag,
   verifyProjectScopedDecisionReceipt,
+  type ProjectExecutionMode,
   type ProjectOutboxRecord,
   type ProjectPlanNode,
   type ProjectPlanSpec,
   type ProjectWorkUnitEvidence,
   type ProjectWorkUnitStatus,
+  type VerificationProvenance,
 } from './project-orchestration.js';
+import type { VerificationVerdict } from './task-verifiers.js';
 import { buildProjectDispatchContext, type ProjectContextItem } from './project-context.js';
 import type { ThreadWorkbenchManager, WorkbenchThread } from './thread-workbench.js';
 
@@ -293,7 +298,9 @@ export class DesktopProjectStore {
     this.outbox.clear();
     if (Array.isArray(parsed.outbox)) {
       for (const o of parsed.outbox) {
-        if (o && typeof o.operation_id === 'string') this.outbox.set(o.operation_id, structuredClone(o));
+        if (o && typeof o.operation_id === 'string') {
+          this.outbox.set(o.operation_id, normalizeLegacyOutboxRecord(o));
+        }
       }
     }
     this.requests.clear();
@@ -1588,7 +1595,7 @@ export class DesktopProjectStore {
       ].filter(Boolean).join('\n');
       const runId = `project-draft-${randomUUID()}`;
       const claimed: ProjectOutboxRecord = {
-        ...op, runtime_session_id: runId, runtime_model: profile.model, runtime_model_revision: profile.revision,
+        ...op, execution_mode: 'draft_proposal', runtime_session_id: runId, runtime_model: profile.model, runtime_model_revision: profile.revision,
         task_input_digest: this.draftTaskDigest(op, child.title),
         assignment_revision: op.assignment_revision + 1, lease_token: `dlease_${randomUUID()}`,
         updated_at: new Date().toISOString(),
@@ -1596,6 +1603,142 @@ export class DesktopProjectStore {
       this.outbox.set(operationId, claimed);
       this.persistNoLock();
       return { op: structuredClone(claimed), runId, revision: profile.revision, prompt };
+    });
+  }
+
+  /**
+   * Phase 48 / Sprint 48.0.2 — Claims an explicit `isolated_worktree` file-editing attempt on a
+   * dedicated Git worktree, fencing concurrent starts and enforcing local-only & budget caps.
+   */
+  claimWorktreeExecution(
+    workspaceDir: string,
+    projectId: string,
+    operationId: string,
+    expectedRevision: number,
+    manager: ThreadWorkbenchManager,
+    profile: { profileId: string; modelId: string; localOnlyCapable: boolean; estimatedCostUsd?: number },
+  ): { op: ProjectOutboxRecord; runId: string; worktreePath: string } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const project = this.projects.get(projectId);
+      const op = this.outbox.get(operationId);
+      if (!project || !op || project.lobby_id !== canonicalWorkspaceLobbyId(workspaceDir)
+          || op.project_id !== projectId || op.lobby_id !== project.lobby_id) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', 'Assignment not found in this project.', 404);
+      }
+      if (!op.requires_worktree || !op.worktree_path) {
+        throw new DesktopProjectError('WORKTREE_REQUIRED', 'Isolated worktree execution requires a provisioned dedicated Git worktree.', 409);
+      }
+      if (op.assignment_revision !== expectedRevision || op.runtime_session_id || op.status !== 'active'
+          || op.blocked_by_request_id || op.blocked_reason) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Refresh the board and select an available worktree assignment.', 409);
+      }
+      const siblings = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === project.lobby_id);
+      const reason = projectActivationBlock(project, op, siblings);
+      if (reason) throw new DesktopProjectError('WORK_UNIT_BLOCKED', reason, 409);
+      if (op.local_only && !profile.localOnlyCapable) {
+        throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', 'Local-only work unit refuses cloud/non-local editing runtime.', 403);
+      }
+      const requestedCost = Number(profile.estimatedCostUsd ?? 0);
+      if (requestedCost > Math.max(0, Number(op.estimated_cost_usd ?? 0))) {
+        throw new DesktopProjectError(
+          'SPEND_CAP_EXCEEDED',
+          `Editing profile estimated cost $${requestedCost.toFixed(4)} exceeds approved unit cap $${Number(op.estimated_cost_usd ?? 0).toFixed(4)}.`,
+          403,
+        );
+      }
+      const child = manager.getThread(op.child_thread_id);
+      if (!child || child.projectId !== projectId || child.linkedTaskId !== op.task_id
+          || canonicalWorkspaceLobbyId(child.projectDir) !== project.lobby_id || child.archived
+          || child.workspaceMode !== 'dedicated' || child.worktreePath !== op.worktree_path) {
+        throw new DesktopProjectError('PROJECT_THREAD_MISMATCH', 'Check the assigned dedicated worktree child thread.', 409);
+      }
+      const runId = `project-worktree-${randomUUID()}`;
+      const claimed: ProjectOutboxRecord = {
+        ...op,
+        execution_mode: 'isolated_worktree',
+        runtime_session_id: runId,
+        runtime_model: profile.modelId,
+        runtime_model_revision: profile.profileId,
+        assignment_revision: op.assignment_revision + 1,
+        lease_token: `wlease_${randomUUID()}`,
+        last_error: null,
+        updated_at: new Date().toISOString(),
+      };
+      this.outbox.set(operationId, claimed);
+      this.persistNoLock();
+      return { op: structuredClone(claimed), runId, worktreePath: op.worktree_path };
+    });
+  }
+
+  /**
+   * Records an independent AOS `task-verifiers.ts` result (`provenance: 'aos_verified'`) against
+   * the exact `tested_tree_sha256` for an isolated worktree execution attempt.
+   */
+  recordAosWorktreeVerification(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      leaseToken: string;
+      runId: string;
+      passed: boolean;
+      testedTreeSha256: string;
+      verdicts: VerificationVerdict[];
+      summary: string;
+      commitSha?: string;
+    },
+  ): { outbox: ProjectOutboxRecord } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      const cur = this.outbox.get(input.operationId);
+      if (!project || !cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision || cur.lease_token !== input.leaseToken) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Stale worktree execution attempt rejected (fenced).', 409);
+      }
+      if (project.status !== 'active') {
+        throw new DesktopProjectError('PROJECT_NOT_ACTIVE', 'Resume the project before recording verification.', 409);
+      }
+      const now = new Date().toISOString();
+      const ev: ProjectWorkUnitEvidence = {
+        result_id: input.runId,
+        summary: input.summary.slice(0, 1000),
+        output_digest: input.testedTreeSha256,
+        verified_tests_passed: input.passed,
+        verification_provenance: 'aos_verified',
+        tested_tree_sha256: input.testedTreeSha256,
+        verification_verdicts: structuredClone(input.verdicts),
+        test_command: input.verdicts.map((v) => v.verifierId).join(', '),
+        commit_sha: input.commitSha ?? cur.evidence?.commit_sha,
+        pr_url: cur.pr_url ?? cur.evidence?.pr_url,
+        reported_at: now,
+      };
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        execution_mode: 'isolated_worktree',
+        tested_tree_sha256: input.testedTreeSha256,
+        status: input.passed ? 'in_review' : 'failed',
+        evidence: ev,
+        seen_result_ids: [...cur.seen_result_ids, input.runId].slice(-1000),
+        last_error: input.passed ? null : input.summary.slice(0, 500),
+        updated_at: now,
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.persistNoLock();
+      try {
+        threadManager.appendMessage(
+          project.root_thread_id,
+          'assistant',
+          `[AOS VERIFIER · ${updated.work_unit_id} · ${input.passed ? 'aos_verified:PASS' : 'aos_verified:FAIL'}] ${ev.summary} (tree=${input.testedTreeSha256.slice(0, 12)})`,
+        );
+      } catch { /* root thread optional */ }
+      return { outbox: structuredClone(updated) };
     });
   }
 
@@ -1860,16 +2003,33 @@ export class DesktopProjectStore {
         if (cur.deliverable_kind === 'code_repo' && (input.verifiedTestsPassed ?? prior?.verified_tests_passed) !== true) {
           throw new DesktopProjectError('VERIFIED_TESTS_REQUIRED', 'verifiedTestsPassed=true required for code_repo unit.', 409);
         }
+        if (cur.execution_mode === 'isolated_worktree' && !hasAuthoritativeTestVerification(prior, cur.tested_tree_sha256)) {
+          throw new DesktopProjectError(
+            'VERIFICATION_REQUIRED',
+            'Caller-reported verified_tests_passed is recorded as worker_reported only; independent AOS verification is required for isolated_worktree completion.',
+            409,
+          );
+        }
         if (cur.reviewer_agent_id && (input.reviewVerdict) !== 'approved') {
           nextStatus = 'in_review';
         }
       }
       const now = new Date().toISOString();
+      // Caller-supplied booleans are strictly tagged `worker_reported` and NEVER promoted to `aos_verified`.
+      const provenance: VerificationProvenance | null =
+        input.verifiedTestsPassed !== undefined
+          ? (prior?.verification_provenance === 'aos_verified' || prior?.verification_provenance === 'ci_observed'
+              ? prior.verification_provenance
+              : 'worker_reported')
+          : (prior?.verification_provenance ?? null);
       const ev: ProjectWorkUnitEvidence = {
         result_id: rid,
         summary: String(input.summary ?? prior?.summary ?? '').slice(0, 1000),
         output_digest: String(input.outputDigest ?? prior?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
         verified_tests_passed: input.verifiedTestsPassed ?? prior?.verified_tests_passed,
+        verification_provenance: provenance,
+        tested_tree_sha256: prior?.tested_tree_sha256 ?? cur.tested_tree_sha256 ?? null,
+        verification_verdicts: prior?.verification_verdicts,
         test_command: input.testCommand ?? prior?.test_command,
         commit_sha: input.commitSha ?? prior?.commit_sha,
         pr_url: input.prUrl ?? prior?.pr_url,

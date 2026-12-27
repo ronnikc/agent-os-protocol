@@ -20,7 +20,9 @@ import type { IncomingMessage } from 'node:http';
 import {
   assertNoSecretMaterial,
   computeProjectApprovalTermsDigest,
+  describeHostedCodeUnitExecutors,
   evaluateProjectCompletionReadiness,
+  normalizeLegacyOutboxRecord,
   redactOutboxForBoard,
   resolveProjectEffectiveBoss,
   type DecisionReceipt,
@@ -149,7 +151,15 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       child_threads: childThreads,
       plan: plan ?? null,
       // C1: Never leak fencing lease_token on read-only board views!
-      outbox: outbox.map((o) => redactOutboxForBoard(o)),
+      outbox: outbox.map((o) => {
+        const norm = normalizeLegacyOutboxRecord(o);
+        const execInfo = describeHostedCodeUnitExecutors(norm);
+        return redactOutboxForBoard({
+          ...norm,
+          eligible_executors: execInfo.eligible_executors,
+          capability_reason: execInfo.capability_reason,
+        });
+      }),
       tasks,
       requests,
       completion_readiness: completionReadiness,

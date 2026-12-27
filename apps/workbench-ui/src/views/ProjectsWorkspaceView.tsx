@@ -68,6 +68,12 @@ export interface DesktopProjectBoard {
     status: string;
     assignment_revision: number;
     runtime_session_id?: string | null;
+    execution_mode?: 'draft_proposal' | 'isolated_worktree';
+    tested_tree_sha256?: string | null;
+    reviewed_selection_digest?: string | null;
+    pr_number?: number | null;
+    pr_url?: string | null;
+    delivery_record_id?: string | null;
     requires_worktree: boolean;
     worktree_branch?: string | null;
     continuation_boundary: string;
@@ -78,7 +84,15 @@ export interface DesktopProjectBoard {
     blocked_reason?: string | null;
     disposition?: string;
     requires_human_approval?: boolean;
-    evidence?: { artifact_refs?: string[]; summary: string; output_digest: string; verified_tests_passed?: boolean; review_verdict?: string } | null;
+    evidence?: {
+      artifact_refs?: string[];
+      summary: string;
+      output_digest: string;
+      verified_tests_passed?: boolean;
+      verification_provenance?: 'aos_verified' | 'ci_observed' | 'worker_reported' | 'legacy_worker_reported' | null;
+      tested_tree_sha256?: string | null;
+      review_verdict?: string;
+    } | null;
   }>;
   requests: Array<{
     request_id: string;
@@ -1100,6 +1114,17 @@ export function ProjectsWorkspaceView({
                       .find((child) => child.threadId === o.child_thread_id)?.messages
                       ?.find((msg) => o.evidence?.artifact_refs?.[0] === `thread:${o.child_thread_id}#${msg.id}`);
                     const reviewing = o.runtime_session_id?.startsWith('project-review-');
+                    const execModeLabel = o.execution_mode === 'isolated_worktree' ? 'Isolated worktree' : 'Draft proposal';
+                    const prov = o.evidence?.verification_provenance;
+                    const provenanceLabel = prov === 'aos_verified'
+                      ? 'AOS verified'
+                      : prov === 'ci_observed'
+                        ? 'CI observed'
+                        : prov === 'legacy_worker_reported'
+                          ? 'Legacy worker report'
+                          : o.evidence?.verified_tests_passed
+                            ? 'Unverified worker report'
+                            : null;
                     return (
                     <div key={o.operation_id} className="wb-panel border rounded-xl p-3 space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1107,6 +1132,19 @@ export function ProjectsWorkspaceView({
                         <div className="flex flex-wrap gap-1">
                           <span className="wb-badge">{o.status === 'active' ? (o.runtime_session_id ? 'Running' : 'Assigned') : o.status.replaceAll('_', ' ')}</span>
                           <span className="wb-badge">{o.deliverable_kind}</span>
+                          <span className="wb-badge" data-testid="desktop-outbox-mode-badge">{execModeLabel}</span>
+                          {provenanceLabel && (
+                            <span
+                              className="wb-badge"
+                              style={{
+                                borderColor: prov === 'aos_verified' || prov === 'ci_observed' ? 'var(--wb-success)' : 'var(--wb-warn)',
+                                color: prov === 'aos_verified' || prov === 'ci_observed' ? 'var(--wb-success)' : 'var(--wb-warn)',
+                              }}
+                              data-testid="desktop-outbox-provenance-badge"
+                            >
+                              {provenanceLabel}
+                            </span>
+                          )}
                           <span className="wb-badge">rev {o.assignment_revision}</span>
                         </div>
                       </div>
@@ -1121,6 +1159,40 @@ export function ProjectsWorkspaceView({
                         o.runtime_session_id ? <p role="status">{reviewing ? 'Independent review in progress' : 'Running locally'}</p> :
                           <div className="flex flex-wrap items-center gap-2">
                             <span>Awaiting start</span>
+                            {o.requires_worktree && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                className="wb-btn wb-btn-accent text-xs"
+                                data-testid="desktop-run-isolated-worktree-btn"
+                                onClick={async () => {
+                                  if (!board) return;
+                                  setBusy(true);
+                                  setLocalError(null);
+                                  try {
+                                    await fetchJson(
+                                      `/api/workbench/projects/${encodeURIComponent(board.project.project_id)}/outbox/${encodeURIComponent(o.operation_id)}/execute-worktree`,
+                                      {
+                                        method: 'POST',
+                                        body: JSON.stringify({
+                                          confirmed: true,
+                                          expected_assignment_revision: o.assignment_revision,
+                                          profile_id: o.provider_profile || 'local-worktree-profile',
+                                        }),
+                                      },
+                                    );
+                                    await loadBoard(board.project.project_id);
+                                    onStatus?.(`Isolated worktree run completed for ${o.work_unit_id}.`);
+                                  } catch (err) {
+                                    setLocalError(extractErrorMessage(err));
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Run in isolated worktree
+                              </button>
+                            )}
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleRun(o, 'start')}>Run local draft</button>
                           </div>
                       )}
