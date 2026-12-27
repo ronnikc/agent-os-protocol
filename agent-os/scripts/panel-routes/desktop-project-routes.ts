@@ -17,15 +17,20 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  ConsultError,
   DesktopProjectError,
   DesktopProjectStore,
   ProjectContextError,
   ProjectContextSearchIndex,
+  ToolManifestHygieneError,
   WorkerHandoffError,
   authorizeWorkerHandoff,
+  buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
+  recordConsultDecision,
   revokeWorkerHandoff,
+  selectTaskScopedToolManifest,
   buildProjectContextItem,
   detectStaleContextSnapshot,
   browseProjectContextCatalog,
@@ -33,6 +38,8 @@ import {
   projectContextWithdrawalIds,
   resolveProjectEffectiveBoss,
   type AuthorizedWorkerHandoffRecord,
+  type ConsultPreview,
+  type ConsultRecord,
   type DecisionReceipt,
   type ProjectContextItem,
   type ProjectContextSourceKind,
@@ -41,6 +48,8 @@ import {
   type ProjectPlanNode,
   type ProjectOutboxRecord,
   type SessionCapabilityDeclaration,
+  type ToolManifestEntry,
+  type ToolTaskCategory,
   type UnconfirmedExternalAction,
   type WorkerHandoffPreview,
   redactOutboxForBoard,
@@ -99,9 +108,11 @@ export interface DesktopProjectRouteDeps {
 const fallbackDesktopContextIndex = new ProjectContextSearchIndex();
 const fallbackDesktopForgeController = new ProjectForgeController();
 
-/** Server-side cache of computed Phase 49 handoff previews & revocable handoff records (bounded). */
+/** Server-side cache of computed Phase 49 handoff & consult previews (bounded). */
 const desktopHandoffPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: WorkerHandoffPreview }>();
 const desktopHandoffRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: AuthorizedWorkerHandoffRecord }>();
+const desktopConsultPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: ConsultPreview }>();
+const desktopConsultRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: ConsultRecord }>();
 
 function cacheHandoffPreview(workspace: string, projectId: string, operationId: string, preview: WorkerHandoffPreview): void {
   if (desktopHandoffPreviews.size >= 200) {
@@ -109,6 +120,14 @@ function cacheHandoffPreview(workspace: string, projectId: string, operationId: 
     if (oldest) desktopHandoffPreviews.delete(oldest);
   }
   desktopHandoffPreviews.set(preview.previewDigest, { workspace, projectId, operationId, preview });
+}
+
+function cacheConsultPreview(workspace: string, projectId: string, operationId: string, preview: ConsultPreview): void {
+  if (desktopConsultPreviews.size >= 200) {
+    const oldest = desktopConsultPreviews.keys().next().value;
+    if (oldest) desktopConsultPreviews.delete(oldest);
+  }
+  desktopConsultPreviews.set(preview.previewDigest, { workspace, projectId, operationId, preview });
 }
 
 function samePath(a: string, b: string): boolean {
@@ -130,7 +149,13 @@ function parseBoundedDesktopLimit(raw: string | null, def: number, max: number):
 }
 
 function sendProjectErr(ctx: PanelRouteContext, err: unknown): void {
-  if (err instanceof DesktopProjectError || err instanceof WorkbenchPublishError || err instanceof WorkerHandoffError) {
+  if (
+    err instanceof DesktopProjectError
+    || err instanceof WorkbenchPublishError
+    || err instanceof WorkerHandoffError
+    || err instanceof ConsultError
+    || err instanceof ToolManifestHygieneError
+  ) {
     ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, err.status);
     return;
   }
@@ -176,7 +201,7 @@ export async function handleDesktopProjectRoutes(
 ): Promise<boolean> {
   const { method, path, req, res, sendJson, parseBody } = ctx;
   const match = path.match(
-    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
+    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge|tool-manifest)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
   );
   if (!match) return false;
 
@@ -1258,6 +1283,138 @@ export async function handleDesktopProjectRoutes(
       const revoked = revokeWorkerHandoff(entry.record, String(body.reason ?? 'operator_revoked'));
       entry.record = revoked;
       sendJson(res, { ok: true, handoff: revoked });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.2 — Bounded Single-Hop Second-Opinion Consultation (`P08`) ──
+  if (projectId && sub === 'outbox' && subId && subAction === 'consult-preview' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.consult.preview')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      const targetRaw = (body.target && typeof body.target === 'object' ? body.target : {}) as Record<string, unknown>;
+      const rawExcerpts = Array.isArray(body.file_excerpts ?? body.fileExcerpts)
+        ? (body.file_excerpts ?? body.fileExcerpts) as Array<{ relativePath?: string; relative_path?: string; excerpt?: string }>
+        : [];
+      const preview = buildConsultPreview({
+        projectId,
+        operationId: op.operation_id,
+        workUnitId: op.work_unit_id,
+        localOnly: op.local_only === true,
+        sourceProviderId: String(body.source_provider_id ?? body.sourceProviderId ?? op.provider_profile ?? 'local-roster'),
+        sourceModel: typeof (body.source_model ?? body.sourceModel) === 'string'
+          ? String(body.source_model ?? body.sourceModel)
+          : (op.runtime_model ?? null),
+        target: {
+          providerId: String(targetRaw.providerId ?? targetRaw.provider_id ?? '').trim(),
+          model: String(targetRaw.model ?? '').trim(),
+          endpointLabel: typeof (targetRaw.endpointLabel ?? targetRaw.endpoint_label) === 'string'
+            ? String(targetRaw.endpointLabel ?? targetRaw.endpoint_label)
+            : undefined,
+          isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+        },
+        question: String(body.question ?? '').trim(),
+        diffExcerpt: typeof (body.diff_excerpt ?? body.diffExcerpt) === 'string'
+          ? String(body.diff_excerpt ?? body.diffExcerpt)
+          : null,
+        fileExcerpts: rawExcerpts.map((e) => ({
+          relativePath: String(e.relativePath ?? e.relative_path ?? ''),
+          excerpt: String(e.excerpt ?? ''),
+        })),
+        depth: body.depth !== undefined ? Number(body.depth) : 1,
+        parentConsultId: typeof (body.parent_consult_id ?? body.parentConsultId) === 'string'
+          ? String(body.parent_consult_id ?? body.parentConsultId)
+          : null,
+        maxCostUsd: body.max_cost_usd !== undefined || body.maxCostUsd !== undefined
+          ? Number(body.max_cost_usd ?? body.maxCostUsd)
+          : undefined,
+        estimatedCostUsd: Number(body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0),
+        originalAttemptId: op.attempt_id,
+        originalDiffDigest: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
+        originalReceiptDigests: op.delivery_record_id ? [op.delivery_record_id] : [],
+      });
+      cacheConsultPreview(activeWs, projectId, op.operation_id, preview);
+      sendJson(res, { ok: true, preview });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'consult-decide' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.consult.decide')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const digest = String(body.preview_digest ?? body.previewDigest ?? '').trim();
+      const cached = digest ? desktopConsultPreviews.get(digest) : undefined;
+      if (!cached || !samePath(cached.workspace, activeWs) || cached.projectId !== projectId || cached.operationId !== subId) {
+        throw new ConsultError(
+          409,
+          'CONSULT_PREVIEW_DRIFT',
+          'Consultation preview not found or scoped to another assignment. Render a fresh preview first.',
+        );
+      }
+      // Explicitly verify the outbox record exists and is NOT mutated by consult denial or advisory record
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      const record = recordConsultDecision(cached.preview, {
+        approved: body.approved === true,
+        previewDigest: digest,
+        decidedBy: actorId,
+        rawAdviceText: typeof (body.raw_advice_text ?? body.rawAdviceText) === 'string'
+          ? String(body.raw_advice_text ?? body.rawAdviceText)
+          : undefined,
+        actualCostUsd: body.actual_cost_usd !== undefined || body.actualCostUsd !== undefined
+          ? Number(body.actual_cost_usd ?? body.actualCostUsd)
+          : undefined,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      desktopConsultRecords.set(record.consultId, {
+        workspace: activeWs,
+        projectId,
+        operationId: subId,
+        record,
+      });
+      sendJson(res, { ok: true, consult: record }, record.status === 'completed' ? 201 : 200);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.2 — Task-Scoped Dynamic Tool-Manifest Hygiene (`P23`) ──
+  if (projectId && sub === 'tool-manifest' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.tool-manifest')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const project = deps.projectStore.getProject(activeWs, projectId);
+      if (!project) throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      const manifest = selectTaskScopedToolManifest({
+        runtimeProfile: String(body.runtime_profile ?? body.runtimeProfile ?? 'claude-cli'),
+        taskKind: String(body.task_kind ?? body.taskKind ?? 'code_repair'),
+        categories: Array.isArray(body.categories) ? (body.categories as ToolTaskCategory[]) : ['code_edit', 'verification'],
+        catalog: Array.isArray(body.catalog) ? (body.catalog as ToolManifestEntry[]) : [],
+        localOnly: body.local_only === true || body.localOnly === true,
+        maxNonGovernanceTools: typeof (body.max_non_governance_tools ?? body.maxNonGovernanceTools) === 'number'
+          ? Number(body.max_non_governance_tools ?? body.maxNonGovernanceTools)
+          : undefined,
+        explicitIncludeNames: Array.isArray(body.explicit_include_names ?? body.explicitIncludeNames)
+          ? (body.explicit_include_names ?? body.explicitIncludeNames).map(String)
+          : undefined,
+        denylistNames: Array.isArray(body.denylist_names ?? body.denylistNames)
+          ? (body.denylist_names ?? body.denylistNames).map(String)
+          : undefined,
+      });
+      sendJson(res, { ok: true, manifest });
     } catch (err) {
       sendProjectErr(ctx, err);
     }
