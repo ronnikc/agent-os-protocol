@@ -213,6 +213,7 @@ export function renderProjectsWorkspace(m) {
                     ${o.disposition === 'explicitly_skipped' ? pill('Skipped · no completion evidence') :
                       enabled && o.status === 'cancelled' && readiness.blocking_work_units?.includes(o.work_unit_id)
                         ? smBtn('project-skip-unit', 'Mark cancelled task as skipped', 'secondary', operation) : ''}
+                    ${enabled && !['completed', 'cancelled'].includes(o.status) ? smBtn('project-recovery-handoff', 'Recovery & Handoff', 'secondary', operation) : ''}
                     ${enabled && !['completed', 'cancelled'].includes(o.status) ? smBtn('project-cancel-unit', 'Cancel assignment', 'danger', operation) : ''}
                   </div>` : ''}
                 </article>
@@ -580,6 +581,49 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
     if (confirm(cancel ? 'Cancel this assignment? Charges already incurred may still apply.' : 'Resume this assignment? Starting a draft is a separate step.')) {
       await send('control', { action: cancel ? 'cancel' : 'resume' }, cancel ? 'Assignment cancelled.' : 'Assignment resumed. Check for pending approvals.');
     }
+    return;
+  }
+  if (action === 'project-recovery-handoff') {
+    const recRes = await request(base + '/recovery', m.session, AbortSignal.timeout(15000));
+    if (!current() || !recRes?.recovery) return;
+    const rec = recRes.recovery;
+    root.querySelector('dialog[data-project-dialog="recovery"]:not([open])')?.remove();
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('data-project-dialog', 'recovery');
+    dialog.setAttribute('aria-labelledby', 'p49-recovery-title');
+    const choicesHtml = (rec.choices || []).map((c) => `
+      <div class="p39-card">
+        <strong>${esc(c.label)}</strong>
+        <p class="p39-note">${esc(c.reason)}${c.blockedCode ? ` (${esc(c.blockedCode)})` : ''}</p>
+      </div>
+    `).join('');
+    dialog.innerHTML = `<div class="p43-dialog-form">
+      <h2 id="p49-recovery-title">Recovery &amp; Handoff · ${esc(op.work_unit_id)}</h2>
+      <p class="p39-note">Quota reset window: ${esc(rec.quotaWindow?.resetAt || `unavailable (${rec.quotaWindow?.freshness || 'unavailable'})`)}${rec.reconciliationRequired ? ' · External reconciliation required before handoff.' : ''}</p>
+      <div class="p47-outbox-grid">${choicesHtml}</div>
+      <div class="p39-hosted-actions">
+        <button type="button" class="p39-btn-secondary" data-preview-consult>Render Consult Dry-Run</button>
+        <button type="button" class="p39-btn-secondary" data-close-modal>Close</button>
+      </div>
+      <pre class="p39-output" data-recovery-output hidden></pre>
+    </div>`;
+    const outEl = dialog.querySelector('[data-recovery-output]');
+    dialog.querySelector('[data-preview-consult]')?.addEventListener('click', () => {
+      void request(base + '/consult-preview', m.session, AbortSignal.timeout(15000), {
+        question: 'Inspect failure modes for this work unit (advisory only).',
+        target: { providerId: 'local-ollama', model: 'qwen2.5-coder:7b', isLocalOnly: true },
+        estimated_cost_usd: 0,
+      }, 'POST').then((res) => {
+        if (outEl) {
+          outEl.hidden = false;
+          outEl.textContent = `Consult Preview (${String(res?.preview?.previewDigest || '').slice(0, 12)}): advisory_only=true · ${res?.preview?.totalOutboundBytes ?? 0} outbound bytes · excluded from Project facts & Forge.`;
+        }
+      }).catch(fail);
+    });
+    dialog.querySelector('[data-close-modal]')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => dialog.remove());
+    root.append(dialog);
+    dialog.showModal();
     return;
   }
   if (action !== 'project-review-draft') return;

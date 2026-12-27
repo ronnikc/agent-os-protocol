@@ -20,14 +20,18 @@ import {
   ConsultError,
   DesktopProjectError,
   DesktopProjectStore,
+  PluginInstallError,
   ProjectContextError,
   ProjectContextSearchIndex,
   ToolManifestHygieneError,
   WorkerHandoffError,
+  approvePluginHooksSeparately,
   authorizeWorkerHandoff,
   buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
+  installSignedPluginFromPreview,
+  previewSignedPluginInstall,
   recordConsultDecision,
   revokeWorkerHandoff,
   selectTaskScopedToolManifest,
@@ -41,6 +45,7 @@ import {
   type ConsultPreview,
   type ConsultRecord,
   type DecisionReceipt,
+  type InstalledSignedPluginRecord,
   type ProjectContextItem,
   type ProjectContextSourceKind,
   type ProjectContextTier,
@@ -48,6 +53,8 @@ import {
   type ProjectPlanNode,
   type ProjectOutboxRecord,
   type SessionCapabilityDeclaration,
+  type SignedMarketplaceManifest,
+  type SignedPluginInstallPreview,
   type ToolManifestEntry,
   type ToolTaskCategory,
   type UnconfirmedExternalAction,
@@ -59,6 +66,13 @@ import {
   type TaskVerifierContract,
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
+import {
+  ManagedSkillSyncError,
+  applyManagedSkillSync,
+  previewManagedSkillSync,
+  rollbackManagedSkillSync,
+  type ManagedSkillSyncEntry,
+} from '@agent-os/adapters';
 import {
   ForgeError,
   ProjectForgeController,
@@ -113,6 +127,16 @@ const desktopHandoffPreviews = new Map<string, { workspace: string; projectId: s
 const desktopHandoffRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: AuthorizedWorkerHandoffRecord }>();
 const desktopConsultPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: ConsultPreview }>();
 const desktopConsultRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: ConsultRecord }>();
+const desktopPluginPreviews = new Map<string, { workspace: string; projectId: string; preview: SignedPluginInstallPreview }>();
+const desktopInstalledPlugins = new Map<string, { workspace: string; projectId: string; record: InstalledSignedPluginRecord }>();
+
+function cachePluginPreview(workspace: string, projectId: string, preview: SignedPluginInstallPreview): void {
+  if (desktopPluginPreviews.size >= 200) {
+    const oldest = desktopPluginPreviews.keys().next().value;
+    if (oldest) desktopPluginPreviews.delete(oldest);
+  }
+  desktopPluginPreviews.set(preview.installPreviewDigest, { workspace, projectId, preview });
+}
 
 function cacheHandoffPreview(workspace: string, projectId: string, operationId: string, preview: WorkerHandoffPreview): void {
   if (desktopHandoffPreviews.size >= 200) {
@@ -155,6 +179,8 @@ function sendProjectErr(ctx: PanelRouteContext, err: unknown): void {
     || err instanceof WorkerHandoffError
     || err instanceof ConsultError
     || err instanceof ToolManifestHygieneError
+    || err instanceof ManagedSkillSyncError
+    || err instanceof PluginInstallError
   ) {
     ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, err.status);
     return;
@@ -201,7 +227,7 @@ export async function handleDesktopProjectRoutes(
 ): Promise<boolean> {
   const { method, path, req, res, sendJson, parseBody } = ctx;
   const match = path.match(
-    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge|tool-manifest)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
+    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge|tool-manifest|agents-sync-preview|agents-sync-apply|agents-sync-rollback|plugin-preview|plugin-install|plugin-hooks-approve)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
   );
   if (!match) return false;
 
@@ -1415,6 +1441,134 @@ export async function handleDesktopProjectRoutes(
           : undefined,
       });
       sendJson(res, { ok: true, manifest });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.3 — Reversible Managed AGENTS.md & Repo Skill Sync (`P02`) ──
+  if (projectId && (sub === 'agents-sync-preview' || sub === 'agents-sync-apply' || sub === 'agents-sync-rollback') && !subId && method === 'POST') {
+    if (!requirePairedOperator(`workbench.projects.${sub}`)) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const project = deps.projectStore.getProject(activeWs, projectId);
+      if (!project) throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      if (sub === 'agents-sync-rollback') {
+        const rolled = rollbackManagedSkillSync({
+          workspaceDir: activeWs,
+          backupId: String(body.backup_id ?? body.backupId ?? '').trim(),
+        });
+        sendJson(res, rolled);
+        return true;
+      }
+      const managedGuidelines = Array.isArray(body.managed_guidelines ?? body.managedGuidelines)
+        ? (body.managed_guidelines ?? body.managedGuidelines).map(String)
+        : [];
+      const skills = Array.isArray(body.skills) ? (body.skills as ManagedSkillSyncEntry[]) : [];
+      const agentsRelPath = typeof (body.agents_rel_path ?? body.agentsRelPath) === 'string'
+        ? String(body.agents_rel_path ?? body.agentsRelPath)
+        : undefined;
+      if (sub === 'agents-sync-preview') {
+        const preview = previewManagedSkillSync({ workspaceDir: activeWs, managedGuidelines, skills, agentsRelPath });
+        sendJson(res, { ok: true, preview });
+        return true;
+      }
+      const applied = applyManagedSkillSync({
+        workspaceDir: activeWs,
+        managedGuidelines,
+        skills,
+        agentsRelPath,
+        explicitApproval: body.confirmed === true || body.explicit_approval === true,
+        approvedPreviewDigest: String(body.preview_digest ?? body.previewDigest ?? '').trim(),
+        actor: actorId,
+      });
+      sendJson(res, applied, applied.idempotentNoOp ? 200 : 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.3 — Signed Plugin Install Preview & Separate Hook Approval (`P03`) ──
+  if (projectId && sub === 'plugin-preview' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.plugin.preview')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const project = deps.projectStore.getProject(activeWs, projectId);
+      if (!project) throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      const preview = previewSignedPluginInstall({
+        manifest: body.manifest as SignedMarketplaceManifest,
+        artifactContent: String(body.artifact_content ?? body.artifactContent ?? ''),
+        trustedPublisherKeys: body.trusted_publisher_keys && typeof body.trusted_publisher_keys === 'object'
+          ? (body.trusted_publisher_keys as Record<string, string>)
+          : undefined,
+        workspaceAllowedPermissions: Array.isArray(body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions)
+          ? (body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions).map(String)
+          : ['fs:read', 'verifier:run'],
+        workspaceBlockedPermissions: Array.isArray(body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions)
+          ? (body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions).map(String)
+          : [],
+        requirePinnedPublisher: body.require_pinned_publisher === true || body.requirePinnedPublisher === true,
+      });
+      cachePluginPreview(activeWs, projectId, preview);
+      sendJson(res, { ok: true, preview });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'plugin-install' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.plugin.install')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const digest = String(body.preview_digest ?? body.previewDigest ?? '').trim();
+      const cached = digest ? desktopPluginPreviews.get(digest) : undefined;
+      if (!cached || !samePath(cached.workspace, activeWs) || cached.projectId !== projectId) {
+        throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin install preview not found; run preview first.');
+      }
+      const installed = installSignedPluginFromPreview(cached.preview, {
+        confirmed: body.confirmed === true,
+        previewDigest: digest,
+        installedBy: actorId,
+        enableHooksOnInstall: body.enable_hooks_on_install === true || body.enableHooksOnInstall === true,
+      });
+      desktopInstalledPlugins.set(`${projectId}:${installed.packageId}`, {
+        workspace: activeWs,
+        projectId,
+        record: installed,
+      });
+      sendJson(res, { ok: true, plugin: installed }, 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'plugin-hooks-approve' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.plugin.hooks.approve')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const pkgId = String(body.package_id ?? body.packageId ?? '').trim();
+      const key = `${projectId}:${pkgId}`;
+      const entry = desktopInstalledPlugins.get(key);
+      if (!entry || !samePath(entry.workspace, activeWs)) {
+        throw new DesktopProjectError('PLUGIN_NOT_FOUND', `Installed plugin "${pkgId}" not found.`, 404);
+      }
+      const updated = approvePluginHooksSeparately(entry.record, {
+        confirmed: body.confirmed === true,
+        artifactSha256: String(body.artifact_sha256 ?? body.artifactSha256 ?? ''),
+        hooksDigest: String(body.hooks_digest ?? body.hooksDigest ?? ''),
+        hookIds: Array.isArray(body.hook_ids ?? body.hookIds) ? (body.hook_ids ?? body.hookIds).map(String) : [],
+        approvedBy: actorId,
+      });
+      entry.record = updated;
+      sendJson(res, { ok: true, plugin: updated });
     } catch (err) {
       sendProjectErr(ctx, err);
     }

@@ -19,11 +19,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
   ConsultError,
+  PluginInstallError,
   WorkerHandoffError,
   assertNoSecretMaterial,
   buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
+  previewSignedPluginInstall,
   computeProjectApprovalTermsDigest,
   describeHostedCodeUnitExecutors,
   evaluateProjectCompletionReadiness,
@@ -36,6 +38,7 @@ import {
   type LobbySession,
   type ProjectPlanNode,
   type SessionCapabilityDeclaration,
+  type SignedMarketplaceManifest,
   type UnconfirmedExternalAction,
 } from '@agent-os-protocol/protocol-core';
 import { ProjectStoreError, type LobbyStore } from '../store.js';
@@ -83,7 +86,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
     json({ error: err.message, code: err.code, ...err.details }, err.status);
     return;
   }
-  if (err instanceof ProjectStoreError || err instanceof WorkerHandoffError || err instanceof ConsultError) {
+  if (err instanceof ProjectStoreError || err instanceof WorkerHandoffError || err instanceof ConsultError || err instanceof PluginInstallError) {
     json({ error: err.message, code: err.code }, err.status);
     return;
   }
@@ -93,7 +96,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests|plugin-preview)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview))?)?$/,
   );
   if (!match) return false;
 
@@ -725,6 +728,33 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         hooks: deps.dispatchHooks,
       });
       json({ request: res.request, resumed_operation_id: res.resumedOperationId });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /plugin-preview (Phase 49 Sprint 49.0.3 P03 signed plugin install preview) ──
+  if (section === 'plugin-preview' && !itemId && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const preview = previewSignedPluginInstall({
+        manifest: body.manifest as SignedMarketplaceManifest,
+        artifactContent: String(body.artifact_content ?? body.artifactContent ?? ''),
+        trustedPublisherKeys: body.trusted_publisher_keys && typeof body.trusted_publisher_keys === 'object'
+          ? (body.trusted_publisher_keys as Record<string, string>)
+          : undefined,
+        workspaceAllowedPermissions: Array.isArray(body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions)
+          ? (body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions).map(String)
+          : ['fs:read', 'verifier:run'],
+        workspaceBlockedPermissions: Array.isArray(body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions)
+          ? (body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions).map(String)
+          : [],
+        requirePinnedPublisher: body.require_pinned_publisher === true || body.requirePinnedPublisher === true,
+      });
+      json({ ok: true, preview });
     } catch (err) {
       sendOrchErr(err, json);
     }
