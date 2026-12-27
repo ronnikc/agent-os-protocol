@@ -163,7 +163,10 @@ async function main(): Promise<void> {
       // Expected latest observed_at across seeded records:
       const expectedObservedAt = pendingRequestIso;
 
-      const desktopProjectsPath = join(desktopStateDir, 'desktop-projects.json');
+      mkdirSync(join(desktopStateDir, 'workbench'), { recursive: true });
+      mkdirSync(join(desktopStateDir, 'desktop-workspaces'), { recursive: true });
+      writeFileSync(join(desktopStateDir, 'desktop-workspaces', 'pause.json'), JSON.stringify({ paused: true }));
+      const desktopProjectsPath = join(desktopStateDir, 'workbench', 'desktop-projects.json');
       const manager = new ThreadWorkbenchManager({ stateFile: join(desktopStateDir, 'threads.json') });
       const projectStore = new DesktopProjectStore({ stateFile: desktopProjectsPath });
       const created = projectStore.createProject(
@@ -377,6 +380,9 @@ async function main(): Promise<void> {
         );
         const cliBody = JSON.parse(cliStdout) as { ok: boolean; summary: CanonicalDecisionSummary; tray: TrayDecisionPayload };
 
+        assert.equal(cliBody.summary.safety_controls.background_paused, true);
+        assert.equal(cliBody.summary.spend_and_quota.confirmed_spend_usd.freshness, 'estimated');
+        assert.equal(visitorBody.summary.spend_and_quota.confirmed_spend_usd.value, null);
         // Compare Desktop API, Hosted API, Tray payload, and CLI status --json
         for (const [label, s, tray] of [
           ['Desktop', desktopBody.summary, desktopBody.tray],

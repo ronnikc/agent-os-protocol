@@ -11,10 +11,11 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   DesktopProjectStore,
+  getDefaultOsUserDataDir,
+  WorkspaceRegistry,
   buildCanonicalDecisionSummary,
   formatCliStatusReport,
   formatTrayDecisionPayload,
@@ -35,8 +36,8 @@ interface DecisionTelemetrySnapshot {
 
 function parseArgs(argv: string[]) {
   let asJson = false;
-  let stateDir = process.env.AGENT_OS_STATE_DIR?.trim() || join(homedir(), '.agent-os');
-  let workspaceDir = process.cwd();
+  let stateDir = process.env.AGENT_OS_STATE_DIR?.trim() || process.env.AGENT_OS_USER_DATA_DIR?.trim() || getDefaultOsUserDataDir();
+  let workspaceDir = process.env.AGENT_OS_ACTIVE_WORKSPACE_DIR?.trim();
   let nowMs: number | undefined;
   let stalledThresholdMs: number | undefined;
 
@@ -60,7 +61,8 @@ function parseArgs(argv: string[]) {
       process.exit(0);
     }
   }
-  return { asJson, stateDir: resolve(stateDir), workspaceDir: resolve(workspaceDir), nowMs, stalledThresholdMs };
+  const active = new WorkspaceRegistry(join(stateDir, 'workspaces.json')).getActive();
+  return { asJson, stateDir: resolve(stateDir), workspaceDir: resolve(workspaceDir || active?.path || process.cwd()), nowMs, stalledThresholdMs };
 }
 
 function readOptionalTelemetry(stateDir: string): DecisionTelemetrySnapshot {
@@ -76,7 +78,9 @@ function readOptionalTelemetry(stateDir: string): DecisionTelemetrySnapshot {
 
 function main(): void {
   const opts = parseArgs(process.argv.slice(2));
-  const projectsFile = join(opts.stateDir, 'desktop-projects.json');
+  const nested = join(opts.stateDir, 'workbench', 'desktop-projects.json');
+  const projectsFile = existsSync(nested) ? nested : join(opts.stateDir, 'desktop-projects.json');
+  const pauseFile = join(opts.stateDir, 'desktop-workspaces', 'pause.json');
   const telemetry = readOptionalTelemetry(opts.stateDir);
   const store = existsSync(projectsFile) ? new DesktopProjectStore({ stateFile: projectsFile }) : null;
   const projectInputs = store?.getWorkspaceDecisionInputs(opts.workspaceDir);
@@ -109,14 +113,14 @@ function main(): void {
     title: `${op.work_unit_id} (${op.assignee_agent_id})`,
     project_id: op.project_id,
     operation_id: op.operation_id,
-    execution_mode: op.execution_mode || (op.requires_worktree ? 'isolated_worktree' : 'draft_proposal'),
+    execution_mode: op.execution_mode || 'draft_proposal',
     status: op.status,
     last_confirmed_event: op.evidence?.summary
-      ? `Verified: ${op.evidence.summary}`
+      ? `Report: ${op.evidence.summary}`
       : op.workbench_publish_op_id
         ? 'Draft PR publish intent recorded'
         : op.runtime_session_id
-          ? `Running in ${op.execution_mode || 'isolated_worktree'}`
+          ? `Running in ${op.execution_mode || 'draft_proposal'}`
           : `Assigned (${op.status})`,
     last_confirmed_at: op.evidence?.reported_at || op.updated_at || op.created_at,
     last_heartbeat_at: op.updated_at || null,
@@ -132,13 +136,13 @@ function main(): void {
   }));
 
   const confirmedSpendUsd: TaggedMetricInput<number> = telemetry.confirmedSpendUsd ?? {
-    value: projectInputs?.confirmedSpendUsd ?? 0,
-    freshness: 'reported',
+    value: projectInputs?.latestSpendObservedAt ? projectInputs.confirmedSpendUsd : null,
+    freshness: 'estimated',
     source: 'desktop-project-store',
     observed_at: projectInputs?.latestSpendObservedAt ?? null,
   };
   const reservedSpendUsd: TaggedMetricInput<number> = telemetry.reservedSpendUsd ?? {
-    value: projectInputs?.reservedSpendUsd ?? 0,
+    value: projectInputs?.latestSpendObservedAt ? projectInputs.reservedSpendUsd : null,
     freshness: 'estimated',
     source: 'desktop-project-store',
     observed_at: projectInputs?.latestSpendObservedAt ?? null,
@@ -147,7 +151,9 @@ function main(): void {
   const summary = buildCanonicalDecisionSummary({
     surface: 'cli',
     nowMs: opts.nowMs ?? Date.now(),
-    backgroundPaused: telemetry.backgroundPaused ?? false,
+    backgroundPaused: existsSync(pauseFile)
+      ? JSON.parse(readFileSync(pauseFile, 'utf8')).paused === true
+      : telemetry.backgroundPaused ?? false,
     walletMode: 'browse_only_zero',
     walletAutomaticSpendUsd: 0,
     pendingDecisions,

@@ -673,8 +673,8 @@ async function main(): Promise<void> {
       assert.equal(replay.body.deduplicated, true);
       assert.deepEqual(replay.body.promoted_operation_ids, []);
       assert.ok(
-        approved.body.promoted_operation_ids.includes(opDependentId),
-        'Completing upstream unit & releasing src/auth.ts lease must promote dependent unit-code-2',
+        !approved.body.promoted_operation_ids.includes(opDependentId),
+        'Manual review of a worker report must not start dependent code automatically',
       );
     });
 

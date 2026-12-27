@@ -165,6 +165,13 @@ export function validateProjectDispatchBilling(node: ProjectPlanNode): string | 
   return null;
 }
 
+// Manual reports remain available for compatibility. Automated progression
+// from repository changes requires an independently checked artifact.
+export function canAdvanceProjectDependency(rec: ProjectOutboxRecord | undefined): boolean {
+  return rec?.status === 'completed' && !rec.reconciliation_required
+    && (rec.deliverable_kind !== 'code_repo' || hasAuthoritativeTestVerification(rec.evidence, rec.tested_tree_sha256));
+}
+
 /** Apply the same scheduler constraints on manual resume and approval as on initial dispatch. */
 export function projectActivationBlock(
   project: ProjectRecord,
@@ -174,7 +181,7 @@ export function projectActivationBlock(
   if (project.status !== 'active') return 'project_not_active';
   if (!project.selected_roster_ids.includes(unit.assignee_agent_id)
       || (unit.reviewer_agent_id && !project.selected_roster_ids.includes(unit.reviewer_agent_id))) return 'agent_not_in_roster';
-  if (!unit.depends_on.every((id) => siblings.some((s) => s.work_unit_id === id && s.status === 'completed'))) {
+  if (!unit.depends_on.every((id) => siblings.some((s) => s.work_unit_id === id && canAdvanceProjectDependency(s)))) {
     return 'waiting_on_dependencies';
   }
   const active = siblings.filter((s) => s.operation_id !== unit.operation_id && (s.status === 'active' || s.status === 'in_review'));
@@ -260,6 +267,9 @@ export interface ProjectOutboxRecord {
   reviewed_selection_digest?: string | null;
   /** Durable Workbench publication coordinator operation ID (single-PR idempotency fence). */
   workbench_publish_op_id?: string | null;
+  publish_terms_digest?: string | null;
+  publish_receipt_digest?: string | null;
+  publish_target_repo?: string | null;
   /** Published GitHub Draft PR number & URL linked back to this outbox attempt. */
   pr_number?: number | null;
   pr_url?: string | null;
@@ -709,6 +719,8 @@ export function evaluateProjectCompletionReadiness(input: {
     }
     const reviewer = node?.reviewer_agent_id ?? rec.reviewer_agent_id;
     if ((node && node.deliverable_kind !== rec.deliverable_kind)
+        || rec.reconciliation_required
+        || (rec.execution_mode === 'isolated_worktree' && !hasAuthoritativeTestVerification(rec.evidence, rec.tested_tree_sha256))
         || (rec.deliverable_kind === 'code_repo' && rec.evidence.verified_tests_passed !== true)
         || rec.evidence.pr_state === 'drift_detected'
         || (rec.evidence.ci_status && rec.evidence.ci_status !== 'passed')
@@ -782,8 +794,7 @@ export function normalizeLegacyOutboxRecord(rec: ProjectOutboxRecord): ProjectOu
     clone.execution_mode = 'draft_proposal';
   }
   if (clone.evidence && clone.evidence.verified_tests_passed === true && !clone.evidence.verification_provenance) {
-    const hasVerdicts = Array.isArray(clone.evidence.verification_verdicts) && clone.evidence.verification_verdicts.length > 0;
-    clone.evidence.verification_provenance = hasVerdicts ? 'aos_verified' : 'legacy_worker_reported';
+    clone.evidence.verification_provenance = 'legacy_worker_reported';
   }
   return clone;
 }
@@ -801,12 +812,12 @@ export function hasAuthoritativeTestVerification(
   if (evidence.verification_provenance !== 'aos_verified' && evidence.verification_provenance !== 'ci_observed') {
     return false;
   }
-  if (expectedTreeSha256) {
-    if (!evidence.tested_tree_sha256 || evidence.tested_tree_sha256 !== expectedTreeSha256) {
-      return false;
-    }
-  }
-  return true;
+  if (!expectedTreeSha256 || !/^[a-f0-9]{64}$/.test(expectedTreeSha256)
+      || evidence.tested_tree_sha256 !== expectedTreeSha256 || evidence.output_digest !== expectedTreeSha256) return false;
+  const verdicts = evidence.verification_verdicts;
+  return Array.isArray(verdicts) && verdicts.some(v => v?.required === true)
+    && verdicts.every(v => v?.artifactSha256 === expectedTreeSha256
+      && (v.required === false || v.passed === true) && Boolean(v.verdictId && v.verifierId));
 }
 
 /**
@@ -824,8 +835,8 @@ export function describeHostedCodeUnitExecutors(
           executor_id: 'desktop-isolated-worktree',
           kind: 'desktop_worktree_cli',
           capabilities: ['isolated_worktree', 'file_edit', 'aos_verifier', 'workbench_review'],
-          eligible: true,
-          reason: 'Desktop Workbench on a local repository checkout can execute file edits in an isolated Git worktree and run independent AOS verifiers.',
+          eligible: false,
+          reason: 'A local checkout with an approved editing profile is required. No paired Desktop worker has been confirmed.',
         },
         {
           executor_id: `hosted-text:${op.assignee_agent_id}`,

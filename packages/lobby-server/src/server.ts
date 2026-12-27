@@ -6497,11 +6497,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
     // Phase 48 / Sprint 48.0.1 — Hosted Revision-Pinned Event History, Offline #827 Replay & Auth-Guarded PR Check
     if (path.startsWith('/api/v1/agent-lobby/event-history/')) {
-      const targetLobbyId = url.searchParams.get('lobby_id') || url.searchParams.get('lobbyId') || '';
-      const eventAuthIdentity =
-        verifiedDiscoveryIdentity ??
-        (isVerifiedPlatformAdminReq ? (verifiedAdminIdentity ?? (platformAdminSession.ok ? platformAdminSession.principal.canonicalDid : 'platform-admin')) : null) ??
-        (targetLobbyId ? sessionIdentity(targetLobbyId) : null);
+      const targetLobbyId = (url.searchParams.get('lobby_id') || url.searchParams.get('lobbyId') || '').trim();
+      const eventAuthIdentity = targetLobbyId ? sessionIdentity(targetLobbyId) : null;
+      const eventLobby = eventAuthIdentity ? await store.getLobby(targetLobbyId) : undefined;
+      const eventActor = eventLobby ? await resolveLiveLobbyActor({
+        store, scopedLobby: eventLobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager,
+      }, eventLobby) : null;
       if (
         await handleEventHistoryRoutes({
           path,
@@ -6509,6 +6510,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           req,
           store,
           authenticatedIdentity: eventAuthIdentity,
+          authorizedLobbyId: eventActor?.isMember || eventActor?.isManager ? targetLobbyId : null,
           readBody,
           json,
           fetchImpl: options.eventHistoryFetch,

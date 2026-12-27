@@ -422,6 +422,12 @@ export function migrateProfileCopyBeforeMutate(opts: {
       workAdmission: 'closed', walletState: 'locked', newGrants: 'none', originalUntouched, snapshotDir,
     };
   }
+  if (!reconcileRestoredProfileOutbox(stagingDir).ok) {
+    return {
+      ok: false, status: 'failed', message: 'Project evidence is unreadable. The upgrade copy remains inactive.',
+      workAdmission: 'closed', walletState: 'locked', newGrants: 'none', originalUntouched, snapshotDir,
+    };
+  }
   renameSync(stagingDir, targetAbs);
 
   return {
@@ -501,6 +507,9 @@ export function restoreProfileSnapshot(opts: {
   if (computeFileChecksums(stage).manifestSha256 !== manifest.manifestSha256 || existsSync(restoreAbs)) {
     return failure('Recovery copy verification failed. The copy is inactive.');
   }
+  if (!reconcileRestoredProfileOutbox(stage).ok) {
+    return failure('Project evidence is unreadable. The recovery copy remains inactive.');
+  }
   renameSync(stage, restoreAbs);
   const restoredFiles = files.length;
 
@@ -528,8 +537,8 @@ export function restoreProfileSnapshot(opts: {
 export function reconcileRestoredProfileOutbox(profileDir: string): RestoredProfileReconciliationResult {
   const absDir = resolve(profileDir);
   const candidates = [
-    join(absDir, 'desktop-projects.json'),
     join(absDir, 'workbench', 'desktop-projects.json'),
+    join(absDir, 'desktop-projects.json'),
   ];
   const projectsPath = candidates.find((p) => existsSync(p));
   const externalActionRollbackNote =
@@ -548,9 +557,10 @@ export function reconcileRestoredProfileOutbox(profileDir: string): RestoredProf
   }
 
   const parsed = safeReadJson(projectsPath);
-  if (!parsed || !Array.isArray(parsed.outbox)) {
+  if (!parsed || (parsed.outbox !== undefined && (!Array.isArray(parsed.outbox)
+      || parsed.outbox.some(o => !o || typeof o.operation_id !== 'string')))) {
     return {
-      ok: true,
+      ok: false,
       profileDir: absDir,
       projectsFileFound: true,
       normalizedCount: 0,
@@ -564,7 +574,7 @@ export function reconcileRestoredProfileOutbox(profileDir: string): RestoredProf
   let legacyVerifiedCount = 0;
   const reconciliationRequiredIds: string[] = [];
 
-  const updatedOutbox = (parsed.outbox as ProjectOutboxRecord[]).map((raw) => {
+  const updatedOutbox = ((parsed.outbox ?? []) as ProjectOutboxRecord[]).map((raw) => {
     const normalized = normalizeLegacyOutboxRecord(raw);
     normalizedCount++;
     if (normalized.evidence?.verification_provenance === 'legacy_worker_reported') {
@@ -586,12 +596,11 @@ export function reconcileRestoredProfileOutbox(profileDir: string): RestoredProf
   });
 
   const tmpPath = `${projectsPath}.reconcile.tmp`;
-  writeFileSync(
-    tmpPath,
-    JSON.stringify({ ...parsed, outbox: updatedOutbox }, null, 2),
-    'utf8',
-  );
-  renameSync(tmpPath, projectsPath);
+  if (normalizedCount && JSON.stringify(parsed.outbox) !== JSON.stringify(updatedOutbox)) {
+    writeFileSync(tmpPath, JSON.stringify({ ...parsed, outbox: updatedOutbox }, null, 2),
+      { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameSync(tmpPath, projectsPath);
+  }
 
   return {
     ok: true,

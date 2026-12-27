@@ -158,7 +158,7 @@ class FakeGitHub {
       this.listCalls += 1;
       if (this.onList?.(req, res)) return;
       const head = (u.searchParams.get('head') ?? '').replace(/^acme:/, '');
-      json(200, this.prsFor(head).map((p) => ({ html_url: `https://github.com/acme/app/pull/${p.number}`, number: p.number, head: { sha: p.headSha, ref: p.head } })));
+      json(200, this.prsFor(head).map((p) => ({ html_url: `https://github.com/acme/app/pull/${p.number}`, number: p.number, state: 'open', draft: false, head: { sha: p.headSha, ref: p.head, repo: { full_name: 'acme/app' } }, base: { ref: p.base } })));
       return;
     }
     if (req.method === 'POST') {

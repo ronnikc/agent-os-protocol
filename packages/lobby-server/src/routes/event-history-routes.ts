@@ -31,6 +31,7 @@ export interface HostedEventHistoryRouteContext {
   req: IncomingMessage;
   store: LobbyStore;
   authenticatedIdentity: string | null;
+  authorizedLobbyId?: string | null;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
   fetchImpl?: typeof fetch;
@@ -48,6 +49,9 @@ function checkHostedPrRateLimit(
   actorKey: string,
   now: number,
 ): { allowed: boolean; retryAfterSec: number } {
+  for (const [key, times] of rateMap) {
+    if (!times.length || now - times[times.length - 1]! >= RATE_WINDOW_MS) rateMap.delete(key);
+  }
   const prev = (rateMap.get(actorKey) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
   if (prev.length >= MAX_HOSTED_PR_CHECKS_PER_MINUTE) {
     const oldest = prev[0]!;
@@ -74,9 +78,9 @@ export async function handleEventHistoryRoutes(ctx: HostedEventHistoryRouteConte
   }
 
   if (path === '/api/v1/agent-lobby/event-history/observations' && req.method === 'GET') {
-    const lobbyId = (url.searchParams.get('lobby_id') || 'global').trim();
+    const lobbyId = ctx.authorizedLobbyId;
     const subjectId = url.searchParams.get('subject_id')?.trim() || undefined;
-    if (!authenticatedIdentity && lobbyId !== 'public-demo') {
+    if (!authenticatedIdentity) {
       json(
         {
           ok: false,
@@ -85,6 +89,10 @@ export async function handleEventHistoryRoutes(ctx: HostedEventHistoryRouteConte
         },
         401,
       );
+      return true;
+    }
+    if (!lobbyId) {
+      json({ ok: false, code: 'LOBBY_MEMBERSHIP_REQUIRED', error: 'Active lobby membership required.' }, 403);
       return true;
     }
     const observations = await store.listEventObservations(lobbyId, subjectId);
@@ -136,7 +144,11 @@ export async function handleEventHistoryRoutes(ctx: HostedEventHistoryRouteConte
       json({ ok: false, code: valid.code, error: valid.error }, 400);
       return true;
     }
-    const lobbyId = String(body.lobby_id ?? body.lobbyId ?? 'global').trim() || 'global';
+    const lobbyId = ctx.authorizedLobbyId;
+    if (!lobbyId || [body.lobby_id, body.lobbyId].some(id => id !== undefined && id !== lobbyId)) {
+      json({ ok: false, code: 'LOBBY_MEMBERSHIP_REQUIRED', error: 'Select your active lobby before requesting a check.' }, 403);
+      return true;
+    }
     const result = await checkPublicGitHubPr({
       prUrl: valid.canonicalUrl,
       fetchImpl: ctx.fetchImpl,

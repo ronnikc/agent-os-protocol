@@ -192,6 +192,7 @@ export interface WorkbenchPrRecord {
 }
 
 export interface WorkbenchPrTarget {
+  draft?: boolean;
   /** Validated git remote name the branch was pushed to. */
   destination: string;
   /** `git remote get-url <destination>` at publish time. */
@@ -228,6 +229,7 @@ export type PublishOperationStage = 'pending' | 'committed' | 'pushed' | 'comple
 export type PublishPrStatus = 'not_started' | 'manual_required' | 'created' | 'reconciled';
 
 export interface PublishOperationRecord {
+  draft?: boolean;
   operationId: string;
   threadId: string;
   planId: string;
@@ -1011,6 +1013,16 @@ export class WorkbenchPublicationCoordinator {
     return plan;
   }
 
+  /** Only the coordinator can supply the immutable selection behind a project review. */
+  async projectSelection(threadId: string, planId: string, worktreePath: string): Promise<SelectionPlan> {
+    const plan = this.requirePlan(threadId, planId);
+    if (realpathSync(plan.worktreePath) !== realpathSync(worktreePath)) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.TREE_OID_MISMATCH, 'Selection belongs to another worktree.');
+    }
+    await this.assertPlanMatchesLiveWorktree(plan);
+    return structuredClone(plan);
+  }
+
   private async assertPlanMatchesLiveWorktree(plan: SelectionPlan): Promise<void> {
     const currentHead = (await runGit(plan.worktreePath, ['rev-parse', 'HEAD'])).trim();
     if (currentHead !== plan.expectedHead) {
@@ -1212,6 +1224,7 @@ export class WorkbenchPublicationCoordinator {
     if (existing) {
       if (
         existing.termsDigest !== termsDigest
+        || Boolean(existing.draft) !== Boolean(input.draft)
         || existing.treeOid !== input.treeOid
         || existing.planId !== input.planId
         || existing.threadId !== input.threadId
@@ -1597,6 +1610,7 @@ export class WorkbenchPublicationCoordinator {
       remoteUrl,
       receipt,
       existing: op,
+      draft: op.draft,
       prProvider: input.prProvider ?? this.options.prProvider,
     });
     this.inflight.set(op.operationId, pipeline);
@@ -1716,6 +1730,7 @@ export class WorkbenchPublicationCoordinator {
     const opSuffix = createHash('sha256').update(ctx.operationId, 'utf8').digest('hex').slice(0, 12);
     const now = new Date().toISOString();
     const op: PublishOperationRecord = ctx.existing ?? {
+      draft: ctx.draft,
       operationId: ctx.operationId,
       threadId: plan.threadId,
       planId: plan.planId,
@@ -1801,7 +1816,7 @@ export class WorkbenchPublicationCoordinator {
         this.checkpoint(op);
         return op;
       }
-      const found = await provider.findExistingPr(target);
+      const found = await provider.findExistingPr({ ...target, draft: ctx.draft });
       if (found) {
         op.prUrl = found.prUrl;
         op.prNumber = found.prNumber;

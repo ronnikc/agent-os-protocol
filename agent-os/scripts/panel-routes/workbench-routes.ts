@@ -107,6 +107,7 @@ import {
 import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+import { paused as desktopPaused } from './desktop-execution.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 
@@ -755,6 +756,7 @@ export async function handleWorkbenchRoutes(
     || path.startsWith('/api/workbench/workflows/')
     || path === '/api/workbench/projects'
     || path.startsWith('/api/workbench/projects/')
+    || path === '/api/workbench/decision-summary'
     || path.startsWith('/api/workbench/event-history/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
@@ -797,14 +799,14 @@ export async function handleWorkbenchRoutes(
       title: `${op.work_unit_id} (${op.assignee_agent_id})`,
       project_id: op.project_id,
       operation_id: op.operation_id,
-      execution_mode: op.execution_mode || (op.requires_worktree ? 'isolated_worktree' : 'draft_proposal'),
+      execution_mode: op.execution_mode || 'draft_proposal',
       status: op.status,
       last_confirmed_event: op.evidence?.summary
-        ? `Verified: ${op.evidence.summary}`
+        ? `Report: ${op.evidence.summary}`
         : op.workbench_publish_op_id
           ? 'Draft PR publish intent recorded'
           : op.runtime_session_id
-            ? `Running in ${op.execution_mode || 'isolated_worktree'}`
+            ? `Running in ${op.execution_mode || 'draft_proposal'}`
             : `Assigned (${op.status})`,
       last_confirmed_at: op.evidence?.reported_at || op.updated_at || op.created_at,
       last_heartbeat_at: op.updated_at || null,
@@ -820,13 +822,13 @@ export async function handleWorkbenchRoutes(
     }));
 
     const confirmedSpendUsd: TaggedMetricInput<number> = telemetry?.confirmedSpendUsd ?? {
-      value: projectInputs?.confirmedSpendUsd ?? 0,
-      freshness: 'reported',
+      value: projectInputs?.latestSpendObservedAt ? projectInputs.confirmedSpendUsd : null,
+      freshness: 'estimated',
       source: 'desktop-project-store',
       observed_at: projectInputs?.latestSpendObservedAt ?? null,
     };
     const reservedSpendUsd: TaggedMetricInput<number> = telemetry?.reservedSpendUsd ?? {
-      value: projectInputs?.reservedSpendUsd ?? 0,
+      value: projectInputs?.latestSpendObservedAt ? projectInputs.reservedSpendUsd : null,
       freshness: 'estimated',
       source: 'desktop-project-store',
       observed_at: projectInputs?.latestSpendObservedAt ?? null,
@@ -835,7 +837,7 @@ export async function handleWorkbenchRoutes(
     const summary = buildCanonicalDecisionSummary({
       surface: 'desktop',
       nowMs,
-      backgroundPaused: deps.getBackgroundPaused?.() ?? false,
+      backgroundPaused: deps.getBackgroundPaused?.() ?? (deps.projectDraftRuntime ? desktopPaused(deps.projectDraftRuntime.stateDir) : false),
       walletMode: 'browse_only_zero',
       walletAutomaticSpendUsd: 0,
       pendingDecisions,
@@ -879,7 +881,7 @@ export async function handleWorkbenchRoutes(
         getTrustedSignerKeys: deps.getTrustedSignerKeys,
         contextIndex: deps.projectContextIndex,
         forgeController: deps.projectForgeController,
-        prProvider: deps.prProvider,
+        publisher: deps.publisher,
         onEvent: deps.onEvent,
       })
     ) {

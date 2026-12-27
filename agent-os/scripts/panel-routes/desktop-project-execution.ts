@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   DesktopProjectError,
   assertNoSecretMaterial,
   assertPathWithinWorktreeScope,
+  computeWorktreeTreeSha256,
+  type IndependentWorktreeVerificationResult,
+  type VerificationVerdict,
   redactOutboxForBoard,
   runIndependentWorktreeVerifiers,
   type DesktopProjectStore,
   type TaskVerifierContract,
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
-import { buildDefaultSandboxPolicy } from '@agent-os/local-sandbox';
+import { buildDefaultSandboxPolicy, runCliSandbox } from '@agent-os/local-sandbox';
 import { binding, executeDesktop, isRunning, paused, type DesktopExecution } from './desktop-execution.js';
 
 export interface ProjectDraftRuntime {
@@ -162,7 +165,7 @@ export interface WorktreeEditingProfile {
   modelId: string;
   localOnlyCapable: boolean;
   estimatedCostUsd?: number;
-  /** Optional custom editor callback (for tool harness or deterministic tests) confined to `worktreeDir`. */
+  /** Trusted fixture callback only. Never resolved from an HTTP request or a repository. */
   runEdit?: (ctx: {
     worktreeDir: string;
     targetPaths: readonly string[];
@@ -217,15 +220,39 @@ export function isWorktreeRunActive(operationId: string): boolean {
   return activeWorktreeRuns.has(operationId);
 }
 
-function buildScrubbedWorktreeEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const SECRET_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SEED|MNEMONIC|VAULT|PRIVATE)/i;
-  const clean: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) {
-    if (typeof v !== 'string') continue;
-    if (SECRET_KEY_RE.test(k)) continue;
-    clean[k] = v;
+// A Project can use only server-approved command contracts. Runtime callbacks
+// are restricted to trusted in-process fixtures and never admitted by HTTP.
+export async function verifySandboxedProjectTree(
+  taskId: string, worktreeDir: string, verifiers: readonly TaskVerifierContract[], signal: AbortSignal,
+): Promise<IndependentWorktreeVerificationResult> {
+  if (!verifiers.some(v => v.required === true) || verifiers.some(v => v.kind !== 'command' || !v.command)) {
+    throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'A required, approved command check is missing.', 409);
   }
-  return clean;
+  const { treeSha256, fileCount } = computeWorktreeTreeSha256(worktreeDir);
+  const parentPolicy = { ...buildDefaultSandboxPolicy('strict', worktreeDir), writablePaths: [] as string[] };
+  const verdicts: VerificationVerdict[] = [];
+  const executedAt = new Date().toISOString();
+  for (const v of verifiers) {
+    if (signal.aborted) throw new DesktopProjectError('WORK_UNIT_FENCED', 'Check cancelled.', 409);
+    const start = Date.now();
+    const result = await runCliSandbox({
+      command: v.command!, args: v.args ?? [], workspaceDir: worktreeDir, profile: 'strict', parentPolicy, signal,
+      timeoutMs: Math.min(60_000, Math.max(1_000, v.timeoutMs ?? 15_000)),
+    });
+    const passed = result.ok && result.exitCode === 0 && !result.timedOut && !result.cancelled;
+    verdicts.push({
+      taskId, verifierId: v.id, verdictId: randomUUID(), kind: v.kind, required: v.required, passed,
+      executedAt: new Date(start).toISOString(), durationMs: Date.now() - start, artifactSha256: treeSha256,
+      outputDigest: createHash('sha256').update(JSON.stringify([result.exitCode, result.stdout, result.stderr])).digest('hex'),
+      summary: passed ? 'Isolated command passed.' : 'Isolated command failed or containment unavailable.',
+    });
+  }
+  if (signal.aborted || computeWorktreeTreeSha256(worktreeDir).treeSha256 !== treeSha256) {
+    throw new DesktopProjectError('WORK_UNIT_FENCED', 'Check interrupted or tree changed.', 409);
+  }
+  const failedVerifierIds = verdicts.filter(v => v.required && !v.passed).map(v => v.verifierId);
+  return { testedTreeSha256: treeSha256, fileCount, provenance: 'aos_verified', executedAt, verdicts,
+    passed: failedVerifierIds.length === 0, failedVerifierIds };
 }
 
 /**
@@ -270,6 +297,10 @@ export async function startProjectWorktreeExecution(input: {
     );
   }
 
+  if (!profile.runEdit && (!profile.editCommand || !profile.localOnlyCapable || profile.estimatedCostUsd !== 0
+      || !verifiers.some(v => v.required === true) || verifiers.some(v => v.kind !== 'command' || !v.command))) {
+    throw new DesktopProjectError('WORKTREE_EDIT_CAPABILITY_REQUIRED', 'Select a trusted local editor and approved checks.', 409);
+  }
   const claimed = store.claimWorktreeExecution(workspaceDir, projectId, operationId, expectedRevision, manager, {
     profileId: profile.profileId,
     modelId: profile.modelId,
@@ -279,7 +310,7 @@ export async function startProjectWorktreeExecution(input: {
 
   const { op, runId, worktreePath } = claimed;
   // Build OS sandbox policy bound strictly to the isolated worktree (zero network on local_only).
-  const sandboxPolicy = buildDefaultSandboxPolicy(op.local_only ? 'strict' : 'workspace', worktreePath);
+  const sandboxPolicy = buildDefaultSandboxPolicy('strict', worktreePath);
   if (op.local_only && sandboxPolicy.networkMode !== 'isolated') {
     throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', 'Local-only worktree runs require isolated network mode.', 403);
   }
@@ -328,42 +359,18 @@ export async function startProjectWorktreeExecution(input: {
       commitSha = res.commitSha;
     } else if (profile.editCommand) {
       const { command, args } = profile.editCommand;
-      await new Promise<void>((resolveCmd, rejectCmd) => {
-        const child = spawn(command, args, {
-          cwd: worktreePath,
-          env: buildScrubbedWorktreeEnv(),
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-        });
-        entry.children.add(child);
-        let stderr = '';
-        child.stderr?.on('data', (d) => {
-          stderr += d.toString('utf8').slice(0, 1000);
-        });
-        const onAbort = () => {
-          killProcessTree(child);
-          rejectCmd(new DesktopProjectError('WORK_UNIT_FENCED', 'Worktree execution cancelled or timed out.', 409));
-        };
-        abortController.signal.addEventListener('abort', onAbort, { once: true });
-        child.on('error', (err) => {
-          entry.children.delete(child);
-          abortController.signal.removeEventListener('abort', onAbort);
-          rejectCmd(err);
-        });
-        child.on('exit', (code) => {
-          entry.children.delete(child);
-          abortController.signal.removeEventListener('abort', onAbort);
-          if (abortController.signal.aborted) {
-            rejectCmd(new DesktopProjectError('WORK_UNIT_FENCED', 'Worktree execution cancelled or timed out.', 409));
-            return;
-          }
-          if (code !== 0) {
-            rejectCmd(new DesktopProjectError('WORKTREE_EDIT_FAILED', `Editing runtime exited with code ${code}: ${stderr.slice(0, 240)}`, 409));
-            return;
-          }
-          resolveCmd();
-        });
+      const writablePaths = op.target_paths.map(assertScopedPath);
+      if (!writablePaths.length) throw new DesktopProjectError('PATH_SCOPE_DENIED', 'No approved write targets.', 403);
+      const result = await runCliSandbox({
+        workspaceDir: worktreePath, command, args, signal: abortController.signal, timeoutMs, profile: 'strict',
+        parentPolicy: { ...sandboxPolicy, writablePaths },
       });
+      if (abortController.signal.aborted || result.cancelled || result.timedOut) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Worktree execution cancelled or timed out.', 409);
+      }
+      if (!result.ok || result.exitCode !== 0) {
+        throw new DesktopProjectError('WORKTREE_EDIT_FAILED', 'Isolated editing failed or containment unavailable.', 409);
+      }
     } else {
       throw new DesktopProjectError(
         'WORKTREE_EDIT_CAPABILITY_REQUIRED',
@@ -383,13 +390,11 @@ export async function startProjectWorktreeExecution(input: {
     assertNoSecretMaterial(editSummary, 'worktree_execution_summary');
 
     // Run independent AOS verifiers directly inside the isolated worktree!
-    const verification = runIndependentWorktreeVerifiers({
-      taskId: op.task_id,
-      worktreeDir: worktreePath,
-      verifiers,
-    });
+    const verification = profile.runEdit
+      ? runIndependentWorktreeVerifiers({ taskId: op.task_id, worktreeDir: worktreePath, verifiers })
+      : await verifySandboxedProjectTree(op.task_id, worktreePath, verifiers, abortController.signal);
 
-    if (abortController.signal.aborted) {
+    if (abortController.signal.aborted || input.getWorkspace() !== workspaceDir || (input.stateDir && paused(input.stateDir))) {
       throw new DesktopProjectError('WORK_UNIT_FENCED', 'Worktree execution was cancelled before verification settled.', 409);
     }
 
@@ -420,6 +425,19 @@ export async function startProjectWorktreeExecution(input: {
       verification,
       sandboxPolicy: { profile: sandboxPolicy.profile, networkMode: sandboxPolicy.networkMode },
     };
+  } catch (err) {
+    // Settle only our own lease. A pause, reassignment or newer attempt wins the CAS.
+    try {
+      store.recordAosWorktreeVerification(workspaceDir, projectId, manager, {
+        operationId, expectedAssignmentRevision: op.assignment_revision, leaseToken: op.lease_token, runId,
+        passed: false, testedTreeSha256: '', verdicts: [], summary: 'Worktree run interrupted before verification completed.',
+      });
+    } catch (settleError) {
+      if (!(settleError instanceof DesktopProjectError && ['WORK_UNIT_FENCED', 'PROJECT_NOT_ACTIVE'].includes(settleError.code))) {
+        throw settleError;
+      }
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     for (const c of entry.children) killProcessTree(c);
