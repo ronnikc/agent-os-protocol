@@ -556,6 +556,7 @@ function WorkbenchApp() {
         .catch(() => {});
     };
     listen('open-approvals-modal', () => { setApprovalsTab('queue'); setActiveWorkspace('approvals'); });
+    listen('open-desktop-wallet', () => { setWalletTab('vault'); setActiveWorkspace('wallet'); });
     listen('open-stalled-work', () => { setWorkTab('projects'); setActiveWorkspace('work'); });
     listen('tray-toggle-background-agents', requested => {
       if (typeof requested === 'boolean' && requested !== workPaused) void togglePauseAll().finally(refresh);

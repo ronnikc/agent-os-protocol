@@ -67,8 +67,8 @@ impl Default for TrayDaemonStatus {
             pending_approvals: 0,
             launch_at_login: false,
             stalled_work_count: 0,
-            confirmed_spend_label: "$0.00 (reported)".to_string(),
-            reserved_spend_label: "$0.00 (reported)".to_string(),
+            confirmed_spend_label: "unavailable".to_string(),
+            reserved_spend_label: "unavailable".to_string(),
             quota_status_label: "Provider limits: unavailable".to_string(),
             gpu_thermal_label: None,
             observed_at: None,
@@ -102,12 +102,12 @@ impl TrayDaemonState {
             guard.pending_approvals = input.pending_approvals;
             guard.stalled_work_count = input.stalled_work_count;
             guard.confirmed_spend_label = if input.confirmed_spend_label.trim().is_empty() {
-                "$0.00 (reported)".to_string()
+                "unavailable".to_string()
             } else {
                 input.confirmed_spend_label
             };
             guard.reserved_spend_label = if input.reserved_spend_label.trim().is_empty() {
-                "$0.00 (reported)".to_string()
+                "unavailable".to_string()
             } else {
                 input.reserved_spend_label
             };
@@ -164,12 +164,12 @@ pub fn format_stalled_work_label(count: usize) -> String {
 
 pub fn format_spend_cockpit_label(confirmed: &str, reserved: &str) -> String {
     let c = if confirmed.trim().is_empty() {
-        "$0.00 (reported)"
+        "unavailable"
     } else {
         confirmed.trim()
     };
     let r = if reserved.trim().is_empty() {
-        "$0.00 (reported)"
+        "unavailable"
     } else {
         reserved.trim()
     };
@@ -320,6 +320,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let wallet_item = MenuItem::with_id(app, "open_wallet", "Open Wallet", true, None::<&str>)?;
     let browser_item = MenuItem::with_id(app, "open_browser", "Open in System Browser", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit Agent OS", true, None::<&str>)?;
 
@@ -334,6 +335,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &quota_item,
             &thermal_item,
             &autostart_item,
+            &wallet_item,
             &browser_item,
             &quit_item,
         ],
@@ -362,10 +364,18 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "toggle_background" => {
                 if let Some(tray_state) = app.try_state::<TrayDaemonState>() {
-                    let now_paused = tray_state.toggle_background_paused();
-                    let _ = bg_item_handle.set_text(format_background_toggle_label(now_paused));
-                    let _ = app.emit("tray-toggle-background-agents", now_paused);
+                    let requested = !tray_state.snapshot().background_paused;
+                    // A menu click requests a change. Only a confirmed server snapshot may show it.
+                    let _ = bg_item_handle.set_text("Checking background status...");
+                    let _ = app.emit("tray-toggle-background-agents", requested);
                 }
+            }
+            "open_wallet" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = app.emit("open-desktop-wallet", "tray");
             }
             "pending_approvals" => {
                 if let Some(window) = app.get_webview_window("main") {
@@ -604,6 +614,8 @@ mod tests {
     #[test]
     fn updates_decision_cockpit_and_formats_truthful_unavailable_labels() {
         let state = TrayDaemonState::default();
+        assert_eq!(state.snapshot().confirmed_spend_label, "unavailable");
+        assert_eq!(format_spend_cockpit_label("", ""), "Spend: unavailable · Reserved: unavailable");
         assert_eq!(format_gpu_thermal_label(None), "GPU thermal: unavailable");
         assert_eq!(format_gpu_thermal_label(Some("  ")), "GPU thermal: unavailable");
         assert_eq!(format_stalled_work_label(0), "Active Work: Healthy (0 stalled)");

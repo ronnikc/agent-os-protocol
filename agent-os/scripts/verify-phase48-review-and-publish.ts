@@ -938,7 +938,11 @@ async function main() {
       assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
       const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
       await call(prefix + 'execute-worktree', {...run, verifiers: []}, 400);
-      const available = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'}).enforceable;
+      const isolation = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'});
+      const available = isolation.enforceable;
+      if (process.env.GITHUB_ACTIONS === 'true' && ['linux', 'win32'].includes(process.platform)) {
+        assert.ok(available, 'The Project integration check requires native confinement on CI.');
+      }
       if (available) {
         const result = await call(prefix + 'execute-worktree', run);
         assert.equal(result.verification.passed, true);
@@ -969,7 +973,10 @@ async function main() {
       await call(prefix + 'review-selection', review, available ? 409 : 200);
       if (available) {
         await call(prefix + 'preview-draft-pr', selected, 409);
-        await call(prefix + 'retest-selection', review);
+        const retested = await call(prefix + 'retest-selection', review);
+        assert.equal(retested.verification.testedTreeSha256, reviewed_selection_digest);
+        assert.equal(retested.verification.verdicts[0].exitCode, 0);
+        console.log('        Native Project edit and trimmed selection retest passed with ' + isolation.driver);
       }
       const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
         base_branch:'main', commit_message:'fix: restore addition'});
@@ -985,7 +992,12 @@ async function main() {
       await call(prefix + 'publish-draft-pr', publish, 409);
       assert.equal(attempts, 0);
       git(ws, ['config', '--unset', 'remote.origin.pushurl']);
-      const lost = await call(prefix + 'publish-draft-pr', publish, 500);
+      // A short-lived provider outage must retain the receipt for a deliberate retry.
+      provider.supports = () => false;
+      await call(prefix + 'publish-draft-pr', publish, 409);
+      assert.equal(attempts, 0);
+      provider.supports = () => true;
+      const lost = await call(prefix + 'publish-draft-pr', { ...selected, confirmed: true }, 500);
       assert.match(lost.error, /Simulated response loss/);
       assert.equal(attempts, 1);
       const restarted = connect();

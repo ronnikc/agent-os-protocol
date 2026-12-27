@@ -1840,6 +1840,13 @@ export class WorkbenchPublicationCoordinator {
       op.decisionReceipt = receipt;
       op.receiptDigest = receipt.payload_digest;
     }
+    // Persist the signed intent before the first network operation. A transient
+    // remote error must still leave the operation resumable after restart.
+    ctx.assertCurrent?.();
+    const publishBranch = op.publishBranch;
+    this.state.operations[op.operationId] = op;
+    this.checkpoint(op);
+
     if (ctx.project) {
       ctx.assertCurrent!();
       if (await this.projectDestination(plan, destination, baseBranch, true) !== ctx.project.targetRepo) {
@@ -1847,10 +1854,6 @@ export class WorkbenchPublicationCoordinator {
       }
       ctx.assertCurrent!();
     }
-    const publishBranch = op.publishBranch;
-    this.state.operations[op.operationId] = op;
-    this.checkpoint(op);
-
     // 4. Commit the exact tree via plumbing (worktree HEAD/index untouched).
     if (!op.commitSha) {
       await this.assertPlanMatchesLiveWorktree(plan);

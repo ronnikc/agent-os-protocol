@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { readOptionalTelemetry } from './panel-routes/decision-telemetry.js';
 import {
   buildCanonicalDecisionSummary, buildPr827ReplayScenario, checkPublicGitHubPr,
   canAdvanceProjectDependency, hasAuthoritativeTestVerification, normalizeLegacyOutboxRecord, reconcileEventHistory,
@@ -155,4 +156,20 @@ test('upgrade and restore reconcile the actual workbench profile before activati
     }
     assert.equal(readFileSync(store(sourceDir), 'utf8'), original);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('malformed spend and provider data cannot supply a reported balance or break the tray', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aos-spend-fixture-'));
+  try {
+    writeFileSync(join(dir, 'decision-telemetry.json'), JSON.stringify({
+      confirmedSpendUsd: { value: 'zero', source: 'invalid', freshness: 'reported' },
+      reservedSpendUsd: { value: 0, source: 'ledger', freshness: 'reported', observed_at: now },
+      providerQuotas: [null, {provider_id: 'x', label: 'X', remaining: { value: -1 }}],
+    }));
+    const data = readOptionalTelemetry(dir);
+    assert.equal(data.confirmedSpendUsd, undefined);
+    assert.equal(data.reservedSpendUsd?.value, 0);
+    assert.equal(data.providerQuotas?.length, 1);
+    assert.equal(data.providerQuotas?.[0]?.remaining, undefined);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
 });
