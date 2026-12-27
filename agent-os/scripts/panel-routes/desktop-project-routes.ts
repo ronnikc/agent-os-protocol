@@ -21,12 +21,18 @@ import {
   DesktopProjectStore,
   ProjectContextError,
   ProjectContextSearchIndex,
+  WorkerHandoffError,
+  authorizeWorkerHandoff,
+  buildHandoffPreview,
+  buildQuotaRecoveryState,
+  revokeWorkerHandoff,
   buildProjectContextItem,
   detectStaleContextSnapshot,
   browseProjectContextCatalog,
   queryProjectContextItems,
   projectContextWithdrawalIds,
   resolveProjectEffectiveBoss,
+  type AuthorizedWorkerHandoffRecord,
   type DecisionReceipt,
   type ProjectContextItem,
   type ProjectContextSourceKind,
@@ -34,6 +40,9 @@ import {
   type ProjectMemberRole,
   type ProjectPlanNode,
   type ProjectOutboxRecord,
+  type SessionCapabilityDeclaration,
+  type UnconfirmedExternalAction,
+  type WorkerHandoffPreview,
   redactOutboxForBoard,
   computeWorktreeTreeSha256,
   hasAuthoritativeTestVerification,
@@ -90,6 +99,18 @@ export interface DesktopProjectRouteDeps {
 const fallbackDesktopContextIndex = new ProjectContextSearchIndex();
 const fallbackDesktopForgeController = new ProjectForgeController();
 
+/** Server-side cache of computed Phase 49 handoff previews & revocable handoff records (bounded). */
+const desktopHandoffPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: WorkerHandoffPreview }>();
+const desktopHandoffRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: AuthorizedWorkerHandoffRecord }>();
+
+function cacheHandoffPreview(workspace: string, projectId: string, operationId: string, preview: WorkerHandoffPreview): void {
+  if (desktopHandoffPreviews.size >= 200) {
+    const oldest = desktopHandoffPreviews.keys().next().value;
+    if (oldest) desktopHandoffPreviews.delete(oldest);
+  }
+  desktopHandoffPreviews.set(preview.previewDigest, { workspace, projectId, operationId, preview });
+}
+
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
   return norm(a) === norm(b);
@@ -109,7 +130,7 @@ function parseBoundedDesktopLimit(raw: string | null, def: number, max: number):
 }
 
 function sendProjectErr(ctx: PanelRouteContext, err: unknown): void {
-  if (err instanceof DesktopProjectError || err instanceof WorkbenchPublishError) {
+  if (err instanceof DesktopProjectError || err instanceof WorkbenchPublishError || err instanceof WorkerHandoffError) {
     ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, err.status);
     return;
   }
@@ -945,6 +966,298 @@ export async function handleDesktopProjectRoutes(
         if (prepared && prepared.status !== 'active') rep.promotedOperationIds = rep.promotedOperationIds.filter((v) => v !== id);
       }
       sendJson(res, { ok: true, ...rep });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.1 — Quota-Reset 3-Choice Recovery & Explicit Previewed Handoffs ──
+  if (projectId && sub === 'outbox' && subId && subAction === 'recovery' && method === 'GET') {
+    if (!requirePairedOperatorRead('workbench.projects.recovery.read')) return true;
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      const unconfirmed: UnconfirmedExternalAction[] = op.reconciliation_required
+        ? [{
+            actionId: `reconcile:${op.operation_id}`,
+            kind: op.workbench_publish_op_id ? 'github_pr_publish' : 'metered_provider_call',
+            summary: op.workbench_publish_op_id
+              ? `Unconfirmed draft PR publication (${op.workbench_publish_op_id}) requires external reconciliation.`
+              : `In-flight external attempt on "${op.work_unit_id}" requires reconciliation before dispatching another worker.`,
+            observedAt: op.updated_at,
+            reconciliationHint: 'Verify GitHub PR / provider billing state before retrying or handing off.',
+          }]
+        : [];
+      const recovery = buildQuotaRecoveryState({
+        projectId,
+        operationId: op.operation_id,
+        workUnitId: op.work_unit_id,
+        localOnly: op.local_only === true,
+        interruptionReason:
+          op.blocked_reason === 'quota_exhausted'
+            ? 'quota_exceeded'
+            : op.blocked_reason === 'rate_limited'
+              ? 'rate_limited'
+              : op.blocked_reason === 'operator_paused'
+                ? 'operator_paused'
+                : 'worker_disconnected',
+        lastConfirmedEdit: {
+          treeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
+          summary: op.evidence?.summary || 'No verified edit recorded yet.',
+          observedAt: op.updated_at,
+        },
+        lastVerifiedTest: {
+          provenance: op.evidence?.verification_provenance ?? 'none',
+          passed: typeof op.evidence?.verified_tests_passed === 'boolean' ? op.evidence.verified_tests_passed : null,
+          testedTreeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
+          observedAt: op.updated_at,
+        },
+        unconfirmedExternalActions: unconfirmed,
+        quotaWindow: {
+          freshness: 'unavailable',
+          resetAt: null,
+          remainingLabel: null,
+          observedAt: null,
+          source: null,
+        },
+        eligibleLocalTargets: [
+          {
+            runtimeId: 'local-ollama',
+            model: 'local-configured',
+            label: 'Local Ollama / LM Studio',
+            supportsNativeResume: false,
+            supportsContextRebuild: true,
+            supportsToolCalling: true,
+            supportsIsolatedWorktree: true,
+            isLocalOnly: true,
+            billingMode: 'free_local',
+          },
+        ],
+        eligibleCloudTargets: op.local_only
+          ? []
+          : [
+              {
+                runtimeId: 'claude-cli',
+                label: 'Claude Code CLI',
+                supportsNativeResume: true,
+                supportsContextRebuild: true,
+                supportsToolCalling: true,
+                supportsIsolatedWorktree: true,
+                isLocalOnly: false,
+                billingMode: 'included_plan',
+              },
+              {
+                runtimeId: 'codex-cli',
+                label: 'Codex CLI',
+                supportsNativeResume: true,
+                supportsContextRebuild: true,
+                supportsToolCalling: true,
+                supportsIsolatedWorktree: true,
+                isLocalOnly: false,
+                billingMode: 'included_plan',
+              },
+              {
+                runtimeId: 'antigravity-agy',
+                label: 'Antigravity (agy/ACP)',
+                supportsNativeResume: true,
+                supportsContextRebuild: true,
+                supportsToolCalling: true,
+                supportsIsolatedWorktree: true,
+                isLocalOnly: false,
+                billingMode: 'included_plan',
+              },
+            ],
+      });
+      sendJson(res, { ok: true, recovery });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'handoff-preview' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.handoff.preview')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      const targetRaw = (body.target && typeof body.target === 'object' ? body.target : {}) as Record<string, unknown>;
+      const targetAgentId = String(body.target_agent_id ?? body.targetAgentId ?? op.assignee_agent_id).trim();
+      const targetBilling = (
+        targetRaw.billingMode === 'free_local'
+        || targetRaw.billingMode === 'included_plan'
+        || targetRaw.billingMode === 'metered_api'
+          ? targetRaw.billingMode
+          : 'free_local'
+      ) as SessionCapabilityDeclaration['billingMode'];
+      const targetCap: SessionCapabilityDeclaration = {
+        runtimeId: String(targetRaw.runtimeId ?? targetRaw.runtime_id ?? '').trim(),
+        model: typeof targetRaw.model === 'string' && targetRaw.model.trim() ? targetRaw.model.trim() : undefined,
+        supportsNativeResume: targetRaw.supportsNativeResume === true,
+        supportsContextRebuild: targetRaw.supportsContextRebuild !== false,
+        supportsToolCalling: targetRaw.supportsToolCalling !== false,
+        supportsIsolatedWorktree: targetRaw.supportsIsolatedWorktree !== false,
+        isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+        billingMode: targetBilling,
+      };
+      const sourceBilling = (
+        op.billing_mode === 'free_local'
+        || op.billing_mode === 'included_plan'
+        || op.billing_mode === 'metered_api'
+          ? op.billing_mode
+          : 'free_local'
+      ) as SessionCapabilityDeclaration['billingMode'];
+      const sourceCap: SessionCapabilityDeclaration = {
+        runtimeId: op.provider_profile || 'local-roster',
+        supportsNativeResume: false,
+        supportsContextRebuild: true,
+        supportsToolCalling: true,
+        supportsIsolatedWorktree: op.requires_worktree === true,
+        isLocalOnly: op.local_only === true,
+        billingMode: sourceBilling,
+      };
+      const unconfirmed: UnconfirmedExternalAction[] = op.reconciliation_required
+        ? [{
+            actionId: `reconcile:${op.operation_id}`,
+            kind: op.workbench_publish_op_id ? 'github_pr_publish' : 'metered_provider_call',
+            summary: 'Unconfirmed external state requires reconciliation before handoff.',
+            observedAt: op.updated_at,
+            reconciliationHint: 'Reconcile external PR/charge first.',
+          }]
+        : [];
+      const rawExcerpts = Array.isArray(body.file_excerpts ?? body.fileExcerpts)
+        ? (body.file_excerpts ?? body.fileExcerpts) as Array<{ relativePath?: string; relative_path?: string; excerpt?: string }>
+        : [];
+      const preview = buildHandoffPreview({
+        projectId,
+        operationId: op.operation_id,
+        workUnitId: op.work_unit_id,
+        threadId: op.child_thread_id,
+        purpose: body.purpose === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work',
+        localOnly: op.local_only === true,
+        sourceAgentId: op.assignee_agent_id,
+        targetAgentId,
+        sourceSessionId: op.runtime_session_id ?? null,
+        source: sourceCap,
+        target: targetCap,
+        baseCommitSha: op.repo_sha ?? null,
+        lastTestedTreeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
+        structuredBrief: typeof body.structured_brief === 'string'
+          ? body.structured_brief
+          : typeof body.structuredBrief === 'string'
+            ? body.structuredBrief
+            : (op.instruction ?? ''),
+        fileExcerpts: rawExcerpts.map((e) => ({
+          relativePath: String(e.relativePath ?? e.relative_path ?? ''),
+          excerpt: String(e.excerpt ?? ''),
+        })),
+        acceptanceCheckIds: op.acceptance_checks ?? [],
+        estimatedTargetCostUsd: Number(body.estimated_target_cost_usd ?? body.estimatedTargetCostUsd ?? 0),
+        unconfirmedExternalActions: unconfirmed,
+        reconciliationResolved: false,
+        inheritTokens: body.inherit_tokens === true || body.inheritTokens === true,
+        inheritWalletGrants: body.inherit_wallet_grants === true || body.inheritWalletGrants === true,
+        inheritHiddenReasoning: body.inherit_hidden_reasoning === true || body.inheritHiddenReasoning === true,
+        inheritPermissions: body.inherit_permissions === true || body.inheritPermissions === true,
+      });
+      cacheHandoffPreview(activeWs, projectId, op.operation_id, preview);
+      sendJson(res, { ok: true, preview });
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'handoff-commit' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.handoff.commit')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const digest = String(body.preview_digest ?? body.previewDigest ?? '').trim();
+      const cached = digest ? desktopHandoffPreviews.get(digest) : undefined;
+      if (!cached || !samePath(cached.workspace, activeWs) || cached.projectId !== projectId || cached.operationId !== subId) {
+        throw new WorkerHandoffError(
+          'HANDOFF_PREVIEW_DRIFT',
+          'Preview not found or scoped to another assignment. Generate a fresh handoff preview first.',
+          409,
+        );
+      }
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      if (op.reconciliation_required) {
+        throw new WorkerHandoffError(
+          'RECONCILIATION_REQUIRED_BEFORE_HANDOFF',
+          'Reconcile unconfirmed external actions before committing a handoff.',
+          409,
+        );
+      }
+      if (op.local_only && cached.preview.filesLeavingDevice.length > 0) {
+        throw new WorkerHandoffError(
+          'LOCAL_ONLY_CLOUD_EXPORT_BLOCKED',
+          'Local-only project refuses cloud handoff.',
+          403,
+        );
+      }
+      const expectedRev = Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision);
+      if (!Number.isSafeInteger(expectedRev)) {
+        throw new DesktopProjectError('PROJECT_CONFIRMATION_REQUIRED', 'expected_assignment_revision is required.', 400);
+      }
+      const handoff = authorizeWorkerHandoff(cached.preview, {
+        confirmed: body.confirmed === true,
+        previewDigest: digest,
+        authorizedBy: actorId,
+      });
+      const promotedOperationIds: string[] = [];
+      const updated = deps.projectStore.controlOutboxUnit(activeWs, projectId, {
+        threadManager: deps.threadManager,
+        promotedOperationIds,
+        operationId: subId,
+        action: 'reassign',
+        expectedAssignmentRevision: expectedRev,
+        nextAssigneeAgentId: handoff.targetAgentId,
+        nextBillingMode: handoff.billingDelta.toBillingMode,
+        explicitBillingSwitchApproved: handoff.billingDelta.billingModeChanged,
+        reason: `handoff:${handoff.handoffId}:${handoff.purpose}:${handoff.targetRuntimeId}`,
+      });
+      cancelActiveWorktreeRun(subId);
+      desktopHandoffRecords.set(handoff.handoffId, {
+        workspace: activeWs,
+        projectId,
+        operationId: subId,
+        record: handoff,
+      });
+      deps.onEvent?.('project.handoff.committed', {
+        projectId,
+        operationId: subId,
+        handoffId: handoff.handoffId,
+        targetRuntimeId: handoff.targetRuntimeId,
+        resumeMode: handoff.resumeMode,
+      });
+      sendJson(res, { ok: true, handoff, outbox: redactOutboxForBoard(updated) }, 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'handoff-revoke' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.handoff.revoke')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const handoffId = String(body.handoff_id ?? body.handoffId ?? '').trim();
+      const entry = handoffId ? desktopHandoffRecords.get(handoffId) : undefined;
+      if (!entry || !samePath(entry.workspace, activeWs) || entry.projectId !== projectId || entry.operationId !== subId) {
+        throw new DesktopProjectError('HANDOFF_NOT_FOUND', `Handoff "${handoffId}" not found.`, 404);
+      }
+      const revoked = revokeWorkerHandoff(entry.record, String(body.reason ?? 'operator_revoked'));
+      entry.record = revoked;
+      sendJson(res, { ok: true, handoff: revoked });
     } catch (err) {
       sendProjectErr(ctx, err);
     }

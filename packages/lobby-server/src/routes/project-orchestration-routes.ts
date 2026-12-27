@@ -18,7 +18,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
+  WorkerHandoffError,
   assertNoSecretMaterial,
+  buildHandoffPreview,
+  buildQuotaRecoveryState,
   computeProjectApprovalTermsDigest,
   describeHostedCodeUnitExecutors,
   evaluateProjectCompletionReadiness,
@@ -30,6 +33,8 @@ import {
   type LobbyRequestCategory,
   type LobbySession,
   type ProjectPlanNode,
+  type SessionCapabilityDeclaration,
+  type UnconfirmedExternalAction,
 } from '@agent-os-protocol/protocol-core';
 import { ProjectStoreError, type LobbyStore } from '../store.js';
 import {
@@ -76,7 +81,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
     json({ error: err.message, code: err.code, ...err.details }, err.status);
     return;
   }
-  if (err instanceof ProjectStoreError) {
+  if (err instanceof ProjectStoreError || err instanceof WorkerHandoffError) {
     json({ error: err.message, code: err.code }, err.status);
     return;
   }
@@ -86,7 +91,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview))?)?$/,
   );
   if (!match) return false;
 
@@ -321,6 +326,167 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         deduplicated: res.deduplicated,
         promoted_operation_ids: res.promotedOperationIds,
       });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── Phase 49 / Sprint 49.0.1 — Hosted Quota Recovery & Cross-Provider Handoff Preview (RBAC enforced) ──
+  if (section === 'outbox' && itemId && subAction === 'recovery' && req.method === 'GET') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    if (scope.redacted) {
+      json({ error: 'Outbox recovery details are private to authorized project members.', code: 'PROJECT_BOARD_PRIVATE' }, 403);
+      return true;
+    }
+    const existingOp = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!existingOp) { json({ error: `Outbox operation "${itemId}" not found.`, code: 'OUTBOX_NOT_FOUND' }, 404); return true; }
+    const childScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      threadId: existingOp.child_thread_id,
+      action: 'read',
+    });
+    if (!childScope.ok) { json({ error: childScope.error, code: childScope.code }, childScope.status); return true; }
+    const unconfirmed: UnconfirmedExternalAction[] = existingOp.reconciliation_required
+      ? [{
+          actionId: `reconcile:${existingOp.operation_id}`,
+          kind: existingOp.workbench_publish_op_id ? 'github_pr_publish' : 'metered_provider_call',
+          summary: 'External reconciliation required before dispatching another worker.',
+          observedAt: existingOp.updated_at,
+          reconciliationHint: 'Run POST /reconcile and verify external PR/charge state first.',
+        }]
+      : [];
+    const recovery = buildQuotaRecoveryState({
+      projectId,
+      operationId: existingOp.operation_id,
+      workUnitId: existingOp.work_unit_id,
+      localOnly: existingOp.local_only === true,
+      interruptionReason:
+        existingOp.blocked_reason === 'quota_exhausted'
+          ? 'quota_exceeded'
+          : existingOp.blocked_reason === 'operator_paused'
+            ? 'operator_paused'
+            : 'worker_disconnected',
+      lastConfirmedEdit: {
+        treeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
+        summary: existingOp.evidence?.summary || 'No verified edit recorded yet.',
+        observedAt: existingOp.updated_at,
+      },
+      lastVerifiedTest: {
+        provenance: existingOp.evidence?.verification_provenance ?? 'none',
+        passed: typeof existingOp.evidence?.verified_tests_passed === 'boolean' ? existingOp.evidence.verified_tests_passed : null,
+        testedTreeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
+        observedAt: existingOp.updated_at,
+      },
+      unconfirmedExternalActions: unconfirmed,
+      quotaWindow: { freshness: 'unavailable', resetAt: null, remainingLabel: null, observedAt: null, source: null },
+      eligibleLocalTargets: [],
+      eligibleCloudTargets: existingOp.local_only
+        ? []
+        : [{
+            runtimeId: 'hosted-provider',
+            label: 'Hosted Eligible Provider',
+            supportsNativeResume: false,
+            supportsContextRebuild: true,
+            supportsToolCalling: true,
+            supportsIsolatedWorktree: false,
+            isLocalOnly: false,
+            billingMode: 'metered_api',
+          }],
+    });
+    json({ ok: true, recovery });
+    return true;
+  }
+
+  if (section === 'outbox' && itemId && subAction === 'handoff-preview' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const existingOp = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!existingOp) { json({ error: `Outbox operation "${itemId}" not found.`, code: 'OUTBOX_NOT_FOUND' }, 404); return true; }
+    const childScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      threadId: existingOp.child_thread_id,
+      action: 'manage',
+    });
+    if (!childScope.ok) { json({ error: childScope.error, code: childScope.code }, childScope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const targetRaw = (body.target && typeof body.target === 'object' ? body.target : {}) as Record<string, unknown>;
+      const targetCap: SessionCapabilityDeclaration = {
+        runtimeId: String(targetRaw.runtimeId ?? targetRaw.runtime_id ?? '').trim(),
+        model: typeof targetRaw.model === 'string' && targetRaw.model.trim() ? targetRaw.model.trim() : undefined,
+        supportsNativeResume: targetRaw.supportsNativeResume === true,
+        supportsContextRebuild: targetRaw.supportsContextRebuild !== false,
+        supportsToolCalling: targetRaw.supportsToolCalling !== false,
+        supportsIsolatedWorktree: targetRaw.supportsIsolatedWorktree === true,
+        isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+        billingMode: (
+          targetRaw.billingMode === 'free_local'
+          || targetRaw.billingMode === 'included_plan'
+          || targetRaw.billingMode === 'metered_api'
+            ? targetRaw.billingMode
+            : 'metered_api'
+        ) as SessionCapabilityDeclaration['billingMode'],
+      };
+      const sourceCap: SessionCapabilityDeclaration = {
+        runtimeId: existingOp.provider_profile || 'hosted-runner',
+        supportsNativeResume: false,
+        supportsContextRebuild: true,
+        supportsToolCalling: true,
+        supportsIsolatedWorktree: existingOp.requires_worktree === true,
+        isLocalOnly: existingOp.local_only === true,
+        billingMode: (
+          existingOp.billing_mode === 'free_local'
+          || existingOp.billing_mode === 'included_plan'
+          || existingOp.billing_mode === 'metered_api'
+            ? existingOp.billing_mode
+            : 'free_local'
+        ) as SessionCapabilityDeclaration['billingMode'],
+      };
+      const unconfirmed: UnconfirmedExternalAction[] = existingOp.reconciliation_required
+        ? [{
+            actionId: `reconcile:${existingOp.operation_id}`,
+            kind: 'github_pr_publish',
+            summary: 'External reconciliation required before handoff.',
+            observedAt: existingOp.updated_at,
+            reconciliationHint: 'Reconcile first.',
+          }]
+        : [];
+      const rawExcerpts = Array.isArray(body.file_excerpts ?? body.fileExcerpts)
+        ? (body.file_excerpts ?? body.fileExcerpts) as Array<{ relativePath?: string; relative_path?: string; excerpt?: string }>
+        : [];
+      const preview = buildHandoffPreview({
+        projectId,
+        operationId: existingOp.operation_id,
+        workUnitId: existingOp.work_unit_id,
+        threadId: existingOp.child_thread_id,
+        purpose: body.purpose === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work',
+        localOnly: existingOp.local_only === true,
+        sourceAgentId: existingOp.assignee_agent_id,
+        targetAgentId: String(body.target_agent_id ?? body.targetAgentId ?? existingOp.assignee_agent_id).trim(),
+        sourceSessionId: existingOp.runtime_session_id ?? null,
+        source: sourceCap,
+        target: targetCap,
+        baseCommitSha: existingOp.repo_sha ?? null,
+        lastTestedTreeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
+        structuredBrief: typeof body.structured_brief === 'string' ? body.structured_brief : (existingOp.instruction ?? ''),
+        fileExcerpts: rawExcerpts.map((e) => ({
+          relativePath: String(e.relativePath ?? e.relative_path ?? ''),
+          excerpt: String(e.excerpt ?? ''),
+        })),
+        acceptanceCheckIds: existingOp.acceptance_checks ?? [],
+        estimatedTargetCostUsd: Number(body.estimated_target_cost_usd ?? body.estimatedTargetCostUsd ?? 0),
+        unconfirmedExternalActions: unconfirmed,
+        reconciliationResolved: false,
+        inheritTokens: body.inherit_tokens === true || body.inheritTokens === true,
+        inheritWalletGrants: body.inherit_wallet_grants === true || body.inheritWalletGrants === true,
+        inheritHiddenReasoning: body.inherit_hidden_reasoning === true || body.inheritHiddenReasoning === true,
+        inheritPermissions: body.inherit_permissions === true || body.inheritPermissions === true,
+      });
+      json({ ok: true, preview });
     } catch (err) {
       sendOrchErr(err, json);
     }

@@ -126,6 +126,208 @@ export interface ProjectsWorkspaceViewProps {
   onError?: (msg: string | null) => void;
 }
 
+function WorkerHandoffRecoveryPane({
+  endpoint,
+  assignmentRevision,
+  rosterIds,
+  assigneeId,
+  onCommitted,
+}: {
+  endpoint: string;
+  assignmentRevision: number;
+  rosterIds: string[];
+  assigneeId: string;
+  onCommitted: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [recovery, setRecovery] = useState<{
+    reconciliationRequired: boolean;
+    quotaWindow: { freshness: string; resetAt: string | null };
+    choices: Array<{
+      id: string;
+      label: string;
+      available: boolean;
+      blockedCode?: string;
+      reason: string;
+      eligibleTargets?: Array<{ runtimeId: string; model?: string; label: string; billingMode: string; isLocalOnly: boolean }>;
+    }>;
+  } | null>(null);
+  const [preview, setPreview] = useState<{
+    previewDigest: string;
+    purpose: string;
+    targetAgentId: string;
+    targetRuntimeId: string;
+    resumeNegotiation: { mode: string; reason: string };
+    filesLeavingDevice: string[];
+    totalOutboundBytes: number;
+    billingDelta: { disclosure: string; billingModeChanged: boolean };
+    missingCapabilities: string[];
+  } | null>(null);
+  const [targetAgent, setTargetAgent] = useState(assigneeId);
+  const [purpose, setPurpose] = useState<'continue_work' | 'cross_provider_review'>('continue_work');
+  const [committedMsg, setCommittedMsg] = useState('');
+
+  const loadRecovery = async () => {
+    setLoading(true);
+    setError('');
+    setPreview(null);
+    setCommittedMsg('');
+    try {
+      const data = await fetchJson<{ ok: boolean; recovery: typeof recovery }>(`${endpoint}/recovery`);
+      setRecovery(data.recovery);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleToggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) void loadRecovery();
+  };
+
+  const handlePreview = async (target: { runtimeId: string; model?: string; billingMode: string; isLocalOnly: boolean }) => {
+    setLoading(true);
+    setError('');
+    setCommittedMsg('');
+    try {
+      const data = await fetchJson<{ ok: boolean; preview: typeof preview }>(`${endpoint}/handoff-preview`, {
+        method: 'POST',
+        body: JSON.stringify({
+          purpose,
+          target_agent_id: targetAgent || assigneeId,
+          target,
+        }),
+      });
+      setPreview(data.preview);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!preview) return;
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchJson<{ ok: boolean; handoff: { handoffId: string; targetRuntimeId: string; resumeMode: string } }>(
+        `${endpoint}/handoff-commit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            confirmed: true,
+            preview_digest: preview.previewDigest,
+            expected_assignment_revision: assignmentRevision,
+          }),
+        },
+      );
+      setCommittedMsg(`Handoff ${data.handoff.handoffId} committed to ${data.handoff.targetRuntimeId} (${data.handoff.resumeMode}).`);
+      setPreview(null);
+      await onCommitted();
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-w-0 max-w-full">
+      <button
+        type="button"
+        className="wb-btn text-xs"
+        data-testid="desktop-handoff-recovery-btn"
+        aria-expanded={open}
+        disabled={loading}
+        onClick={handleToggle}
+      >
+        {open ? 'Hide Recovery & Handoff' : 'Recovery & Handoff'}
+      </button>
+      {open && (
+        <div className="wb-panel-alt mt-2 rounded-lg border p-3 space-y-2 text-xs" data-testid="desktop-handoff-recovery-panel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>Quota Recovery &amp; Cross-Provider Handoff</strong>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Handoff purpose"
+                className="wb-input text-xs"
+                value={purpose}
+                onChange={(e) => setPurpose(e.target.value === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work')}
+              >
+                <option value="continue_work">Continue work in-thread</option>
+                <option value="cross_provider_review">Route to independent review</option>
+              </select>
+              <select
+                aria-label="Target specialist agent"
+                className="wb-input text-xs"
+                value={targetAgent}
+                onChange={(e) => setTargetAgent(e.target.value)}
+              >
+                {rosterIds.map((id) => <option key={id} value={id}>{id}</option>)}
+              </select>
+            </div>
+          </div>
+          {error && <p role="alert" style={{ color: 'var(--wb-danger)' }}>{error}</p>}
+          {committedMsg && <p role="status" style={{ color: 'var(--wb-success)' }}>{committedMsg}</p>}
+          {recovery && (
+            <div className="space-y-2">
+              <div className="wb-muted">
+                Quota reset window: {recovery.quotaWindow.resetAt ?? `unavailable (${recovery.quotaWindow.freshness})`}
+                {recovery.reconciliationRequired ? ' · External reconciliation required before handoff.' : ''}
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {recovery.choices.map((c) => (
+                  <div key={c.id} className="wb-panel rounded border p-2 space-y-1">
+                    <div className="font-semibold">{c.label}</div>
+                    <p className="wb-muted text-[11px]">{c.reason}</p>
+                    {c.available && c.eligibleTargets && c.eligibleTargets.map((t) => (
+                      <button
+                        key={t.runtimeId}
+                        type="button"
+                        className="wb-btn text-[11px] w-full"
+                        disabled={loading}
+                        onClick={() => void handlePreview(t)}
+                      >
+                        Preview {t.label}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {preview && (
+            <div className="wb-panel rounded border p-2.5 space-y-1.5" style={{ borderColor: 'var(--wb-accent)' }} data-testid="desktop-handoff-preview-card">
+              <div className="font-semibold">Handoff Preview ({preview.previewDigest.slice(0, 12)})</div>
+              <div className="wb-muted">Resume mode: {preview.resumeNegotiation.mode} — {preview.resumeNegotiation.reason}</div>
+              <div>Files leaving device: {preview.filesLeavingDevice.length > 0 ? preview.filesLeavingDevice.join(', ') : 'None (0 bytes outbound)'}</div>
+              <div>{preview.billingDelta.disclosure}</div>
+              <div>Ambient authority inherited: None (0 tokens, 0 wallet grants, 0 hidden reasoning, 0 unspent permissions).</div>
+              {preview.missingCapabilities.length > 0 && (
+                <div>Missing capabilities: {preview.missingCapabilities.join(', ')}</div>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button type="button" className="wb-btn wb-btn-accent text-xs" disabled={loading} onClick={() => void handleCommit()}>
+                  Confirm &amp; Commit Handoff
+                </button>
+                <button type="button" className="wb-btn text-xs" disabled={loading} onClick={() => setPreview(null)}>
+                  Cancel Preview
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DeliveryRecordView({ endpoint, id }: { endpoint: string; id: string }) {
   const [record, setRecord] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1300,6 +1502,15 @@ export function ProjectsWorkspaceView({
                       )}
                       {(o.status === 'failed' || (o.status === 'blocked' && !o.blocked_reason?.startsWith('awaiting_human_approval'))) && activeProject.status === 'active' &&
                         <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'control')}>Resume assignment</button>}
+                      {activeProject.status === 'active' && o.status !== 'completed' && (
+                        <WorkerHandoffRecoveryPane
+                          endpoint={endpoint}
+                          assignmentRevision={o.assignment_revision}
+                          rosterIds={activeProject.selected_roster_ids}
+                          assigneeId={o.assignee_agent_id}
+                          onCommitted={() => loadBoard(activeProject.project_id)}
+                        />
+                      )}
                       {o.evidence && (
                         <div className="text-[11px] opacity-80">
                           Evidence ({o.evidence.output_digest.slice(0, 12)}): {o.evidence.summary}
