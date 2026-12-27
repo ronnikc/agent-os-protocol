@@ -21,6 +21,7 @@ import {
   assertNoSecretMaterial,
   assertNoSilentBillingSwitch,
   computeProjectApprovalTermsDigest,
+  canAdvanceProjectDependency,
   evaluateProjectCompletionReadiness,
   isHumanOnlyProjectCategory,
   normalizeLobbyThread,
@@ -1049,20 +1050,16 @@ async function reportProjectOutboxResultLocked(
   }
 
   const now = new Date().toISOString();
-  const nextProvenance =
-    input.verifiedTestsPassed !== undefined
-      ? (prior?.verification_provenance === 'aos_verified' || prior?.verification_provenance === 'ci_observed'
-          ? prior.verification_provenance
-          : ('worker_reported' as const))
-      : (prior?.verification_provenance ?? null);
+  const nextProvenance = input.verifiedTestsPassed !== undefined
+    ? 'worker_reported' : null;
   const nextEvidence: ProjectWorkUnitEvidence = {
     result_id: rid,
     summary: String(input.summary ?? prior?.summary ?? '').slice(0, 1000),
     output_digest: String(input.outputDigest ?? prior?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
     verified_tests_passed: input.verifiedTestsPassed ?? prior?.verified_tests_passed,
     verification_provenance: nextProvenance,
-    tested_tree_sha256: prior?.tested_tree_sha256 ?? cur.tested_tree_sha256 ?? null,
-    verification_verdicts: prior?.verification_verdicts,
+    tested_tree_sha256: null,
+    verification_verdicts: undefined,
     test_command: input.testCommand ?? prior?.test_command,
     commit_sha: input.commitSha ?? prior?.commit_sha,
     pr_url: input.prUrl ?? prior?.pr_url,
@@ -1162,7 +1159,7 @@ async function promoteReadyProjectOutboxUnitsLocked(
 
   for (const candidate of all) {
     if (candidate.status !== 'queued' || candidate.blocked_by_request_id || candidate.runtime_session_id) continue;
-    const depsOk = candidate.depends_on.every((d) => byUnit.get(d)?.status === 'completed');
+    const depsOk = candidate.depends_on.every((d) => canAdvanceProjectDependency(byUnit.get(d)));
     if (!depsOk) continue;
 
     // C2 Path B: If dependent work unit requires human approval, create scoped blocking request & mark blocked instead of activating!

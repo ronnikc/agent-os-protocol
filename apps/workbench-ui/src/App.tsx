@@ -530,6 +530,40 @@ function WorkbenchApp() {
     }
   }, [workPaused]);
 
+  // Keep the native tray synchronized even when Home is unmounted.
+  useEffect(() => {
+    const native = (window as unknown as { __TAURI__?: {
+      core?: { invoke: (command: string, data: object) => Promise<unknown> };
+      event?: { listen: (event: string, cb: (event: { payload: unknown }) => void) => Promise<() => void> };
+    } }).__TAURI__;
+    if (!native?.core?.invoke) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const refresh = async () => {
+      const revision = pauseRevision.current;
+      try {
+        const { tray } = await fetchJson<{ tray?: Record<string, unknown> }>('/api/workbench/decision-summary', { signal });
+        if (tray && !signal.aborted && revision === pauseRevision.current && !pauseBusy.current) {
+          await native.core?.invoke('set_tray_decision_cockpit', { input: tray });
+        }
+      } catch { /* The web-only Workbench and older shells have no native menu. */ }
+    };
+    void refresh();
+    const id = window.setInterval(() => void refresh(), 15_000);
+    const listen = (event: string, action: (payload: unknown) => void) => {
+      void native.event?.listen(event, e => { if (!signal.aborted) action(e.payload); })
+        .then(off => { if (signal.aborted) off(); else signal.addEventListener('abort', off, { once: true }); })
+        .catch(() => {});
+    };
+    listen('open-approvals-modal', () => { setApprovalsTab('queue'); setActiveWorkspace('approvals'); });
+    listen('open-stalled-work', () => { setWorkTab('projects'); setActiveWorkspace('work'); });
+    listen('tray-toggle-background-agents', requested => {
+      if (typeof requested === 'boolean' && requested !== workPaused) void togglePauseAll().finally(refresh);
+      else void refresh();
+    });
+    return () => { controller.abort(); window.clearInterval(id); };
+  }, [setActiveWorkspace, togglePauseAll, workPaused]);
+
   const commands: CommandItem[] = useMemo(
     () => [
       { id: 'ws-home', label: 'Go to Home', group: 'Workspace', action: () => setActiveWorkspace('home') },

@@ -171,7 +171,7 @@ export function renderProjectsWorkspace(m) {
                 : o.billing_mode === 'included_plan' ? 'Included · $0' : o.billing_mode === 'metered_api' ? 'Metered · estimate required' : '$0';
               const prov = ev?.verification_provenance;
               const provenanceBadge = prov === 'aos_verified'
-                ? pill('AOS verified', 'p39-pill-ok')
+                ? ev.verified_tests_passed ? pill('AOS verified', 'p39-pill-ok') : pill('AOS check failed or expired', 'p39-pill-warn')
                 : prov === 'ci_observed'
                   ? pill('CI observed', 'p39-pill-ok')
                   : prov === 'legacy_worker_reported'

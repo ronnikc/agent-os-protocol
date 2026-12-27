@@ -54,6 +54,7 @@ export interface DesktopProjectSummary {
 }
 
 export interface DesktopProjectBoard {
+  worktree_profiles?: Record<string, { id: string; label: string }>;
   project: DesktopProjectSummary;
   rootThread: { threadId: string; title: string; messages?: Array<{ id: string; role: string; content: string; createdAt: string }> } | null;
   childThreads: Array<{ threadId: string; title: string; messages?: Array<{ id: string; content: string }>; assignedAgents?: string[]; branch?: string | null; workspaceMode?: string; threadDepth?: number; linkedTaskId?: string | null }>;
@@ -1115,10 +1116,11 @@ export function ProjectsWorkspaceView({
                       .find((child) => child.threadId === o.child_thread_id)?.messages
                       ?.find((msg) => o.evidence?.artifact_refs?.[0] === `thread:${o.child_thread_id}#${msg.id}`);
                     const reviewing = o.runtime_session_id?.startsWith('project-review-');
+                    const editor = board?.worktree_profiles?.[o.operation_id];
                     const execModeLabel = o.execution_mode === 'isolated_worktree' ? 'Isolated worktree' : 'Draft proposal';
                     const prov = o.evidence?.verification_provenance;
                     const provenanceLabel = prov === 'aos_verified'
-                      ? 'AOS verified'
+                      ? o.evidence?.verified_tests_passed ? 'AOS verified' : 'AOS check failed or expired'
                       : prov === 'ci_observed'
                         ? 'CI observed'
                         : prov === 'legacy_worker_reported'
@@ -1138,8 +1140,8 @@ export function ProjectsWorkspaceView({
                             <span
                               className="wb-badge"
                               style={{
-                                borderColor: prov === 'aos_verified' || prov === 'ci_observed' ? 'var(--wb-success)' : 'var(--wb-warn)',
-                                color: prov === 'aos_verified' || prov === 'ci_observed' ? 'var(--wb-success)' : 'var(--wb-warn)',
+                                borderColor: o.evidence?.verified_tests_passed && (prov === 'aos_verified' || prov === 'ci_observed') ? 'var(--wb-success)' : 'var(--wb-warn)',
+                                color: o.evidence?.verified_tests_passed && (prov === 'aos_verified' || prov === 'ci_observed') ? 'var(--wb-success)' : 'var(--wb-warn)',
                               }}
                               data-testid="desktop-outbox-provenance-badge"
                             >
@@ -1182,7 +1184,10 @@ export function ProjectsWorkspaceView({
                         o.runtime_session_id ? <p role="status">{reviewing ? 'Independent review in progress' : 'Running locally'}</p> :
                           <div className="flex flex-wrap items-center gap-2">
                             <span>Awaiting start</span>
-                            {o.requires_worktree && (
+                            {o.requires_worktree && !editor && (
+                              <span className="wb-muted">No approved local editing profile. A draft leaves files unchanged.</span>
+                            )}
+                            {o.requires_worktree && editor && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1200,7 +1205,7 @@ export function ProjectsWorkspaceView({
                                         body: JSON.stringify({
                                           confirmed: true,
                                           expected_assignment_revision: o.assignment_revision,
-                                          profile_id: o.provider_profile || 'local-worktree-profile',
+                                          profile_id: editor.id,
                                         }),
                                       },
                                     );
@@ -1213,7 +1218,7 @@ export function ProjectsWorkspaceView({
                                   }
                                 }}
                               >
-                                Run in isolated worktree
+                                Run in isolated worktree with {editor.label}
                               </button>
                             )}
                             <button type="button" disabled={busy} className="wb-btn text-xs" onClick={() => void handleRun(o, 'start')}>Run local draft</button>

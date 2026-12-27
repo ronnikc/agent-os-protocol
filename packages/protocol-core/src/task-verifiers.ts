@@ -41,6 +41,9 @@ export interface TaskVerifierContract {
 }
 
 export interface VerificationVerdict {
+  /** For tree verification, keep the verifier's own output digest separately from the tree. */
+  outputDigest?: string;
+  required?: boolean;
   verdictId: string;
   taskId: string;
   verifierId: string;
@@ -495,10 +498,12 @@ function normalizePosixRel(relPath: string): string {
 
 function isUnderAllowedPrefixes(relPosix: string, allowedPaths?: readonly string[]): boolean {
   if (!allowedPaths || allowedPaths.length === 0) return true;
-  const lower = relPosix.toLowerCase();
+  const key = (s: string) => process.platform === 'win32' ? s.toLowerCase() : s;
+  const lower = key(relPosix);
   return allowedPaths.some((raw) => {
-    const norm = normalizePosixRel(raw.trim()).replace(/\/+$/, '').toLowerCase();
-    if (!norm || norm === '.') return true;
+    const norm = key(normalizePosixRel(raw.trim()).replace(/\/+$/, ''));
+    if (!norm) return false;
+    if (norm === '.') return true;
     return lower === norm || lower.startsWith(`${norm}/`);
   });
 }
@@ -526,7 +531,8 @@ export function assertPathWithinWorktreeScope(
   // Walk up to nearest existing ancestor to catch symlink/junction escapes even for not-yet-created files.
   let probe = abs;
   const tail: string[] = [];
-  while (!existsSync(probe)) {
+  // lstat observes dangling links, which existsSync treats as missing.
+  while (!lstatSync(probe, { throwIfNoEntry: false })) {
     const parent = dirname(probe);
     if (parent === probe) break;
     tail.unshift(relative(parent, probe));
@@ -534,8 +540,7 @@ export function assertPathWithinWorktreeScope(
   }
   let realProbe = realRoot;
   try {
-    const lst = lstatSync(probe);
-    realProbe = lst.isSymbolicLink() ? realpathSync(probe) : realpathSync(probe);
+    realProbe = realpathSync(probe);
   } catch {
     throw new Error(`PATH_SCOPE_DENIED: Path "${raw}" references an invalid or dangling symlink/junction.`);
   }
@@ -545,7 +550,7 @@ export function assertPathWithinWorktreeScope(
     throw new Error(`PATH_SCOPE_DENIED: Symlink or junction target for "${raw}" escapes isolated worktree root.`);
   }
   const relPosix = normalizePosixRel(canonicalRel);
-  if (relPosix === '.git' || relPosix.startsWith('.git/')) {
+  if (relPosix.toLowerCase().split('/').includes('.git')) {
     throw new Error(`PATH_SCOPE_DENIED: Direct mutation of .git metadata is forbidden ("${raw}").`);
   }
   if (relPosix && !isUnderAllowedPrefixes(relPosix, allowedPaths)) {
@@ -588,14 +593,15 @@ export function computeWorktreeTreeSha256(
         walk(full);
       } else if (lst.isFile()) {
         const relPosix = normalizePosixRel(relative(realRoot, full));
-        const fileHash = createHash('sha256').update(readFileSync(full)).digest('hex');
+        const mode = lst.mode & 0o111 ? '100755' : '100644';
+        const fileHash = createHash('sha256').update(mode + '\0').update(readFileSync(full)).digest('hex');
         entries.push({ rel: relPosix, fileHash });
       }
     }
   };
 
   walk(realRoot);
-  entries.sort((a, b) => a.rel.localeCompare(b.rel));
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.rel), Buffer.from(b.rel)));
   const h = createHash('sha256');
   for (const e of entries) {
     h.update(e.rel, 'utf8');
@@ -641,15 +647,19 @@ export function runIndependentWorktreeVerifiers(params: {
     });
     return {
       ...v,
+      required: contract.required,
+      outputDigest: v.artifactSha256,
       artifactSha256: treeSha256,
     };
   });
   const failedVerifierIds = params.verifiers
     .filter((v, idx) => v.required && !verdicts[idx]?.passed)
     .map((v) => v.id);
-  const hasRequiredPassed = params.verifiers.some((v) => v.required)
-    ? failedVerifierIds.length === 0
-    : verdicts.length > 0 && verdicts.every((v) => v.passed);
+  if (computeWorktreeTreeSha256(params.worktreeDir).treeSha256 !== treeSha256) {
+    failedVerifierIds.push('WORKTREE_CHANGED_DURING_VERIFICATION');
+    for (const verdict of verdicts) verdict.passed = false;
+  }
+  const hasRequiredPassed = params.verifiers.some(v => v.required === true) && failedVerifierIds.length === 0;
   return {
     passed: hasRequiredPassed,
     testedTreeSha256: treeSha256,

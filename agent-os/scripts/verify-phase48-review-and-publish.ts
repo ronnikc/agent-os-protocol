@@ -267,6 +267,11 @@ async function main() {
       });
       assert.equal(pr.prNumber, 1);
 
+      assert.throws(() => store.completeDraftPrPublication(repoDir, projectId, manager, {
+        operationId: op.operation_id, expectedAssignmentRevision: rev, publishOpId: 'wrong',
+        receiptDigest: receipt.payload_digest, prNumber: pr.prNumber, prUrl: pr.prUrl, baseSha, prHeadSha: baseSha,
+        selectedFiles: ['src/math.mjs'],
+      }), (err: unknown) => err instanceof DesktopProjectError && err.code === 'PUBLISH_INTENT_MISMATCH');
       const done = store.completeDraftPrPublication(repoDir, projectId, manager, {
         operationId: op.operation_id,
         expectedAssignmentRevision: rev,
@@ -423,6 +428,10 @@ async function main() {
       assert.equal(retestVer.passed, true);
       assert.equal(retestVer.testedTreeSha256, trimmedTreeDigest);
 
+      assert.throws(() => store.recordSelectionRetestVerdict(repoDir, projectId, manager, {
+        operationId: op.operation_id, expectedAssignmentRevision: rev, reviewedSelectionDigest: trimmedTreeDigest,
+        passed: true, verdicts: execRes.verification.verdicts, summary: 'Old verdicts cannot pass the trimmed selection',
+      }), (err: unknown) => err instanceof DesktopProjectError && err.code === 'SELECTION_RETEST_REQUIRED');
       store.recordSelectionRetestVerdict(repoDir, projectId, manager, {
         operationId: op.operation_id,
         expectedAssignmentRevision: rev,

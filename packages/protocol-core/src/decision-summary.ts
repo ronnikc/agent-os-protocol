@@ -283,7 +283,7 @@ export function buildCanonicalDecisionSummary(input: BuildDecisionSummaryInput):
         title: run.title,
         project_id: run.project_id ?? null,
         operation_id: run.operation_id ?? null,
-        execution_mode: run.execution_mode || 'isolated_worktree',
+        execution_mode: run.execution_mode || 'draft_proposal',
         status: run.status,
         last_confirmed_event: run.last_confirmed_event,
         last_confirmed_at: run.last_confirmed_at,
@@ -298,24 +298,14 @@ export function buildCanonicalDecisionSummary(input: BuildDecisionSummaryInput):
     });
 
   const confirmedSpend = evaluateTaggedMetricFreshness<number>(
-    input.confirmedSpendUsd ?? {
-      value: 0,
-      freshness: 'reported',
-      source: 'local-spend-ledger',
-      observed_at: null,
-    },
+    input.confirmedSpendUsd,
     nowMs,
     'local-spend-ledger',
   );
   collectObs(confirmedSpend.observed_at);
 
   const reservedSpend = evaluateTaggedMetricFreshness<number>(
-    input.reservedSpendUsd ?? {
-      value: 0,
-      freshness: 'reported',
-      source: 'local-spend-ledger',
-      observed_at: null,
-    },
+    input.reservedSpendUsd,
     nowMs,
     'local-spend-ledger',
   );

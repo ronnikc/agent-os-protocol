@@ -93,6 +93,7 @@ export function createGitHubPrProvider(options: GitHubPrProviderOptions = {}): W
     if (!token) throw new Error('GITHUB_TOKEN_UNAVAILABLE: no GitHub token is available for PR creation.');
     const res = await fetchImpl(`${apiBase}${path}`, {
       method,
+      redirect: 'error',
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${token}`,
@@ -132,12 +133,22 @@ export function createGitHubPrProvider(options: GitHubPrProviderOptions = {}): W
     async findExistingPr(target: WorkbenchPrTarget): Promise<WorkbenchPrRecord | null> {
       const { owner, repo } = repoOf(target);
       const qs = new URLSearchParams({ head: `${owner}:${target.headBranch}`, state: 'all', per_page: '10' });
-      const prs = await call<Array<{ html_url: string; number: number; head?: { sha?: string } }>>(
+      const prs = await call<Array<{
+        html_url: string; number: number; state: string; draft: boolean;
+        head: { sha: string; ref: string; repo?: { full_name?: string } }; base: { ref: string };
+      }>>(
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?${qs.toString()}`,
       );
-      const match = (prs ?? []).find((pr) => pr.head?.sha === target.headSha) ?? (prs ?? [])[0];
-      return match ? { prUrl: match.html_url, prNumber: match.number } : null;
+      if (!Array.isArray(prs)) throw new Error('GITHUB_PR_TARGET_MISMATCH: invalid pull request list');
+      if (!prs.length) return null;
+      const match = prs.find(pr => pr.state === 'open' && pr.head?.sha === target.headSha
+        && pr.head.ref === target.headBranch && pr.base?.ref === target.baseBranch
+        && pr.head.repo?.full_name?.toLowerCase() === (owner + '/' + repo).toLowerCase()
+        && (target.draft === undefined || pr.draft === target.draft));
+      // A reused branch is ambiguous. Neither adopt a different PR nor create a second one.
+      if (!match) throw new Error('GITHUB_PR_TARGET_MISMATCH: reconcile the existing branch before retrying');
+      return { prUrl: match.html_url, prNumber: match.number };
     },
 
     async createPr(input) {

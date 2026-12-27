@@ -61,6 +61,7 @@ import {
   assertNoSilentBillingSwitch,
   computeDraftPrApprovalTermsDigest,
   computeProjectApprovalTermsDigest,
+  canAdvanceProjectDependency,
   evaluateProjectCompletionReadiness,
   hasAuthoritativeTestVerification,
   isHumanOnlyProjectCategory,
@@ -1646,7 +1647,7 @@ export class DesktopProjectStore {
         throw new DesktopProjectError('WORKTREE_REQUIRED', 'Isolated worktree execution requires a provisioned dedicated Git worktree.', 409);
       }
       if (op.assignment_revision !== expectedRevision || op.runtime_session_id || op.status !== 'active'
-          || op.blocked_by_request_id || op.blocked_reason) {
+          || op.reconciliation_required || op.blocked_by_request_id || op.blocked_reason) {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'Refresh the board and select an available worktree assignment.', 409);
       }
       const siblings = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === project.lobby_id);
@@ -1656,7 +1657,7 @@ export class DesktopProjectStore {
         throw new DesktopProjectError('LOCAL_ONLY_VIOLATION', 'Local-only work unit refuses cloud/non-local editing runtime.', 403);
       }
       const requestedCost = Number(profile.estimatedCostUsd ?? 0);
-      if (requestedCost > Math.max(0, Number(op.estimated_cost_usd ?? 0))) {
+      if (!Number.isFinite(requestedCost) || requestedCost < 0 || requestedCost > Math.max(0, Number(op.estimated_cost_usd ?? 0))) {
         throw new DesktopProjectError(
           'SPEND_CAP_EXCEEDED',
           `Editing profile estimated cost $${requestedCost.toFixed(4)} exceeds approved unit cap $${Number(op.estimated_cost_usd ?? 0).toFixed(4)}.`,
@@ -1721,6 +1722,9 @@ export class DesktopProjectStore {
       if (project.status !== 'active') {
         throw new DesktopProjectError('PROJECT_NOT_ACTIVE', 'Resume the project before recording verification.', 409);
       }
+      if (cur.status !== 'active' || cur.execution_mode !== 'isolated_worktree' || cur.runtime_session_id !== input.runId) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Only the current worktree run can report once.', 409);
+      }
       const now = new Date().toISOString();
       const ev: ProjectWorkUnitEvidence = {
         result_id: input.runId,
@@ -1735,8 +1739,13 @@ export class DesktopProjectStore {
         pr_url: cur.pr_url ?? cur.evidence?.pr_url,
         reported_at: now,
       };
+      if (input.passed && (!hasAuthoritativeTestVerification(ev, input.testedTreeSha256)
+          || input.verdicts.some(v => v.taskId !== cur.task_id))) {
+        throw new DesktopProjectError('VERIFICATION_REQUIRED', 'Verifier results must match the task and tree.', 409);
+      }
       const updated: ProjectOutboxRecord = {
         ...cur,
+        runtime_session_id: null,
         execution_mode: 'isolated_worktree',
         tested_tree_sha256: input.testedTreeSha256,
         status: input.passed ? 'in_review' : 'failed',
@@ -2010,6 +2019,9 @@ export class DesktopProjectStore {
       // A new implementation or artifact must not inherit an earlier approval or tests.
       const prior = (input.outputDigest !== undefined && input.outputDigest !== cur.evidence?.output_digest)
         || (input.commitSha !== undefined && input.commitSha !== cur.evidence?.commit_sha) ? null : cur.evidence;
+      if (cur.execution_mode === 'isolated_worktree') {
+        throw new DesktopProjectError('VERIFICATION_REQUIRED', 'Use worktree verification and selection review for this assignment.', 409);
+      }
       let nextStatus: ProjectWorkUnitStatus = input.status;
       if (nextStatus === 'completed') {
         const digest = String(input.outputDigest ?? prior?.output_digest ?? '').trim();
@@ -2019,33 +2031,22 @@ export class DesktopProjectStore {
         if (cur.deliverable_kind === 'code_repo' && (input.verifiedTestsPassed ?? prior?.verified_tests_passed) !== true) {
           throw new DesktopProjectError('VERIFIED_TESTS_REQUIRED', 'verifiedTestsPassed=true required for code_repo unit.', 409);
         }
-        if (cur.execution_mode === 'isolated_worktree' && !hasAuthoritativeTestVerification(prior, cur.tested_tree_sha256)) {
-          throw new DesktopProjectError(
-            'VERIFICATION_REQUIRED',
-            'Caller-reported verified_tests_passed is recorded as worker_reported only; independent AOS verification is required for isolated_worktree completion.',
-            409,
-          );
-        }
         if (cur.reviewer_agent_id && (input.reviewVerdict) !== 'approved') {
           nextStatus = 'in_review';
         }
       }
       const now = new Date().toISOString();
       // Caller-supplied booleans are strictly tagged `worker_reported` and NEVER promoted to `aos_verified`.
-      const provenance: VerificationProvenance | null =
-        input.verifiedTestsPassed !== undefined
-          ? (prior?.verification_provenance === 'aos_verified' || prior?.verification_provenance === 'ci_observed'
-              ? prior.verification_provenance
-              : 'worker_reported')
-          : (prior?.verification_provenance ?? null);
+      const provenance: VerificationProvenance | null = input.verifiedTestsPassed !== undefined
+        ? 'worker_reported' : null;
       const ev: ProjectWorkUnitEvidence = {
         result_id: rid,
         summary: String(input.summary ?? prior?.summary ?? '').slice(0, 1000),
         output_digest: String(input.outputDigest ?? prior?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
         verified_tests_passed: input.verifiedTestsPassed ?? prior?.verified_tests_passed,
         verification_provenance: provenance,
-        tested_tree_sha256: prior?.tested_tree_sha256 ?? cur.tested_tree_sha256 ?? null,
-        verification_verdicts: prior?.verification_verdicts,
+        tested_tree_sha256: null,
+        verification_verdicts: undefined,
         test_command: input.testCommand ?? prior?.test_command,
         commit_sha: input.commitSha ?? prior?.commit_sha,
         pr_url: input.prUrl ?? prior?.pr_url,
@@ -2099,7 +2100,7 @@ export class DesktopProjectStore {
     const byUnit = new Map(allProj.map((o) => [o.work_unit_id, o]));
     for (const cand of allProj) {
       if (cand.status !== 'queued' || cand.blocked_by_request_id) continue;
-      if (!cand.depends_on.every((d) => byUnit.get(d)?.status === 'completed')) continue;
+      if (!cand.depends_on.every((d) => canAdvanceProjectDependency(byUnit.get(d)))) continue;
       // C2 Path B: Never silently activate a dependent unit that requires human approval!
       if (cand.requires_human_approval) {
         const reqId = `dreq_${randomUUID().slice(0, 10)}`;
@@ -2196,6 +2197,9 @@ export class DesktopProjectStore {
       if (cur.assignment_revision !== input.expectedAssignmentRevision) {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'Stale assignment_revision.', 409);
       }
+      if (cur.reconciliation_required) {
+        throw new DesktopProjectError('RECONCILIATION_REQUIRED', 'Reconcile the previous external action before changing this attempt.', 409);
+      }
       if (cur.status === 'completed' || (cur.status === 'cancelled' && input.action !== 'skip_disposition')) {
         throw new DesktopProjectError('WORK_UNIT_TERMINAL', `Cannot ${input.action} terminal work unit "${cur.work_unit_id}" (${cur.status}).`, 409);
       }
@@ -2243,7 +2247,7 @@ export class DesktopProjectStore {
         runtime_session_id: null,
         runtime_model: undefined,
         runtime_model_revision: undefined,
-        ...(retrying ? { evidence: null, completed_at: null, last_error: null, task_input_digest: undefined, attempt_id: `datt_${randomUUID().slice(0, 8)}` } : {}),
+        ...(retrying ? { evidence: null, tested_tree_sha256: null, reviewed_selection_digest: null, completed_at: null, last_error: null, task_input_digest: undefined, attempt_id: `datt_${randomUUID().slice(0, 8)}` } : {}),
         ...(cancelling ? { blocked_by_request_id: null } : {}),
         ...(input.action === 'reassign'
           ? { assignee_agent_id: input.nextAssigneeAgentId!.trim(), billing_mode: input.nextBillingMode ?? cur.billing_mode, status: preservedStatus, blocked_reason: preservedReason }
@@ -2613,8 +2617,14 @@ export class DesktopProjectStore {
       if (!reviewerId || reviewerId === cur.assignee_agent_id) {
         throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'Reviewer must be distinct from the implementing worker.', 403);
       }
+      if (cur.reviewer_agent_id && cur.reviewer_agent_id !== reviewerId) {
+        throw new DesktopProjectError('REVIEWER_MISMATCH', 'Use the designated independent reviewer.', 403);
+      }
+      if (cur.status !== 'in_review' || cur.reconciliation_required || cur.workbench_publish_op_id) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'This selection is no longer open for review.', 409);
+      }
       const selDigest = String(input.reviewedSelectionDigest ?? '').trim();
-      if (!selDigest) {
+      if (!/^[a-f0-9]{64}$/.test(selDigest)) {
         throw new DesktopProjectError('INVALID_REQUEST', 'reviewedSelectionDigest is required.', 400);
       }
       if (!hasAuthoritativeTestVerification(cur.evidence, cur.tested_tree_sha256)) {
@@ -2677,6 +2687,15 @@ export class DesktopProjectStore {
       }
       if (cur.assignment_revision !== input.expectedAssignmentRevision) {
         throw new DesktopProjectError('REVISION_MISMATCH', 'Outbox revision changed before selection retest settled.', 409);
+      }
+      if (project.status !== 'active' || cur.status !== 'in_review' || cur.execution_mode !== 'isolated_worktree'
+          || !cur.reviewer_agent_id || cur.workbench_publish_op_id || cur.reconciliation_required) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'Selection retest is no longer active.', 409);
+      }
+      if (input.passed && (!input.verdicts.some(v => v.required === true)
+          || input.verdicts.some(v => v.taskId !== cur.task_id || !v.verdictId || !v.verifierId
+            || (v.required !== false && !v.passed) || v.artifactSha256 !== cur.reviewed_selection_digest))) {
+        throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Verification does not cover this task and selection.', 409);
       }
       if (!cur.reviewed_selection_digest || cur.reviewed_selection_digest !== input.reviewedSelectionDigest) {
         throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Retested digest does not match current reviewed selection.', 409);
@@ -2758,7 +2777,11 @@ export class DesktopProjectStore {
           409,
         );
       }
-      const effectiveReviewer = input.reviewerId?.trim() || cur.reviewer_agent_id || '';
+      const effectiveReviewer = cur.reviewer_agent_id || '';
+      if ((input.reviewerId && input.reviewerId !== effectiveReviewer)
+          || (cur.status !== 'in_review' && !cur.delivery_record_id)) {
+        throw new DesktopProjectError('WORK_UNIT_FENCED', 'The reviewer or work unit changed.', 409);
+      }
       if (!effectiveReviewer || effectiveReviewer === cur.assignee_agent_id) {
         throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'A distinct reviewer is required before publishing a Draft PR.', 403);
       }
@@ -2787,7 +2810,10 @@ export class DesktopProjectStore {
         targetBaseBranch: input.targetBaseBranch,
       });
 
-      // Verify single-use Ed25519 DecisionReceipt against independently trusted signer keys!
+      if (cur.evidence?.review_verdict !== 'approved' || cur.evidence.reviewer_agent_id !== effectiveReviewer
+          || cur.tested_tree_sha256 !== cur.reviewed_selection_digest) {
+        throw new DesktopProjectError('VERIFICATION_REQUIRED', 'Review the exact tested selection before publishing.', 409);
+      }
       if (!input.receipt || !input.trustedPublicKeysPem.length) {
         throw new DesktopProjectError(
           'INVALID_DECISION_RECEIPT',
@@ -2799,7 +2825,8 @@ export class DesktopProjectStore {
         trustedPublicKeys: input.trustedPublicKeysPem,
         expectedTermsDigest: termsDigest,
       });
-      if (!sigRes.valid || input.receipt.payload.decision !== 'approved') {
+      if (!sigRes.valid || input.receipt.payload.decision !== 'approved'
+          || input.receipt.payload.lobby_id !== lobbyId || input.receipt.payload.agent_id !== cur.assignee_agent_id) {
         throw new DesktopProjectError(
           'INVALID_DECISION_RECEIPT',
           sigRes.reason || 'DecisionReceipt signature or bound draft PR terms digest failed verification.',
@@ -2814,6 +2841,11 @@ export class DesktopProjectStore {
         .update(`${projectId}:${cur.operation_id}:rev${cur.assignment_revision}:${cur.reviewed_selection_digest}`)
         .digest('hex')
         .slice(0, 12);
+      if ((cur.reconciliation_required || cur.workbench_publish_op_id || cur.pr_url)
+          && (cur.publish_terms_digest !== termsDigest || cur.publish_receipt_digest !== input.receipt.payload_digest
+            || !cur.workbench_publish_op_id)) {
+        throw new DesktopProjectError('PUBLISH_INTENT_MISMATCH', 'Reconcile the original approval and destination first.', 409);
+      }
       const publishOpId = cur.workbench_publish_op_id || `pub_${deterministicSuffix}`;
       const publishBranch = cur.worktree_branch || `agent-os/draft/${cur.work_unit_id}-${deterministicSuffix}`;
 
@@ -2838,9 +2870,13 @@ export class DesktopProjectStore {
       const updated: ProjectOutboxRecord = {
         ...cur,
         workbench_publish_op_id: publishOpId,
+        publish_terms_digest: termsDigest,
+        publish_receipt_digest: input.receipt.payload_digest,
+        publish_target_repo: input.targetRepo,
         reconciliation_required: true,
         updated_at: new Date().toISOString(),
       };
+      this.consumedReceiptDigests.add(receiptKey);
       this.outbox.set(cur.operation_id, updated);
       this.persistNoLock();
 
@@ -2895,6 +2931,16 @@ export class DesktopProjectStore {
         throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Selection digest mismatch at publication completion.', 409);
       }
       const now = new Date().toISOString();
+      if (project.status !== 'active' || cur.status !== 'in_review' || !cur.reconciliation_required
+          || !cur.workbench_publish_op_id || cur.workbench_publish_op_id !== input.publishOpId
+          || cur.publish_receipt_digest !== input.receiptDigest || !cur.publish_target_repo
+          || cur.delivery_record_id || !Number.isSafeInteger(input.prNumber) || input.prNumber < 1
+          || input.prUrl !== cur.publish_target_repo.replace(/(?:\.git)?\/?$/, '') + '/pull/' + input.prNumber
+          || cur.repo_sha !== input.baseSha || !input.prHeadSha || !/^[a-f0-9]{40}$/.test(input.prHeadSha)
+          || !hasAuthoritativeTestVerification(cur.evidence, cur.reviewed_selection_digest)
+          || cur.evidence?.review_verdict !== 'approved' || cur.reviewer_agent_id !== cur.evidence.reviewer_agent_id) {
+        throw new DesktopProjectError('PUBLISH_INTENT_MISMATCH', 'No matching approved in-flight Draft PR intent.', 409);
+      }
       const deliveryRecord = buildDeliveryRecord({
         created_at: now,
         agreement: {
@@ -2948,13 +2994,13 @@ export class DesktopProjectStore {
           attempt_id: cur.attempt_id,
           observed_at: v.executedAt,
           verdict: v.passed ? 'passed' : 'failed',
-          evidence_digest: v.artifactSha256,
+          evidence_digest: v.outputDigest ?? v.artifactSha256,
         })),
         cost_breakdown: {
-          confirmed_usd: cur.billing_mode === 'free_local' ? 0 : cur.estimated_cost_usd,
+          confirmed_usd: 0,
           reserved_usd: 0,
           estimated_usd: cur.estimated_cost_usd,
-          unresolved_usd: 0,
+          unresolved_usd: cur.billing_mode === 'free_local' ? 0 : cur.estimated_cost_usd,
           units: [
             {
               category: cur.billing_mode === 'metered_api' ? 'metered_api' : cur.billing_mode === 'included_plan' ? 'subscription_quota' : 'compute',

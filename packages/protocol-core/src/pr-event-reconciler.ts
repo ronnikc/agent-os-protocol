@@ -50,6 +50,8 @@ export interface CheckObservationRecord {
   commit_sha: string;
   revision_role: RevisionRole;
   check_name: string;
+  /** Separate checks with identical display names from different suites. */
+  check_key?: string;
   required: boolean;
   verdict: CheckVerdict;
   completed_at: string | null;
@@ -138,7 +140,7 @@ export interface ReconcileEventHistoryInput {
   cost_or_disclosure?: string;
 }
 
-const VALID_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const VALID_SHA_RE = /^[0-9a-f]{40}$/i;
 
 function parseTimeMs(iso: string | null | undefined): number {
   if (!iso) return 0;
@@ -172,7 +174,7 @@ function sameSha(a: string | null | undefined, b: string | null | undefined): bo
   if (!a || !b) return false;
   const na = a.trim().toLowerCase();
   const nb = b.trim().toLowerCase();
-  return na === nb || na.startsWith(nb) || nb.startsWith(na);
+  return VALID_SHA_RE.test(na) && na === nb;
 }
 
 /**
@@ -180,7 +182,8 @@ function sameSha(a: string | null | undefined, b: string | null | undefined): bo
  */
 export function reconcileEventHistory(input: ReconcileEventHistoryInput): ReconciledSubjectSummary {
   const obs = [...input.observations].filter(
-    (o) => o && o.subject_id === input.subject_id && VALID_SHA_RE.test(String(o.commit_sha || '')),
+    (o) => o && o.subject_id === input.subject_id && (o.subject_kind === input.subject_kind || o.subject_kind === 'deployment')
+      && o.source_kind !== 'worker_reported' && VALID_SHA_RE.test(String(o.commit_sha || '')),
   );
 
   // Determine authoritative revision SHAs deterministically across any arrival permutation.
@@ -191,7 +194,7 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
   const pickLatestSha = (list: CheckObservationRecord[]): string | null => {
     if (!list.length) return null;
     const sorted = [...list].sort((a, b) => {
-      const tDiff = parseTimeMs(b.completed_at ?? b.observed_at) - parseTimeMs(a.completed_at ?? a.observed_at);
+      const tDiff = parseTimeMs(b.observed_at) - parseTimeMs(a.observed_at);
       if (tDiff !== 0) return tDiff;
       return a.observation_id.localeCompare(b.observation_id);
     });
@@ -202,28 +205,23 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
   const reviewedSha = input.reviewed_sha ?? pickLatestSha(reviewedObs);
   const currentHeadSha = input.current_head_sha ?? pickLatestSha(headObs) ?? mergedSha ?? reviewedSha;
 
-  // Authoritative target SHA for current readiness evaluation:
-  // If merged, mergedSha is authoritative for post-merge checks while reviewedSha covers pre-merge checks.
-  const authoritativeCurrentShas = new Set<string>();
-  if (mergedSha) authoritativeCurrentShas.add(mergedSha.toLowerCase());
-  if (currentHeadSha) authoritativeCurrentShas.add(currentHeadSha.toLowerCase());
-  if (reviewedSha) authoritativeCurrentShas.add(reviewedSha.toLowerCase());
-
-  const matchesAuthoritative = (o: CheckObservationRecord): boolean => {
-    if (o.revision_role === 'earlier') return false;
-    if (authoritativeCurrentShas.size === 0) return isCurrentRole(o.revision_role);
-    for (const sha of authoritativeCurrentShas) {
-      if (sameSha(o.commit_sha, sha)) return true;
-    }
-    return false;
-  };
+  // Only the pinned head can supply pre-merge checks. After merge, a workflow
+  // on the reviewed SHA cannot certify the merge commit. During historical
+  // replay the merge event alone has no CI result, so retain the reviewed pass
+  // until the first required merge check arrives.
+  const replayBeforeMergeCi = mergedSha && reviewedSha && !input.merged_sha
+    && obs.every(o => o.source_kind === 'bundled_replay')
+    && !obs.some(o => o.required && sameSha(o.commit_sha, mergedSha));
+  const targetSha = replayBeforeMergeCi ? reviewedSha : mergedSha ?? currentHeadSha;
+  const matchesAuthoritative = (o: CheckObservationRecord): boolean =>
+    isCurrentRole(o.revision_role) && sameSha(o.commit_sha, targetSha);
 
   // Separate check observations from deployment job & per-service /health probe observations.
   const deployJobObs = obs.filter(
-    (o) => o.subject_kind === 'deployment' && !o.service_name,
+    (o) => o.subject_kind === 'deployment' && !o.service_name && matchesAuthoritative(o),
   );
   const healthProbeObs = obs.filter(
-    (o) => o.subject_kind === 'deployment' && Boolean(o.service_name),
+    (o) => o.subject_kind === 'deployment' && Boolean(o.service_name) && matchesAuthoritative(o),
   );
   const checkObs = obs.filter((o) => o.subject_kind !== 'deployment');
 
@@ -237,19 +235,19 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
       earlierChecks.push(o);
       continue;
     }
-    const existing = currentChecksByName.get(o.check_name);
+    const existing = currentChecksByName.get(o.check_key ?? o.check_name);
     if (!existing) {
-      currentChecksByName.set(o.check_name, o);
+      currentChecksByName.set(o.check_key ?? o.check_name, o);
       continue;
     }
     // Prefer higher role priority (merged > current_head > reviewed), then later completion time, then deterministic id.
     const rpDiff = rolePriority(o.revision_role) - rolePriority(existing.revision_role);
     if (rpDiff > 0) {
-      currentChecksByName.set(o.check_name, o);
+      currentChecksByName.set(o.check_key ?? o.check_name, o);
     } else if (rpDiff === 0) {
       const tDiff = parseTimeMs(o.completed_at ?? o.observed_at) - parseTimeMs(existing.completed_at ?? existing.observed_at);
       if (tDiff > 0 || (tDiff === 0 && o.observation_id.localeCompare(existing.observation_id) > 0)) {
-        currentChecksByName.set(o.check_name, o);
+        currentChecksByName.set(o.check_key ?? o.check_name, o);
       }
     }
   }
@@ -259,7 +257,7 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
   // Build reliability history from earlier-revision observations (with explicit delta explanations!).
   const reliabilityHistory: ReliabilityHistoryEntry[] = [];
   for (const e of [...earlierChecks].sort((a, b) => parseTimeMs(a.completed_at ?? a.observed_at) - parseTimeMs(b.completed_at ?? b.observed_at))) {
-    const matchingCurrent = currentChecksByName.get(e.check_name);
+    const matchingCurrent = currentChecksByName.get(e.check_key ?? e.check_name);
     let explanation: string;
     if (matchingCurrent && matchingCurrent.verdict === 'passed' && (e.verdict === 'timed_out' || e.verdict === 'failed')) {
       const currentMs = parseTimeMs(matchingCurrent.completed_at ?? matchingCurrent.observed_at);
@@ -303,9 +301,9 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
     const svcList = expectedServices.size > 0 ? [...expectedServices] : ['primary-service'];
     for (const svc of svcList.sort()) {
       const latestProbe = healthProbeObs
-        .filter((h) => h.service_name === svc)
+        .filter((h) => h.service_name === svc && parseTimeMs(h.observed_at) >= parseTimeMs(latestDeployJob.completed_at ?? latestDeployJob.observed_at))
         .sort((a, b) => parseTimeMs(b.observed_at) - parseTimeMs(a.observed_at))[0];
-      if (!latestProbe || !latestProbe.health_sha) {
+      if (!latestProbe || latestProbe.verdict !== 'passed' || !latestProbe.health_sha) {
         deployments.push({
           service_name: svc,
           expected_sha: deployExpectedSha,
@@ -337,7 +335,7 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
   }
 
   // Last confirmed observation & freshness/offline check.
-  const sortedByObserved = [...obs].sort((a, b) => {
+  const sortedByObserved = obs.filter(matchesAuthoritative).sort((a, b) => {
     const tDiff = parseTimeMs(b.observed_at) - parseTimeMs(a.observed_at);
     if (tDiff !== 0) return tDiff;
     return parseTimeMs(b.completed_at) - parseTimeMs(a.completed_at);
@@ -362,10 +360,11 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
   let status: ReconciledReadinessStatus = 'unknown';
   let blockingCode: string | null = null;
 
-  const failedRequired = requiredChecks.filter(
+  const gates = latestDeployJob ? [...requiredChecks, latestDeployJob] : requiredChecks;
+  const failedRequired = gates.filter(
     (c) => c.required && (c.verdict === 'failed' || c.verdict === 'timed_out'),
   );
-  const runningRequired = requiredChecks.filter((c) => c.required && c.verdict === 'running');
+  const runningRequired = gates.filter((c) => c.required && c.verdict === 'running');
   const pendingDeployProbes = deployments.filter((d) => d.status !== 'live_verified');
 
   if (failedRequired.length > 0) {
@@ -393,6 +392,9 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
     for (const rc of runningRequired) {
       blockingReasons.push(`Required check "${rc.check_name}" is still running on ${shortSha(rc.commit_sha)}.`);
     }
+  } else if (gates.some(c => c.required && c.verdict !== 'passed')) {
+    blockingCode = 'REQUIRED_CHECK_UNKNOWN';
+    blockingReasons.push('At least one required result is unknown. Refresh the checks before proceeding.');
   } else if (pendingDeployProbes.length > 0) {
     status = 'awaiting_live_probe';
     blockingCode = 'AWAITING_LIVE_PROBE';
@@ -437,7 +439,7 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
         : status === 'offline' || status === 'stale'
           ? 'Reconnect or refresh observations to confirm live state; last confirmed timestamps remain preserved.'
           : status === 'ready'
-            ? 'All current required checks passed on the authoritative revision. Review human approval terms or start your next job.'
+            ? 'The observed checks passed. Confirm branch rules and outstanding reviews on GitHub before proceeding.'
             : 'Inspect a public GitHub PR, step through the offline PR #827 replay, or start an isolated local job.';
 
   return {
@@ -477,7 +479,7 @@ export const PR_827_REPLAY_TIMELINE: readonly CheckObservationRecord[] = Object.
     observation_id: 'pr827-step-1-reviewed-win-pass',
     subject_kind: 'pr',
     subject_id: 'ronnikc/agent-os-protocol#827',
-    commit_sha: 'bb4105aa00000000000000000000000000000827',
+    commit_sha: 'bb4105aa9a86653fd4ffa87bafd616bc17ed4fb8',
     revision_role: 'reviewed',
     check_name: 'CI / Windows',
     required: true,
@@ -492,7 +494,7 @@ export const PR_827_REPLAY_TIMELINE: readonly CheckObservationRecord[] = Object.
     observation_id: 'pr827-step-2-merged-main',
     subject_kind: 'pr',
     subject_id: 'ronnikc/agent-os-protocol#827',
-    commit_sha: 'e567cd8f00000000000000000000000000000827',
+    commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
     revision_role: 'merged',
     check_name: 'PR Merge',
     required: false,
@@ -507,7 +509,7 @@ export const PR_827_REPLAY_TIMELINE: readonly CheckObservationRecord[] = Object.
     observation_id: 'pr827-step-3-earlier-win-timeout',
     subject_kind: 'pr',
     subject_id: 'ronnikc/agent-os-protocol#827',
-    commit_sha: 'd07ea7e400000000000000000000000000000827',
+    commit_sha: 'd07ea7e489ce48d28e61bae93f921c42f14e04e4',
     revision_role: 'earlier',
     check_name: 'CI / Windows',
     required: true,
@@ -522,7 +524,7 @@ export const PR_827_REPLAY_TIMELINE: readonly CheckObservationRecord[] = Object.
     observation_id: 'pr827-step-4-merged-win-pass',
     subject_kind: 'pr',
     subject_id: 'ronnikc/agent-os-protocol#827',
-    commit_sha: 'e567cd8f00000000000000000000000000000827',
+    commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
     revision_role: 'merged',
     check_name: 'CI / Windows',
     required: true,
@@ -537,7 +539,7 @@ export const PR_827_REPLAY_TIMELINE: readonly CheckObservationRecord[] = Object.
     observation_id: 'pr827-step-5-deploy-job-success',
     subject_kind: 'deployment',
     subject_id: 'ronnikc/agent-os-protocol#827',
-    commit_sha: 'e567cd8f00000000000000000000000000000827',
+    commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
     revision_role: 'merged',
     check_name: 'Deploy Production',
     required: true,
@@ -617,7 +619,7 @@ export function buildPr827ReplayScenario(
         observation_id: `pr827-probe-${svc}`,
         subject_kind: 'deployment',
         subject_id: 'ronnikc/agent-os-protocol#827',
-        commit_sha: 'e567cd8f00000000000000000000000000000827',
+        commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
         revision_role: 'merged',
         check_name: `Live /health (${svc})`,
         required: true,
@@ -626,7 +628,7 @@ export function buildPr827ReplayScenario(
         observed_at: '2026-12-27T01:30:45+07:00',
         source_kind: 'bundled_replay',
         service_name: svc,
-        health_sha: 'e567cd8f00000000000000000000000000000827',
+        health_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
         event_label: `01:30:45 (UTC+7) — ${svc} /health verified at e567cd8f`,
       });
     }
@@ -824,7 +826,9 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
     rateLimit: { remaining: number | null; reset_at: string | null };
     errorMessage?: string;
   }> => {
-    const cacheKey = `${apiBase}${path}`;
+    const requestUrl = apiBase + path;
+    const scope = token ? createHash('sha256').update(token).digest('hex') : 'public';
+    const cacheKey = scope + ':' + requestUrl;
     const prev = cache.get(cacheKey);
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
@@ -834,7 +838,7 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
     if (token) headers.authorization = `Bearer ${token}`;
     if (prev?.etag) headers['if-none-match'] = prev.etag;
 
-    const res = await fetchImpl(cacheKey, {
+    const res = await fetchImpl(requestUrl, {
       method: 'GET',
       headers,
       redirect: 'error',
@@ -857,6 +861,7 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
       return { ok: false, status: res.status, cached: false, data: null, rateLimit, errorMessage: msg };
     }
     const data = text ? (JSON.parse(text) as unknown) : null;
+    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
     cache.set(cacheKey, {
       etag: res.headers.get('etag'),
       data,
@@ -908,12 +913,12 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
     const headSha = String(prData.head?.sha ?? '').trim();
     const mergedSha = prData.merged && prData.merge_commit_sha ? String(prData.merge_commit_sha).trim() : null;
     const targetRef = mergedSha ?? headSha;
+    if (!VALID_SHA_RE.test(headSha) || !VALID_SHA_RE.test(targetRef) || (prData.merged && !mergedSha)) {
+      throw new Error('GitHub did not return an exact revision for this PR.');
+    }
 
-    const checksPath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(targetRef)}/check-runs?per_page=50`;
-    const checksRes = targetRef
-      ? await fetchJsonCached(checksPath)
-      : { ok: true, status: 200, cached: prRes.cached, data: { check_runs: [] }, rateLimit: prRes.rateLimit };
-
+    const checksPath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(targetRef)}/check-runs?per_page=100`;
+    const checksRes = await fetchJsonCached(checksPath);
     if (!checksRes.ok && (checksRes.status === 403 || checksRes.status === 429)) {
       return {
         ok: false,
@@ -930,9 +935,19 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
       };
     }
 
-    const rawRuns = ((checksRes.data as { check_runs?: Array<Record<string, unknown>> } | null)?.check_runs) ?? [];
+    const page = checksRes.data as { check_runs?: Array<Record<string, unknown>>; total_count?: number } | null;
+    if (!checksRes.ok || !Array.isArray(page?.check_runs)) {
+      throw new Error('Unable to load GitHub checks. Refresh before relying on this result.');
+    }
+    const rawRuns = page.check_runs;
+    if ((page.total_count ?? rawRuns.length) !== rawRuns.length) {
+      throw new Error('Only part of the check list was returned. Review the full set on GitHub.');
+    }
     const observations: CheckObservationRecord[] = rawRuns.map((run, idx) => {
-      const sha = String(run.head_sha || targetRef || '');
+      const sha = String(run.head_sha || '');
+      if (!sameSha(sha, targetRef)) throw new Error('A check did not match the requested GitHub commit.');
+      const suite = (run.check_suite as { id?: number } | undefined)?.id;
+      const app = (run.app as { id?: number } | undefined)?.id;
       const isMerged = Boolean(mergedSha && sameSha(sha, mergedSha));
       const isHead = Boolean(headSha && sameSha(sha, headSha));
       const role: RevisionRole = isMerged ? 'merged' : isHead ? 'current_head' : 'earlier';
@@ -952,6 +967,7 @@ export async function checkPublicGitHubPr(options: CheckPublicPrOptions): Promis
         commit_sha: sha,
         revision_role: role,
         check_name: name,
+        check_key: JSON.stringify([app, suite, name, run.id ?? idx]),
         required: true,
         verdict,
         completed_at: typeof run.completed_at === 'string' ? run.completed_at : null,

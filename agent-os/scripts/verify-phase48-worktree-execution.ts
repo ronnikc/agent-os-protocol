@@ -519,7 +519,7 @@ async function main() {
         assignee_agent_id: 'worker-dev',
       });
       assert.ok(execMeta.capability_reason?.includes('PROJECT_WORKTREE_REQUIRED'));
-      assert.equal(execMeta.eligible_executors.some((e) => e.eligible && e.kind === 'desktop_worktree_cli'), true);
+      assert.equal(execMeta.eligible_executors.some((e) => e.eligible && e.kind === 'desktop_worktree_cli'), false);
 
       const hostedHtml = renderProjectsWorkspace({
         projects: [created.project],
@@ -588,15 +588,26 @@ async function main() {
       await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
       try {
         const addr = srv.address() as { port: number };
-        const resp = await fetch(`http://127.0.0.1:${addr.port}/api/workbench/projects/${projectId}/outbox/${preparedOp.operation_id}/verify`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ verifiers: [verifierContract] }),
+        const endpoint = 'http://127.0.0.1:' + addr.port + '/api/workbench/projects/' + projectId + '/outbox/' + preparedOp.operation_id;
+        const post = (action: string, body: Record<string, unknown>) => fetch(endpoint + '/' + action, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
         });
+        const revision = { expected_assignment_revision: preparedOp.assignment_revision + 1 };
+        const supplied = await post('verify', { ...revision, verifiers: [verifierContract] });
+        assert.equal(supplied.status, 409);
+        const unsupported = await post('execute-worktree', { ...revision, confirmed: true, profile_id: 'unconfigured' });
+        assert.equal(unsupported.status, 409);
+        assert.equal((await unsupported.json() as { code: string }).code, 'WORKTREE_EDIT_CAPABILITY_REQUIRED');
+        const resp = await post('verify', revision);
         assert.equal(resp.status, 200);
         const verifyBody = (await resp.json()) as { verification: { passed: boolean; provenance: string } };
         assert.equal(verifyBody.verification.passed, true);
         assert.equal(verifyBody.verification.provenance, 'aos_verified');
+        const before = store.getProjectBoard(repoDir, projectId, manager).outbox;
+        assert.equal((await post('publish-draft-pr', { ...revision, head_sha: 'a'.repeat(40) })).status, 409);
+        assert.deepEqual(store.getProjectBoard(repoDir, projectId, manager).outbox, before);
+        writeFileSync(join(wtInfo.worktreePath, 'src/math.mjs'), '// content changed after tests');
+        assert.equal((await post('verify', revision)).status, 409);
       } finally {
         await new Promise<void>((r) => srv.close(() => r()));
       }

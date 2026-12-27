@@ -283,6 +283,13 @@ async function main() {
       forceRateLimit = false;
       const hostedDb = join(scratch, 'hosted-guard.sqlite');
       const store = new SqliteLobbyStore(hostedDb);
+      const owner = 'did:ccd:testnet:4OwnerTest11111111111111111111111111111111111111';
+      const observed = new Date().toISOString();
+      await store.createLobby({
+        lobby_id: 'pr-checks', org_id: 'review', name: 'PR checks', created_by: owner, created_at: observed,
+        updated_at: observed, connected_agent_ids: [], message_seq: 0, status: 'active', visibility: 'private',
+      });
+      await store.addMember({ id: 'owner', lobby_id: 'pr-checks', identity_ref: owner, role: 'owner', status: 'active' });
       const srv = await startLobbyServer({ port: 0, store, eventHistoryFetch: mockFetch });
       try {
         const base = `http://127.0.0.1:${srv.port}`;
@@ -301,22 +308,34 @@ async function main() {
         assert.equal(anonBody.code, 'AUTH_REQUIRED_FOR_LIVE_PR_CHECK');
 
         // Authenticated lobby session succeeds & rejects SSRF URLs with 400 INVALID_PR_URL
-        const tok = issueSessionToken('did:ccd:testnet:4OwnerTest11111111111111111111111111111111111111', 'global');
-        const ssrfRes = await fetch(`${base}/api/v1/agent-lobby/event-history/check-pr?lobby_id=global`, {
+        const tok = issueSessionToken(owner, 'pr-checks');
+        const ssrfRes = await fetch(`${base}/api/v1/agent-lobby/event-history/check-pr?lobby_id=pr-checks`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
-          body: JSON.stringify({ pr_url: 'http://127.0.0.1:8080/pull/1', lobby_id: 'global' }),
+          body: JSON.stringify({ pr_url: 'http://127.0.0.1:8080/pull/1', lobby_id: 'pr-checks' }),
         });
         assert.equal(ssrfRes.status, 400);
         assert.equal(((await ssrfRes.json()) as { code: string }).code, 'INVALID_PR_URL');
 
-        const authOk = await fetch(`${base}/api/v1/agent-lobby/event-history/check-pr?lobby_id=global`, {
+        const before = callCount;
+        const mismatched = await fetch(base + '/api/v1/agent-lobby/event-history/check-pr?lobby_id=pr-checks', {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tok },
+          body: JSON.stringify({ pr_url: 'https://github.com/ronnikc/agent-os-protocol/pull/827', lobby_id: 'another' }),
+        });
+        assert.equal(mismatched.status, 403);
+        assert.equal(callCount, before);
+        const outsider = issueSessionToken('did:ccd:testnet:4Outsider11111111111111111111111111111111111111', 'pr-checks');
+        const denied = await fetch(base + '/api/v1/agent-lobby/event-history/observations?lobby_id=pr-checks', {
+          headers: { authorization: 'Bearer ' + outsider },
+        });
+        assert.equal(denied.status, 403);
+        const authOk = await fetch(`${base}/api/v1/agent-lobby/event-history/check-pr?lobby_id=pr-checks`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
-          body: JSON.stringify({ pr_url: 'https://github.com/ronnikc/agent-os-protocol/pull/827', lobby_id: 'global' }),
+          body: JSON.stringify({ pr_url: 'https://github.com/ronnikc/agent-os-protocol/pull/827', lobby_id: 'pr-checks' }),
         });
         assert.equal(authOk.status, 200);
-        const obsList = await store.listEventObservations('global', 'ronnikc/agent-os-protocol#827');
+        const obsList = await store.listEventObservations('pr-checks', 'ronnikc/agent-os-protocol#827');
         assert.equal(obsList.length, 1);
       } finally {
         await srv.close();

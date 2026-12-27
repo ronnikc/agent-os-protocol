@@ -34,7 +34,8 @@ import {
   type ProjectPlanNode,
   type ProjectOutboxRecord,
   redactOutboxForBoard,
-  runIndependentWorktreeVerifiers,
+  computeWorktreeTreeSha256,
+  hasAuthoritativeTestVerification,
   type ProjectStatus,
   type TaskVerifierContract,
   type ThreadWorkbenchManager,
@@ -51,11 +52,13 @@ import {
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import {
   materializeGitTreeToDirectory,
-  type WorkbenchPrProvider,
+  type WorkbenchPublicationCoordinator,
 } from '../../../packages/relay/src/workbench-publisher.js';
 import { isRunning, stopRuns } from './desktop-execution.js';
 import {
   cancelActiveWorktreeRun,
+  isWorktreeRunActive,
+  verifySandboxedProjectTree,
   startProjectDraft,
   startProjectWorktreeExecution,
   reviewProjectDraft,
@@ -76,9 +79,9 @@ export interface DesktopProjectRouteDeps {
   contextIndex?: ProjectContextSearchIndex;
   forgeController?: ProjectForgeController;
   /** Phase 48 Sprint 48.0.2: resolves an explicit file-editing Desktop profile by profile_id. */
-  resolveWorktreeProfile?: (profileId: string, agentId: string) => WorktreeEditingProfile | null;
-  /** Phase 48 Sprint 48.0.3: GitHub Draft PR provider for linked Project single-PR publication. */
-  prProvider?: WorkbenchPrProvider;
+  resolveWorktreeProfile?: (op: Omit<ProjectOutboxRecord, 'lease_token'>) =>
+    { profile: WorktreeEditingProfile; verifiers: readonly TaskVerifierContract[] } | null;
+  publisher?: WorkbenchPublicationCoordinator;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -172,7 +175,6 @@ export async function handleDesktopProjectRoutes(
 
   const actorId = deps.getOperatorIdentity?.() || 'desktop-operator';
   const currentRuns = (id: string) => {
-    if (!deps.projectDraftRuntime) return [];
     const board = deps.projectStore.getProjectBoard(activeWs, id, deps.threadManager);
     return (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[])
       .filter((op) => op.status === 'active' && op.runtime_session_id);
@@ -394,8 +396,9 @@ export async function handleDesktopProjectRoutes(
         actorId,
         deps.threadManager,
       );
-      if (deps.projectDraftRuntime) {
-        for (const op of running) stopRuns(deps.projectDraftRuntime.stateDir, op.runtime_session_id!);
+      for (const op of running) {
+        cancelActiveWorktreeRun(op.operation_id);
+        if (deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, op.runtime_session_id!);
       }
       if (action === 'archive') {
         contextIndex.invalidateProjectCache(updated.lobby_id, projectId);
@@ -608,9 +611,15 @@ export async function handleDesktopProjectRoutes(
   if (projectId && sub === 'board' && !subId && method === 'GET') {
     try {
       const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      board.worktree_profiles = Object.fromEntries((board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[])
+        .filter(o => o.requires_worktree && o.status === 'active').flatMap(o => {
+          const binding = deps.resolveWorktreeProfile?.(o);
+          return binding?.profile.editCommand && !binding.profile.runEdit && binding.profile.kind !== 'text_only'
+            ? [[o.operation_id, { id: binding.profile.profileId, label: binding.profile.label }]] : [];
+        }));
       if (deps.projectDraftRuntime) {
         for (const op of board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]) {
-          if (op.status === 'active' && op.runtime_session_id && !isRunning(deps.projectDraftRuntime.stateDir, op.runtime_session_id)) {
+          if (op.status === 'active' && op.runtime_session_id && !isWorktreeRunActive(op.operation_id) && !isRunning(deps.projectDraftRuntime.stateDir, op.runtime_session_id)) {
             // Present interrupted work honestly after a restart. Never re-run implicitly from a GET.
             op.status = 'blocked';
             op.blocked_reason = 'local_run_interrupted';
@@ -753,16 +762,15 @@ export async function handleDesktopProjectRoutes(
       const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
       const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
       if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
-      const profileId = String(body.profile_id ?? body.profileId ?? '').trim() || 'text-only-default';
-      const resolvedProfile: WorktreeEditingProfile =
-        deps.resolveWorktreeProfile?.(profileId, op.assignee_agent_id) ?? {
-          profileId,
-          kind: 'text_only',
-          label: `${profileId} (text-only local draft)`,
-          modelId: op.provider_profile || 'local-text',
-          localOnlyCapable: true,
-        };
-      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
+      const profileId = String(body.profile_id ?? body.profileId ?? '').trim();
+      const binding = deps.resolveWorktreeProfile?.(op);
+      if (!binding?.profile.editCommand || binding.profile.runEdit || binding.profile.profileId !== profileId || !profileId) {
+        throw new DesktopProjectError('WORKTREE_EDIT_CAPABILITY_REQUIRED', 'No approved local editing profile for this assignment.', 409);
+      }
+      if (body.verifiers !== undefined) {
+        throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'Checks must come from the approved assignment.', 400);
+      }
+      const { profile: resolvedProfile, verifiers } = binding;
       const result = await startProjectWorktreeExecution({
         workspaceDir: activeWs,
         projectId,
@@ -794,167 +802,81 @@ export async function handleDesktopProjectRoutes(
       if (!op || !op.worktree_path) {
         throw new DesktopProjectError('WORKTREE_REQUIRED', 'Dedicated worktree required for independent AOS verification.', 409);
       }
-      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
-      if (!verifiers.length) {
-        throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'At least one TaskVerifierContract is required.', 400);
+      if (body.verifiers !== undefined || op.assignment_revision !== body.expected_assignment_revision) {
+        throw new DesktopProjectError('VERIFICATION_REQUIRED', 'Read the recorded verification for the current revision.', 409);
       }
-      const verification = runIndependentWorktreeVerifiers({
-        taskId: op.task_id,
-        worktreeDir: op.worktree_path,
-        verifiers,
-      });
-      sendJson(res, { ok: true, verification }, 200);
+      const { treeSha256 } = computeWorktreeTreeSha256(op.worktree_path);
+      if (op.tested_tree_sha256 !== treeSha256 || !hasAuthoritativeTestVerification(op.evidence, treeSha256)) {
+        throw new DesktopProjectError('VERIFICATION_REQUIRED', 'Run the approved checks on this exact tree first.', 409);
+      }
+      sendJson(res, { ok: true, verification: {
+        passed: true, testedTreeSha256: treeSha256, verdicts: op.evidence?.verification_verdicts,
+        provenance: op.evidence?.verification_provenance,
+      } }, 200);
     } catch (err) {
       sendProjectErr(ctx, err);
     }
     return true;
   }
 
-  // ── Phase 48 / Sprint 48.0.3 — Exact-Tree Separate Review, Hunk Retest, Single-PR Draft Publication & Delivery Record v1 ──
-  if (projectId && sub === 'outbox' && subId && subAction === 'review-selection' && method === 'POST') {
-    if (!requirePairedOperator('workbench.projects.review-selection')) return true;
+  // Both review and retest use the coordinator's selection, never a client tree or digest.
+  if (projectId && sub === 'outbox' && subId && method === 'POST'
+      && (subAction === 'review-selection' || subAction === 'retest-selection')) {
+    if (!requirePairedOperator('workbench.projects.' + subAction)) return true;
     const body = await readJsonBody();
     if (!body) return true;
-    try {
-      const reviewed = deps.projectStore.recordReviewedSelection(activeWs, projectId, {
-        operationId: subId,
-        expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision),
-        reviewerId: String(body.reviewer_id ?? body.reviewerId ?? actorId),
-        reviewedSelectionDigest: String(body.reviewed_selection_digest ?? body.reviewedSelectionDigest ?? ''),
-        selectedFiles: Array.isArray(body.selected_files) ? body.selected_files.map(String) : undefined,
-      });
-      sendJson(res, { ok: true, ...reviewed }, reviewed.retestRequired ? 409 : 200);
-    } catch (err) {
-      sendProjectErr(ctx, err);
-    }
-    return true;
-  }
-
-  if (projectId && sub === 'outbox' && subId && subAction === 'retest-selection' && method === 'POST') {
-    if (!requirePairedOperator('workbench.projects.retest-selection')) return true;
-    const body = await readJsonBody();
-    if (!body) return true;
-    const tmpCheckout = mkdtempSync(join(tmpdir(), 'aos-selection-retest-'));
+    const tmpCheckout = mkdtempSync(join(tmpdir(), 'aos-selection-'));
     try {
       const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
-      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
-      if (!op || !op.worktree_path) {
-        throw new DesktopProjectError('WORKTREE_REQUIRED', 'Dedicated worktree required to retest trimmed selection.', 409);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find(o => o.operation_id === subId);
+      if (!op?.worktree_path || !deps.publisher || op.assignment_revision !== body.expected_assignment_revision
+          || op.status !== 'in_review' || op.reconciliation_required || op.execution_mode !== 'isolated_worktree'
+          || op.workbench_publish_op_id || body.verifiers !== undefined || body.tree_oid !== undefined || !body.plan_id) {
+        throw new DesktopProjectError('REVISION_MISMATCH', 'Select a current Workbench plan for this assignment.', 409);
       }
-      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
-      if (!verifiers.length) {
-        throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'At least one TaskVerifierContract is required.', 400);
+      const plan = await deps.publisher.projectSelection(op.child_thread_id, String(body.plan_id), op.worktree_path);
+      if (plan.expectedHead !== op.repo_sha) {
+        throw new DesktopProjectError('REVISION_MISMATCH', 'Base revision changed. Refresh the plan.', 409);
       }
-      const treeOid = typeof body.tree_oid === 'string' && body.tree_oid.trim() ? body.tree_oid.trim() : null;
-      const targetDir = treeOid ? tmpCheckout : op.worktree_path;
-      if (treeOid) {
-        await materializeGitTreeToDirectory(op.worktree_path, treeOid, tmpCheckout);
+      await materializeGitTreeToDirectory(op.worktree_path, plan.treeOid, tmpCheckout);
+      const { treeSha256 } = computeWorktreeTreeSha256(tmpCheckout);
+      if (body.reviewed_selection_digest !== treeSha256 || activeWs !== deps.getActiveWorkspaceDir()) {
+        throw new DesktopProjectError('REVISION_MISMATCH', 'Confirm this exact selection in the active workspace.', 409);
       }
-      const verification = runIndependentWorktreeVerifiers({
-        taskId: op.task_id,
-        worktreeDir: targetDir,
-        verifiers,
-      });
-      const expectedDigest = String(body.reviewed_selection_digest ?? body.reviewedSelectionDigest ?? verification.testedTreeSha256);
-      const saved = deps.projectStore.recordSelectionRetestVerdict(activeWs, projectId, deps.threadManager, {
-        operationId: subId,
-        expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision ?? op.assignment_revision),
-        reviewedSelectionDigest: expectedDigest,
-        passed: verification.passed,
-        verdicts: verification.verdicts,
-        summary: verification.passed
-          ? `Independent AOS retest passed on trimmed selection (${verification.verdicts.length} check(s)).`
-          : `Independent AOS retest failed on trimmed selection: ${verification.failedVerifierIds.join(', ')}.`,
-      });
-      sendJson(res, { ok: true, outbox: redactOutboxForBoard(saved.outbox), verification }, verification.passed ? 200 : 409);
+      const selection = { operationId: subId, expectedAssignmentRevision: op.assignment_revision, reviewedSelectionDigest: treeSha256 };
+      if (subAction === 'review-selection') {
+        const reviewed = deps.projectStore.recordReviewedSelection(activeWs, projectId, {
+          ...selection, reviewerId: actorId, selectedFiles: plan.filesAffected,
+        });
+        sendJson(res, { ...reviewed, ok: !reviewed.retestRequired, outbox: redactOutboxForBoard(reviewed.outbox) },
+          reviewed.retestRequired ? 409 : 200);
+      } else {
+        const binding = deps.resolveWorktreeProfile?.(op);
+        if (!binding || binding.profile.profileId !== op.runtime_model_revision || op.reviewed_selection_digest !== treeSha256) {
+          throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Use the original approved profile and selection.', 409);
+        }
+        const verification = await verifySandboxedProjectTree(op.task_id, tmpCheckout, binding.verifiers, AbortSignal.timeout(60_000));
+        if (activeWs !== deps.getActiveWorkspaceDir()) throw new DesktopProjectError('WORK_UNIT_FENCED', 'Workspace changed.', 409);
+        const saved = deps.projectStore.recordSelectionRetestVerdict(activeWs, projectId, deps.threadManager, {
+          ...selection, reviewedSelectionDigest: verification.testedTreeSha256, passed: verification.passed,
+          verdicts: verification.verdicts, summary: verification.passed ? 'Selection passed.' : 'Selection checks failed.',
+        });
+        sendJson(res, { ok: verification.passed, outbox: redactOutboxForBoard(saved.outbox), verification }, verification.passed ? 200 : 409);
+      }
     } catch (err) {
       sendProjectErr(ctx, err);
     } finally {
-      try { rmSync(tmpCheckout, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); } catch { /* ignore */ }
+      rmSync(tmpCheckout, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
     }
     return true;
   }
 
   if (projectId && sub === 'outbox' && subId && subAction === 'publish-draft-pr' && method === 'POST') {
     if (!requirePairedOperator('workbench.projects.publish-draft-pr')) return true;
-    const body = await readJsonBody();
-    if (!body) return true;
-    try {
-      const targetRepo = String(body.target_repo ?? body.targetRepo ?? 'https://github.com/example/repo');
-      const targetBaseBranch = String(body.target_base_branch ?? body.targetBaseBranch ?? 'main');
-      const expectedRev = Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision);
-      const receipt = (body.decision_receipt ?? body.decisionReceipt ?? null) as DecisionReceipt | null;
-      const intent = deps.projectStore.beginDraftPrPublishIntent(activeWs, projectId, {
-        operationId: subId,
-        expectedAssignmentRevision: expectedRev,
-        targetRepo,
-        targetBaseBranch,
-        receipt,
-        trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
-        revokedSignerIds: new Set(
-          String(process.env.AGENT_OS_REVOKED_SIGNER_IDS ?? '')
-            .split(/[\r\n,;]+/)
-            .map((s) => s.trim())
-            .filter(Boolean),
-        ),
-        reviewerId: typeof body.reviewer_id === 'string' ? body.reviewer_id : undefined,
-      });
-
-      if (intent.alreadyPublished) {
-        const existingRec = deps.projectStore.getDeliveryRecord(activeWs, projectId, subId);
-        sendJson(res, { ok: true, reconciled: true, outbox: redactOutboxForBoard(intent.outbox), deliveryRecord: existingRec }, 200);
-        return true;
-      }
-
-      if (!deps.prProvider) {
-        throw new DesktopProjectError('PR_PROVIDER_UNAVAILABLE', 'Configure a GitHub PR provider to publish Draft PRs.', 503);
-      }
-
-      const headSha = String(body.head_sha ?? body.headSha ?? intent.outbox.tested_tree_sha256 ?? '0'.repeat(40));
-      const baseSha = String(body.base_sha ?? body.baseSha ?? intent.outbox.repo_sha ?? '0'.repeat(40));
-      const target = {
-        destination: String(body.destination ?? 'origin'),
-        remoteUrl: targetRepo,
-        headBranch: intent.publishBranch,
-        headSha,
-        baseBranch: targetBaseBranch,
-      };
-      // Crash-recovery single-PR reconciliation: query existing PR for deterministic branch BEFORE creating!
-      const existingPr = await deps.prProvider.findExistingPr(target);
-      const pr = existingPr ?? (await deps.prProvider.createPr({
-        ...target,
-        title: String(body.pr_title ?? body.prTitle ?? `Draft: ${intent.outbox.work_unit_id}`),
-        body: `Agent OS Protocol Phase 48 verified Draft PR (operation=${intent.publishOpId}, selection=${intent.outbox.reviewed_selection_digest}).`,
-        treeOid: intent.outbox.reviewed_selection_digest!,
-        receiptDigest: receipt!.payload_digest,
-        draft: true,
-      }));
-
-      const completed = deps.projectStore.completeDraftPrPublication(activeWs, projectId, deps.threadManager, {
-        operationId: subId,
-        expectedAssignmentRevision: expectedRev,
-        publishOpId: intent.publishOpId,
-        receiptDigest: receipt!.payload_digest,
-        prNumber: pr.prNumber,
-        prUrl: pr.prUrl,
-        baseSha,
-        prHeadSha: headSha,
-        selectedFiles: Array.isArray(body.selected_files) ? body.selected_files.map(String) : intent.outbox.target_paths,
-      });
-      sendJson(
-        res,
-        {
-          ok: true,
-          reconciled: Boolean(existingPr),
-          draft: true,
-          outbox: redactOutboxForBoard(completed.outbox),
-          deliveryRecord: completed.deliveryRecord,
-        },
-        200,
-      );
-    } catch (err) {
-      sendProjectErr(ctx, err);
-    }
+    // The Project and Workbench receipts currently authorize different actions.
+    // No projection from a request body can establish the pushed commit.
+    sendJson(res, { ok: false, code: 'PROJECT_PUBLICATION_UNAVAILABLE',
+      error: 'Project publication needs a linked Workbench approval. No branch or pull request was created.' }, 409);
     return true;
   }
 

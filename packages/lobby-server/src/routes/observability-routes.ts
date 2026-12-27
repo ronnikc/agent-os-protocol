@@ -150,18 +150,13 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
     }
 
     const nowMs = ctx.nowMs?.() ?? Date.now();
-    const hostedState = store.readHostedState(lobbyId);
-    const budget = buildLobbyBudgetSummary(hostedState);
-
     // Filter projects strictly through the authoritative 6-role visibility evaluator.
     const allProjects = await store.listProjects(lobbyId);
-    const visibleProjectIds = new Set<string>();
     const fullAccessProjectIds = new Set<string>();
     for (const p of allProjects) {
       if (!actor) continue;
       const vis = evaluateProjectVisibilityForActor(p, actor);
       if (vis.visible) {
-        visibleProjectIds.add(p.project_id);
         if (!vis.redacted) fullAccessProjectIds.add(p.project_id);
       }
     }
@@ -231,19 +226,20 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
         if (op.status === 'active' || op.status === 'blocked') {
           const rid = op.runtime_session_id || op.operation_id;
           seenRunIds.add(rid);
+          seenRunIds.add(op.task_id);
           activeRuns.push({
             run_id: rid,
             title: `${op.work_unit_id} (${op.assignee_agent_id})`,
             project_id: op.project_id,
             operation_id: op.operation_id,
-            execution_mode: op.execution_mode || (op.requires_worktree ? 'isolated_worktree' : 'draft_proposal'),
+            execution_mode: op.execution_mode || 'draft_proposal',
             status: op.status,
             last_confirmed_event: op.evidence?.summary
-              ? `Verified: ${op.evidence.summary}`
+              ? `Report: ${op.evidence.summary}`
               : op.workbench_publish_op_id
                 ? 'Draft PR publish intent recorded'
                 : op.runtime_session_id
-                  ? `Running in ${op.execution_mode || 'isolated_worktree'}`
+                  ? `Running in ${op.execution_mode || 'draft_proposal'}`
                   : `Assigned (${op.status})`,
             last_confirmed_at: op.evidence?.reported_at || op.updated_at || op.created_at,
             last_heartbeat_at: op.updated_at || null,
@@ -258,8 +254,6 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
       if (t.status !== 'in_progress' && t.status !== 'assigned') continue;
       if (!(await canViewTaskInObservability(lobbyId, t))) continue;
       if (seenRunIds.has(t.task_id)) continue;
-      // Avoid double-counting a project task already represented by an outbox run.
-      if (t.project_id && activeRuns.some((r) => r.project_id === t.project_id && r.title.includes(t.title))) continue;
       const taskObservedAt = t.started_at || t.accepted_at || t.assigned_at;
       activeRuns.push({
         run_id: t.task_id,
@@ -309,10 +303,9 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
     }
 
     const spendObsIso = latestProjectSpendMs !== null ? new Date(latestProjectSpendMs).toISOString() : null;
-    const confirmedUsd = isMemberOrMgr
-      ? Math.round((projectConfirmedUsd + (budget.totalActualTokens > 0 ? budget.estimatedCostUsd : 0)) * 10000) / 10000
-      : 0;
-    const reservedUsd = isMemberOrMgr ? Math.round(projectReservedUsd * 10000) / 10000 : 0;
+    // The lobby token aggregate includes private projects and may overlap the same assignments.
+    const confirmedUsd = isMemberOrMgr && spendObsIso ? Math.round(projectConfirmedUsd * 10000) / 10000 : null;
+    const reservedUsd = isMemberOrMgr && spendObsIso ? Math.round(projectReservedUsd * 10000) / 10000 : null;
 
     const summary = buildCanonicalDecisionSummary({
       surface: 'hosted',
@@ -324,8 +317,8 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
       activeRuns,
       confirmedSpendUsd: {
         value: confirmedUsd,
-        freshness: budget.totalActualTokens > 0 ? 'estimated' : 'reported',
-        source: budget.totalActualTokens > 0 ? 'hosted-run-token-estimate' : 'hosted-project-store',
+        freshness: 'estimated',
+        source: 'hosted-project-store',
         observed_at: spendObsIso,
       },
       reservedSpendUsd: {
