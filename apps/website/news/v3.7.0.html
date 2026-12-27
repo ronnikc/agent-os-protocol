@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v3.7.0: Open Protocol v1.2 Hybrid Post-Quantum Cryptography (NIST FIPS-203/204/205) Across 4 Languages &amp; x402 Cross-Chain Buyer Proof Extension | Agent OS Protocol</title>
   <meta name="description" content="v3.7.0 ships Open Protocol v1.2 Hybrid Post-Quantum Cryptography (Always Hybrid: Classical AND Post-Quantum) with real NIST FIPS-203 (ML-KEM-768)…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v3.7.0.html">
@@ -166,41 +166,51 @@
       <span aria-current="page">v3.7.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v3.7.0</span>
-        <span class="p41-tag">Phase 26 — Hybrid Post-Quantum v1.2 &amp; x402 Buyer Proofs</span>
+        <span class="p41-tag">Phase 26</span>
         <time class="p41-tag" datetime="2026-12-12">December 12, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v3.7.0: Open Protocol v1.2 Hybrid Post-Quantum Cryptography (NIST FIPS-203/204/205) Across 4 Languages &amp; x402 Cross-Chain Buyer Proof Extension</h1>
-      <p>v3.7.0 ships Open Protocol v1.2 Hybrid Post-Quantum Cryptography (Always Hybrid: Classical AND Post-Quantum) with real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto), Go (agentosbridge-pq), Rust (agent-os-protocol-pq), and Python (agent-os-bridge[pq]) with zero dependency advisories, adds HNDL-resistant X25519 + ML-KEM-768 E2EE Sync &amp; TLS 1.3 X25519MLKEM768 ingress templates, Concordium hybrid PQ receipts &amp; zero-PII on-chain guards, an interactive /try/#pqc playground, AND a full second implementation of the proposed x402 buyer-requirements &amp; concordium-buyer-proof (v1 &amp; v2 cross-chain) extensions.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v3.7.0 ships Open Protocol v1.2 Hybrid Post-Quantum Cryptography (Always Hybrid: Classical AND Post-Quantum) with real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto), Go (agentosbridge-pq), Rust (agent-os-protocol-pq), and Python (agent-os-bridge[pq]) with zero dependency advisories, adds HNDL-resistant X25519 + ML-KEM-768 E2EE Sync &amp; TLS 1.3 X25519MLKEM768 ingress templates, Concordium hybrid PQ receipts &amp; zero-PII on-chain guards, an interactive /try/#pqc playground, AND a full second implementation of the proposed x402 buyer-requirements &amp; concordium-buyer-proof (v1 &amp; v2 cross-chain) extensions.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v3.7.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v3.7.0</span><span class="p41-tag">Open Protocol v1.2</span><span class="p41-tag">Post-Quantum Hybrid</span><span class="p41-tag">ML-DSA-65</span><span class="p41-tag">ML-KEM-768</span><span class="p41-tag">SLH-DSA</span><span class="p41-tag">x402 Buyer Proofs</span><span class="p41-tag">Concordium</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Harvest-Now, Decrypt-Later (HNDL) adversaries can record encrypted agent traffic and archived governance receipts today to break classical asymmetric cryptography later. v3.7.0 upgrades Agent OS governance approvals, multi-decade audit seals, key exchanges, and Concordium off-chain commitments to NIST-standardized hybrid post-quantum cryptography today—without breaking v1.0/v1.1 compatibility or bloating core bridges—while enabling privacy-preserving Concordium ZKP buyer proofs on both Concordium and cross-chain x402 networks like Base and Solana.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v3.7.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v3.7.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Open Protocol v1.2 &amp; Real NIST FIPS-203/204/205 Golden Vectors Across 4 Languages</h3>
             <p>Published 3 normative Open Protocol v1.2 RFCs, 3 Draft 2020-12 JSON Schemas, and 11 real NIST FIPS-203 (ML-KEM-768), FIPS-204 (ML-DSA-65), and FIPS-205 (SLH-DSA-SHA2-128s) golden vectors verified byte-for-byte across TypeScript (@agent-os-protocol/pq-crypto with @noble/post-quantum), Go (sdks/go/agentosbridge-pq with cloudflare/circl + stdlib crypto/mlkem, 0 govulncheck CVEs), Rust (sdks/rust/agent-os-protocol-pq with fips203/204/205, 0 cargo audit advisories), and Python (agent_os_bridge.pq with zero-dependency core).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Fail-Closed Anti-Downgrade, Key Pinning &amp; HNDL Hybrid KEM Transport</h3>
             <p>Hardened DecisionReceipt, PolicySimulator, and AgentOsGovernanceBridge with PQ_DOWNGRADE_REJECTED, UNTRUSTED_PQ_SIGNER, PQ_VERIFIER_UNAVAILABLE, and monotonic POLICY_CANNOT_DOWNGRADE_PQ guards. Added X25519 + ML-KEM-768 (x25519-mlkem768-v1) hybrid key encapsulation for E2EE Sync &amp; Workstation Bridges (KEM_DOWNGRADE_REJECTED), Enterprise TLS 1.3 X25519MLKEM768 ingress configuration, and live agent-os doctor --pqc diagnostics.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Hybrid PQ Concordium Governance, Zero-PII HNDL Guard &amp; /try/#pqc Playground</h3>
             <p>Added verifyDecisionReceiptConcordiumHybrid, compact 53-byte on-chain memo commitments (agent-os:pq-receipt:&lt;16&gt;:&lt;16&gt;, &lt;= 256 bytes), zero-PII on-chain HNDL protection (ONCHAIN_PII_REJECTED), IdentityEvidenceBridge CIS-4 pqKeySha256 + Stage 2 handoff JWT ML-DSA-65 co-signing, crypto-agile ConcordiumAccountKeyScheme dispatch, and the interactive /try/#pqc browser inspector clearly documenting the honest boundary between quantum-safe off-chain governance today and Concordium L1 consensus.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">x402 buyer-requirements &amp; concordium-buyer-proof (v1 &amp; v2 Cross-Chain) Implementation</h3>
             <p>Shipped a complete agent-client and verifier implementation of the x402 buyer-requirements and concordium-buyer-proof (v1 payer-account on Concordium and v2 origin+payer / payer-key cross-chain on Base, Solana, or any CAIP-2 network) extensions in @agent-os-protocol/concordium-commerce—including SSRF-guarded challenge.url validation, UTC AtomicStatementV2 mapping for all 5 normative facts, linkability consent gating (BUYER_PROOF_LINKABILITY_CONSENT_REQUIRED), and verbatim extension echoing.</p>
           </article>

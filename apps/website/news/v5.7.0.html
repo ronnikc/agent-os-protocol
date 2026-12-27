@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.7.0: Labor Market &amp; Model Provenance Foundations, Browse-Only Workbench Inspection &amp; 142×142×31 Catalog | Agent OS Protocol</title>
   <meta name="description" content="v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.7.0.html">
@@ -166,41 +166,52 @@
       <span aria-current="page">v5.7.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.7.0</span>
-        <span class="p41-tag">Sprint 37.5.0 — Agent Labor Market &amp; Model Provenance Foundations (Browse-Only Inspection, Offline Coordinator, Local Simulated PQ Provenance &amp; 142×142×31 Catalog)</span>
+        <span class="p41-tag">Sprint 37.5.0</span>
         <time class="p41-tag" datetime="2026-12-21">December 21, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.7.0: Labor Market &amp; Model Provenance Foundations, Browse-Only Workbench Inspection &amp; 142×142×31 Catalog</h1>
-      <p>v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0).</p>
+      <p class="p41-release-lead-sub">Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.7.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.7.0</span><span class="p41-tag">Labor Market</span><span class="p41-tag">Model Provenance</span><span class="p41-tag">ML-DSA-65</span><span class="p41-tag">Spend Control</span><span class="p41-tag">Workbench</span><span class="p41-tag">142x142</span><span class="p41-tag">Foundations</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Separating audited foundations (v5.7.0) from real-hardware Windows learning (v5.8.0), two-device commercial execution (v5.9.0), and the integrated v6.0.0 release ensures every enabled control matches verified evidence with zero premature live-escrow or launch claims.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.7.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.7.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Offline SQLite WAL Labor Market Coordinator (#701, #705, #709)</h3>
             <p>Implements cross-connection budget reservations per (budgetId, network, assetId) and feeAssetId across UTC rollover, pinned USD valuation checks, child fee ceilings, AgentPassport v2 proof-backed reputation, JobDefinitionContract and jobServiceRef binding, pre-payment criteriaHash commitment pinning, unconditional browse_only and hard-limit denial, 5-observation settlement separation, M-of-N dispute arbitration, persisted pre-dispatch disposition claims, and x402-recovery-profile/v1-local.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Local Simulated Hybrid Provenance Cards (#702, #704, #708)</h3>
             <p>Adds LocalModelProvenanceCard v2 with mandatory Ed25519 + ML-DSA-65 cosignatures (PQ_DOWNGRADE_REJECTED if stripped), fail-closed private leak blocking (PROVENANCE_PRIVATE_DATA_LEAK), exact numeric preservation, damaged-store byte preservation (STORE_UNAVAILABLE), local_simulation scope binding, and separate signing vs local publication DecisionReceipts.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Browse-Only Paginated Workbench Inspection (#707)</h3>
             <p>Replaces partial write forms and placeholder controls with three independent, keyboard-paginated local GET views (Specialists, Contracts, Model provenance cards), explicit simulation, pending-reconciliation, and paused-retry labels, independent error isolation so a card error clears stale data without hiding contracts, and clear signature/measurement/publication disclaimers.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">142 × 142 × 31 Catalog, Reliability Fixes &amp; Scope Boundaries (#703, #706, #710, #711)</h3>
             <p>Adds agent-labor-market-and-dispute-architect and autonomous-subhiring-reputation-and-escrow-disputes (0 violations, 0 drift; SmartDispatch-142 smoke 142/142, frozen unfamiliar in-scope 13/18 top-1 and 17/18 top-3), fixes Panel fixture port binding (#710) and publication alert first-boot wait (#711), and documents all boundaries clearly: browse-only UI, offline/simulated escrow only, local_simulation provenance only, RustSec RUSTSEC-2026-0620 optional verifier exception + 7 unmaintained warnings, and Draft #647 untouched.</p>
           </article>

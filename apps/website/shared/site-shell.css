@@ -455,10 +455,13 @@
 .p41-tag {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  max-width: 100%;
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   border: 1px solid var(--edge, #263952);
   background: var(--inside, #0a1424);
   color: var(--ice, #c8d9ed);
@@ -904,4 +907,206 @@ main code {
 
 .p41-faq-item a {
   color: var(--mint, #4ce4cd);
+}
+
+/* Release Notes & Changelog Editorial Layout */
+.p41-release-hero {
+  background:
+    radial-gradient(920px 280px at 8% -10%, rgba(76, 228, 205, 0.10), transparent 62%),
+    radial-gradient(640px 260px at 94% 0%, rgba(124, 156, 255, 0.08), transparent 60%),
+    var(--paper, #101e31);
+  border: 1px solid var(--edge, #263952);
+  border-radius: var(--radius-aside, 18px);
+  padding: 34px 36px 30px;
+  margin-bottom: 26px;
+}
+
+.p41-release-hero .p38-h1 {
+  margin: 14px 0 12px;
+  font-size: clamp(26px, 3.1vw, 38px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  max-width: 36ch;
+  color: var(--head, #f3f7ff);
+}
+
+.p41-release-lead {
+  margin: 0 0 20px;
+  max-width: 78ch;
+  font-size: 16.5px;
+  line-height: 1.64;
+  color: var(--ice, #c8d9ed);
+}
+
+.p41-release-lead-sub {
+  margin: -10px 0 22px;
+  max-width: 68ch;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--grey, #a4b9d2);
+}
+
+.p41-release-tags {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(38, 57, 82, 0.72);
+}
+
+.p41-release-video-card {
+  border-color: rgba(76, 228, 205, 0.34);
+  background:
+    linear-gradient(180deg, rgba(76, 228, 205, 0.05) 0%, rgba(16, 30, 49, 0) 34%),
+    var(--paper, #101e31);
+  gap: 12px;
+}
+
+.p41-release-video-card .p38-muted {
+  max-width: 70ch;
+}
+
+.p41-release-video-player {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-top: 6px;
+  border-radius: var(--radius-inside, 13px);
+  border: 1px solid var(--edge, #263952);
+  background: #050a14;
+}
+
+.p41-release-why {
+  border-left: 3px solid var(--mint, #4ce4cd);
+  padding: 24px 26px;
+}
+
+.p41-release-why p {
+  max-width: 72ch;
+  font-size: 16px;
+  line-height: 1.68;
+}
+
+.p41-release-section-head {
+  margin: 0 0 16px;
+}
+
+.p41-release-highlights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.p41-release-highlight {
+  padding: 22px 24px;
+  gap: 10px;
+  background: var(--aside-bg, #0c1829);
+}
+
+.p41-release-highlight-num {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mint, #4ce4cd);
+}
+
+.p41-release-highlight .p38-h3 {
+  font-size: 18px;
+  line-height: 1.32;
+}
+
+.p41-release-highlight p {
+  font-size: 15px;
+  line-height: 1.62;
+  color: var(--ice, #c8d9ed);
+}
+
+.p41-release-disclosures {
+  background: var(--inside, #0a1424);
+  border-color: rgba(38, 57, 82, 0.9);
+  padding: 22px 26px;
+}
+
+.p41-release-disclosure-list {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 10px;
+  font-size: 14.5px;
+  line-height: 1.62;
+  color: var(--ice, #c8d9ed);
+}
+
+.p41-release-disclosure-list strong {
+  color: var(--head, #f3f7ff);
+}
+
+.p41-release-featured {
+  border-color: rgba(76, 228, 205, 0.36);
+  background:
+    radial-gradient(760px 240px at 0% 0%, rgba(76, 228, 205, 0.08), transparent 62%),
+    var(--paper, #101e31);
+  padding: 26px 28px;
+  gap: 14px;
+}
+
+.p41-release-featured .p38-h2 a {
+  color: var(--head, #f3f7ff);
+  text-decoration: none;
+}
+
+.p41-release-featured .p38-h2 a:hover {
+  color: var(--mint, #4ce4cd);
+  text-decoration: underline;
+}
+
+.p41-release-featured > p {
+  max-width: 72ch;
+  font-size: 16px;
+  line-height: 1.64;
+}
+
+.p41-news-card {
+  gap: 12px;
+}
+
+.p41-news-card .p38-h3 {
+  font-size: 17px;
+  line-height: 1.34;
+}
+
+.p41-news-card .p38-h3 a {
+  color: var(--head, #f3f7ff);
+  text-decoration: none;
+}
+
+.p41-news-card .p38-h3 a:hover {
+  color: var(--mint, #4ce4cd);
+  text-decoration: underline;
+}
+
+.p41-news-card > p {
+  font-size: 14.5px;
+  line-height: 1.58;
+  flex: 1;
+}
+
+.p41-news-card-cta {
+  margin-top: 4px;
+}
+
+@media (max-width: 780px) {
+  .p41-release-hero {
+    padding: 22px 18px 20px;
+  }
+
+  .p41-release-highlights {
+    grid-template-columns: 1fr;
+  }
+
+  .p41-release-why,
+  .p41-release-disclosures,
+  .p41-release-featured {
+    padding: 18px;
+  }
 }

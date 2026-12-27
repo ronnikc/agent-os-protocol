@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.0.1: Fail-Closed Concordium Chain Verifier Requirement &amp; Locked Cross-Implementation Vectors for x402 Buyer Proofs | Agent OS Protocol</title>
   <meta name="description" content="v4.0.1 hardens @agent-os-protocol/concordium-commerce following cross-implementation review with Fizzl on x402-foundation/x402#4182: splits…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.0.1.html">
@@ -163,33 +163,41 @@
       <span aria-current="page">v4.0.1</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.0.1</span>
-        <span class="p41-tag">x402 Buyer Proof Hardening &amp; Cross-Implementation Vectors</span>
+        <span class="p41-tag">x402 Buyer Proof Hardening &amp;…</span>
         <time class="p41-tag" datetime="2026-12-12">December 12, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.0.1: Fail-Closed Concordium Chain Verifier Requirement &amp; Locked Cross-Implementation Vectors for x402 Buyer Proofs</h1>
-      <p>v4.0.1 hardens @agent-os-protocol/concordium-commerce following cross-implementation review with Fizzl on x402-foundation/x402#4182: splits structural-only checks into validateConcordiumBuyerProofEnvelopeStructure (structureValid only), requires an explicit on-chain chainVerifier callback in verifyConcordiumBuyerProofEnvelope (failing closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED if omitted), and locks both fixed v1 and v2 SHA-256 challenge vectors into CI.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.0.1 hardens @agent-os-protocol/concordium-commerce following cross-implementation review with Fizzl on x402-foundation/x402#4182: splits structural-only checks into validateConcordiumBuyerProofEnvelopeStructure (structureValid only), requires an explicit on-chain chainVerifier callback in verifyConcordiumBuyerProofEnvelope (failing closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED if omitted), and locks both fixed v1 and v2 SHA-256 challenge vectors into CI.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.0.1" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.0.1</span><span class="p41-tag">Security Patch</span><span class="p41-tag">x402 Buyer Proofs</span><span class="p41-tag">Concordium ZKP</span><span class="p41-tag">Fail-Closed</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Structural envelope validation must never be mistaken for cryptographic ZKP proof verification. By requiring a chainVerifier callback that checks the presentation against Concordium chain global parameters, active credential status, account or CIS-8 binding, and verified identityProviders, sellers and facilitators fail closed by default.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.0.1</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.0.1</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Explicit Structural vs. Fail-Closed On-Chain ZKP Verification</h3>
             <p>Exposed validateConcordiumBuyerProofEnvelopeStructure() returning structureValid (never valid) for client preflight, and upgraded verifyConcordiumBuyerProofEnvelope() to fail closed with BUYER_PROOF_CHAIN_VERIFIER_REQUIRED unless a chainVerifier callback verifies presentationValid, credentialActive, accountOrCis8Bound, and credentialIdentityProviderIndex.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Byte-for-Byte Cross-Implementation Fixed Challenge Vectors Locked in CI</h3>
             <p>Locked both fixed v1 (Concordium mainnet payer-account) and v2 (Base eip155:8453 origin+payer) SHA-256 challenge vectors agreed with Fizzl into npm run verify-x402-buyer-requirements so both independent implementations stay byte-identical.</p>
           </article>

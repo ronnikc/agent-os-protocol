@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader &amp; Zero-Advisory SDK Upgrades | Agent OS Protocol</title>
   <meta name="description" content="v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.4.1.html">
@@ -164,37 +164,46 @@
       <span aria-current="page">v4.4.1</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.4.1</span>
-        <span class="p41-tag">fizzl-limits v1 On-Chain PDA Binding, Squads v4 Governance Reader &amp; Zero-Advisory Major SDK Upgrades</span>
+        <span class="p41-tag">fizzl-limits v1 On-Chain PDA Binding…</span>
         <time class="p41-tag" datetime="2026-12-14">December 14, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.4.1: Agent-Bound Solana fizzl-limits PDA Derivation, On-Chain Squads v4 Reader &amp; Zero-Advisory SDK Upgrades</h1>
-      <p>v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node Ed25519 off-curve PDA derivation ([&quot;policy&quot;, asset]) with mandatory expectedAsset and agentKey binding so no agent can be pointed at a looser policy, reads BPF ProgramData and Squads v4 Multisig upgrade posture directly on chain with zero server trust, verifies SPL Token / Token-2022 mint ownership before reading decimals, and completes major SDK migrations (@scure/bip39 v2.5, @vercel/sandbox v5.3, @daytona/sdk v2.11) with 0 security advisories.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.4.1 hardens @agent-os-protocol/concordium-commerce’s zero-dependency fizzl-limits v1 Solana reader based on direct protocol review: adds pure-Node Ed25519 off-curve PDA derivation ([&quot;policy&quot;, asset]) with mandatory expectedAsset and agentKey binding so no agent can be pointed at a looser policy, reads BPF ProgramData and Squads v4 Multisig upgrade posture directly on chain with zero server trust, verifies SPL Token / Token-2022 mint ownership before reading decimals, and completes major SDK migrations (@scure/bip39 v2.5, @vercel/sandbox v5.3, @daytona/sdk v2.11) with 0 security advisories.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.4.1" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.4.1</span><span class="p41-tag">Solana</span><span class="p41-tag">fizzl-limits</span><span class="p41-tag">Squads v4</span><span class="p41-tag">PDA</span><span class="p41-tag">Security</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Reading spending policies from chain only removes server trust when every link in the chain is verified cryptographically: PDA derivation from the agent’s own Core asset, mandatory agent key matching, SPL mint program ownership, and direct on-chain inspection of BPF ProgramData and Squads v4 multisig upgrade authority.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.4.1</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.4.1</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Pure-Node Ed25519 PDA Derivation &amp; Mandatory Agent Binding</h3>
             <p>Added deriveFizzlLimitsPolicyPda() and made expectedAsset + agentKey mandatory across fetchFizzlLimitsPolicyFromRpc() and evaluateFizzlLimitsSpend(), failing closed on FIZZL_LIMITS_PDA_MISMATCH, FIZZL_LIMITS_ASSET_MISMATCH, or FIZZL_LIMITS_NOT_AGENT_KEY.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Direct On-Chain ProgramData + Squads v4 Multisig Reader &amp; Mint Owner Check</h3>
             <p>Added fetchFizzlLimitsOnChainUpgradePosture() verifying BPF Program -&gt; ProgramData -&gt; Squads v4 Vault PDA -&gt; Squads v4 Multisig (threshold, members, time_lock_s, config_authority) directly from Solana RPC, plus SPL Token / Token-2022 mint owner validation (FIZZL_LIMITS_INVALID_MINT_OWNER).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Zero-Advisory Major SDK Upgrades</h3>
             <p>Upgraded @scure/bip39 to 2.5.0, @vercel/sandbox to 5.3.0, @daytona/sdk to 2.11.0, @anthropic-ai/claude-agent-sdk to 0.3.345, and @x402/concordium + @x402/core to 2.34.0 while maintaining 0 vulnerabilities across npm, RustSec, Go, and Python.</p>
           </article>

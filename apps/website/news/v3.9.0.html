@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v3.9.0: Multi-Tenant PostgreSQL RLS Control Plane, Dual-Rail Stripe + Concordium Billing, Persona → Concordium Partner Showcase, Live PLL/Fizzl Harness &amp; External Auditor Workspaces | Agent OS Protocol</title>
   <meta name="description" content="v3.9.0 operationalizes Agent OS Protocol for multi-tenant Enterprise SaaS deployments, formal IdP partnerships, and live on-chain commerce: PostgreSQL…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v3.9.0.html">
@@ -166,41 +166,51 @@
       <span aria-current="page">v3.9.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v3.9.0</span>
-        <span class="p41-tag">Phase 28 — Multi-Tenant Enterprise SaaS, Dual-Rail Billing, Persona Partner Demo &amp; Live Concordium PLL/Fizzl Harness</span>
+        <span class="p41-tag">Phase 28</span>
         <time class="p41-tag" datetime="2026-12-12">December 12, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v3.9.0: Multi-Tenant PostgreSQL RLS Control Plane, Dual-Rail Stripe + Concordium Billing, Persona → Concordium Partner Showcase, Live PLL/Fizzl Harness &amp; External Auditor Workspaces</h1>
-      <p>v3.9.0 operationalizes Agent OS Protocol for multi-tenant Enterprise SaaS deployments, formal IdP partnerships, and live on-chain commerce: PostgreSQL FORCE ROW LEVEL SECURITY tenant isolation with zero-custody guarantees and SCIM 2.0 RBAC sync, deterministic usage metering and dual-rail Stripe + Concordium x402/PLT billing (keeping Apache-2.0 self-hosted free forever), a zero-PII Persona KYC live sandbox &amp; /demo/persona-concordium/ partner showcase, a live ConcordiumPllEscrowTransport &amp; Fizzl /delivery/:tx daily-anchor harness, zero-PII Enterprise Governance Analytics with KillSwitch-linked read-only External Auditor Workspaces, and multi-region HA Terraform/Helm blueprints.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v3.9.0 operationalizes Agent OS Protocol for multi-tenant Enterprise SaaS deployments, formal IdP partnerships, and live on-chain commerce: PostgreSQL FORCE ROW LEVEL SECURITY tenant isolation with zero-custody guarantees and SCIM 2.0 RBAC sync, deterministic usage metering and dual-rail Stripe + Concordium x402/PLT billing (keeping Apache-2.0 self-hosted free forever), a zero-PII Persona KYC live sandbox &amp; /demo/persona-concordium/ partner showcase, a live ConcordiumPllEscrowTransport &amp; Fizzl /delivery/:tx daily-anchor harness, zero-PII Enterprise Governance Analytics with KillSwitch-linked read-only External Auditor Workspaces, and multi-region HA Terraform/Helm blueprints.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v3.9.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v3.9.0</span><span class="p41-tag">Multi-Tenant SaaS</span><span class="p41-tag">PostgreSQL RLS</span><span class="p41-tag">Dual-Rail Billing</span><span class="p41-tag">Persona KYC</span><span class="p41-tag">Concordium PLL</span><span class="p41-tag">Fizzl Delivery</span><span class="p41-tag">Enterprise Analytics</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Scaling AI agent governance across regulated enterprises requires strict cryptographic tenant isolation where the hosted control plane never touches customer signing keys, billing systems that can never cause governance gates to fail open, turnkey partner showcases for identity issuers like Persona on Concordium, and read-only auditor portals backed by real browser-side Ed25519 + NIST FIPS-204/205 verification.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v3.9.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v3.9.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Zero-Custody Multi-Tenant PostgreSQL RLS &amp; SCIM 2.0 Org Onboarding</h3>
             <p>Added FORCE ROW LEVEL SECURITY tenant policies (current_setting(&#39;app.current_tenant_id&#39;, true)), TenantScopedRepository (TENANT_ISOLATION_VIOLATION), zero-custody payload scanning (ZERO_CUSTODY_SECRET_REJECTED), self-service OrgOnboardingService with DNS TXT domain verification and Concordium/Passkey root-of-trust binding, and SCIM 2.0 user/group -&gt; Org RBAC sync.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Orthogonal Usage Metering &amp; Dual-Rail Stripe + Concordium x402/PLT Billing</h3>
             <p>Shipped UsageMeteringLedger, EntitlementPolicyEvaluator enforcing that quota limits or billing outages NEVER bypass security gates (QUOTA_CANNOT_BYPASS_SECURITY_GATE) while keeping free-self-hosted Apache-2.0 unlimited forever, constant-time Stripe-Signature webhook verification with anti-replay, and Concordium x402/PLT invoice reconciliation backed by PayOnceIdempotencyLedger.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Persona KYC Live Sandbox Demo &amp; Live Concordium PLL / Fizzl Delivery Harness</h3>
             <p>Extended services/concordium-identity-bridge with zero-PII Persona webhook and SSRF-pinned Sandbox Inquiry endpoints, published the zero-CDN /demo/persona-concordium/ WebCrypto showcase and Partner Integration Kit, and added ConcordiumPllEscrowTransport (zero custom smart contracts) paired with SSRF-guarded Fizzl /delivery/:tx and daily mainnet {&quot;FZDL&quot;:1,...} anchor memo verification.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Enterprise Governance Analytics, External Auditor Workspaces &amp; Multi-Region HA</h3>
             <p>Added zero-PII KPI aggregation (p50/p95 approval latency, refusal taxonomy, Hybrid PQ v1.2 coverage %, FinOps spend attribution), strictly read-only tenant-scoped External Auditor Capability Tokens with instant KillSwitchController revocation, Scheduled Compliance Evidence Pack drops, multi-region HA Terraform/Helm blueprints (TLS 1.3 X25519MLKEM768 + Postgres RLS), and a cross-tenant/billing chaos suite.</p>
           </article>

@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
-  <title>Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack &amp; Hardened Release Engineering | Agent OS Protocol</title>
-  <meta name="description" content="v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP…">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI | Agent OS Protocol</title>
+  <meta name="description" content="v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v7.0.0.html">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
   <meta property="og:locale" content="en_US">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://agent-os-protocol.com/news/v7.0.0.html">
-  <meta property="og:title" content="Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge…">
-  <meta property="og:description" content="v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP…">
+  <meta property="og:title" content="Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI">
+  <meta property="og:description" content="v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation…">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -26,17 +26,15 @@
   <meta property="article:section" content="Releases">
   <meta property="article:tag" content="v7.0.0">
   <meta property="article:tag" content="Major Release">
-  <meta property="article:tag" content="Phase 47">
   <meta property="article:tag" content="First-Class Projects">
   <meta property="article:tag" content="Scoped Context">
-  <meta property="article:tag" content="Forge Datasets">
+  <meta property="article:tag" content="Forge Studio">
   <meta property="article:tag" content="Public Proof Pack">
-  <meta property="article:tag" content="Release Engineering">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@VikingTechGuy">
   <meta name="twitter:creator" content="@VikingTechGuy">
-  <meta name="twitter:title" content="Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge…">
-  <meta name="twitter:description" content="v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP…">
+  <meta name="twitter:title" content="Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI">
+  <meta name="twitter:description" content="v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation…">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -56,8 +54,8 @@
     "@type": "WebPage",
     "@id": "https://agent-os-protocol.com/news/v7.0.0.html"
   },
-  "headline": "Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack & Hardened Release Engineering",
-  "description": "v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP, and all 4 language SDKs: introduces First-Class Projects persisted in Hosted SQLite v3 (with automatic lossless v2->v3 backup/rollback/re-migration) and Desktop CAS stores (preserving WorkbenchThread.projectDir as a filesystem path), atomically provisioning private-by-default Root Threads, bounded child Threads (#general refused), deterministic Project Boss resolution with zero silent global Lobby Boss fallback, and unified 6-role cross-project RBAC with live WebSocket revocation (#822, #827); delivers roster-based Project Boss DAG orchestration with durable project_dispatch_outbox fencing (409 WORK_UNIT_FENCED), result_id deduplication, independent maker/checker review gates, scoped Requests with single-use Ed25519 DecisionReceipts, 7 Project and Context MCP tools (21 total Lobby MCP tools), real isolated Git worktrees for code_repo units versus zero-worktree docs_text units, confirmed-start Hosted execution with policy and spend checks, and serialized Hosted pause/archive run cancellation and outbox fencing plus child-thread ACL checks on /control and /reconcile (#823, #827, #828); ships canonical project:<id> scoped shared context with overlapping-roster canary isolation, strictest ACL inheritance, secret/CoT/prompt-injection firewalls, withdrawal and revocation eviction, and an OFF-by-default Project-to-Forge learning loop gated by 5 separate human-only owner grants, authoritative-only curation (400 UNTRUSTED_CANDIDATES_FORBIDDEN), frontier-provider exclusion, SHA-256 verified portable archives, frozen leak-free splits, and a bounded Desktop CPU response classifier with measured held-out scoring, explicit activation, restart durability, rollback, and quarantine (#825, #827, #828); upgrades Desktop FirstLaunchWizard and Hosted Overview for Projects-ready 60-second onboarding backed by real loopback hardware profiling (sharedMemoryCountedOnce=true), adds Category 8 multi-project SQLite v3 performance benchmarks alongside Phase 43 25,000+/5,000-event benchmarks and full T01–T20 + 116 Phase 42 evidence traceability, and launches the strict-CSP Public Proof Pack (/proof-pack/) with 6-class evidence separation (#826, #827); and hardens Desktop release engineering (E47-07) with pluggable Windows Authenticode signing and verification (sign-windows-authenticode.ps1, Tauri v2 bundle.windows.signCommand), macOS Developer ID / Hardened Runtime / outer .dmg notarization checks (verify-macos-signing.sh, entitlements.plist), exact 6-installer SHA-256 and signing-report verification (verify-desktop-assets.mjs), and pre-registry desktop gating in publish-sdk.yml (#824, #827). Honest disclosures: SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned); Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside synthetic-ci-fixture GRPO workers (gpuRunVerified=false), with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled post-v7.0.0; and opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.",
+  "headline": "Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context & Controlled Local AI",
+  "description": "v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation, 60-second onboarding, and a public Proof Pack into one audited Apache-2.0 release across Desktop, Hosted Web Lobby, CLI, MCP, and all four SDKs.",
   "image": {
     "@type": "ImageObject",
     "url": "https://agent-os-protocol.com/images/og-card.jpg",
@@ -77,7 +75,7 @@
     "name": "R Digital",
     "url": "https://r-digital.tech/"
   },
-  "keywords": "v7.0.0, Major Release, Phase 47, First-Class Projects, Scoped Context, Forge Datasets, Public Proof Pack, Release Engineering"
+  "keywords": "v7.0.0, Major Release, First-Class Projects, Scoped Context, Forge Studio, Public Proof Pack"
 }
   </script>
 </head>
@@ -166,45 +164,96 @@
       <span aria-current="page">v7.0.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v7.0.0</span>
-        <span class="p41-tag">Phase 47 (Sprints 47.0.0–47.0.6) — First-Class Projects, Roster-Based Project Boss Orchestration &amp; Durable Outbox, Canonical project:&lt;id&gt; Scoped Context &amp; Controlled OFF-by-Default Forge Datasets/CPU Classifier, 60-Second Onboarding, Public Proof Pack (/proof-pack/) &amp; Hardened Signed Release Engineering</span>
+        <span class="p41-tag">Phase 47 · Major Release</span>
         <time class="p41-tag" datetime="2026-12-27">December 27, 2026</time>
-        <span class="p41-tag">4 min read</span>
+        <span class="p41-tag">3 min read</span>
       </div>
-      <h1 class="p38-h1">Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack &amp; Hardened Release Engineering</h1>
-      <p>v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP, and all 4 language SDKs: introduces First-Class Projects persisted in Hosted SQLite v3 (with automatic lossless v2-&gt;v3 backup/rollback/re-migration) and Desktop CAS stores (preserving WorkbenchThread.projectDir as a filesystem path), atomically provisioning private-by-default Root Threads, bounded child Threads (#general refused), deterministic Project Boss resolution with zero silent global Lobby Boss fallback, and unified 6-role cross-project RBAC with live WebSocket revocation (#822, #827); delivers roster-based Project Boss DAG orchestration with durable project_dispatch_outbox fencing (409 WORK_UNIT_FENCED), result_id deduplication, independent maker/checker review gates, scoped Requests with single-use Ed25519 DecisionReceipts, 7 Project and Context MCP tools (21 total Lobby MCP tools), real isolated Git worktrees for code_repo units versus zero-worktree docs_text units, confirmed-start Hosted execution with policy and spend checks, and serialized Hosted pause/archive run cancellation and outbox fencing plus child-thread ACL checks on /control and /reconcile (#823, #827, #828); ships canonical project:&lt;id&gt; scoped shared context with overlapping-roster canary isolation, strictest ACL inheritance, secret/CoT/prompt-injection firewalls, withdrawal and revocation eviction, and an OFF-by-default Project-to-Forge learning loop gated by 5 separate human-only owner grants, authoritative-only curation (400 UNTRUSTED_CANDIDATES_FORBIDDEN), frontier-provider exclusion, SHA-256 verified portable archives, frozen leak-free splits, and a bounded Desktop CPU response classifier with measured held-out scoring, explicit activation, restart durability, rollback, and quarantine (#825, #827, #828); upgrades Desktop FirstLaunchWizard and Hosted Overview for Projects-ready 60-second onboarding backed by real loopback hardware profiling (sharedMemoryCountedOnce=true), adds Category 8 multi-project SQLite v3 performance benchmarks alongside Phase 43 25,000+/5,000-event benchmarks and full T01–T20 + 116 Phase 42 evidence traceability, and launches the strict-CSP Public Proof Pack (/proof-pack/) with 6-class evidence separation (#826, #827); and hardens Desktop release engineering (E47-07) with pluggable Windows Authenticode signing and verification (sign-windows-authenticode.ps1, Tauri v2 bundle.windows.signCommand), macOS Developer ID / Hardened Runtime / outer .dmg notarization checks (verify-macos-signing.sh, entitlements.plist), exact 6-installer SHA-256 and signing-report verification (verify-desktop-assets.mjs), and pre-registry desktop gating in publish-sdk.yml (#824, #827). Honest disclosures: SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned); Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside synthetic-ci-fixture GRPO workers (gpuRunVerified=false), with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled post-v7.0.0; and opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.</p>
-      <div class="p41-meta-row">
-        <span class="p41-tag">v7.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Phase 47</span><span class="p41-tag">First-Class Projects</span><span class="p41-tag">Scoped Context</span><span class="p41-tag">Forge Datasets</span><span class="p41-tag">Public Proof Pack</span><span class="p41-tag">Release Engineering</span>
+      <h1 class="p38-h1">Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI</h1>
+      <p class="p41-release-lead">v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation, 60-second onboarding, and a public Proof Pack into one audited Apache-2.0 release across Desktop, Hosted Web Lobby, CLI, MCP, and all four SDKs.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download v7.0.0 Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v7.0.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        <a href="/proof-pack/" class="p41-btn-secondary">Public Proof Pack</a>
+      </div>
+      <div class="p41-meta-row p41-release-tags">
+        <span class="p41-tag">v7.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">First-Class Projects</span><span class="p41-tag">Scoped Context</span><span class="p41-tag">Forge Studio</span><span class="p41-tag">Public Proof Pack</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-video-card p41-section-gap" aria-labelledby="release-video-title">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">45s Product Walkthrough</span>
+        <span class="p41-tag">Claude · Codex · Gemini · Private Local AI</span>
+      </div>
+      <h2 id="release-video-title" class="p38-h2">See Claude, Codex, Gemini &amp; Local AI work together in 45 seconds</h2>
+      <p class="p38-muted">Watch how a Project Boss coordinates GPT-6.3 Astra (xhigh), Gemini 4 Neon (High), Claude Opus 5.6 (High), and private local AI models in isolated workspaces — starting at Browse-Only $0.</p>
+      <video
+        class="p41-release-video-player"
+        controls
+        playsinline
+        preload="none"
+        width="1920"
+        height="1080"
+        poster="/images/video-multi-ai-poster.jpg"
+        aria-label="See Claude, Codex, Gemini &amp; Local AI work together in 45 seconds"
+      >
+        <source src="/media/agent-os-v7-multi-ai-45s.mp4" type="video/mp4">
+        <track kind="captions" srclang="en" label="English" src="/media/agent-os-v7-multi-ai-45s.vtt">
+      </video>
+    </section>
+
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
-      <p>Unifying First-Class Projects, private-by-default multi-agent DAG execution, scoped shared context, strictly opt-in Forge dataset curation, universal providers, native OS sandboxing, 4-language governance, and reproducible public proof under one audited Apache-2.0 release makes Agent OS Protocol ready for daily multi-project engineering across local Desktop and hosted Swarm Lobbies.</p>
+      <p>Single-chat AI breaks fast on multi-file engineering work. v7.0.0 gives your specialist agents a real project structure — isolated Git worktrees, independent review gates, zero-Docker OS sandboxing, and Browse-Only $0 cryptographic approvals — ready for daily work locally on Desktop or in the Hosted Swarm Lobby.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v7.0.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
-            <h3 class="p38-h3">First-Class Projects, Root/Child Threads &amp; Unified 6-Role Isolation (#822, #827)</h3>
-            <p>Persists private-by-default Projects across Hosted SQLite v3 and Desktop CAS with deterministic Project Boss resolution, bounded child threads, live WebSocket revocation, and lossless v2-&gt;v3 backup/rollback migrations.</p>
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v7.0.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
+            <h3 class="p38-h3">First-Class Projects &amp; Unified 6-Role Isolation</h3>
+            <p>Persists private-by-default Projects across Hosted SQLite v3 (with automatic lossless v2→v3 backup/rollback) and Desktop CAS stores. Provisions private Root Threads, bounded child Threads, deterministic Project Boss resolution, and live WebSocket revocation (#822, #827).</p>
           </article>
-          <article class="p41-card">
-            <h3 class="p38-h3">Roster-Based Boss DAG, Fenced Outbox &amp; Real Worktree Separation (#823, #827, #828)</h3>
-            <p>Coordinates parallel specialists through durable outbox fencing (409 WORK_UNIT_FENCED), real isolated Git worktrees for code_repo vs zero-worktree docs_text, single-use Ed25519 DecisionReceipts, 21 Lobby MCP tools, and serialized pause/archive cancellation.</p>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
+            <h3 class="p38-h3">Project Boss DAG, Outbox Fencing &amp; Real Git Worktrees</h3>
+            <p>Orchestrates parallel specialists through durable outbox fencing (409 WORK_UNIT_FENCED), result deduplication, independent maker/checker review gates, single-use Ed25519 DecisionReceipts, 21 Lobby MCP tools, real isolated Git worktrees for code units, and serialized pause/archive cancellation (#823, #827, #828).</p>
           </article>
-          <article class="p41-card">
-            <h3 class="p38-h3">Scoped project:&lt;id&gt; Context &amp; OFF-by-Default Project Forge Loop (#825, #827, #828)</h3>
-            <p>Enforces canary-tested project context isolation and strict 5-grant owner consent for dataset curation, SHA-256 verified portable archives, frontier-provider exclusion, and bounded local CPU classifier training, activation, rollback, and quarantine.</p>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
+            <h3 class="p38-h3">Scoped Shared Context (project:&lt;id&gt;)</h3>
+            <p>Keeps project memory cleanly separated with overlapping-roster canary isolation, strictest ACL inheritance, secret/chain-of-thought/prompt-injection firewalls, and instant eviction on member withdrawal or revocation (#825, #827).</p>
           </article>
-          <article class="p41-card">
-            <h3 class="p38-h3">60s Onboarding, Public Proof Pack (/proof-pack/) &amp; Signed Release Engineering (#824, #826, #827)</h3>
-            <p>Pairs Projects-ready Desktop/Hosted onboarding and strict-CSP 6-class Proof Pack evidence with hardened Windows Authenticode, macOS notarization/Hardened Runtime, and pre-registry 6-installer SHA-256 verification gates.</p>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
+            <h3 class="p38-h3">OFF-by-Default Project Forge &amp; Local Training</h3>
+            <p>Training stays strictly OFF unless explicitly opted in through five human-only owner grants. Curates authoritative-only SHA-256 archives, excludes frontier-provider outputs, and supports a bounded Desktop CPU response classifier with held-out scoring, explicit activation, rollback, and quarantine (#825, #827, #828).</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">05 · Highlight</span>
+            <h3 class="p38-h3">60-Second Onboarding &amp; Public Proof Pack</h3>
+            <p>Upgrades Desktop FirstLaunchWizard and Hosted Overview with honest loopback hardware profiling (shared memory counted once), multi-project SQLite v3 benchmarks, full T01–T20 traceability, and the strict-CSP Public Proof Pack (/proof-pack/) separating six evidence classes (#826, #827).</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">06 · Highlight</span>
+            <h3 class="p38-h3">Hardened Desktop Release &amp; Checksum Engineering</h3>
+            <p>Adds pluggable Windows Authenticode signing hooks, macOS Developer ID / Hardened Runtime / outer .dmg notarization checks, exact 6-installer SHA-256 verification, and pre-registry desktop gating in publish-sdk.yml (#824, #827).</p>
           </article>
       </div>
+    </section>
+
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+        <li><strong>Installer signing status:</strong> SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a provider yet). Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned).</li>
+        <li><strong>Local GPU training &amp; post-v7.0.0 hardware acceptance:</strong> Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside explicitly labeled synthetic-ci-fixture GRPO workers (gpuRunVerified=false). Physical Radeon laptop GPU training and installed owner acceptance (O1–O8) are scheduled post-v7.0.0.</li>
+        <li><strong>Separate release tracks &amp; guardrails:</strong> Opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate gates.</li>
+      </ul>
     </section>
 
     <section class="p41-card p41-section-gap">

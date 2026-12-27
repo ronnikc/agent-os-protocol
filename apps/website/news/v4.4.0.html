@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader | Agent OS Protocol</title>
   <meta name="description" content="v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.4.0.html">
@@ -166,37 +166,46 @@
       <span aria-current="page">v4.4.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.4.0</span>
-        <span class="p41-tag">Phase 32 Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits v1 PDA Reader</span>
+        <span class="p41-tag">Phase 32</span>
         <time class="p41-tag" datetime="2026-12-14">December 14, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.4.0: Production Harness Hardening, MSV-Gated SOC &amp; Detection-as-Code (124×124×24), and On-Chain Solana fizzl-limits Reader</h1>
-      <p>v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability &amp; browser submit guards); MSV-gated SOC triage &amp; offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.4.0 delivers three major upgrades across runtime resilience, Blue-Team SOC automation, and on-chain spending governance: Phase 32 Production Harness Hardening covering 74 battle-tested execution invariants (parallel read / ordered write tool scheduling, prompt-cache prefix stability, per-model auto vs. manual compaction, monotonic turn-fenced Stop cancellation &amp; non-duplicating mid-stream recovery, background shell promotion/wait + CAS edits, and full operational reliability &amp; browser submit guards); MSV-gated SOC triage &amp; offline Detection-as-Code (agent-os soc, SocMcpServer, CVSS-style MSV capability attenuation, and a symmetrical 124 × 124 × 24 Blue-Team roster pack); and a zero-dependency fizzl-limits v1 on-chain Solana Policy PDA reader treating owner-signed spending limits as ground truth directly from Solana JSON-RPC.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.4.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.4.0</span><span class="p41-tag">Harness Hardening</span><span class="p41-tag">SOC</span><span class="p41-tag">Detection-as-Code</span><span class="p41-tag">MSV</span><span class="p41-tag">Solana</span><span class="p41-tag">fizzl-limits</span><span class="p41-tag">124x124</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Production autonomous agents fail in the seams—prompt-cache busts, stale workers overwriting replacements, duplicate browser submits after timeouts, unverified containment actions, or trusting mutable off-chain budget servers. v4.4.0 hardens every one of those seams with deterministic, fail-closed, zero-dependency primitives.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.4.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.4.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Phase 32 Production Harness Hardening (74 Invariants, 24/24 Gate)</h3>
             <p>Ships parallel independent reads with sequential write barriers, byte-overrun &amp; non-JSON-Schema validation, paginated lazy ToolCatalogManager, cache-stable prompt prefixes, per-model compaction with screenshot &amp; deleted-file hygiene, turn-fenced AbortController cancellation, non-duplicating mid-stream recovery, run_shell(promote_on_timeout) + wait_shell_job + edit_file CAS, plus IdempotentRequestTracker, WorkerFenceGuard, ApprovalBatcher, BillingHoldManager, ArtifactDeliveryTracker, SandboxLivenessMonitor, OTP-safe redaction, and BrowserSubmitGuard.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">MSV-Gated SOC Triage, Offline Detection-as-Code &amp; 124×124×24 Blue-Team Pack</h3>
             <p>Adds CVSS-style MCP Skill Vector (MSV:1/...) with strict subset delegation attenuation (MSV_ATTENUATION_VIOLATION) and unconditional DecisionReceipt containment gating (SOC_CONTAINMENT_RECEIPT_REQUIRED), offline IOC extraction/defanging, &quot;Is this you?&quot; user verification cards, Elastic JSON &amp; Sigma YAML validation, non-mutating exception diffs, SocMcpServer + agent-os soc CLI, and expands symmetrically to 124 agents × 124 skills × 24 presets (autonomous-soc-blue-team, 0 drift, 100.0% SmartDispatch-124).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Zero-Dependency On-Chain Solana fizzl-limits v1 Policy PDA Reader</h3>
             <p>Reads frozen 291-byte fizzl-limits v1 owner-signed spending policies directly from Solana JSON-RPC (no server trust), failing closed on closed/deleted accounts, owner mismatch, size != 291, or version != 1, with UTC day rollover on spent, seller ATA allowlists, SPL mint offset-44 decimals, Squads v4 upgrade_multisig posture checks, and a locked devnet snapshot vector (sha256 c619a0f9...).</p>
           </article>

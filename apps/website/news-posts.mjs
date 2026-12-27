@@ -12,111 +12,158 @@ export const NEWS_POSTS = [
     version: '7.0.0',
     slug: 'v7.0.0',
     date: '2026-12-27',
-    phase: 'Phase 47 (Sprints 47.0.0–47.0.6) — First-Class Projects, Roster-Based Project Boss Orchestration & Durable Outbox, Canonical project:<id> Scoped Context & Controlled OFF-by-Default Forge Datasets/CPU Classifier, 60-Second Onboarding, Public Proof Pack (/proof-pack/) & Hardened Signed Release Engineering',
+    phase: 'Phase 47 · Major Release',
     category: 'major',
     badge: 'Major Release',
-    headline: 'Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack & Hardened Release Engineering',
+    headline: 'Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context & Controlled Local AI',
     summary:
-      'v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP, and all 4 language SDKs: introduces First-Class Projects persisted in Hosted SQLite v3 (with automatic lossless v2->v3 backup/rollback/re-migration) and Desktop CAS stores (preserving WorkbenchThread.projectDir as a filesystem path), atomically provisioning private-by-default Root Threads, bounded child Threads (#general refused), deterministic Project Boss resolution with zero silent global Lobby Boss fallback, and unified 6-role cross-project RBAC with live WebSocket revocation (#822, #827); delivers roster-based Project Boss DAG orchestration with durable project_dispatch_outbox fencing (409 WORK_UNIT_FENCED), result_id deduplication, independent maker/checker review gates, scoped Requests with single-use Ed25519 DecisionReceipts, 7 Project and Context MCP tools (21 total Lobby MCP tools), real isolated Git worktrees for code_repo units versus zero-worktree docs_text units, confirmed-start Hosted execution with policy and spend checks, and serialized Hosted pause/archive run cancellation and outbox fencing plus child-thread ACL checks on /control and /reconcile (#823, #827, #828); ships canonical project:<id> scoped shared context with overlapping-roster canary isolation, strictest ACL inheritance, secret/CoT/prompt-injection firewalls, withdrawal and revocation eviction, and an OFF-by-default Project-to-Forge learning loop gated by 5 separate human-only owner grants, authoritative-only curation (400 UNTRUSTED_CANDIDATES_FORBIDDEN), frontier-provider exclusion, SHA-256 verified portable archives, frozen leak-free splits, and a bounded Desktop CPU response classifier with measured held-out scoring, explicit activation, restart durability, rollback, and quarantine (#825, #827, #828); upgrades Desktop FirstLaunchWizard and Hosted Overview for Projects-ready 60-second onboarding backed by real loopback hardware profiling (sharedMemoryCountedOnce=true), adds Category 8 multi-project SQLite v3 performance benchmarks alongside Phase 43 25,000+/5,000-event benchmarks and full T01–T20 + 116 Phase 42 evidence traceability, and launches the strict-CSP Public Proof Pack (/proof-pack/) with 6-class evidence separation (#826, #827); and hardens Desktop release engineering (E47-07) with pluggable Windows Authenticode signing and verification (sign-windows-authenticode.ps1, Tauri v2 bundle.windows.signCommand), macOS Developer ID / Hardened Runtime / outer .dmg notarization checks (verify-macos-signing.sh, entitlements.plist), exact 6-installer SHA-256 and signing-report verification (verify-desktop-assets.mjs), and pre-registry desktop gating in publish-sdk.yml (#824, #827). Honest disclosures: SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned); Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside synthetic-ci-fixture GRPO workers (gpuRunVerified=false), with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled post-v7.0.0; and opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation, 60-second onboarding, and a public Proof Pack into one audited Apache-2.0 release across Desktop, Hosted Web Lobby, CLI, MCP, and all four SDKs.',
+    video: {
+      badge: '45s Product Walkthrough',
+      meta: 'Claude · Codex · Gemini · Private Local AI',
+      title: 'See Claude, Codex, Gemini & Local AI work together in 45 seconds',
+      caption: 'Watch how a Project Boss coordinates GPT-6.3 Astra (xhigh), Gemini 4 Neon (High), Claude Opus 5.6 (High), and private local AI models in isolated workspaces — starting at Browse-Only $0.',
+      src: '/media/agent-os-v7-multi-ai-45s.mp4',
+      poster: '/images/video-multi-ai-poster.jpg',
+      vtt: '/media/agent-os-v7-multi-ai-45s.vtt',
+    },
     whyItMatters:
-      'Unifying First-Class Projects, private-by-default multi-agent DAG execution, scoped shared context, strictly opt-in Forge dataset curation, universal providers, native OS sandboxing, 4-language governance, and reproducible public proof under one audited Apache-2.0 release makes Agent OS Protocol ready for daily multi-project engineering across local Desktop and hosted Swarm Lobbies.',
+      'Single-chat AI breaks fast on multi-file engineering work. v7.0.0 gives your specialist agents a real project structure — isolated Git worktrees, independent review gates, zero-Docker OS sandboxing, and Browse-Only $0 cryptographic approvals — ready for daily work locally on Desktop or in the Hosted Swarm Lobby.',
     highlights: [
       {
-        title: 'First-Class Projects, Root/Child Threads & Unified 6-Role Isolation (#822, #827)',
-        body: 'Persists private-by-default Projects across Hosted SQLite v3 and Desktop CAS with deterministic Project Boss resolution, bounded child threads, live WebSocket revocation, and lossless v2->v3 backup/rollback migrations.',
+        title: 'First-Class Projects & Unified 6-Role Isolation',
+        body: 'Persists private-by-default Projects across Hosted SQLite v3 (with automatic lossless v2→v3 backup/rollback) and Desktop CAS stores. Provisions private Root Threads, bounded child Threads, deterministic Project Boss resolution, and live WebSocket revocation (#822, #827).',
       },
       {
-        title: 'Roster-Based Boss DAG, Fenced Outbox & Real Worktree Separation (#823, #827, #828)',
-        body: 'Coordinates parallel specialists through durable outbox fencing (409 WORK_UNIT_FENCED), real isolated Git worktrees for code_repo vs zero-worktree docs_text, single-use Ed25519 DecisionReceipts, 21 Lobby MCP tools, and serialized pause/archive cancellation.',
+        title: 'Project Boss DAG, Outbox Fencing & Real Git Worktrees',
+        body: 'Orchestrates parallel specialists through durable outbox fencing (409 WORK_UNIT_FENCED), result deduplication, independent maker/checker review gates, single-use Ed25519 DecisionReceipts, 21 Lobby MCP tools, real isolated Git worktrees for code units, and serialized pause/archive cancellation (#823, #827, #828).',
       },
       {
-        title: 'Scoped project:<id> Context & OFF-by-Default Project Forge Loop (#825, #827, #828)',
-        body: 'Enforces canary-tested project context isolation and strict 5-grant owner consent for dataset curation, SHA-256 verified portable archives, frontier-provider exclusion, and bounded local CPU classifier training, activation, rollback, and quarantine.',
+        title: 'Scoped Shared Context (project:<id>)',
+        body: 'Keeps project memory cleanly separated with overlapping-roster canary isolation, strictest ACL inheritance, secret/chain-of-thought/prompt-injection firewalls, and instant eviction on member withdrawal or revocation (#825, #827).',
       },
       {
-        title: '60s Onboarding, Public Proof Pack (/proof-pack/) & Signed Release Engineering (#824, #826, #827)',
-        body: 'Pairs Projects-ready Desktop/Hosted onboarding and strict-CSP 6-class Proof Pack evidence with hardened Windows Authenticode, macOS notarization/Hardened Runtime, and pre-registry 6-installer SHA-256 verification gates.',
+        title: 'OFF-by-Default Project Forge & Local Training',
+        body: 'Training stays strictly OFF unless explicitly opted in through five human-only owner grants. Curates authoritative-only SHA-256 archives, excludes frontier-provider outputs, and supports a bounded Desktop CPU response classifier with held-out scoring, explicit activation, rollback, and quarantine (#825, #827, #828).',
+      },
+      {
+        title: '60-Second Onboarding & Public Proof Pack',
+        body: 'Upgrades Desktop FirstLaunchWizard and Hosted Overview with honest loopback hardware profiling (shared memory counted once), multi-project SQLite v3 benchmarks, full T01–T20 traceability, and the strict-CSP Public Proof Pack (/proof-pack/) separating six evidence classes (#826, #827).',
+      },
+      {
+        title: 'Hardened Desktop Release & Checksum Engineering',
+        body: 'Adds pluggable Windows Authenticode signing hooks, macOS Developer ID / Hardened Runtime / outer .dmg notarization checks, exact 6-installer SHA-256 verification, and pre-registry desktop gating in publish-sdk.yml (#824, #827).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Installer signing status',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a provider yet). Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned).',
+      },
+      {
+        label: 'Local GPU training & post-v7.0.0 hardware acceptance',
+        text: 'Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside explicitly labeled synthetic-ci-fixture GRPO workers (gpuRunVerified=false). Physical Radeon laptop GPU training and installed owner acceptance (O1–O8) are scheduled post-v7.0.0.',
+      },
+      {
+        label: 'Separate release tracks & guardrails',
+        text: 'Opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate gates.',
       },
     ],
     verifyCmd: 'npm run verify-phase47 && npm run verify-release-workflows && npm run verify-phase46 && npm run verify-all',
-    tags: ['v7.0.0', 'Major Release', 'Phase 47', 'First-Class Projects', 'Scoped Context', 'Forge Datasets', 'Public Proof Pack', 'Release Engineering'],
+    tags: ['v7.0.0', 'Major Release', 'First-Class Projects', 'Scoped Context', 'Forge Studio', 'Public Proof Pack'],
   },
   {
     version: '6.9.0',
     slug: 'v6.9.0',
     date: '2026-12-26',
-    phase: 'Phase 46 (Sprints 46.0.1–46.0.5) — Golden Snapshot Pool, Multi-Model Shootout Arena (2–6 Contenders), Snapshot-Backed Real-Repo GRPO/QLoRA Learning Gym with Cross-Panel Recovery, One-Click Harness Migration (agent-os migrate) & Prior-Release Hardening',
+    phase: 'Phase 46 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym & One-Click Harness Migration',
+    headline: 'Agent OS Protocol v6.9.0: Golden Snapshots, Shootout Arena, GRPO Gym & 1-Click Migration',
     summary:
-      'v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent source-mutation aborts, zero mutable hardlinks (nlink=1), POSIX executable mode preservation, symlink and Windows NTFS junction escape prevention, inline secret scanning and diffFork/suspend/restore credential rechecks, consistent UTF-16 sorting, and stable shootout snapshot reuse (#815, #817); launches the 2–6 contender Multi-Model and Agent Shootout Arena wired into production Desktop and Hosted runners with server-resolved repository identity, visibility, billing, and cumulative spend reservation, static diff and secret-hygiene scanning before stripped-env acceptance tests execute on disposable fork copies, strict non-adoptability when acceptance tests fail or run 0/0, local full-harness tools and workspace file context, Desktop-only Antigravity and local-* Hosted boundaries, and real isolated Git worktree or GitHub branch adoption with atomic rollback (#815, #817); delivers the opt-in Snapshot-Backed Real-Repo Agentic GRPO/QLoRA Learning Gym with immutable Golden Snapshot manifest parity across Stage 1 and Python forge_worker.py, UTF-16BE Unicode sort-key and ./ path canonicalization, final-vs-original net-change checks, canonical held-out (forge-heldout-canonical/v2) and live Security Lab gates, coordinated cross-panel promote/rollback/load/reconcile recovery with atomic post-restore ownership re-checks, single-lock claimIfIdle bounded retry limits (3 attempts) and durable compensation-failed dispatch pause, explicit Desktop x-agent-os-served-checkpoint-id enforcement, and automatic Learning Studio UI status refresh clearing stale badges after failed runtime transitions (#816, #817, #819); adds safe One-Click Harness Migration (agent-os migrate) across .cursor/rules, CLAUDE.md, AGENTS.md, skills, commands, and MCP configs with deterministic collision disambiguation, full non-truncated diff previews, Hosted 422 oversized-artifact refusal, CLI --on-conflict, airtight secret scrubbing, and drift-protected rollback (#816, #817); and resolves prior-release 6.6.0/6.7.0 findings H1–H5 across Desktop pagination, archived-thread handoff refusal, Agent ID refresh, workflow thread-switching, and Hosted SQLite cursor paging (#818). CI and local GRPO verification uses explicitly labeled synthetic-ci-fixture workers (gpuRunVerified=false) with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled strictly post-v7.0.0; SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows); and opt-in live provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.9.0 ships the non-hardlinked Golden Snapshot Pool, 2–6 contender Multi-Model Shootout Arena, opt-in real-repo GRPO/QLoRA Learning Gym with cross-panel runtime recovery, and safe one-click Harness Migration (agent-os migrate) alongside 6.6.0/6.7.0 hardening fixes.',
     whyItMatters:
-      'Isolating every comparison and learning run on verified non-hardlinked snapshots, making multi-model shootouts prove passing acceptance tests before adoption, closing cross-panel runtime recovery races in Learning Studio, and enabling reversible secret-scrubbed migration from existing harnesses bring Agent OS Protocol to the doorstep of v7.0.0.',
+      'Isolating every comparison and learning run on verified non-hardlinked snapshots, requiring passing acceptance tests before patch adoption, closing cross-panel runtime recovery races, and making migration from Cursor, Claude, and AGENTS.md reversible brought Agent OS Protocol to the doorstep of v7.0.0.',
     highlights: [
       {
-        title: 'Golden Snapshot Pool — Exact Git Pins, Byte Verification & Zero Hardlinks (#815, #817)',
-        body: 'Materializes exact committed Git revisions (or explicitly digested dirty trees) with copy-time verification, symlink/NTFS-junction blocking, POSIX +x preservation, credential rechecks across fork/suspend/restore/adoption, and stable snapshot reuse across repeated runs.',
+        title: 'Golden Snapshot Pool (#815, #817)',
+        body: 'Materializes exact committed Git revisions (or explicitly digested dirty trees) with copy-time byte verification, zero hardlinks (nlink=1), POSIX +x preservation, symlink/NTFS-junction blocking, and credential rechecks across fork, suspend, restore, and adoption.',
       },
       {
-        title: 'Multi-Model & Agent Shootout Arena (2–6 Contenders) (#815, #817)',
-        body: 'Compares 2–6 contenders on disposable isolated fork copies with stripped-env acceptance tests, static diff and secret scans prior to test side effects, strict non-adoptability on failed or 0/0 runs, full-harness local tools, and atomic Git worktree/branch adoption.',
+        title: 'Multi-Model Shootout Arena (2–6 Contenders) (#815, #817)',
+        body: 'Compares 2–6 contenders on disposable isolated fork copies with stripped-env acceptance tests, static diff and secret scans prior to test execution, strict non-adoptability on failed or 0/0 runs, full-harness local tools, and atomic Git worktree/branch adoption.',
       },
       {
-        title: 'Real-Repo GRPO/QLoRA Learning Gym & Cross-Panel Runtime Recovery (#816, #817, #819)',
-        body: 'Wires opt-in Forge training with immutable snapshot-manifest parity in TypeScript and Python forge_worker.py, canonical held-out plus live Security Lab gates, atomic single-lock post-restore ownership re-checks, explicit served-checkpoint-id validation, and automatic Learning Studio status refresh.',
+        title: 'GRPO/QLoRA Learning Gym & Cross-Panel Recovery (#816, #817, #819)',
+        body: 'Wires opt-in Forge training with snapshot-manifest parity across TypeScript and Python forge_worker.py, canonical held-out plus live Security Lab gates, atomic single-lock post-restore ownership checks, explicit served-checkpoint-id validation, and automatic Learning Studio status refresh.',
       },
       {
-        title: 'One-Click Harness Migration & Prior-Release Hardening (#816–#818)',
-        body: 'Imports existing Cursor, Claude, and AGENTS.md harnesses safely with collision disambiguation, full diff previews, 422 oversized-artifact protection, airtight secret scrubbing, and drift-protected rollback alongside 6.6.0/6.7.0 thread/workflow/identity fixes.',
+        title: 'One-Click Harness Migration & Hardening (#816–#818)',
+        body: 'Imports .cursor/rules, CLAUDE.md, AGENTS.md, skills, commands, and MCP configs safely with collision disambiguation, full diff previews, secret scrubbing, and drift-protected rollback alongside 6.6.0/6.7.0 pagination and thread-switch fixes.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Synthetic CI training fixtures',
+        text: 'CI and local GRPO verification uses explicitly labeled synthetic-ci-fixture workers (gpuRunVerified=false); physical Radeon laptop GPU training and installed acceptance (O1–O8) are scheduled post-v7.0.0.',
+      },
+      {
+        label: 'Signing & separate tracks',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks, alongside opt-in live provider smoke checks, Mainnet Fizzl Pay quote-only, and Draft PRs #647 and #781.',
       },
     ],
     verifyCmd: 'npm run verify-phase46 && npm run verify-phase45 && npm run verify-phase44 && npm run verify-phase43',
-    tags: ['v6.9.0', 'Minor Release', 'Phase 46', 'Golden Snapshots', 'Shootout Arena', 'GRPO Gym', 'Harness Migration', 'Learning Studio'],
+    tags: ['v6.9.0', 'Minor Release', 'Golden Snapshots', 'Shootout Arena', 'GRPO Gym', 'Harness Migration'],
   },
   {
     version: '6.8.0',
     slug: 'v6.8.0',
     date: '2026-12-25',
-    phase: 'Phase 45 (Sprints 45.0.1–45.0.5) — Self-Organizing Swarm Blackboard, Composable Defensive Security Lab (agent-os scan), Mandatory Forge Security Gate & Durable Service Evaluation Receipts, and Agent SRE 3-Tier Monotonic Policy Enforcement',
+    phase: 'Phase 45 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.8.0: Self-Organizing Swarm Blackboard, Defensive Security Lab, Mandatory Forge Security Gate & Agent SRE Budgets',
+    headline: 'Agent OS Protocol v6.8.0: Self-Organizing Swarms, Defensive Security Lab & Agent SRE',
     summary:
-      'v6.8.0 delivers Phase 45 (Sprints 45.0.1–45.0.5, PRs #809–#812): adds dual boss-led and self-organizing Swarm Blackboard coordination with shared Phase 44 room ACLs, atomic Hosted RMW, server-resolved roster identity binding, strict path-containment file-lease fencing, independent actor+agent maker/checker verification, and verified LobbyTask/HostedRun linkage rejecting unverified caller linkedRunId (403) and blocking false completion of incomplete tasks (409) (#809, #812); ships the Composable Defensive Security Lab (agent-os scan, 12 probes x 5 buffs x 5 detectors, JSON/SARIF 2.1.0/strict-CSP HTML) strictly separating fixture-synthetic from controlled-target-executed scans, failing closed on empty or non-refusal outputs, and blocking Hosted multi-tenant loopback SSRF (403) (#809, #812); activates the non-bypassable mandatory Forge Security Lab gate across ordinary ForgeService and SelfForgePromoter APIs paired with durable on-disk config-bound v2 Service Evaluation Receipts distinguishing authorized_evaluator from explicit self_attested with immediate config-drift invalidation (#811, #812); delivers Agent SRE rolling safety SLIs, automatic monotonic capability ratchets, durable Org x Workspace x Thread per-thread policy tiers enforced via threadId across Hosted SQLite and Desktop JSON restarts plus per-write TaskRepository.writeFile() and Hosted runWorkspace mid-run read-only ratchet and lease-fencing checks, trusted execution-outcome SLIs, scope-bound non-revoked DecisionReceipt restoration, truthful simulated chaos presets, honest OWASP Agentic Top 10 coverage, and secret-scrubbed OTel export (#811, #812); and fixes cross-surface active Concordium, EVM, and Solana wallet account-switch sync (#810). Desktop single-operator pairing intentionally prevents same-session maker/checker self-verification, Hosted multi-tenant Security Lab refuses loopback probes to prevent SSRF, SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet, while keeping Apple Developer Program enrollment and Microsoft Store MSIX as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (O1–O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.8.0 introduces self-organizing Swarm Blackboard mode with fenced file leases, the composable Defensive Security Lab (agent-os scan), mandatory Forge Security Lab promotion gates, durable Service Evaluation Receipts, and 3-tier monotonic Agent SRE safety budgets.',
     whyItMatters:
-      'Making peer swarm coordination fenced to real tasks and file leases, gating every Forge model promotion and x402 service listing on controlled-target security scans, and enforcing monotonic Org x Workspace x Thread SRE budgets inside every dispatch and repository write closes the loop between speed and verifiable safety.',
+      'Fencing peer swarm coordination to verified tasks and file leases, gating every model promotion and x402 service listing on controlled-target security scans, and enforcing monotonic Org × Workspace × Thread SRE budgets inside every dispatch and file write closes the loop between speed and verifiable safety.',
     highlights: [
       {
-        title: 'Self-Organizing Swarm Mode, Fenced File Leases & Zero False Task Completion (#809, #812)',
-        body: 'Switches threads cleanly between boss-led and self-organizing modes under shared Phase 44 room ACLs, atomic CAS fencing tokens, strict path-containment file leases, independent maker/checker sessions, and authoritative task/run verification so blackboard summaries never falsely complete unfinished tasks.',
+        title: 'Self-Organizing Swarm Blackboard & Fenced Leases (#809, #812)',
+        body: 'Switches threads cleanly between boss-led and self-organizing modes under shared room ACLs, atomic CAS fencing tokens, strict path-containment file leases, independent maker/checker sessions, and authoritative run verification.',
       },
       {
-        title: 'Composable Defensive Security Lab & agent-os scan (#809, #812)',
-        body: 'Runs 12 built-in probes x 5 obfuscation buffs x 5 detectors with JSON, OASIS SARIF 2.1.0, and strict-CSP HTML outputs, explicitly separating fixture-synthetic from controlled-target-executed evidence while blocking third-party targets and Hosted multi-tenant loopback SSRF.',
+        title: 'Defensive Security Lab & agent-os scan (#809, #812)',
+        body: 'Runs 12 probes × 5 obfuscation buffs × 5 detectors with JSON, SARIF 2.1.0, and strict-CSP HTML reports, separating fixture-synthetic from controlled-target evidence while blocking Hosted multi-tenant loopback SSRF.',
       },
       {
-        title: 'Mandatory Forge Security Gate & Durable Service Evaluation Receipts (#811, #812)',
-        body: 'Enforces exact artifact/model/suite/case-coverage security regression gates across ForgeService and SelfForgePromoter with zero bypass flags, and persists spot-price-safe config-bound v2 Service Evaluation Receipts distinguishing independent authorized evaluators from explicit self-attestations.',
+        title: 'Mandatory Forge Security Gate & Evaluation Receipts (#811, #812)',
+        body: 'Enforces non-bypassable security regression gates across ForgeService and SelfForgePromoter, paired with config-bound v2 Service Evaluation Receipts distinguishing independent evaluators from self-attestations.',
       },
       {
-        title: 'Agent SRE Safety Budgets, Stored Per-Thread Policies & Mid-Run Write Fencing (#811, #812)',
-        body: 'Ratchets effective capability automatically when trusted execution SLIs burn error budgets, enforces durable Org x Workspace x Thread policies via threadId across restarts, and checks live SRE capability and file-lease fencing inside every TaskRepository.writeFile() and Hosted runWorkspace write.',
+        title: 'Agent SRE Safety Budgets & Mid-Run Write Fencing (#811, #812)',
+        body: 'Ratchets effective capability automatically when trusted SLIs burn error budgets, persists Org × Workspace × Thread policies across restarts, enforces live capability checks inside TaskRepository.writeFile(), and syncs wallet account switching (#810).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Security boundaries & signing',
+        text: 'Desktop single-operator pairing intentionally prevents same-session maker/checker self-verification, Hosted multi-tenant Security Lab blocks loopback SSRF, and SignPath Foundation declined Windows OSS signing (Apple Developer Program and MSIX remain separate tracks).',
       },
     ],
     verifyCmd: 'npm run verify-phase45 && npm run verify-phase44 && npm run verify-phase43 && npm run verify-phase42',
-    tags: ['v6.8.0', 'Minor Release', 'Phase 45', 'Swarm Blackboard', 'Security Lab', 'Forge Gate', 'Agent SRE', 'OWASP Agentic'],
+    tags: ['v6.8.0', 'Minor Release', 'Swarm Blackboard', 'Security Lab', 'Forge Gate', 'Agent SRE'],
   },
   {
     version: '6.7.0',
     slug: 'v6.7.0',
     date: '2026-12-25',
-    phase: 'Phase 44 (Sprints 44.0.1–44.0.5) — Universal Providers (Antigravity agy/ACP, Meta Muse Standard, xAI/Grok), Zero-Docker OS & Windows AppContainer Sandbox, 4-Language govern() SDK & agent-os wrap, Real-Execution Adaptive Delivery & Website/Panel Polish',
+    phase: 'Phase 44 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.7.0: Antigravity ACP & Meta Muse Providers, Windows AppContainer Sandbox, 4-Language govern() SDK & Real-Execution Adaptive Delivery',
+    headline: 'Agent OS Protocol v6.7.0: Antigravity ACP, Meta Muse, Windows Sandbox & 4-Language govern()',
     summary:
-      'v6.7.0 delivers Phase 44 (Sprints 44.0.1–44.0.5, PRs #802–#806): adds official Desktop Google Antigravity (agy acp) persistent stdio integration for entitled Gemini 4 Neon accounts while preserving legacy gemini-cli and metered GEMINI_API_KEY separately, ships first-class Meta Muse Standard (api.meta.ai/v1) and refreshed xAI/Grok with connect-time DNS-pinned HTTPS, hard localOnly enforcement, and atomic pre-call cross-billing failover budget reservations (#802, #804); introduces one-command zero-Docker OS confinement (agent-os sandbox) anchored to a trusted operator ceiling across macOS Seatbelt, Linux bwrap, and Windows AppContainer + Job Objects with exact byte-for-byte SDDL restoration (#802, #804); ships the fail-closed 4-language govern() SDK across TypeScript, Python, Go, and Rust backed by 20 shared golden conformance vectors (Browse-Only $0 default, micro-USD fail-safe rounding, signed remote receipt verification) plus agent-os wrap integrating a live Governed MCP Gateway, CredentialIsolatingProxy, and kill-switch process-tree teardown (#803, #804); delivers 4-track Adaptive Delivery Workflows (Express Fix, Prototype, Feature Bolt, Production Release) wired to real Hosted and Desktop execution with private-thread ACL WebSocket/event isolation, strict queued/acknowledged/running/succeeded/failed lifecycle gates, disconnect failure, actual executor workspace/permission validation, and GitHub Actions workflow-at-SHA CI command mapping (#803, #804); and polishes website frontpage spacing, harmonized 142x142 clickable catalog tags, Quickstart, and Hosted Panel side-by-side Files & Code and Tasks & Sprints views (#806) alongside the Phase 47 Projects & signing plan (#805). Pre-call failover reservations use worst-case local estimates, static workflow-at-SHA mapping does not inspect runtime step logs or external reusable workflows, agent-os wrap does not mediate uninstrumented in-memory libraries, SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a provider yet, while keeping Apple Developer Program enrollment and Microsoft Store MSIX as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (O1–O7), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.7.0 adds native Google Antigravity (agy acp) and Meta Muse Standard providers, one-command zero-Docker OS & Windows AppContainer sandboxing, the fail-closed 4-language govern() SDK, and real-execution Adaptive Delivery Workflows.',
     whyItMatters:
       'Bringing Antigravity ACP, Meta Muse Standard, genuine zero-Docker Windows/macOS/Linux sandboxing, identical 4-language govern() policy enforcement, and real-execution Adaptive Delivery workflows into one audited Apache-2.0 release lets developers adopt Agent OS governance in two lines of code or one CLI command without lock-in.',
     highlights: [
@@ -137,6 +184,16 @@ export const NEWS_POSTS = [
         body: 'Wires 4-track workflows into genuine Hosted and Desktop executors enforcing private-thread WS/event ACLs, strict queued/acknowledged/running/succeeded lifecycle gates, actual executor worktree/permission validation, and workflow-at-SHA CI evidence alongside harmonized clickable catalog tags and side-by-side Hosted Panel Files & Code.',
       },
     ],
+    disclosures: [
+      {
+        label: 'Code signing status',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Apple Developer Program and Microsoft Store MSIX remain separate tracks.',
+      },
+      {
+        label: 'Sandbox, failover & wrap boundaries',
+        text: 'Pre-call failover reserves caller/provider worst-case cost estimates, agent-os wrap cannot intercept uninstrumented in-memory host libraries, and live provider / physical laptop verification remain opt-in or post-v7.0.0.',
+      },
+    ],
     verifyCmd: 'npm run verify-phase44 && npm run verify-phase43 && npm run verify-phase42 && npm run verify-phase41',
     tags: ['v6.7.0', 'Minor Release', 'Phase 44', 'Antigravity ACP', 'Meta Muse', 'AppContainer Sandbox', 'govern() SDK', 'Adaptive Delivery'],
   },
@@ -144,12 +201,12 @@ export const NEWS_POSTS = [
     version: '6.6.0',
     slug: 'v6.6.0',
     date: '2026-12-25',
-    phase: 'Phase 43 (Sprints 43.0.0–43.0.7) — Unified Thread Architecture, Per-Thread Boss, Full Hosted Workspace Parity, Structured Concordium ID & UI Assist Views & 25,000+-Event Benchmarks',
+    phase: 'Phase 43 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.6.0: Unified Threads & Per-Thread Boss Across Web & Desktop, Full Hosted Workspace Parity & 25k+ Benchmarks',
+    headline: 'Agent OS Protocol v6.6.0: Unified Threads, Per-Thread Boss & Full Hosted Parity',
     summary:
-      'v6.6.0 delivers Phase 43 (Sprints 43.0.0–43.0.7, PRs #795–#800): restores fast scrolling Public Lobby and full interactive Hosted Web Panel controls (#795), ships the unified LobbyThread and WorkbenchThread protocol with Per-Thread Boss delegation (inherit, assigned, none), canonical /presets SHA-256 revisions, bounded pagination across all list routes (?limit=all refused fail-closed), Owner bounded export (capped at 20 pages / 10,000 messages / 32 MiB), non-destructive archiving (409 THREAD_ARCHIVED), exact 6-role x Public/Private x cross-workspace RBAC and immediate revocation, 2-pane Hosted Threads, and grouped 4/6/7/10 role navigation (#797, #800); adds first-class Hosted Plan & Sprints (4-column Kanban, authoritative HostedState.planning Phases & Gantt with completion evidence, exclusive work-unit claims, separate review authorization, truthful UTC Scheduled status, and Hosted Loop & Runs), Files & Code, Owner/Admin Living Memory (fail-closed secret guard, authorization_grant: false, reviewed full-file + digest-confirmed non-main branch sync), live /kb/query, Skills Studio, and Identity & DIDs (#798, #800); brings unified Threads, Per-Thread Boss, full-journal cursor paging, truthful Runtime Profiles, and structured Concordium Agent ID & Verified DIDs, UI Assist & Inbound Prompt Firewall, and Local Apps Hub views to the Installed Desktop Workbench alongside 9 refreshed 1280x800 Visual Tour captures (#798, #799, #800); and wires 6 permanent verify-phase43 suites (including 25,000+ and 5,000-event latency/payload benchmarks) into verify-all. Ad-hoc macOS / optional unsigned Windows signing, opt-in external provider live discovery (Phase 44 / v6.7.0), post-v7.0.0 owner laptop evaluation (O1–O7), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.6.0 unifies Desktop and Hosted workspaces around scoped Threads with Per-Thread Boss delegation, brings Plan & Sprints, Files & Code, Living Memory, Skills, and Identity into the Hosted Web Panel, and benchmarks 25,000+-event histories.',
     whyItMatters:
       'Making every conversation thread-scoped with explicit team presets, per-thread Boss authority, bounded pagination, non-destructive archiving, and full Plan/Files/Memory/Skills/Identity parity across both browser and desktop removes the gap between Hosted and Local Agent OS workspaces.',
     highlights: [
@@ -170,6 +227,12 @@ export const NEWS_POSTS = [
         body: 'Measures cold/warm p50/p95 latencies and compact gzipped wire payloads across 25,000+ historical events and 5,000-event multi-thread workloads on Windows and Linux, with all 6 verify-phase43 suites wired permanently into verify-all.',
       },
     ],
+    disclosures: [
+      {
+        label: 'Separate release gates',
+        text: 'Ad-hoc macOS / optional unsigned Windows signing, opt-in live external provider checks, post-v7.0.0 owner laptop evaluation, Mainnet Fizzl Pay quote-only mode, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
     verifyCmd: 'npm run verify-phase43 && npm run verify-phase42 && npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39',
     tags: ['v6.6.0', 'Minor Release', 'Phase 43', 'Unified Threads', 'Per-Thread Boss', 'Hosted Panel', 'Concordium Agent ID', 'Benchmarks'],
   },
@@ -177,12 +240,12 @@ export const NEWS_POSTS = [
     version: '6.5.0',
     slug: 'v6.5.0',
     date: '2026-12-23',
-    phase: 'Phase 42 (Sprints 42.0.0–42.0.9) — Full 6.x Functional Parity (104 Capabilities & 12 Connected Journeys), Local LLMs & Forge Website Overhaul & End-to-End Recovery Hardening',
+    phase: 'Phase 42 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs & Opt-In Forge Website Refresh & Recovery Hardening',
+    headline: 'Agent OS Protocol v6.5.0: Full 6.x Parity, Local LLMs & Forge Website Overhaul',
     summary:
-      'v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review & fix sprint #792): reconciles all 18 UI and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (A01–C43) and 12 cross-product connected journeys (X01–X12) with 9 permanent verify-phase42 suites wired into verify-all; refreshes the public website with prominent Local LLMs and Opt-In Local Training (Agent OS Forge) coverage (#local-ai-forge) across the homepage, /features/, /resources/ (47 destinations), and /llms.txt, updated What Can You Do Today (#workflows) and Supported Apps (#supported-apps) sections, zero stale metrics, and 20 unique retaken dark-mode 6.x Visual Tour screenshots including Local LLMs and Forge Training; hardens Wallet deploy/return-funds locks and finality disclosures (A07/A08), Launch rename $0 spending-scope resets (A09/A14/A17/A36), Marketplace workspace draft clearing and separate Hide vs Revoke moderation (A19/A22/A23), Services deletion confirmation and paid-order retention (A28), sanitized order receipt export and delayed-delivery vs support-case separation (A31), Hosted Panel expected_terms_digest approval binding, 502 recovery, and 401/403 draft cleanup (B05/B17), Companion timer/grant cleanup and scoped service-worker cache isolation (B21/B22), and Desktop Workbench persistent room-scoped attachments surviving Panel restarts with replay deduplication (C14) plus Living Memory v3 and Knowledge Base v2 API-contract fixes (C15/C16). Moderated human usability (J01–J08, W64-01), physical assistive technology (W64-12), physical multi-OS/GPU installer and tray/keychain acceptance (A32, C01, C02, C29, C30, X09, X10, D01–D14, W01–W15), field RUM (W64-13), ad-hoc macOS / optional unsigned Windows signing, conditional partner/Mainnet rails (A34 Fizzl Pay quote-only, C24 Mainnet PLL), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.5.0 closes all 104 cross-surface capability checks and 12 connected user journeys across Wallet, Hosted Panel, Companion, and Desktop, while adding dedicated Local LLMs and Opt-In Forge Training coverage with 20 retaken dark-mode screenshots.',
     whyItMatters:
       'Closing all 104 cross-surface capability checks and 12 end-to-end journeys with real recovery hardening — while putting private BYO Local LLMs, OFF-by-default Opt-In Forge Training, and 20 crisp retaken product visuals front and center on the website — completes the 6.x unification without losing a single supported workflow.',
     highlights: [
@@ -203,6 +266,12 @@ export const NEWS_POSTS = [
         body: 'Fixes Living Memory v3 and Knowledge Base v2 client/server payload contracts (C15/C16), wires 9 permanent verify-phase42 suites (including 116-row candidate ledger verification and synthetic 6.4.0 interrupted-upgrade snapshot-restore rehearsal) into verify-all, and publishes docs/phase-42/independent-review.md.',
       },
     ],
+    disclosures: [
+      {
+        label: 'Separate validation gates',
+        text: 'Moderated human usability, physical assistive technology, physical multi-OS/GPU installer checks, field RUM, ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only mode, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
     verifyCmd: 'npm run verify-phase42 && npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39 && npm run verify-phase38',
     tags: ['v6.5.0', 'Minor Release', 'Phase 42', 'Local LLMs', 'Agent OS Forge', 'Functional Parity', 'Recovery Hardening', 'Visual Tour'],
   },
@@ -210,12 +279,12 @@ export const NEWS_POSTS = [
     version: '6.4.0',
     slug: 'v6.4.0',
     date: '2026-12-23',
-    phase: 'Phase 41 (Sprints 41.0.0–41.0.9) — Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Offline Verifier, Standalone Hosted Panel & Final 6.x Legacy Retirement',
+    phase: 'Phase 41 · Minor Release',
     category: 'minor',
     badge: 'Minor Release',
-    headline: 'Agent OS Protocol v6.4.0: Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Verifier & Final 6.x Legacy Retirement',
+    headline: 'Agent OS Protocol v6.4.0: Unified Website, 315-Page Catalog & Offline Verifier',
     summary:
-      'v6.4.0 delivers Phase 41 (Sprints 41.0.0–41.0.9, PRs #778–#780, #782–#783, and independent review & fix sprint #784): replaces root DESIGN.md and unifies the entire public website on a zero-CDN shared shell with canonical 11-item navigation, always-visible 320px GitHub access, labeled skip links, focus-trapped site menu dialog, and practical 404 recovery; generates 315 canonical detail pages (142 agents, 142 skills, 31 team presets) plus 4 searchable directory hubs and /features/ with keyboard tablists; adds Public Lobby Home continuity, safe returnTo validation, honest provenance badges, tab-hide Presenter auto-pause, a zero-network client-side What-If calculator, and standalone /wallet/ guide plus custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com; ships the 9-dimension /trust/ ledger, strict-CSP fail-closed WebCrypto /verify/ portal (clearing stale verdicts immediately on edits), canonical /mainnet-proof/, fail-closed /download/ pinned to verified SHA256SUMS.txt, /quickstart/ (Node.js 22.19.0+, npm ci, 4 tracks), misspelling-tolerant /resources/ (45 destinations), and refreshed 6.x Visual Tour captures; and completes the final 6.x cross-surface legacy retirement (DEL-07, DEL-08) by deleting classic agent-os-panel/ (-20,935 lines) and shipping the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects. Moderated human comprehension (W64-01), physical assistive technology (W64-12), physical OS installer execution (W64-10, D01–D14, W01–W15), field RUM (W64-13), local Docker volume-restart rehearsal (W64-17; Linux CI container passed), ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only restriction, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.',
+      'v6.4.0 unifies the public website on a zero-CDN DESIGN.md shell with 315 canonical catalog pages, an air-gapped WebCrypto proof verifier, verified SHA-256 Desktop downloads, and the standalone strict-CSP Hosted Panel.',
     whyItMatters:
       'Unifying every public page, catalog record, offline proof verifier, download manifest, and hosted workspace on one zero-CDN DESIGN.md foundation — while completely retiring the last classic legacy panel — ensures every visitor, evaluator, and operator encounters one honest, accountable product across web, lobby, wallet, and desktop.',
     highlights: [
@@ -234,6 +303,12 @@ export const NEWS_POSTS = [
       {
         title: 'Final 6.x Cross-Surface Legacy Retirement & Standalone Modern Hosted Panel (#782, #784)',
         body: 'Permanently deletes classic agent-os-panel/ (-20,935 lines), relocates canonical catalog data and embeddable UI Assist widget, ships the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects, refreshes 18 dark-mode 6.x Visual Tour captures, and wires 8 permanent verify-phase41 gates into verify-all.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Separate validation gates',
+        text: 'Moderated human comprehension, physical assistive technology, physical OS installer runs, field RUM, ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only mode, and parallel Draft PRs #647 and #781 remain separate tracks.',
       },
     ],
     verifyCmd: 'npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39 && npm run verify-phase38',

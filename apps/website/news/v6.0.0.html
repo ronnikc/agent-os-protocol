@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs &amp; Govern Paid Delivery | Agent OS Protocol</title>
   <meta name="description" content="v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v6.0.0.html">
@@ -166,41 +166,52 @@
       <span aria-current="page">v6.0.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v6.0.0</span>
-        <span class="p41-tag">Sprints 37.8.0–37.8.5 — Train Agents, Reusable Services, Agent IDs, Testing, Access Governance &amp; Verified Delivery</span>
+        <span class="p41-tag">Sprints 37.8.0–37.8.5</span>
         <time class="p41-tag" datetime="2026-12-22">December 22, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs &amp; Govern Paid Delivery</h1>
-      <p>v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test reusable services (four example job families), assign verifiable Concordium &amp; EUDI agent IDs, govern access with Browse-Only $0 Spend Control, and charge for verified delivery. Native and sponsored CCD payments stay separate from Simple PLL v1 (PLTs only; Mainnet PLL stays closed pending confirmed activation expected no earlier than January 27, 2027). The macOS Intel and Apple Silicon builds use ad-hoc signatures with no Apple Developer ID signature or notarization, so macOS Gatekeeper may block first launch — verify the published checksum and provenance before use. Under the optional signing policy, Windows EXE/MSI may be unsigned and verified auto-updates stay closed until updater signing keys are configured. Go nested modules use unsuffixed go.mod paths (root v6.0.0 tag does not publish Go v6 submodules). W01–W13 only are deferred post-publication by the owner (#727); W14/W15 installed checks, live escrow, mobile 10 CCD purchase verification, human AT/INP checks, physical GPU runs, optional Concordium verifier RUSTSEC-2026-0620 (7 allowed Rust warnings), and independent Draft #647 remain separate gates.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test reusable services (four example job families), assign verifiable Concordium &amp; EUDI agent IDs, govern access with Browse-Only $0 Spend Control, and charge for verified delivery.</p>
+      <p class="p41-release-lead-sub">Native and sponsored CCD payments stay separate from Simple PLL v1 (PLTs only; Mainnet PLL stays closed pending confirmed activation expected no earlier than January 27, 2027). The macOS Intel and Apple Silicon builds use ad-hoc signatures with no Apple Developer ID signature or notarization, so macOS Gatekeeper may block first launch — verify the published checksum and provenance before use. Under the optional signing policy, Windows EXE/MSI may be unsigned and verified auto-updates stay closed until updater signing keys are configured. Go nested modules use unsuffixed go.mod paths (root v6.0.0 tag does not publish Go v6 submodules). W01–W13 only are deferred post-publication by the owner (#727); W14/W15 installed checks, live escrow, mobile 10 CCD purchase verification, human AT/INP checks, physical GPU runs, optional Concordium verifier RUSTSEC-2026-0620 (7 allowed Rust warnings), and independent Draft #647 remain separate gates.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v6.0.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v6.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Local Agents</span><span class="p41-tag">Reusable Services</span><span class="p41-tag">Agent IDs</span><span class="p41-tag">Spend Control</span><span class="p41-tag">WalletConnect</span><span class="p41-tag">Phase 37</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Combining local-first agent training, user-authored testable services, cryptographic identity, strict Spend Control, recoverable upgrades, and honest signing/evidence boundaries turns Agent OS Protocol into a transparent open-source platform for verifiable AI work.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v6.0.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v6.0.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Recoverable Upgrades &amp; Simple PLL v1 Guard (#742, #748)</h3>
             <p>Ships ProfileMigrationJournal, restoreWithAdmissionClosed(), compatibility inventory (v5.0 to v6.0), and preserved ?legacy=1 recovery. Simple PLL v1 accepts PLTs only (CCD fails closed with UNSUPPORTED_ESCROW_ASSET) and blocks live mainnet until activation is independently confirmed (expected no earlier than January 27, 2027).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Redacted Journey Correlation &amp; Concordium Mobile WalletConnect (#743, #747, #748)</h3>
             <p>Links workspace, model, trial, service, grant, and settlement references locally with private-leak rejection and interrupted-call replay checks. Wires shared WalletConnect v2 deep link and QR pairing into /services/ and /marketplace/ alongside iOS safe-area header clearance.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Accessibility Inventory, 500-Message Benchmark &amp; Blind Routing Gate (#744, #745, #748)</h3>
             <p>Documents role-by-role keyboard/ARIA behavior honestly (distinct from human AT sign-off), benchmarks pure Node.js state derivation, and adds evaluateDispatchDecision() with 0/4 unsafe automatic routes on ambiguous/out-of-scope prompts (4/12 exact decisions reported honestly without tuning).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Release Rehearsal, Signing Policy Check &amp; Evidence Ledger (#746, #747, #748)</h3>
             <p>Adds read-only release-plan.mjs rehearsal --version 6.0.0, verify-v6-distribution-rehearsal, verify-v6-review, pre-publication signing-policy checks in publish-sdk.yml, and v6-release-evidence-ledger.md separating prepare, publish, and announce gates.</p>
           </article>

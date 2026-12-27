@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form &amp; Authenticated MCP Tool, Serialized Owner Budgets &amp; Controlled Rollback | Agent OS Protocol</title>
   <meta name="description" content="v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.6.0.html">
@@ -166,41 +166,52 @@
       <span aria-current="page">v5.6.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.6.0</span>
-        <span class="p41-tag">Sprint 37.4.6 — Reusable Agent Services (Share as a Service, Private Form &amp; MCP Port, Serialized Spend Reservations &amp; Lifecycle Rollback)</span>
+        <span class="p41-tag">Sprint 37.4.6</span>
         <time class="p41-tag" datetime="2026-12-20">December 20, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form &amp; Authenticated MCP Tool, Serialized Owner Budgets &amp; Controlled Rollback</h1>
-      <p>v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery.</p>
+      <p class="p41-release-lead-sub">Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.6.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.6.0</span><span class="p41-tag">Reusable Agent Services</span><span class="p41-tag">MCP</span><span class="p41-tag">Job Trials</span><span class="p41-tag">Workbench</span><span class="p41-tag">Budget Control</span><span class="p41-tag">Rollback</span><span class="p41-tag">Security</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Between proving an agent can do a job (v5.5.0) and opening the autonomous Agent Labor Market (v6.0.0), owners can now let colleagues and authorized agents invoke a tested job revision with fresh inputs—without sharing Panel controls, copying credentials, or silently drifting model revisions or owner spend.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.6.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.6.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">One Contract → Constrained Form &amp; Authenticated MCP Tool (#695, #696)</h3>
             <p>Adds job-services.ts (@agent-os-protocol/protocol-core) reusing v5.5.0 JobDefinitionContract (schemaVersion 1.0) to generate the colleague submission form and POST /mcp/job-services tool schema from one source of truth, with honest mutable-alias disclosure (detectMutableModelAlias), independent deterministic comparator verification, normalized missing-freight checks, and caller-scoped compareServiceInvocations Interactive Decision Reports.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Serialized Owner Budgets &amp; Terminal Invocation Integrity (#695, #698)</h3>
             <p>SQLite WAL JobServicesRuntime (@agent-os/lobby-server) serializes claims, reservations, and final decisions across connections, reserves per-call capacity against explicit UTC daily budgets before dispatch (including concurrent requests and synthetic probes), retains conservative estimates on unknown cost, preserves actual reported cost even after revocation or manual resolution, enforces grant scope and input identity, and restricts rollback strictly to previously promoted revisions.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Measured Loopback Trial Binding &amp; Isolated Caller Port (#696, #699)</h3>
             <p>Resolves trial evidence server-side for creation and staging, binding execution to the measured loopback trial winner and original prompt adapter while rejecting endpoint overrides and unverified claims. Isolates caller traffic onto an opt-in 127.0.0.1 ephemeral port (AGENT_OS_JOB_SERVICES_PORT=0; off by default; reassigned on restart) serving the form and MCP tool against the same ledger without exposing Panel controls. Owner reads and mutations stay scoped to the paired active workspace.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Lifecycle Controls, Readiness &amp; Scope Boundaries (#697, #699)</h3>
             <p>Ships Share as a service in JobTrials.tsx and the Shared Services console (JobServiceConsole.tsx) with version history, staging, clean-session synthetic probing (including changed-freight probe), promotion, rollback, pause/resume, revocation, cancellation-during-dispatch handling, reconciliation_required crash recovery, and additive jobServiceRef metadata on x402-services-routes.ts. Known boundaries: loopback-only Panel path (remote providers and multi-user hosted deployment unverified); standalone lobby requires resolveJobServiceTrial; buyerPaymentEnabled is false until v6.0.0.</p>
           </article>

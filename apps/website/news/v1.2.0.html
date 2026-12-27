@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v1.2.0: Gemini Support, Self-Hosted x402 Facilitator, Derived Passkey IDs &amp; Agentic Consent Negotiation | Agent OS Protocol</title>
   <meta name="description" content="v1.2.0 adds Gemini CLI &amp; BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v1.2.0.html">
@@ -164,7 +164,7 @@
       <span aria-current="page">v1.2.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v1.2.0</span>
         <span class="p41-tag">Phase 4</span>
@@ -172,29 +172,38 @@
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v1.2.0: Gemini Support, Self-Hosted x402 Facilitator, Derived Passkey IDs &amp; Agentic Consent Negotiation</h1>
-      <p>v1.2.0 adds Gemini CLI &amp; BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC &amp; Derived Passkey IDs, and full ePD Art. 5(3) / IEEE 7012 MyTerms / GPC agentic consent negotiation with @agent-os/aesirx-cmp-mcp.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v1.2.0 adds Gemini CLI &amp; BYOK Gemini API support, Git worktree isolation, Task DAGs, the standalone agent-os CLI, a self-hosted Concordium x402 CCD/PLT facilitator, EUDI SD-JWT VC &amp; Derived Passkey IDs, and full ePD Art. 5(3) / IEEE 7012 MyTerms / GPC agentic consent negotiation with @agent-os/aesirx-cmp-mcp.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v1.2.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v1.2.0</span><span class="p41-tag">Gemini</span><span class="p41-tag">x402 Facilitator</span><span class="p41-tag">Derived Passkeys</span><span class="p41-tag">IEEE 7012</span><span class="p41-tag">CMP MCP</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Real-world agents interact with third-party websites, paid APIs, and regulated user data. v1.2.0 gives developers provider neutrality across Claude, Codex, and Gemini alongside sovereign payment rails, privacy-preserving identity delegation, and legally structured consent negotiation.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v1.2.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v1.2.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Gemini CLI &amp; API, Git Worktrees, Task DAG &amp; Standalone CLI</h3>
             <p>First-class Gemini runtime/provider support, per-task isolated Git worktrees, server-enforced acyclic Task DAGs, SQLite WAL persistence, standalone bin/agent-os.mjs CLI, and A/B eval harness.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Self-Hosted Concordium x402 Facilitator &amp; Derived Passkey Delegations</h3>
             <p>Sovereign CCD &amp; PLT (EURR/USDR) x402 facilitator with daily sponsor quotas, x402 preflight doctor, EUDI SD-JWT VC verification, Trust-Inherited Derived Passkeys, and scoped AgentDelegationManager.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Agentic Consent Negotiation &amp; @agent-os/aesirx-cmp-mcp Server</h3>
             <p>Strict ePD Art. 5(3) Disclosure Manifests, IEEE 7012-2025 MyTerms matching, non-overridable W3C GPC/CCPA opt-out precedence, Ed25519 bilateral receipts, and a 6-tool MCP installer for Next.js/React and WordPress.</p>
           </article>
