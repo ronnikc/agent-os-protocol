@@ -29,6 +29,7 @@ import {
   Send,
   ShieldAlert,
 } from 'lucide-react';
+import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
 import { extractErrorMessage, fetchJson, type WorkspaceInfo } from '../api';
 
 export interface DesktopProjectSummary {
@@ -193,6 +194,10 @@ export function ProjectsWorkspaceView({
   const [newGoal, setNewGoal] = useState('');
   const [newRoster, setNewRoster] = useState<string[]>([]);
   const [newBoss, setNewBoss] = useState('');
+  const [reviewUnit, setReviewUnit] = useState('');
+  const [unitPaths, setUnitPaths] = useState('');
+  const [unitChecks, setUnitChecks] = useState('');
+  const reviewStatus = useCallback((message: string) => onStatus?.(message), [onStatus]);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [unitId, setUnitId] = useState('');
   const [unitTitle, setUnitTitle] = useState('');
@@ -426,9 +431,10 @@ export function ProjectsWorkspaceView({
             description: unitTitle.trim(),
             deliverable_kind: unitKind,
             assignee_agent_id: assignee,
-            reviewer_agent_id: unitReviewer.trim() || null,
+            reviewer_agent_id: unitKind === 'code_repo' ? null : unitReviewer.trim() || null,
+            ...(unitKind === 'code_repo' ? { target_paths: unitPaths.split(',').map(s => s.trim()).filter(Boolean) } : {}),
             depends_on: [],
-            acceptance_checks: unitKind === 'code_repo' ? ['npm run typecheck'] : ['Reviewed output'],
+            acceptance_checks: unitKind === 'code_repo' ? unitChecks.split(',').map(s => s.trim()).filter(Boolean) : ['Reviewed output'],
             billing_mode: 'free_local',
             local_only: true,
           },
@@ -1058,10 +1064,16 @@ export function ProjectsWorkspaceView({
                     <option value="">Choose a project agent</option>
                     {activeProject.selected_roster_ids.map((id) => <option key={id}>{id}</option>)}
                   </select>
-                  <select aria-label="Independent reviewer" value={unitReviewer} onChange={(e) => setUnitReviewer(e.target.value)} className="wb-input text-xs">
+                  {unitKind === 'code_repo' ? <>
+                    <input className="wb-input text-xs" required aria-label="Editable paths" placeholder="Editable paths, comma separated"
+                      value={unitPaths} onChange={e => setUnitPaths(e.target.value)} />
+                    <input className="wb-input text-xs" required aria-label="Approved check IDs" placeholder="Approved check IDs, comma separated"
+                      value={unitChecks} onChange={e => setUnitChecks(e.target.value)} />
+                    <p className="wb-muted text-xs">The paired operator independently reviews the worker’s changes.</p>
+                  </> : <select aria-label="Independent reviewer"  value={unitReviewer} onChange={(e) => setUnitReviewer(e.target.value)} className="wb-input text-xs">
                     <option value="">No independent reviewer</option>
                     {activeProject.selected_roster_ids.filter((id) => id !== unitAssignee).map((id) => <option key={id}>{id}</option>)}
-                  </select>
+                  </select>}
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" className="wb-btn text-xs" onClick={() => setDispatchOpen(false)}>Cancel</button>
@@ -1116,6 +1128,8 @@ export function ProjectsWorkspaceView({
                       .find((child) => child.threadId === o.child_thread_id)?.messages
                       ?.find((msg) => o.evidence?.artifact_refs?.[0] === `thread:${o.child_thread_id}#${msg.id}`);
                     const reviewing = o.runtime_session_id?.startsWith('project-review-');
+                    const endpoint = '/api/workbench/projects/' + encodeURIComponent(activeProject.project_id)
+                      + '/outbox/' + encodeURIComponent(o.operation_id);
                     const editor = board?.worktree_profiles?.[o.operation_id];
                     const execModeLabel = o.execution_mode === 'isolated_worktree' ? 'Isolated worktree' : 'Draft proposal';
                     const prov = o.evidence?.verification_provenance;
@@ -1168,6 +1182,31 @@ export function ProjectsWorkspaceView({
                           <span>Selection changed — prior test pass expired. Retest the trimmed selection before opening a Draft PR.</span>
                         </div>
                       )}
+                      {activeProject.status === 'active' && o.status === 'in_review' && o.execution_mode === 'isolated_worktree' && !o.pr_url && (
+                        o.reconciliation_required
+                          ? <button type="button" className="wb-btn text-xs" disabled={busy} onClick={async () => {
+                            if (!window.confirm('Resume the same approved draft PR operation and check for an existing PR first?')) return;
+                            setBusy(true);
+                            try {
+                              await fetchJson(endpoint + '/publish-draft-pr', { method: 'POST',
+                                body: JSON.stringify({ confirmed: true, expected_assignment_revision: o.assignment_revision }) });
+                              await loadBoard(activeProject.project_id);
+                            } catch (err) { setLocalError(extractErrorMessage(err)); }
+                            finally { setBusy(false); }
+                          }}>Reconcile approved draft</button>
+                          : <>
+                            <button type="button" className="wb-btn text-xs" onClick={() => setReviewUnit(
+                              reviewUnit === o.operation_id ? '' : o.operation_id)}>
+                              {reviewUnit === o.operation_id ? 'Close review' : 'Review changes and prepare draft PR'}
+                            </button>
+                            {reviewUnit === o.operation_id && <WorktreeReviewPane
+                              key={o.operation_id + '-' + o.assignment_revision} threadId={o.child_thread_id} thread={null}
+                              projectUnit={{ endpoint, operationId: o.operation_id, revision: o.assignment_revision,
+                                tested: o.tested_tree_sha256, reviewed: o.reviewed_selection_digest,
+                                refresh: () => loadBoard(activeProject.project_id) }}
+                              onError={setLocalError} onStatus={reviewStatus} />}
+                          </>
+                      )}
                       {o.pr_url && (
                         <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="desktop-linked-draft-pr">
                           <a href={o.pr_url} target="_blank" rel="noopener noreferrer" className="underline">
@@ -1212,6 +1251,7 @@ export function ProjectsWorkspaceView({
                                     await loadBoard(board.project.project_id);
                                     onStatus?.(`Isolated worktree run completed for ${o.work_unit_id}.`);
                                   } catch (err) {
+                                    await loadBoard(board.project.project_id);
                                     setLocalError(extractErrorMessage(err));
                                   } finally {
                                     setBusy(false);

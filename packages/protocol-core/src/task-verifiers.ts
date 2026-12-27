@@ -43,6 +43,8 @@ export interface TaskVerifierContract {
 export interface VerificationVerdict {
   /** For tree verification, keep the verifier's own output digest separately from the tree. */
   outputDigest?: string;
+  command?: string;
+  exitCode?: number | null;
   required?: boolean;
   verdictId: string;
   taskId: string;

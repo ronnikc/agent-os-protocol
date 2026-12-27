@@ -50,6 +50,7 @@ import {
   PanelLiveEventBus,
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
+import { reconcileDesktopDrafts } from './panel-routes/project-draft-publication.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import {
   createDesktopWorkflowDispatcher,
@@ -428,6 +429,13 @@ const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DI
   prProvider: createGitHubPrProvider({ apiBaseUrl: resolveGitHubApiBaseUrl(process.env.AGENT_OS_GITHUB_API_URL) }),
   onOperationCheckpoint: (op) => workbenchManager.bindPublicationOperation(op.threadId, op.operationId),
 });
+// Reconcile only existing, receipt-bound GitHub drafts on Desktop restart.
+if (DESKTOP_MODE) {
+  void reconcileDesktopDrafts({
+    projectStore: desktopProjectStore, threadManager: workbenchManager, publisher: workbenchPublisher,
+    getActiveWorkspaceDir: () => activeWorkspaceDir,
+  }).catch(() => console.warn('[projects] Check pending draft publication in Projects.'));
+}
 /** Forge uv training worker: the copy bundled with the desktop sidecar, else the package source. */
 function resolveForgeWorkerScriptPath(): string | undefined {
   const bundled = join(APP_RESOURCES_DIR, 'dist', 'sidecar', 'forge-worker', 'forge_worker.py');

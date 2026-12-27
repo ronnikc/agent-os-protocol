@@ -125,6 +125,12 @@ export function createGitHubPrProvider(options: GitHubPrProviderOptions = {}): W
   };
 
   return {
+    repositoryUrl(remoteUrl) {
+      const ref = parseGitHubRemote(remoteUrl);
+      if (!ref || [ref.owner, ref.repo].some(s => s === '.' || s === '..')
+          || /^https:\/\/[^/]*@/i.test(remoteUrl)) return null;
+      return 'https://github.com/' + ref.owner + '/' + ref.repo;
+    },
     async supports(target) {
       if (!parseGitHubRemote(target.remoteUrl)) return false;
       return Boolean(await getToken());

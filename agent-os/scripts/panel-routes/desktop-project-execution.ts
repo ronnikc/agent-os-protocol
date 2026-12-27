@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import { basename } from 'node:path';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -241,6 +242,7 @@ export async function verifySandboxedProjectTree(
     });
     const passed = result.ok && result.exitCode === 0 && !result.timedOut && !result.cancelled;
     verdicts.push({
+      command: basename(v.command!), exitCode: result.exitCode,
       taskId, verifierId: v.id, verdictId: randomUUID(), kind: v.kind, required: v.required, passed,
       executedAt: new Date(start).toISOString(), durationMs: Date.now() - start, artifactSha256: treeSha256,
       outputDigest: createHash('sha256').update(JSON.stringify([result.exitCode, result.stdout, result.stderr])).digest('hex'),
@@ -360,6 +362,9 @@ export async function startProjectWorktreeExecution(input: {
     } else if (profile.editCommand) {
       const { command, args } = profile.editCommand;
       const writablePaths = op.target_paths.map(assertScopedPath);
+      if (writablePaths.includes(assertPathWithinWorktreeScope(worktreePath, '.'))) {
+        throw new DesktopProjectError('PATH_SCOPE_DENIED', 'Choose specific files or subdirectories.', 403);
+      }
       if (!writablePaths.length) throw new DesktopProjectError('PATH_SCOPE_DENIED', 'No approved write targets.', 403);
       const result = await runCliSandbox({
         workspaceDir: worktreePath, command, args, signal: abortController.signal, timeoutMs, profile: 'strict',

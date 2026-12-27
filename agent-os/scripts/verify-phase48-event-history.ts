@@ -396,9 +396,9 @@ async function main() {
         const chromePath = [
           'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
           'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          '/usr/bin/google-chrome',
           '/usr/bin/chromium',
           '/usr/bin/chromium-browser',
-          '/usr/bin/google-chrome',
         ].find((p) => existsSync(p));
 
         if (pw?.chromium && (chromePath || process.env.CI)) {
@@ -439,7 +439,6 @@ async function main() {
           // Real headless Chrome via direct CDP WebSocket (zero external npm dep required!)
           const userProfile = join(scratch, 'chrome-cdp-profile');
           mkdirSync(userProfile, { recursive: true });
-          const cdpPort = 9300 + Math.floor(Math.random() * 500);
           let chromeStderr = '';
           let chromeExitCode: number | null = null;
           const chromeProc = spawn(
@@ -454,7 +453,7 @@ async function main() {
               '--no-default-browser-check',
               '--disable-background-networking',
               '--remote-debugging-address=127.0.0.1',
-              `--remote-debugging-port=${cdpPort}`,
+              '--remote-debugging-port=0',
               `--user-data-dir=${userProfile}`,
               'about:blank',
             ],
@@ -472,9 +471,12 @@ async function main() {
           });
           try {
             let wsUrl = '';
-            for (let attempt = 0; attempt < 100; attempt++) {
+            for (let attempt = 0; attempt < 200; attempt++) {
               if (chromeExitCode !== null) break;
               try {
+                // Attach only to the browser launched with this test's private profile.
+                const cdpPort = Number(readFileSync(join(userProfile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
+                if (!Number.isInteger(cdpPort) || cdpPort < 1 || cdpPort > 65535) throw Error('Awaiting CDP');
                 const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
                 if (res.ok) {
                   const targets = (await res.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;

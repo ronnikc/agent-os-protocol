@@ -1525,7 +1525,7 @@ export class DesktopProjectStore {
 
   settleProjectWorktree(
     intent: ProjectOutboxRecord, manager: ThreadWorkbenchManager,
-    worktree: { branch: string; worktreePath: string } | null,
+    worktree: { branch: string; worktreePath: string; repoSha?: string } | null,
   ): ProjectOutboxRecord {
     return this.withLock(() => {
       this.reloadIfBacked();
@@ -1539,6 +1539,7 @@ export class DesktopProjectStore {
       if (worktree) manager.setWorkspace(op.child_thread_id, { workspaceMode: 'dedicated', ...worktree });
       const updated: ProjectOutboxRecord = {
         ...op,
+        repo_sha: worktree?.repoSha ?? op.repo_sha,
         worktree_branch: worktree?.branch ?? null,
         worktree_path: worktree?.worktreePath ?? null,
         status: worktree && project.status === 'active' ? 'active' : 'blocked',
@@ -2746,6 +2747,8 @@ export class DesktopProjectStore {
       expectedAssignmentRevision: number;
       targetRepo: string;
       targetBaseBranch: string;
+      workbenchTermsDigest?: string;
+      planId?: string;
       receipt: DecisionReceipt | null | undefined;
       trustedPublicKeysPem: readonly string[];
       revokedSignerIds?: ReadonlySet<string>;
@@ -2808,6 +2811,7 @@ export class DesktopProjectStore {
         reviewedSelectionDigest: cur.reviewed_selection_digest,
         targetRepo: input.targetRepo,
         targetBaseBranch: input.targetBaseBranch,
+        workbenchTermsDigest: input.workbenchTermsDigest,
       });
 
       if (cur.evidence?.review_verdict !== 'approved' || cur.evidence.reviewer_agent_id !== effectiveReviewer
@@ -2826,6 +2830,7 @@ export class DesktopProjectStore {
         expectedTermsDigest: termsDigest,
       });
       if (!sigRes.valid || input.receipt.payload.decision !== 'approved'
+          || (input.planId && input.receipt.payload.request_id !== 'draft_pr_' + cur.operation_id)
           || input.receipt.payload.lobby_id !== lobbyId || input.receipt.payload.agent_id !== cur.assignee_agent_id) {
         throw new DesktopProjectError(
           'INVALID_DECISION_RECEIPT',
@@ -2847,7 +2852,9 @@ export class DesktopProjectStore {
         throw new DesktopProjectError('PUBLISH_INTENT_MISMATCH', 'Reconcile the original approval and destination first.', 409);
       }
       const publishOpId = cur.workbench_publish_op_id || `pub_${deterministicSuffix}`;
-      const publishBranch = cur.worktree_branch || `agent-os/draft/${cur.work_unit_id}-${deterministicSuffix}`;
+      const publishBranch = input.planId
+        ? 'agent-os/publish/' + input.planId + '-' + createHash('sha256').update(publishOpId).digest('hex').slice(0, 12)
+        : cur.worktree_branch || `agent-os/draft/${cur.work_unit_id}-${deterministicSuffix}`;
 
       // If already published for this exact operation, return idempotently (zero duplicate PRs).
       if (cur.pr_url && cur.pr_number) {
@@ -2873,6 +2880,7 @@ export class DesktopProjectStore {
         publish_terms_digest: termsDigest,
         publish_receipt_digest: input.receipt.payload_digest,
         publish_target_repo: input.targetRepo,
+        publish_plan_id: input.planId,
         reconciliation_required: true,
         updated_at: new Date().toISOString(),
       };

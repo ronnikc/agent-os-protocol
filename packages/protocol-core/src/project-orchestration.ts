@@ -270,6 +270,7 @@ export interface ProjectOutboxRecord {
   publish_terms_digest?: string | null;
   publish_receipt_digest?: string | null;
   publish_target_repo?: string | null;
+  publish_plan_id?: string | null;
   /** Published GitHub Draft PR number & URL linked back to this outbox attempt. */
   pr_number?: number | null;
   pr_url?: string | null;
@@ -878,6 +879,7 @@ export function computeDraftPrApprovalTermsDigest(params: {
   reviewedSelectionDigest: string;
   targetRepo: string;
   targetBaseBranch: string;
+  workbenchTermsDigest?: string;
 }): string {
   const canonical = JSON.stringify({
     action: 'publish_draft_pr',
@@ -887,6 +889,7 @@ export function computeDraftPrApprovalTermsDigest(params: {
     reviewed_selection_digest: params.reviewedSelectionDigest,
     target_base_branch: params.targetBaseBranch,
     target_repo: params.targetRepo,
+    workbench_terms_digest: params.workbenchTermsDigest,
   });
   return createHash('sha256').update(`agent-os-draft-pr-terms-v1:${canonical}`, 'utf8').digest('hex');
 }

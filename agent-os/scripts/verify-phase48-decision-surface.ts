@@ -539,9 +539,9 @@ async function main(): Promise<void> {
         const chromePath = [
           'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
           'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          '/usr/bin/google-chrome',
           '/usr/bin/chromium',
           '/usr/bin/chromium-browser',
-          '/usr/bin/google-chrome',
         ].find((p) => existsSync(p));
 
         const viewports = [
@@ -594,7 +594,6 @@ async function main(): Promise<void> {
         } else if (chromePath) {
           const userProfile = join(scratch, 'chrome-cdp-p48s4');
           mkdirSync(userProfile, { recursive: true });
-          const cdpPort = 9400 + Math.floor(Math.random() * 400);
           let chromeStderr = '';
           let chromeExitCode: number | null = null;
           const chromeProc = spawn(
@@ -609,7 +608,7 @@ async function main(): Promise<void> {
               '--no-default-browser-check',
               '--disable-background-networking',
               '--remote-debugging-address=127.0.0.1',
-              `--remote-debugging-port=${cdpPort}`,
+              '--remote-debugging-port=0',
               `--user-data-dir=${userProfile}`,
               'about:blank',
             ],
@@ -627,9 +626,12 @@ async function main(): Promise<void> {
           });
           try {
             let wsUrl = '';
-            for (let i = 0; i < 100; i++) {
+            for (let i = 0; i < 200; i++) {
               if (chromeExitCode !== null) break;
               try {
+                // Attach only to the browser launched with this test's private profile.
+                const cdpPort = Number(readFileSync(join(userProfile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
+                if (!Number.isInteger(cdpPort) || cdpPort < 1 || cdpPort > 65535) throw Error('Awaiting CDP');
                 const r = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
                 if (r.ok) {
                   const targets = (await r.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
