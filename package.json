@@ -175,6 +175,7 @@
     "verify-phase47": "npm run verify-phase47-projects-domain && npm run verify-phase47-projects-orchestration && npm run verify-phase47-projects-context-and-forge && npm run verify-phase47-projects-ux-and-perf && npm run verify-phase47-carry-forward",
     "verify-phase48-event-history": "tsx agent-os/scripts/verify-phase48-event-history.ts",
     "verify-phase48-worktree-execution": "tsx agent-os/scripts/verify-phase48-worktree-execution.ts",
+    "verify-phase48-review-and-publish": "tsx agent-os/scripts/verify-phase48-review-and-publish.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",

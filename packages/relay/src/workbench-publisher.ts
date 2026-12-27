@@ -210,6 +210,7 @@ export interface WorkbenchPrProvider {
     body: string;
     treeOid: string;
     receiptDigest: string;
+    draft?: boolean;
   }): Promise<WorkbenchPrRecord>;
   /** Optional web URL a human can use to open the PR manually. */
   compareUrl?(target: WorkbenchPrTarget): string | null;
@@ -1186,6 +1187,7 @@ export class WorkbenchPublicationCoordinator {
     destination: string;
     decisionReceipt: DecisionReceipt | undefined | null;
     prProvider?: WorkbenchPrProvider;
+    draft?: boolean;
   }): Promise<PublishOperationRecord> {
     const operationId = input.operationId.trim();
     if (!/^[A-Za-z0-9._:-]{1,128}$/.test(operationId)) {
@@ -1272,6 +1274,7 @@ export class WorkbenchPublicationCoordinator {
       receipt,
       existing,
       prProvider: input.prProvider ?? this.options.prProvider,
+      draft: input.draft,
     });
     this.inflight.set(operationId, pipeline);
     try {
@@ -1703,6 +1706,7 @@ export class WorkbenchPublicationCoordinator {
     receipt: DecisionReceipt;
     existing: PublishOperationRecord | undefined;
     prProvider: WorkbenchPrProvider | undefined;
+    draft?: boolean;
   }): Promise<PublishOperationRecord> {
     const { plan, publishTerms, termsDigest, receipt } = ctx;
     const destination = publishTerms.destination;
@@ -1816,6 +1820,7 @@ export class WorkbenchPublicationCoordinator {
           ].join('\n'),
           treeOid: plan.treeOid,
           receiptDigest: receipt.payload_digest,
+          ...(ctx.draft !== undefined ? { draft: ctx.draft } : {}),
         });
         op.prUrl = created.prUrl;
         op.prNumber = created.prNumber;
@@ -1833,5 +1838,45 @@ export class WorkbenchPublicationCoordinator {
     const op = this.state.operations[operationId];
     if (!op || op.threadId !== threadId) return null;
     return op;
+  }
+}
+
+/**
+ * Phase 48 / Sprint 48.0.3 — Materializes an exact Git `treeOid` (e.g. a reviewer's trimmed hunk
+ * selection) into an isolated disposable directory using a temporary `GIT_INDEX_FILE` without ever
+ * mutating `.git/index` or the live worktree files, so independent AOS verifiers can retest the
+ * exact selected tree.
+ */
+export async function materializeGitTreeToDirectory(
+  worktreePath: string,
+  treeOid: string,
+  destDir: string,
+): Promise<void> {
+  if (!/^[0-9a-f]{40}$/i.test(treeOid.trim())) {
+    throw new WorkbenchPublishError(400, WORKBENCH_PUBLISH_ERROR_CODES.TREE_OID_MISMATCH, `Invalid treeOid "${treeOid}".`);
+  }
+  mkdirSync(destDir, { recursive: true });
+  const tempIndex = join(tmpdir(), `aos-materialize-idx-${randomUUID()}`);
+  try {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: tempIndex };
+    await execFileAsync('git', ['read-tree', treeOid.trim()], {
+      cwd: worktreePath,
+      env,
+      windowsHide: true,
+      timeout: 15_000,
+    });
+    const destPrefix = destDir.endsWith(sep) ? destDir : `${destDir}${sep}`;
+    await execFileAsync('git', ['checkout-index', '-a', '-f', `--prefix=${destPrefix}`], {
+      cwd: worktreePath,
+      env,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+  } finally {
+    try {
+      rmSync(tempIndex, { force: true });
+    } catch {
+      // ignore temp index cleanup
+    }
   }
 }

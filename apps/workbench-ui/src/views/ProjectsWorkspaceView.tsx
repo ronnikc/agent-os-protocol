@@ -1155,6 +1155,23 @@ export function ProjectsWorkspaceView({
                         <span>· {o.requires_worktree ? (o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree') : 'No worktree'}</span>
                       </div>
                       {o.blocked_reason && <div className="text-[11px] text-[var(--wb-warn)]">Blocked: {o.blocked_reason}</div>}
+                      {o.reviewed_selection_digest && o.tested_tree_sha256 !== o.reviewed_selection_digest && (
+                        <div className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-[11px]" style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }} data-testid="desktop-retest-required-banner">
+                          <span>Selection changed — prior test pass expired. Retest the trimmed selection before opening a Draft PR.</span>
+                        </div>
+                      )}
+                      {o.pr_url && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="desktop-linked-draft-pr">
+                          <a href={o.pr_url} target="_blank" rel="noopener noreferrer" className="underline">
+                            Draft PR #{o.pr_number ?? '—'}
+                          </a>
+                          {o.delivery_record_id && (
+                            <span className="wb-badge" data-testid="desktop-delivery-record-badge">
+                              Delivery Record v1: {o.delivery_record_id.slice(0, 14)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {activeProject.status === 'active' && o.status === 'active' && !o.blocked_reason && (
                         o.runtime_session_id ? <p role="status">{reviewing ? 'Independent review in progress' : 'Running locally'}</p> :
                           <div className="flex flex-wrap items-center gap-2">

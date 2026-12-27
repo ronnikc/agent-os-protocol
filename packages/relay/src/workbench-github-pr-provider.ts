@@ -145,7 +145,13 @@ export function createGitHubPrProvider(options: GitHubPrProviderOptions = {}): W
       const pr = await call<{ html_url: string; number: number }>(
         'POST',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`,
-        { title: input.title, head: input.headBranch, base: input.baseBranch, body: input.body },
+        {
+          title: input.title,
+          head: input.headBranch,
+          base: input.baseBranch,
+          body: input.body,
+          ...(input.draft !== undefined ? { draft: input.draft } : {}),
+        },
       );
       return { prUrl: pr.html_url, prNumber: pr.number };
     },

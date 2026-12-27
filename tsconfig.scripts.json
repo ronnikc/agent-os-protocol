@@ -205,6 +205,7 @@
     "agent-os/scripts/verify-phase47-carry-forward.ts",
     "agent-os/scripts/verify-phase48-event-history.ts",
     "agent-os/scripts/verify-phase48-worktree-execution.ts",
+    "agent-os/scripts/verify-phase48-review-and-publish.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

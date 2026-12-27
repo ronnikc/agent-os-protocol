@@ -12,7 +12,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   DesktopProjectError,
   DesktopProjectStore,
@@ -47,6 +49,10 @@ import {
   type ProjectForgeSnapshot,
 } from '@agent-os/forge';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
+import {
+  materializeGitTreeToDirectory,
+  type WorkbenchPrProvider,
+} from '../../../packages/relay/src/workbench-publisher.js';
 import { isRunning, stopRuns } from './desktop-execution.js';
 import {
   cancelActiveWorktreeRun,
@@ -71,6 +77,8 @@ export interface DesktopProjectRouteDeps {
   forgeController?: ProjectForgeController;
   /** Phase 48 Sprint 48.0.2: resolves an explicit file-editing Desktop profile by profile_id. */
   resolveWorktreeProfile?: (profileId: string, agentId: string) => WorktreeEditingProfile | null;
+  /** Phase 48 Sprint 48.0.3: GitHub Draft PR provider for linked Project single-PR publication. */
+  prProvider?: WorkbenchPrProvider;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -799,6 +807,165 @@ export async function handleDesktopProjectRoutes(
     } catch (err) {
       sendProjectErr(ctx, err);
     }
+    return true;
+  }
+
+  // ── Phase 48 / Sprint 48.0.3 — Exact-Tree Separate Review, Hunk Retest, Single-PR Draft Publication & Delivery Record v1 ──
+  if (projectId && sub === 'outbox' && subId && subAction === 'review-selection' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.review-selection')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const reviewed = deps.projectStore.recordReviewedSelection(activeWs, projectId, {
+        operationId: subId,
+        expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision),
+        reviewerId: String(body.reviewer_id ?? body.reviewerId ?? actorId),
+        reviewedSelectionDigest: String(body.reviewed_selection_digest ?? body.reviewedSelectionDigest ?? ''),
+        selectedFiles: Array.isArray(body.selected_files) ? body.selected_files.map(String) : undefined,
+      });
+      sendJson(res, { ok: true, ...reviewed }, reviewed.retestRequired ? 409 : 200);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'retest-selection' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.retest-selection')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    const tmpCheckout = mkdtempSync(join(tmpdir(), 'aos-selection-retest-'));
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op || !op.worktree_path) {
+        throw new DesktopProjectError('WORKTREE_REQUIRED', 'Dedicated worktree required to retest trimmed selection.', 409);
+      }
+      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
+      if (!verifiers.length) {
+        throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'At least one TaskVerifierContract is required.', 400);
+      }
+      const treeOid = typeof body.tree_oid === 'string' && body.tree_oid.trim() ? body.tree_oid.trim() : null;
+      const targetDir = treeOid ? tmpCheckout : op.worktree_path;
+      if (treeOid) {
+        await materializeGitTreeToDirectory(op.worktree_path, treeOid, tmpCheckout);
+      }
+      const verification = runIndependentWorktreeVerifiers({
+        taskId: op.task_id,
+        worktreeDir: targetDir,
+        verifiers,
+      });
+      const expectedDigest = String(body.reviewed_selection_digest ?? body.reviewedSelectionDigest ?? verification.testedTreeSha256);
+      const saved = deps.projectStore.recordSelectionRetestVerdict(activeWs, projectId, deps.threadManager, {
+        operationId: subId,
+        expectedAssignmentRevision: Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision ?? op.assignment_revision),
+        reviewedSelectionDigest: expectedDigest,
+        passed: verification.passed,
+        verdicts: verification.verdicts,
+        summary: verification.passed
+          ? `Independent AOS retest passed on trimmed selection (${verification.verdicts.length} check(s)).`
+          : `Independent AOS retest failed on trimmed selection: ${verification.failedVerifierIds.join(', ')}.`,
+      });
+      sendJson(res, { ok: true, outbox: redactOutboxForBoard(saved.outbox), verification }, verification.passed ? 200 : 409);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    } finally {
+      try { rmSync(tmpCheckout, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); } catch { /* ignore */ }
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'publish-draft-pr' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.publish-draft-pr')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const targetRepo = String(body.target_repo ?? body.targetRepo ?? 'https://github.com/example/repo');
+      const targetBaseBranch = String(body.target_base_branch ?? body.targetBaseBranch ?? 'main');
+      const expectedRev = Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision);
+      const receipt = (body.decision_receipt ?? body.decisionReceipt ?? null) as DecisionReceipt | null;
+      const intent = deps.projectStore.beginDraftPrPublishIntent(activeWs, projectId, {
+        operationId: subId,
+        expectedAssignmentRevision: expectedRev,
+        targetRepo,
+        targetBaseBranch,
+        receipt,
+        trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
+        revokedSignerIds: new Set(
+          String(process.env.AGENT_OS_REVOKED_SIGNER_IDS ?? '')
+            .split(/[\r\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+        reviewerId: typeof body.reviewer_id === 'string' ? body.reviewer_id : undefined,
+      });
+
+      if (intent.alreadyPublished) {
+        const existingRec = deps.projectStore.getDeliveryRecord(activeWs, projectId, subId);
+        sendJson(res, { ok: true, reconciled: true, outbox: redactOutboxForBoard(intent.outbox), deliveryRecord: existingRec }, 200);
+        return true;
+      }
+
+      if (!deps.prProvider) {
+        throw new DesktopProjectError('PR_PROVIDER_UNAVAILABLE', 'Configure a GitHub PR provider to publish Draft PRs.', 503);
+      }
+
+      const headSha = String(body.head_sha ?? body.headSha ?? intent.outbox.tested_tree_sha256 ?? '0'.repeat(40));
+      const baseSha = String(body.base_sha ?? body.baseSha ?? intent.outbox.repo_sha ?? '0'.repeat(40));
+      const target = {
+        destination: String(body.destination ?? 'origin'),
+        remoteUrl: targetRepo,
+        headBranch: intent.publishBranch,
+        headSha,
+        baseBranch: targetBaseBranch,
+      };
+      // Crash-recovery single-PR reconciliation: query existing PR for deterministic branch BEFORE creating!
+      const existingPr = await deps.prProvider.findExistingPr(target);
+      const pr = existingPr ?? (await deps.prProvider.createPr({
+        ...target,
+        title: String(body.pr_title ?? body.prTitle ?? `Draft: ${intent.outbox.work_unit_id}`),
+        body: `Agent OS Protocol Phase 48 verified Draft PR (operation=${intent.publishOpId}, selection=${intent.outbox.reviewed_selection_digest}).`,
+        treeOid: intent.outbox.reviewed_selection_digest!,
+        receiptDigest: receipt!.payload_digest,
+        draft: true,
+      }));
+
+      const completed = deps.projectStore.completeDraftPrPublication(activeWs, projectId, deps.threadManager, {
+        operationId: subId,
+        expectedAssignmentRevision: expectedRev,
+        publishOpId: intent.publishOpId,
+        receiptDigest: receipt!.payload_digest,
+        prNumber: pr.prNumber,
+        prUrl: pr.prUrl,
+        baseSha,
+        prHeadSha: headSha,
+        selectedFiles: Array.isArray(body.selected_files) ? body.selected_files.map(String) : intent.outbox.target_paths,
+      });
+      sendJson(
+        res,
+        {
+          ok: true,
+          reconciled: Boolean(existingPr),
+          draft: true,
+          outbox: redactOutboxForBoard(completed.outbox),
+          deliveryRecord: completed.deliveryRecord,
+        },
+        200,
+      );
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'delivery-record' && method === 'GET') {
+    if (!requirePairedOperatorRead('workbench.projects.delivery-record')) return true;
+    const rec = deps.projectStore.getDeliveryRecord(activeWs, projectId, subId);
+    if (!rec) {
+      sendJson(res, { ok: false, code: 'DELIVERY_RECORD_NOT_FOUND', error: 'No Delivery Record v1 recorded for this work unit yet.' }, 404);
+      return true;
+    }
+    sendJson(res, { ok: true, deliveryRecord: rec }, 200);
     return true;
   }
 
