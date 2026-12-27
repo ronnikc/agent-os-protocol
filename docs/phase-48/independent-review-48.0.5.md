@@ -34,7 +34,7 @@ The Desktop operator controls `desktop-workspaces/project-editors.json` in the a
 }
 ```
 
-The editor must support local operation without a network or credentials. Desktop appends a single JSON argument with `task`, `instruction`, `paths` and `checks`. Use an installed CLI or adapter that accepts this argument without evaluating it as shell code. Each check uses its configured arguments directly. Keep acceptance checks outside the editable paths. Use existing files or directories as write targets. The strict sandbox refuses execution if containment is unavailable.
+The editor must support local operation without a network or credentials. Desktop appends a single JSON argument with `task`, `instruction`, `paths` and `checks`. Use an installed CLI or adapter that accepts this argument without evaluating it as shell code. On Windows, use a native `.exe` for the editor and checks. Batch wrappers are refused. Each check uses its configured arguments directly. Keep acceptance checks outside the editable paths. Use existing files or directories as write targets. The strict sandbox refuses execution if containment is unavailable.
 
 ## Exercise the delivery path
 
@@ -43,6 +43,12 @@ The editor must support local operation without a network or credentials. Deskto
 3. Open **Review changes and prepare draft PR**. Stage the repair and exclude an optional hunk. Review the selected files and digest. Select **Review and retest selection**. Only a passing retest opens the signing preview. If a retest fails, change the selected hunks and run it again.
 4. Check the repository, base branch, source commit, selected tree, assignment revision and draft-only action. Sign the displayed terms digest with a trusted Ed25519 approver using the displayed request, lobby and agent IDs. Supply only the signed DecisionReceipt. A different push URL, changed base or unrelated PR must halt publication.
 5. After the draft is created, restart Desktop and confirm one open draft at the pushed commit. Choose **Inspect Delivery Record v1** and verify the PR URL, tested tree and reviewer. On interrupted publication, startup only looks for an existing draft. **Reconcile approved draft** explicitly resumes that same approved operation if a retry is necessary.
+
+## Deployment prerequisite
+
+The [last deployment examined](https://github.com/ronnikc/agent-os-protocol/actions/runs/52068202826/job/161006112238) reported missing SSH host pins. Verify both host keys through the infrastructure owner's trusted console or inventory before merging. Enter the verified OpenSSH public host records in the repository secret `SSH_KNOWN_HOSTS`. Use exact hostnames for port 22 and `[host]:port` for other ports. The wallet uses the lobby host. Do not use an unauthenticated network scan as the source of trust.
+
+Missing, invalid or incomplete pins stop deployment before any connection. OpenSSH also checks the key presented by each host. The CI check uses temporary keys and offline configuration inspection only. Record a subsequent authorized deployment separately.
 
 ## Evidence limits
 

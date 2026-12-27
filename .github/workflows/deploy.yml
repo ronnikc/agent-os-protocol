@@ -18,6 +18,8 @@
 # deploy/apache-lobby.conf.
 #
 # Required repository secrets:
+#   SSH_KNOWN_HOSTS          independently verified OpenSSH host keys for both endpoints
+#                            (exact host for port 22, [host]:port for non-default ports)
 #   SSH_HOST                 hostname or IP of the WEBSITE (landing page) server
 #   SSH_HOST_LOBBY           hostname or IP of the LOBBY server (lobby backend + isolated
 #                            wallet-signer both deploy here; may differ from SSH_HOST)
@@ -97,7 +99,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up SSH
+      - name: Verify pinned deploy hosts
         env:
           PINNED_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           WEBSITE_SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -105,36 +107,63 @@ jobs:
           WEBSITE_SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
           LOBBY_SSH_PORT: ${{ secrets.SSH_PORT_LOBBY || '22' }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY_WEBSITE }}" > ~/.ssh/website_key
-          echo "${{ secrets.SSH_PRIVATE_KEY_LOBBY }}" > ~/.ssh/lobby_key
-          chmod 600 ~/.ssh/website_key ~/.ssh/lobby_key
-          if [[ -n "$PINNED_KNOWN_HOSTS" ]]; then
-            printf '%s\n' "$PINNED_KNOWN_HOSTS" >> ~/.ssh/known_hosts
-          else
-            echo "::warning::SSH_KNOWN_HOSTS secret is not set; falling back to ssh-keyscan. Pin host keys via SSH_KNOWN_HOSTS before release."
-            ssh-keyscan -p "$WEBSITE_SSH_PORT" -H "$WEBSITE_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-            ssh-keyscan -p "$LOBBY_SSH_PORT" -H "$LOBBY_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-          fi
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/aos-ssh"
+          mkdir -m 700 "$dir"
+          refuse() {
+            echo "::error::Deployment stopped before connecting. Configure SSH_KNOWN_HOSTS with independently verified keys for both hosts and ports." >&2
+            exit 1
+          }
+          [[ -n "$PINNED_KNOWN_HOSTS" ]] || refuse
+          printf '%s\n' "$PINNED_KNOWN_HOSTS" > "$dir/known_hosts"
+          # Accept exact host entries and hashed hostnames, never broad patterns.
+          awk 'NF && $1 !~ /^#/ && ($1 ~ /[?*!]/ || $1 ~ /^@/) {exit 1}' "$dir/known_hosts" || refuse
+          check_pin() {
+            local name="$1" port="$2"
+            [[ -n "$name" && "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || refuse
+            if [[ "$port" != 22 ]]; then name="[$name]:$port"; fi
+            ssh-keygen -F "$name" -f "$dir/known_hosts" 2>/dev/null | ssh-keygen -lf - >/dev/null 2>&1 || refuse
+          }
+          check_pin "$WEBSITE_SSH_HOST" "$WEBSITE_SSH_PORT"
+          check_pin "$LOBBY_SSH_HOST" "$LOBBY_SSH_PORT"
+          cat > "$dir/config" <<EOF
+          BatchMode yes
+          IdentitiesOnly yes
+          StrictHostKeyChecking yes
+          UpdateHostKeys no
+          GlobalKnownHostsFile /dev/null
+          UserKnownHostsFile "$dir/known_hosts"
+          EOF
 
       - name: Deploy website (Node server)
         env:
           WC_PROJECT_ID: ${{ secrets.AGENT_OS_WALLETCONNECT_PROJECT_ID }}
+          TARGET_HOST: ${{ secrets.SSH_HOST }}
+          TARGET_PORT: ${{ secrets.SSH_PORT || '22' }}
+          TARGET_USER: ${{ secrets.SSH_USER_WEBSITE }}
+          TARGET_PATH: ${{ secrets.SSH_PATH_WEBSITE }}
+          TARGET_KEY: ${{ secrets.SSH_PRIVATE_KEY_WEBSITE }}
         run: |
           if [[ -n "$WC_PROJECT_ID" && ! "$WC_PROJECT_ID" =~ ^[0-9a-fA-F_-]{16,64}$ ]]; then
             echo "Invalid AGENT_OS_WALLETCONNECT_PROJECT_ID format" >&2
             exit 1
           fi
-          SSH="ssh -i ~/.ssh/website_key -p ${{ secrets.SSH_PORT || '22' }} ${{ secrets.SSH_USER_WEBSITE }}@${{ secrets.SSH_HOST }}"
+          umask 077
+          if [[ -z "$TARGET_PATH" || "$TARGET_PATH" == *"'"* || -z "$TARGET_USER" || -z "$TARGET_KEY" ]]; then
+            echo "::error::Invalid deployment path or missing SSH credentials." >&2
+            exit 1
+          fi
+          printf '%s\n' "$TARGET_KEY" > "$RUNNER_TEMP/aos-ssh/website_key"
           # The server keeps a git checkout at SSH_PATH_WEBSITE.
           # Pull the pushed commit, install deps, restart under pm2, verify health.
           # Fully userspace — NO sudo. nvm is sourced because a non-interactive SSH shell
           # doesn't load it, so node/npm/pm2 wouldn't be on PATH otherwise.
           # NOTE: `npm ci` without --omit=dev — this repo has no build step and runs via
           # `tsx` (a devDependency) at runtime.
-          $SSH "set -e; \
+          ssh -F "$RUNNER_TEMP/aos-ssh/config" -i "$RUNNER_TEMP/aos-ssh/website_key" -p "$TARGET_PORT" -- "$TARGET_USER@$TARGET_HOST" "set -e; \
             export NVM_DIR=\"\$HOME/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; \
-            cd '${{ secrets.SSH_PATH_WEBSITE }}'; \
+            cd '$TARGET_PATH'; \
             git fetch --depth 1 origin ${{ github.sha }}; \
             git reset --hard ${{ github.sha }}; \
             npm ci; \
@@ -152,21 +181,31 @@ jobs:
       - name: Deploy lobby backend (Node server)
         env:
           LIVE_TEST_ADMIN: ${{ secrets.AGENT_OS_LIVE_TEST_ADMIN }}
+          TARGET_HOST: ${{ secrets.SSH_HOST_LOBBY }}
+          TARGET_PORT: ${{ secrets.SSH_PORT_LOBBY || '22' }}
+          TARGET_USER: ${{ secrets.SSH_USER_LOBBY }}
+          TARGET_PATH: ${{ secrets.SSH_PATH_LOBBY }}
+          TARGET_KEY: ${{ secrets.SSH_PRIVATE_KEY_LOBBY }}
         run: |
           if [[ -n "$LIVE_TEST_ADMIN" && ! "$LIVE_TEST_ADMIN" =~ ^(all|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}):[0-9a-f]{64}:[0-9]{13}$ ]]; then
             echo "Invalid live test-admin configuration" >&2
             exit 1
           fi
-          SSH="ssh -i ~/.ssh/lobby_key -p ${{ secrets.SSH_PORT_LOBBY || '22' }} ${{ secrets.SSH_USER_LOBBY }}@${{ secrets.SSH_HOST_LOBBY }}"
+          umask 077
+          if [[ -z "$TARGET_PATH" || "$TARGET_PATH" == *"'"* || -z "$TARGET_USER" || -z "$TARGET_KEY" ]]; then
+            echo "::error::Invalid deployment path or missing SSH credentials." >&2
+            exit 1
+          fi
+          printf '%s\n' "$TARGET_KEY" > "$RUNNER_TEMP/aos-ssh/lobby_key"
           # The server keeps a git checkout at SSH_PATH_LOBBY.
           # Pull the pushed commit, install deps, restart under pm2, verify health.
           # Fully userspace — NO sudo. nvm is sourced because a non-interactive SSH shell
           # doesn't load it, so node/npm/pm2 wouldn't be on PATH otherwise.
           # NOTE: `npm ci` without --omit=dev — this repo has no build step and runs via
           # `tsx` (a devDependency) at runtime.
-          $SSH "set -e; \
+          ssh -F "$RUNNER_TEMP/aos-ssh/config" -i "$RUNNER_TEMP/aos-ssh/lobby_key" -p "$TARGET_PORT" -- "$TARGET_USER@$TARGET_HOST" "set -e; \
             export NVM_DIR=\"\$HOME/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; \
-            cd '${{ secrets.SSH_PATH_LOBBY }}'; \
+            cd '$TARGET_PATH'; \
             git fetch --depth 1 origin ${{ github.sha }}; \
             git reset --hard ${{ github.sha }}; \
             npm ci; \
@@ -182,6 +221,8 @@ jobs:
           WALLET_SSH_USER: ${{ secrets.SSH_USER_WALLET }}
           WALLET_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY_WALLET }}
           REQUIRE_WALLET_DEPLOY: ${{ (github.ref_type == 'tag' || vars.REQUIRE_WALLET_DEPLOY == '1' || inputs.require_wallet_deploy == true) && '1' || '0' }}
+          TARGET_HOST: ${{ secrets.SSH_HOST_LOBBY }}
+          TARGET_PORT: ${{ secrets.SSH_PORT_LOBBY || '22' }}
         run: |
           if [[ -z "$WALLET_SSH_PATH" || -z "$WALLET_SSH_USER" || -z "$WALLET_SSH_KEY" ]]; then
             if [[ "$REQUIRE_WALLET_DEPLOY" == "1" ]]; then
@@ -192,10 +233,13 @@ jobs:
             echo "wallet-signer deploy: SKIPPED (pre-provisioning)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          printf '%s\n' "$WALLET_SSH_KEY" > ~/.ssh/wallet_key
-          chmod 600 ~/.ssh/wallet_key
-          SSH="ssh -i ~/.ssh/wallet_key -p ${{ secrets.SSH_PORT_LOBBY || '22' }} ${WALLET_SSH_USER}@${{ secrets.SSH_HOST_LOBBY }}"
-          $SSH "set -e; \
+          umask 077
+          if [[ -z "$WALLET_SSH_PATH" || "$WALLET_SSH_PATH" == *"'"* || -z "$WALLET_SSH_USER" || -z "$WALLET_SSH_KEY" ]]; then
+            echo "::error::Invalid deployment path or missing SSH credentials." >&2
+            exit 1
+          fi
+          printf '%s\n' "$WALLET_SSH_KEY" > "$RUNNER_TEMP/aos-ssh/wallet_key"
+          ssh -F "$RUNNER_TEMP/aos-ssh/config" -i "$RUNNER_TEMP/aos-ssh/wallet_key" -p "$TARGET_PORT" -- "$WALLET_SSH_USER@$TARGET_HOST" "set -e; \
             export NVM_DIR=\"\$HOME/.nvm\"; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; \
             cd '${WALLET_SSH_PATH}'; \
             git fetch --depth 1 origin ${{ github.sha }}; \
@@ -215,4 +259,4 @@ jobs:
 
       - name: Clean up SSH keys
         if: always()
-        run: rm -f ~/.ssh/website_key ~/.ssh/lobby_key ~/.ssh/wallet_key
+        run: rm -f "$RUNNER_TEMP/aos-ssh/"{website_key,lobby_key,wallet_key,config,known_hosts}

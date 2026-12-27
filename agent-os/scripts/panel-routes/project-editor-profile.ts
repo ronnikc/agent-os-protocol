@@ -38,6 +38,8 @@ export function resolveProjectEditor(stateDir: string, workspace: string, op: Om
           || spec.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw Error('Bad arguments');
       const command = realpathSync(spec.command);
       if (!outside(root, command) || !statSync(command).isFile()) throw Error('Invalid executable');
+      // Batch wrappers pass arguments through cmd.exe, including the assignment text.
+      if (process.platform === 'win32' && !command.toLowerCase().endsWith('.exe')) throw Error('Use a native executable');
       return { command, args: spec.args };
     };
     const editor = parse(item.editor);

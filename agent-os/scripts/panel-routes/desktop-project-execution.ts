@@ -374,7 +374,13 @@ export async function startProjectWorktreeExecution(input: {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'Worktree execution cancelled or timed out.', 409);
       }
       if (!result.ok || result.exitCode !== 0) {
-        throw new DesktopProjectError('WORKTREE_EDIT_FAILED', 'Isolated editing failed or containment unavailable.', 409);
+        // Never include untrusted command output, prompts, paths or environment in API errors.
+        const cause = /narrowed writable path ACL/i.test(result.stderr) ? 'write permission'
+          : /EACCES|EPERM/i.test(result.stderr) ? 'access denied'
+          : /ENOENT|MODULE_NOT_FOUND/i.test(result.stderr) ? 'missing input'
+          : result.errorCode ? 'sandbox setup' : 'editor';
+        throw new DesktopProjectError('WORKTREE_EDIT_FAILED',
+          `Isolated editing failed (${result.driver}, ${cause}, exit ${result.exitCode ?? 'unavailable'}).`, 409);
       }
     } else {
       throw new DesktopProjectError(
