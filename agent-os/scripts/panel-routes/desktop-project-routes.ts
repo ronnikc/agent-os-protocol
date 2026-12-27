@@ -858,11 +858,18 @@ export async function handleDesktopProjectRoutes(
           reviewed.retestRequired ? 409 : 200);
       } else {
         const binding = deps.resolveWorktreeProfile?.(op);
-        if (!binding || binding.profile.profileId !== op.runtime_model_revision || op.reviewed_selection_digest !== treeSha256) {
+        if (!binding || binding.profile.profileId !== op.runtime_model_revision) {
           throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Use the original approved profile and selection.', 409);
         }
         const dir = deps.projectDraftRuntime?.stateDir;
         if (dir && paused(dir)) throw new DesktopProjectError('DESKTOP_PAUSED', 'Resume before retesting.', 409);
+        if (body.confirm_review === true) {
+          deps.projectStore.recordReviewedSelection(activeWs, projectId, {
+            ...selection, reviewerId: actorId, selectedFiles: plan.filesAffected,
+          });
+        } else if (op.reviewed_selection_digest !== treeSha256 || op.reviewer_agent_id !== actorId) {
+          throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Review this exact selection before retesting.', 409);
+        }
         const controller = new AbortController();
         const untrack = trackProjectRun(dir, 'retest-' + subId + '-' + Date.now(), op.assignee_agent_id, controller);
         const verification = await verifySandboxedProjectTree(op.task_id, tmpCheckout, binding.verifiers,

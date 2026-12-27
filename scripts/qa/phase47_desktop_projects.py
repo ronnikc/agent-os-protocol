@@ -56,6 +56,15 @@ def run(browser, dist, width, height):
     page = browser.new_page(viewport={"width": width, "height": height})
     errors, posts, held = [], [], []
     flags = {"hold": False, "fail": False, "bad_digest": False, "withdrawn": False}
+    repair = {"operation_id": "repair", "child_thread_id": "fix", "work_unit_id": "math",
+              "assignee_agent_id": AGENT, "deliverable_kind": "code_repo", "assignment_revision": 4,
+              "billing_mode": "free_local", "estimated_cost_usd": 0, "execution_mode": "isolated_worktree",
+              "requires_worktree": True, "status": "in_review", "tested_tree_sha256": "a" * 64,
+              "evidence": {"verification_provenance": "aos_verified", "verified_tests_passed": True,
+                           "output_digest": "a" * 64, "summary": "Full tree tested"}}
+    selection = {"reviewed_selection_digest": "b" * 64, "files": ["src/math.mjs"], "retestRequired": True}
+    plan = {"planId": "sel", "treeOid": "f" * 40, "threadId": "fix", "action": "stage-for-pr"}
+    draft_url = "https://github.com/example/disposable-repo/pull/42"
     page.set_default_timeout(5000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.on("console", lambda msg: errors.append(msg.text)
@@ -88,9 +97,42 @@ def run(browser, dist, width, height):
                                    "runtime_session_id": "run-1", "status": "in_review",
                                    "evidence": {"artifact_refs": ["thread:child#new"], "summary": "Ready",
                                                 "output_digest": "d" * 64}}]
+            if pid == "B" and flags.get("check_delivery"):
+                data["outbox"][0]["evidence"].update(verified_tests_passed=True, verification_provenance="worker_reported")
+                data["outbox"].append(repair)
             if pid == "B" and flags["hold"]:
                 held.append((route, data))
                 return
+        elif path.endswith("/threads/fix/review"):
+            hunks = [{"hunkId": key, "header": key, "additions": 1, "deletions": 1,
+                      "displayPatch": "-before\n+after"} for key in ("Repair", "Optional")]
+            data = {"headSha": "1" * 40, "baseRef": "main", "branch": "job", "worktreePath": "/tmp/example",
+                    "workspaceMode": "dedicated", "stagedPaths": [], "remotes": ["origin"], "untrackedFiles": [],
+                    "files": [{"path": "src/math.mjs", "status": "modified", "hunks": hunks}]}
+        elif path.endswith("/threads/fix/publications"):
+            data = {"data": [], "manualPr": []}
+        elif path.endswith("/threads/fix/selection"):
+            assert posts[-1][1]["hunkIds"] == ["Repair"]
+            data = plan
+        elif path.endswith("/repair/preview-selection"):
+            data = selection
+        elif path.endswith("/repair/retest-selection"):
+            assert posts[-1][1] == {"expected_assignment_revision": 4, "plan_id": "sel",
+                                    "confirm_review": True, "reviewed_selection_digest": "b" * 64}
+            repair.update(tested_tree_sha256="b" * 64, reviewed_selection_digest="b" * 64)
+            repair["evidence"].update(output_digest="b" * 64, summary="Trimmed tree tested")
+            data = {"verification": {"passed": True}}
+        elif path.endswith("/repair/preview-draft-pr"):
+            assert repair["tested_tree_sha256"] == "b" * 64
+            data = {**plan, "termsDigest": "c" * 64, "publishTerms": {"draft": True, "targetRepo": draft_url.split("/pull")[0]}}
+        elif path.endswith("/repair/publish-draft-pr"):
+            assert posts[-1][1] == {"expected_assignment_revision": 4, "plan_id": "sel",
+                                    "confirmed": True, "decision_receipt": {"fixture": True}}
+            repair.update(pr_number=42, pr_url=draft_url, status="completed", delivery_record_id="delrec_test")
+            data = {"ok": True}
+        elif path.endswith("/repair/delivery-record"):
+            data = {"deliveryRecord": {"delivery_record_id": "delrec_test", "changes": {"pr_url": draft_url,
+                                       "tested_tree_sha256": "b" * 64}, "checks": [{"provenance": "aos_verified"}]}}
         elif path.endswith("/task/review"):
             data = {"ok": True}
         elif path.endswith("/turns"):
@@ -201,6 +243,37 @@ def run(browser, dist, width, height):
     page.get_by_label("Local training target").select_option(AGENT)
     expect(export).to_be_disabled()
     expect(train).to_be_disabled()
+    if width in (960, 1440):
+        flags["check_delivery"] = True
+        page.get_by_label("Refresh projects").click()
+        page.get_by_role("tab", name="Tasks & Outbox", exact=False).click()
+        expect(board).to_contain_text("Unverified worker report")
+        expect(board).not_to_contain_text("Tests verified")
+        page.get_by_role("button", name="Review changes and prepare draft PR").click()
+        pane = page.get_by_role("region", name="Exact-tree worktree review")
+        pane.get_by_role("checkbox", name=re.compile("Repair")).check()
+        optional = pane.get_by_role("checkbox", name=re.compile("Optional"))
+        optional.check()
+        optional.uncheck()
+        pane.get_by_role("button", name="Stage Selected (1)").click()
+        expect(pane).to_contain_text("The prior test pass does not cover these changes")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        pane.get_by_role("button", name="Review and retest selection").click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_contain_text("c" * 64)
+        expect(dialog.get_by_role("button", name="Close modal")).to_be_focused()
+        sign = dialog.get_by_role("button", name="Verify receipt and open draft PR")
+        expect(sign).to_be_disabled()
+        dialog.get_by_role("textbox").fill('{"fixture":true}')
+        sign.click()
+        expect(page.get_by_role("link", name="Draft PR #42")).to_have_attribute("href", draft_url)
+        page.get_by_role("button", name=re.compile("Inspect Delivery Record")).click()
+        record = page.locator('pre[aria-label="Project delivery record"]')
+        expect(record).to_contain_text("b" * 64)
+        expect(record).to_contain_text("aos_verified")
+        assert sum(url.endswith("/publish-draft-pr") for url, _ in posts) == 1
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+        print(f"PASS {width}x{height} | Project hunk review, retest, draft link and delivery record")
     assert not errors, errors
     page.close()
     print(f"PASS {width}x{height} | isolation, stale response, drafts, consent, exact export, integrity refusal, recovery")
