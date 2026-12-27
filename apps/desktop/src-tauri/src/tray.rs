@@ -20,7 +20,6 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_opener::OpenerExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TrayDaemonStatus {
@@ -404,7 +403,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                             Some(tok) => format!("http://127.0.0.1:{}/?token={tok}", info.panel_port),
                             None => format!("http://127.0.0.1:{}/", info.panel_port),
                         };
-                        let _ = app.opener().open_url(url, None::<&str>);
+                        let _ = open::that_detached(url);
                     }
                 }
             }

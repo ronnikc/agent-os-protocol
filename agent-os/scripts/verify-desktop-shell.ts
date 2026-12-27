@@ -114,7 +114,11 @@ async function main() {
         permissions: string[];
       };
       assert.ok(cap.permissions.includes('dialog:allow-open'));
-      assert.ok(cap.permissions.includes('opener:allow-open-url'));
+      assert.ok(!cap.permissions.some(p => /^(opener|notification):/.test(p)),
+        'Webview must use the scoped Rust commands for browser handoff and alerts');
+      const commands = readFileSync(join(tauriDir, 'src', 'lib.rs'), 'utf8').split('tauri::generate_handler![')[1]?.split(']')[0];
+      assert.ok(commands?.includes('open_wallet_handoff_in_browser'));
+      assert.ok(commands?.includes('send_background_notification'));
       assert.ok(cap.permissions.includes('deep-link:default'));
 
       for (const rs of ['main.rs', 'lib.rs', 'sidecar.rs', 'keychain.rs', 'tray.rs']) {

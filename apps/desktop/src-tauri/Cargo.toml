@@ -22,9 +22,15 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-opener = "2"
+# These commands only need the native backends. Both Tauri wrappers
+# still require zbus 5, which has no fix for RUSTSEC-2026-0724.
+notify-rust = "4.19.1"
+open = "5.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Keep the patched lower bound even when an existing lockfile selects 6.x.
+zbus = { version = "6.9.0", default-features = false }

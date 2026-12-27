@@ -6,8 +6,6 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
-    "opener:allow-open-url",
-    "notification:default",
     "autostart:default",
     "deep-link:default"
   ]
