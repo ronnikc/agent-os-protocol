@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -36,6 +36,10 @@ import {
   type WorkbenchPrProvider,
   type WorkbenchPrRecord,
 } from '../../packages/relay/src/workbench-publisher.js';
+import { resolveProjectEditor } from './panel-routes/project-editor-profile.js';
+import { reconcileDesktopDrafts } from './panel-routes/project-draft-publication.js';
+import { handleDesktopProjectRoutes } from './panel-routes/desktop-project-routes.js';
+import { explainSandboxExecution } from '@agent-os/local-sandbox';
 import { startProjectWorktreeExecution } from './panel-routes/desktop-project-execution.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -853,6 +857,146 @@ async function main() {
       assert.equal(sample.schema_version, '1.0');
       assert.equal(sample.changes.pr_draft, true);
       assert.equal(verifyDeliveryRecordIntegrity(sample).valid, true, 'Shipped /proof-pack/ sample Delivery Record v1 must pass integrity check');
+    });
+    await check('6. Project routes bind approved CLI profiles, review and draft publication to one recoverable Git operation', async () => {
+      const ws = join(scratch, 'operator');
+      const remote = join(scratch, 'test-remote.git');
+      const base = initTwoHunkRepo(ws);
+      git(ws, ['init', '--bare', remote]);
+      git(ws, ['remote', 'add', 'origin', remote]);
+      git(ws, ['push', 'origin', 'main']);
+      writeFileSync(join(ws, 'src', 'notes.txt'), 'private change\n');
+      assert.throws(() => execFileSync(process.execPath, ['test.mjs'], { cwd: ws, stdio: 'pipe' }));
+      const profile = {
+        agent: 'worker-dev', workspace: realpathSync(ws), localOnly: true, costUsd: 0,
+        label: 'Local repair', model: 'fixture-editor', paths: ['src/math.mjs', 'src/notes.txt'],
+        editor: { command: process.execPath, args: ['-e',
+          "const fs = require('node:fs');const p='src/math.mjs';fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace('a - b','a + b'));fs.writeFileSync('src/notes.txt','optional\\n')"] },
+        checks: [{ id: 'math-test', command: process.execPath, args: ['test.mjs'] }],
+      };
+      writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}), {mode: 0o600});
+      const serverFile = join(stateDir, 'operator-projects.json');
+      const threads = join(stateDir, 'operator-threads.json');
+      const pubDir = join(stateDir, 'operator-publisher');
+      const openDrafts = new Map<string, string>();
+      const pr = { prNumber: 42, prUrl: targetRepo + '/pull/42' };
+      let attempts = 0;
+      const provider: WorkbenchPrProvider = {
+        repositoryUrl: url => url.replaceAll('\\', '/') === remote.replaceAll('\\', '/') ? targetRepo : null,
+        supports: () => true,
+        async findExistingPr(target) {
+          assert.equal(target.draft, true);
+          return openDrafts.get(target.headBranch) === target.headSha ? pr : null;
+        },
+        async createPr(input) {
+          assert.equal(++attempts, 1);
+          assert.equal(input.draft, true);
+          assert.equal(input.baseBranch, 'main');
+          assert.notEqual(input.headSha, base);
+          assert.equal(git(remote, ['rev-parse', 'refs/heads/' + input.headBranch]), input.headSha);
+          assert.equal(git(remote, ['rev-parse', input.headSha + '^{tree}']), input.treeOid);
+          assert.equal(git(remote, ['show', input.headSha + ':src/notes.txt']), 'Initial note line 1');
+          openDrafts.set(input.headBranch, input.headSha);
+          throw new Error('Simulated response loss after remote creation');
+        },
+      };
+      const connect = () => ({
+        threadManager: new ThreadWorkbenchManager({stateFile: threads}),
+        projectStore: new DesktopProjectStore({stateFile: serverFile}),
+        publisher: new WorkbenchPublicationCoordinator(pubDir, {prProvider: provider, getTrustedSignerKeys: () => [trustedPubPem]}),
+        getActiveWorkspaceDir: () => ws, getTrustedSignerKeys: () => [trustedPubPem], getOperatorIdentity: () => 'reviewer-qa',
+        operator: { isOperatorBrowserRequest: () => true, isOperatorRequest: () => true },
+        resolveWorktreeProfile: (unit: Parameters<typeof resolveProjectEditor>[2]) => resolveProjectEditor(stateDir, ws, unit),
+      });
+      const deps = connect();
+      const project = deps.projectStore.createProject({workspaceDir: ws, name: 'Project delivery', goal: 'Repair addition',
+        selectedRosterIds: ['worker-dev', 'reviewer-qa'], bossAgentId: 'reviewer-qa', ownerId: 'reviewer-qa',
+      }, deps.threadManager).project;
+      const call = async (path: string, body: Record<string, unknown>, expected = 200) => {
+        let status = 0;
+        let data: any;
+        const handled = await handleDesktopProjectRoutes({
+          path: '/api/workbench/projects/' + project.project_id + '/' + path,
+          req: {headers: {}}, res: {}, method: 'POST', parseBody: async () => body,
+          sendJson(_r: unknown, value: unknown, code = 200) { status = code; data = value; },
+        } as unknown as Parameters<typeof handleDesktopProjectRoutes>[0], deps);
+        assert.ok(handled);
+        assert.equal(status, expected, path + ' ' + JSON.stringify(data)?.slice(0, 350));
+        return data;
+      };
+      const dispatch = await call('dispatch', {idempotency_key: 'operator-flow', repo_sha: '0'.repeat(40), node: {
+        work_unit_id: 'fix-add', title: 'Repair arithmetic', description: 'Fix the addition test', deliverable_kind: 'code_repo',
+        assignee_agent_id: profile.agent, reviewer_agent_id: 'reviewer-qa', depends_on: [], target_paths: profile.paths,
+        acceptance_checks: ['math-test'], billing_mode: 'free_local', local_only: true, estimated_cost_usd: 0,
+      }}, 201);
+      const unit = dispatch.outbox;
+      assert.equal(unit.repo_sha, base);
+      const prefix = 'outbox/' + unit.operation_id + '/';
+      const editor = deps.resolveWorktreeProfile(unit)!;
+      assert.ok(editor);
+      assert.equal(deps.resolveWorktreeProfile({...unit, target_paths: ['other']}), null);
+      assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
+      const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
+      await call(prefix + 'execute-worktree', {...run, verifiers: []}, 400);
+      const available = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'}).enforceable;
+      if (available) {
+        const result = await call(prefix + 'execute-worktree', run);
+        assert.equal(result.verification.passed, true);
+      } else {
+        // Exercise the actual provider and restart path even on builders with no OS sandbox.
+        // This trusted in-process edit is separate from the native CLI acceptance gate.
+        console.log('        Native CLI unavailable on this host. Exercising publication with a verified fixture edit.');
+        await startProjectWorktreeExecution({
+          workspaceDir: ws, projectId: project.project_id, operationId: unit.operation_id, expectedRevision: unit.assignment_revision,
+          store: deps.projectStore, manager: deps.threadManager, getWorkspace: () => ws, verifiers: editor.verifiers,
+          profile: { ...editor.profile, editCommand: undefined, runEdit: async ({assertScopedPath}) => {
+            const path = assertScopedPath('src/math.mjs');
+            writeFileSync(path, readFileSync(path, 'utf8').replace('a - b', 'a + b'));
+            return {summary: 'Fixture repair'};
+          } },
+        });
+      }
+      const snap = await inspectWorktreeForSelection({ worktreePath: unit.worktree_path });
+      const plan = await deps.publisher.createSelectionPlan({
+        threadId: unit.child_thread_id, worktreePath: unit.worktree_path, expectedHead: base,
+        action: 'stage-for-pr', hunkIds: snap.files.find(f => f.path === 'src/math.mjs')!.hunks.map(h => h.hunkId),
+      });
+      if (plan.action !== 'stage-for-pr') throw Error('Expected staged tree');
+      const selected = {plan_id: plan.planId, expected_assignment_revision: unit.assignment_revision + 1};
+      const {reviewed_selection_digest} = await call(prefix + 'preview-selection', selected);
+      const review = {...selected, reviewed_selection_digest};
+      await call(prefix + 'review-selection', {...review, reviewed_selection_digest:'0'.repeat(64)}, 409);
+      await call(prefix + 'review-selection', review, available ? 409 : 200);
+      if (available) {
+        await call(prefix + 'preview-draft-pr', selected, 409);
+        await call(prefix + 'retest-selection', review);
+      }
+      const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
+        base_branch:'main', commit_message:'fix: restore addition'});
+      const receipt = signDecisionReceiptEd25519({
+        version: 1, request_id: 'draft_pr_' + unit.operation_id, lobby_id: project.lobby_id,
+        decision: 'approved', agent_id: unit.assignee_agent_id, terms_digest: preview.termsDigest,
+        decided_by:'owner-human', decided_at:new Date().toISOString(),
+      }, {signerId:'owner-human-key', privateKey:trustedKeys.privateKey});
+      const publish = {...selected, decision_receipt: receipt, confirmed: true};
+      await call(prefix + 'publish-draft-pr', {...publish, head_sha:base}, 409);
+      await call(prefix + 'publish-draft-pr', {...publish, decision_receipt:null}, 403);
+      git(ws, ['remote', 'set-url', '--push', 'origin', join(scratch, 'unapproved.git')]);
+      await call(prefix + 'publish-draft-pr', publish, 409);
+      assert.equal(attempts, 0);
+      git(ws, ['config', '--unset', 'remote.origin.pushurl']);
+      const lost = await call(prefix + 'publish-draft-pr', publish, 500);
+      assert.match(lost.error, /Simulated response loss/);
+      assert.equal(attempts, 1);
+      const restarted = connect();
+      assert.equal(await reconcileDesktopDrafts(restarted), 1);
+      assert.equal(await reconcileDesktopDrafts(connect()), 0);
+      const record = restarted.projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id);
+      assert.ok(record && verifyDeliveryRecordIntegrity(record).valid);
+      assert.ok(JSON.stringify(record).includes(pr.prUrl));
+      assert.equal(readFileSync(join(ws, 'src/notes.txt'), 'utf8'), 'private change\n');
+      assert.equal(git(ws, ['rev-parse','HEAD']), base);
+      assert.equal(attempts, 1);
     });
   } finally {
     try {

@@ -16,7 +16,7 @@ import {
   abandonPublication,
   acknowledgeManualPublication,
   createSelectionPlan,
-  extractErrorMessage,
+  extractErrorMessage, fetchJson,
   getPublishOperation,
   getWorktreeReview,
   isApiError,
@@ -45,6 +45,8 @@ import {
 } from '../workbench-state';
 
 interface WorktreeReviewPaneProps {
+  projectUnit?: { endpoint: string; operationId: string; revision: number; tested?: string | null;
+    reviewed?: string | null; refresh: () => Promise<void> };
   threadId: string;
   /** The selected thread as the server returned it (null for the shared workspace). */
   thread: WorkbenchThreadSummary | null;
@@ -73,7 +75,7 @@ function errorCode(err: unknown): string | undefined {
   return isApiError(err) ? err.code : undefined;
 }
 
-export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThreadUpdated, onRecoverableCount }: WorktreeReviewPaneProps) {
+export function WorktreeReviewPane({ projectUnit, threadId, thread, onStatus, onError, onThreadUpdated, onRecoverableCount }: WorktreeReviewPaneProps) {
   const [review, setReview] = useState<WorktreeReviewSnapshot | null>(null);
   const [selectedHunks, setSelectedHunks] = useState<Set<string>>(new Set());
   const [selectedUntracked, setSelectedUntracked] = useState<Set<string>>(new Set());
@@ -163,7 +165,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
     try {
       const snap = await getWorktreeReview(threadId);
       setReview(snap);
-      setBaseBranch(snap.baseRef || 'main');
+      setBaseBranch(snap.baseRef === 'HEAD' || snap.baseRef === snap.branch ? 'main' : snap.baseRef || 'main');
       onStatus(`Loaded ${snap.files.length} changed file(s) and ${snap.untrackedFiles.length} untracked file(s).`);
     } catch (err) {
       if (errorCode(err) === 'WORKBENCH_WORKTREE_MISSING') {
@@ -291,11 +293,48 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
     }
   };
 
+  const projectPost = async <T,>(action: string, fields: Record<string, unknown> = {}) => {
+    if (!projectUnit || !plan) throw new Error('Stage the Project selection first.');
+    return fetchJson<T>(projectUnit.endpoint + '/' + action, {
+      method: 'POST', body: JSON.stringify({ expected_assignment_revision: projectUnit.revision,
+        plan_id: plan.planId, ...fields }),
+    });
+  };
+
   const handlePreviewTerms = async () => {
     if (!plan || selectionLocked) return;
     setSaving(true);
     onError(null);
     try {
+      if (projectUnit) {
+        const selection = await projectPost<{ reviewed_selection_digest: string; files: string[] }>('preview-selection');
+        const digest = selection.reviewed_selection_digest;
+        const changed = projectUnit.tested !== digest;
+        const prompt = 'Approve the selected changes as the independent reviewer?\\n' + selection.files.join('\\n')
+          + '\\nSHA-256 ' + digest + (changed ? '\\nThis selection requires a new isolated test run.' : '')
+          + '\\nA separate signed approval is required to open a draft PR.';
+        if (!window.confirm(prompt)) return;
+        const review = { reviewed_selection_digest: digest };
+        if (projectUnit.reviewed !== digest) {
+          try {
+            await projectPost('review-selection', review);
+          } catch (err) {
+            if (errorCode(err) !== 'SELECTION_RETEST_REQUIRED') throw err;
+          }
+        }
+        if (changed) {
+          onStatus('Running the approved checks on the exact selection…');
+          await projectPost('retest-selection', review);
+        }
+        const approved = await projectPost<PrPreviewResponse>('preview-draft-pr', {
+          destination, base_branch: baseBranch, commit_message: commitMessage, pr_title: prTitle || commitMessage,
+        });
+        setApprovalPurpose('publish');
+        setReceiptJson('');
+        setPreview(approved);
+        setPreviewOpen(true);
+        return;
+      }
       const nextPreview = await previewPrPublication(threadId, {
         planId: plan.planId,
         destination,
@@ -357,6 +396,17 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
     setSaving(true);
     onError(null);
     try {
+      if (projectUnit) {
+        try {
+          await projectPost('publish-draft-pr', { decision_receipt: parsedReceipt, confirmed: true });
+          setPreviewOpen(false);
+          setReceiptJson('');
+          onStatus('Draft PR linked. The delivery record is available in Projects.');
+        } finally {
+          await projectUnit.refresh();
+        }
+        return;
+      }
       if (approvalPurpose === 'resume' && recovery) {
         const op = await resumePublication(threadId, recovery.operationId, parsedReceipt);
         setOperation(op);
@@ -723,7 +773,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
                 disabled={saving || !commitMessage.trim() || !destination.trim()}
                 onClick={() => void handlePreviewTerms()}
               >
-                Preview Exact PR Terms &amp; Digest
+                {projectUnit ? 'Review selection and preview draft PR' : 'Preview Exact PR Terms & Digest'}
               </button>
               <input
                 type="text"
@@ -926,7 +976,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
             <p className="wb-muted mt-3 text-[11px]">
               Operation ID:{' '}
               <code className="font-mono">
-                {approvalPurpose === 'resume' && recovery
+                {projectUnit ? projectUnit.operationId : approvalPurpose === 'resume' && recovery
                   ? recovery.operationId
                   : plan ? deriveOperationId(plan.planId, preview.termsDigest) : '—'}
               </code>{' '}
@@ -934,7 +984,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
             </p>
 
             <label className="mt-3 flex flex-col gap-1 text-xs">
-              <span className="wb-muted text-[11px]">Signed DecisionReceipt JSON (ed25519 or es256)</span>
+              <span className="wb-muted text-[11px]">Signed DecisionReceipt JSON ({projectUnit ? 'Ed25519' : 'ed25519 or es256'})</span>
               <textarea
                 rows={4}
                 value={receiptJson}
@@ -958,7 +1008,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
                 <ShieldCheck size={13} aria-hidden="true" />
                 {saving
                   ? 'Verifying…'
-                  : approvalPurpose === 'resume' ? 'Verify Receipt & Resume' : 'Verify Receipt & Publish PR'}
+                  : projectUnit ? 'Verify receipt and open draft PR' : approvalPurpose === 'resume' ? 'Verify Receipt & Resume' : 'Verify Receipt & Publish PR'}
               </button>
             </div>
           </div>

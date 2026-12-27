@@ -38,6 +38,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { KeyObject } from 'node:crypto';
 import {
+  computeDraftPrApprovalTermsDigest,
   computeRequestTermsDigest,
   redactSensitiveText,
   validateDecisionReceiptBinding,
@@ -202,7 +203,20 @@ export interface WorkbenchPrTarget {
   baseBranch: string;
 }
 
+export interface ProjectPublicationBinding {
+  projectId: string;
+  operationId: string;
+  assignmentRevision: number;
+  reviewedSelectionDigest: string;
+  targetRepo: string;
+  targetBaseBranch: string;
+  lobbyId: string;
+  workerId: string;
+}
+
 export interface WorkbenchPrProvider {
+  /** Derive the web repository from the configured Git transport. */
+  repositoryUrl?(remoteUrl: string): string | null;
   /** Whether this provider can open PRs for the remote (e.g. a github.com URL with a token). */
   supports(target: { remoteUrl: string }): boolean | Promise<boolean>;
   findExistingPr(input: WorkbenchPrTarget): Promise<WorkbenchPrRecord | null>;
@@ -229,6 +243,7 @@ export type PublishOperationStage = 'pending' | 'committed' | 'pushed' | 'comple
 export type PublishPrStatus = 'not_started' | 'manual_required' | 'created' | 'reconciled';
 
 export interface PublishOperationRecord {
+  project?: ProjectPublicationBinding;
   draft?: boolean;
   operationId: string;
   threadId: string;
@@ -1023,6 +1038,55 @@ export class WorkbenchPublicationCoordinator {
     return structuredClone(plan);
   }
 
+  /** Reject different push/fetch targets, fan-out and unsupported providers before a Project write. */
+  async projectDestination(plan: SelectionPlan, destination: string, base: string, requireReady = false) {
+    const { name, url } = await resolveDestinationRemote(plan.worktreePath, destination);
+    const push = (await runGit(plan.worktreePath, ['remote', 'get-url', '--push', '--all', name])).trim();
+    const provider = this.options.prProvider;
+    const repo = provider?.repositoryUrl?.(url);
+    if (!provider || !repo || push !== url || /[\r\n]/.test(push)) {
+      throw new WorkbenchPublishError(409, 'PROJECT_DESTINATION_MISMATCH', 'Choose one supported Git remote with identical fetch and push URLs.');
+    }
+    if (requireReady && (!(await provider.supports({ remoteUrl: url }))
+        || await remoteBranchSha(plan.worktreePath, name, base) !== plan.expectedHead)) {
+      throw new WorkbenchPublishError(409, 'PROJECT_BASE_CHANGED', 'Check provider credentials and refresh the assignment against the current remote base.');
+    }
+    return repo;
+  }
+
+  /** Reconcile a persisted project operation without running the push/create pipeline. */
+  async recoverProjectDraft(threadId: string, operationId: string, planId: string,
+    approvedTerms?: string | null, receiptDigest?: string | null) {
+    const op = this.getOperation(threadId, operationId);
+    if (!op?.project || !op.draft || !op.commitSha || !op.publishTerms || !op.decisionReceipt
+        || !['pushed', 'completed'].includes(op.stage) || op.abandonedAt || this.inflight.has(operationId)
+        || op.planId !== planId || op.termsDigest !== approvedTerms || op.receiptDigest !== receiptDigest
+        || op.decisionReceipt.payload_digest !== receiptDigest) return null;
+    const plan = this.requirePlan(threadId, planId);
+    if (plan.treeOid !== op.treeOid || plan.expectedHead !== op.publishTerms.sourceHeadSha
+        || op.destination !== op.publishTerms.destination || op.baseBranch !== op.publishTerms.baseBranch
+        || op.publishTerms.planId !== planId || op.publishTerms.treeOid !== op.treeOid) return null;
+    const workbenchTermsDigest = computeRequestTermsDigest({ title: op.publishTerms.prTitle,
+      category: 'workbench_git_pr', terms: op.publishTerms as unknown as Record<string, unknown> });
+    if (computeDraftPrApprovalTermsDigest({ ...op.project, workbenchTermsDigest }) !== approvedTerms) return null;
+    this.verifyReceipt(op.decisionReceipt, plan, approvedTerms, op.project);
+    if (await this.projectDestination(plan, op.destination, op.baseBranch) !== op.project.targetRepo) return null;
+    const remote = await resolveDestinationRemote(plan.worktreePath, op.destination);
+    const provider = this.options.prProvider;
+    if (!provider || !(await provider.supports({ remoteUrl: remote.url }))) return null;
+    const found = await provider.findExistingPr({ destination: op.destination, remoteUrl: remote.url,
+      headBranch: op.publishBranch, headSha: op.commitSha, baseBranch: op.baseBranch, draft: true });
+    if (!found || this.inflight.has(operationId) || (op.prNumber && op.prNumber !== found.prNumber)) return null;
+    op.prUrl = found.prUrl;
+    op.prNumber = found.prNumber;
+    op.stage = 'completed';
+    op.prStatus = 'reconciled';
+    op.reconciliationStatus = 'reconciled_existing_pr';
+    op.updatedAt = new Date().toISOString();
+    this.checkpoint(op);
+    return { operation: op, files: plan.filesAffected };
+  }
+
   private async assertPlanMatchesLiveWorktree(plan: SelectionPlan): Promise<void> {
     const currentHead = (await runGit(plan.worktreePath, ['rev-parse', 'HEAD'])).trim();
     if (currentHead !== plan.expectedHead) {
@@ -1134,7 +1198,7 @@ export class WorkbenchPublicationCoordinator {
   }
 
   /** Fail-closed receipt verification against the configured trusted signer set. */
-  private verifyReceipt(receipt: DecisionReceipt | undefined | null, plan: SelectionPlan, termsDigest: string): DecisionReceipt {
+  private verifyReceipt(receipt: DecisionReceipt | undefined | null, plan: SelectionPlan, termsDigest: string, project?: ProjectPublicationBinding): DecisionReceipt {
     if (!receipt || typeof receipt !== 'object' || !receipt.signer || !receipt.signature) {
       throw new WorkbenchPublishError(
         403,
@@ -1156,10 +1220,10 @@ export class WorkbenchPublicationCoordinator {
       receipt,
       {
         version: 1,
-        request_id: plan.planId,
-        lobby_id: 'local',
+        request_id: project ? 'draft_pr_' + project.operationId : plan.planId,
+        lobby_id: project?.lobbyId ?? 'local',
         decision: 'approved',
-        agent_id: plan.threadId,
+        agent_id: project?.workerId ?? plan.threadId,
         terms_digest: termsDigest,
         decided_by: receipt.payload?.decided_by ?? '',
         decided_at: receipt.payload?.decided_at ?? '',
@@ -1200,6 +1264,8 @@ export class WorkbenchPublicationCoordinator {
     decisionReceipt: DecisionReceipt | undefined | null;
     prProvider?: WorkbenchPrProvider;
     draft?: boolean;
+    project?: ProjectPublicationBinding;
+    assertCurrent?: () => void;
   }): Promise<PublishOperationRecord> {
     const operationId = input.operationId.trim();
     if (!/^[A-Za-z0-9._:-]{1,128}$/.test(operationId)) {
@@ -1214,10 +1280,17 @@ export class WorkbenchPublicationCoordinator {
       );
     }
 
-    const { publishTerms, termsDigest, remoteUrl } = await this.buildPublishTerms(plan, input, { reusePreviewBaseSha: true });
+    const { publishTerms, termsDigest: workbenchTermsDigest, remoteUrl } = await this.buildPublishTerms(plan, input, { reusePreviewBaseSha: true });
+    const project = input.project;
+    if (project && (input.draft !== true || input.prProvider || !input.assertCurrent
+        || project.targetBaseBranch !== publishTerms.baseBranch || publishTerms.baseSha !== plan.expectedHead
+        || await this.projectDestination(plan, input.destination, input.baseBranch) !== project.targetRepo)) {
+      throw new WorkbenchPublishError(409, 'PROJECT_DESTINATION_MISMATCH', 'Refresh this Project selection and its destination.');
+    }
+    const termsDigest = project ? computeDraftPrApprovalTermsDigest({ ...project, workbenchTermsDigest }) : workbenchTermsDigest;
 
     // 1. Fail-closed cryptographic receipt verification against trusted signers only.
-    const receipt = this.verifyReceipt(input.decisionReceipt, plan, termsDigest);
+    const receipt = this.verifyReceipt(input.decisionReceipt, plan, termsDigest, project);
 
     // 2. Idempotency & conflict detection on the persisted checkpoint.
     const existing = this.state.operations[operationId];
@@ -1287,7 +1360,7 @@ export class WorkbenchPublicationCoordinator {
       receipt,
       existing,
       prProvider: input.prProvider ?? this.options.prProvider,
-      draft: input.draft,
+      draft: input.draft, project, assertCurrent: input.assertCurrent,
     });
     this.inflight.set(operationId, pipeline);
     try {
@@ -1509,6 +1582,7 @@ export class WorkbenchPublicationCoordinator {
     if (!op || op.threadId !== input.threadId) {
       throw new WorkbenchPublishError(404, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_NOT_FOUND, `Operation "${input.operationId}" not found for thread "${input.threadId}".`);
     }
+    if (op.project) throw new WorkbenchPublishError(409, 'PROJECT_REVIEW_REQUIRED', 'Resume through Projects.');
     if (op.stage === 'completed') return { ...op };
     if (op.abandonedAt) {
       throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT, `Operation "${op.operationId}" was discarded.`);
@@ -1721,6 +1795,8 @@ export class WorkbenchPublicationCoordinator {
     existing: PublishOperationRecord | undefined;
     prProvider: WorkbenchPrProvider | undefined;
     draft?: boolean;
+    project?: ProjectPublicationBinding;
+    assertCurrent?: () => void;
   }): Promise<PublishOperationRecord> {
     const { plan, publishTerms, termsDigest, receipt } = ctx;
     const destination = publishTerms.destination;
@@ -1731,6 +1807,7 @@ export class WorkbenchPublicationCoordinator {
     const now = new Date().toISOString();
     const op: PublishOperationRecord = ctx.existing ?? {
       draft: ctx.draft,
+      project: ctx.project,
       operationId: ctx.operationId,
       threadId: plan.threadId,
       planId: plan.planId,
@@ -1763,6 +1840,13 @@ export class WorkbenchPublicationCoordinator {
       op.decisionReceipt = receipt;
       op.receiptDigest = receipt.payload_digest;
     }
+    if (ctx.project) {
+      ctx.assertCurrent!();
+      if (await this.projectDestination(plan, destination, baseBranch, true) !== ctx.project.targetRepo) {
+        throw new WorkbenchPublishError(409, 'PROJECT_DESTINATION_MISMATCH', 'The approved remote changed.');
+      }
+      ctx.assertCurrent!();
+    }
     const publishBranch = op.publishBranch;
     this.state.operations[op.operationId] = op;
     this.checkpoint(op);
@@ -1773,7 +1857,7 @@ export class WorkbenchPublicationCoordinator {
       const commitSha = (
         await runGit(plan.worktreePath, ['commit-tree', plan.treeOid, '-p', plan.expectedHead, '-m', publishTerms.commitMessage])
       ).trim();
-      await runGit(plan.worktreePath, ['update-ref', `refs/heads/${publishBranch}`, commitSha]);
+      if (!ctx.project) await runGit(plan.worktreePath, ['update-ref', `refs/heads/${publishBranch}`, commitSha]);
       op.commitSha = commitSha;
       op.stage = 'committed';
       op.updatedAt = new Date().toISOString();
@@ -1783,11 +1867,21 @@ export class WorkbenchPublicationCoordinator {
     // 5. Reconcile the remote branch, then push only if it is absent.
     if (op.stage === 'committed') {
       // Unreachable is treated as absent here: the push below then fails loudly or succeeds.
-      const remoteSha = await remoteBranchSha(plan.worktreePath, destination, publishBranch).catch(() => null);
+      const remoteSha = ctx.project ? await remoteBranchSha(plan.worktreePath, destination, publishBranch)
+        : await remoteBranchSha(plan.worktreePath, destination, publishBranch).catch(() => null);
+      if (ctx.project && remoteSha && remoteSha !== op.commitSha) {
+        throw new WorkbenchPublishError(409, 'PROJECT_BRANCH_CHANGED', 'The remote branch has a different head.');
+      }
       if (remoteSha === op.commitSha) {
         op.reconciliationStatus = 'reconciled_existing_push';
       } else {
-        await runGit(
+        if (ctx.project) {
+          ctx.assertCurrent!();
+          // Require the remote ref to be absent, even if it changed since ls-remote.
+          await runGit(plan.worktreePath,
+            ['push', '--force-with-lease=refs/heads/' + publishBranch + ':', '--', ctx.remoteUrl,
+              op.commitSha + ':refs/heads/' + publishBranch], { timeoutMs: GIT_NETWORK_TIMEOUT_MS });
+        } else await runGit(
           plan.worktreePath,
           ['push', '--', destination, `refs/heads/${publishBranch}:refs/heads/${publishBranch}`],
           { timeoutMs: GIT_NETWORK_TIMEOUT_MS },
@@ -1801,6 +1895,13 @@ export class WorkbenchPublicationCoordinator {
     // 6. Reconcile an existing PR before creating one. Without a provider that serves
     //    this remote the operation stays `pushed` and reports a manual compare link.
     if (op.stage === 'pushed') {
+      if (ctx.project) {
+        if (await this.projectDestination(plan, destination, baseBranch, true) !== ctx.project.targetRepo
+            || await remoteBranchSha(plan.worktreePath, destination, publishBranch) !== op.commitSha) {
+          throw new WorkbenchPublishError(409, 'PROJECT_BRANCH_CHANGED', 'The pushed branch no longer matches the approved commit.');
+        }
+        ctx.assertCurrent!();
+      }
       const target: WorkbenchPrTarget = {
         destination,
         remoteUrl: ctx.remoteUrl,
@@ -1823,6 +1924,7 @@ export class WorkbenchPublicationCoordinator {
         op.reconciliationStatus = 'reconciled_existing_pr';
         op.prStatus = 'reconciled';
       } else {
+        ctx.assertCurrent?.();
         const created = await provider.createPr({
           ...target,
           title: publishTerms.prTitle,
@@ -1837,6 +1939,12 @@ export class WorkbenchPublicationCoordinator {
           receiptDigest: receipt.payload_digest,
           ...(ctx.draft !== undefined ? { draft: ctx.draft } : {}),
         });
+        if (ctx.project) {
+          const confirmed = await provider.findExistingPr({ ...target, draft: true });
+          if (!confirmed || confirmed.prNumber !== created.prNumber || confirmed.prUrl !== created.prUrl) {
+            throw new WorkbenchPublishError(409, 'PROJECT_PR_UNCONFIRMED', 'Check the existing draft before retrying.');
+          }
+        }
         op.prUrl = created.prUrl;
         op.prNumber = created.prNumber;
         op.prStatus = 'created';

@@ -11,6 +11,7 @@
  * - Preserves `WorkbenchThread.projectDir` strictly as the filesystem path (never overloaded as `projectId`).
  */
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,9 +50,10 @@ import {
   type ProjectForgeDatasetManifest,
   type ProjectForgeSnapshot,
 } from '@agent-os/forge';
+import { projectPublication, projectTreeDigest } from './project-draft-publication.js';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import {
-  materializeGitTreeToDirectory,
+  materializeGitTreeToDirectory, WorkbenchPublishError,
   type WorkbenchPublicationCoordinator,
 } from '../../../packages/relay/src/workbench-publisher.js';
 import { isRunning, stopRuns } from './desktop-execution.js';
@@ -107,7 +109,7 @@ function parseBoundedDesktopLimit(raw: string | null, def: number, max: number):
 }
 
 function sendProjectErr(ctx: PanelRouteContext, err: unknown): void {
-  if (err instanceof DesktopProjectError) {
+  if (err instanceof DesktopProjectError || err instanceof WorkbenchPublishError) {
     ctx.sendJson(ctx.res, { ok: false, error: err.message, code: err.code }, err.status);
     return;
   }
@@ -186,13 +188,16 @@ export async function handleDesktopProjectRoutes(
     if (!op) return null;
     const suffix = createHash('sha256').update(op.attempt_id + op.operation_id).digest('hex').slice(0, 12);
     let wt: { branch: string; worktreePath: string };
+    let repoSha: string;
     try {
       wt = await createTaskWorktree(activeWs, `proj-${id.slice(5, 11)}-${suffix}`,
-        op.assignee_agent_id.replace(/[^a-z0-9_-]/gi, '-').slice(0, 20));
+        op.assignee_agent_id.replace(/[^a-z0-9-]/gi, '-').slice(0, 20));
+      repoSha = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: wt.worktreePath,
+        encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
     } catch {
       return deps.projectStore.settleProjectWorktree(op, deps.threadManager, null);
     }
-    return deps.projectStore.settleProjectWorktree(op, deps.threadManager, { branch: wt.branch, worktreePath: wt.worktreePath });
+    return deps.projectStore.settleProjectWorktree(op, deps.threadManager, { branch: wt.branch, worktreePath: wt.worktreePath, repoSha });
   };
 
   const requirePairedOperator = (action = 'workbench.projects.mutate'): boolean => {
@@ -680,7 +685,7 @@ export async function handleDesktopProjectRoutes(
         actorId,
         idempotencyKey,
         node,
-        repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
+        repoSha: null, // The dedicated checkout supplies HEAD.
         worktree: null,
       });
       if (!resDisp.replayed) {
@@ -835,12 +840,13 @@ export async function handleDesktopProjectRoutes(
         throw new DesktopProjectError('REVISION_MISMATCH', 'Select a current Workbench plan for this assignment.', 409);
       }
       const plan = await deps.publisher.projectSelection(op.child_thread_id, String(body.plan_id), op.worktree_path);
+      const selectionDigest = await projectTreeDigest(op, plan);
       if (plan.expectedHead !== op.repo_sha) {
         throw new DesktopProjectError('REVISION_MISMATCH', 'Base revision changed. Refresh the plan.', 409);
       }
       await materializeGitTreeToDirectory(op.worktree_path, plan.treeOid, tmpCheckout);
       const { treeSha256 } = computeWorktreeTreeSha256(tmpCheckout);
-      if (body.reviewed_selection_digest !== treeSha256 || activeWs !== deps.getActiveWorkspaceDir()) {
+      if (selectionDigest !== treeSha256 || body.reviewed_selection_digest !== treeSha256 || activeWs !== deps.getActiveWorkspaceDir()) {
         throw new DesktopProjectError('REVISION_MISMATCH', 'Confirm this exact selection in the active workspace.', 409);
       }
       const selection = { operationId: subId, expectedAssignmentRevision: op.assignment_revision, reviewedSelectionDigest: treeSha256 };
@@ -871,12 +877,19 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
-  if (projectId && sub === 'outbox' && subId && subAction === 'publish-draft-pr' && method === 'POST') {
-    if (!requirePairedOperator('workbench.projects.publish-draft-pr')) return true;
-    // The Project and Workbench receipts currently authorize different actions.
-    // No projection from a request body can establish the pushed commit.
-    sendJson(res, { ok: false, code: 'PROJECT_PUBLICATION_UNAVAILABLE',
-      error: 'Project publication needs a linked Workbench approval. No branch or pull request was created.' }, 409);
+  if (projectId && sub === 'outbox' && subId && method === 'POST' && subAction
+      && ['preview-selection', 'preview-draft-pr', 'publish-draft-pr'].includes(subAction)) {
+    if (!requirePairedOperator('workbench.projects.' + subAction)) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find(o => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', 'Refresh the Project assignment.', 404);
+      sendJson(res, await projectPublication(deps, activeWs, op, subAction, body), 200);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
     return true;
   }
 

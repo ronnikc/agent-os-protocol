@@ -108,6 +108,7 @@ import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import { paused as desktopPaused } from './desktop-execution.js';
+import { resolveProjectEditor } from './project-editor-profile.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 
@@ -874,6 +875,8 @@ export async function handleWorkbenchRoutes(
       await handleDesktopProjectRoutes(ctx, {
         projectStore: deps.projectStore,
         projectDraftRuntime: deps.projectDraftRuntime,
+        resolveWorktreeProfile: (op) => deps.projectDraftRuntime
+          ? resolveProjectEditor(deps.projectDraftRuntime.stateDir, deps.getActiveWorkspaceDir(), op) : null,
         threadManager: deps.manager,
         getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
         operator: deps.operator,
@@ -1677,6 +1680,10 @@ export async function handleWorkbenchRoutes(
 
   const prMatch = matchRoute('/api/workbench/threads/:id/pr', path);
   if (prMatch && method === 'POST') {
+    if (deps.manager.getThread(prMatch.id)?.projectId && deps.manager.getThread(prMatch.id)?.linkedTaskId) {
+      sendJson(res, { ok: false, code: 'PROJECT_REVIEW_REQUIRED', error: 'Review this assignment in Projects before publishing a draft.' }, 409, req);
+      return true;
+    }
     try {
       const body = await readStrictBody(ctx, ['operationId', 'planId', 'treeOid', 'baseBranch', 'commitMessage', 'prTitle', 'destination', 'decisionReceipt']);
       const operationId = reqString(body, 'operationId', 128);
