@@ -161,8 +161,10 @@ export interface ProjectForgeCandidateItem {
   project_id: string;
   task_id?: string | null;
   commit_sha?: string | null;
-  kind: 'reviewed_context' | 'approved_memory' | 'verified_task_pair' | 'correction_dpo' | 'grpo_verifier_task' | 'rough_transcript';
+  kind: 'reviewed_context' | 'approved_memory' | 'verified_task_pair' | 'correction_dpo' | 'grpo_verifier_task' | 'rough_transcript' | 'second_opinion_consult';
   format: 'sft' | 'dpo' | 'grpo';
+  /** Phase 49 (P08): second-opinion consultation advice is permanently excluded from Forge training datasets. */
+  advisory_only?: boolean;
   prompt: string;
   response?: string;
   chosen?: string;
@@ -204,7 +206,8 @@ export interface ProjectForgeExcludedItem {
     | 'cross_project_source_forbidden'
     | 'duplicate_example'
     | 'empty_after_sanitization'
-    | 'missing_provider_reuse_grant';
+    | 'missing_provider_reuse_grant'
+    | 'advisory_consult_excluded';
   detail: string;
 }
 
@@ -736,6 +739,15 @@ export class ProjectForgeController {
           source_revision: cand.source_revision,
           reason: 'withdrawn_source',
           detail: 'Source item was withdrawn and cannot enter dataset compilation.',
+        });
+        continue;
+      }
+      if (cand.advisory_only === true || cand.kind === 'second_opinion_consult') {
+        exclusions.push({
+          source_id: cand.source_id,
+          source_revision: cand.source_revision,
+          reason: 'advisory_consult_excluded',
+          detail: 'Second-opinion consultation advice (advisory_only) is permanently excluded from Forge training datasets.',
         });
         continue;
       }

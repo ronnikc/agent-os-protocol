@@ -18,8 +18,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
+  ConsultError,
   WorkerHandoffError,
   assertNoSecretMaterial,
+  buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
   computeProjectApprovalTermsDigest,
@@ -81,7 +83,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
     json({ error: err.message, code: err.code, ...err.details }, err.status);
     return;
   }
-  if (err instanceof ProjectStoreError || err instanceof WorkerHandoffError) {
+  if (err instanceof ProjectStoreError || err instanceof WorkerHandoffError || err instanceof ConsultError) {
     json({ error: err.message, code: err.code }, err.status);
     return;
   }
@@ -91,7 +93,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview))?)?$/,
   );
   if (!match) return false;
 
@@ -485,6 +487,68 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         inheritWalletGrants: body.inherit_wallet_grants === true || body.inheritWalletGrants === true,
         inheritHiddenReasoning: body.inherit_hidden_reasoning === true || body.inheritHiddenReasoning === true,
         inheritPermissions: body.inherit_permissions === true || body.inheritPermissions === true,
+      });
+      json({ ok: true, preview });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
+    return true;
+  }
+
+  // ── POST /outbox/:opId/consult-preview (Phase 49 Sprint 49.0.2 P08 bounded second-opinion preview) ──
+  if (section === 'outbox' && itemId && subAction === 'consult-preview' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const existingOp = await store.getProjectOutbox(lobbyId, projectId, itemId);
+    if (!existingOp) { json({ error: `Outbox operation "${itemId}" not found.`, code: 'OUTBOX_NOT_FOUND' }, 404); return true; }
+    const childScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      threadId: existingOp.child_thread_id,
+      action: 'manage',
+    });
+    if (!childScope.ok) { json({ error: childScope.error, code: childScope.code }, childScope.status); return true; }
+    const body = await readBody(req);
+    try {
+      const targetRaw = (body.target && typeof body.target === 'object' ? body.target : {}) as Record<string, unknown>;
+      const rawExcerpts = Array.isArray(body.file_excerpts ?? body.fileExcerpts)
+        ? (body.file_excerpts ?? body.fileExcerpts) as Array<{ relativePath?: string; relative_path?: string; excerpt?: string }>
+        : [];
+      const preview = buildConsultPreview({
+        projectId,
+        operationId: existingOp.operation_id,
+        workUnitId: existingOp.work_unit_id,
+        localOnly: existingOp.local_only === true,
+        sourceProviderId: String(body.source_provider_id ?? body.sourceProviderId ?? existingOp.provider_profile ?? 'hosted-runner'),
+        sourceModel: typeof (body.source_model ?? body.sourceModel) === 'string'
+          ? String(body.source_model ?? body.sourceModel)
+          : (existingOp.runtime_model ?? null),
+        target: {
+          providerId: String(targetRaw.providerId ?? targetRaw.provider_id ?? '').trim(),
+          model: String(targetRaw.model ?? '').trim(),
+          endpointLabel: typeof (targetRaw.endpointLabel ?? targetRaw.endpoint_label) === 'string'
+            ? String(targetRaw.endpointLabel ?? targetRaw.endpoint_label)
+            : undefined,
+          isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+        },
+        question: String(body.question ?? '').trim(),
+        diffExcerpt: typeof (body.diff_excerpt ?? body.diffExcerpt) === 'string'
+          ? String(body.diff_excerpt ?? body.diffExcerpt)
+          : null,
+        fileExcerpts: rawExcerpts.map((e) => ({
+          relativePath: String(e.relativePath ?? e.relative_path ?? ''),
+          excerpt: String(e.excerpt ?? ''),
+        })),
+        depth: body.depth !== undefined ? Number(body.depth) : 1,
+        parentConsultId: typeof (body.parent_consult_id ?? body.parentConsultId) === 'string'
+          ? String(body.parent_consult_id ?? body.parentConsultId)
+          : null,
+        maxCostUsd: body.max_cost_usd !== undefined || body.maxCostUsd !== undefined
+          ? Number(body.max_cost_usd ?? body.maxCostUsd)
+          : undefined,
+        estimatedCostUsd: Number(body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0),
+        originalAttemptId: existingOp.attempt_id,
+        originalDiffDigest: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
       });
       json({ ok: true, preview });
     } catch (err) {

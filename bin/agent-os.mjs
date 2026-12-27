@@ -9,6 +9,7 @@
  *   agent-os init [dir]       Bootstrap `.env`, gitignored training dirs, and worktree ignore entry
  *   agent-os setup [options]  Guided local LLM / API / shell & optional remote lobby setup wizard
  *   agent-os status [--json]  Canonical operator decision summary (pending decisions, stalled runs, spend/quota freshness)
+ *   agent-os consult --render Bounded single-hop second-opinion consultation dry-run preview & cost cap
  *   agent-os doctor [--json]  Cross-platform prerequisite check + OS install recipes + local LLM discovery
  *   agent-os doctor --x402 <url>    Preflight a paid x402/x401 endpoint before spending
  *   agent-os panel [...args]        Start Agent OS Panel + local lobby
@@ -152,6 +153,9 @@ switch (cmd) {
     break;
   case 'status':
     delegateTsx('agent-os/scripts/status-cli.ts', rest);
+    break;
+  case 'consult':
+    delegateTsx('agent-os/scripts/consult-cli.ts', rest);
     break;
   case 'doctor':
     if (rest.includes('--x402')) {
@@ -308,6 +312,6 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/migrate-cli.ts', rest);
     break;
   default:
-    console.log('Usage: agent-os <init|setup|status|doctor|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|status|consult|doctor|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

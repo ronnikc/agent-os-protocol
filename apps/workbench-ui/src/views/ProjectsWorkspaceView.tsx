@@ -273,8 +273,8 @@ function WorkerHandoffRecoveryPane({
               </select>
             </div>
           </div>
-          {error && <p role="alert" style={{ color: 'var(--wb-danger)' }}>{error}</p>}
-          {committedMsg && <p role="status" style={{ color: 'var(--wb-success)' }}>{committedMsg}</p>}
+          {error && <p role="alert" className="text-red-400">{error}</p>}
+          {committedMsg && <p role="status" className="text-emerald-400">{committedMsg}</p>}
           {recovery && (
             <div className="space-y-2">
               <div className="wb-muted">
@@ -303,7 +303,7 @@ function WorkerHandoffRecoveryPane({
             </div>
           )}
           {preview && (
-            <div className="wb-panel rounded border p-2.5 space-y-1.5" style={{ borderColor: 'var(--wb-accent)' }} data-testid="desktop-handoff-preview-card">
+            <div className="wb-panel rounded border border-sky-500 p-2.5 space-y-1.5" data-testid="desktop-handoff-preview-card">
               <div className="font-semibold">Handoff Preview ({preview.previewDigest.slice(0, 12)})</div>
               <div className="wb-muted">Resume mode: {preview.resumeNegotiation.mode} — {preview.resumeNegotiation.reason}</div>
               <div>Files leaving device: {preview.filesLeavingDevice.length > 0 ? preview.filesLeavingDevice.join(', ') : 'None (0 bytes outbound)'}</div>
@@ -318,6 +318,194 @@ function WorkerHandoffRecoveryPane({
                 </button>
                 <button type="button" className="wb-btn text-xs" disabled={loading} onClick={() => setPreview(null)}>
                   Cancel Preview
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SecondOpinionConsultPane({
+  endpoint,
+  localOnly,
+}: {
+  endpoint: string;
+  localOnly: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [question, setQuestion] = useState('Verify edge cases and failure modes for this patch.');
+  const [targetProvider, setTargetProvider] = useState(localOnly ? 'local-ollama' : 'codex-cli');
+  const [targetModel, setTargetModel] = useState(localOnly ? 'qwen2.5-coder:7b' : 'gpt-6.3');
+  const [maxCostUsd, setMaxCostUsd] = useState('0.15');
+  const [preview, setPreview] = useState<{
+    previewDigest: string;
+    destination: { endpointLabel: string; providerId: string; model: string; isCloudDestination: boolean };
+    totalOutboundBytes: number;
+    filesLeavingDevice: string[];
+    estimatedCostUsd: number;
+    maxCostUsd: number;
+    redactedQuestion: string;
+  } | null>(null);
+
+  const handleRenderPreview = async () => {
+    setLoading(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      const isLocalTarget = targetProvider.startsWith('local-');
+      const data = await fetchJson<{ ok: boolean; preview: typeof preview }>(`${endpoint}/consult-preview`, {
+        method: 'POST',
+        body: JSON.stringify({
+          question,
+          target: {
+            providerId: targetProvider,
+            model: targetModel,
+            isLocalOnly: isLocalTarget,
+          },
+          max_cost_usd: Number(maxCostUsd) || 0.25,
+          estimated_cost_usd: isLocalTarget ? 0 : 0.03,
+        }),
+      });
+      setPreview(data.preview);
+    } catch (err) {
+      setPreview(null);
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDecision = async (approved: boolean) => {
+    if (!preview) return;
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchJson<{ ok: boolean; consult: { consultId: string; status: string; sideEffects: string } }>(
+        `${endpoint}/consult-decide`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            approved,
+            preview_digest: preview.previewDigest,
+            reason: approved ? 'operator_approved_bounded_consult' : 'operator_denied_consult',
+          }),
+        },
+      );
+      setStatusMsg(
+        approved
+          ? `Bounded consult ${data.consult.consultId} recorded (advisory_only; excluded from Project facts & Forge).`
+          : `Consult ${data.consult.consultId} denied — original attempt, diff, and receipts untouched.`,
+      );
+      setPreview(null);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-w-0 max-w-full">
+      <button
+        type="button"
+        className="wb-btn text-xs"
+        data-testid="desktop-consult-preview-btn"
+        aria-expanded={open}
+        disabled={loading}
+        onClick={() => { setOpen(!open); setError(''); setStatusMsg(''); }}
+      >
+        {open ? 'Hide Second-Opinion Consult' : 'Second-Opinion Consult'}
+      </button>
+      {open && (
+        <div
+          className="wb-panel-alt mt-2 rounded-lg border p-3 space-y-2 text-xs"
+          data-testid="desktop-consult-panel"
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>Bounded Single-Hop Consultation (Advisory Only)</strong>
+            <span className="wb-muted">Max depth 1 · Excluded from Project facts &amp; Forge</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <select
+              aria-label="Consult target provider"
+              className="wb-input text-xs"
+              value={targetProvider}
+              onChange={(e) => {
+                const p = e.target.value;
+                setTargetProvider(p);
+                setTargetModel(p === 'local-ollama' ? 'qwen2.5-coder:7b' : p === 'codex-cli' ? 'gpt-6.3' : 'claude-opus');
+              }}
+            >
+              <option value="local-ollama">Local Ollama (0 bytes outbound)</option>
+              <option value="codex-cli">Codex CLI (cloud)</option>
+              <option value="claude-cli">Claude CLI (cloud)</option>
+            </select>
+            <input
+              aria-label="Consult target model"
+              className="wb-input text-xs"
+              value={targetModel}
+              onChange={(e) => setTargetModel(e.target.value)}
+            />
+            <input
+              aria-label="Consult hard cost cap USD"
+              className="wb-input text-xs"
+              value={maxCostUsd}
+              onChange={(e) => setMaxCostUsd(e.target.value)}
+              placeholder="Max USD (e.g. 0.15)"
+            />
+          </div>
+          <textarea
+            aria-label="Second-opinion question"
+            className="wb-input w-full text-xs"
+            rows={2}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent text-xs"
+              data-testid="desktop-consult-render-btn"
+              disabled={loading || !question.trim()}
+              onClick={() => void handleRenderPreview()}
+            >
+              Render Dry-Run Preview
+            </button>
+          </div>
+          {error && <p role="alert" className="text-red-400">{error}</p>}
+          {statusMsg && <p role="status" className="text-emerald-400">{statusMsg}</p>}
+          {preview && (
+            <div className="wb-panel rounded border border-sky-500 p-2.5 space-y-1.5" data-testid="desktop-consult-preview-card">
+              <div className="font-semibold">Consult Preview ({preview.previewDigest.slice(0, 12)})</div>
+              <div>Destination: {preview.destination.endpointLabel} ({preview.destination.providerId} / {preview.destination.model})</div>
+              <div>Outbound payload: {preview.totalOutboundBytes} bytes · Files leaving device: {preview.filesLeavingDevice.length > 0 ? preview.filesLeavingDevice.join(', ') : 'None'}</div>
+              <div>Cost cap: est ${preview.estimatedCostUsd.toFixed(4)} / max ${preview.maxCostUsd.toFixed(4)}</div>
+              <div className="wb-muted">Advisory only: requires independent AOS verification before acceptance; never promoted to Project facts or Forge.</div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accent text-xs"
+                  data-testid="desktop-consult-approve-btn"
+                  disabled={loading}
+                  onClick={() => void handleDecision(true)}
+                >
+                  Confirm Bounded Consult
+                </button>
+                <button
+                  type="button"
+                  className="wb-btn text-xs"
+                  data-testid="desktop-consult-deny-btn"
+                  disabled={loading}
+                  onClick={() => void handleDecision(false)}
+                >
+                  Deny (Keep Original Untouched)
                 </button>
               </div>
             </div>
@@ -1503,13 +1691,19 @@ export function ProjectsWorkspaceView({
                       {(o.status === 'failed' || (o.status === 'blocked' && !o.blocked_reason?.startsWith('awaiting_human_approval'))) && activeProject.status === 'active' &&
                         <button type="button" className="wb-btn text-xs" disabled={busy} onClick={() => void handleRun(o, 'control')}>Resume assignment</button>}
                       {activeProject.status === 'active' && o.status !== 'completed' && (
-                        <WorkerHandoffRecoveryPane
-                          endpoint={endpoint}
-                          assignmentRevision={o.assignment_revision}
-                          rosterIds={activeProject.selected_roster_ids}
-                          assigneeId={o.assignee_agent_id}
-                          onCommitted={() => loadBoard(activeProject.project_id)}
-                        />
+                        <>
+                          <WorkerHandoffRecoveryPane
+                            endpoint={endpoint}
+                            assignmentRevision={o.assignment_revision}
+                            rosterIds={activeProject.selected_roster_ids}
+                            assigneeId={o.assignee_agent_id}
+                            onCommitted={() => loadBoard(activeProject.project_id)}
+                          />
+                          <SecondOpinionConsultPane
+                            endpoint={endpoint}
+                            localOnly={o.local_only === true}
+                          />
+                        </>
                       )}
                       {o.evidence && (
                         <div className="text-[11px] opacity-80">
