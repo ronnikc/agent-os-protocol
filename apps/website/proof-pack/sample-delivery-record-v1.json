@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0",
+  "delivery_record_id": "delrec_sample_phase48_redacted_001",
+  "created_at": "2026-12-27T11:30:00.000Z",
+  "agreement": {
+    "project_id": "proj_sample_public_repair",
+    "task_id": "task_sample_fix_add",
+    "operation_id": "op_sample_fix_add_01",
+    "assignment_revision": 2,
+    "input_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "acceptance_checks": [
+      "node test.mjs"
+    ],
+    "allowed_scope": [
+      "src/math.mjs"
+    ],
+    "owner_id": "did:ccd:sample:owner_redacted",
+    "budget_ceiling_usd": 0,
+    "expires_at": null
+  },
+  "actors": {
+    "attempt_id": "att_sample_01",
+    "worker": {
+      "account_id": "desktop-local-profile",
+      "agent_id": "worker-dev",
+      "model_id": "local-coder",
+      "display_name": "Worker Dev (Local)",
+      "runtime_profile": "local-tool-harness-v1"
+    },
+    "reviewer": {
+      "account_id": "did:ccd:sample:reviewer_redacted",
+      "agent_id": "reviewer-qa",
+      "model_id": "human-operator",
+      "display_name": "Independent Reviewer"
+    },
+    "execution_location": "desktop_local",
+    "decision_receipt_digests": [
+      "1111111111111111111111111111111111111111111111111111111111111111"
+    ]
+  },
+  "changes": {
+    "base_sha": "9dfbf59d844d7e1e592c14c41830b109868e214f",
+    "pr_head_sha": "2abaa5252a63c69da644fa76fe4e7e24b2369a99",
+    "tested_tree_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reviewed_selection_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "selected_files": [
+      "src/math.mjs"
+    ],
+    "pr_number": 1,
+    "pr_url": "https://github.com/example/disposable-repo/pull/1",
+    "pr_draft": true,
+    "merged_sha": null
+  },
+  "checks": [
+    {
+      "check_id": "math-unit-test",
+      "name": "node test.mjs",
+      "provenance": "aos_verified",
+      "runner_id": "aos-task-verifiers-v1",
+      "attempt_id": "att_sample_01",
+      "observed_at": "2026-12-27T11:29:55.000Z",
+      "verdict": "passed",
+      "evidence_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "cost_breakdown": {
+    "confirmed_usd": 0,
+    "reserved_usd": 0,
+    "estimated_usd": 0,
+    "unresolved_usd": 0,
+    "units": [
+      {
+        "category": "compute",
+        "amount_usd": 0,
+        "freshness": "reported",
+        "unit_label": "Local isolated worktree ($0)"
+      }
+    ]
+  },
+  "open_items": [
+    {
+      "kind": "merge_authority",
+      "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+      "required_authority": "human_repo_maintainer"
+    },
+    {
+      "kind": "redaction_omission",
+      "summary": "Redacted public sample fixture — never contains private workspace paths, tokens, or customer data."
+    }
+  ],
+  "linked_audit_bundle_sha256": null,
+  "linked_attestation_digest": null,
+  "record_sha256": "600adabad2d0fd9017df0a798c755da3e6f4db4f64b9f1b4dc07c3890896b83a"
+}

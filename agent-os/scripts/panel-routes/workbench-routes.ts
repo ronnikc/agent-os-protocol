@@ -774,6 +774,7 @@ export async function handleWorkbenchRoutes(
         getTrustedSignerKeys: deps.getTrustedSignerKeys,
         contextIndex: deps.projectContextIndex,
         forgeController: deps.projectForgeController,
+        prProvider: deps.prProvider,
         onEvent: deps.onEvent,
       })
     ) {

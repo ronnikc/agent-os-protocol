@@ -47,7 +47,11 @@ import {
   type ThreadBossMode,
   type ThreadTeamPresetProvenance,
 } from './lobby-protocol.js';
-import type { DecisionReceipt } from './decision-receipts.js';
+import { verifyDecisionReceiptEd25519, type DecisionReceipt } from './decision-receipts.js';
+import {
+  buildDeliveryRecord,
+  type ProjectDeliveryRecord,
+} from './delivery-record.js';
 import {
   VALID_DELIVERABLE_KINDS,
   VALID_OUTBOX_CONTROL_ACTIONS,
@@ -55,6 +59,7 @@ import {
   VALID_PROJECT_DECISIONS,
   VALID_REVIEW_VERDICTS,
   assertNoSilentBillingSwitch,
+  computeDraftPrApprovalTermsDigest,
   computeProjectApprovalTermsDigest,
   evaluateProjectCompletionReadiness,
   hasAuthoritativeTestVerification,
@@ -127,6 +132,7 @@ interface DesktopProjectStoreFile {
   consumedReceiptDigests?: string[];
   contextItems?: ProjectContextItem[];
   forgeState?: Record<string, unknown> | null;
+  deliveryRecords?: Record<string, ProjectDeliveryRecord>;
 }
 
 export interface CreateDesktopProjectInput {
@@ -201,6 +207,7 @@ export class DesktopProjectStore {
   private consumedReceiptDigests = new Set<string>();
   private contextItems = new Map<string, ProjectContextItem>();
   private forgeState: Record<string, unknown> | null = null;
+  private deliveryRecords = new Map<string, ProjectDeliveryRecord>();
   private lastBackupPath: string | null = null;
 
   constructor(options: { stateFile?: string } = {}) {
@@ -326,6 +333,14 @@ export class DesktopProjectStore {
     this.forgeState = parsed.forgeState && typeof parsed.forgeState === 'object'
       ? structuredClone(parsed.forgeState)
       : null;
+    this.deliveryRecords.clear();
+    if (parsed.deliveryRecords && typeof parsed.deliveryRecords === 'object') {
+      for (const [k, rec] of Object.entries(parsed.deliveryRecords)) {
+        if (rec && typeof rec.delivery_record_id === 'string') {
+          this.deliveryRecords.set(k, structuredClone(rec));
+        }
+      }
+    }
   }
 
   private loadAndMigrateFromDisk(): void {
@@ -358,6 +373,7 @@ export class DesktopProjectStore {
       consumedReceiptDigests: [...this.consumedReceiptDigests],
       contextItems: [...this.contextItems.values()],
       forgeState: this.forgeState,
+      deliveryRecords: Object.fromEntries(this.deliveryRecords.entries()),
     };
     const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
     const fd = openSync(tmp, 'w', 0o600);
@@ -2552,6 +2568,452 @@ export class DesktopProjectStore {
         this.forgeState = previous;
         throw err;
       }
+    });
+  }
+
+  // ── Phase 48 / Sprint 48.0.3 — Exact-Tree Separate Review, Changed-Hunk Retest, Single-PR Draft Publish & Delivery Record v1 ──
+
+  /**
+   * Binds a separate reviewer's exact hunk selection (`reviewedSelectionDigest`) to an outbox unit.
+   * - Refuses self-review (`403 SELF_REVIEW_FORBIDDEN`) and stale revisions (`409 REVISION_MISMATCH`).
+   * - Refuses unverified `worker_reported` evidence (`409 VERIFICATION_REQUIRED`).
+   * - If `reviewedSelectionDigest !== op.tested_tree_sha256`, expires the prior pass and returns
+   *   `retestRequired: true` (`SELECTION_RETEST_REQUIRED`) until AOS retests the trimmed tree.
+   */
+  recordReviewedSelection(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      reviewerId: string;
+      reviewedSelectionDigest: string;
+      selectedFiles?: string[];
+    },
+  ): { retestRequired: boolean; code?: 'SELECTION_RETEST_REQUIRED'; outbox: ProjectOutboxRecord } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      const cur = this.outbox.get(input.operationId);
+      if (!project || !cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (project.status !== 'active') {
+        throw new DesktopProjectError('PROJECT_NOT_ACTIVE', 'Resume the project before reviewing selection.', 409);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision) {
+        throw new DesktopProjectError(
+          'REVISION_MISMATCH',
+          `Assignment revision mismatch: expected ${cur.assignment_revision}, got ${input.expectedAssignmentRevision}.`,
+          409,
+        );
+      }
+      const reviewerId = String(input.reviewerId ?? '').trim();
+      if (!reviewerId || reviewerId === cur.assignee_agent_id) {
+        throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'Reviewer must be distinct from the implementing worker.', 403);
+      }
+      const selDigest = String(input.reviewedSelectionDigest ?? '').trim();
+      if (!selDigest) {
+        throw new DesktopProjectError('INVALID_REQUEST', 'reviewedSelectionDigest is required.', 400);
+      }
+      if (!hasAuthoritativeTestVerification(cur.evidence, cur.tested_tree_sha256)) {
+        throw new DesktopProjectError(
+          'VERIFICATION_REQUIRED',
+          'Authoritative AOS or CI test verification is required before review selection binding; worker_reported claims are not sufficient.',
+          409,
+        );
+      }
+      const now = new Date().toISOString();
+      const matched = cur.tested_tree_sha256 === selDigest;
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        reviewed_selection_digest: selDigest,
+        reviewer_agent_id: reviewerId,
+        evidence: cur.evidence
+          ? {
+              ...cur.evidence,
+              reviewer_agent_id: reviewerId,
+              review_verdict: matched ? 'approved' : undefined,
+              verified_tests_passed: matched ? cur.evidence.verified_tests_passed : false,
+              reported_at: now,
+            }
+          : cur.evidence,
+        last_error: matched ? null : 'SELECTION_RETEST_REQUIRED: Selected hunks differ from tested tree; retest required before publishing.',
+        updated_at: now,
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.persistNoLock();
+      return matched
+        ? { retestRequired: false, outbox: structuredClone(updated) }
+        : { retestRequired: true, code: 'SELECTION_RETEST_REQUIRED', outbox: structuredClone(updated) };
+    });
+  }
+
+  /**
+   * Records a fresh independent AOS verification pass over the materialized trimmed selection,
+   * re-aligning `tested_tree_sha256 === reviewed_selection_digest` with `provenance: 'aos_verified'`.
+   */
+  recordSelectionRetestVerdict(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      reviewedSelectionDigest: string;
+      passed: boolean;
+      verdicts: VerificationVerdict[];
+      summary: string;
+    },
+  ): { outbox: ProjectOutboxRecord } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      const cur = this.outbox.get(input.operationId);
+      if (!project || !cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision) {
+        throw new DesktopProjectError('REVISION_MISMATCH', 'Outbox revision changed before selection retest settled.', 409);
+      }
+      if (!cur.reviewed_selection_digest || cur.reviewed_selection_digest !== input.reviewedSelectionDigest) {
+        throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Retested digest does not match current reviewed selection.', 409);
+      }
+      const now = new Date().toISOString();
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        tested_tree_sha256: input.passed ? input.reviewedSelectionDigest : null,
+        evidence: {
+          result_id: `retest_${randomUUID().replace(/-/g, '')}`,
+          summary: input.summary.slice(0, 1000),
+          output_digest: input.reviewedSelectionDigest,
+          verified_tests_passed: input.passed,
+          verification_provenance: 'aos_verified',
+          tested_tree_sha256: input.passed ? input.reviewedSelectionDigest : null,
+          verification_verdicts: structuredClone(input.verdicts),
+          test_command: input.verdicts.map((v) => v.verifierId).join(', '),
+          reviewer_agent_id: cur.reviewer_agent_id ?? undefined,
+          review_verdict: input.passed && cur.reviewer_agent_id ? 'approved' : undefined,
+          reported_at: now,
+        },
+        last_error: input.passed ? null : input.summary.slice(0, 500),
+        updated_at: now,
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.persistNoLock();
+      try {
+        threadManager.appendMessage(
+          project.root_thread_id,
+          'assistant',
+          `[AOS SELECTION RETEST · ${updated.work_unit_id} · ${input.passed ? 'PASS' : 'FAIL'}] ${input.summary} (selection=${input.reviewedSelectionDigest.slice(0, 12)})`,
+        );
+      } catch { /* optional */ }
+      return { outbox: structuredClone(updated) };
+    });
+  }
+
+  /**
+   * Verifies every single-PR Draft publication gate and durably persists the publish idempotency
+   * intent BEFORE invoking the GitHub PR provider so crash/restart reconciliation recovers the
+   * exact same single PR without duplicates.
+   */
+  beginDraftPrPublishIntent(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      targetRepo: string;
+      targetBaseBranch: string;
+      receipt: DecisionReceipt | null | undefined;
+      trustedPublicKeysPem: readonly string[];
+      revokedSignerIds?: ReadonlySet<string>;
+      reviewerId?: string;
+    },
+  ): {
+    publishOpId: string;
+    publishBranch: string;
+    termsDigest: string;
+    reconcileExisting: boolean;
+    alreadyPublished: boolean;
+    outbox: ProjectOutboxRecord;
+  } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      const cur = this.outbox.get(input.operationId);
+      if (!project || !cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (project.status !== 'active') {
+        throw new DesktopProjectError('PROJECT_NOT_ACTIVE', 'Resume the project before publishing a Draft PR.', 409);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision) {
+        throw new DesktopProjectError(
+          'REVISION_MISMATCH',
+          `Assignment revision mismatch: expected ${cur.assignment_revision}, got ${input.expectedAssignmentRevision}.`,
+          409,
+        );
+      }
+      const effectiveReviewer = input.reviewerId?.trim() || cur.reviewer_agent_id || '';
+      if (!effectiveReviewer || effectiveReviewer === cur.assignee_agent_id) {
+        throw new DesktopProjectError('SELF_REVIEW_FORBIDDEN', 'A distinct reviewer is required before publishing a Draft PR.', 403);
+      }
+      if (!cur.reviewed_selection_digest) {
+        throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Bind and review exact hunk selection before publishing.', 409);
+      }
+      if (!hasAuthoritativeTestVerification(cur.evidence, cur.reviewed_selection_digest)) {
+        const code = cur.evidence?.verification_provenance === 'worker_reported' || cur.evidence?.verification_provenance === 'legacy_worker_reported'
+          ? 'VERIFICATION_REQUIRED'
+          : 'SELECTION_RETEST_REQUIRED';
+        throw new DesktopProjectError(
+          code,
+          code === 'VERIFICATION_REQUIRED'
+            ? 'Unverified worker_reported test claims cannot authorize Draft PR publication; run independent AOS verifiers first.'
+            : 'Selected hunks changed after the last test pass; retest the exact reviewed selection before publishing.',
+          409,
+        );
+      }
+
+      const termsDigest = computeDraftPrApprovalTermsDigest({
+        projectId,
+        operationId: cur.operation_id,
+        assignmentRevision: cur.assignment_revision,
+        reviewedSelectionDigest: cur.reviewed_selection_digest,
+        targetRepo: input.targetRepo,
+        targetBaseBranch: input.targetBaseBranch,
+      });
+
+      // Verify single-use Ed25519 DecisionReceipt against independently trusted signer keys!
+      if (!input.receipt || !input.trustedPublicKeysPem.length) {
+        throw new DesktopProjectError(
+          'INVALID_DECISION_RECEIPT',
+          'A cryptographically verified Ed25519 DecisionReceipt from a trusted signer is required to publish a Draft PR.',
+          403,
+        );
+      }
+      const sigRes = verifyDecisionReceiptEd25519(input.receipt, {
+        trustedPublicKeys: input.trustedPublicKeysPem,
+        expectedTermsDigest: termsDigest,
+      });
+      if (!sigRes.valid || input.receipt.payload.decision !== 'approved') {
+        throw new DesktopProjectError(
+          'INVALID_DECISION_RECEIPT',
+          sigRes.reason || 'DecisionReceipt signature or bound draft PR terms digest failed verification.',
+          403,
+        );
+      }
+      if (input.revokedSignerIds?.has(input.receipt.signer.id)) {
+        throw new DesktopProjectError('INVALID_DECISION_RECEIPT', `Signer "${input.receipt.signer.id}" is revoked.`, 403);
+      }
+
+      const deterministicSuffix = createHash('sha256')
+        .update(`${projectId}:${cur.operation_id}:rev${cur.assignment_revision}:${cur.reviewed_selection_digest}`)
+        .digest('hex')
+        .slice(0, 12);
+      const publishOpId = cur.workbench_publish_op_id || `pub_${deterministicSuffix}`;
+      const publishBranch = cur.worktree_branch || `agent-os/draft/${cur.work_unit_id}-${deterministicSuffix}`;
+
+      // If already published for this exact operation, return idempotently (zero duplicate PRs).
+      if (cur.pr_url && cur.pr_number) {
+        return {
+          publishOpId,
+          publishBranch,
+          termsDigest,
+          reconcileExisting: true,
+          alreadyPublished: true,
+          outbox: structuredClone(cur),
+        };
+      }
+
+      const receiptKey = `draft_pr:${input.receipt.payload_digest}`;
+      const isResumingSameIntent = Boolean(cur.workbench_publish_op_id && cur.workbench_publish_op_id === publishOpId);
+      if (this.consumedReceiptDigests.has(receiptKey) && !isResumingSameIntent) {
+        throw new DesktopProjectError('RECEIPT_REPLAY_REJECTED', 'DecisionReceipt has already been consumed.', 409);
+      }
+
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        workbench_publish_op_id: publishOpId,
+        reconciliation_required: true,
+        updated_at: new Date().toISOString(),
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.persistNoLock();
+
+      return {
+        publishOpId,
+        publishBranch,
+        termsDigest,
+        reconcileExisting: isResumingSameIntent,
+        alreadyPublished: false,
+        outbox: structuredClone(updated),
+      };
+    });
+  }
+
+  /**
+   * Finalizes Draft PR publication, links `pr_number`/`pr_url`, consumes the single-use
+   * `DecisionReceipt`, and persists the hash-bound Delivery Record v1.
+   */
+  completeDraftPrPublication(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      operationId: string;
+      expectedAssignmentRevision: number;
+      publishOpId: string;
+      receiptDigest: string;
+      prNumber: number;
+      prUrl: string;
+      baseSha: string;
+      prHeadSha: string | null;
+      selectedFiles: string[];
+      workerDisplayName?: string;
+      reviewerDisplayName?: string;
+      reviewerAccountId?: string;
+      linkedAuditBundleSha256?: string | null;
+      linkedAttestationDigest?: string | null;
+    },
+  ): { outbox: ProjectOutboxRecord; deliveryRecord: ProjectDeliveryRecord } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const project = this.projects.get(projectId);
+      const cur = this.outbox.get(input.operationId);
+      if (!project || !cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${input.operationId}" not found.`, 404);
+      }
+      if (cur.assignment_revision !== input.expectedAssignmentRevision) {
+        throw new DesktopProjectError('REVISION_MISMATCH', 'Outbox revision changed before publication completed.', 409);
+      }
+      if (!cur.reviewed_selection_digest || !cur.tested_tree_sha256 || cur.reviewed_selection_digest !== cur.tested_tree_sha256) {
+        throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Selection digest mismatch at publication completion.', 409);
+      }
+      const now = new Date().toISOString();
+      const deliveryRecord = buildDeliveryRecord({
+        created_at: now,
+        agreement: {
+          project_id: project.project_id,
+          task_id: cur.task_id,
+          operation_id: cur.operation_id,
+          assignment_revision: cur.assignment_revision,
+          input_digest: cur.task_input_digest || createHash('sha256').update(cur.instruction || cur.work_unit_id).digest('hex'),
+          acceptance_checks: [...cur.acceptance_checks],
+          allowed_scope: [...cur.target_paths],
+          owner_id: project.owner_id,
+          budget_ceiling_usd: cur.estimated_cost_usd,
+          expires_at: null,
+        },
+        actors: {
+          attempt_id: cur.attempt_id,
+          worker: {
+            account_id: 'desktop-local-profile',
+            agent_id: cur.assignee_agent_id,
+            model_id: cur.runtime_model || cur.provider_profile,
+            display_name: input.workerDisplayName || cur.assignee_agent_id,
+            runtime_profile: cur.runtime_model_revision || cur.provider_profile,
+          },
+          reviewer: cur.reviewer_agent_id
+            ? {
+                account_id: input.reviewerAccountId || project.owner_id,
+                agent_id: cur.reviewer_agent_id,
+                model_id: 'independent-reviewer',
+                display_name: input.reviewerDisplayName || cur.reviewer_agent_id,
+              }
+            : null,
+          execution_location: 'desktop_local',
+          decision_receipt_digests: [input.receiptDigest],
+        },
+        changes: {
+          base_sha: input.baseSha,
+          pr_head_sha: input.prHeadSha,
+          tested_tree_sha256: cur.tested_tree_sha256,
+          reviewed_selection_digest: cur.reviewed_selection_digest,
+          selected_files: [...input.selectedFiles],
+          pr_number: input.prNumber,
+          pr_url: input.prUrl,
+          pr_draft: true,
+          merged_sha: null,
+        },
+        checks: (cur.evidence?.verification_verdicts ?? []).map((v) => ({
+          check_id: v.verifierId,
+          name: v.summary,
+          provenance: cur.evidence?.verification_provenance ?? 'aos_verified',
+          runner_id: 'aos-task-verifiers-v1',
+          attempt_id: cur.attempt_id,
+          observed_at: v.executedAt,
+          verdict: v.passed ? 'passed' : 'failed',
+          evidence_digest: v.artifactSha256,
+        })),
+        cost_breakdown: {
+          confirmed_usd: cur.billing_mode === 'free_local' ? 0 : cur.estimated_cost_usd,
+          reserved_usd: 0,
+          estimated_usd: cur.estimated_cost_usd,
+          unresolved_usd: 0,
+          units: [
+            {
+              category: cur.billing_mode === 'metered_api' ? 'metered_api' : cur.billing_mode === 'included_plan' ? 'subscription_quota' : 'compute',
+              amount_usd: cur.billing_mode === 'free_local' ? 0 : cur.estimated_cost_usd,
+              freshness: cur.billing_mode === 'free_local' ? 'reported' : 'estimated',
+              unit_label: cur.billing_mode === 'free_local' ? 'Local isolated worktree ($0)' : cur.provider_profile,
+            },
+          ],
+        },
+        linked_audit_bundle_sha256: input.linkedAuditBundleSha256 ?? null,
+        linked_attestation_digest: input.linkedAttestationDigest ?? null,
+      });
+
+      this.consumedReceiptDigests.add(`draft_pr:${input.receiptDigest}`);
+      this.deliveryRecords.set(deliveryRecord.delivery_record_id, deliveryRecord);
+      const updated: ProjectOutboxRecord = {
+        ...cur,
+        status: 'completed',
+        workbench_publish_op_id: input.publishOpId,
+        pr_number: input.prNumber,
+        pr_url: input.prUrl,
+        delivery_record_id: deliveryRecord.delivery_record_id,
+        reconciliation_required: false,
+        evidence: cur.evidence
+          ? {
+              ...cur.evidence,
+              pr_url: input.prUrl,
+              pr_state: 'open',
+              review_verdict: 'approved',
+              reported_at: now,
+            }
+          : cur.evidence,
+        completed_at: now,
+        updated_at: now,
+      };
+      this.outbox.set(cur.operation_id, updated);
+      this.promoteReadyNoLock(project, now);
+      this.persistNoLock();
+      try {
+        threadManager.appendMessage(
+          project.root_thread_id,
+          'assistant',
+          `[DRAFT PR PUBLISHED · ${updated.work_unit_id}] Opened Draft PR #${input.prNumber} (${input.prUrl}) with Delivery Record ${deliveryRecord.delivery_record_id}.`,
+        );
+      } catch { /* optional */ }
+      return { outbox: structuredClone(updated), deliveryRecord: structuredClone(deliveryRecord) };
+    });
+  }
+
+  getDeliveryRecord(workspaceDir: string, projectId: string, operationId: string): ProjectDeliveryRecord | null {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const cur = this.outbox.get(operationId);
+      if (!cur || cur.project_id !== projectId || cur.lobby_id !== lobbyId || !cur.delivery_record_id) {
+        return null;
+      }
+      const rec = this.deliveryRecords.get(cur.delivery_record_id);
+      return rec ? structuredClone(rec) : null;
     });
   }
 }

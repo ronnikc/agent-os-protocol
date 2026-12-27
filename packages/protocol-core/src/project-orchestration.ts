@@ -854,3 +854,28 @@ export function describeHostedCodeUnitExecutors(
     capability_reason: op.local_only ? 'LOCAL_ONLY_LOCKED: Execute on Desktop local model only.' : null,
   };
 }
+
+/**
+ * Phase 48 / Sprint 48.0.3 — Canonical terms digest for human-authorized Draft PR publication
+ * bound to exact `(project_id, operation_id, assignment_revision, reviewed_selection_digest,
+ * target_repo, target_base_branch, action: 'publish_draft_pr')`.
+ */
+export function computeDraftPrApprovalTermsDigest(params: {
+  projectId: string;
+  operationId: string;
+  assignmentRevision: number;
+  reviewedSelectionDigest: string;
+  targetRepo: string;
+  targetBaseBranch: string;
+}): string {
+  const canonical = JSON.stringify({
+    action: 'publish_draft_pr',
+    assignment_revision: params.assignmentRevision,
+    operation_id: params.operationId,
+    project_id: params.projectId,
+    reviewed_selection_digest: params.reviewedSelectionDigest,
+    target_base_branch: params.targetBaseBranch,
+    target_repo: params.targetRepo,
+  });
+  return createHash('sha256').update(`agent-os-draft-pr-terms-v1:${canonical}`, 'utf8').digest('hex');
+}
