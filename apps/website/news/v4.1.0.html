@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.1.0: Live SwarmSessionRuntime, Turnkey x402 Chain Verifiers (TS/Go/Rust), Google A2A Gateway &amp; MCP v2025, Visual v4 Cockpit, Hosted Age of Jarls Deployer, OTel GenAI &amp; 120×120×22 Roster | Agent OS Protocol</title>
   <meta name="description" content="v4.1.0 turns Open Protocol v2.0 into live production runtime orchestration and turnkey cross-protocol interoperability: ships checkpoint-resumable…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.1.0.html">
@@ -166,41 +166,51 @@
       <span aria-current="page">v4.1.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.1.0</span>
-        <span class="p41-tag">Phase 30 — Live Governed Swarms, A2A/x402 Interop, Visual v4 Cockpit &amp; 120×120×22 Roster</span>
+        <span class="p41-tag">Phase 30</span>
         <time class="p41-tag" datetime="2026-12-13">December 13, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.1.0: Live SwarmSessionRuntime, Turnkey x402 Chain Verifiers (TS/Go/Rust), Google A2A Gateway &amp; MCP v2025, Visual v4 Cockpit, Hosted Age of Jarls Deployer, OTel GenAI &amp; 120×120×22 Roster</h1>
-      <p>v4.1.0 turns Open Protocol v2.0 into live production runtime orchestration and turnkey cross-protocol interoperability: ships checkpoint-resumable parallel-wave SwarmSessionRuntime (&lt; 1 ms Kill-Switch halts, wave forking &amp; signed SwarmRunBundles), turnkey on-chain ConcordiumNodeBuyerProofChainVerifier across TS/Go/Rust for x402-foundation/x402#4182, a bidirectional Google A2A Gateway (/.well-known/agent.json + AgentPassport v2) and MCP Streamable-HTTP 2025-03-26 sessions, Visual v4 Panel Cockpit routes + live hosted /apps/age-of-jarls/ v7.0.0, OpenTelemetry GenAI semantic conventions &amp; reproducible v4 benchmarks, full 4-language Open Protocol v2.0 golden-vector verification across TS/Go/Rust/Python, and the symmetrical 120-agent × 120-skill × 22-preset Game Studio Swarm Pack.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.1.0 turns Open Protocol v2.0 into live production runtime orchestration and turnkey cross-protocol interoperability: ships checkpoint-resumable parallel-wave SwarmSessionRuntime (&lt; 1 ms Kill-Switch halts, wave forking &amp; signed SwarmRunBundles), turnkey on-chain ConcordiumNodeBuyerProofChainVerifier across TS/Go/Rust for x402-foundation/x402#4182, a bidirectional Google A2A Gateway (/.well-known/agent.json + AgentPassport v2) and MCP Streamable-HTTP 2025-03-26 sessions, Visual v4 Panel Cockpit routes + live hosted /apps/age-of-jarls/ v7.0.0, OpenTelemetry GenAI semantic conventions &amp; reproducible v4 benchmarks, full 4-language Open Protocol v2.0 golden-vector verification across TS/Go/Rust/Python, and the symmetrical 120-agent × 120-skill × 22-preset Game Studio Swarm Pack.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.1.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.1.0</span><span class="p41-tag">Phase 30</span><span class="p41-tag">SwarmSessionRuntime</span><span class="p41-tag">Google A2A</span><span class="p41-tag">MCP 2025-03-26</span><span class="p41-tag">x402 Chain Verifier</span><span class="p41-tag">OTel GenAI</span><span class="p41-tag">120×120 Roster</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Cryptographic governance only wins when it is effortless to run live and interoperates with every external standard. v4.1.0 bridges Agent OS Protocol straight into Google A2A, MCP Streamable-HTTP 2025-03-26, OpenTelemetry GenAI, and live x402 Concordium ZKP chain verification across four languages—while giving desktop and browser users a turnkey visual v4 cockpit and 120 non-overlapping specialists.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.1.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.1.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Live SwarmSessionRuntime &amp; Real-Time Mission Control Engine (AO-30B)</h3>
             <p>Added checkpoint-resumable parallel-wave DAG execution with cycle/budget guards, per-node delegation attenuation, SSE telemetry events, time-travel forkFromWave(), sub-millisecond KillSwitchController halts (0.15 ms measured), and signed tamper-evident .agent-os-swarm-run.json bundles.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Turnkey x402 Buyer-Proof Chain Verifiers (TS, Go, Rust) &amp; Google A2A / MCP v2025 (AO-30A &amp; AO-30C)</h3>
             <p>Shipped SSRF-guarded ConcordiumNodeBuyerProofChainVerifier across TypeScript, Go, and Rust locked to x402-foundation/x402#4182 fixed challenge vectors, a bidirectional Google A2A /.well-known/agent.json gateway embedding AgentPassport v2 with fail-closed DecisionReceipt mutation gating, and MCP Streamable-HTTP 2025-03-26 Mcp-Session-Id session lifecycle.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Visual v4 Panel Cockpit, Hosted /apps/age-of-jarls/ &amp; 120×120×22 Game Studio Swarm Pack (AO-30D)</h3>
             <p>Wired loopback /api/ops/* routes for Red-Team Arena, NL-to-Policy Compiler, AgentPassport v2 Inspector, Autonomous RFQ Preview, and Live Swarm controls into apps/panel/js/v4-cockpit.js; expanded the catalog symmetrically to 120 agents × 120 skills × 22 team presets (0 violations, 100% SmartDispatch-120 precision); and hosted the hardened Age of Jarls Agent Deployer v7.0.0 live at /apps/age-of-jarls/.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">OpenTelemetry GenAI Conventions, Reproducible v4 Benchmarks &amp; 4-Language v2.0 Parity (AO-30E &amp; AO-30F)</h3>
             <p>Emitted official gen_ai.* + agent_os.governance.* OTLP/JSON spans with automatic API-key redaction and Prometheus governance counters, published reproducible v4 benchmarks (0.741 ms Ed25519 p95, 3.003 ms ML-DSA-65 verify p95, 1.058 ms SmartDispatch-120 p95), verified shared spec/v2/vectors/ golden artifacts across TypeScript, Go, Rust, and zero-dep Python, and added 3 runnable starter kits + single-command `agent-os demo`.</p>
           </article>

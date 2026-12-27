@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate &amp; 138×138×29 Roster | Agent OS Protocol</title>
   <meta name="description" content="v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.2.0.html">
@@ -166,41 +166,51 @@
       <span aria-current="page">v5.2.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.2.0</span>
-        <span class="p41-tag">Sprint 37.2.0 — Agent OS Forge: Local Tool-Call Harness, Live Hardware Profiler, Dataset Forge, uv Training Worker, SelfForge Gate, Forge Studio &amp; 138×138×29 Catalog</span>
+        <span class="p41-tag">Sprint 37.2.0</span>
         <time class="p41-tag" datetime="2026-12-19">December 19, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate &amp; 138×138×29 Roster</h1>
-      <p>v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.2.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.2.0</span><span class="p41-tag">Forge</span><span class="p41-tag">Local LLM</span><span class="p41-tag">Unsloth</span><span class="p41-tag">SelfForge</span><span class="p41-tag">Tool Harness</span><span class="p41-tag">Hardware Probe</span><span class="p41-tag">Security</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Local developers can inspect real hardware limits, qualify loopback models with fail-closed tool calling before granting worktree access, compile redacted and lineage-tracked datasets without leaving Node, train LoRA/QLoRA SFT adapters or export notebooks under explicit data rights, and gate model promotions on verified held-out regressions and signed receipts.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.2.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.2.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Upgrade Steps &amp; Breaking Changes (#675)</h3>
             <p>SelfForge promotion, rollback, and baseline re-freeze require a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or _FILE). Forge API requests are pinned to the Panel’s active workspace (400 FORGE_WORKSPACE_PINNED). Compiled and captured rows require explicit dataset permit plus data-bound grants naming the dataset digest and eligible sources. Enabling background capture requires a background-capture grant (403 FORGE_CAPTURE_GRANT_REQUIRED). Remote/training agent-os forge commands route through the running Panel (--panel / AGENT_OS_PANEL_URL), and qualify-model requires --base-url and --model.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Live Hardware Probe, Hardened Tool-Call Harness &amp; Qualification (#672, #675)</h3>
             <p>detectHardwareProfileLive() probes Linux amdgpu/ROCm/Vulkan/NVIDIA, Windows CIM/WDDM/HIP, and macOS system_profiler without throwing, labelling budgets measured or estimated and enforcing the IQ4_XS/Q4_K_M/Q8_0/BF16 quant allowlist. Local tool calls enforce loopback-only HTTP (redirects refused), backend-native constrained decoding, a linear fail-closed multi-dialect parser, strict JSON-Schema validation, live isToolAllowed checks, bounded repair, and a live 20-task qualification benchmark stored as digest-verified qr_… records.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Dataset Forge, Opt-In Background Capture, uv Training Worker &amp; SelfForge Gate (#673, #675)</h3>
             <p>@agent-os/forge compiles repositories, git history, and documents into SFT/DPO/GRPO datasets with .agent-os-forgeignore, secret redaction, dedup, held-out exclusion, and private lineage manifests under gitignored &lt;workspace&gt;/.agent-os/forge/. Capture is off by default and accepts sandbox undo/re-apply DPO pairs, verified diffs (including post-merge hook), memory entries, and approved skills. Training runs LoRA/QLoRA SFT through packages/forge/worker/forge_worker.py in a pinned uv environment with license checks (blocking AGPL-3.0 and unsloth-zoo). Server-side SelfForge evaluation stores ev_… reports and binds promotion, rollback, and re-freeze to trusted-signer DecisionReceipts (agent-os-forge-selfforge-terms/v2) with replay and stateSeq conflict checks.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Security, Forge Studio UI, 138×138×29 Catalog &amp; Honest Limitations (#674, #675)</h3>
             <p>All /api/forge/* routes (including downloads and SSE) enforce the loopback Host/Origin guard, refuse hosted surfaces, and reject client-supplied evaluation reports/digests. Expands the catalog to 138 agents × 138 skills × 29 presets (local-llm-self-forge-lab). Known limitations: real-GPU evidence runs (Radeon 8060S Win/Linux, CUDA, MLX) are still outstanding; the local worker trains LoRA/QLoRA SFT only (DPO/GRPO available as notebook recipes; ROCm training on Windows unsupported); evaluation endpoints are operator-attested; retried-task/verifier capture producers and additional tuning/server start-stop controls remain tracked follow-ups.</p>
           </article>

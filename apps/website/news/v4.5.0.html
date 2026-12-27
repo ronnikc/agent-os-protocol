@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.5.0: Seamless Concordium Agent Wallets, WalletConnect CAIP-397, 1-Click Multi-Wallet &amp; Personal Agent Launcher (/launch/) | Agent OS Protocol</title>
   <meta name="description" content="v4.5.0 makes sovereign agent wallets effortless across Concordium, Ethereum/Base, and Solana: ships bidirectional WalletConnect CAIP-397 (CLI Wallet…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.5.0.html">
@@ -165,41 +165,51 @@
       <span aria-current="page">v4.5.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.5.0</span>
-        <span class="p41-tag">Seamless Concordium Agent Wallets, WalletConnect CAIP-397 (CWP), 1-Click Multi-Wallet, Hosted /panel/ Parity &amp; Personal Agent Launcher (/launch/)</span>
+        <span class="p41-tag">Seamless Concordium Agent Wallets…</span>
         <time class="p41-tag" datetime="2026-12-14">December 14, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.5.0: Seamless Concordium Agent Wallets, WalletConnect CAIP-397, 1-Click Multi-Wallet &amp; Personal Agent Launcher (/launch/)</h1>
-      <p>v4.5.0 makes sovereign agent wallets effortless across Concordium, Ethereum/Base, and Solana: ships bidirectional WalletConnect CAIP-397 (CLI Wallet Protocol) support (both as a governed consumer of wallet-walletconnect / 700+ wallets and as the wallet-agent-os provider + non-custodial agent-os wallet mcp server), 1-click multi-wallet linking anchored to a single Concordium Human ID, an instant &lt; 80 ms hosted /panel/ upgrade with multi-wallet parity, Solana fizzl-limits v2 Merkle seller allowlists (up to 65,536 sellers), and the zero-terminal Personal Agent Launcher at /launch/ with a complete 5-tool e-commerce chain and 1-file zero-npm Node 22+ runner download.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.5.0 makes sovereign agent wallets effortless across Concordium, Ethereum/Base, and Solana: ships bidirectional WalletConnect CAIP-397 (CLI Wallet Protocol) support (both as a governed consumer of wallet-walletconnect / 700+ wallets and as the wallet-agent-os provider + non-custodial agent-os wallet mcp server), 1-click multi-wallet linking anchored to a single Concordium Human ID, an instant &lt; 80 ms hosted /panel/ upgrade with multi-wallet parity, Solana fizzl-limits v2 Merkle seller allowlists (up to 65,536 sellers), and the zero-terminal Personal Agent Launcher at /launch/ with a complete 5-tool e-commerce chain and 1-file zero-npm Node 22+ runner download.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.5.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.5.0</span><span class="p41-tag">Concordium</span><span class="p41-tag">WalletConnect</span><span class="p41-tag">CAIP-397</span><span class="p41-tag">Multi-Wallet</span><span class="p41-tag">Agent Launcher</span><span class="p41-tag">x402</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Giving an AI agent wallet access should never require pasting raw private keys into prompts or wrestling with CLI ceremonies. With v4.5.0, any Concordium ID &amp; Wallet holder can attach ETH/Base and Solana wallets in 1 click, mint a locked Concordium Agent ID (DID) with plain-English spending caps and 5-minute async human approval, and launch a real web-searching, checkout-capable personal agent in 60 seconds.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.5.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.5.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Bidirectional WalletConnect CAIP-397 (wallet-agent-os &amp; wallet-walletconnect)</h3>
             <p>Implements zero-dependency CAIP-397 (CWP) discovery, exit codes 0..6, AgentWalletSessionStore with mandatory agentDid isolation and 2-tier spend governance, governed CWP x402 signing across 700+ WalletConnect wallets, the wallet-agent-os CLI provider binary, and the non-custodial AgentWalletMcpServer (agent-os wallet mcp).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">1-Click Multi-Wallet Linking (Concordium + ETH/Base + Solana) &amp; Panel Tab 5</h3>
             <p>Links multiple Ethereum/Base and Solana wallets to one Concordium Human ID via browser injection, WalletConnect QR, or CAIP-397 CLI, with plain-English human-decimal caps, atomic multi-rail Agent Locks, 1-click Drain All Rails, and live Tab 5 inside the Panel.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Zero-Terminal Personal Agent Launcher (/launch/) &amp; 5-Tool E-Commerce Chain</h3>
             <p>New strict-CSP launcher at agent-os-protocol.com/launch/ combining web_search, SSRF-guarded inspect_storefront (JSON-LD + HTTP 402/x402), fail-closed browser_checkout with Human Takeover, governed_pay (CAIP-397 + 5-min async human approval enforcing CHAT_NOTIFICATION_CANNOT_SIGN), and policy-gated external MCP commerce connectors — with live WebCrypto rehearsal and secret-free 1-file zero-npm .mjs runner download.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Hosted Lobby /panel/ 76 ms Speed Upgrade &amp; fizzl-limits v2 Merkle Policies</h3>
             <p>Eliminated the hosted /panel/ load hang via 12-way parallel catalog reads, gzip compression, and a 36 KB (?summary=1) 124-agent catalog with guest public-lobby reads and multi-wallet parity, plus zero-dependency Solana fizzl-limits v2 198-byte Merkle seller allowlist decoding and proof encoding.</p>
           </article>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v3.5.0: Policy Impact Simulation, Dynamic 100-Agent Team Composer, Native CI/CD SARIF &amp; 4-Language v1.1 Parity (npm, PyPI, crates.io &amp; Go) | Agent OS Protocol</title>
   <meta name="description" content="v3.5.0 turns the 100×100 Century Roster and Open Protocol v1.1 into an end-to-end production governance stack: an offline Policy-as-Code Impact Simulator…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v3.5.0.html">
@@ -165,7 +165,7 @@
       <span aria-current="page">v3.5.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v3.5.0</span>
         <span class="p41-tag">Phase 25</span>
@@ -173,37 +173,48 @@
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v3.5.0: Policy Impact Simulation, Dynamic 100-Agent Team Composer, Native CI/CD SARIF &amp; 4-Language v1.1 Parity (npm, PyPI, crates.io &amp; Go)</h1>
-      <p>v3.5.0 turns the 100×100 Century Roster and Open Protocol v1.1 into an end-to-end production governance stack: an offline Policy-as-Code Impact Simulator &amp; Risk-Tiered Approval Router (agent-os policy simulate|route), a Dynamic Team Composer assembling 2–6 specialist Maker-Checker DAGs in under 3 ms p95 (agent-os compose), native OASIS SARIF 2.1.0 &amp; JUnit XML across 4 audit CLIs plus a composite GitHub Action and dry-run-first agent-os connect IDE wiring, full 4-language Open Protocol v1.1 + DelegationChain parity with live crates.io (agent-os-protocol-bridge) and Go module publishing, safe agent-os doctor --fix &amp; digest-preserving memory compaction, and interactive 3-tab zero-wallet /try/ Playground v2.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v3.5.0 turns the 100×100 Century Roster and Open Protocol v1.1 into an end-to-end production governance stack: an offline Policy-as-Code Impact Simulator &amp; Risk-Tiered Approval Router (agent-os policy simulate|route), a Dynamic Team Composer assembling 2–6 specialist Maker-Checker DAGs in under 3 ms p95 (agent-os compose), native OASIS SARIF 2.1.0 &amp; JUnit XML across 4 audit CLIs plus a composite GitHub Action and dry-run-first agent-os connect IDE wiring, full 4-language Open Protocol v1.1 + DelegationChain parity with live crates.io (agent-os-protocol-bridge) and Go module publishing, safe agent-os doctor --fix &amp; digest-preserving memory compaction, and interactive 3-tab zero-wallet /try/ Playground v2.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v3.5.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v3.5.0</span><span class="p41-tag">Policy Simulator</span><span class="p41-tag">Team Composer</span><span class="p41-tag">SARIF 2.1.0</span><span class="p41-tag">crates.io</span><span class="p41-tag">Open Protocol v1.1</span><span class="p41-tag">Self-Healing Ops</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Teams adopting autonomous multi-agent workflows need to know what a stricter policy will block before deploying it, assemble specialist squads without hand-wiring 100 agent slugs, see security findings inline on GitHub PR diffs, and verify Open Protocol v1.1 receipts and delegation chains in any language. v3.5.0 closes all four gaps deterministically offline — while keeping human DecisionReceipts non-bypassable, core Concordium escrow zero-contract (pll-ready-no-custom-contract), and all four language ecosystems (TypeScript, Python, Go, Rust) byte-identically verified.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v3.5.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v3.5.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Offline Policy-as-Code Impact Simulator &amp; Risk-Tiered Approval Router</h3>
             <p>Added agent-os policy simulate|route and Panel POST /api/ops/policy/simulate to replay historical execution traces and adversarial attack fixtures against draft policies before rollout. Emits canonical simulationSha256 reports with newlyBlocked, newlyAllowed, spend deltas, and fail-closed guards blocking any security regression (POLICY_SIMULATION_WEAKENS_SECURITY) or human-receipt bypass attempt (POLICY_CANNOT_BYPASS_HUMAN_RECEIPT), alongside declarative M-of-N/Passkey approval routing (APPROVAL_ROUTE_UNMATCHED).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Dynamic Team Composer &amp; Governed DAG Orchestrator (&lt; 3 ms p95)</h3>
             <p>Added composeTeamPlan() and agent-os compose &quot;&lt;goal&gt;&quot; (plus a live Compose Team modal in the Panel Agents tab) to decompose multi-domain goals across all 100 specialists, select 2–6 non-overlapping builders, automatically pair high/critical goals with an independent auditing Maker-Checker reviewer (COMPOSER_MISSING_REVIEWER), slice attenuated DelegationChain scopes and USD/microCCD budgets (COMPOSER_BUDGET_OVERFLOW), and verify DAG acyclicity via Kahn topological sort (COMPOSER_DAG_CYCLE_DETECTED).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Native OASIS SARIF 2.1.0, Reusable GitHub Action &amp; Zero-Config IDE Connect</h3>
             <p>Wired --format sarif|junit|json across agent-os audit code, agent-os concordium contract audit, agent-os audit attacks, and agent-os roster audit with POSIX URIs and automatic secret redaction. Shipped the drop-in composite GitHub Action (actions/agent-os-gate/action.yml) for GitHub Code Scanning PR annotations and dry-run-first agent-os connect &lt;claude|codex|cursor|vscode|mcp&gt; with timestamped backups, lossless --restore, and fail-closed CONNECT_SECRET_EXPOSURE_BLOCKED.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Full 4-Language Open Protocol v1.1 + DelegationChain Parity (npm, PyPI, crates.io &amp; Go)</h3>
             <p>Upgraded Go (sdks/go/agentosbridge), Rust (agent-os-protocol-bridge), and Python (agent-os-bridge) to 100% parity with TypeScript across all 6 spec/v1.1/ golden vectors (VoP CLOSE_MATCH, oauth-wag+jwt workload identity, fail-closed Hybrid PQ PQ_VERIFIER_UNAVAILABLE) and hierarchical DelegationChain attenuation, depth caps, and cascading revocation — with live crates.io publishing for agent-os-protocol-bridge and Go sub-module tag support (sdks/go/agentosbridge/v3.5.0).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">05 · Highlight</span>
             <h3 class="p38-h3">Safe Self-Healing Ops, Digest-Preserving Memory Compaction &amp; /try/ Playground v2</h3>
             <p>Added dry-run-first agent-os doctor --fix (hard-blocking mutations to vaults, .env, mandates, receipts, or audit bundles via DOCTOR_FIX_FORBIDDEN_TARGET), digest-preserving agent-os memory compact archiving aged traces to gzipped JSONL without breaking SHA-256 chains (COMPACT_CHAIN_BREAK_PREVENTED), a Panel System Health strip, and a 3-tab zero-wallet /try/ Playground v2 featuring pure-browser 100-Agent Team Composition, Concordium CCD-SC-001..008 auditing, and Policy Impact Simulation.</p>
           </article>

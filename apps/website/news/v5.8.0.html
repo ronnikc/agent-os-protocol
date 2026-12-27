@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion &amp; CLI Security Fix | Agent OS Protocol</title>
   <meta name="description" content="v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725, #727): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.8.0.html">
@@ -166,41 +166,52 @@
       <span aria-current="page">v5.8.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.8.0</span>
-        <span class="p41-tag">Sprints 37.6.0–37.6.11 — Local Learning, Owner-Created Services &amp; Companion Hardening (Exact Qwen Pins, No-JSON Job Builder, Offline QR &amp; CLI Security Fix)</span>
+        <span class="p41-tag">Sprints 37.6.0–37.6.11</span>
         <time class="p41-tag" datetime="2026-12-21">December 21, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion &amp; CLI Security Fix</h1>
-      <p>v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725, #727): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation. Per #727, all W01–W13 checks are deferred to the owner AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after v6.0.0 publication (no passing result or hardware certification claimed yet); physical multi-GPU matrix runs remain open.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725, #727): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation.</p>
+      <p class="p41-release-lead-sub">Per #727, all W01–W13 checks are deferred to the owner AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after v6.0.0 publication (no passing result or hardware certification claimed yet); physical multi-GPU matrix runs remain open.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.8.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.8.0</span><span class="p41-tag">Local Learning</span><span class="p41-tag">Forge</span><span class="p41-tag">Declarative Jobs</span><span class="p41-tag">QR Companion</span><span class="p41-tag">Security Fix</span><span class="p41-tag">Qwen</span><span class="p41-tag">Phase 37</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Hardening local learning provenance, giving owners a zero-JSON path to author and test reusable job definitions, locking down companion revocation and CLI process spawning, and keeping every hardware and escrow boundary explicitly scoped ensures v5.8.0 is verifiable before v5.9.0 two-device commercial execution and v6.0.0 launch.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.8.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.8.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Verified Local Models, Learning Decisions &amp; Trainer Packages (#713–#717, #725)</h3>
             <p>Ships exact Apache-2.0 Qwen 1.5B and 7B LFS pins with streamed checksum verification, SQLite learning_lessons preserving verification boundaries after dismissal/withdrawal, separate pending/committed capture-dedup.json, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() with CAS agent bindings, and a SQLite-serialized opt-in ForgeLearningSchedulerStore (default mode: off) with owner-paired mutations and grant-loss interruption.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">No-JSON Owner-Created Declarative v2.0 Services (#718, #719, #725)</h3>
             <p>Introduces declarative-job-definitions.ts with bounded integer-minor-unit rule evaluation, workspace-isolated immutable revisions, and JobDefinitionEditor.tsx wired end-to-end through the shared tool-free adapter for validation, trials, delegation, and private services while leaving v1.0 contracts unchanged. Balanced 4-family trial matrices enforce 12 unique tasks, 3 repetitions, and 2 candidates per family.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Offline Byte-Mode QR Companion, Hardware Matrix &amp; Stop Timing (#721–#725)</h3>
             <p>Replaces the QR placeholder with offline byte-mode QR encoding (companion-qr.ts), adds manager and self revocation, disconnect/reconnect refusal, and 409 completed-decision replay guards, enforces independent completion proof in hardware-matrix.ts, and records stop timing on the real controller (pending_unknown until observed) alongside warm-up vs measured 200-iteration Take Over statistics.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Security Fixes &amp; Honest Scope Boundaries (#720, #721, #725)</h3>
             <p>Replaces interpolated execSync probes in claude-cli.ts, codex-cli.ts, and gemini-cli.ts with argument-array cli-probe.ts across all platforms (#720), fixes the Windows oversized Spend Control POST 413 handling (#725), stabilizes Watercooler restart tests on Windows (#721), records the post-v6.0.0 W01–W13 deferral (#727), and keeps physical multi-GPU runs, live escrow, W14, and Draft #647 scoped separately.</p>
           </article>

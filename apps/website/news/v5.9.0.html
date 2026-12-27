@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal &amp; Workspace-Derived PQ Provenance | Agent OS Protocol</title>
   <meta name="description" content="v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.9.0.html">
@@ -166,41 +166,52 @@
       <span aria-current="page">v5.9.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.9.0</span>
-        <span class="p41-tag">Sprints 37.7.0–37.7.6 — Cross-Device Private Access, Tested-Revision Listings, Escrow Recovery &amp; Model Provenance (Scoped Invitations, PayOnce Ledger, Strict Disputes &amp; PQ Withdrawal)</span>
+        <span class="p41-tag">Sprints 37.7.0–37.7.6</span>
         <time class="p41-tag" datetime="2026-12-21">December 21, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal &amp; Workspace-Derived PQ Provenance</h1>
-      <p>v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh(). Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727).</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh().</p>
+      <p class="p41-release-lead-sub">Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727).</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.9.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.9.0</span><span class="p41-tag">Private Access</span><span class="p41-tag">Seller Studio</span><span class="p41-tag">PayOnce</span><span class="p41-tag">Escrow Recovery</span><span class="p41-tag">Model Provenance</span><span class="p41-tag">ML-DSA-65</span><span class="p41-tag">Phase 37</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Connecting private cross-device job sharing, tested-revision merchant listings, crash-safe PayOnce capacity accounting, disjoint recovery observations, and withdrawable post-quantum model provenance brings Agent OS Protocol to the doorstep of v6.0.0 with every boundary and open gate explicitly stated.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.9.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.9.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Private Second-Machine Access &amp; Tested-Revision Listings (#733, #734, #740)</h3>
             <p>Ships scoped caller invitations with browser exchange, proxy origin/audience checks, tenant isolation, quota bounds, and descendant revocation. Seller Studio derives public schemas from active linked jobs, guards stale quotes before charge, protects retired listings, and executes once through the pinned service and comparator.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Unified Spend Control Parity &amp; Pre-Charge PayOnce Ledger (#735, #736, #740)</h3>
             <p>Adds evaluateUnifiedBuyerAuthority() across Launch, CLI, and MCP alongside non-resurrecting config restore and the Wallet/Provider/Chain/Asset Support Matrix. PaidServiceBindingLedger enforces cross-connection SQLite WAL pre-charge binding, exact BigInt atomic caps across UTC midnight rollover, zero-cap refusal, and corrupt-store preservation.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Evidence-Based Disputes &amp; Escrow Recovery Journal (#737, #738, #740)</h3>
             <p>Upgrades LaborMarket.tsx with accessible server-backed simulated actions, commitment-author binding, placeholder digest refusal, strict duplicate/wrong-terms arbitration rejection, and separate uncertainty vs delivery reconciliation displays backed by lm_observation_journal, #3848/#4774 recovery guards, Hedera node-specific absence checks, and Concordium PLL rail validation.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Workspace-Derived PQ Provenance &amp; Moderation Freshness (#739, #740)</h3>
             <p>Adds deriveWorkspaceModelProvenanceSummary() with opaque pubref_&lt;hex&gt; identifiers and exact denominators, destination-bound publish receipts, history-preserving withdrawal with cache-version invalidation, and PublisherModerationStore.assertPublisherClaimFresh() blocking suspended publishers and stale cached claims.</p>
           </article>

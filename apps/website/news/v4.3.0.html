@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.3.0: Offline CycloneDX 1.6 CBOM Scanner (agent-os cbom), Read-Only CBOM MCP Server &amp; 122×122×23 PQC Transition Roster | Agent OS Protocol</title>
   <meta name="description" content="v4.3.0 completes the full post-quantum migration lifecycle—from discovery to implementation: ships a clean-room, zero-dependency, offline read-only…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.3.0.html">
@@ -167,41 +167,51 @@
       <span aria-current="page">v4.3.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.3.0</span>
-        <span class="p41-tag">Offline CycloneDX 1.6 CBOM Scanner, Read-Only CBOM MCP Server &amp; 122×122×23 PQC Transition Pack</span>
+        <span class="p41-tag">Offline CycloneDX 1.6 CBOM Scanner…</span>
         <time class="p41-tag" datetime="2026-12-14">December 14, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.3.0: Offline CycloneDX 1.6 CBOM Scanner (agent-os cbom), Read-Only CBOM MCP Server &amp; 122×122×23 PQC Transition Roster</h1>
-      <p>v4.3.0 completes the full post-quantum migration lifecycle—from discovery to implementation: ships a clean-room, zero-dependency, offline read-only CycloneDX 1.6 CBOM &amp; quantum-risk scanner inside @agent-os-protocol/pq-crypto (agent-os cbom --json|--sarif|--mcp) with explicit skipped-file coverage accounting and zero private-key leakage, a read-only CbomMcpServer with fail-closed path confinement, and expands the specialist catalog symmetrically to 122 agents × 122 skills × 23 curated team presets with Crypto Asset Discovery &amp; CBOM Auditor, PQC PKI &amp; TLS Migration Architect, and the PQC Transition &amp; CBOM Squad preset.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.3.0 completes the full post-quantum migration lifecycle—from discovery to implementation: ships a clean-room, zero-dependency, offline read-only CycloneDX 1.6 CBOM &amp; quantum-risk scanner inside @agent-os-protocol/pq-crypto (agent-os cbom --json|--sarif|--mcp) with explicit skipped-file coverage accounting and zero private-key leakage, a read-only CbomMcpServer with fail-closed path confinement, and expands the specialist catalog symmetrically to 122 agents × 122 skills × 23 curated team presets with Crypto Asset Discovery &amp; CBOM Auditor, PQC PKI &amp; TLS Migration Architect, and the PQC Transition &amp; CBOM Squad preset.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.3.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.3.0</span><span class="p41-tag">CBOM</span><span class="p41-tag">CycloneDX 1.6</span><span class="p41-tag">PQC</span><span class="p41-tag">CADI</span><span class="p41-tag">MCP</span><span class="p41-tag">ML-KEM-768</span><span class="p41-tag">ML-DSA-65</span><span class="p41-tag">122×122 Roster</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Enterprises cannot safely migrate to NIST FIPS-203/204/205 until they first inventory every RSA, ECDSA/ECDHE, SHA-1/MD5, and legacy TLS asset across code, IaC, certificates, and manifests. v4.3.0 pairs Agent OS Protocol’s Always-Hybrid PQC implementation with offline CycloneDX 1.6 CBOM discovery and AI-native MCP scanning.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.3.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.3.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Offline CycloneDX 1.6 CBOM Scanner &amp; SARIF 2.1.0 Exporter (agent-os cbom)</h3>
             <p>Added scanWorkspaceForCbom() and renderCbomSarif() in @agent-os-protocol/pq-crypto scanning code, Terraform/YAML/nginx/SSH configs, X.509/PEM materials, and manifests offline to emit CycloneDX 1.6 cryptographic-asset components, 0–100 HNDL quantum readiness scores, deterministic cbomSha256 digests, explicit skippedFiles coverage accounting, and zero private-key output.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Read-Only CBOM MCP Server for AI Coding Agents (CbomMcpServer)</h3>
             <p>Shipped node bin/agent-os.mjs cbom --mcp exposing JSON-RPC 2.0 tools (cbom_scan_workspace, cbom_summarize_quantum_risk) confined strictly to the pinned workspace root (failing closed with CBOM_PATH_TRAVERSAL_BLOCKED on symlink or parent-directory escapes).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Symmetrical 122 × 122 × 23 PQC Transition Roster Expansion</h3>
             <p>Added crypto-asset-discovery-auditor, pqc-pki-and-tls-migration-architect, cbom-discovery-and-quantum-risk-inventory, pqc-tls-pki-and-crypto-agility-migration, and the pqc-transition-and-cbom-squad preset—verified at 0 violations, 0.2083 max overlap, 0 drift, and 100.0% SmartDispatch-122 top-1/top-3 precision.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Open Protocol v2.0 OG Social Card &amp; Full README / Docs Refresh</h3>
             <p>Updated the 1200×630 Open Graph social card and news metadata to Open Protocol v2.0, refreshed README runtime adapter / ACP / MCP proxy / BYOA / Gemini 4 / local LLM tables, and added permanent CI version-parity guards.</p>
           </article>

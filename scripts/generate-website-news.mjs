@@ -71,12 +71,49 @@ function formatRfc822(isoDate) {
   return dt.toUTCString();
 }
 
+function shortPhaseBadge(phase) {
+  const clean = String(phase || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Release';
+  if (clean.length <= 44) return clean;
+  const emDash = clean.indexOf(' — ');
+  if (emDash > 0 && emDash <= 44) return clean.slice(0, emDash).trim();
+  const phaseMatch = clean.match(/^Phase\s+\d+(?:\.\d+)?/i);
+  if (phaseMatch) return phaseMatch[0];
+  return truncateMeta(clean, 40);
+}
+
+function renderSummaryParagraphs(summary) {
+  const clean = String(summary || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= 440) {
+    return `<p class="p41-release-lead">${escHtml(clean)}</p>`;
+  }
+  const sentences = clean.split(/(?<=[.!?])\s+(?=[A-Z0-9])/);
+  if (sentences.length <= 1) {
+    return `<p class="p41-release-lead">${escHtml(clean)}</p>`;
+  }
+  const leadParts = [];
+  let leadLen = 0;
+  let splitIdx = 0;
+  for (let i = 0; i < sentences.length; i += 1) {
+    leadParts.push(sentences[i]);
+    leadLen += sentences[i].length;
+    splitIdx = i + 1;
+    if (leadLen >= 220 || i >= 1) break;
+  }
+  const restText = sentences.slice(splitIdx).join(' ').trim();
+  if (!restText) {
+    return `<p class="p41-release-lead">${escHtml(clean)}</p>`;
+  }
+  return `<p class="p41-release-lead">${escHtml(leadParts.join(' '))}</p>\n      <p class="p41-release-lead-sub">${escHtml(restText)}</p>`;
+}
+
 function estimateReadMinutes(post) {
   const text = [
     post.headline,
     post.summary,
     post.whyItMatters,
     ...post.highlights.map((h) => `${h.title} ${h.body}`),
+    ...(Array.isArray(post.disclosures) ? post.disclosures.map((d) => `${d.label} ${d.text}`) : []),
   ].join(' ');
   const words = text.trim().split(/\s+/).length;
   return Math.max(2, Math.ceil(words / 180));
@@ -221,7 +258,7 @@ function renderNewsIndex(posts) {
           <div class="p41-meta-row">
             ${p.tags.slice(0, 3).map((t) => `<span class="p41-tag">${escHtml(t)}</span>`).join('')}
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/${escHtml(p.slug)}.html">Read release notes →</a>
           </div>
         </article>`;
@@ -305,7 +342,7 @@ ${renderHeader(true)}
       </div>
     </section>
 
-    <section class="p41-card p41-section-gap" aria-labelledby="featured-release-title">
+    <section class="p41-card p41-release-featured p41-section-gap" aria-labelledby="featured-release-title">
       <div class="p41-meta-row">
         <span class="p41-tag mint">Latest · v${escHtml(featured.version)}</span>
         <time class="p41-tag" datetime="${escHtml(featured.date)}">${escHtml(formatHumanDate(featured.date))}</time>
@@ -411,19 +448,58 @@ function renderPostPage(post, idx, allPosts) {
 
   const highlightsHtml = post.highlights
     .map(
-      (h) => `          <article class="p41-card">
+      (h, hIdx) => `          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">${String(hIdx + 1).padStart(2, '0')} · Highlight</span>
             <h3 class="p38-h3">${escHtml(h.title)}</h3>
             <p>${escHtml(h.body)}</p>
           </article>`,
     )
     .join('\n');
 
+  const videoSectionHtml = post.video
+    ? `
+    <section class="p41-card p41-release-video-card p41-section-gap" aria-labelledby="release-video-title">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">${escHtml(post.video.badge || '45s Walkthrough')}</span>
+        <span class="p41-tag">${escHtml(post.video.meta || '1080p · Captions Included')}</span>
+      </div>
+      <h2 id="release-video-title" class="p38-h2">${escHtml(post.video.title)}</h2>
+      <p class="p38-muted">${escHtml(post.video.caption)}</p>
+      <video
+        class="p41-release-video-player"
+        controls
+        playsinline
+        preload="none"
+        width="1920"
+        height="1080"
+        poster="${escHtml(post.video.poster)}"
+        aria-label="${escHtml(post.video.title)}"
+      >
+        <source src="${escHtml(post.video.src)}" type="video/mp4">
+        ${post.video.vtt ? `<track kind="captions" srclang="en" label="English" src="${escHtml(post.video.vtt)}">` : ''}
+      </video>
+    </section>
+`
+    : '';
+
+  const disclosuresHtml =
+    Array.isArray(post.disclosures) && post.disclosures.length > 0
+      ? `
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+${post.disclosures.map((d) => `        <li><strong>${escHtml(d.label)}:</strong> ${escHtml(d.text)}</li>`).join('\n')}
+      </ul>
+    </section>
+`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>${escHtml(post.headline)} | Agent OS Protocol</title>
   <meta name="description" content="${escHtml(metaDesc)}">
   <link rel="canonical" href="${canonicalUrl}">
@@ -477,32 +553,38 @@ ${renderHeader(false)}
       <span aria-current="page">v${escHtml(post.version)}</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v${escHtml(post.version)}</span>
-        <span class="p41-tag">${escHtml(post.phase)}</span>
+        <span class="p41-tag">${escHtml(shortPhaseBadge(post.phase))}</span>
         <time class="p41-tag" datetime="${escHtml(post.date)}">${escHtml(formatHumanDate(post.date))}</time>
         <span class="p41-tag">${readMins} min read</span>
       </div>
       <h1 class="p38-h1">${escHtml(post.headline)}</h1>
-      <p>${escHtml(post.summary)}</p>
-      <div class="p41-meta-row">
+      ${renderSummaryParagraphs(post.summary)}
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">${idx === 0 ? `Download v${escHtml(post.version)} Desktop →` : 'Download Latest Desktop →'}</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="${ghReleaseUrl}" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        ${post.version === '7.0.0' ? '<a href="/proof-pack/" class="p41-btn-secondary">Public Proof Pack</a>' : ''}
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         ${post.tags.map((t) => `<span class="p41-tag">${escHtml(t)}</span>`).join('')}
       </div>
     </article>
-
-    <section class="p41-card p41-section-gap">
+${videoSectionHtml}
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>${escHtml(post.whyItMatters)}</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v${escHtml(post.version)}</h2>
-      <div class="p41-grid">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v${escHtml(post.version)}</h2>
+      <div class="p41-release-highlights">
 ${highlightsHtml}
       </div>
     </section>
-
+${disclosuresHtml}
     <section class="p41-card p41-section-gap">
       <h2 class="p38-h2">Verify &amp; Explore</h2>
       <p>Every capability in <strong>v${escHtml(post.version)}</strong> is backed by automated deterministic verification gates:</p>

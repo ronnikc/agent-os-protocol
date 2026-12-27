@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher &amp; MCP Gateway, 135×135×28 Roster &amp; Fizzl FZTI v4 Mainnet PQ Replay | Agent OS Protocol</title>
   <meta name="description" content="v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.1.0.html">
@@ -167,41 +167,51 @@
       <span aria-current="page">v5.1.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.1.0</span>
-        <span class="p41-tag">Sprint 37.1.0 — React 19 Workbench UI, Exact-Tree Receipt-Bound PR Publisher, Unified MCP Gateway &amp; agent-os connect Overhaul, 135×135×28 Catalog &amp; Fizzl FZTI v4 PQ Interoperability</span>
+        <span class="p41-tag">Sprint 37.1.0</span>
         <time class="p41-tag" datetime="2026-12-19">December 19, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher &amp; MCP Gateway, 135×135×28 Roster &amp; Fizzl FZTI v4 Mainnet PQ Replay</h1>
-      <p>v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.1.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.1.0</span><span class="p41-tag">Workbench</span><span class="p41-tag">React 19</span><span class="p41-tag">MCP</span><span class="p41-tag">Security</span><span class="p41-tag">Post-Quantum</span><span class="p41-tag">ML-DSA-65</span><span class="p41-tag">Concordium</span><span class="p41-tag">Fizzl</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Desktop and local developers get a fast, strict-CSP React 19 review workbench that publishes only exact approved hunks, refuses forged self-signed receipts, configures real local MCP clients safely with rollback, and independently verifies post-quantum mainnet anchors offline.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.1.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.1.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Upgrade Step: Trusted Signer Required for Workbench Publishing (#670)</h3>
             <p>Publishing from the Workbench now requires a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE; AGENT_OS_APPROVER_PUBKEY_PEM is also accepted). Without one, publishing is deliberately refused with NO_TRUSTED_SIGNERS_CONFIGURED. GH_TOKEN / GITHUB_TOKEN / gh auth login is optional: when set, the PR is opened or reconciled automatically; otherwise the branch still pushes and returns a GitHub compare link.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Breaking Change: agent-os connect --restore &lt;backupId&gt; &amp; Real Client Configs (#670)</h3>
             <p>agent-os connect now shares the Workbench unified MCP gateway and writes the runnable Agent OS Lobby MCP server to each tool’s real config (.mcp.json for Claude Code with mcp alias, ~/.codex/config.toml, .cursor/mcp.json, .vscode/mcp.json, .gemini/settings.json, and opencode.json). Backups live outside the workspace, and --restore now takes the backup ID printed by --apply instead of a file path.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Compiled React 19 Workbench UI &amp; Strict CSP (#666, #667, #668, #670)</h3>
             <p>Zero-CDN React 19 + Vite 6 + Tailwind v4 UI with bundled Inter and JetBrains Mono fonts, strict script-src CSP (no unsafe-inline), isolated GIT_INDEX_FILE exact-tree hunk selection, named-remote validation, loopback Host/Origin WebSocket checks, revocable companion thread grants (allowRemoteExecution: false), and pipe-backed scoped shell sessions with process-group kill, idle reaping, and line-buffered secret redaction (pipes, not a native/full PTY — native xterm.js PTY and p95 latency benchmarks remain tracked follow-ups; legacy / default remains preserved).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Fizzl FZTI v4 Post-Quantum Anchor Interoperability (#669) &amp; 135×135×28 Catalog (#668)</h3>
             <p>Adds deterministic offline replay of Fizzl’s December 19, 2026 Concordium mainnet RegisterData anchor (block 55,768,404, 133,830 records) and ML-DSA-65 (FIPS-204) cosignature with 7 negative regression controls. Expands the catalog symmetrically to 135 specialist agents × 135 bundled skills × 28 team presets.</p>
           </article>

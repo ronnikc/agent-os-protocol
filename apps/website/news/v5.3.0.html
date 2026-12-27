@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix &amp; 139×139×30 Roster | Agent OS Protocol</title>
   <meta name="description" content="v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.3.0.html">
@@ -167,41 +167,51 @@
       <span aria-current="page">v5.3.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.3.0</span>
-        <span class="p41-tag">Sprint 37.3.0 — Zero-Credential Isolation, Unified 3-Controller Target Plane, Live Viewport, Forge Tuning, macOS DMG Signing Fix &amp; 139×139×30 Catalog</span>
+        <span class="p41-tag">Sprint 37.3.0</span>
         <time class="p41-tag" datetime="2026-12-19">December 19, 2026</time>
         <span class="p41-tag">3 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix &amp; 139×139×30 Roster</h1>
-      <p>v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38 shared TS/Rust vectors), hardened Linux bwrap and macOS Seatbelt OS sandboxes, an HTTPS/mTLS NOCA/OpenShell adapter, the unified Computer/Browser/Terminal controller plane with server-minted grants and persistent Kill, the Live Viewport UI with global Take Over shortcuts (Ctrl+Shift+T/Y) and WCAG AA light theme, expanded Forge inference tuning settings, the macOS DMG sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38 shared TS/Rust vectors), hardened Linux bwrap and macOS Seatbelt OS sandboxes, an HTTPS/mTLS NOCA/OpenShell adapter, the unified Computer/Browser/Terminal controller plane with server-minted grants and persistent Kill, the Live Viewport UI with global Take Over shortcuts (Ctrl+Shift+T/Y) and WCAG AA light theme, expanded Forge inference tuning settings, the macOS DMG sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.3.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.3.0</span><span class="p41-tag">Isolation</span><span class="p41-tag">Zero-Credential</span><span class="p41-tag">NOCA</span><span class="p41-tag">Sandbox</span><span class="p41-tag">Controllers</span><span class="p41-tag">Live Viewport</span><span class="p41-tag">macOS</span><span class="p41-tag">Security</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Sandboxed agents never see raw API keys, GitHub tokens, or wallet secrets—they receive short-lived scoped proxy tokens revoked at turn end—while human operators can take over or kill any Computer, Browser, or Terminal session globally from any Workbench screen with persistent fail-closed state.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.3.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.3.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Upgrade Steps &amp; Breaking Changes (#680)</h3>
             <p>Controller sessions now issue server-minted grantIds (client-chosen freshGrantId is refused), and Lite mode requires server POST /session/:id/confirm (client humanConfirmed removed). Unconfigured Docker/NOCA backends and the computer driver refuse with 501 instead of falling back to the host. Terminal controller commands run shell-less from AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST inside the session root. CredentialIsolatingProxy injects credentials only over exact HTTPS origins (plain HTTP requires loopback opt-in). Forge q8_0/q4_0 KV cache now requires flashAttention: true.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Zero-Credential Proxy, Shared TS/Rust Env Scrubbing &amp; NOCA Adapter (#677, #680)</h3>
             <p>Adds CredentialIsolatingProxy (@agent-os/local-sandbox) with per-turn scoped tokens, exact-origin HTTPS injection, optional POSIX 0600 unix socket, and redacted audit/export. Shared sandbox-env-secrets.ts enforces zero-secret spawn checks (SANDBOX_CREDENTIAL_LEAK_BLOCKED) validated against 38 shared TS/Rust conformance vectors. Linux bwrap applies --clearenv and .env masking; macOS Seatbelt denies override workspace allow rules. NocaOpenShellAdapter provides HTTPS/mTLS dispatch with IP-parsed SSRF guards, hash-chained audit, and discard-after-kill.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Unified 3-Controller Plane, Live Viewport &amp; 139×139×30 Catalog (#678, #679, #680)</h3>
             <p>UnifiedTargetControllerManager (@agent-os/browser-tools) unifies Computer, Browser, and Terminal controllers across Native, Codex, and Lite modes with trusted-signer full-action DecisionReceipts, process-tree termination, persistent Kill surviving restart, and paginated audit replay. Live Viewport (Workbench) adds global Take Over on Ctrl+Shift+T/Y, an always-available emergency bar, and WCAG AA light-theme contrast. Expands catalog symmetrically to 139 agents × 139 skills × 30 presets (noca-isolated-computer-use-squad).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">macOS DMG Sign-Before-Package Fix (#678) &amp; Forge Tuning Settings (#677)</h3>
             <p>release-desktop.yml now builds the .app bundle first, ad-hoc signs every bundled Mach-O binary and the .app, verifies codesign --verify --deep --strict, then packages the DMG with retries—fixing the macOS &quot;is damaged&quot; Gatekeeper error. Forge adds kvCacheQuant, gpuLayers, flashAttention, minP, systemPrompt, and chatTemplateOverride. Known limitations: no real OS accessibility driver, CDP transport, Docker or NOCA backend is wired to the Panel yet (501 / recorded_only); terminal allowlist is a guardrail, not a sandbox; Windows sandbox reports network unrestricted with no file masks.</p>
           </article>

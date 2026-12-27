@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure | Agent OS Protocol</title>
   <meta name="description" content="v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.0.1.html">
@@ -165,37 +165,46 @@
       <span aria-current="page">v5.0.1</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.0.1</span>
-        <span class="p41-tag">Patch Release — Strict RFC 7493 I-JSON Noncharacter Rejection, Graceful HTTP 413 Wire Flushing, Depegged USDR Removal, Unlaunched EURQ Hiding &amp; Operator Custody Alignment</span>
+        <span class="p41-tag">Patch Release</span>
         <time class="p41-tag" datetime="2026-12-19">December 19, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</h1>
-      <p>v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.0.1" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.0.1</span><span class="p41-tag">Patch Release</span><span class="p41-tag">x402</span><span class="p41-tag">RFC 7493</span><span class="p41-tag">HTTP 413</span><span class="p41-tag">Security</span><span class="p41-tag">Concordium</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Strict pre-settlement request validation and deterministic HTTP 413 wire responses prevent cross-platform client ambiguity on oversized or malformed paid invocations, while removing dead tokens and labeling custody boundaries clearly protects both sellers and buyers.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.0.1</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.0.1</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Strict RFC 7493 I-JSON Noncharacters &amp; Graceful HTTP 413 Wire Flush (#662)</h3>
             <p>assertValidIJsonString() now rejects all 66 RFC 7493 Unicode noncharacters (literal and escaped BMP/astral) with HTTP 400 INVALID_REQUEST_BODY before settlement, storage mutation, or provider dispatch. Oversized /x402/services/:slug/invoke uploads (&gt; 1 MiB, both Content-Length and chunked keep-alive) flush the complete 413 BODY_TOO_LARGE JSON response and drain a bounded unread tail in O(1) memory for clean TCP FIN closure on Windows and Linux.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Removed Depegged USDR &amp; Hid Unlaunched EURQ (#663)</h3>
             <p>Removed USDR from /services/ and stripped hardcoded $1.00 USDR par-peg fallbacks from the spot-price oracle, seller stats route, and Services UI. Hid unlaunched Concordium EURQ from /services/ and /launch/ selectors until publicly live on Concordium mainnet.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Consistent Option A Non-Custodial &amp; Operator Custody Wording (#663)</h3>
             <p>Aligned /launch/, release notes, and documentation to clearly distinguish strictly non-custodial public spending on agent-os-protocol.com (Dedicated Mainnet Payer on wallet.agent-os-protocol.com and Manual Browser Checkout) from optional self-hosted Operator-Custody Hosted Mainnet Balance (disabled by default on the public host).</p>
           </article>

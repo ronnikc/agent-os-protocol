@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v4.2.0: Live Watch &amp; Take Over Browser Viewport, Teach-a-Skill Recorder, Bidirectional AG-UI + Generative UI, 6 New BYOA Harnesses, OpenAPI 3.1 / AsyncAPI 3.0 Contracts &amp; 1-Command Docker Lobby | Agent OS Protocol</title>
   <meta name="description" content="v4.2.0 brings human-in-the-loop live browser supervision and frictionless developer adoption to Agent OS Protocol: ships a Watch &amp; Take Over browser…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v4.2.0.html">
@@ -167,41 +167,51 @@
       <span aria-current="page">v4.2.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v4.2.0</span>
-        <span class="p41-tag">Phase 31 — Live Browser Takeover &amp; Skill Recorder, AG-UI + Generative UI, OpenAPI/AsyncAPI Contracts &amp; 1-Command Docker Lobby</span>
+        <span class="p41-tag">Phase 31</span>
         <time class="p41-tag" datetime="2026-12-13">December 13, 2026</time>
         <span class="p41-tag">2 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v4.2.0: Live Watch &amp; Take Over Browser Viewport, Teach-a-Skill Recorder, Bidirectional AG-UI + Generative UI, 6 New BYOA Harnesses, OpenAPI 3.1 / AsyncAPI 3.0 Contracts &amp; 1-Command Docker Lobby</h1>
-      <p>v4.2.0 brings human-in-the-loop live browser supervision and frictionless developer adoption to Agent OS Protocol: ships a Watch &amp; Take Over browser viewport with a secret-scrubbing Teach-a-Skill recorder, a bidirectional AG-UI SSE adapter with XSS-checked governed Generative UI cards, thin governed BYOA harnesses for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python, a redesigned README with light/dark SVG stack diagrams and CI-verified prompt.txt, formal OpenAPI 3.1 &amp; AsyncAPI 3.0 control-plane contract gates, and a 1-command rootless Docker Lobby image live on GHCR.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v4.2.0 brings human-in-the-loop live browser supervision and frictionless developer adoption to Agent OS Protocol: ships a Watch &amp; Take Over browser viewport with a secret-scrubbing Teach-a-Skill recorder, a bidirectional AG-UI SSE adapter with XSS-checked governed Generative UI cards, thin governed BYOA harnesses for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python, a redesigned README with light/dark SVG stack diagrams and CI-verified prompt.txt, formal OpenAPI 3.1 &amp; AsyncAPI 3.0 control-plane contract gates, and a 1-command rootless Docker Lobby image live on GHCR.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v4.2.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v4.2.0</span><span class="p41-tag">Phase 31</span><span class="p41-tag">Browser Takeover</span><span class="p41-tag">AG-UI</span><span class="p41-tag">Generative UI</span><span class="p41-tag">BYOA</span><span class="p41-tag">OpenAPI 3.1</span><span class="p41-tag">AsyncAPI 3.0</span><span class="p41-tag">Docker</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Teams adopt governed agents fastest when they can watch and take over live browser runs, stream rich approval UI cards into any frontend via AG-UI, wrap whichever agent framework they already use, and spin up the full control plane in a single Docker command—all backed by formal machine-readable OpenAPI/AsyncAPI contracts.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v4.2.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v4.2.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Live &quot;Watch &amp; Take Over&quot; Browser Viewport &amp; &quot;Teach a Skill&quot; Recorder (AO-31A)</h3>
             <p>Added BrowserTakeoverSession, SkillRecorderSession, apps/panel/js/browser-viewport.js, and loopback /api/ops/browser/session/* routes enforcing fail-closed BROWSER_HUMAN_TAKEOVER_ACTIVE while a human holds control, BROWSER_MUTATION_RECEIPT_REQUIRED on mutations, automatic password/secret scrubbing, and deterministic safety-linted SKILL.md compilation.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Bidirectional AG-UI SSE, Governed Generative UI &amp; 6 New BYOA Harnesses (AO-31B)</h3>
             <p>Shipped GovernedAgUiServer and SSRF-guarded AgUiGovernedClient emitting AG-UI SSE events with fail-closed AGUI_RECEIPT_REQUIRED approval cards and XSS-checked Generative UI cards (GENUI_UNSAFE_PAYLOAD_REJECTED), runnable examples/ag-ui-governed-agent/, and governed BYOA wrappers for Mastra, PydanticAI, LlamaIndex, Microsoft Agent Framework, AWS Strands, and AG2 across TypeScript and zero-dep Python.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Formal OpenAPI 3.1 &amp; AsyncAPI 3.0 Control-Plane Contracts (AO-31E)</h3>
             <p>Published api/openapi.yaml (18 paths, 15 schemas), api/asyncapi.yaml (5 streaming channels), and api/accepted-breaking-changes.md, enforced in CI by npm run verify-api-contracts for $ref integrity, live route parity, and breaking-change prevention.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Redesigned README, CI-Verified prompt.txt &amp; 1-Command Rootless Docker Lobby (AO-31C, AO-31D, AO-31F)</h3>
             <p>Redesigned README.md with light/dark SVG architecture diagrams and docs/release-history.md, added root prompt.txt validated against live npm scripts and repo paths in CI, and published the rootless all-in-one Lobby Docker image (ghcr.io/ronnikc/agent-os-protocol-lobby:latest) with SQLite WAL persistence and live /health + /metrics CI smoke tests.</p>
           </article>

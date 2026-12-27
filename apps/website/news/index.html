@@ -138,16 +138,16 @@
       </div>
     </section>
 
-    <section class="p41-card p41-section-gap" aria-labelledby="featured-release-title">
+    <section class="p41-card p41-release-featured p41-section-gap" aria-labelledby="featured-release-title">
       <div class="p41-meta-row">
         <span class="p41-tag mint">Latest · v7.0.0</span>
         <time class="p41-tag" datetime="2026-12-27">December 27, 2026</time>
-        <span class="p41-tag">4 min read</span>
+        <span class="p41-tag">3 min read</span>
       </div>
-      <h2 id="featured-release-title" class="p38-h2"><a href="/news/v7.0.0.html">Agent OS Protocol v7.0.0: First-Class Projects, Scoped Shared Context, Controlled Forge Datasets, Public Proof Pack &amp; Hardened Release Engineering</a></h2>
-      <p>v7.0.0 completes the v6.6.0–v7.0.0 roadmap (Phase 47, Sprints 47.0.0–47.0.6, PRs #822–#828) across Desktop Workbench, Hosted Swarm Lobby/Panel, CLI, MCP, and all 4 language SDKs: introduces First-Class Projects persisted in Hosted SQLite v3 (with automatic lossless v2-&gt;v3 backup/rollback/re-migration) and Desktop CAS stores (preserving WorkbenchThread.projectDir as a filesystem path), atomically provisioning private-by-default Root Threads, bounded child Threads (#general refused), deterministic Project Boss resolution with zero silent global Lobby Boss fallback, and unified 6-role cross-project RBAC with live WebSocket revocation (#822, #827); delivers roster-based Project Boss DAG orchestration with durable project_dispatch_outbox fencing (409 WORK_UNIT_FENCED), result_id deduplication, independent maker/checker review gates, scoped Requests with single-use Ed25519 DecisionReceipts, 7 Project and Context MCP tools (21 total Lobby MCP tools), real isolated Git worktrees for code_repo units versus zero-worktree docs_text units, confirmed-start Hosted execution with policy and spend checks, and serialized Hosted pause/archive run cancellation and outbox fencing plus child-thread ACL checks on /control and /reconcile (#823, #827, #828); ships canonical project:&lt;id&gt; scoped shared context with overlapping-roster canary isolation, strictest ACL inheritance, secret/CoT/prompt-injection firewalls, withdrawal and revocation eviction, and an OFF-by-default Project-to-Forge learning loop gated by 5 separate human-only owner grants, authoritative-only curation (400 UNTRUSTED_CANDIDATES_FORBIDDEN), frontier-provider exclusion, SHA-256 verified portable archives, frozen leak-free splits, and a bounded Desktop CPU response classifier with measured held-out scoring, explicit activation, restart durability, rollback, and quarantine (#825, #827, #828); upgrades Desktop FirstLaunchWizard and Hosted Overview for Projects-ready 60-second onboarding backed by real loopback hardware profiling (sharedMemoryCountedOnce=true), adds Category 8 multi-project SQLite v3 performance benchmarks alongside Phase 43 25,000+/5,000-event benchmarks and full T01–T20 + 116 Phase 42 evidence traceability, and launches the strict-CSP Public Proof Pack (/proof-pack/) with 6-class evidence separation (#826, #827); and hardens Desktop release engineering (E47-07) with pluggable Windows Authenticode signing and verification (sign-windows-authenticode.ps1, Tauri v2 bundle.windows.signCommand), macOS Developer ID / Hardened Runtime / outer .dmg notarization checks (verify-macos-signing.sh, entitlements.plist), exact 6-installer SHA-256 and signing-report verification (verify-desktop-assets.mjs), and pre-registry desktop gating in publish-sdk.yml (#824, #827). Honest disclosures: SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while Apple Developer Program enrollment and Microsoft Store MSIX remain separate tracks (ad-hoc macOS / optional unsigned Windows until live signing certificates are provisioned); Desktop local learning verifies a bounded CPU response classifier on reviewed synthetic examples alongside synthetic-ci-fixture GRPO workers (gpuRunVerified=false), with physical Radeon laptop GPU training and installed acceptance (O1–O8) scheduled post-v7.0.0; and opt-in live external provider smoke checks, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only, and parallel Draft PRs #647 and #781 remain separate gates.</p>
+      <h2 id="featured-release-title" class="p38-h2"><a href="/news/v7.0.0.html">Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI</a></h2>
+      <p>v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation, 60-second onboarding, and a public Proof Pack into one audited Apache-2.0 release across Desktop, Hosted Web Lobby, CLI, MCP, and all four SDKs.</p>
       <div class="p41-meta-row">
-        <span class="p41-tag">v7.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Phase 47</span><span class="p41-tag">First-Class Projects</span><span class="p41-tag">Scoped Context</span><span class="p41-tag">Forge Datasets</span><span class="p41-tag">Public Proof Pack</span><span class="p41-tag">Release Engineering</span>
+        <span class="p41-tag">v7.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">First-Class Projects</span><span class="p41-tag">Scoped Context</span><span class="p41-tag">Forge Studio</span><span class="p41-tag">Public Proof Pack</span>
       </div>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/news/v7.0.0.html">Read full v7.0.0 announcement →</a>
@@ -175,87 +175,87 @@
       <p id="news-visible-count" class="p38-muted p41-section-gap" role="status" aria-live="polite">Showing 62 of 62 archive releases.</p>
 
       <div class="p41-grid" id="news-grid">
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.9.0 phase 46 (sprints 46.0.1–46.0.5) — golden snapshot pool, multi-model shootout arena (2–6 contenders), snapshot-backed real-repo grpo/qlora learning gym with cross-panel recovery, one-click harness migration (agent-os migrate) &amp; prior-release hardening agent os protocol v6.9.0: golden snapshot pool, multi-model shootout arena, real-repo grpo/qlora gym &amp; one-click harness migration v6.9.0 delivers phase 46 (sprints 46.0.1–46.0.5, prs #815–#819): ships the golden snapshot pool with exact committed git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent source-mutation aborts, zero mutable hardlinks (nlink=1), posix executable mode preservation, symlink and windows ntfs junction escape prevention, inline secret scanning and difffork/suspend/restore credential rechecks, consistent utf-16 sorting, and stable shootout snapshot reuse (#815, #817); launches the 2–6 contender multi-model and agent shootout arena wired into production desktop and hosted runners with server-resolved repository identity, visibility, billing, and cumulative spend reservation, static diff and secret-hygiene scanning before stripped-env acceptance tests execute on disposable fork copies, strict non-adoptability when acceptance tests fail or run 0/0, local full-harness tools and workspace file context, desktop-only antigravity and local-* hosted boundaries, and real isolated git worktree or github branch adoption with atomic rollback (#815, #817); delivers the opt-in snapshot-backed real-repo agentic grpo/qlora learning gym with immutable golden snapshot manifest parity across stage 1 and python forge_worker.py, utf-16be unicode sort-key and ./ path canonicalization, final-vs-original net-change checks, canonical held-out (forge-heldout-canonical/v2) and live security lab gates, coordinated cross-panel promote/rollback/load/reconcile recovery with atomic post-restore ownership re-checks, single-lock claimifidle bounded retry limits (3 attempts) and durable compensation-failed dispatch pause, explicit desktop x-agent-os-served-checkpoint-id enforcement, and automatic learning studio ui status refresh clearing stale badges after failed runtime transitions (#816, #817, #819); adds safe one-click harness migration (agent-os migrate) across .cursor/rules, claude.md, agents.md, skills, commands, and mcp configs with deterministic collision disambiguation, full non-truncated diff previews, hosted 422 oversized-artifact refusal, cli --on-conflict, airtight secret scrubbing, and drift-protected rollback (#816, #817); and resolves prior-release 6.6.0/6.7.0 findings h1–h5 across desktop pagination, archived-thread handoff refusal, agent id refresh, workflow thread-switching, and hosted sqlite cursor paging (#818). ci and local grpo verification uses explicitly labeled synthetic-ci-fixture workers (gpurunverified=false) with physical radeon laptop gpu training and installed acceptance (o1–o8) scheduled strictly post-v7.0.0; signpath foundation declined windows oss signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet), while apple developer program enrollment and microsoft store msix remain separate tracks (ad-hoc macos / optional unsigned windows); and opt-in live provider smoke checks, unsuffixed go nested modules, optional verifier rustsec-2026-0620, mainnet fizzl pay quote-only, and parallel draft prs #647 and #781 remain separate gates. v6.9.0 minor release phase 46 golden snapshots shootout arena grpo gym harness migration learning studio">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.9.0 phase 46 · minor release agent os protocol v6.9.0: golden snapshots, shootout arena, grpo gym &amp; 1-click migration v6.9.0 ships the non-hardlinked golden snapshot pool, 2–6 contender multi-model shootout arena, opt-in real-repo grpo/qlora learning gym with cross-panel runtime recovery, and safe one-click harness migration (agent-os migrate) alongside 6.6.0/6.7.0 hardening fixes. v6.9.0 minor release golden snapshots shootout arena grpo gym harness migration">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.9.0</span>
             <time class="p41-tag" datetime="2026-12-26">December 26, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.9.0.html">Agent OS Protocol v6.9.0: Golden Snapshot Pool, Multi-Model Shootout Arena, Real-Repo GRPO/QLoRA Gym &amp; One-Click Harness Migration</a></h3>
-          <p>v6.9.0 delivers Phase 46 (Sprints 46.0.1–46.0.5, PRs #815–#819): ships the Golden Snapshot Pool with exact committed Git revision materialization versus explicit dirty-worktree digests, copy-time byte verification and concurrent…</p>
+          <h3 class="p38-h3"><a href="/news/v6.9.0.html">Agent OS Protocol v6.9.0: Golden Snapshots, Shootout Arena, GRPO Gym &amp; 1-Click Migration</a></h3>
+          <p>v6.9.0 ships the non-hardlinked Golden Snapshot Pool, 2–6 contender Multi-Model Shootout Arena, opt-in real-repo GRPO/QLoRA Learning Gym with cross-panel runtime recovery, and safe one-click Harness Migration (agent-os migrate) alongside…</p>
           <div class="p41-meta-row">
-            <span class="p41-tag">v6.9.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 46</span>
+            <span class="p41-tag">v6.9.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Golden Snapshots</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.9.0.html">Read release notes →</a>
           </div>
         </article>
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.8.0 phase 45 (sprints 45.0.1–45.0.5) — self-organizing swarm blackboard, composable defensive security lab (agent-os scan), mandatory forge security gate &amp; durable service evaluation receipts, and agent sre 3-tier monotonic policy enforcement agent os protocol v6.8.0: self-organizing swarm blackboard, defensive security lab, mandatory forge security gate &amp; agent sre budgets v6.8.0 delivers phase 45 (sprints 45.0.1–45.0.5, prs #809–#812): adds dual boss-led and self-organizing swarm blackboard coordination with shared phase 44 room acls, atomic hosted rmw, server-resolved roster identity binding, strict path-containment file-lease fencing, independent actor+agent maker/checker verification, and verified lobbytask/hostedrun linkage rejecting unverified caller linkedrunid (403) and blocking false completion of incomplete tasks (409) (#809, #812); ships the composable defensive security lab (agent-os scan, 12 probes x 5 buffs x 5 detectors, json/sarif 2.1.0/strict-csp html) strictly separating fixture-synthetic from controlled-target-executed scans, failing closed on empty or non-refusal outputs, and blocking hosted multi-tenant loopback ssrf (403) (#809, #812); activates the non-bypassable mandatory forge security lab gate across ordinary forgeservice and selfforgepromoter apis paired with durable on-disk config-bound v2 service evaluation receipts distinguishing authorized_evaluator from explicit self_attested with immediate config-drift invalidation (#811, #812); delivers agent sre rolling safety slis, automatic monotonic capability ratchets, durable org x workspace x thread per-thread policy tiers enforced via threadid across hosted sqlite and desktop json restarts plus per-write taskrepository.writefile() and hosted runworkspace mid-run read-only ratchet and lease-fencing checks, trusted execution-outcome slis, scope-bound non-revoked decisionreceipt restoration, truthful simulated chaos presets, honest owasp agentic top 10 coverage, and secret-scrubbed otel export (#811, #812); and fixes cross-surface active concordium, evm, and solana wallet account-switch sync (#810). desktop single-operator pairing intentionally prevents same-session maker/checker self-verification, hosted multi-tenant security lab refuses loopback probes to prevent ssrf, signpath foundation declined windows oss signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without purchasing or selecting a provider yet, while keeping apple developer program enrollment and microsoft store msix as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (o1–o8), unsuffixed go nested modules, optional verifier rustsec-2026-0620, mainnet fizzl pay quote-only, and parallel draft prs #647 and #781 remain separate gates. v6.8.0 minor release phase 45 swarm blackboard security lab forge gate agent sre owasp agentic">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.8.0 phase 45 · minor release agent os protocol v6.8.0: self-organizing swarms, defensive security lab &amp; agent sre v6.8.0 introduces self-organizing swarm blackboard mode with fenced file leases, the composable defensive security lab (agent-os scan), mandatory forge security lab promotion gates, durable service evaluation receipts, and 3-tier monotonic agent sre safety budgets. v6.8.0 minor release swarm blackboard security lab forge gate agent sre">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.8.0</span>
             <time class="p41-tag" datetime="2026-12-25">December 25, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.8.0.html">Agent OS Protocol v6.8.0: Self-Organizing Swarm Blackboard, Defensive Security Lab, Mandatory Forge Security Gate &amp; Agent SRE Budgets</a></h3>
-          <p>v6.8.0 delivers Phase 45 (Sprints 45.0.1–45.0.5, PRs #809–#812): adds dual boss-led and self-organizing Swarm Blackboard coordination with shared Phase 44 room ACLs, atomic Hosted RMW, server-resolved roster identity binding, strict…</p>
+          <h3 class="p38-h3"><a href="/news/v6.8.0.html">Agent OS Protocol v6.8.0: Self-Organizing Swarms, Defensive Security Lab &amp; Agent SRE</a></h3>
+          <p>v6.8.0 introduces self-organizing Swarm Blackboard mode with fenced file leases, the composable Defensive Security Lab (agent-os scan), mandatory Forge Security Lab promotion gates, durable Service Evaluation Receipts, and 3-tier…</p>
           <div class="p41-meta-row">
-            <span class="p41-tag">v6.8.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 45</span>
+            <span class="p41-tag">v6.8.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Swarm Blackboard</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.8.0.html">Read release notes →</a>
           </div>
         </article>
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.7.0 phase 44 (sprints 44.0.1–44.0.5) — universal providers (antigravity agy/acp, meta muse standard, xai/grok), zero-docker os &amp; windows appcontainer sandbox, 4-language govern() sdk &amp; agent-os wrap, real-execution adaptive delivery &amp; website/panel polish agent os protocol v6.7.0: antigravity acp &amp; meta muse providers, windows appcontainer sandbox, 4-language govern() sdk &amp; real-execution adaptive delivery v6.7.0 delivers phase 44 (sprints 44.0.1–44.0.5, prs #802–#806): adds official desktop google antigravity (agy acp) persistent stdio integration for entitled gemini 4 neon accounts while preserving legacy gemini-cli and metered gemini_api_key separately, ships first-class meta muse standard (api.meta.ai/v1) and refreshed xai/grok with connect-time dns-pinned https, hard localonly enforcement, and atomic pre-call cross-billing failover budget reservations (#802, #804); introduces one-command zero-docker os confinement (agent-os sandbox) anchored to a trusted operator ceiling across macos seatbelt, linux bwrap, and windows appcontainer + job objects with exact byte-for-byte sddl restoration (#802, #804); ships the fail-closed 4-language govern() sdk across typescript, python, go, and rust backed by 20 shared golden conformance vectors (browse-only $0 default, micro-usd fail-safe rounding, signed remote receipt verification) plus agent-os wrap integrating a live governed mcp gateway, credentialisolatingproxy, and kill-switch process-tree teardown (#803, #804); delivers 4-track adaptive delivery workflows (express fix, prototype, feature bolt, production release) wired to real hosted and desktop execution with private-thread acl websocket/event isolation, strict queued/acknowledged/running/succeeded/failed lifecycle gates, disconnect failure, actual executor workspace/permission validation, and github actions workflow-at-sha ci command mapping (#803, #804); and polishes website frontpage spacing, harmonized 142x142 clickable catalog tags, quickstart, and hosted panel side-by-side files &amp; code and tasks &amp; sprints views (#806) alongside the phase 47 projects &amp; signing plan (#805). pre-call failover reservations use worst-case local estimates, static workflow-at-sha mapping does not inspect runtime step logs or external reusable workflows, agent-os wrap does not mediate uninstrumented in-memory libraries, signpath foundation declined windows oss signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a provider yet, while keeping apple developer program enrollment and microsoft store msix as separate tracks), and opt-in live provider smoke checks, post-v7.0.0 owner laptop evaluation (o1–o7), unsuffixed go nested modules, optional verifier rustsec-2026-0620, mainnet fizzl pay quote-only, and parallel draft prs #647 and #781 remain separate gates. v6.7.0 minor release phase 44 antigravity acp meta muse appcontainer sandbox govern() sdk adaptive delivery">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.7.0 phase 44 · minor release agent os protocol v6.7.0: antigravity acp, meta muse, windows sandbox &amp; 4-language govern() v6.7.0 adds native google antigravity (agy acp) and meta muse standard providers, one-command zero-docker os &amp; windows appcontainer sandboxing, the fail-closed 4-language govern() sdk, and real-execution adaptive delivery workflows. v6.7.0 minor release phase 44 antigravity acp meta muse appcontainer sandbox govern() sdk adaptive delivery">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.7.0</span>
             <time class="p41-tag" datetime="2026-12-25">December 25, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.7.0.html">Agent OS Protocol v6.7.0: Antigravity ACP &amp; Meta Muse Providers, Windows AppContainer Sandbox, 4-Language govern() SDK &amp; Real-Execution Adaptive Delivery</a></h3>
-          <p>v6.7.0 delivers Phase 44 (Sprints 44.0.1–44.0.5, PRs #802–#806): adds official Desktop Google Antigravity (agy acp) persistent stdio integration for entitled Gemini 4 Neon accounts while preserving legacy gemini-cli and metered…</p>
+          <h3 class="p38-h3"><a href="/news/v6.7.0.html">Agent OS Protocol v6.7.0: Antigravity ACP, Meta Muse, Windows Sandbox &amp; 4-Language govern()</a></h3>
+          <p>v6.7.0 adds native Google Antigravity (agy acp) and Meta Muse Standard providers, one-command zero-Docker OS &amp; Windows AppContainer sandboxing, the fail-closed 4-language govern() SDK, and real-execution Adaptive Delivery Workflows.</p>
           <div class="p41-meta-row">
             <span class="p41-tag">v6.7.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 44</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.7.0.html">Read release notes →</a>
           </div>
         </article>
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.6.0 phase 43 (sprints 43.0.0–43.0.7) — unified thread architecture, per-thread boss, full hosted workspace parity, structured concordium id &amp; ui assist views &amp; 25,000+-event benchmarks agent os protocol v6.6.0: unified threads &amp; per-thread boss across web &amp; desktop, full hosted workspace parity &amp; 25k+ benchmarks v6.6.0 delivers phase 43 (sprints 43.0.0–43.0.7, prs #795–#800): restores fast scrolling public lobby and full interactive hosted web panel controls (#795), ships the unified lobbythread and workbenchthread protocol with per-thread boss delegation (inherit, assigned, none), canonical /presets sha-256 revisions, bounded pagination across all list routes (?limit=all refused fail-closed), owner bounded export (capped at 20 pages / 10,000 messages / 32 mib), non-destructive archiving (409 thread_archived), exact 6-role x public/private x cross-workspace rbac and immediate revocation, 2-pane hosted threads, and grouped 4/6/7/10 role navigation (#797, #800); adds first-class hosted plan &amp; sprints (4-column kanban, authoritative hostedstate.planning phases &amp; gantt with completion evidence, exclusive work-unit claims, separate review authorization, truthful utc scheduled status, and hosted loop &amp; runs), files &amp; code, owner/admin living memory (fail-closed secret guard, authorization_grant: false, reviewed full-file + digest-confirmed non-main branch sync), live /kb/query, skills studio, and identity &amp; dids (#798, #800); brings unified threads, per-thread boss, full-journal cursor paging, truthful runtime profiles, and structured concordium agent id &amp; verified dids, ui assist &amp; inbound prompt firewall, and local apps hub views to the installed desktop workbench alongside 9 refreshed 1280x800 visual tour captures (#798, #799, #800); and wires 6 permanent verify-phase43 suites (including 25,000+ and 5,000-event latency/payload benchmarks) into verify-all. ad-hoc macos / optional unsigned windows signing, opt-in external provider live discovery (phase 44 / v6.7.0), post-v7.0.0 owner laptop evaluation (o1–o7), unsuffixed go nested modules, optional verifier rustsec-2026-0620, mainnet fizzl pay quote-only restriction, and parallel draft prs #647 and #781 remain separate gates. v6.6.0 minor release phase 43 unified threads per-thread boss hosted panel concordium agent id benchmarks">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.6.0 phase 43 · minor release agent os protocol v6.6.0: unified threads, per-thread boss &amp; full hosted parity v6.6.0 unifies desktop and hosted workspaces around scoped threads with per-thread boss delegation, brings plan &amp; sprints, files &amp; code, living memory, skills, and identity into the hosted web panel, and benchmarks 25,000+-event histories. v6.6.0 minor release phase 43 unified threads per-thread boss hosted panel concordium agent id benchmarks">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.6.0</span>
             <time class="p41-tag" datetime="2026-12-25">December 25, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.6.0.html">Agent OS Protocol v6.6.0: Unified Threads &amp; Per-Thread Boss Across Web &amp; Desktop, Full Hosted Workspace Parity &amp; 25k+ Benchmarks</a></h3>
-          <p>v6.6.0 delivers Phase 43 (Sprints 43.0.0–43.0.7, PRs #795–#800): restores fast scrolling Public Lobby and full interactive Hosted Web Panel controls (#795), ships the unified LobbyThread and WorkbenchThread protocol with Per-Thread Boss…</p>
+          <h3 class="p38-h3"><a href="/news/v6.6.0.html">Agent OS Protocol v6.6.0: Unified Threads, Per-Thread Boss &amp; Full Hosted Parity</a></h3>
+          <p>v6.6.0 unifies Desktop and Hosted workspaces around scoped Threads with Per-Thread Boss delegation, brings Plan &amp; Sprints, Files &amp; Code, Living Memory, Skills, and Identity into the Hosted Web Panel, and benchmarks 25,000+-event histories.</p>
           <div class="p41-meta-row">
             <span class="p41-tag">v6.6.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 43</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.6.0.html">Read release notes →</a>
           </div>
         </article>
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.5.0 phase 42 (sprints 42.0.0–42.0.9) — full 6.x functional parity (104 capabilities &amp; 12 connected journeys), local llms &amp; forge website overhaul &amp; end-to-end recovery hardening agent os protocol v6.5.0: full 6.x functional parity, local llms &amp; opt-in forge website refresh &amp; recovery hardening v6.5.0 delivers phase 42 (sprints 42.0.0–42.0.9, prs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 ui and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (a01–c43) and 12 cross-product connected journeys (x01–x12) with 9 permanent verify-phase42 suites wired into verify-all; refreshes the public website with prominent local llms and opt-in local training (agent os forge) coverage (#local-ai-forge) across the homepage, /features/, /resources/ (47 destinations), and /llms.txt, updated what can you do today (#workflows) and supported apps (#supported-apps) sections, zero stale metrics, and 20 unique retaken dark-mode 6.x visual tour screenshots including local llms and forge training; hardens wallet deploy/return-funds locks and finality disclosures (a07/a08), launch rename $0 spending-scope resets (a09/a14/a17/a36), marketplace workspace draft clearing and separate hide vs revoke moderation (a19/a22/a23), services deletion confirmation and paid-order retention (a28), sanitized order receipt export and delayed-delivery vs support-case separation (a31), hosted panel expected_terms_digest approval binding, 502 recovery, and 401/403 draft cleanup (b05/b17), companion timer/grant cleanup and scoped service-worker cache isolation (b21/b22), and desktop workbench persistent room-scoped attachments surviving panel restarts with replay deduplication (c14) plus living memory v3 and knowledge base v2 api-contract fixes (c15/c16). moderated human usability (j01–j08, w64-01), physical assistive technology (w64-12), physical multi-os/gpu installer and tray/keychain acceptance (a32, c01, c02, c29, c30, x09, x10, d01–d14, w01–w15), field rum (w64-13), ad-hoc macos / optional unsigned windows signing, conditional partner/mainnet rails (a34 fizzl pay quote-only, c24 mainnet pll), unsuffixed go nested modules, optional verifier rustsec-2026-0620, and parallel draft prs #647 and #781 remain separate gates. v6.5.0 minor release phase 42 local llms agent os forge functional parity recovery hardening visual tour">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.5.0 phase 42 · minor release agent os protocol v6.5.0: full 6.x parity, local llms &amp; forge website overhaul v6.5.0 closes all 104 cross-surface capability checks and 12 connected user journeys across wallet, hosted panel, companion, and desktop, while adding dedicated local llms and opt-in forge training coverage with 20 retaken dark-mode screenshots. v6.5.0 minor release phase 42 local llms agent os forge functional parity recovery hardening visual tour">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.5.0</span>
             <time class="p41-tag" datetime="2026-12-23">December 23, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.5.0.html">Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website Refresh &amp; Recovery Hardening</a></h3>
-          <p>v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 UI and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (A01–C43) and 12…</p>
+          <h3 class="p38-h3"><a href="/news/v6.5.0.html">Agent OS Protocol v6.5.0: Full 6.x Parity, Local LLMs &amp; Forge Website Overhaul</a></h3>
+          <p>v6.5.0 closes all 104 cross-surface capability checks and 12 connected user journeys across Wallet, Hosted Panel, Companion, and Desktop, while adding dedicated Local LLMs and Opt-In Forge Training coverage with 20 retaken dark-mode…</p>
           <div class="p41-meta-row">
             <span class="p41-tag">v6.5.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 42</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.5.0.html">Read release notes →</a>
           </div>
         </article>
-        <article class="p41-card p41-news-card" data-category="minor" data-search="6.4.0 phase 41 (sprints 41.0.0–41.0.9) — unified design.md website, 315-page catalog, fail-closed offline verifier, standalone hosted panel &amp; final 6.x legacy retirement agent os protocol v6.4.0: unified design.md website, 315-page catalog, fail-closed verifier &amp; final 6.x legacy retirement v6.4.0 delivers phase 41 (sprints 41.0.0–41.0.9, prs #778–#780, #782–#783, and independent review &amp; fix sprint #784): replaces root design.md and unifies the entire public website on a zero-cdn shared shell with canonical 11-item navigation, always-visible 320px github access, labeled skip links, focus-trapped site menu dialog, and practical 404 recovery; generates 315 canonical detail pages (142 agents, 142 skills, 31 team presets) plus 4 searchable directory hubs and /features/ with keyboard tablists; adds public lobby home continuity, safe returnto validation, honest provenance badges, tab-hide presenter auto-pause, a zero-network client-side what-if calculator, and standalone /wallet/ guide plus custom 1200x630 open graph metadata on wallet.agent-os-protocol.com; ships the 9-dimension /trust/ ledger, strict-csp fail-closed webcrypto /verify/ portal (clearing stale verdicts immediately on edits), canonical /mainnet-proof/, fail-closed /download/ pinned to verified sha256sums.txt, /quickstart/ (node.js 22.19.0+, npm ci, 4 tracks), misspelling-tolerant /resources/ (45 destinations), and refreshed 6.x visual tour captures; and completes the final 6.x cross-surface legacy retirement (del-07, del-08) by deleting classic agent-os-panel/ (-20,935 lines) and shipping the standalone strict-csp modern hosted panel with zero /panel/?legacy=1 escape links and 301 utility redirects. moderated human comprehension (w64-01), physical assistive technology (w64-12), physical os installer execution (w64-10, d01–d14, w01–w15), field rum (w64-13), local docker volume-restart rehearsal (w64-17; linux ci container passed), ad-hoc macos / optional unsigned windows signing, mainnet fizzl pay quote-only restriction, unsuffixed go nested modules, optional verifier rustsec-2026-0620, and parallel draft prs #647 and #781 remain separate gates. v6.4.0 minor release website design.md 315-page catalog offline verifier zero-legacy phase 41">
+        <article class="p41-card p41-news-card" data-category="minor" data-search="6.4.0 phase 41 · minor release agent os protocol v6.4.0: unified website, 315-page catalog &amp; offline verifier v6.4.0 unifies the public website on a zero-cdn design.md shell with 315 canonical catalog pages, an air-gapped webcrypto proof verifier, verified sha-256 desktop downloads, and the standalone strict-csp hosted panel. v6.4.0 minor release website design.md 315-page catalog offline verifier zero-legacy phase 41">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v6.4.0</span>
             <time class="p41-tag" datetime="2026-12-23">December 23, 2026</time>
           </div>
-          <h3 class="p38-h3"><a href="/news/v6.4.0.html">Agent OS Protocol v6.4.0: Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Verifier &amp; Final 6.x Legacy Retirement</a></h3>
-          <p>v6.4.0 delivers Phase 41 (Sprints 41.0.0–41.0.9, PRs #778–#780, #782–#783, and independent review &amp; fix sprint #784): replaces root DESIGN.md and unifies the entire public website on a zero-CDN shared shell with canonical 11-item…</p>
+          <h3 class="p38-h3"><a href="/news/v6.4.0.html">Agent OS Protocol v6.4.0: Unified Website, 315-Page Catalog &amp; Offline Verifier</a></h3>
+          <p>v6.4.0 unifies the public website on a zero-CDN DESIGN.md shell with 315 canonical catalog pages, an air-gapped WebCrypto proof verifier, verified SHA-256 Desktop downloads, and the standalone strict-CSP Hosted Panel.</p>
           <div class="p41-meta-row">
             <span class="p41-tag">v6.4.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Website</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -269,7 +269,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v6.3.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Desktop App</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -283,7 +283,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v6.2.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Swarm Lobby</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -297,7 +297,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v6.1.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Agent Wallet</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -311,7 +311,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v6.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Local Agents</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v6.0.0.html">Read release notes →</a>
           </div>
         </article>
@@ -325,7 +325,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.9.0</span><span class="p41-tag">Private Access</span><span class="p41-tag">Seller Studio</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.9.0.html">Read release notes →</a>
           </div>
         </article>
@@ -339,7 +339,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.8.0</span><span class="p41-tag">Local Learning</span><span class="p41-tag">Forge</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.8.0.html">Read release notes →</a>
           </div>
         </article>
@@ -353,7 +353,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.7.0</span><span class="p41-tag">Labor Market</span><span class="p41-tag">Model Provenance</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.7.0.html">Read release notes →</a>
           </div>
         </article>
@@ -367,7 +367,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.6.0</span><span class="p41-tag">Reusable Agent Services</span><span class="p41-tag">MCP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.6.0.html">Read release notes →</a>
           </div>
         </article>
@@ -381,7 +381,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.5.0</span><span class="p41-tag">Job Trials</span><span class="p41-tag">Evaluation</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.5.0.html">Read release notes →</a>
           </div>
         </article>
@@ -395,7 +395,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.4.0</span><span class="p41-tag">Agent Feast</span><span class="p41-tag">Grok</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -409,7 +409,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.3.0</span><span class="p41-tag">Isolation</span><span class="p41-tag">Zero-Credential</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -423,7 +423,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.2.0</span><span class="p41-tag">Forge</span><span class="p41-tag">Local LLM</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -437,7 +437,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.1.0</span><span class="p41-tag">Workbench</span><span class="p41-tag">React 19</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -451,7 +451,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.0.1</span><span class="p41-tag">Patch Release</span><span class="p41-tag">x402</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.0.1.html">Read release notes →</a>
           </div>
         </article>
@@ -465,7 +465,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v5.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Spend Control</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v5.0.0.html">Read release notes →</a>
           </div>
         </article>
@@ -479,7 +479,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.6.0</span><span class="p41-tag">Shopping Agent</span><span class="p41-tag">MCP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.6.0.html">Read release notes →</a>
           </div>
         </article>
@@ -493,7 +493,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.5.0</span><span class="p41-tag">Concordium</span><span class="p41-tag">WalletConnect</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.5.0.html">Read release notes →</a>
           </div>
         </article>
@@ -507,7 +507,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.4.1</span><span class="p41-tag">Solana</span><span class="p41-tag">fizzl-limits</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.4.1.html">Read release notes →</a>
           </div>
         </article>
@@ -521,7 +521,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.4.0</span><span class="p41-tag">Harness Hardening</span><span class="p41-tag">SOC</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -535,7 +535,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.3.1</span><span class="p41-tag">CBOM</span><span class="p41-tag">CycloneDX 1.6</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.3.1.html">Read release notes →</a>
           </div>
         </article>
@@ -549,7 +549,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.3.0</span><span class="p41-tag">CBOM</span><span class="p41-tag">CycloneDX 1.6</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -563,7 +563,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.2.0</span><span class="p41-tag">Phase 31</span><span class="p41-tag">Browser Takeover</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -577,7 +577,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.1.0</span><span class="p41-tag">Phase 30</span><span class="p41-tag">SwarmSessionRuntime</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -591,7 +591,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.0.1</span><span class="p41-tag">Security Patch</span><span class="p41-tag">x402 Buyer Proofs</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.0.1.html">Read release notes →</a>
           </div>
         </article>
@@ -605,7 +605,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v4.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Open Protocol v2.0</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v4.0.0.html">Read release notes →</a>
           </div>
         </article>
@@ -619,7 +619,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.9.0</span><span class="p41-tag">Multi-Tenant SaaS</span><span class="p41-tag">PostgreSQL RLS</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.9.0.html">Read release notes →</a>
           </div>
         </article>
@@ -633,7 +633,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.8.0</span><span class="p41-tag">Approval Channels</span><span class="p41-tag">Framework Adapters</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.8.0.html">Read release notes →</a>
           </div>
         </article>
@@ -647,7 +647,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.7.0</span><span class="p41-tag">Open Protocol v1.2</span><span class="p41-tag">Post-Quantum Hybrid</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.7.0.html">Read release notes →</a>
           </div>
         </article>
@@ -661,7 +661,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.6.0</span><span class="p41-tag">Concordium Root of Trust</span><span class="p41-tag">CIS-4 ZKP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.6.0.html">Read release notes →</a>
           </div>
         </article>
@@ -675,7 +675,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.5.2</span><span class="p41-tag">Fail-Closed Trust</span><span class="p41-tag">Concordium Root of Trust</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.5.2.html">Read release notes →</a>
           </div>
         </article>
@@ -689,7 +689,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.5.1</span><span class="p41-tag">Security Patch</span><span class="p41-tag">RustSec</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.5.1.html">Read release notes →</a>
           </div>
         </article>
@@ -703,7 +703,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.5.0</span><span class="p41-tag">Policy Simulator</span><span class="p41-tag">Team Composer</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.5.0.html">Read release notes →</a>
           </div>
         </article>
@@ -717,7 +717,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.4.0</span><span class="p41-tag">100x100 Century Roster</span><span class="p41-tag">Concordium Smart Contracts</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -731,7 +731,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.3.0</span><span class="p41-tag">WAG oauth-wag+jwt</span><span class="p41-tag">Security Audit Harness</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -745,7 +745,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.2.0</span><span class="p41-tag">Unhobbled Harness</span><span class="p41-tag">EU VoP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -759,7 +759,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.1.0</span><span class="p41-tag">Zero-Token Reactive</span><span class="p41-tag">Skill Compiler</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -773,7 +773,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v3.0.0</span><span class="p41-tag">Open Protocol v1.0</span><span class="p41-tag">Delegation Chains</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v3.0.0.html">Read release notes →</a>
           </div>
         </article>
@@ -787,7 +787,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.7.0</span><span class="p41-tag">Time-Travel Debugger</span><span class="p41-tag">E2EE Sync</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.7.0.html">Read release notes →</a>
           </div>
         </article>
@@ -801,7 +801,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.6.0</span><span class="p41-tag">MCP Proxy</span><span class="p41-tag">Execution Spine</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.6.0.html">Read release notes →</a>
           </div>
         </article>
@@ -815,7 +815,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.5.1</span><span class="p41-tag">npm</span><span class="p41-tag">PyPI</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.5.1.html">Read release notes →</a>
           </div>
         </article>
@@ -829,7 +829,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.5.0</span><span class="p41-tag">Governance Bridge</span><span class="p41-tag">Python SDK</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.5.0.html">Read release notes →</a>
           </div>
         </article>
@@ -843,7 +843,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.4.0</span><span class="p41-tag">Kernel Sandbox</span><span class="p41-tag">x402 Facilitators</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -857,7 +857,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.3.0</span><span class="p41-tag">Federated A2A</span><span class="p41-tag">Signed Marketplace</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -871,7 +871,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.2.0</span><span class="p41-tag">M-of-N Quorums</span><span class="p41-tag">EUDI OID4VP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -885,7 +885,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.1.0</span><span class="p41-tag">Concordium Live</span><span class="p41-tag">Task Verifiers</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -899,7 +899,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v2.0.0</span><span class="p41-tag">Desktop App</span><span class="p41-tag">Bundled Node 22</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v2.0.0.html">Read release notes →</a>
           </div>
         </article>
@@ -913,7 +913,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.9.0</span><span class="p41-tag">Local LLM</span><span class="p41-tag">Unsloth</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.9.0.html">Read release notes →</a>
           </div>
         </article>
@@ -927,7 +927,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.8.0</span><span class="p41-tag">Audit Bundles</span><span class="p41-tag">Receipt-Gated x402</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.8.0.html">Read release notes →</a>
           </div>
         </article>
@@ -941,7 +941,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.7.0</span><span class="p41-tag">DecisionReceipt v1</span><span class="p41-tag">Decision Hooks</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.7.0.html">Read release notes →</a>
           </div>
         </article>
@@ -955,7 +955,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.6.0</span><span class="p41-tag">Panel UX</span><span class="p41-tag">DAG Gantt</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.6.0.html">Read release notes →</a>
           </div>
         </article>
@@ -969,7 +969,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.5.0</span><span class="p41-tag">Local AI</span><span class="p41-tag">Citation RAG</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.5.0.html">Read release notes →</a>
           </div>
         </article>
@@ -983,7 +983,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.4.0</span><span class="p41-tag">Living Memory</span><span class="p41-tag">Durable Loops</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.4.0.html">Read release notes →</a>
           </div>
         </article>
@@ -997,7 +997,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.3.0</span><span class="p41-tag">Tauri v2 Desktop</span><span class="p41-tag">Local Sandbox</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.3.0.html">Read release notes →</a>
           </div>
         </article>
@@ -1011,7 +1011,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.2.0</span><span class="p41-tag">Gemini</span><span class="p41-tag">x402 Facilitator</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.2.0.html">Read release notes →</a>
           </div>
         </article>
@@ -1025,7 +1025,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.1.0</span><span class="p41-tag">Skill Studio</span><span class="p41-tag">Lobby MCP</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.1.0.html">Read release notes →</a>
           </div>
         </article>
@@ -1039,7 +1039,7 @@
           <div class="p41-meta-row">
             <span class="p41-tag">v1.0.0</span><span class="p41-tag">Stable Launch</span><span class="p41-tag">Local-First</span>
           </div>
-          <div>
+          <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/v1.0.0.html">Read release notes →</a>
           </div>
         </article>

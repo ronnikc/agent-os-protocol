@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Agent OS Protocol v5.0.0: Authoritative Spend Control, Isolated Browser Agent Wallet, Live x402 AI Services Marketplace, Durable Security Governance &amp; x402 #4767/#4774 Alignment | Agent OS Protocol</title>
   <meta name="description" content="v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed Spend Control (Browse-Only $0 default, zero preset…">
   <link rel="canonical" href="https://agent-os-protocol.com/news/v5.0.0.html">
@@ -167,45 +167,56 @@
       <span aria-current="page">v5.0.0</span>
     </nav>
 
-    <article class="p41-page-hero">
+    <article class="p41-release-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">v5.0.0</span>
-        <span class="p41-tag">Phases 35–36 — Autonomous Agent Payments, Owner-Signed Spend Control, Isolated Browser Wallet (wallet.agent-os-protocol.com), Pay-Per-Call x402 AI Services, Durable Marketplace Governance &amp; x402 #4767/#4774 Alignment</span>
+        <span class="p41-tag">Phases 35–36</span>
         <time class="p41-tag" datetime="2026-12-19">December 19, 2026</time>
         <span class="p41-tag">4 min read</span>
       </div>
       <h1 class="p38-h1">Agent OS Protocol v5.0.0: Authoritative Spend Control, Isolated Browser Agent Wallet, Live x402 AI Services Marketplace, Durable Security Governance &amp; x402 #4767/#4774 Alignment</h1>
-      <p>v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed Spend Control (Browse-Only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe SQLite WAL AuthoritativeOrderEngine and Ed25519 paired-device PoP (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted Operator-Custody Hosted Balance + isolated Treasury Signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 AI Services (/services/) and standalone /marketplace/ with private SHA-256 verified delivery recovery (x402#4774); adds durable SQLite Publisher Suspension and advisory R1–R4 Publication Alerts with a shared Admin Security Inbox; aligns fully with x402 Foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked PayOnceIdempotencyLedger; and completes the 134 x 134 x 28 specialist roster.</p>
-      <div class="p41-meta-row">
+      <p class="p41-release-lead">v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed Spend Control (Browse-Only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe SQLite WAL AuthoritativeOrderEngine and Ed25519 paired-device PoP (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted Operator-Custody Hosted Balance + isolated Treasury Signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 AI Services (/services/) and standalone /marketplace/ with private SHA-256 verified delivery recovery (x402#4774); adds durable SQLite Publisher Suspension and advisory R1–R4 Publication Alerts with a shared Admin Security Inbox; aligns fully with x402 Foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked PayOnceIdempotencyLedger; and completes the 134 x 134 x 28 specialist roster.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download Latest Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.0.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags">
         <span class="p41-tag">v5.0.0</span><span class="p41-tag">Major Release</span><span class="p41-tag">Spend Control</span><span class="p41-tag">Agent Wallet</span><span class="p41-tag">x402</span><span class="p41-tag">Concordium</span><span class="p41-tag">Marketplace</span><span class="p41-tag">Security</span><span class="p41-tag">Delivery Recovery</span>
       </div>
     </article>
 
-    <section class="p41-card p41-section-gap">
+    <section class="p41-card p41-release-why p41-section-gap">
       <h2 class="p38-h2">Why It Matters</h2>
       <p>Autonomous agents spending real value on behalf of humans require hard, non-negotiable safety boundaries: zero default spending, cryptographic owner policies, isolated key custody, single-charge crash recovery when providers or networks fail, durable marketplace abuse containment, and open cross-rail standards so wallets, merchants, and verifiers interoperate without lock-in.</p>
     </section>
 
     <section class="p41-section-gap">
-      <h2 class="p38-h2">What Shipped in v5.0.0</h2>
-      <div class="p41-grid">
-          <article class="p41-card">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v5.0.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
             <h3 class="p38-h3">Authoritative Owner-Signed Spend Control &amp; Crash-Safe Order Engine (agent-os pay)</h3>
             <p>Every autonomous commerce surface (/launch/, /services/, CLI agent-os pay, and paired stdio Commerce MCP) now enforces one canonical owner-signed Spend Control policy (Browse Only $0 default, zero preset amounts, explicit seller/service scopes &amp; expiry, payer-wide open holds, Concordium 29-byte alias rejection, out-of-band owner approvals, and 5-minute Ed25519 paired-device PoP) persisted in the SQLite WAL AuthoritativeOrderEngine.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
             <h3 class="p38-h3">Isolated Browser Agent Wallet (wallet.agent-os-protocol.com) &amp; Hosted Treasury Signer</h3>
             <p>Dedicated non-custodial Concordium payer keys stay isolated on wallet.agent-os-protocol.com (strict CSP frame-ancestors none, zero third-party CDNs, AES-256-GCM + PBKDF2-SHA256 vault, 24-word backup quiz, existing dedicated account import, two-way pairing, and full P0 lock clearing). For self-hosted enterprise operators running their own corporate treasury, an optional Operator-Custody Hosted Mainnet Balance + isolated Ed25519 Payout Authority treasury signer daemon is included (disabled by default on the public host — public spending on agent-os-protocol.com is strictly non-custodial, and customer wallet keys are never stored in either mode).</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
             <h3 class="p38-h3">Pay-Per-Call x402 AI Services (/services/), Standalone /marketplace/ &amp; Delivery Recovery (x402#4774)</h3>
             <p>Buy or offer paid AI services across Concordium CCD, ETH, BNB, Base &amp; Solana with live factual USD spot pricing and global Concordium + server-verified WebAuthn Passkey sessions. Delivery recovery enforces oracle-free privacy, canonical request-digest 409 rejection, immutable receipt-bound SHA-256 artifact verification, HTTP 202 reconciliationRequired without conflicting Retry-After, renewable delivery leases, and persisted refundIdempotencyKey reuse.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
             <h3 class="p38-h3">Durable Publisher Suspension, Advisory Publication Alerts &amp; Admin Security Inbox</h3>
             <p>Added reversible SQLite publisher moderation (cross-process CAS, Concordium 29-byte alias equivalence, pre-commit settlement freeze, immutable backups with divergent-history refusal, preserved paid recovery for existing buyers), durable R1–R4 advisory security alerts with lease-fenced HMAC delivery and retention sweeps, and a shared Admin Security Inbox across /services/ and /marketplace/.</p>
           </article>
-          <article class="p41-card">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">05 · Highlight</span>
             <h3 class="p38-h3">x402 Foundation #4767 Compatibility, Cross-Process PayOnce Ledger &amp; 134 x 134 x 28 Roster</h3>
             <p>Shipped full x402#4767 (afc2325 / 6a002e8) compatibility with order-independent local wallet capability selection (46/46 upstream conformance checks passing), cross-process file-locked PayOnceIdempotencyLedger with durable pre-dispatch beginSettlement() markers and owner-token isolation, and the 134 specialist agents x 134 bundled skills x 28 team presets roster.</p>
           </article>
