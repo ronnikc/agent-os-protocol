@@ -36,6 +36,8 @@ The Desktop operator controls `desktop-workspaces/project-editors.json` in the a
 
 The editor must support local operation without a network or credentials. Desktop appends a single JSON argument with `task`, `instruction`, `paths` and `checks`. Use an installed CLI or adapter that accepts this argument without evaluating it as shell code. On Windows, use a native `.exe` for the editor and checks. Batch wrappers are refused. Each check uses its configured arguments directly. Keep acceptance checks outside the editable paths. Use existing files or directories as write targets. The strict sandbox refuses execution if containment is unavailable.
 
+For the Windows Node.js example the verification arguments are `["--no-global-search-paths", "--preserve-symlinks-main", "--preserve-symlinks", "test.mjs"]`. This keeps module resolution inside the isolated checkout without giving the process access to the operator's home directory. Use the same configured arguments for the initial check and the retest.
+
 ## Exercise the delivery path
 
 1. In a disposable project, start with a failing test and leave an unrelated edit in the primary checkout. In Projects, dispatch a code assignment to the configured worker. Enter comma-separated paths and the configured check IDs in order. The assignment must match exactly one profile.
