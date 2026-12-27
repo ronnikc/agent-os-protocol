@@ -132,8 +132,12 @@ function killProcTree(proc: ChildProcess) {
   try {
     if (process.platform === 'win32' && proc.pid) {
       execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } else {
-      proc.kill('SIGKILL');
+    } else if (proc.pid) {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        proc.kill('SIGKILL');
+      }
     }
   } catch {
     // ignore
@@ -507,6 +511,7 @@ async function main(): Promise<void> {
           cwd: REPO_ROOT,
           env: { ...process.env, AGENT_OS_USER_DATA_DIR: dataDir, AGENT_OS_NO_OPEN: '1' },
           stdio: ['ignore', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
           windowsHide: true,
         },
       );
@@ -584,22 +589,40 @@ async function main(): Promise<void> {
           const userProfile = join(scratch, 'chrome-cdp-p48s4');
           mkdirSync(userProfile, { recursive: true });
           const cdpPort = 9400 + Math.floor(Math.random() * 400);
+          let chromeStderr = '';
+          let chromeExitCode: number | null = null;
           const chromeProc = spawn(
             chromePath,
             [
               '--headless=new',
+              '--no-sandbox',
+              '--disable-setuid-sandbox',
+              '--disable-dev-shm-usage',
               '--disable-gpu',
               '--no-first-run',
               '--no-default-browser-check',
+              '--disable-background-networking',
+              '--remote-debugging-address=127.0.0.1',
               `--remote-debugging-port=${cdpPort}`,
               `--user-data-dir=${userProfile}`,
               'about:blank',
             ],
-            { stdio: 'ignore', windowsHide: true },
+            {
+              stdio: ['ignore', 'ignore', 'pipe'],
+              detached: process.platform !== 'win32',
+              windowsHide: true,
+            },
           );
+          chromeProc.stderr?.on('data', (chunk: Buffer) => {
+            if (chromeStderr.length < 4000) chromeStderr += chunk.toString('utf8');
+          });
+          chromeProc.once('exit', (code) => {
+            chromeExitCode = code;
+          });
           try {
             let wsUrl = '';
-            for (let i = 0; i < 40; i++) {
+            for (let i = 0; i < 100; i++) {
+              if (chromeExitCode !== null) break;
               try {
                 const r = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
                 if (r.ok) {
@@ -609,11 +632,22 @@ async function main(): Promise<void> {
                     wsUrl = t.webSocketDebuggerUrl;
                     break;
                   }
+                  const created = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' });
+                  if (created.ok) {
+                    const tab = (await created.json()) as { webSocketDebuggerUrl?: string };
+                    if (tab?.webSocketDebuggerUrl) {
+                      wsUrl = tab.webSocketDebuggerUrl;
+                      break;
+                    }
+                  }
                 }
               } catch { /* wait */ }
               await new Promise((r) => setTimeout(r, 150));
             }
-            assert.ok(wsUrl, 'Failed to attach to headless Chrome CDP target');
+            assert.ok(
+              wsUrl,
+              `Failed to attach to headless Chrome CDP target (path=${chromePath}, exit=${chromeExitCode}, stderr=${chromeStderr.trim().slice(0, 600)})`,
+            );
             const ws = new WebSocket(wsUrl);
             await new Promise<void>((res, rej) => {
               ws.once('open', () => res());
