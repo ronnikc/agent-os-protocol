@@ -27,6 +27,7 @@ import {
   assertNoSecretMaterial,
   type ProjectRecord,
 } from './lobby-protocol.js';
+import type { VerificationVerdict } from './task-verifiers.js';
 
 export type ProjectWorkUnitStatus =
   | 'queued'
@@ -39,6 +40,22 @@ export type ProjectWorkUnitStatus =
   | 'cancelled';
 
 export type ProjectDeliverableKind = 'code_repo' | 'docs_text' | 'review';
+
+export type ProjectExecutionMode = 'draft_proposal' | 'isolated_worktree';
+
+export type VerificationProvenance =
+  | 'aos_verified'
+  | 'ci_observed'
+  | 'worker_reported'
+  | 'legacy_worker_reported';
+
+export interface EligibleExecutorSummary {
+  executor_id: string;
+  kind: 'desktop_worktree_cli' | 'desktop_worktree_harness' | 'hosted_text_worker' | 'paired_node';
+  capabilities: string[];
+  eligible: boolean;
+  reason: string;
+}
 
 export type ProjectContinuationBoundary =
   | 'hosted_server_side'
@@ -206,6 +223,12 @@ export interface ProjectWorkUnitEvidence {
   summary: string;
   output_digest: string;
   verified_tests_passed?: boolean;
+  /** Explicit provenance distinguishing independent AOS/CI verification from caller self-reports. */
+  verification_provenance?: VerificationProvenance | null;
+  /** Canonical worktree tree SHA-256 tested by independent AOS verifiers. */
+  tested_tree_sha256?: string | null;
+  /** Hash-linked independent VerificationVerdict records emitted by task-verifiers.ts. */
+  verification_verdicts?: VerificationVerdict[];
   test_command?: string;
   commit_sha?: string;
   pr_url?: string;
@@ -229,6 +252,24 @@ export interface ProjectOutboxRecord {
   assignment_revision: number;
   lease_token: string;
   runtime_session_id: string | null;
+  /** Explicit execution mode: text-only `draft_proposal` vs real file-editing `isolated_worktree`. */
+  execution_mode?: ProjectExecutionMode;
+  /** Exact canonical worktree tree digest verified by AOS `task-verifiers.ts`. */
+  tested_tree_sha256?: string | null;
+  /** Exact tree/selection digest reviewed by a separate reviewer in Workbench Review. */
+  reviewed_selection_digest?: string | null;
+  /** Durable Workbench publication coordinator operation ID (single-PR idempotency fence). */
+  workbench_publish_op_id?: string | null;
+  /** Published GitHub Draft PR number & URL linked back to this outbox attempt. */
+  pr_number?: number | null;
+  pr_url?: string | null;
+  /** Linked Delivery Record v1 identifier emitted after authorized Draft PR publication. */
+  delivery_record_id?: string | null;
+  /** Set when restoring from a pre-upgrade snapshot with an in-flight external action. */
+  reconciliation_required?: boolean;
+  /** Capability & eligible executor explanation surfaced on Hosted & Desktop boards. */
+  eligible_executors?: EligibleExecutorSummary[];
+  capability_reason?: string | null;
   /** Captured at dispatch. A local draft is text only, never verified repository execution. */
   instruction?: string;
   runtime_model?: string;
@@ -727,4 +768,89 @@ export function assertNoSilentBillingSwitch(input: {
     };
   }
   return { ok: true };
+}
+
+/**
+ * Losslessly normalizes a pre-v7.1.0 `ProjectOutboxRecord` on load/migration:
+ * - Defaults omitted `execution_mode` to `'draft_proposal'`.
+ * - Tags legacy `verified_tests_passed: true` records lacking explicit provenance as
+ *   `'legacy_worker_reported'` (never silently promoting them to `'aos_verified'`).
+ */
+export function normalizeLegacyOutboxRecord(rec: ProjectOutboxRecord): ProjectOutboxRecord {
+  const clone = structuredClone(rec);
+  if (!clone.execution_mode) {
+    clone.execution_mode = 'draft_proposal';
+  }
+  if (clone.evidence && clone.evidence.verified_tests_passed === true && !clone.evidence.verification_provenance) {
+    const hasVerdicts = Array.isArray(clone.evidence.verification_verdicts) && clone.evidence.verification_verdicts.length > 0;
+    clone.evidence.verification_provenance = hasVerdicts ? 'aos_verified' : 'legacy_worker_reported';
+  }
+  return clone;
+}
+
+/**
+ * Returns true ONLY when independent AOS (`aos_verified`) or reconciled CI (`ci_observed`)
+ * verification passed for the expected tree digest. Caller self-reports (`worker_reported`)
+ * and legacy migrated records (`legacy_worker_reported`) NEVER satisfy authoritative readiness.
+ */
+export function hasAuthoritativeTestVerification(
+  evidence: ProjectWorkUnitEvidence | null | undefined,
+  expectedTreeSha256?: string | null,
+): boolean {
+  if (!evidence || evidence.verified_tests_passed !== true) return false;
+  if (evidence.verification_provenance !== 'aos_verified' && evidence.verification_provenance !== 'ci_observed') {
+    return false;
+  }
+  if (expectedTreeSha256) {
+    if (!evidence.tested_tree_sha256 || evidence.tested_tree_sha256 !== expectedTreeSha256) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes transparent executor eligibility & capability explanations for Hosted boards so
+ * operators immediately understand why `code_repo` units require a worktree-capable Desktop
+ * worker (or future Phase 51 paired node) rather than a Hosted text-only worker.
+ */
+export function describeHostedCodeUnitExecutors(
+  op: Pick<ProjectOutboxRecord, 'deliverable_kind' | 'requires_worktree' | 'local_only' | 'assignee_agent_id'>,
+): { eligible_executors: EligibleExecutorSummary[]; capability_reason: string | null } {
+  if (op.deliverable_kind === 'code_repo' || op.requires_worktree) {
+    return {
+      eligible_executors: [
+        {
+          executor_id: 'desktop-isolated-worktree',
+          kind: 'desktop_worktree_cli',
+          capabilities: ['isolated_worktree', 'file_edit', 'aos_verifier', 'workbench_review'],
+          eligible: true,
+          reason: 'Desktop Workbench on a local repository checkout can execute file edits in an isolated Git worktree and run independent AOS verifiers.',
+        },
+        {
+          executor_id: `hosted-text:${op.assignee_agent_id}`,
+          kind: 'hosted_text_worker',
+          capabilities: ['docs_text', 'review'],
+          eligible: false,
+          reason: 'Hosted cloud workers are restricted to text/review drafts and cannot mutate repository worktrees (PROJECT_WORKTREE_REQUIRED).',
+        },
+      ],
+      capability_reason:
+        'PROJECT_WORKTREE_REQUIRED: Code changes require a Desktop isolated-worktree worker (or paired execution node) with independent AOS verification. Hosted cloud workers run text/review drafts only.',
+    };
+  }
+  return {
+    eligible_executors: [
+      {
+        executor_id: `hosted-text:${op.assignee_agent_id}`,
+        kind: 'hosted_text_worker',
+        capabilities: ['docs_text', 'review'],
+        eligible: !op.local_only,
+        reason: op.local_only
+          ? 'Unit is locked local_only=true; execute on Desktop local runtime only.'
+          : 'Eligible for confirmed single-turn Hosted text/review draft.',
+      },
+    ],
+    capability_reason: op.local_only ? 'LOCAL_ONLY_LOCKED: Execute on Desktop local model only.' : null,
+  };
 }

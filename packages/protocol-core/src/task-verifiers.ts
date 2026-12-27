@@ -16,8 +16,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 export type TaskVerifierKind = 'command' | 'file-exists' | 'json-schema' | 'skill-verifier' | 'browser-assert';
 
@@ -485,4 +485,178 @@ export class RefusalAndVerdictLedger {
   listRefusals(): CapabilityRefusalRecord[] {
     return this.refusals.map((r) => ({ ...r }));
   }
+}
+
+// ── Phase 48 / Sprint 48.0.2 — Canonical Worktree Tree Digest, Scope Guard & Independent AOS Verifiers ──
+
+function normalizePosixRel(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+function isUnderAllowedPrefixes(relPosix: string, allowedPaths?: readonly string[]): boolean {
+  if (!allowedPaths || allowedPaths.length === 0) return true;
+  const lower = relPosix.toLowerCase();
+  return allowedPaths.some((raw) => {
+    const norm = normalizePosixRel(raw.trim()).replace(/\/+$/, '').toLowerCase();
+    if (!norm || norm === '.') return true;
+    return lower === norm || lower.startsWith(`${norm}/`);
+  });
+}
+
+/**
+ * Resolves `candidatePath` strictly inside `worktreeDir`, checking canonical realpaths of existing
+ * paths/ancestors so `..`, absolute escapes, symlinks, and Windows junctions fail closed with
+ * `PATH_SCOPE_DENIED`. Also enforces optional declared `allowedPaths` prefixes.
+ */
+export function assertPathWithinWorktreeScope(
+  worktreeDir: string,
+  candidatePath: string,
+  allowedPaths?: readonly string[],
+): string {
+  const realRoot = realpathSync(resolve(worktreeDir));
+  const raw = String(candidatePath ?? '').trim();
+  if (!raw || raw.includes('\0')) {
+    throw new Error('PATH_SCOPE_DENIED: Target path must be a non-empty relative path inside the worktree.');
+  }
+  const abs = isAbsolute(raw) ? resolve(raw) : resolve(realRoot, raw);
+  const relRaw = relative(realRoot, abs);
+  if (relRaw.startsWith('..') || isAbsolute(relRaw)) {
+    throw new Error(`PATH_SCOPE_DENIED: Path "${raw}" escapes isolated worktree root.`);
+  }
+  // Walk up to nearest existing ancestor to catch symlink/junction escapes even for not-yet-created files.
+  let probe = abs;
+  const tail: string[] = [];
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(relative(parent, probe));
+    probe = parent;
+  }
+  let realProbe = realRoot;
+  try {
+    const lst = lstatSync(probe);
+    realProbe = lst.isSymbolicLink() ? realpathSync(probe) : realpathSync(probe);
+  } catch {
+    throw new Error(`PATH_SCOPE_DENIED: Path "${raw}" references an invalid or dangling symlink/junction.`);
+  }
+  const canonical = tail.length ? resolve(realProbe, ...tail) : realProbe;
+  const canonicalRel = relative(realRoot, canonical);
+  if (canonicalRel.startsWith('..') || isAbsolute(canonicalRel)) {
+    throw new Error(`PATH_SCOPE_DENIED: Symlink or junction target for "${raw}" escapes isolated worktree root.`);
+  }
+  const relPosix = normalizePosixRel(canonicalRel);
+  if (relPosix === '.git' || relPosix.startsWith('.git/')) {
+    throw new Error(`PATH_SCOPE_DENIED: Direct mutation of .git metadata is forbidden ("${raw}").`);
+  }
+  if (relPosix && !isUnderAllowedPrefixes(relPosix, allowedPaths)) {
+    throw new Error(`PATH_SCOPE_DENIED: Path "${relPosix}" is outside declared work unit target_paths.`);
+  }
+  return canonical;
+}
+
+/**
+ * Computes a deterministic canonical SHA-256 digest over all working-tree files inside `worktreeDir`
+ * (excluding `.git` and `node_modules`). Any symlink escaping `worktreeDir` fails closed (`PATH_SCOPE_DENIED`).
+ */
+export function computeWorktreeTreeSha256(
+  worktreeDir: string,
+  options: { excludeDirs?: readonly string[] } = {},
+): { treeSha256: string; fileCount: number; files: string[] } {
+  const realRoot = realpathSync(resolve(worktreeDir));
+  const excluded = new Set<string>(['.git', 'node_modules', ...(options.excludeDirs ?? [])]);
+  const entries: Array<{ rel: string; fileHash: string }> = [];
+
+  const walk = (dir: string): void => {
+    const dirents = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const d of dirents) {
+      if (excluded.has(d.name)) continue;
+      const full = join(dir, d.name);
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        // Verify symlink stays confined inside worktreeDir; fail closed if it points outside!
+        const targetReal = realpathSync(full);
+        const relTarget = relative(realRoot, targetReal);
+        if (relTarget.startsWith('..') || isAbsolute(relTarget)) {
+          throw new Error(`PATH_SCOPE_DENIED: Symlink "${d.name}" escapes isolated worktree root.`);
+        }
+        const relPosix = normalizePosixRel(relative(realRoot, full));
+        const linkHash = createHash('sha256').update(`symlink:${normalizePosixRel(relTarget)}`).digest('hex');
+        entries.push({ rel: relPosix, fileHash: linkHash });
+        continue;
+      }
+      if (lst.isDirectory()) {
+        walk(full);
+      } else if (lst.isFile()) {
+        const relPosix = normalizePosixRel(relative(realRoot, full));
+        const fileHash = createHash('sha256').update(readFileSync(full)).digest('hex');
+        entries.push({ rel: relPosix, fileHash });
+      }
+    }
+  };
+
+  walk(realRoot);
+  entries.sort((a, b) => a.rel.localeCompare(b.rel));
+  const h = createHash('sha256');
+  for (const e of entries) {
+    h.update(e.rel, 'utf8');
+    h.update('\0');
+    h.update(e.fileHash, 'utf8');
+    h.update('\n');
+  }
+  return {
+    treeSha256: h.digest('hex'),
+    fileCount: entries.length,
+    files: entries.map((e) => e.rel),
+  };
+}
+
+export interface IndependentWorktreeVerificationResult {
+  passed: boolean;
+  testedTreeSha256: string;
+  fileCount: number;
+  provenance: 'aos_verified';
+  verdicts: VerificationVerdict[];
+  failedVerifierIds: string[];
+  executedAt: string;
+}
+
+/**
+ * Runs declared `TaskVerifierContract`s independently inside an isolated worktree with stripped
+ * secret env vars, pinning every emitted `VerificationVerdict` to the exact canonical
+ * `testedTreeSha256` and tagging `provenance: 'aos_verified'`.
+ */
+export function runIndependentWorktreeVerifiers(params: {
+  taskId: string;
+  worktreeDir: string;
+  verifiers: readonly TaskVerifierContract[];
+  env?: NodeJS.ProcessEnv;
+}): IndependentWorktreeVerificationResult {
+  const executedAt = new Date().toISOString();
+  const { treeSha256, fileCount } = computeWorktreeTreeSha256(params.worktreeDir);
+  const verdicts = params.verifiers.map((contract) => {
+    const v = runTaskVerifier(contract, {
+      taskId: params.taskId,
+      workspaceDir: params.worktreeDir,
+      env: params.env,
+    });
+    return {
+      ...v,
+      artifactSha256: treeSha256,
+    };
+  });
+  const failedVerifierIds = params.verifiers
+    .filter((v, idx) => v.required && !verdicts[idx]?.passed)
+    .map((v) => v.id);
+  const hasRequiredPassed = params.verifiers.some((v) => v.required)
+    ? failedVerifierIds.length === 0
+    : verdicts.length > 0 && verdicts.every((v) => v.passed);
+  return {
+    passed: hasRequiredPassed,
+    testedTreeSha256: treeSha256,
+    fileCount,
+    provenance: 'aos_verified',
+    verdicts,
+    failedVerifierIds,
+    executedAt,
+  };
 }

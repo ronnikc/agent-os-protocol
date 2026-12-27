@@ -32,7 +32,9 @@ import {
   type ProjectPlanNode,
   type ProjectOutboxRecord,
   redactOutboxForBoard,
+  runIndependentWorktreeVerifiers,
   type ProjectStatus,
+  type TaskVerifierContract,
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -46,7 +48,14 @@ import {
 } from '@agent-os/forge';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import { isRunning, stopRuns } from './desktop-execution.js';
-import { startProjectDraft, reviewProjectDraft, type ProjectDraftRuntime } from './desktop-project-execution.js';
+import {
+  cancelActiveWorktreeRun,
+  startProjectDraft,
+  startProjectWorktreeExecution,
+  reviewProjectDraft,
+  type ProjectDraftRuntime,
+  type WorktreeEditingProfile,
+} from './desktop-project-execution.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -60,6 +69,8 @@ export interface DesktopProjectRouteDeps {
   getTrustedSignerKeys?: () => string[];
   contextIndex?: ProjectContextSearchIndex;
   forgeController?: ProjectForgeController;
+  /** Phase 48 Sprint 48.0.2: resolves an explicit file-editing Desktop profile by profile_id. */
+  resolveWorktreeProfile?: (profileId: string, agentId: string) => WorktreeEditingProfile | null;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -720,6 +731,77 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
+  // ── Phase 48 / Sprint 48.0.2 — Explicit Isolated Worktree Execution & Independent AOS Verification ──
+  if (projectId && sub === 'outbox' && subId && subAction === 'execute-worktree' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.execute-worktree')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    const revision = Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision);
+    if (body.confirmed !== true || !Number.isSafeInteger(revision)) {
+      sendJson(res, { ok: false, code: 'PROJECT_CONFIRMATION_REQUIRED', error: 'Confirm this specific assignment and its revision.' }, 400);
+      return true;
+    }
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
+      const profileId = String(body.profile_id ?? body.profileId ?? '').trim() || 'text-only-default';
+      const resolvedProfile: WorktreeEditingProfile =
+        deps.resolveWorktreeProfile?.(profileId, op.assignee_agent_id) ?? {
+          profileId,
+          kind: 'text_only',
+          label: `${profileId} (text-only local draft)`,
+          modelId: op.provider_profile || 'local-text',
+          localOnlyCapable: true,
+        };
+      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
+      const result = await startProjectWorktreeExecution({
+        workspaceDir: activeWs,
+        projectId,
+        operationId: subId,
+        expectedRevision: revision,
+        profile: resolvedProfile,
+        verifiers,
+        timeoutMs: typeof body.timeout_ms === 'number' ? body.timeout_ms : undefined,
+        store: deps.projectStore,
+        manager: deps.threadManager,
+        getWorkspace: deps.getActiveWorkspaceDir,
+        stateDir: deps.projectDraftRuntime?.stateDir,
+        onEvent: deps.onEvent,
+      });
+      sendJson(res, { ok: true, ...result }, 200);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'outbox' && subId && subAction === 'verify' && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.verify')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+      const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
+      if (!op || !op.worktree_path) {
+        throw new DesktopProjectError('WORKTREE_REQUIRED', 'Dedicated worktree required for independent AOS verification.', 409);
+      }
+      const verifiers = Array.isArray(body.verifiers) ? (body.verifiers as TaskVerifierContract[]) : [];
+      if (!verifiers.length) {
+        throw new DesktopProjectError('VERIFIER_CONTRACT_REQUIRED', 'At least one TaskVerifierContract is required.', 400);
+      }
+      const verification = runIndependentWorktreeVerifiers({
+        taskId: op.task_id,
+        worktreeDir: op.worktree_path,
+        verifiers,
+      });
+      sendJson(res, { ok: true, verification }, 200);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
   if (projectId && sub === 'outbox' && subId && subAction === 'report' && method === 'POST') {
     if (!requirePairedOperator('workbench.projects.report')) return true;
     const body = await readJsonBody();
@@ -770,6 +852,9 @@ export async function handleDesktopProjectRoutes(
         reason: typeof body.reason === 'string' ? body.reason : undefined,
       });
       if (running?.runtime_session_id && deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, running.runtime_session_id);
+      if (body.action === 'cancel' || body.action === 'pause' || body.action === 'reassign') {
+        cancelActiveWorktreeRun(subId);
+      }
       for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       const prepared = await provisionWorktree(projectId, updated.operation_id);
       sendJson(res, { ok: true, outbox: prepared ?? updated });

@@ -1049,11 +1049,20 @@ async function reportProjectOutboxResultLocked(
   }
 
   const now = new Date().toISOString();
+  const nextProvenance =
+    input.verifiedTestsPassed !== undefined
+      ? (prior?.verification_provenance === 'aos_verified' || prior?.verification_provenance === 'ci_observed'
+          ? prior.verification_provenance
+          : ('worker_reported' as const))
+      : (prior?.verification_provenance ?? null);
   const nextEvidence: ProjectWorkUnitEvidence = {
     result_id: rid,
     summary: String(input.summary ?? prior?.summary ?? '').slice(0, 1000),
     output_digest: String(input.outputDigest ?? prior?.output_digest ?? createHash('sha256').update(input.summary).digest('hex')),
     verified_tests_passed: input.verifiedTestsPassed ?? prior?.verified_tests_passed,
+    verification_provenance: nextProvenance,
+    tested_tree_sha256: prior?.tested_tree_sha256 ?? cur.tested_tree_sha256 ?? null,
+    verification_verdicts: prior?.verification_verdicts,
     test_command: input.testCommand ?? prior?.test_command,
     commit_sha: input.commitSha ?? prior?.commit_sha,
     pr_url: input.prUrl ?? prior?.pr_url,
