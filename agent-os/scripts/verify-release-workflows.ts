@@ -693,6 +693,44 @@ async function main() {
       assert.deepEqual(include.map((m) => m.target), ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu']);
     });
 
+    await check('production deploy requires verified keys for both endpoints before opening SSH', () => {
+      const steps = wf['deploy.yml'].jobs.deploy.steps ?? [];
+      const pins = steps.find(s => s.name === 'Verify pinned deploy hosts');
+      assert.ok(pins?.run && String(pins.env?.PINNED_KNOWN_HOSTS).includes('secrets.SSH_KNOWN_HOSTS'));
+      assert.doesNotMatch(raw['deploy.yml'], /ssh-keyscan|StrictHostKeyChecking[ =](?:no|accept-new)/i);
+      const targets = steps.filter(s => s.run?.includes('ssh -F '));
+      assert.equal(targets.length, 3);
+      for (const target of targets) {
+        assert.ok(steps.indexOf(pins) < steps.indexOf(target));
+        assert.ok(target.run?.includes('ssh -F "$RUNNER_TEMP/aos-ssh/config"'));
+      }
+      if (process.platform !== 'linux') return; // deploy runs on ubuntu-latest
+      const hostKey = join(scratch, 'fixture_host');
+      assert.equal(spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', hostKey]).status, 0);
+      const pub = readFileSync(hostKey + '.pub', 'utf8').trim();
+      const website = 'site.invalid ' + pub;
+      const lobby = '[lobby.invalid]:2222 ' + pub;
+      const checkHosts = (input: string, valid: boolean) => {
+        const dir = mkdtempSync(join(scratch, 'host-pins-'));
+        const result = spawnSync('bash', ['-c', pins.run!], {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: dir, PINNED_KNOWN_HOSTS: input,
+            WEBSITE_SSH_HOST: 'site.invalid', WEBSITE_SSH_PORT: '22', LOBBY_SSH_HOST: 'lobby.invalid', LOBBY_SSH_PORT: '2222' },
+          encoding: 'utf8',
+        });
+        assert.equal(result.status, valid ? 0 : 1, result.stderr);
+        assert.ok(!(result.stdout + result.stderr).includes(pub.split(' ')[1]));
+        if (!valid) return;
+        const inspect = spawnSync('ssh', ['-G', '-F', join(dir, 'aos-ssh/config'), 'site.invalid'], { encoding: 'utf8' });
+        assert.equal(inspect.status, 0);
+        assert.match(inspect.stdout, /^stricthostkeychecking (true|yes)$/m);
+        assert.match(inspect.stdout, /^globalknownhostsfile \/dev\/null$/m);
+        assert.ok(inspect.stdout.includes('userknownhostsfile ' + join(dir, 'aos-ssh/known_hosts')));
+      };
+      for (const invalid of ['', website, lobby, '* ' + pub, website + '\nlobby.invalid ' + pub,
+        website + '\n[lobby.invalid]:2222 ssh-ed25519 invalid']) checkHosts(invalid, false);
+      checkHosts(website + '\n' + lobby, true);
+    });
+
     await check('single release owner: only publish-sdk.yml/github-release writes the GitHub Release', () => {
       for (const f of wfFiles) assert.ok(!/\bgh release (create|upload|edit|delete)\b/.test(raw[f]), `${f} calls gh release directly`);
       const owners: string[] = [];

@@ -886,7 +886,10 @@ async function main() {
         agent: 'worker-dev', workspace: realpathSync(ws), localOnly: true, costUsd: 0,
         label: 'Local repair', model: 'fixture-editor', paths: ['src/math.mjs', 'src/notes.txt'],
         editor: { command: process.execPath, args: ['-e',
-          "const fs = require('node:fs');const p='src/math.mjs';fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace('a - b','a + b'));fs.writeFileSync('src/notes.txt','optional\\n')"] },
+          "const fs = require('node:fs');const p='src/math.mjs';fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace('a - b','a + b'));"
+          + "fs.writeFileSync('src/notes.txt','optional\\n');"
+          + "require('node:assert/strict').throws(() => fs.writeFileSync('src/unassigned.txt','outside scope'),"
+          + "err => ['EPERM','EACCES','EROFS'].includes(err.code))"] },
         checks: [{ id: 'math-test', command: process.execPath, args: ['test.mjs'] }],
       };
       writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}), {mode: 0o600});
@@ -949,6 +952,14 @@ async function main() {
       const prefix = 'outbox/' + unit.operation_id + '/';
       const editor = deps.resolveWorktreeProfile(unit)!;
       assert.ok(editor);
+      if (process.platform === 'win32') {
+        const wrapper = join(stateDir, 'wrapper.cmd');
+        writeFileSync(wrapper, '@echo off');
+        const batch = { ...profile, editor: { command: wrapper, args: [] } };
+        writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [batch]}));
+        assert.equal(deps.resolveWorktreeProfile(unit), null);
+        writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}));
+      }
       assert.equal(deps.resolveWorktreeProfile({...unit, target_paths: ['other']}), null);
       assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
       const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
