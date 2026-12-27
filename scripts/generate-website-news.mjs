@@ -243,20 +243,30 @@ function renderNewsIndex(posts) {
     swarms: posts.filter((p) => p.category === 'swarms').length,
   };
 
+  const encodeTagsAttr = (tags) =>
+    escHtml(`|${(Array.isArray(tags) ? tags : []).map((t) => String(t).trim().toLowerCase()).join('|')}|`);
+
+  const renderFilterTagBtn = (t) =>
+    `<button type="button" class="p41-tag-btn p41-news-tag-btn" data-news-tag="${escHtml(t)}" aria-pressed="false">${escHtml(t)}</button>`;
+
+  const featuredSearchText = escHtml(
+    `${featured.version} ${featured.phase} ${featured.headline} ${featured.summary} ${featured.tags.join(' ')}`.toLowerCase(),
+  );
+
   const cardsHtml = rest
     .map((p) => {
       const searchText = escHtml(
         `${p.version} ${p.phase} ${p.headline} ${p.summary} ${p.tags.join(' ')}`.toLowerCase(),
       );
-      return `        <article class="p41-card p41-news-card" data-category="${escHtml(p.category)}" data-search="${searchText}">
+      return `        <article class="p41-card p41-news-card" data-category="${escHtml(p.category)}" data-search="${searchText}" data-tags="${encodeTagsAttr(p.tags)}">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v${escHtml(p.version)}</span>
             <time class="p41-tag" datetime="${escHtml(p.date)}">${escHtml(formatHumanDate(p.date))}</time>
           </div>
           <h3 class="p38-h3"><a href="/news/${escHtml(p.slug)}.html">${escHtml(p.headline)}</a></h3>
           <p>${escHtml(truncateMeta(p.summary, 240))}</p>
-          <div class="p41-meta-row">
-            ${p.tags.slice(0, 3).map((t) => `<span class="p41-tag">${escHtml(t)}</span>`).join('')}
+          <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(p.version)} tags">
+            ${p.tags.slice(0, 4).map(renderFilterTagBtn).join('')}
           </div>
           <div class="p41-news-card-cta">
             <a class="p41-btn-secondary" href="/news/${escHtml(p.slug)}.html">Read release notes →</a>
@@ -342,7 +352,7 @@ ${renderHeader(true)}
       </div>
     </section>
 
-    <section class="p41-card p41-release-featured p41-section-gap" aria-labelledby="featured-release-title">
+    <section id="news-featured-card" class="p41-card p41-release-featured p41-section-gap" aria-labelledby="featured-release-title" data-category="${escHtml(featured.category)}" data-search="${featuredSearchText}" data-tags="${encodeTagsAttr(featured.tags)}">
       <div class="p41-meta-row">
         <span class="p41-tag mint">Latest · v${escHtml(featured.version)}</span>
         <time class="p41-tag" datetime="${escHtml(featured.date)}">${escHtml(formatHumanDate(featured.date))}</time>
@@ -350,8 +360,8 @@ ${renderHeader(true)}
       </div>
       <h2 id="featured-release-title" class="p38-h2"><a href="/news/${escHtml(featured.slug)}.html">${escHtml(featured.headline)}</a></h2>
       <p>${escHtml(featured.summary)}</p>
-      <div class="p41-meta-row">
-        ${featured.tags.map((t) => `<span class="p41-tag">${escHtml(t)}</span>`).join('')}
+      <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(featured.version)} tags">
+        ${featured.tags.map(renderFilterTagBtn).join('')}
       </div>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/news/${escHtml(featured.slug)}.html">Read full v${escHtml(featured.version)} announcement →</a>
@@ -376,6 +386,7 @@ ${renderHeader(true)}
           <button type="button" id="news-clear-btn" class="p41-btn-secondary">Clear</button>
         </div>
       </div>
+      <div id="news-active-filters" class="p41-active-filters" hidden role="region" aria-label="Active release tag filters"></div>
       <p id="news-visible-count" class="p38-muted p41-section-gap" role="status" aria-live="polite">Showing ${rest.length} of ${rest.length} archive releases.</p>
 
       <div class="p41-grid" id="news-grid">
@@ -568,8 +579,8 @@ ${renderHeader(false)}
         <a href="${ghReleaseUrl}" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
         ${post.version === '7.0.0' ? '<a href="/proof-pack/" class="p41-btn-secondary">Public Proof Pack</a>' : ''}
       </div>
-      <div class="p41-meta-row p41-release-tags">
-        ${post.tags.map((t) => `<span class="p41-tag">${escHtml(t)}</span>`).join('')}
+      <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
+        ${post.tags.map((t) => `<a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=${encodeURIComponent(t)}">${escHtml(t)}</a>`).join('')}
       </div>
     </article>
 ${videoSectionHtml}
