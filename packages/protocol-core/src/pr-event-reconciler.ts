@@ -232,7 +232,11 @@ export function reconcileEventHistory(input: ReconcileEventHistoryInput): Reconc
 
   for (const o of checkObs) {
     if (!matchesAuthoritative(o)) {
-      earlierChecks.push(o);
+      // Reviewed checks and merge events remain on the timeline. Neither
+      // belongs to the substituted commit's results or its earlier CI runs.
+      if (o.revision_role === 'earlier' || (o.required && o.revision_role === 'current_head')) {
+        earlierChecks.push(o);
+      }
       continue;
     }
     const existing = currentChecksByName.get(o.check_key ?? o.check_name);

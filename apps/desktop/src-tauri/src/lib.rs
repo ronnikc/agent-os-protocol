@@ -36,8 +36,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
-use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_opener::OpenerExt;
 use tray::{
     parse_approval_deep_link, should_start_minimized, TrayDaemonState, TrayDaemonStatus,
     TrayDecisionCockpitInput,
@@ -346,14 +344,39 @@ fn verify_disposable_vault_import(
     )
 }
 
-#[tauri::command]
-fn open_wallet_handoff_in_browser(app: AppHandle, url: String) -> Result<(), String> {
-    if !url.starts_with("http://127.0.0.1:") && !url.starts_with("https://") {
+fn wallet_handoff_url(raw: &str) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(raw).map_err(|_| "Invalid wallet handoff URL".to_string())?;
+    let loopback = raw.starts_with("http://127.0.0.1:")
+        && url.host_str() == Some("127.0.0.1");
+    if !(loopback || raw.starts_with("https://"))
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err("Wallet handoff URL must use loopback HTTP or HTTPS.".to_string());
     }
-    app.opener()
-        .open_url(url, None::<&str>)
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_wallet_handoff_in_browser(url: String) -> Result<(), String> {
+    open::that_detached(wallet_handoff_url(&url)?.as_str())
         .map_err(|e| format!("Failed to launch system browser: {e}"))
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::wallet_handoff_url;
+
+    #[test]
+    fn accepts_only_web_handoffs_without_userinfo() {
+        assert!(wallet_handoff_url("http://127.0.0.1:3321/home").is_ok());
+        assert!(wallet_handoff_url("https://wallet.example.org/").is_ok());
+        for url in ["file:///tmp/test", "http://example.org/", "https://user@example.org/",
+                    "http://127.0.0.1:1234@example.org/"] {
+            assert!(wallet_handoff_url(url).is_err());
+        }
+    }
 }
 
 #[tauri::command]
@@ -385,19 +408,28 @@ fn set_tray_decision_cockpit(
 }
 
 #[tauri::command]
-fn send_background_notification(
+async fn send_background_notification(
     app: AppHandle,
     title: String,
     body: String,
     request_id: Option<String>,
 ) -> Result<(), String> {
     // OS notifications are strictly informational alerts (NOTIFICATION_CANNOT_SIGN).
-    app.notification()
-        .builder()
-        .title(&title)
-        .body(&body)
-        .show()
-        .map_err(|e| format!("Failed to show OS notification: {e}"))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    let identifier = app.config().identifier.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut alert = notify_rust::Notification::new();
+        alert.summary(&title).body(&body).auto_icon();
+        #[cfg(windows)]
+        if !tauri::is_dev() {
+            alert.app_id(&identifier);
+        }
+        #[cfg(target_os = "macos")]
+        let _ = notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { &identifier });
+        alert.show().map(|_| ()).map_err(|e| format!("Failed to show OS notification: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Notification task failed: {e}"))??;
     if let Some(req_id) = request_id {
         let _ = app.emit("background-approval-alert", req_id);
     }
@@ -445,8 +477,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(if wallet_only { vec!["--minimized", "--wallet-only"] } else { vec!["--minimized"] }),

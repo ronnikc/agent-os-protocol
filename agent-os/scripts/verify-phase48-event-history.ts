@@ -89,6 +89,10 @@ async function main() {
 
       const full = buildPr827ReplayScenario('forward', 5);
       assert.equal(full.timeline.length, 5);
+      assert.equal(full.reconciled.merged_sha, 'e567cd8f36f8653f2c140aadde7991eb58a99b8b');
+      assert.equal(full.reconciled.reviewed_sha, 'bb4105aa9a86653fd4ffa87bafd616bc17ed4fb8');
+      assert.deepEqual(full.reconciled.reliability_history.map(e => e.commit_sha),
+        ['d07ea7e489ce48d28e61bae93f921c42f14e04e4']);
       assert.equal(full.timeline[0]!.completed_at, '2026-12-27T01:05:35+07:00');
       assert.equal(full.timeline[1]!.completed_at, '2026-12-27T01:06:15+07:00');
       assert.equal(full.timeline[2]!.completed_at, '2026-12-27T01:07:09+07:00');
@@ -134,7 +138,7 @@ async function main() {
         observation_id: 'obs-restart-1',
         subject_kind: 'pr',
         subject_id: 'ronnikc/agent-os-protocol#827',
-        commit_sha: 'e567cd8f00000000000000000000000000000827',
+        commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
         revision_role: 'merged',
         check_name: 'CI / Windows',
         required: true,
@@ -222,8 +226,8 @@ async function main() {
               title: 'Phase 47 hardening',
               state: 'closed',
               merged: true,
-              merge_commit_sha: 'e567cd8f00000000000000000000000000000827',
-              head: { sha: 'bb4105aa00000000000000000000000000000827' },
+              merge_commit_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
+              head: { sha: 'bb4105aa9a86653fd4ffa87bafd616bc17ed4fb8' },
               base: { ref: 'main' },
             }),
             { status: 200, headers: { etag: '"etag-pr-827"', 'x-ratelimit-remaining': '59' } },
@@ -240,7 +244,7 @@ async function main() {
                 name: 'CI / Windows',
                 status: 'completed',
                 conclusion: 'success',
-                head_sha: 'e567cd8f00000000000000000000000000000827',
+                head_sha: 'e567cd8f36f8653f2c140aadde7991eb58a99b8b',
                 completed_at: '2026-12-27T01:27:28+07:00',
               },
             ],
