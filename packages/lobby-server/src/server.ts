@@ -119,6 +119,7 @@ import {
   type VerificationVerdict,
   type CapabilityRefusalRecord,
   type WorkflowExecutionLifecycleState,
+  type PrEtagCacheEntry,
 } from '@agent-os-protocol/protocol-core';
 import type { HostedWorkflowDispatchRecord } from './hosted/hosted-state.js';
 import {
@@ -130,6 +131,7 @@ import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
+import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -826,6 +828,9 @@ export interface LobbyServerOptions {
     verificationVerdicts?: VerificationVerdict[];
     capabilityRefusals?: CapabilityRefusalRecord[];
   };
+  /** Optional Phase 48 Sprint 48.0.1 injected fetch & API base for rate-limited public PR check tests. */
+  eventHistoryFetch?: typeof fetch;
+  eventHistoryGithubApiBaseUrl?: string;
 }
 
 export interface RunningLobbyServer {
@@ -858,6 +863,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     onStateChange: (snap) => store.saveProjectForgeSnapshot(snap as unknown as Record<string, unknown>),
   });
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
+  const hostedEventHistoryEtagCache = new Map<string, PrEtagCacheEntry>();
+  const hostedEventHistoryRateLimits = new Map<string, number[]>();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -6486,6 +6493,32 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const caps = await resolvePhase39Capabilities(requestedLobby);
       res.setHeader('cache-control', 'no-store');
       return json(caps, 200);
+    }
+
+    // Phase 48 / Sprint 48.0.1 — Hosted Revision-Pinned Event History, Offline #827 Replay & Auth-Guarded PR Check
+    if (path.startsWith('/api/v1/agent-lobby/event-history/')) {
+      const targetLobbyId = url.searchParams.get('lobby_id') || url.searchParams.get('lobbyId') || '';
+      const eventAuthIdentity =
+        verifiedDiscoveryIdentity ??
+        (isVerifiedPlatformAdminReq ? (verifiedAdminIdentity ?? (platformAdminSession.ok ? platformAdminSession.principal.canonicalDid : 'platform-admin')) : null) ??
+        (targetLobbyId ? sessionIdentity(targetLobbyId) : null);
+      if (
+        await handleEventHistoryRoutes({
+          path,
+          url,
+          req,
+          store,
+          authenticatedIdentity: eventAuthIdentity,
+          readBody,
+          json,
+          fetchImpl: options.eventHistoryFetch,
+          githubApiBaseUrl: options.eventHistoryGithubApiBaseUrl,
+          etagCache: hostedEventHistoryEtagCache,
+          rateLimitState: hostedEventHistoryRateLimits,
+        })
+      ) {
+        return;
+      }
     }
 
     // POST /api/v1/agent-lobby/session/exchange { lobby_id }

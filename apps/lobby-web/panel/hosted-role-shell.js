@@ -765,9 +765,10 @@ function renderSection(m) {
               }</p>
             </div>
             <div class="p39-hosted-actions">
+              ${button('open-pr827-replay', 'See an example')}
               ${
                 m.session?.token && ['member', 'owner', 'admin'].includes(m.role)
-                  ? `${canManage || grants.canManageThreads ? button('open-projects-create', '+ Create Project', true) : ''}${button('open-projects', 'Open Projects', !(canManage || grants.canManageThreads))}${button('open-standalone-threads', 'Standalone Threads')}`
+                  ? `${button('open-check-pr', 'Check a PR')}${canManage || grants.canManageThreads ? button('open-projects-create', '+ Create Project', true) : ''}${button('open-projects', 'Open Projects', !(canManage || grants.canManageThreads))}${button('open-standalone-threads', 'Standalone Threads')}`
                   : `${badge('Browse only · $0')}${button('signin', 'Sign in to create Projects', true)}`
               }
             </div>
@@ -2595,6 +2596,125 @@ export async function initHostedRolePanelShell(readSession) {
         });
         dlg.showModal();
       }
+      return;
+    }
+    if (model && action === 'open-pr827-replay') {
+      root.querySelector('[data-project-dialog]')?.remove();
+      const dlg = document.createElement('dialog');
+      dlg.setAttribute('data-project-dialog', 'pr827-replay');
+      dlg.setAttribute('aria-labelledby', 'p48-r827-title');
+      const modes = {
+        forward: {
+          verdict: 'awaiting_live_probe (AWAITING_LIVE_PROBE)',
+          changed: 'PR #827 enforced project boundaries, verified local learning, and hardened release checks (bb4105aa reviewed -> e567cd8f merged).',
+          blocking: 'No failing checks on e567cd8f. Deployment finished — awaiting live /health probes per service. Earlier timeout on d07ea7e4 (+94s) stays in reliability history.',
+          cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials required.',
+          next: 'Verify each service /health reports e567cd8f, or switch to Reversed mode to verify stale green refusal.',
+          lines: [
+            '01:05:35 (UTC+7) — Windows passed on reviewed revision bb4105aa',
+            '01:06:15 (UTC+7) — PR #827 merged to main as e567cd8f',
+            '01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)',
+            '01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f',
+            '01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service',
+          ],
+        },
+        out_of_order: {
+          verdict: 'awaiting_live_probe (AWAITING_LIVE_PROBE)',
+          changed: 'Same PR #827 observations delivered out-of-order (late earlier timeout first, reviewed pass last).',
+          blocking: 'Order-independent reconciler yields the exact same verdict and retains d07ea7e4 in reliability history.',
+          cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials required.',
+          next: 'Compare with Forward Timeline — verdicts match identically.',
+          lines: [
+            '[Arrived #1] 01:07:09 (UTC+7) — Earlier d07ea7e4 timed out',
+            '[Arrived #2] 01:30:10 (UTC+7) — Deploy job succeeded (awaiting live probe)',
+            '[Arrived #3] 01:06:15 (UTC+7) — PR #827 merged as e567cd8f',
+            '[Arrived #4] 01:27:28 (UTC+7) — Windows passed on merged e567cd8f',
+            '[Arrived #5] 01:05:35 (UTC+7) — Windows passed on reviewed bb4105aa',
+          ],
+        },
+        reversed: {
+          verdict: 'blocked_required_check_failed (BLOCKED_REQUIRED_CHECK_FAILED)',
+          changed: 'Reversed safety check: current revision e567cd8f FAILED CI / Windows while earlier revision d07ea7e4 later reported green.',
+          blocking: 'BLOCKED_REQUIRED_CHECK_FAILED — Late green from earlier commit d07ea7e4 CANNOT clear a current failure on e567cd8f.',
+          cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials required.',
+          next: 'Fix the failing current revision in an isolated worktree and re-verify before merging.',
+          lines: [
+            '01:05:35 (UTC+7) — [Reversed] Windows timed out on reviewed bb4105aa',
+            '01:06:15 (UTC+7) — [Reversed] Current revision e567cd8f failed CI / Windows',
+            '01:07:09 (UTC+7) — [Reversed] Late green for earlier d07ea7e4 REFUSED to clear current failure',
+          ],
+        },
+      };
+      const renderReplay = (modeKey) => {
+        const d = modes[modeKey] || modes.forward;
+        dlg.innerHTML = `
+          <div class="p43-dialog-form" data-testid="hosted-pr827-replay-dialog">
+            <h2 id="p48-r827-title">Offline Example: PR #827 Revision-Pinned Event History</h2>
+            <p class="p39-note"><strong>Verdict:</strong> ${escHtml(d.verdict)}</p>
+            <div class="p39-hosted-actions" role="group" aria-label="Replay mode">
+              <button type="button" class="${modeKey === 'forward' ? 'p39-btn-primary' : 'p39-btn-secondary'}" data-r827-mode="forward">Forward</button>
+              <button type="button" class="${modeKey === 'out_of_order' ? 'p39-btn-primary' : 'p39-btn-secondary'}" data-r827-mode="out_of_order">Out of order</button>
+              <button type="button" class="${modeKey === 'reversed' ? 'p39-btn-primary' : 'p39-btn-secondary'}" data-r827-mode="reversed">Reversed (safety check)</button>
+            </div>
+            <p><strong>What changed?</strong> ${escHtml(d.changed)}</p>
+            <p><strong>What is blocking it?</strong> ${escHtml(d.blocking)}</p>
+            <p><strong>Cost / disclosure:</strong> ${escHtml(d.cost)}</p>
+            <p><strong>What can I do now?</strong> ${escHtml(d.next)}</p>
+            <pre class="p39-output">${escHtml(d.lines.join('\n'))}</pre>
+            <div class="p39-hosted-actions"><button type="button" class="p39-btn-secondary" data-close-modal>Close</button></div>
+          </div>`;
+        dlg.querySelector('[data-close-modal]')?.addEventListener('click', () => dlg.close());
+        for (const mb of dlg.querySelectorAll('[data-r827-mode]')) {
+          mb.addEventListener('click', () => renderReplay(mb.getAttribute('data-r827-mode') || 'forward'));
+        }
+      };
+      renderReplay('forward');
+      root.append(dlg);
+      dlg.addEventListener('close', () => dlg.remove());
+      dlg.showModal();
+      return;
+    }
+    if (model && action === 'open-check-pr') {
+      root.querySelector('[data-project-dialog]')?.remove();
+      const dlg = document.createElement('dialog');
+      dlg.setAttribute('data-project-dialog', 'hosted-check-pr');
+      dlg.setAttribute('aria-labelledby', 'p48-checkpr-title');
+      dlg.innerHTML = `
+        <form class="p43-dialog-form" data-hosted-check-pr-form>
+          <h2 id="p48-checkpr-title">Check a Public GitHub PR (Authenticated Read-Only)</h2>
+          <p class="p39-note">Only exact <code>https://github.com/&lt;owner&gt;/&lt;repo&gt;/pull/&lt;number&gt;</code> URLs are accepted. Results are ETag-cached and persisted per workspace.</p>
+          <label>GitHub PR URL<input type="url" name="pr_url" required placeholder="https://github.com/ronnikc/agent-os-protocol/pull/827" /></label>
+          <div data-pr-result aria-live="polite"></div>
+          <div class="p39-hosted-actions">
+            <button type="submit" class="p39-btn-primary">Check PR</button>
+            <button type="button" class="p39-btn-secondary" data-close-modal>Close</button>
+          </div>
+        </form>`;
+      root.append(dlg);
+      dlg.querySelector('[data-close-modal]')?.addEventListener('click', () => dlg.close());
+      dlg.addEventListener('close', () => dlg.remove());
+      dlg.querySelector('[data-hosted-check-pr-form]')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const form = ev.currentTarget;
+        const out = dlg.querySelector('[data-pr-result]');
+        const prUrl = String(new FormData(form).get('pr_url') || '').trim();
+        if (out) out.textContent = 'Checking…';
+        try {
+          const res = await request(
+            api + '/event-history/check-pr?lobby_id=' + encodeURIComponent(model.room.lobby_id),
+            model.session,
+            AbortSignal.timeout(15000),
+            { pr_url: prUrl, lobby_id: model.room.lobby_id },
+            'POST',
+          );
+          if (out) {
+            out.innerHTML = `<p><strong>${escHtml(res.subject_id || prUrl)}</strong> · ${escHtml(res.reconciled?.status || 'checked')} · observed ${escHtml(res.observed_at || '')}</p><p>${escHtml(res.reconciled?.answers?.what_is_blocking || '')}</p>`;
+          }
+        } catch (err) {
+          if (out) out.textContent = err?.serverError || err?.message || 'Could not check PR.';
+        }
+      });
+      dlg.showModal();
       return;
     }
     if (model && action === 'open-project-thread') {

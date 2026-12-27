@@ -8,7 +8,7 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord, type CheckObservationRecord } from '@agent-os-protocol/protocol-core';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -285,6 +285,9 @@ export interface LobbyStore {
   ): Promise<ProjectContextItem | undefined>;
   getProjectForgeSnapshot(): Record<string, unknown> | null;
   saveProjectForgeSnapshot(snapshot: Record<string, unknown>): void;
+  // Phase 48 / Sprint 48.0.1 — Revision-Pinned Reconciled Event Observations
+  upsertEventObservation(lobbyId: string, observation: CheckObservationRecord): Promise<CheckObservationRecord>;
+  listEventObservations(lobbyId: string, subjectId?: string): Promise<CheckObservationRecord[]>;
 }
 
 interface LobbyBucket {
@@ -358,6 +361,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected projectConsumedReceipts = new Set<string>(); // `${lobbyId}::${digest}`
   protected projectContextItems = new Map<string, ProjectContextItem>(); // itemId -> ProjectContextItem
   protected projectForgeState: Record<string, unknown> | null = null;
+  protected eventObservations = new Map<string, { lobbyId: string; observation: CheckObservationRecord }>(); // `${lobbyId}::${observationId}` -> entry
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -459,6 +463,7 @@ export class InMemoryLobbyStore implements LobbyStore {
       projectConsumedReceipts: [...this.projectConsumedReceipts],
       projectContextItems: Array.from(this.projectContextItems.entries()),
       projectForgeState: this.projectForgeState,
+      eventObservations: Array.from(this.eventObservations.entries()),
     };
   }
 
@@ -534,6 +539,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (Array.isArray(data.projectContextItems)) this.projectContextItems = new Map(data.projectContextItems);
     if (data.projectForgeState && typeof data.projectForgeState === 'object') {
       this.projectForgeState = structuredClone(data.projectForgeState);
+    }
+    if (Array.isArray(data.eventObservations)) {
+      this.eventObservations = new Map(data.eventObservations);
     }
     return migratedLegacyThreads;
   }
@@ -1674,5 +1682,30 @@ export class InMemoryLobbyStore implements LobbyStore {
       throw err;
     }
     return structuredClone(next);
+  }
+
+  async upsertEventObservation(lobbyId: string, observation: CheckObservationRecord): Promise<CheckObservationRecord> {
+    const key = `${lobbyId}::${observation.observation_id}`;
+    const prev = this.eventObservations.get(key);
+    const clone = structuredClone(observation);
+    this.eventObservations.set(key, { lobbyId, observation: clone });
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      if (prev) this.eventObservations.set(key, prev);
+      else this.eventObservations.delete(key);
+      throw err;
+    }
+    return structuredClone(clone);
+  }
+
+  async listEventObservations(lobbyId: string, subjectId?: string): Promise<CheckObservationRecord[]> {
+    const items: CheckObservationRecord[] = [];
+    for (const entry of this.eventObservations.values()) {
+      if (entry.lobbyId !== lobbyId) continue;
+      if (subjectId && entry.observation.subject_id !== subjectId) continue;
+      items.push(structuredClone(entry.observation));
+    }
+    return items.sort((a, b) => a.observed_at.localeCompare(b.observed_at));
   }
 }

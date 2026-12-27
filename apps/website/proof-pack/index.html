@@ -148,9 +148,48 @@
       <p>Every capability below is backed by reproducible repository verification suites and labeled by its exact evidence class. Desktop downloads on <code>/download/</code> update strictly from verified post-publication <code>SHA256SUMS.txt</code> artifacts.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped Verifier</a>
+        <a class="p41-btn-secondary" href="#pp-pr827-replay">See an Example (Offline PR #827 Replay)</a>
         <a class="p41-btn-secondary" href="/trust/">9-Dimension Trust Ledger</a>
         <a class="p41-btn-secondary" href="/download/">Verified Desktop Downloads</a>
       </div>
+    </section>
+
+    <section id="pp-pr827-replay" class="p41-section-gap p41-card" aria-labelledby="pp-pr827-title">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">First-Minute Offline Example</span>
+        <span class="p41-tag">connect-src 'none' · 0 Network Calls · $0</span>
+      </div>
+      <h2 id="pp-pr827-title" class="p38-h2">Offline PR #827 Revision-Pinned Event History Replay</h2>
+      <p class="p38-muted">Step through the real 2026-12-27 PR #827 timeline forward, out-of-order, or reversed to verify that a late failure from an earlier commit never overturns a passing reviewed revision — and a late green from an earlier commit never clears a current failure.</p>
+      <div class="p41-cta-row" role="group" aria-label="PR #827 replay mode">
+        <button type="button" class="p41-btn-primary" data-pp-replay-mode="forward" aria-pressed="true">Forward Timeline</button>
+        <button type="button" class="p41-btn-secondary" data-pp-replay-mode="out_of_order" aria-pressed="false">Out-of-Order Arrival</button>
+        <button type="button" class="p41-btn-secondary" data-pp-replay-mode="reversed" aria-pressed="false">Reversed (Stale Green Refused)</button>
+      </div>
+      <div class="p41-grid p41-section-gap">
+        <article class="p38-inside">
+          <h3 class="p38-h3">What changed?</h3>
+          <p id="pp-r827-changed">PR #827 enforced project boundaries, verified local learning, and hardened release checks (bb4105aa reviewed → e567cd8f merged).</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">What is blocking it?</h3>
+          <p id="pp-r827-blocking">No failing checks on e567cd8f. Deployment finished — awaiting live /health probes per service.</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">What could the next step cost or disclose?</h3>
+          <p id="pp-r827-cost">Bundled offline replay · 0 network calls · $0 spend · zero credentials or model account required.</p>
+        </article>
+        <article class="p38-inside">
+          <h3 class="p38-h3">What can I do now?</h3>
+          <p id="pp-r827-next">Verify each service /health matches e567cd8f or inspect the reversed safety scenario above.</p>
+        </article>
+      </div>
+      <p id="pp-r827-verdict" class="p38-muted" role="status" aria-live="polite">Verdict: awaiting_live_probe (AWAITING_LIVE_PROBE) — An earlier revision (d07ea7e4) timed out 94 seconds after bb4105aa passed; retained in test-reliability history.</p>
+      <pre id="pp-r827-timeline" class="p41-pre">01:05:35 (UTC+7) — Windows passed on reviewed revision bb4105aa
+01:06:15 (UTC+7) — PR #827 merged to main as e567cd8f
+01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
+01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
+01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
     </section>
 
     <section class="p41-section-gap" aria-labelledby="pp-evidence-classes">

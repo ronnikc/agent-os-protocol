@@ -2420,3 +2420,38 @@ export function verifyModelProvenanceCardApi(input: { card: ModelProvenanceCardV
     body: JSON.stringify(input),
   });
 }
+
+export interface PublicPrCheckResponse {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  guidance?: string;
+  subject_id?: string;
+  pr_url?: string;
+  cached?: boolean;
+  authenticated?: boolean;
+  rate_limit?: { remaining: number | null; reset_at: string | null };
+  observed_at: string;
+  reconciled?: {
+    status: string;
+    blocking_code: string | null;
+    blocking_reasons: string[];
+    current_head_sha: string | null;
+    merged_sha: string | null;
+    freshness: string;
+    observed_at: string | null;
+    answers: {
+      what_changed: string;
+      what_is_blocking: string;
+      next_step_cost_or_disclosure: string;
+      what_can_i_do_now: string;
+    };
+  };
+}
+
+export function checkPublicPrApi(prUrl: string): Promise<PublicPrCheckResponse> {
+  return fetchJson<PublicPrCheckResponse>('/api/workbench/event-history/check-pr', {
+    method: 'POST',
+    body: JSON.stringify({ pr_url: prUrl }),
+  });
+}

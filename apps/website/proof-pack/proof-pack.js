@@ -128,6 +128,74 @@ export function initProofPack(doc = globalThis.document) {
       }
     });
   }
+
+  // Phase 48 Sprint 48.0.1 — Offline PR #827 Event-History Replay (connect-src 'none')
+  const REPLAY_827 = {
+    forward: {
+      changed: 'PR #827 enforced project boundaries, verified local learning, and hardened release checks (bb4105aa reviewed → e567cd8f merged).',
+      blocking: 'No failing checks on e567cd8f. Deployment finished — awaiting live /health probes per service.',
+      cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials or model account required.',
+      next: 'Verify each service /health matches e567cd8f or inspect the reversed safety scenario above.',
+      verdict: 'Verdict: awaiting_live_probe (AWAITING_LIVE_PROBE) — An earlier revision (d07ea7e4) timed out 94 seconds after bb4105aa passed; retained in test-reliability history.',
+      timeline: [
+        '01:05:35 (UTC+7) — Windows passed on reviewed revision bb4105aa',
+        '01:06:15 (UTC+7) — PR #827 merged to main as e567cd8f',
+        '01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)',
+        '01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f',
+        '01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service',
+      ].join('\n'),
+    },
+    out_of_order: {
+      changed: 'Identical PR #827 revisions (bb4105aa reviewed → e567cd8f merged) delivered out-of-order (late earlier timeout first, reviewed pass last).',
+      blocking: 'No failing checks on e567cd8f. Order-independent reconciler yields the exact same verdict and keeps d07ea7e4 in reliability history.',
+      cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials or model account required.',
+      next: 'Compare with Forward Timeline — verdicts match identically regardless of arrival order.',
+      verdict: 'Verdict: awaiting_live_probe (AWAITING_LIVE_PROBE) — Order-independent match with Forward Timeline.',
+      timeline: [
+        '[Arrived #1] 01:07:09 (UTC+7) — Earlier revision d07ea7e4 timed out',
+        '[Arrived #2] 01:30:10 (UTC+7) — Deployment workflow succeeded (awaiting live probe)',
+        '[Arrived #3] 01:06:15 (UTC+7) — PR #827 merged as e567cd8f',
+        '[Arrived #4] 01:27:28 (UTC+7) — Windows passed on merged e567cd8f',
+        '[Arrived #5] 01:05:35 (UTC+7) — Windows passed on reviewed bb4105aa',
+      ].join('\n'),
+    },
+    reversed: {
+      changed: 'Reversed safety check: current revision e567cd8f FAILED CI / Windows while earlier revision d07ea7e4 later reported green.',
+      blocking: 'BLOCKED_REQUIRED_CHECK_FAILED — Required check "CI / Windows" failed on current revision e567cd8f. Stale green from d07ea7e4 CANNOT clear it.',
+      cost: 'Bundled offline replay · 0 network calls · $0 spend · zero credentials or model account required.',
+      next: 'Repair the failing current-revision check in an isolated worktree and re-verify before merging.',
+      verdict: 'Verdict: blocked_required_check_failed (BLOCKED_REQUIRED_CHECK_FAILED) — Late green from earlier commit d07ea7e4 refused.',
+      timeline: [
+        '01:05:35 (UTC+7) — [Reversed] Windows timed out on reviewed revision bb4105aa',
+        '01:06:15 (UTC+7) — [Reversed] Current revision e567cd8f failed CI / Windows',
+        '01:07:09 (UTC+7) — [Reversed] Late green arrived for earlier revision d07ea7e4 (REFUSED to clear current failure)',
+      ].join('\n'),
+    },
+  };
+  const replayBtns = [...doc.querySelectorAll('[data-pp-replay-mode]')];
+  if (replayBtns.length) {
+    const setReplay = (mode) => {
+      const data = REPLAY_827[mode] || REPLAY_827.forward;
+      for (const b of replayBtns) {
+        const active = b.getAttribute('data-pp-replay-mode') === mode;
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.className = active ? 'p41-btn-primary' : 'p41-btn-secondary';
+      }
+      const setTxt = (id, v) => {
+        const el = doc.getElementById(id);
+        if (el) el.textContent = v;
+      };
+      setTxt('pp-r827-changed', data.changed);
+      setTxt('pp-r827-blocking', data.blocking);
+      setTxt('pp-r827-cost', data.cost);
+      setTxt('pp-r827-next', data.next);
+      setTxt('pp-r827-verdict', data.verdict);
+      setTxt('pp-r827-timeline', data.timeline);
+    };
+    for (const b of replayBtns) {
+      b.addEventListener('click', () => setReplay(b.getAttribute('data-pp-replay-mode') || 'forward'));
+    }
+  }
 }
 
 initProofPack();
