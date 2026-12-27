@@ -38,9 +38,12 @@ import {
   ProjectContextSearchIndex,
   ThreadWorkbenchManager,
   buildBrownfieldInception,
+  buildCanonicalDecisionSummary,
   computeWorkflowPlanApprovalTermsDigest,
+  formatTrayDecisionPayload,
   isThreadBossMode,
   isValidDeliveryTrack,
+  type ActiveRunInput,
   type CompanionThreadScope,
   type DecisionReceipt,
   type DeliveryTrackId,
@@ -48,7 +51,10 @@ import {
   type DeliveryWorkflowRecord,
   type ExecutionAction,
   type ExecutionSurface,
+  type PendingDecisionItem,
+  type ProviderQuotaInput,
   type RetrospectiveProposal,
+  type TaggedMetricInput,
   type ThreadBossMode,
   type ThreadTeamPresetProvenance,
   type UnitExecutionEvidence,
@@ -197,6 +203,16 @@ export interface WorkbenchRouteDeps {
   }>;
   /** Optional clock seam for deterministic testing. */
   nowMs?: () => number;
+  /** Optional background-agents pause state getter for canonical decision summary. */
+  getBackgroundPaused?: () => boolean;
+  /** Optional spend/quota/thermal telemetry hook for canonical decision summary. */
+  getDecisionSpendAndQuotas?: () => {
+    confirmedSpendUsd?: TaggedMetricInput<number>;
+    reservedSpendUsd?: TaggedMetricInput<number>;
+    providerQuotas?: ProviderQuotaInput[];
+    gpuThermal?: TaggedMetricInput<string>;
+    stalledThresholdMs?: number;
+  };
 }
 
 const VALID_MODES = new Set<WorkbenchPermissionMode>([
@@ -743,6 +759,95 @@ export async function handleWorkbenchRoutes(
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
     sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
+    return true;
+  }
+
+  // ── Phase 48 / Sprint 48.0.4 — Canonical Decision Summary (`GET /api/workbench/decision-summary`) ──
+  if (path === '/api/workbench/decision-summary' && method === 'GET') {
+    const workspaceDir = deps.getActiveWorkspaceDir();
+    const nowMs = deps.nowMs?.() ?? Date.now();
+    const telemetry = deps.getDecisionSpendAndQuotas?.();
+    const projectInputs = deps.projectStore?.getWorkspaceDecisionInputs(workspaceDir);
+
+    const pendingDecisions: PendingDecisionItem[] = (projectInputs?.pendingRequests ?? []).map((reqItem) => {
+      const kind: PendingDecisionItem['kind'] =
+        reqItem.category === 'scope_change'
+          ? 'scope'
+          : reqItem.category === 'pr_review' || reqItem.category === 'merge_readiness'
+            ? 'review'
+            : 'approval';
+      return {
+        decision_id: reqItem.request_id,
+        kind,
+        title: reqItem.title,
+        summary: reqItem.description,
+        project_id: reqItem.project_id,
+        operation_id: reqItem.operation_id ?? null,
+        request_id: reqItem.request_id,
+        target_view: 'projects',
+        action_label: 'Review in Projects',
+        action_path: `/workbench/?workspace=work&project=${encodeURIComponent(reqItem.project_id)}`,
+        requested_at: reqItem.created_at,
+        estimated_cost_usd: null,
+      };
+    });
+
+    const activeRuns: ActiveRunInput[] = (projectInputs?.activeOutbox ?? []).map((op) => ({
+      run_id: op.runtime_session_id || op.operation_id,
+      title: `${op.work_unit_id} (${op.assignee_agent_id})`,
+      project_id: op.project_id,
+      operation_id: op.operation_id,
+      execution_mode: op.execution_mode || (op.requires_worktree ? 'isolated_worktree' : 'draft_proposal'),
+      status: op.status,
+      last_confirmed_event: op.evidence?.summary
+        ? `Verified: ${op.evidence.summary}`
+        : op.workbench_publish_op_id
+          ? 'Draft PR publish intent recorded'
+          : op.runtime_session_id
+            ? `Running in ${op.execution_mode || 'isolated_worktree'}`
+            : `Assigned (${op.status})`,
+      last_confirmed_at: op.evidence?.reported_at || op.updated_at || op.created_at,
+      last_heartbeat_at: op.updated_at || null,
+      stalled_threshold_ms: telemetry?.stalledThresholdMs,
+      reconciliation_required: Boolean(op.reconciliation_required),
+    }));
+
+    const reconciliationItems = (projectInputs?.reconciliationOutbox ?? []).map((op) => ({
+      id: op.operation_id,
+      summary: `Work unit ${op.work_unit_id} has an in-flight external action requiring reconciliation.`,
+      external_action_note:
+        'Local state rollback never reverses external actions such as completed payments or public GitHub PRs.',
+    }));
+
+    const confirmedSpendUsd: TaggedMetricInput<number> = telemetry?.confirmedSpendUsd ?? {
+      value: projectInputs?.confirmedSpendUsd ?? 0,
+      freshness: 'reported',
+      source: 'desktop-project-store',
+      observed_at: projectInputs?.latestSpendObservedAt ?? null,
+    };
+    const reservedSpendUsd: TaggedMetricInput<number> = telemetry?.reservedSpendUsd ?? {
+      value: projectInputs?.reservedSpendUsd ?? 0,
+      freshness: 'estimated',
+      source: 'desktop-project-store',
+      observed_at: projectInputs?.latestSpendObservedAt ?? null,
+    };
+
+    const summary = buildCanonicalDecisionSummary({
+      surface: 'desktop',
+      nowMs,
+      backgroundPaused: deps.getBackgroundPaused?.() ?? false,
+      walletMode: 'browse_only_zero',
+      walletAutomaticSpendUsd: 0,
+      pendingDecisions,
+      activeRuns,
+      confirmedSpendUsd,
+      reservedSpendUsd,
+      providerQuotas: telemetry?.providerQuotas ?? [],
+      gpuThermal: telemetry?.gpuThermal,
+      reconciliationItems,
+    });
+
+    sendJson(res, { ok: true, summary, tray: formatTrayDecisionPayload(summary) }, 200, req);
     return true;
   }
 

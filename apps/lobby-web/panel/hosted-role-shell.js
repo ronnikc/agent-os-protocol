@@ -424,7 +424,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
   const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
   switch (section) {
     case 'overview': {
-      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes, projectsRes] = await Promise.all([
+      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes, projectsRes, decisionRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
@@ -433,6 +433,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
         softGet(get, base + 'threads?limit=20', { threads: [] }),
         canReadAuth ? softGet(get, base + 'projects?limit=20', { projects: [] }) : { projects: [] },
+        softGet(get, base + 'decision-summary', null),
       ]);
       return {
         agents,
@@ -443,6 +444,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
         github: ghRes || {},
+        decisionSummary: decisionRes?.summary || null,
       };
     }
     case 'threads':
@@ -752,6 +754,44 @@ function renderSection(m) {
                   ${button('stop-all', 'Stop All Agents')}
                 </div>
               </div>`
+            : ''
+        }
+        ${
+          m.decisionSummary
+            ? `<section class="p39-card" data-testid="hosted-decision-summary" aria-labelledby="hosted-ds-title">
+                <div class="p39-hosted-banner">
+                  <div>
+                    <h2 id="hosted-ds-title">Decision Summary</h2>
+                    <p>Canonical status across Desktop, Hosted, Tray &amp; CLI · observed ${esc(m.decisionSummary.observed_at || '')}</p>
+                  </div>
+                  <div class="p39-hosted-actions">
+                    ${badge(m.decisionSummary.safety_controls?.wallet_label || 'Browse only · $0')}
+                    ${m.decisionSummary.still_moving?.stalled_count > 0 ? badge(`Stalled (${m.decisionSummary.still_moving.stalled_count})`, 'p39-pill-warn') : badge('Work healthy', 'p39-pill-ok')}
+                  </div>
+                </div>
+                <div class="p39-kpi-grid">
+                  <div class="p39-kpi-card">
+                    <span class="p39-kpi-label">Needs Decision</span>
+                    <span class="p39-kpi-value">${esc(String(m.decisionSummary.needs_decision?.count ?? 0))}</span>
+                    <span class="p39-kpi-sub">${esc(m.decisionSummary.needs_decision?.items?.[0]?.title || 'No pending requests')}</span>
+                  </div>
+                  <div class="p39-kpi-card">
+                    <span class="p39-kpi-label">Still Moving</span>
+                    <span class="p39-kpi-value">${esc(String(m.decisionSummary.still_moving?.active_count ?? 0))}</span>
+                    <span class="p39-kpi-sub">${esc(String(m.decisionSummary.still_moving?.stalled_count ?? 0))} stalled · heartbeats != progress</span>
+                  </div>
+                  <div class="p39-kpi-card">
+                    <span class="p39-kpi-label">Spend &amp; Quota</span>
+                    <span class="p39-kpi-value">${esc(m.decisionSummary.spend_and_quota?.confirmed_spend_usd?.value !== null && m.decisionSummary.spend_and_quota?.confirmed_spend_usd?.value !== undefined ? '$' + Number(m.decisionSummary.spend_and_quota.confirmed_spend_usd.value).toFixed(2) : 'unavailable')}</span>
+                    <span class="p39-kpi-sub">${esc(m.decisionSummary.spend_and_quota?.confirmed_spend_usd?.freshness || 'unavailable')} · ${esc(m.decisionSummary.spend_and_quota?.confirmed_spend_usd?.source || 'hosted')}</span>
+                  </div>
+                  <div class="p39-kpi-card">
+                    <span class="p39-kpi-label">Reconciliation</span>
+                    <span class="p39-kpi-value">${esc(String(m.decisionSummary.safety_controls?.reconciliation_required_count ?? 0))}</span>
+                    <span class="p39-kpi-sub">${m.decisionSummary.safety_controls?.background_paused ? 'Workspace paused' : 'Safety controls active'}</span>
+                  </div>
+                </div>
+              </section>`
             : ''
         }
         <section class="p39-card" data-testid="hosted-projects-quickstart" aria-labelledby="hosted-qs-title">

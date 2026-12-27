@@ -38,7 +38,10 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
-use tray::{parse_approval_deep_link, should_start_minimized, TrayDaemonState, TrayDaemonStatus};
+use tray::{
+    parse_approval_deep_link, should_start_minimized, TrayDaemonState, TrayDaemonStatus,
+    TrayDecisionCockpitInput,
+};
 use wallet_mode::{
     parse_wallet_only_flag, WalletHistoryPage, WalletModeState, WalletModeStatus,
 };
@@ -355,11 +358,30 @@ fn open_wallet_handoff_in_browser(app: AppHandle, url: String) -> Result<(), Str
 
 #[tauri::command]
 fn set_tray_daemon_status(
+    app: AppHandle,
     state: State<'_, TrayDaemonState>,
     background_paused: bool,
     pending_approvals: usize,
 ) -> TrayDaemonStatus {
-    state.set_status(background_paused, pending_approvals)
+    let updated = state.set_status(background_paused, pending_approvals);
+    if let Some(menu) = app.try_state::<tray::TrayMenu>() {
+        menu.sync(&updated);
+    }
+    updated
+}
+
+#[tauri::command]
+fn set_tray_decision_cockpit(
+    app: AppHandle,
+    state: State<'_, TrayDaemonState>,
+    input: TrayDecisionCockpitInput,
+) -> TrayDaemonStatus {
+    let updated = state.set_decision_cockpit(input);
+    if let Some(menu) = app.try_state::<tray::TrayMenu>() {
+        menu.sync(&updated);
+    }
+    let _ = app.emit("tray-decision-cockpit-changed", &updated);
+    updated
 }
 
 #[tauri::command]
@@ -468,6 +490,7 @@ pub fn run() {
             verify_disposable_vault_import,
             open_wallet_handoff_in_browser,
             set_tray_daemon_status,
+            set_tray_decision_cockpit,
             send_background_notification
         ])
         .setup(move |app| {
