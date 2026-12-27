@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.1.0',
+    slug: 'v7.1.0',
+    date: '2026-12-27',
+    phase: 'Phase 48 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 & Unified Decision Surface',
+    summary:
+      'v7.1.0 ships Phase 48 ("Make Every Real Job Fast to Trust"): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned isolated Git worktree execution with independent AOS test provenance, exact-hunk retesting with single-PR Draft publication and Delivery Record v1, one canonical decision surface across Home/Project/Tray/CLI (agent-os status), safe v7.0.0→v7.1.0 copy-before-mutate restore, and fail-closed SSH host-key deploy pinning.',
+    whyItMatters:
+      'Trust breaks when stale CI failures overwrite a green commit, when agents self-report passing tests, or when Home, Tray, and CLI disagree on what needs a human decision. v7.1.0 pins every check and review to its exact Git tree, verifies tests independently via AOS, requires retesting whenever hunks change, and surfaces one consistent decision cockpit everywhere.',
+    highlights: [
+      {
+        title: 'Revision-Pinned Event History & Offline PR #827 Replay (#836, #840)',
+        body: 'Binds every check, review, and deploy event to its exact commit_sha and tree_sha256. A late failure on an earlier commit never overturns a passing reviewed revision (retained in test-reliability history), and a late green never clears a current failure. Step through the real 2026-12-27 PR #827 timeline offline (0 network calls, $0) on Desktop Home ("See an example") or /proof-pack/#pp-pr827-replay.',
+      },
+      {
+        title: 'Operator-Controlled Isolated Worktree Editing & Independent AOS Provenance (#837, #840)',
+        body: 'Runs code_repo edits inside isolated Git worktrees using operator-owned editor and verifier profiles stored outside the checkout (refusing .bat/.cmd wrappers and enforcing OS file confinement), interrupts active runs cleanly on Emergency Pause, and separates aos_verified / ci_observed test results from worker_reported or legacy_worker_reported claims.',
+      },
+      {
+        title: 'Exact-Hunk Retest Gate, Single Draft PR & Delivery Record v1 (#838, #840)',
+        body: 'Trimming or editing hunks automatically expires prior test passes (409 SELECTION_RETEST_REQUIRED) until AOS re-verifies the exact selected tree. Single-use Ed25519 DecisionReceipts publish at most one Draft PR (draft: true) with crash/restart reconciliation (0 duplicate PRs) and a secret-scrubbed, hash-bound Delivery Record v1 while keeping merge authority strictly human.',
+      },
+      {
+        title: 'Unified Decision Surface Across Home, Project, Tray & agent-os status (#839, #840)',
+        body: 'Home, Project view, Hosted Panel (with strict 6-role RBAC), Tauri System Tray, and agent-os status --json share one canonical decision summary answering four plain-language questions, distinguishing heartbeats from forward progress, and tagging absent/expired metrics honestly as unavailable or stale.',
+      },
+      {
+        title: 'Safe v7.0.0 → v7.1.0 Restore, RUSTSEC-2026-0724 Fix & Pinned Deploy Hosts (#839, #840)',
+        body: 'Copy-before-mutate migration and aligned Rust+Node snapshot restore keep work admission closed and the wallet locked, flag in-flight external actions reconciliation_required: true, upgrade zbus to 6.9+ (closing RUSTSEC-2026-0724), and enforce fail-closed SSH_KNOWN_HOSTS verification in production deploys.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Deferred physical hardware & 5-job KPI ledger',
+        text: 'Automated Phase 48 CI verification passes 37/37 checks across Linux and Windows (including headless Chromium CDP and Rust tests). Deferred physical laptop checks (O1–O8) and the 5-job live KPI ledger remain honestly recorded as Pending in docs/phase-48/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a CA yet). Apple Developer Program notarization, Microsoft Store MSIX, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase48 && npm run verify-phase47 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.1.0', 'Minor Release', 'Phase 48', 'Revision-Pinned History', 'Isolated Worktree', 'Delivery Record v1', 'Decision Surface'],
+  },
+  {
     version: '7.0.0',
     slug: 'v7.0.0',
     date: '2026-12-27',
