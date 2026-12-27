@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 &amp; Unified Decision Surface | Agent OS Protocol</title>
+  <meta name="description" content="v7.1.0 ships Phase 48 (&quot;Make Every Real Job Fast to Trust&quot;): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v7.1.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v7.1.0.html">
+  <meta property="og:title" content="Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record…">
+  <meta property="og:description" content="v7.1.0 ships Phase 48 (&quot;Make Every Real Job Fast to Trust&quot;): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2026-12-27T12:00:00Z">
+  <meta property="article:modified_time" content="2026-12-27T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v7.1.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 48">
+  <meta property="article:tag" content="Revision-Pinned History">
+  <meta property="article:tag" content="Isolated Worktree">
+  <meta property="article:tag" content="Delivery Record v1">
+  <meta property="article:tag" content="Decision Surface">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record…">
+  <meta name="twitter:description" content="v7.1.0 ships Phase 48 (&quot;Make Every Real Job Fast to Trust&quot;): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v7.1.0.html"
+  },
+  "headline": "Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 & Unified Decision Surface",
+  "description": "v7.1.0 ships Phase 48 (\"Make Every Real Job Fast to Trust\"): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned isolated Git worktree execution with independent AOS test provenance, exact-hunk retesting with single-PR Draft publication and Delivery Record v1, one canonical decision surface across Home/Project/Tray/CLI (agent-os status), safe v7.0.0→v7.1.0 copy-before-mutate restore, and fail-closed SSH host-key deploy pinning.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2026-12-27T12:00:00Z",
+  "dateModified": "2026-12-27T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v7.1.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v7.1.0, Minor Release, Phase 48, Revision-Pinned History, Isolated Worktree, Delivery Record v1, Decision Surface"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v7.1.0</span>
+    </nav>
+
+    <article class="p41-release-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v7.1.0</span>
+        <span class="p41-tag">Phase 48 · Minor Release</span>
+        <time class="p41-tag" datetime="2026-12-27">December 27, 2026</time>
+        <span class="p41-tag">3 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 &amp; Unified Decision Surface</h1>
+      <p class="p41-release-lead">v7.1.0 ships Phase 48 (&quot;Make Every Real Job Fast to Trust&quot;): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned isolated Git worktree execution with independent AOS test provenance, exact-hunk retesting with single-PR Draft publication and Delivery Record v1, one canonical decision surface across Home/Project/Tray/CLI (agent-os status), safe v7.0.0→v7.1.0 copy-before-mutate restore, and fail-closed SSH host-key deploy pinning.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download v7.1.0 Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v7.1.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
+        <a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=v7.1.0">v7.1.0</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Minor%20Release">Minor Release</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Phase%2048">Phase 48</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Revision-Pinned%20History">Revision-Pinned History</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Isolated%20Worktree">Isolated Worktree</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Delivery%20Record%20v1">Delivery Record v1</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Decision%20Surface">Decision Surface</a>
+      </div>
+    </article>
+
+    <section class="p41-card p41-release-why p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Trust breaks when stale CI failures overwrite a green commit, when agents self-report passing tests, or when Home, Tray, and CLI disagree on what needs a human decision. v7.1.0 pins every check and review to its exact Git tree, verifies tests independently via AOS, requires retesting whenever hunks change, and surfaces one consistent decision cockpit everywhere.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v7.1.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
+            <h3 class="p38-h3">Revision-Pinned Event History &amp; Offline PR #827 Replay (#836, #840)</h3>
+            <p>Binds every check, review, and deploy event to its exact commit_sha and tree_sha256. A late failure on an earlier commit never overturns a passing reviewed revision (retained in test-reliability history), and a late green never clears a current failure. Step through the real 2026-12-27 PR #827 timeline offline (0 network calls, $0) on Desktop Home (&quot;See an example&quot;) or /proof-pack/#pp-pr827-replay.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
+            <h3 class="p38-h3">Operator-Controlled Isolated Worktree Editing &amp; Independent AOS Provenance (#837, #840)</h3>
+            <p>Runs code_repo edits inside isolated Git worktrees using operator-owned editor and verifier profiles stored outside the checkout (refusing .bat/.cmd wrappers and enforcing OS file confinement), interrupts active runs cleanly on Emergency Pause, and separates aos_verified / ci_observed test results from worker_reported or legacy_worker_reported claims.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
+            <h3 class="p38-h3">Exact-Hunk Retest Gate, Single Draft PR &amp; Delivery Record v1 (#838, #840)</h3>
+            <p>Trimming or editing hunks automatically expires prior test passes (409 SELECTION_RETEST_REQUIRED) until AOS re-verifies the exact selected tree. Single-use Ed25519 DecisionReceipts publish at most one Draft PR (draft: true) with crash/restart reconciliation (0 duplicate PRs) and a secret-scrubbed, hash-bound Delivery Record v1 while keeping merge authority strictly human.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
+            <h3 class="p38-h3">Unified Decision Surface Across Home, Project, Tray &amp; agent-os status (#839, #840)</h3>
+            <p>Home, Project view, Hosted Panel (with strict 6-role RBAC), Tauri System Tray, and agent-os status --json share one canonical decision summary answering four plain-language questions, distinguishing heartbeats from forward progress, and tagging absent/expired metrics honestly as unavailable or stale.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">05 · Highlight</span>
+            <h3 class="p38-h3">Safe v7.0.0 → v7.1.0 Restore, RUSTSEC-2026-0724 Fix &amp; Pinned Deploy Hosts (#839, #840)</h3>
+            <p>Copy-before-mutate migration and aligned Rust+Node snapshot restore keep work admission closed and the wallet locked, flag in-flight external actions reconciliation_required: true, upgrade zbus to 6.9+ (closing RUSTSEC-2026-0724), and enforce fail-closed SSH_KNOWN_HOSTS verification in production deploys.</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+        <li><strong>Deferred physical hardware &amp; 5-job KPI ledger:</strong> Automated Phase 48 CI verification passes 37/37 checks across Linux and Windows (including headless Chromium CDP and Rust tests). Deferred physical laptop checks (O1–O8) and the 5-job live KPI ledger remain honestly recorded as Pending in docs/phase-48/evidence-register.csv.</li>
+        <li><strong>Installer signing &amp; separate tracks:</strong> SignPath Foundation declined Windows OSS signing (no reapplication pending; evaluating a single eligible publisher certificate across both projects without selecting or purchasing a CA yet). Apple Developer Program notarization, Microsoft Store MSIX, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.</li>
+      </ul>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v7.1.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase48 &amp;&amp; npm run verify-phase47 &amp;&amp; npm run verify-release-workflows &amp;&amp; npm run verify-all</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v7.1.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v7.1.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v7.0.0.html">← Previous: v7.0.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>

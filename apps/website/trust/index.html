@@ -139,7 +139,7 @@
       <p>Every public security or payment claim in Agent OS Protocol is bound to a dated, environment-labeled scope. Checking one proof — such as an agent&apos;s registration or a signed approval receipt — <strong>never</strong> automatically proves the other eight dimensions below.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped /verify/ Portal →</a>
-        <a class="p41-btn-secondary" href="/proof-pack/">v7.0.0 Proof Pack</a>
+        <a class="p41-btn-secondary" href="/proof-pack/">v7.1.0 Proof Pack</a>
         <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
         <a class="p41-btn-secondary" href="/demo/persona-concordium/">Persona → Concordium Showcase</a>
         <a class="p41-btn-secondary" href="/wallet/">Isolated Wallet Architecture</a>
@@ -223,6 +223,12 @@
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td><strong>Phase 48 Revision-Pinned History, AOS Test Provenance &amp; Delivery Record v1</strong> (<a href="/proof-pack/#pp-pr827-replay">/proof-pack/</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Linux &amp; Windows CI + Chromium CDP (`v7.1.0`) · 2026-12-27</td>
+              <td>37/37 Phase 48 checks verify revision-pinned event reconciliation (offline PR #827 replay), operator-owned isolated worktrees, <code>aos_verified</code> vs <code>worker_reported</code> separation, hunk-change retest (<code>409 SELECTION_RETEST_REQUIRED</code>), single Draft PR + Delivery Record v1 (<code>readiness != merge authority</code>), and pinned <code>SSH_KNOWN_HOSTS</code> deploys.</td>
+            </tr>
             <tr>
               <td><strong>Air-Gapped Offline Verifier</strong> (<a href="/verify/">/verify/</a>)</td>
               <td><span class="p41-verdict verified">✓ Verified (offline)</span></td>

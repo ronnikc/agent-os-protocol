@@ -8,6 +8,20 @@
     <language>en-us</language>
     <lastBuildDate>Sun, 27 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 &amp; Unified Decision Surface</title>
+      <link>https://agent-os-protocol.com/news/v7.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.1.0.html</guid>
+      <pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.1.0 ships Phase 48 (&quot;Make Every Real Job Fast to Trust&quot;): revision-pinned event reconciliation with a zero-setup offline PR #827 replay, operator-owned isolated Git worktree execution with independent AOS test provenance, exact-hunk retesting with single-PR Draft publication and Delivery Record v1, one canonical decision surface across Home/Project/Tray/CLI (agent-os status), safe v7.0.0→v7.1.0 copy-before-mutate restore, and fail-closed SSH host-key deploy pinning. Trust breaks when stale CI failures overwrite a green commit, when agents self-report passing tests, or when Home, Tray, and CLI disagree on what needs a human decision. v7.1.0 pins every check and review to its exact Git tree, verifies tests independently via AOS, requires retesting whenever hunks change, and surfaces one consistent decision cockpit everywhere.</description>
+      <category>v7.1.0</category>
+      <category>Minor Release</category>
+      <category>Phase 48</category>
+      <category>Revision-Pinned History</category>
+      <category>Isolated Worktree</category>
+      <category>Delivery Record v1</category>
+      <category>Decision Surface</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v7.0.0: First-Class Projects, Scoped Context &amp; Controlled Local AI</title>
       <link>https://agent-os-protocol.com/news/v7.0.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.0.0.html</guid>
