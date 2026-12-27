@@ -39,7 +39,7 @@ import {
 import { resolveProjectEditor } from './panel-routes/project-editor-profile.js';
 import { reconcileDesktopDrafts } from './panel-routes/project-draft-publication.js';
 import { handleDesktopProjectRoutes } from './panel-routes/desktop-project-routes.js';
-import { explainSandboxExecution } from '@agent-os/local-sandbox';
+import { buildDefaultSandboxPolicy, explainSandboxExecution, runCliSandbox } from '@agent-os/local-sandbox';
 import { startProjectWorktreeExecution } from './panel-routes/desktop-project-execution.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -881,7 +881,11 @@ async function main() {
       git(ws, ['remote', 'add', 'origin', remote]);
       git(ws, ['push', 'origin', 'main']);
       writeFileSync(join(ws, 'src', 'notes.txt'), 'private change\n');
-      assert.throws(() => execFileSync(process.execPath, ['test.mjs'], { cwd: ws, stdio: 'pipe' }));
+      // Avoid traversing the operator's parent directories when Node resolves its
+      // entry point and ESM imports inside a Windows AppContainer.
+      const checkArgs = process.platform === 'win32'
+        ? ['--no-global-search-paths', '--preserve-symlinks-main', '--preserve-symlinks', 'test.mjs'] : ['test.mjs'];
+      assert.throws(() => execFileSync(process.execPath, checkArgs, { cwd: ws, stdio: 'pipe' }));
       const profile = {
         agent: 'worker-dev', workspace: realpathSync(ws), localOnly: true, costUsd: 0,
         label: 'Local repair', model: 'fixture-editor', paths: ['src/math.mjs', 'src/notes.txt'],
@@ -890,7 +894,7 @@ async function main() {
           + "fs.writeFileSync('src/notes.txt','optional\\n');"
           + "require('node:assert/strict').throws(() => fs.writeFileSync('src/unassigned.txt','outside scope'),"
           + "err => ['EPERM','EACCES','EROFS'].includes(err.code))"] },
-        checks: [{ id: 'math-test', command: process.execPath, args: ['test.mjs'] }],
+        checks: [{ id: 'math-test', command: process.execPath, args: checkArgs }],
       };
       writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}), {mode: 0o600});
       const serverFile = join(stateDir, 'operator-projects.json');
@@ -970,8 +974,18 @@ async function main() {
         assert.ok(available, 'The Project integration check requires native confinement on CI.');
       }
       if (available) {
+        // Prove that the sandboxed check really executed and found the arithmetic
+        // defect before editing. An OS, loader or permission error is not a red test.
+        const red = await runCliSandbox({
+          workspaceDir: unit.worktree_path, command: process.execPath, args: checkArgs, profile: 'strict',
+          parentPolicy: { ...buildDefaultSandboxPolicy('strict', unit.worktree_path), writablePaths: [] },
+          timeoutMs: 15_000,
+        });
+        assert.equal(red.exitCode, 1);
+        assert.match(red.stderr, /ERR_ASSERTION|AssertionError/, red.stderr.slice(0, 800));
+        console.log('        Sandboxed arithmetic check reproduced the initial assertion failure with ' + red.driver);
         const result = await call(prefix + 'execute-worktree', run);
-        assert.equal(result.verification.passed, true);
+        assert.equal(result.verification.passed, true, JSON.stringify(result.verification.verdicts));
       } else {
         // Exercise the actual provider and restart path even on builders with no OS sandbox.
         // This trusted in-process edit is separate from the native CLI acceptance gate.
