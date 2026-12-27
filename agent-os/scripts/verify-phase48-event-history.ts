@@ -348,6 +348,7 @@ async function main() {
           cwd: REPO_ROOT,
           env: { ...process.env, AGENT_OS_USER_DATA_DIR: dataDir, AGENT_OS_NO_OPEN: '1' },
           stdio: ['ignore', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
           windowsHide: true,
         },
       );
@@ -416,22 +417,40 @@ async function main() {
           const userProfile = join(scratch, 'chrome-cdp-profile');
           mkdirSync(userProfile, { recursive: true });
           const cdpPort = 9300 + Math.floor(Math.random() * 500);
+          let chromeStderr = '';
+          let chromeExitCode: number | null = null;
           const chromeProc = spawn(
             chromePath,
             [
               '--headless=new',
+              '--no-sandbox',
+              '--disable-setuid-sandbox',
+              '--disable-dev-shm-usage',
               '--disable-gpu',
               '--no-first-run',
               '--no-default-browser-check',
+              '--disable-background-networking',
+              '--remote-debugging-address=127.0.0.1',
               `--remote-debugging-port=${cdpPort}`,
               `--user-data-dir=${userProfile}`,
               'about:blank',
             ],
-            { stdio: 'ignore', windowsHide: true },
+            {
+              stdio: ['ignore', 'ignore', 'pipe'],
+              detached: process.platform !== 'win32',
+              windowsHide: true,
+            },
           );
+          chromeProc.stderr?.on('data', (chunk: Buffer) => {
+            if (chromeStderr.length < 4000) chromeStderr += chunk.toString('utf8');
+          });
+          chromeProc.once('exit', (code) => {
+            chromeExitCode = code;
+          });
           try {
             let wsUrl = '';
-            for (let attempt = 0; attempt < 40; attempt++) {
+            for (let attempt = 0; attempt < 100; attempt++) {
+              if (chromeExitCode !== null) break;
               try {
                 const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
                 if (res.ok) {
@@ -441,13 +460,24 @@ async function main() {
                     wsUrl = pageTarget.webSocketDebuggerUrl;
                     break;
                   }
+                  const created = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' });
+                  if (created.ok) {
+                    const tab = (await created.json()) as { webSocketDebuggerUrl?: string };
+                    if (tab?.webSocketDebuggerUrl) {
+                      wsUrl = tab.webSocketDebuggerUrl;
+                      break;
+                    }
+                  }
                 }
               } catch {
                 // wait for chrome
               }
               await new Promise((r) => setTimeout(r, 150));
             }
-            assert.ok(wsUrl, 'Failed to attach to headless Chrome CDP target');
+            assert.ok(
+              wsUrl,
+              `Failed to attach to headless Chrome CDP target (path=${chromePath}, exit=${chromeExitCode}, stderr=${chromeStderr.trim().slice(0, 600)})`,
+            );
             const ws = new WebSocket(wsUrl);
             await new Promise<void>((res, rej) => {
               ws.once('open', () => res());
@@ -546,8 +576,8 @@ async function main() {
             try {
               if (process.platform === 'win32' && chromeProc.pid) {
                 execFileSync('taskkill', ['/PID', String(chromeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-              } else {
-                chromeProc.kill('SIGKILL');
+              } else if (chromeProc.pid) {
+                try { process.kill(-chromeProc.pid, 'SIGKILL'); } catch { chromeProc.kill('SIGKILL'); }
               }
             } catch {
               // ignore already exited
@@ -562,8 +592,8 @@ async function main() {
         try {
           if (process.platform === 'win32' && panelProc.pid) {
             execFileSync('taskkill', ['/PID', String(panelProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-          } else {
-            panelProc.kill('SIGKILL');
+          } else if (panelProc.pid) {
+            try { process.kill(-panelProc.pid, 'SIGKILL'); } catch { panelProc.kill('SIGKILL'); }
           }
         } catch {
           // ignore already exited
