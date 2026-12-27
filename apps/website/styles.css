@@ -2318,3 +2318,80 @@ footer p {
     grid-template-columns: 1fr;
   }
 }
+
+/* Homepage 45-second Multi-AI Video Showcase */
+.hero-video-card {
+  margin-top: 24px;
+  scroll-margin-top: 96px;
+  text-align: left;
+}
+
+.hero-video-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.hero-video-head > div:first-child {
+  flex: 1 1 560px;
+}
+
+.hero-video-head .p38-h2 {
+  margin: 8px 0 8px;
+}
+
+.hero-video-head .p38-muted {
+  margin: 0;
+  max-width: 780px;
+}
+
+.hero-video-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hero-video-figure {
+  margin: 0;
+}
+
+.hero-video-player {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  background: #060d1a;
+  border: 1px solid rgba(0, 229, 212, 0.28);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.48), 0 0 36px rgba(0, 229, 212, 0.08);
+}
+
+.hero-video-player:focus-visible {
+  outline: 2px solid var(--color-cyan);
+  outline-offset: 3px;
+}
+
+.hero-video-caption {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 768px) {
+  .hero-video-head {
+    align-items: flex-start;
+  }
+
+  .hero-video-player {
+    border-radius: 12px;
+  }
+}

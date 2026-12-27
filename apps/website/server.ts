@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -61,11 +61,13 @@ const MIME: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.vtt': 'text/vtt; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 };
 
-const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg', '.txt', '.xml']);
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg', '.vtt', '.txt', '.xml']);
 
 interface CachedWebsiteFile {
   mtimeMs: number;
@@ -195,7 +197,7 @@ const server = createServer((req, res) => {
   // Protect against sibling path traversal, non-existent files, and directory reads (EISDIR).
   // Return practical HTML 404 page for document navigation and JSON/text 404 for missing static assets.
   if (!file.startsWith(SAFE_DIR) || !existsSync(file) || !statSync(file).isFile()) {
-    const isStaticAsset = /\.(?:js|mjs|css|json|webmanifest|svg|png|jpe?g|webp|ico|xml|txt|map|woff2?)$/i.test(urlPath);
+    const isStaticAsset = /\.(?:js|mjs|css|json|webmanifest|svg|png|jpe?g|webp|ico|mp4|vtt|xml|txt|map|woff2?)$/i.test(urlPath);
     const notFoundPage = join(DIR, '404.html');
     if (!isStaticAsset && existsSync(notFoundPage)) {
       const html404 = readFileSync(notFoundPage);
@@ -219,6 +221,83 @@ const server = createServer((req, res) => {
 
   const ext = extname(file);
   const mime = MIME[ext] || 'application/octet-stream';
+
+  // Stream binary media files with RFC 9110 byte-range support (required by Safari/iOS and instant scrubbing).
+  if (ext === '.mp4') {
+    try {
+      const st = statSync(file);
+      const totalSize = st.size;
+      const etag = `"mp4-${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+      const baseHeaders: Record<string, string> = {
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=604800',
+        ETag: etag,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (req.headers['if-none-match'] === etag && !req.headers.range) {
+        res.writeHead(304, baseHeaders);
+        res.end();
+        return;
+      }
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+        if (!match || (match[1] === '' && match[2] === '')) {
+          res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        let start: number;
+        let end: number;
+        if (match[1] === '') {
+          const suffix = Number(match[2]);
+          if (!Number.isFinite(suffix) || suffix <= 0) {
+            res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` });
+            res.end();
+            return;
+          }
+          start = Math.max(0, totalSize - suffix);
+          end = totalSize - 1;
+        } else {
+          start = Number(match[1]);
+          end = match[2] === '' ? totalSize - 1 : Math.min(Number(match[2]), totalSize - 1);
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+          res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        const chunkLen = end - start + 1;
+        res.writeHead(206, {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Content-Length': String(chunkLen),
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = createReadStream(file, { start, end });
+        stream.on('error', () => { if (!res.headersSent) res.writeHead(500); res.end(); });
+        stream.pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': String(totalSize) });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = createReadStream(file);
+      stream.on('error', () => { if (!res.headersSent) res.writeHead(500); res.end(); });
+      stream.pipe(res);
+      return;
+    } catch {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('500 Internal Error');
+      return;
+    }
+  }
 
   try {
     const cached = getCachedWebsiteFile(file, ext);
