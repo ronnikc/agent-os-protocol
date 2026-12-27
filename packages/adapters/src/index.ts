@@ -24,3 +24,4 @@ export * from './soc-mcp-server.js';
 export * from './unified-mcp-gateway.js';
 export * from './local-tool-harness.js';
 export * from './harness-migrator.js';
+export * from './managed-skill-sync.js';

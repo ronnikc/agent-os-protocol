@@ -2385,7 +2385,7 @@ export async function initHostedRolePanelShell(readSession) {
       }
       return;
     }
-    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit', 'project-skip-unit'].includes(action)) {
+    if (model && ['project-start-draft', 'project-review-draft', 'project-cancel-unit', 'project-resume-unit', 'project-skip-unit', 'project-recovery-handoff'].includes(action)) {
       const prior = model;
       const seq = revision;
       const op = prior.activeProjectBoard?.outbox?.find(o => o.operation_id === btn.getAttribute('data-operation-id'));

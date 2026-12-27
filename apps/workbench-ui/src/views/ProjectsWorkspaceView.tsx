@@ -250,7 +250,11 @@ function WorkerHandoffRecoveryPane({
         {open ? 'Hide Recovery & Handoff' : 'Recovery & Handoff'}
       </button>
       {open && (
-        <div className="wb-panel-alt mt-2 rounded-lg border p-3 space-y-2 text-xs" data-testid="desktop-handoff-recovery-panel">
+        <div
+          className="wb-panel-alt mt-2 rounded-lg border p-3 space-y-2 text-xs"
+          data-testid="desktop-handoff-recovery-panel"
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong>Quota Recovery &amp; Cross-Provider Handoff</strong>
             <div className="flex flex-wrap items-center gap-2">
@@ -507,6 +511,200 @@ function SecondOpinionConsultPane({
                 >
                   Deny (Keep Original Untouched)
                 </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [manifestJson, setManifestJson] = useState('');
+  const [artifactContent, setArtifactContent] = useState('');
+  const [preview, setPreview] = useState<{
+    packageId: string;
+    title: string;
+    version: string;
+    publisherDid: string;
+    publisherTrust: string;
+    signatureValid: boolean;
+    installAllowed: boolean;
+    installBlockReason?: string;
+    installPreviewDigest: string;
+    artifactSha256: string;
+    hooksDigest: string;
+    safetyReport: { safe: boolean; safetyScore: number; issues: string[] };
+    permissionDiff: { alreadyAllowed: string[]; newlyRequested: string[]; blockedByPolicy: string[] };
+    hooks: Array<{ id: string; event: string; command: string; enabled: boolean; blockedCode: string }>;
+  } | null>(null);
+  const [installed, setInstalled] = useState<{
+    packageId: string;
+    artifactSha256: string;
+    hooksDigest: string;
+    hooks: Array<{ id: string; enabled: boolean }>;
+  } | null>(null);
+
+  const handlePreview = async () => {
+    setLoading(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      const parsed = JSON.parse(manifestJson || '{}');
+      const data = await fetchJson<{ ok: boolean; preview: typeof preview }>(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/plugin-preview`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            manifest: parsed,
+            artifact_content: artifactContent,
+          }),
+        },
+      );
+      setPreview(data.preview);
+    } catch (err) {
+      setPreview(null);
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleInstall = async () => {
+    if (!preview) return;
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchJson<{ ok: boolean; plugin: typeof installed }>(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/plugin-install`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            confirmed: true,
+            preview_digest: preview.installPreviewDigest,
+          }),
+        },
+      );
+      setInstalled(data.plugin);
+      setStatusMsg(`Installed ${preview.packageId}@${preview.version} with executable hooks strictly disabled until separately approved.`);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleApproveHooks = async () => {
+    if (!installed || installed.hooks.length === 0) return;
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchJson<{ ok: boolean; plugin: typeof installed }>(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/plugin-hooks-approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            confirmed: true,
+            package_id: installed.packageId,
+            artifact_sha256: installed.artifactSha256,
+            hooks_digest: installed.hooksDigest,
+            hook_ids: installed.hooks.map((h) => h.id),
+          }),
+        },
+      );
+      setInstalled(data.plugin);
+      setStatusMsg(`Separately approved ${installed.hooks.length} executable hook(s) for ${installed.packageId}.`);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-w-0 max-w-full">
+      <button
+        type="button"
+        className="wb-btn text-xs"
+        data-testid="desktop-plugin-preview-btn"
+        aria-expanded={open}
+        disabled={loading}
+        onClick={() => { setOpen(!open); setError(''); setStatusMsg(''); }}
+      >
+        {open ? 'Hide Signed Plugin Preview' : 'Signed Plugin Preview'}
+      </button>
+      {open && (
+        <div
+          className="wb-panel-alt mt-2 rounded-lg border p-3 space-y-2 text-xs"
+          data-testid="desktop-plugin-preview-panel"
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>Signed Plugin Install Preview</strong>
+            <span className="wb-muted">Valid signature proves provenance only · Hooks disabled by default (PLUGIN_HOOKS_APPROVAL_REQUIRED)</span>
+          </div>
+          <textarea
+            aria-label="Signed plugin manifest JSON"
+            className="wb-input w-full text-xs font-mono"
+            rows={3}
+            placeholder="Paste signed agent-os-package/v1 manifest JSON..."
+            value={manifestJson}
+            onChange={(e) => setManifestJson(e.target.value)}
+          />
+          <textarea
+            aria-label="Plugin artifact content"
+            className="wb-input w-full text-xs font-mono"
+            rows={2}
+            placeholder="Paste artifact content for offline SHA-256 & static safety verification..."
+            value={artifactContent}
+            onChange={(e) => setArtifactContent(e.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent text-xs"
+              data-testid="desktop-plugin-verify-btn"
+              disabled={loading || !manifestJson.trim()}
+              onClick={() => void handlePreview()}
+            >
+              Verify Signature &amp; Preview Diff
+            </button>
+          </div>
+          {error && <p role="alert" className="text-red-400">{error}</p>}
+          {statusMsg && <p role="status" className="text-emerald-400">{statusMsg}</p>}
+          {preview && (
+            <div className="wb-panel rounded border border-sky-500 p-2.5 space-y-1.5" data-testid="desktop-plugin-preview-card">
+              <div className="font-semibold">{preview.title} ({preview.packageId}@{preview.version})</div>
+              <div>Publisher: {preview.publisherDid} · Trust: {preview.publisherTrust} · Safety: {preview.safetyReport.safetyScore}/100</div>
+              <div>New permissions: {preview.permissionDiff.newlyRequested.join(', ') || 'None'} · Blocked: {preview.permissionDiff.blockedByPolicy.join(', ') || 'None'}</div>
+              <div>Executable hooks: {preview.hooks.length > 0 ? `${preview.hooks.length} declared (ALL disabled by default — PLUGIN_HOOKS_APPROVAL_REQUIRED)` : 'None'}</div>
+              {preview.installBlockReason && <div className="text-red-400">Blocked: {preview.installBlockReason}</div>}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accent text-xs"
+                  data-testid="desktop-plugin-install-btn"
+                  disabled={loading || !preview.installAllowed}
+                  onClick={() => void handleInstall()}
+                >
+                  Install (Hooks Disabled)
+                </button>
+                {installed && installed.hooks.some((h) => !h.enabled) && (
+                  <button
+                    type="button"
+                    className="wb-btn text-xs"
+                    data-testid="desktop-plugin-approve-hooks-btn"
+                    disabled={loading}
+                    onClick={() => void handleApproveHooks()}
+                  >
+                    Approve Hooks Separately
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1703,6 +1901,7 @@ export function ProjectsWorkspaceView({
                             endpoint={endpoint}
                             localOnly={o.local_only === true}
                           />
+                          <PluginInstallPreviewPane projectId={activeProject.project_id} />
                         </>
                       )}
                       {o.evidence && (

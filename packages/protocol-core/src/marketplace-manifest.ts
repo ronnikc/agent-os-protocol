@@ -35,6 +35,14 @@ export interface MarketplaceX402Price {
   recipient: string;
 }
 
+export interface PluginHookDeclaration {
+  id: string;
+  event: 'pre_tool' | 'post_tool' | 'pre_commit' | 'post_review' | 'on_session_start';
+  command: string;
+  description: string;
+  requiredPermissions?: string[];
+}
+
 export interface SignedMarketplaceManifest {
   schema: typeof MARKETPLACE_PACKAGE_SCHEMA;
   packageId: string;
@@ -46,6 +54,8 @@ export interface SignedMarketplaceManifest {
   artifactSha256: string;
   safetyScore: number;
   requestedPermissions: string[];
+  /** Phase 49 (`P03`): optional executable hooks — ALWAYS disabled by default until separately approved. */
+  hooks?: PluginHookDeclaration[];
   x402Price?: MarketplaceX402Price;
   signature: {
     scheme: MarketplaceSignatureScheme;
@@ -173,6 +183,7 @@ export function signMarketplaceManifest(input: {
   publisherDid: string;
   artifactContent: string;
   requestedPermissions?: string[];
+  hooks?: PluginHookDeclaration[];
   x402Price?: MarketplaceX402Price;
   privateKey: KeyObject | string;
   publicKey?: KeyObject | string;
@@ -207,6 +218,7 @@ export function signMarketplaceManifest(input: {
     artifactSha256,
     safetyScore: safetyReport.safetyScore,
     requestedPermissions: (input.requestedPermissions ?? []).map((p) => p.trim()).filter(Boolean),
+    ...(Array.isArray(input.hooks) && input.hooks.length > 0 ? { hooks: input.hooks } : {}),
     ...(input.x402Price ? { x402Price: input.x402Price } : {}),
   };
 
@@ -285,6 +297,7 @@ export function verifyMarketplacePackage(
     artifactSha256: manifest.artifactSha256,
     safetyScore: manifest.safetyScore,
     requestedPermissions: manifest.requestedPermissions,
+    ...(Array.isArray(manifest.hooks) && manifest.hooks.length > 0 ? { hooks: manifest.hooks } : {}),
     ...(manifest.x402Price ? { x402Price: manifest.x402Price } : {}),
   };
   const bytes = canonicalManifestSigningBytes({
@@ -339,4 +352,341 @@ export function verifyMarketplacePackage(
   }
 
   return { valid: true, errors: [], safetyReport };
+}
+
+// ── Phase 49 / Sprint 49.0.3 (`P03`) — Signed Plugin Install Preview & Disabled-by-Default Hooks ──
+
+export const PLUGIN_INSTALL_PREVIEW_SCHEMA = 'agent-os/plugin-install-preview/v1' as const;
+
+export type PluginInstallErrorCode =
+  | 'PLUGIN_SIGNATURE_INVALID'
+  | 'PLUGIN_UNTRUSTED_PUBLISHER'
+  | 'PLUGIN_SAFETY_BLOCKED'
+  | 'PLUGIN_POLICY_BLOCKED'
+  | 'PLUGIN_PREVIEW_DRIFT'
+  | 'PLUGIN_APPROVAL_REQUIRED'
+  | 'PLUGIN_HOOKS_APPROVAL_REQUIRED'
+  | 'PLUGIN_HOOK_NOT_FOUND';
+
+export class PluginInstallError extends Error {
+  public readonly status: number;
+  public readonly code: PluginInstallErrorCode;
+
+  constructor(status: number, code: PluginInstallErrorCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = 'PluginInstallError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export type PublisherTrustStatus =
+  | 'trusted_pinned_publisher'
+  | 'untrusted_self_supplied_key'
+  | 'invalid_signature';
+
+export interface PluginPermissionDiff {
+  alreadyAllowed: string[];
+  newlyRequested: string[];
+  blockedByPolicy: string[];
+}
+
+export interface PluginHookPreviewItem {
+  id: string;
+  event: PluginHookDeclaration['event'];
+  command: string;
+  description: string;
+  enabled: false;
+  approvalStatus: 'disabled_pending_separate_approval';
+  blockedCode: 'PLUGIN_HOOKS_APPROVAL_REQUIRED';
+}
+
+export interface SignedPluginInstallPreview {
+  schema: typeof PLUGIN_INSTALL_PREVIEW_SCHEMA;
+  packageId: string;
+  kind: MarketplacePackageKind;
+  title: string;
+  version: string;
+  publisherDid: string;
+  artifactSha256: string;
+  signatureValid: boolean;
+  /** Valid signature proves cryptographic provenance ONLY — never hook execution rights. */
+  signatureProvesProvenanceOnly: true;
+  publisherTrust: PublisherTrustStatus;
+  verificationCode?: VerifyMarketplacePackageResult['code'];
+  verificationErrors: string[];
+  safetyReport: MarketplaceSafetyReport;
+  permissionDiff: PluginPermissionDiff;
+  hooks: PluginHookPreviewItem[];
+  hooksDisabledByDefault: true;
+  separateHookApprovalRequired: boolean;
+  installAllowed: boolean;
+  installBlockReason?: string;
+  installPreviewDigest: string;
+  hooksDigest: string;
+}
+
+export interface InstalledSignedPluginRecord {
+  schema: typeof PLUGIN_INSTALL_PREVIEW_SCHEMA;
+  packageId: string;
+  version: string;
+  publisherDid: string;
+  publisherTrust: PublisherTrustStatus;
+  artifactSha256: string;
+  installedAt: string;
+  installedBy: string;
+  installPreviewDigest: string;
+  approvedPermissions: string[];
+  hooks: Array<{
+    id: string;
+    event: PluginHookDeclaration['event'];
+    command: string;
+    description: string;
+    enabled: boolean;
+    approvedAt: string | null;
+    approvedBy: string | null;
+  }>;
+  hooksDigest: string;
+}
+
+/**
+ * Generates an offline, fail-closed install preview for a signed Marketplace plugin bundle.
+ * Discloses publisher trust, static safety report, permission diff against workspace policy,
+ * and locks all executable hooks to `enabled: false` (`PLUGIN_HOOKS_APPROVAL_REQUIRED`).
+ */
+export function previewSignedPluginInstall(input: {
+  manifest: SignedMarketplaceManifest;
+  artifactContent: string;
+  /** Pinned trusted publisher public keys keyed by `publisherDid`. */
+  trustedPublisherKeys?: Record<string, string>;
+  /** Permissions already granted by workspace policy. */
+  workspaceAllowedPermissions?: readonly string[];
+  /** Permissions explicitly forbidden by workspace policy (e.g. `net:egress` in `local_only`). */
+  workspaceBlockedPermissions?: readonly string[];
+  /** When true, require publisher key to be pinned in `trustedPublisherKeys` for install. */
+  requirePinnedPublisher?: boolean;
+  minSafetyScore?: number;
+}): SignedPluginInstallPreview {
+  const pinnedKey = input.trustedPublisherKeys?.[input.manifest.publisherDid];
+  const verifyRes = verifyMarketplacePackage(input.manifest, input.artifactContent, {
+    expectedPublicKeyPem: pinnedKey,
+    minSafetyScore: input.minSafetyScore,
+  });
+
+  const signatureValid = verifyRes.code !== 'INVALID_PUBLISHER_SIGNATURE'
+    && verifyRes.code !== 'ARTIFACT_SHA256_MISMATCH'
+    && verifyRes.code !== 'INVALID_SCHEMA';
+
+  const publisherTrust: PublisherTrustStatus = !signatureValid
+    ? 'invalid_signature'
+    : pinnedKey
+      ? 'trusted_pinned_publisher'
+      : 'untrusted_self_supplied_key';
+
+  const allowedSet = new Set((input.workspaceAllowedPermissions ?? []).map((p) => p.trim()).filter(Boolean));
+  const blockedSet = new Set((input.workspaceBlockedPermissions ?? []).map((p) => p.trim()).filter(Boolean));
+  const requested = (input.manifest.requestedPermissions ?? []).map((p) => p.trim()).filter(Boolean);
+
+  const alreadyAllowed = requested.filter((p) => allowedSet.has(p) && !blockedSet.has(p));
+  const blockedByPolicy = requested.filter((p) => blockedSet.has(p));
+  const newlyRequested = requested.filter((p) => !allowedSet.has(p) && !blockedSet.has(p));
+
+  const hooks: PluginHookPreviewItem[] = (input.manifest.hooks ?? []).map((h) => ({
+    id: String(h.id).trim(),
+    event: h.event,
+    command: String(h.command).trim(),
+    description: String(h.description || '').trim(),
+    enabled: false,
+    approvalStatus: 'disabled_pending_separate_approval',
+    blockedCode: 'PLUGIN_HOOKS_APPROVAL_REQUIRED',
+  }));
+
+  const hooksDigest = createHash('sha256')
+    .update(JSON.stringify(hooks.map((h) => ({ id: h.id, event: h.event, command: h.command }))))
+    .digest('hex');
+
+  let installAllowed = verifyRes.valid && blockedByPolicy.length === 0;
+  let installBlockReason: string | undefined;
+  if (!verifyRes.valid) {
+    installBlockReason = `${verifyRes.code}: ${verifyRes.errors.join('; ')}`;
+  } else if (input.requirePinnedPublisher && publisherTrust !== 'trusted_pinned_publisher') {
+    installAllowed = false;
+    installBlockReason = `PLUGIN_UNTRUSTED_PUBLISHER: Publisher "${input.manifest.publisherDid}" is not pinned in trustedPublisherKeys.`;
+  } else if (blockedByPolicy.length > 0) {
+    installBlockReason = `PLUGIN_POLICY_BLOCKED: Requested permissions blocked by workspace policy: ${blockedByPolicy.join(', ')}.`;
+  }
+
+  const installPreviewDigest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        schema: PLUGIN_INSTALL_PREVIEW_SCHEMA,
+        packageId: input.manifest.packageId,
+        version: input.manifest.version,
+        publisherDid: input.manifest.publisherDid,
+        artifactSha256: input.manifest.artifactSha256,
+        publisherTrust,
+        requestedPermissions: requested,
+        hooksDigest,
+      }),
+    )
+    .digest('hex');
+
+  return {
+    schema: PLUGIN_INSTALL_PREVIEW_SCHEMA,
+    packageId: input.manifest.packageId,
+    kind: input.manifest.kind,
+    title: input.manifest.title,
+    version: input.manifest.version,
+    publisherDid: input.manifest.publisherDid,
+    artifactSha256: input.manifest.artifactSha256,
+    signatureValid,
+    signatureProvesProvenanceOnly: true,
+    publisherTrust,
+    verificationCode: verifyRes.code,
+    verificationErrors: verifyRes.errors,
+    safetyReport: verifyRes.safetyReport,
+    permissionDiff: {
+      alreadyAllowed,
+      newlyRequested,
+      blockedByPolicy,
+    },
+    hooks,
+    hooksDisabledByDefault: true,
+    separateHookApprovalRequired: hooks.length > 0,
+    installAllowed,
+    installBlockReason,
+    installPreviewDigest,
+    hooksDigest,
+  };
+}
+
+/**
+ * Installs a verified signed plugin from its pinned install preview.
+ * Always leaves executable hooks strictly DISABLED (`enabled: false`). Attempting to
+ * auto-enable hooks at install time fails closed (`403 PLUGIN_HOOKS_APPROVAL_REQUIRED`).
+ */
+export function installSignedPluginFromPreview(
+  preview: SignedPluginInstallPreview,
+  approval: {
+    confirmed: boolean;
+    previewDigest: string;
+    installedBy: string;
+    /** Must NEVER be true at install time — hooks require a separate explicit approval ceremony. */
+    enableHooksOnInstall?: boolean;
+  },
+): InstalledSignedPluginRecord {
+  if (approval.enableHooksOnInstall && preview.hooks.length > 0) {
+    throw new PluginInstallError(
+      403,
+      'PLUGIN_HOOKS_APPROVAL_REQUIRED',
+      'Valid publisher signature proves provenance only. Executable hooks cannot be enabled during plugin install; approve hooks in a separate step after install.',
+    );
+  }
+  if (!approval.confirmed) {
+    throw new PluginInstallError(400, 'PLUGIN_APPROVAL_REQUIRED', 'Explicit operator confirmation is required to install plugin.');
+  }
+  if (approval.previewDigest !== preview.installPreviewDigest) {
+    throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin install previewDigest mismatch; regenerate preview.');
+  }
+  if (!preview.signatureValid) {
+    throw new PluginInstallError(403, 'PLUGIN_SIGNATURE_INVALID', preview.installBlockReason ?? 'Invalid plugin signature.');
+  }
+  if (!preview.safetyReport.safe) {
+    throw new PluginInstallError(403, 'PLUGIN_SAFETY_BLOCKED', preview.safetyReport.issues.join('; '));
+  }
+  if (!preview.installAllowed) {
+    const code = preview.installBlockReason?.startsWith('PLUGIN_UNTRUSTED_PUBLISHER')
+      ? 'PLUGIN_UNTRUSTED_PUBLISHER'
+      : 'PLUGIN_POLICY_BLOCKED';
+    throw new PluginInstallError(403, code, preview.installBlockReason ?? 'Plugin install blocked by policy.');
+  }
+
+  return {
+    schema: PLUGIN_INSTALL_PREVIEW_SCHEMA,
+    packageId: preview.packageId,
+    version: preview.version,
+    publisherDid: preview.publisherDid,
+    publisherTrust: preview.publisherTrust,
+    artifactSha256: preview.artifactSha256,
+    installedAt: new Date().toISOString(),
+    installedBy: String(approval.installedBy || 'operator').trim(),
+    installPreviewDigest: preview.installPreviewDigest,
+    approvedPermissions: [
+      ...preview.permissionDiff.alreadyAllowed,
+      ...preview.permissionDiff.newlyRequested,
+    ],
+    hooks: preview.hooks.map((h) => ({
+      id: h.id,
+      event: h.event,
+      command: h.command,
+      description: h.description,
+      enabled: false,
+      approvedAt: null,
+      approvedBy: null,
+    })),
+    hooksDigest: preview.hooksDigest,
+  };
+}
+
+/**
+ * Separately authorizes specific executable hooks on an already-installed signed plugin,
+ * pinned to exact `artifactSha256` and `hooksDigest`.
+ */
+export function approvePluginHooksSeparately(
+  installed: InstalledSignedPluginRecord,
+  approval: {
+    confirmed: boolean;
+    artifactSha256: string;
+    hooksDigest: string;
+    hookIds: readonly string[];
+    approvedBy: string;
+  },
+): InstalledSignedPluginRecord {
+  if (!approval.confirmed) {
+    throw new PluginInstallError(403, 'PLUGIN_HOOKS_APPROVAL_REQUIRED', 'Separate explicit confirmation is required to enable plugin hooks.');
+  }
+  if (approval.artifactSha256 !== installed.artifactSha256 || approval.hooksDigest !== installed.hooksDigest) {
+    throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin artifact or hook definitions changed; re-review hooks before approving.');
+  }
+  const requestedIds = new Set(approval.hookIds.map((id) => id.trim()).filter(Boolean));
+  if (requestedIds.size === 0) {
+    throw new PluginInstallError(400, 'PLUGIN_HOOK_NOT_FOUND', 'Specify at least one hookId to approve.');
+  }
+  const existingIds = new Set(installed.hooks.map((h) => h.id));
+  for (const id of requestedIds) {
+    if (!existingIds.has(id)) {
+      throw new PluginInstallError(404, 'PLUGIN_HOOK_NOT_FOUND', `Hook "${id}" not found on plugin "${installed.packageId}".`);
+    }
+  }
+  const now = new Date().toISOString();
+  const approvedBy = String(approval.approvedBy || 'operator').trim();
+  return {
+    ...installed,
+    hooks: installed.hooks.map((h) =>
+      requestedIds.has(h.id)
+        ? { ...h, enabled: true, approvedAt: now, approvedBy }
+        : h,
+    ),
+  };
+}
+
+/**
+ * Runtime execution guard for plugin hooks — ALWAYS fails closed with
+ * `403 PLUGIN_HOOKS_APPROVAL_REQUIRED` unless that specific hook received separate approval.
+ */
+export function assertPluginHookExecutionAllowed(
+  installed: InstalledSignedPluginRecord,
+  hookId: string,
+): void {
+  const hook = installed.hooks.find((h) => h.id === hookId);
+  if (!hook) {
+    throw new PluginInstallError(404, 'PLUGIN_HOOK_NOT_FOUND', `Hook "${hookId}" not declared on plugin "${installed.packageId}".`);
+  }
+  if (!hook.enabled || !hook.approvedAt || !hook.approvedBy) {
+    throw new PluginInstallError(
+      403,
+      'PLUGIN_HOOKS_APPROVAL_REQUIRED',
+      `Executable hook "${hookId}" on plugin "${installed.packageId}" is disabled until separately approved.`,
+    );
+  }
 }

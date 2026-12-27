@@ -19,10 +19,14 @@
 import { resolve } from 'node:path';
 import {
   HarnessMigrationError,
+  ManagedSkillSyncError,
   applyHarnessMigration,
+  applyManagedSkillSync,
   listHarnessMigrationBackups,
   previewHarnessMigration,
+  previewManagedSkillSync,
   rollbackHarnessMigration,
+  rollbackManagedSkillSync,
   type HarnessConflictPolicy,
 } from '@agent-os/adapters';
 
@@ -52,6 +56,9 @@ async function main(): Promise<void> {
   let approveDigest = '';
   let rollbackId = '';
   let listBackups = false;
+  let syncMode: 'none' | 'preview' | 'apply' | 'rollback' = 'none';
+  let syncRollbackId = '';
+  const syncGuidelines: string[] = [];
   let conflictPolicy: HarnessConflictPolicy = 'skip';
   let actor = process.env.USER || process.env.USERNAME || 'cli-operator';
   let asJson = false;
@@ -62,6 +69,16 @@ async function main(): Promise<void> {
       applyMode = false;
     } else if (a === '--apply') {
       applyMode = true;
+    } else if (a === '--sync-preview') {
+      syncMode = 'preview';
+    } else if (a === '--sync-apply') {
+      syncMode = 'apply';
+    } else if (a === '--sync-rollback') {
+      syncMode = 'rollback';
+      syncRollbackId = String(args[++i] ?? '').trim();
+    } else if (a === '--guideline') {
+      const g = String(args[++i] ?? '').trim();
+      if (g) syncGuidelines.push(g);
     } else if (a === '--approve-digest') {
       approveDigest = String(args[++i] ?? '').trim();
     } else if (a === '--rollback') {
@@ -82,6 +99,43 @@ async function main(): Promise<void> {
     } else if (!a.startsWith('-')) {
       dir = resolve(a);
     }
+  }
+
+  if (syncMode !== 'none') {
+    const defaultGuidelines = syncGuidelines.length > 0
+      ? syncGuidelines
+      : [
+          'Run independent AOS worktree verifiers (`aos_verified`) before accepting code changes.',
+          'Never promote unverified second-opinion advice directly into verified project facts or Forge datasets.',
+        ];
+    if (syncMode === 'rollback') {
+      const res = rollbackManagedSkillSync({ workspaceDir: dir, backupId: syncRollbackId });
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Rolled back managed AGENTS.md sync ${res.backupId}: restored=${res.restoredFiles.length}, removed=${res.removedFiles.length}`);
+      return;
+    }
+    if (syncMode === 'apply') {
+      if (!approveDigest) {
+        throw new ManagedSkillSyncError(403, 'SYNC_APPROVAL_REQUIRED', 'Pass --approve-digest <previewDigest> from --sync-preview before applying.');
+      }
+      const res = applyManagedSkillSync({
+        workspaceDir: dir,
+        managedGuidelines: defaultGuidelines,
+        explicitApproval: true,
+        approvedPreviewDigest: approveDigest,
+        actor,
+      });
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Applied managed AGENTS.md sync (${res.idempotentNoOp ? 'idempotent no-op' : `backup=${res.backupId}`}); handwritten bytes preserved: ${res.handwrittenPreservedBytes}`);
+      return;
+    }
+    const preview = previewManagedSkillSync({
+      workspaceDir: dir,
+      managedGuidelines: defaultGuidelines,
+    });
+    if (asJson) console.log(JSON.stringify({ ok: true, preview }, null, 2));
+    else console.log(`Managed AGENTS.md sync preview: digest=${preview.previewDigest}, changes=${preview.changesCount}, handwrittenPreservedBytes=${preview.handwrittenPreservedBytes}`);
+    return;
   }
 
   if (listBackups) {
