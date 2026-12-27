@@ -88,6 +88,42 @@ fn verified_copy(source: &Path, destination: &Path, files: &Inventory) -> io::Re
     check(inventory(destination, false)? == *files)
 }
 
+// Apply recovery markers to a verified private staging copy only. Never
+// rewrite the source, the backup manifest, receipts or the active profile.
+fn reconcile_project_evidence(stage: &Path) -> io::Result<()> {
+    for rel in ["workbench/desktop-projects.json", "desktop-projects.json"] {
+        let path = stage.join(rel);
+        if !path.try_exists()? { continue; }
+        let mut store: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        check(store.is_object())?;
+        let Some(rows) = store.get_mut("outbox") else { continue; };
+        let mut changed = false;
+        for row in rows.as_array_mut().ok_or(io::ErrorKind::InvalidData)? {
+            check(row["operation_id"].as_str().is_some_and(|id| !id.is_empty()))?;
+            if row["execution_mode"].is_null() {
+                row["execution_mode"] = "draft_proposal".into();
+                changed = true;
+            }
+            if row["evidence"]["verified_tests_passed"] == true
+                && row["evidence"]["verification_provenance"].is_null() {
+                row["evidence"]["verification_provenance"] = "legacy_worker_reported".into();
+                changed = true;
+            }
+            let in_flight = (row["workbench_publish_op_id"].is_string() && !row["pr_url"].is_string())
+                || (row["status"] == "active" && row["runtime_session_id"].is_string());
+            if in_flight && row["reconciliation_required"] != true {
+                row["reconciliation_required"] = true.into();
+                changed = true;
+            }
+        }
+        if changed {
+            fs::write(&path, serde_json::to_vec(&store)?)?;
+            check(serde_json::from_slice::<serde_json::Value>(&fs::read(path)?)? == store)?;
+        }
+    }
+    Ok(())
+}
+
 fn unique_label() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string()
@@ -116,7 +152,7 @@ fn upgrade(root: &Path) -> io::Result<()> {
     let target = root.join("profile-v3");
     check(!target.try_exists()?)?;
     verified_copy(&files, &stage, &manifest.files)?;
-    // Consent, work, receipts and opaque vaults were copied byte for byte. Change only the descriptor.
+    reconcile_project_evidence(&stage)?;
     let meta_path = stage.join("profile-meta.json");
     let mut meta = if meta_path.try_exists()? {
         serde_json::from_slice::<serde_json::Value>(&fs::read(&meta_path)?)?
@@ -156,11 +192,12 @@ fn restore(root: &Path, name: &str) -> io::Result<SnapshotRestoreReport> {
     check(!target.try_exists()?)?;
     let stage = copies.join(format!(".restore-{}", unique_label()));
     verified_copy(&source, &stage, &actual)?;
+    reconcile_project_evidence(&stage)?;
     fs::rename(stage, target)?;
     Ok(SnapshotRestoreReport {
         ok: true, snapshot_name: name.into(), restored_files: actual.len(),
         work_admission: "closed".into(), wallet_state: "locked".into(),
-        message: "Verified an isolated recovery copy. The active profile has not changed.".into(),
+        message: "Verified a recovery copy. The active profile is unchanged. Check pending actions before retrying. Recovery cannot reverse payments or public pull requests.".into(),
     })
 }
 
@@ -171,6 +208,35 @@ pub(super) fn restore_named(root: &Path, name: &str) -> Result<SnapshotRestoreRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_upgrade_and_restore_reconcile_in_flight_projects_only_in_the_copy() {
+        let root = std::env::temp_dir().join(format!("project-copy-{}", unique_label()));
+        fs::create_dir_all(root.join("workbench")).unwrap();
+        fs::write(root.join("profile-meta.json"), br#"{"profileSchemaVersion":2}"#).unwrap();
+        let path = "workbench/desktop-projects.json";
+        let raw = br#"{"outbox":[
+            {"operation_id":"active","status":"active","runtime_session_id":"run","evidence":{"verified_tests_passed":true}},
+            {"operation_id":"publishing","workbench_publish_op_id":"publish"},
+            {"operation_id":"done","workbench_publish_op_id":"done","pr_url":"https://github.com/example/repo/pull/1"}],
+            "receipts":["unchanged"]}"#;
+        fs::write(root.join(path), raw).unwrap();
+        prepare(&root).unwrap();
+        let status = inspect_migration_status(&root);
+        let name = &status.available_snapshots[0];
+        restore_named(&root, name).unwrap();
+        for dir in [root.join("profile-v3"), root.join("profile-restored").join(name)] {
+            let store: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(path)).unwrap()).unwrap();
+            let rows = &store["outbox"];
+            assert_eq!(rows[0]["evidence"]["verification_provenance"], "legacy_worker_reported");
+            assert_eq!(rows[0]["reconciliation_required"], true);
+            assert_eq!(rows[1]["reconciliation_required"], true);
+            assert!(rows[2]["reconciliation_required"].is_null());
+            assert_eq!(store["receipts"][0], "unchanged");
+        }
+        assert_eq!(fs::read(root.join(path)).unwrap(), raw.to_vec());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn verified_upgrade_and_isolated_restore_reject_changed_payloads() {

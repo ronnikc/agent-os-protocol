@@ -39,6 +39,7 @@ import {
   type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
 import { createTaskWorktree } from '../../packages/relay/src/worktree-manager.js';
+import { stopRuns, isRunning } from './panel-routes/desktop-execution.js';
 import {
   cancelActiveWorktreeRun,
   startProjectWorktreeExecution,
@@ -419,7 +420,9 @@ async function main() {
 
       // Mid-run cancel kills child process tree cleanly & fences late completion
       let childKilled = false;
+      let emergencyStopped = false;
       const runPromise = startProjectWorktreeExecution({
+        stateDir,
         workspaceDir: repoDir,
         projectId,
         operationId: opCap.operation_id,
@@ -431,6 +434,7 @@ async function main() {
           modelId: 'local-coder',
           localOnlyCapable: true,
           runEdit: async ({ registerChild, signal }) => {
+            signal.addEventListener('abort', () => { emergencyStopped = true; }, { once: true });
             const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
               stdio: 'ignore',
               windowsHide: true,
@@ -462,6 +466,9 @@ async function main() {
         expectedAssignmentRevision: activeOp.assignment_revision,
         reason: 'operator_cancelled_mid_run',
       });
+      assert.equal(isRunning(stateDir, activeOp.runtime_session_id!), true);
+      stopRuns(stateDir);
+      assert.equal(emergencyStopped, true, 'Emergency Pause must interrupt isolated worktree commands');
       assert.equal(cancelActiveWorktreeRun(opCap.operation_id), true);
 
       await assert.rejects(
@@ -469,6 +476,7 @@ async function main() {
         (err: unknown) => err instanceof DesktopProjectError && err.code === 'WORK_UNIT_FENCED' && err.status === 409,
       );
       await new Promise((r) => setTimeout(r, 150));
+      assert.equal(isRunning(stateDir, activeOp.runtime_session_id!), false);
       assert.equal(childKilled, true, 'Cancelled worktree child process must be terminated');
       assert.equal(readFileSync(dirtyFilePath, 'utf8'), dirtyOriginalContent, 'Primary dirty file must survive cancel untouched');
     });

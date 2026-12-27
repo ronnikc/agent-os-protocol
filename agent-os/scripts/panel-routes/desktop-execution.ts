@@ -81,6 +81,13 @@ const running = new Map<string, { controller: AbortController; agentId: string }
 export function paused(dir: string): boolean {
   return readState(join(dir, 'pause.json'), { paused: false }).paused;
 }
+// Share the emergency stop and per-agent revocation registry with isolated commands.
+export function trackProjectRun(dir: string | undefined, id: string, agentId: string, controller: AbortController) {
+  if (!dir) return () => {};
+  const key = join(dir, id);
+  running.set(key, { controller, agentId });
+  return () => { if (running.get(key)?.controller === controller) running.delete(key); };
+}
 export function stopRuns(dir: string, id?: string, agentId?: string) {
   for (const [key, { controller, agentId: owner }] of running) {
     if (agentId && owner !== agentId) continue;

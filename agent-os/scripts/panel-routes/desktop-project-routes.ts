@@ -56,7 +56,7 @@ import {
   materializeGitTreeToDirectory, WorkbenchPublishError,
   type WorkbenchPublicationCoordinator,
 } from '../../../packages/relay/src/workbench-publisher.js';
-import { isRunning, stopRuns } from './desktop-execution.js';
+import { isRunning, paused, stopRuns, trackProjectRun } from './desktop-execution.js';
 import {
   cancelActiveWorktreeRun,
   isWorktreeRunActive,
@@ -861,7 +861,15 @@ export async function handleDesktopProjectRoutes(
         if (!binding || binding.profile.profileId !== op.runtime_model_revision || op.reviewed_selection_digest !== treeSha256) {
           throw new DesktopProjectError('SELECTION_RETEST_REQUIRED', 'Use the original approved profile and selection.', 409);
         }
-        const verification = await verifySandboxedProjectTree(op.task_id, tmpCheckout, binding.verifiers, AbortSignal.timeout(60_000));
+        const dir = deps.projectDraftRuntime?.stateDir;
+        if (dir && paused(dir)) throw new DesktopProjectError('DESKTOP_PAUSED', 'Resume before retesting.', 409);
+        const controller = new AbortController();
+        const untrack = trackProjectRun(dir, 'retest-' + subId + '-' + Date.now(), op.assignee_agent_id, controller);
+        const verification = await verifySandboxedProjectTree(op.task_id, tmpCheckout, binding.verifiers,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])).finally(untrack);
+        if (controller.signal.aborted || (dir && paused(dir))) {
+          throw new DesktopProjectError('WORK_UNIT_FENCED', 'The selection check was interrupted.', 409);
+        }
         if (activeWs !== deps.getActiveWorkspaceDir()) throw new DesktopProjectError('WORK_UNIT_FENCED', 'Workspace changed.', 409);
         const saved = deps.projectStore.recordSelectionRetestVerdict(activeWs, projectId, deps.threadManager, {
           ...selection, reviewedSelectionDigest: verification.testedTreeSha256, passed: verification.passed,

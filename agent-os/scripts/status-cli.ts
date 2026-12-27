@@ -10,6 +10,7 @@
  * by Desktop Home, Project View, Tauri System Tray, and Hosted Panel.
  */
 
+import { readOptionalTelemetry } from './panel-routes/decision-telemetry.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -21,18 +22,8 @@ import {
   formatTrayDecisionPayload,
   type ActiveRunInput,
   type PendingDecisionItem,
-  type ProviderQuotaInput,
   type TaggedMetricInput,
 } from '@agent-os-protocol/protocol-core';
-
-interface DecisionTelemetrySnapshot {
-  backgroundPaused?: boolean;
-  confirmedSpendUsd?: TaggedMetricInput<number>;
-  reservedSpendUsd?: TaggedMetricInput<number>;
-  providerQuotas?: ProviderQuotaInput[];
-  gpuThermal?: TaggedMetricInput<string>;
-  stalledThresholdMs?: number;
-}
 
 function parseArgs(argv: string[]) {
   let asJson = false;
@@ -63,17 +54,6 @@ function parseArgs(argv: string[]) {
   }
   const active = new WorkspaceRegistry(join(stateDir, 'workspaces.json')).getActive();
   return { asJson, stateDir: resolve(stateDir), workspaceDir: resolve(workspaceDir || active?.path || process.cwd()), nowMs, stalledThresholdMs };
-}
-
-function readOptionalTelemetry(stateDir: string): DecisionTelemetrySnapshot {
-  const telemetryPath = join(stateDir, 'decision-telemetry.json');
-  if (!existsSync(telemetryPath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(telemetryPath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? (parsed as DecisionTelemetrySnapshot) : {};
-  } catch {
-    return {};
-  }
 }
 
 function main(): void {

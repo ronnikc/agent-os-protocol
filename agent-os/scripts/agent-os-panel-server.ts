@@ -50,6 +50,7 @@ import {
   PanelLiveEventBus,
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
+import { readOptionalTelemetry } from './panel-routes/decision-telemetry.js';
 import { reconcileDesktopDrafts } from './panel-routes/project-draft-publication.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import {
@@ -4002,6 +4003,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       publisher: workbenchPublisher,
       projectStore: desktopProjectStore,
       eventHistoryStore: desktopEventHistoryStore,
+      getDecisionSpendAndQuotas: () => readOptionalTelemetry(USER_DATA_DIR),
       projectDraftRuntime: { stateDir: join(USER_DATA_DIR, 'desktop-workspaces'), execution: desktopRuntime },
       projectContextIndex: desktopProjectContextIndex,
       projectForgeController: desktopProjectForgeController,

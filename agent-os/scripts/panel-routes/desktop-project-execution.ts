@@ -18,7 +18,7 @@ import {
   type ThreadWorkbenchManager,
 } from '@agent-os-protocol/protocol-core';
 import { buildDefaultSandboxPolicy, runCliSandbox } from '@agent-os/local-sandbox';
-import { binding, executeDesktop, isRunning, paused, type DesktopExecution } from './desktop-execution.js';
+import { binding, trackProjectRun, executeDesktop, isRunning, paused, type DesktopExecution } from './desktop-execution.js';
 
 export interface ProjectDraftRuntime {
   stateDir: string;
@@ -209,9 +209,6 @@ export function cancelActiveWorktreeRun(operationId: string): boolean {
   const entry = activeWorktreeRuns.get(operationId);
   if (!entry) return false;
   entry.abortController.abort();
-  for (const child of entry.children) {
-    killProcessTree(child);
-  }
   entry.children.clear();
   activeWorktreeRuns.delete(operationId);
   return true;
@@ -325,11 +322,14 @@ export async function startProjectWorktreeExecution(input: {
     children: new Set(),
   };
   activeWorktreeRuns.set(operationId, entry);
+  const untrack = trackProjectRun(input.stateDir, runId, op.assignee_agent_id, abortController);
+  abortController.signal.addEventListener('abort', () => {
+    for (const child of entry.children) killProcessTree(child);
+  }, { once: true });
 
   const timeoutMs = Math.max(1_000, Math.min(300_000, input.timeoutMs ?? 60_000));
   const timer = setTimeout(() => {
     abortController.abort(new Error('EXECUTION_TIMEOUT'));
-    for (const c of entry.children) killProcessTree(c);
   }, timeoutMs);
 
   const assertScopedPath = (relOrAbsPath: string): string => {
@@ -445,7 +445,7 @@ export async function startProjectWorktreeExecution(input: {
     throw err;
   } finally {
     clearTimeout(timer);
-    for (const c of entry.children) killProcessTree(c);
+    untrack();
     entry.children.clear();
     if (activeWorktreeRuns.get(operationId)?.runId === runId) {
       activeWorktreeRuns.delete(operationId);
