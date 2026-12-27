@@ -14,7 +14,7 @@
  * and quick jump to any pinned expert starting workspace.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Bot,
@@ -30,6 +30,8 @@ import {
 import {
   checkPublicPrApi,
   extractErrorMessage,
+  fetchWorkbenchDecisionSummary,
+  type CanonicalDecisionSummaryView,
   type DesktopWorkspaceId,
   type PublicPrCheckResponse,
   type TaskSummary,
@@ -98,7 +100,33 @@ export function HomeView({
   const [prChecking, setPrChecking] = useState(false);
   const [prResult, setPrResult] = useState<PublicPrCheckResponse | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
-  const isReturning = tasks.length > 0 || threads.length > 0 || (pendingApprovalsCount ?? 0) > 0;
+  const [decisionSummary, setDecisionSummary] = useState<CanonicalDecisionSummaryView | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void fetchWorkbenchDecisionSummary(ctrl.signal).then((s) => {
+      if (s) setDecisionSummary(s);
+    });
+    return () => ctrl.abort();
+  }, [tasks.length, threads.length, pendingApprovalsCount]);
+
+  useEffect(() => {
+    if (!replayOpen && !checkPrOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setReplayOpen(false);
+        setCheckPrOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [replayOpen, checkPrOpen]);
+
+  const effectivePendingCount =
+    decisionSummary !== null
+      ? Math.max(decisionSummary.needs_decision.count, pendingApprovalsCount ?? 0)
+      : pendingApprovalsCount;
+  const isReturning = tasks.length > 0 || threads.length > 0 || (effectivePendingCount ?? 0) > 0;
   const recentTask = tasks[0] ?? null;
   const recentThread = threads[0] ?? null;
   const replay = evaluatePr827Replay(replayMode, replayStep);
@@ -381,7 +409,7 @@ export function HomeView({
               value={prUrlInput}
               onChange={(e) => setPrUrlInput(e.target.value)}
               placeholder="https://github.com/ronnikc/agent-os-protocol/pull/827"
-              className="wb-input min-h-[44px] min-w-[240px] flex-1"
+              className="wb-input min-h-[44px] min-w-0 w-full sm:w-auto sm:min-w-[240px] flex-1"
             />
             <button type="submit" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={prChecking}>
               {prChecking ? 'Checking…' : 'Check PR'}
@@ -445,6 +473,127 @@ export function HomeView({
               Start with your own job
               <ArrowRight size={12} aria-hidden="true" />
             </button>
+          </div>
+        </section>
+      )}
+
+      {/* Sprint 48.0.4: Canonical Decision Summary Strip (same model as Tray, Hosted, and CLI) */}
+      {decisionSummary && (
+        <section
+          className="wb-panel rounded-xl border p-4"
+          aria-label="Canonical decision summary"
+          data-testid="home-decision-summary"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Decision Summary</h3>
+              <p className="wb-muted text-[11px]">
+                Shared across Desktop, Tray, Hosted, and <code>agent-os status</code> · observed{' '}
+                <time dateTime={decisionSummary.observed_at}>{decisionSummary.observed_at}</time>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="wb-badge">
+                {decisionSummary.safety_controls.background_paused ? 'Background paused' : 'Background active'}
+              </span>
+              <span className="wb-badge">{decisionSummary.safety_controls.wallet_label}</span>
+              {decisionSummary.safety_controls.reconciliation_required_count > 0 && (
+                <span
+                  className="wb-badge"
+                  style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }}
+                  data-testid="home-reconciliation-badge"
+                >
+                  Reconciliation needed ({decisionSummary.safety_controls.reconciliation_required_count})
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="wb-panel-alt rounded-lg border p-3 text-xs">
+              <div className="wb-muted text-[11px] font-semibold uppercase">Needs a decision now</div>
+              <div className="mt-1 text-base font-semibold" data-testid="decision-pending-count">
+                {decisionSummary.needs_decision.count}
+              </div>
+              <p className="wb-muted mt-0.5 text-[11px]">
+                {decisionSummary.needs_decision.items[0]?.title ?? 'No pending scope, review, or spend requests.'}
+              </p>
+              <button
+                type="button"
+                className="wb-btn mt-2 min-h-[36px] text-xs"
+                onClick={() =>
+                  decisionSummary.needs_decision.items[0]?.target_view === 'projects' && onOpenProjects
+                    ? onOpenProjects()
+                    : onNavigate('approvals')
+                }
+              >
+                {decisionSummary.needs_decision.count > 0 ? 'Jump to decision' : 'Open Approvals'}
+              </button>
+            </div>
+
+            <div className="wb-panel-alt rounded-lg border p-3 text-xs">
+              <div className="wb-muted text-[11px] font-semibold uppercase">Still moving</div>
+              <div className="mt-1 text-base font-semibold" data-testid="decision-active-count">
+                {decisionSummary.still_moving.active_count} active
+                {decisionSummary.still_moving.stalled_count > 0
+                  ? ` · ${decisionSummary.still_moving.stalled_count} stalled`
+                  : ''}
+              </div>
+              <p className="wb-muted mt-0.5 text-[11px]">
+                {decisionSummary.still_moving.runs[0]
+                  ? `${decisionSummary.still_moving.runs[0].last_confirmed_event} (heartbeats prove connectivity only)`
+                  : 'No active runs in flight.'}
+              </p>
+              <button
+                type="button"
+                className="wb-btn mt-2 min-h-[36px] text-xs"
+                onClick={() => (onOpenProjects ? onOpenProjects() : onNavigate('work'))}
+              >
+                Inspect active work
+              </button>
+            </div>
+
+            <div className="wb-panel-alt rounded-lg border p-3 text-xs">
+              <div className="wb-muted text-[11px] font-semibold uppercase">Spend &amp; quota</div>
+              <div className="mt-1 font-mono text-xs" data-testid="decision-spend-readout">
+                Confirmed:{' '}
+                {decisionSummary.spend_and_quota.confirmed_spend_usd.value !== null
+                  ? `$${decisionSummary.spend_and_quota.confirmed_spend_usd.value.toFixed(2)}`
+                  : 'unavailable'}{' '}
+                ({decisionSummary.spend_and_quota.confirmed_spend_usd.freshness})
+              </div>
+              <div className="wb-muted mt-0.5 font-mono text-[11px]">
+                Reserved:{' '}
+                {decisionSummary.spend_and_quota.reserved_spend_usd.value !== null
+                  ? `$${decisionSummary.spend_and_quota.reserved_spend_usd.value.toFixed(2)}`
+                  : 'unavailable'}{' '}
+                ({decisionSummary.spend_and_quota.reserved_spend_usd.freshness} ·{' '}
+                {decisionSummary.spend_and_quota.reserved_spend_usd.source})
+              </div>
+              <p className="wb-muted mt-1 text-[11px]">
+                {decisionSummary.spend_and_quota.provider_quotas.length > 0
+                  ? `${decisionSummary.spend_and_quota.provider_quotas[0].label}: ${decisionSummary.spend_and_quota.provider_quotas[0].limit_status.freshness} · reset ${decisionSummary.spend_and_quota.provider_quotas[0].reset_at.freshness}`
+                  : 'Provider limits: unavailable (no provider polled)'}
+              </p>
+            </div>
+
+            <div className="wb-panel-alt rounded-lg border p-3 text-xs">
+              <div className="wb-muted text-[11px] font-semibold uppercase">Safety controls</div>
+              <div className="mt-1 font-semibold">
+                {decisionSummary.safety_controls.wallet_label}
+              </div>
+              <p className="wb-muted mt-0.5 text-[11px]">
+                GPU thermal: {decisionSummary.spend_and_quota.gpu_thermal.value ?? 'unavailable'} (
+                {decisionSummary.spend_and_quota.gpu_thermal.freshness})
+              </p>
+              <button
+                type="button"
+                className="wb-btn mt-2 min-h-[36px] text-xs"
+                onClick={() => onNavigate('wallet')}
+              >
+                Wallet &amp; Pause controls
+              </button>
+            </div>
           </div>
         </section>
       )}

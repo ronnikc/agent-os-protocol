@@ -27,6 +27,38 @@ pub struct TrayDaemonStatus {
     pub background_paused: bool,
     pub pending_approvals: usize,
     pub launch_at_login: bool,
+    #[serde(default)]
+    pub stalled_work_count: usize,
+    #[serde(default)]
+    pub confirmed_spend_label: String,
+    #[serde(default)]
+    pub reserved_spend_label: String,
+    #[serde(default)]
+    pub quota_status_label: String,
+    #[serde(default)]
+    pub gpu_thermal_label: Option<String>,
+    #[serde(default)]
+    pub observed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TrayDecisionCockpitInput {
+    #[serde(default)]
+    pub background_paused: bool,
+    #[serde(default)]
+    pub pending_approvals: usize,
+    #[serde(default)]
+    pub stalled_work_count: usize,
+    #[serde(default)]
+    pub confirmed_spend_label: String,
+    #[serde(default)]
+    pub reserved_spend_label: String,
+    #[serde(default)]
+    pub quota_status_label: String,
+    #[serde(default)]
+    pub gpu_thermal_label: Option<String>,
+    #[serde(default)]
+    pub observed_at: Option<String>,
 }
 
 impl Default for TrayDaemonStatus {
@@ -35,6 +67,12 @@ impl Default for TrayDaemonStatus {
             background_paused: false,
             pending_approvals: 0,
             launch_at_login: false,
+            stalled_work_count: 0,
+            confirmed_spend_label: "$0.00 (reported)".to_string(),
+            reserved_spend_label: "$0.00 (reported)".to_string(),
+            quota_status_label: "Provider limits: unavailable".to_string(),
+            gpu_thermal_label: None,
+            observed_at: None,
         }
     }
 }
@@ -53,6 +91,38 @@ impl TrayDaemonState {
         if let Ok(mut guard) = self.inner.lock() {
             guard.background_paused = background_paused;
             guard.pending_approvals = pending_approvals;
+            return guard.clone();
+        }
+        TrayDaemonStatus::default()
+    }
+
+    /// Phase 48 / Sprint 48.0.4 — Updates the full decision cockpit snapshot displayed in the tray.
+    pub fn set_decision_cockpit(&self, input: TrayDecisionCockpitInput) -> TrayDaemonStatus {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.background_paused = input.background_paused;
+            guard.pending_approvals = input.pending_approvals;
+            guard.stalled_work_count = input.stalled_work_count;
+            guard.confirmed_spend_label = if input.confirmed_spend_label.trim().is_empty() {
+                "$0.00 (reported)".to_string()
+            } else {
+                input.confirmed_spend_label
+            };
+            guard.reserved_spend_label = if input.reserved_spend_label.trim().is_empty() {
+                "$0.00 (reported)".to_string()
+            } else {
+                input.reserved_spend_label
+            };
+            guard.quota_status_label = if input.quota_status_label.trim().is_empty() {
+                "Provider limits: unavailable".to_string()
+            } else {
+                input.quota_status_label
+            };
+            guard.gpu_thermal_label = input
+                .gpu_thermal_label
+                .and_then(|s| if s.trim().is_empty() { None } else { Some(s) });
+            guard.observed_at = input
+                .observed_at
+                .and_then(|s| if s.trim().is_empty() { None } else { Some(s) });
             return guard.clone();
         }
         TrayDaemonStatus::default()
@@ -83,6 +153,82 @@ pub fn format_background_toggle_label(paused: bool) -> String {
 
 pub fn format_pending_approvals_label(count: usize) -> String {
     format!("Pending Approvals ({count})")
+}
+
+pub fn format_stalled_work_label(count: usize) -> String {
+    if count == 0 {
+        "Active Work: Healthy (0 stalled)".to_string()
+    } else {
+        format!("Stalled Work Alert ({count}) — Inspect")
+    }
+}
+
+pub fn format_spend_cockpit_label(confirmed: &str, reserved: &str) -> String {
+    let c = if confirmed.trim().is_empty() {
+        "$0.00 (reported)"
+    } else {
+        confirmed.trim()
+    };
+    let r = if reserved.trim().is_empty() {
+        "$0.00 (reported)"
+    } else {
+        reserved.trim()
+    };
+    format!("Spend: {c} · Reserved: {r}")
+}
+
+pub fn format_quota_status_label(label: &str, observed_at: Option<&str>) -> String {
+    let base = if label.trim().is_empty() {
+        "Provider limits: unavailable"
+    } else {
+        label.trim()
+    };
+    match observed_at.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ts) if !base.contains(ts) => format!("{base} · observed {ts}"),
+        _ => base.to_string(),
+    }
+}
+
+/// Optional GPU thermal sensor label — always reports `unavailable` when unsupported or absent.
+pub fn format_gpu_thermal_label(thermal: Option<&str>) -> String {
+    match thermal.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(val) => format!("GPU thermal: {val}"),
+        None => "GPU thermal: unavailable".to_string(),
+    }
+}
+
+pub struct TrayMenu {
+    bg_toggle: MenuItem<tauri::Wry>,
+    approvals: MenuItem<tauri::Wry>,
+    stalled: MenuItem<tauri::Wry>,
+    spend: MenuItem<tauri::Wry>,
+    quota: MenuItem<tauri::Wry>,
+    thermal: MenuItem<tauri::Wry>,
+}
+
+impl TrayMenu {
+    pub fn sync(&self, status: &TrayDaemonStatus) {
+        let _ = self
+            .bg_toggle
+            .set_text(format_background_toggle_label(status.background_paused));
+        let _ = self
+            .approvals
+            .set_text(format_pending_approvals_label(status.pending_approvals));
+        let _ = self
+            .stalled
+            .set_text(format_stalled_work_label(status.stalled_work_count));
+        let _ = self.spend.set_text(format_spend_cockpit_label(
+            &status.confirmed_spend_label,
+            &status.reserved_spend_label,
+        ));
+        let _ = self.quota.set_text(format_quota_status_label(
+            &status.quota_status_label,
+            status.observed_at.as_deref(),
+        ));
+        let _ = self
+            .thermal
+            .set_text(format_gpu_thermal_label(status.gpu_thermal_label.as_deref()));
+    }
 }
 
 pub fn format_autostart_label(enabled: bool) -> String {
@@ -140,6 +286,34 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let stalled_item = MenuItem::with_id(
+        app,
+        "stalled_work",
+        format_stalled_work_label(status.stalled_work_count),
+        true,
+        None::<&str>,
+    )?;
+    let spend_item = MenuItem::with_id(
+        app,
+        "spend_cockpit",
+        format_spend_cockpit_label(&status.confirmed_spend_label, &status.reserved_spend_label),
+        false,
+        None::<&str>,
+    )?;
+    let quota_item = MenuItem::with_id(
+        app,
+        "quota_status",
+        format_quota_status_label(&status.quota_status_label, status.observed_at.as_deref()),
+        false,
+        None::<&str>,
+    )?;
+    let thermal_item = MenuItem::with_id(
+        app,
+        "gpu_thermal",
+        format_gpu_thermal_label(status.gpu_thermal_label.as_deref()),
+        false,
+        None::<&str>,
+    )?;
     let autostart_item = MenuItem::with_id(
         app,
         "toggle_autostart",
@@ -156,6 +330,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &open_item,
             &bg_toggle_item,
             &approvals_item,
+            &stalled_item,
+            &spend_item,
+            &quota_item,
+            &thermal_item,
             &autostart_item,
             &browser_item,
             &quit_item,
@@ -164,6 +342,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let bg_item_handle = bg_toggle_item.clone();
     let autostart_item_handle = autostart_item.clone();
+    app.manage(TrayMenu {
+        bg_toggle: bg_toggle_item,
+        approvals: approvals_item,
+        stalled: stalled_item,
+        spend: spend_item,
+        quota: quota_item,
+        thermal: thermal_item,
+    });
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -188,6 +374,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = window.set_focus();
                 }
                 let _ = app.emit("open-approvals-modal", "tray");
+            }
+            "stalled_work" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = app.emit("open-stalled-work", "tray");
             }
             "toggle_autostart" => {
                 let manager = app.autolaunch();
@@ -407,5 +600,36 @@ mod tests {
             "--minimized".to_string()
         ]));
         assert!(!should_start_minimized(&["agent-os-desktop".to_string()]));
+    }
+
+    #[test]
+    fn updates_decision_cockpit_and_formats_truthful_unavailable_labels() {
+        let state = TrayDaemonState::default();
+        assert_eq!(format_gpu_thermal_label(None), "GPU thermal: unavailable");
+        assert_eq!(format_gpu_thermal_label(Some("  ")), "GPU thermal: unavailable");
+        assert_eq!(format_stalled_work_label(0), "Active Work: Healthy (0 stalled)");
+
+        let updated = state.set_decision_cockpit(TrayDecisionCockpitInput {
+            background_paused: false,
+            pending_approvals: 2,
+            stalled_work_count: 1,
+            confirmed_spend_label: "$1.25 (reported)".to_string(),
+            reserved_spend_label: "$0.50 (estimated)".to_string(),
+            quota_status_label: "Anthropic: stale (reset unavailable)".to_string(),
+            gpu_thermal_label: None,
+            observed_at: Some("2026-12-27T12:00:00Z".to_string()),
+        });
+        assert_eq!(updated.pending_approvals, 2);
+        assert_eq!(updated.stalled_work_count, 1);
+        assert_eq!(format_stalled_work_label(updated.stalled_work_count), "Stalled Work Alert (1) — Inspect");
+        assert_eq!(
+            format_spend_cockpit_label(&updated.confirmed_spend_label, &updated.reserved_spend_label),
+            "Spend: $1.25 (reported) · Reserved: $0.50 (estimated)"
+        );
+        assert_eq!(
+            format_quota_status_label(&updated.quota_status_label, updated.observed_at.as_deref()),
+            "Anthropic: stale (reset unavailable) · observed 2026-12-27T12:00:00Z"
+        );
+        assert_eq!(format_gpu_thermal_label(updated.gpu_thermal_label.as_deref()), "GPU thermal: unavailable");
     }
 }

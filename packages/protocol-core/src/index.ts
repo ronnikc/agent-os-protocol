@@ -87,3 +87,4 @@ export * from './project-orchestration.js';
 export * from './project-context.js';
 export * from './pr-event-reconciler.js';
 export * from './delivery-record.js';
+export * from './decision-summary.js';

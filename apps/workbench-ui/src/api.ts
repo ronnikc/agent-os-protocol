@@ -2455,3 +2455,91 @@ export function checkPublicPrApi(prUrl: string): Promise<PublicPrCheckResponse> 
     body: JSON.stringify({ pr_url: prUrl }),
   });
 }
+
+export type DecisionValueFreshness = 'reported' | 'estimated' | 'stale' | 'unavailable';
+
+export interface DecisionTaggedMetricView<T> {
+  value: T | null;
+  freshness: DecisionValueFreshness;
+  source: string;
+  observed_at: string | null;
+  stale_after_ms: number | null;
+  age_ms: number | null;
+  note?: string;
+}
+
+export interface CanonicalDecisionSummaryView {
+  schema_version: '1.0';
+  surface: 'desktop' | 'hosted' | 'cli' | 'tray';
+  observed_at: string;
+  evaluated_at: string;
+  needs_decision: {
+    count: number;
+    items: Array<{
+      decision_id: string;
+      kind: string;
+      title: string;
+      summary: string;
+      project_id?: string | null;
+      request_id?: string | null;
+      target_view: 'approvals' | 'projects' | 'work' | 'wallet';
+      action_label: string;
+      action_path: string;
+      requested_at: string;
+      estimated_cost_usd?: number | null;
+    }>;
+  };
+  still_moving: {
+    active_count: number;
+    stalled_count: number;
+    runs: Array<{
+      run_id: string;
+      title: string;
+      execution_mode: string;
+      status: string;
+      last_confirmed_event: string;
+      last_confirmed_at: string | null;
+      last_heartbeat_at: string | null;
+      heartbeat_only_note: string;
+      quiet_ms: number | null;
+      stalled: boolean;
+      recovery_action: string;
+      reconciliation_required: boolean;
+    }>;
+  };
+  spend_and_quota: {
+    confirmed_spend_usd: DecisionTaggedMetricView<number>;
+    reserved_spend_usd: DecisionTaggedMetricView<number>;
+    provider_quotas: Array<{
+      provider_id: string;
+      label: string;
+      limit_status: DecisionTaggedMetricView<string>;
+      remaining: DecisionTaggedMetricView<number>;
+      reset_at: DecisionTaggedMetricView<string>;
+    }>;
+    gpu_thermal: DecisionTaggedMetricView<string>;
+  };
+  safety_controls: {
+    background_paused: boolean;
+    emergency_pause_available: true;
+    wallet_mode: string;
+    wallet_automatic_spend_usd: number;
+    wallet_label: string;
+    reconciliation_required_count: number;
+    reconciliation_items: Array<{ id: string; summary: string; external_action_note: string }>;
+  };
+}
+
+export async function fetchWorkbenchDecisionSummary(
+  signal?: AbortSignal,
+): Promise<CanonicalDecisionSummaryView | null> {
+  try {
+    const res = await fetchJson<{ ok: boolean; summary?: CanonicalDecisionSummaryView }>(
+      '/api/workbench/decision-summary',
+      { signal },
+    );
+    return res.summary ?? null;
+  } catch {
+    return null;
+  }
+}

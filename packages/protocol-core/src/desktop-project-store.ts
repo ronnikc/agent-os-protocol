@@ -3016,4 +3016,67 @@ export class DesktopProjectStore {
       return rec ? structuredClone(rec) : null;
     });
   }
+
+  /**
+   * Phase 48 / Sprint 48.0.4 — Returns canonical workspace decision inputs (pending approvals,
+   * active worktree/draft runs, reconciliation-flagged items, and spend totals) shared identically
+   * across Desktop Home, Project View, Tauri System Tray, and `agent-os status`.
+   */
+  getWorkspaceDecisionInputs(workspaceDir: string): {
+    projects: ProjectRecord[];
+    pendingRequests: DesktopProjectRequestRecord[];
+    activeOutbox: ProjectOutboxRecord[];
+    reconciliationOutbox: ProjectOutboxRecord[];
+    confirmedSpendUsd: number;
+    reservedSpendUsd: number;
+    latestSpendObservedAt: string | null;
+  } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const projects = [...this.projects.values()]
+        .filter((p) => p.lobby_id === lobbyId && p.status !== 'archived')
+        .map((p) => structuredClone(p));
+      const projectIds = new Set(projects.map((p) => p.project_id));
+
+      const pendingRequests = [...this.requests.values()]
+        .filter((r) => r.lobby_id === lobbyId && projectIds.has(r.project_id) && r.status === 'pending')
+        .map((r) => structuredClone(r));
+
+      const workspaceOutbox = [...this.outbox.values()].filter(
+        (o) => o.lobby_id === lobbyId && projectIds.has(o.project_id),
+      );
+      const activeOutbox = workspaceOutbox
+        .filter((o) => o.status === 'active' || o.status === 'blocked')
+        .map((o) => structuredClone(o));
+      const reconciliationOutbox = workspaceOutbox
+        .filter((o) => o.reconciliation_required === true)
+        .map((o) => structuredClone(o));
+
+      let confirmedSpendUsd = 0;
+      let reservedSpendUsd = 0;
+      let latestSpendMs: number | null = null;
+      for (const op of workspaceOutbox) {
+        const obs = Date.parse(op.updated_at || op.created_at);
+        if (Number.isFinite(obs) && (latestSpendMs === null || obs > latestSpendMs)) {
+          latestSpendMs = obs;
+        }
+        const cost = Number(op.estimated_cost_usd ?? 0);
+        if (op.status === 'completed') {
+          confirmedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+        } else if (op.status === 'active' || op.status === 'queued' || op.status === 'blocked') {
+          reservedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+        }
+      }
+      return {
+        projects,
+        pendingRequests,
+        activeOutbox,
+        reconciliationOutbox,
+        confirmedSpendUsd: Math.round(confirmedSpendUsd * 10000) / 10000,
+        reservedSpendUsd: Math.round(reservedSpendUsd * 10000) / 10000,
+        latestSpendObservedAt: latestSpendMs !== null ? new Date(latestSpendMs).toISOString() : null,
+      };
+    });
+  }
 }

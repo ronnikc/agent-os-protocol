@@ -74,6 +74,7 @@ export interface DesktopProjectBoard {
     pr_number?: number | null;
     pr_url?: string | null;
     delivery_record_id?: string | null;
+    reconciliation_required?: boolean;
     requires_worktree: boolean;
     worktree_branch?: string | null;
     continuation_boundary: string;
@@ -1155,6 +1156,11 @@ export function ProjectsWorkspaceView({
                         <span>· {o.requires_worktree ? (o.worktree_branch ? `Branch: ${o.worktree_branch}` : 'Isolated worktree') : 'No worktree'}</span>
                       </div>
                       {o.blocked_reason && <div className="text-[11px] text-[var(--wb-warn)]">Blocked: {o.blocked_reason}</div>}
+                      {o.reconciliation_required && (
+                        <div className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-[11px]" style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }} data-testid="desktop-reconciliation-required-banner">
+                          <span>Reconciliation required — inspect external PR/payment state before retrying. Local rollback never reverses external actions.</span>
+                        </div>
+                      )}
                       {o.reviewed_selection_digest && o.tested_tree_sha256 !== o.reviewed_selection_digest && (
                         <div className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-[11px]" style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }} data-testid="desktop-retest-required-banner">
                           <span>Selection changed — prior test pass expired. Retest the trimmed selection before opening a Draft PR.</span>

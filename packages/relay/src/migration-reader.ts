@@ -29,12 +29,30 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { normalizeLegacyOutboxRecord, type ProjectOutboxRecord } from '@agent-os-protocol/protocol-core';
 
 export const CURRENT_PROFILE_SCHEMA_VERSION = 3;
 export const MIGRATION_ERROR_CODE_NEWER_SCHEMA = 'MIGRATION_SCHEMA_NEWER_UNSUPPORTED';
 export const MIGRATION_ERROR_CODE_CHECKSUM_MISMATCH = 'MIGRATION_SNAPSHOT_CHECKSUM_MISMATCH';
 
-export type DetectedProfileLine = '5.6.0' | '6.0.0' | '6.2.x' | `6.${number}.${number}` | 'newer_unsupported' | 'fresh';
+export type DetectedProfileLine =
+  | '5.6.0'
+  | '6.0.0'
+  | '6.2.x'
+  | `6.${number}.${number}`
+  | `7.${number}.${number}`
+  | 'newer_unsupported'
+  | 'fresh';
+
+export interface RestoredProfileReconciliationResult {
+  ok: boolean;
+  profileDir: string;
+  projectsFileFound: boolean;
+  normalizedCount: number;
+  legacyVerifiedCount: number;
+  reconciliationRequiredIds: string[];
+  externalActionRollbackNote: string;
+}
 
 export interface ProfileCounts {
   agents: number;
@@ -167,7 +185,9 @@ export function inspectProfileSource(sourceDir: string): ProfileInspection {
   const explicitSchema = typeof meta?.profileSchemaVersion === 'number' ? meta.profileSchemaVersion : undefined;
   const appVersion = typeof meta?.appVersion === 'string' ? meta.appVersion : '';
 
-  const recentLine = /^6\.[3-9]\.\d+$/.test(appVersion) ? appVersion as DetectedProfileLine : undefined;
+  const recentLine = /^(?:6\.[3-9]\.\d+|7\.\d+\.\d+)$/.test(appVersion)
+    ? (appVersion as DetectedProfileLine)
+    : undefined;
   let profileSchemaVersion = explicitSchema ?? 0;
   let detectedLine: DetectedProfileLine = 'fresh';
 
@@ -491,7 +511,96 @@ export function restoreProfileSnapshot(opts: {
     walletState: 'locked',
     restoredFiles,
     restoreDir: restoreAbs,
-    message: `Restored ${restoredFiles} verified file(s) from snapshot with work admission closed and wallet locked.`,
+    message: `Restored ${restoredFiles} verified file(s) from snapshot with work admission closed and wallet locked. Database restore never reverses external payments or public GitHub PRs.`,
+  };
+}
+
+/**
+ * Phase 48 Sprint 48.0.4 — Reconciles a migrated or snapshot-restored Desktop profile's
+ * `desktop-projects.json` store:
+ * - Preserves legacy `verified_tests_passed: true` records strictly as `legacy_worker_reported`
+ *   (never `aos_verified`).
+ * - Flags any in-flight work unit (active runtime session or pending publish intent) with
+ *   `reconciliation_required: true`.
+ * - Explicitly discloses that local database rollback never reverses completed payments or
+ *   public GitHub PRs.
+ */
+export function reconcileRestoredProfileOutbox(profileDir: string): RestoredProfileReconciliationResult {
+  const absDir = resolve(profileDir);
+  const candidates = [
+    join(absDir, 'desktop-projects.json'),
+    join(absDir, 'workbench', 'desktop-projects.json'),
+  ];
+  const projectsPath = candidates.find((p) => existsSync(p));
+  const externalActionRollbackNote =
+    'Database snapshot restore preserves local profile state only and never reverses external actions such as completed payments or public GitHub PRs.';
+
+  if (!projectsPath) {
+    return {
+      ok: true,
+      profileDir: absDir,
+      projectsFileFound: false,
+      normalizedCount: 0,
+      legacyVerifiedCount: 0,
+      reconciliationRequiredIds: [],
+      externalActionRollbackNote,
+    };
+  }
+
+  const parsed = safeReadJson(projectsPath);
+  if (!parsed || !Array.isArray(parsed.outbox)) {
+    return {
+      ok: true,
+      profileDir: absDir,
+      projectsFileFound: true,
+      normalizedCount: 0,
+      legacyVerifiedCount: 0,
+      reconciliationRequiredIds: [],
+      externalActionRollbackNote,
+    };
+  }
+
+  let normalizedCount = 0;
+  let legacyVerifiedCount = 0;
+  const reconciliationRequiredIds: string[] = [];
+
+  const updatedOutbox = (parsed.outbox as ProjectOutboxRecord[]).map((raw) => {
+    const normalized = normalizeLegacyOutboxRecord(raw);
+    normalizedCount++;
+    if (normalized.evidence?.verification_provenance === 'legacy_worker_reported') {
+      legacyVerifiedCount++;
+    }
+    const hasInFlightExternal = Boolean(
+      normalized.reconciliation_required ||
+      (normalized.workbench_publish_op_id && !normalized.pr_url) ||
+      (normalized.status === 'active' && normalized.runtime_session_id),
+    );
+    if (hasInFlightExternal) {
+      reconciliationRequiredIds.push(normalized.operation_id);
+      return {
+        ...normalized,
+        reconciliation_required: true,
+      };
+    }
+    return normalized;
+  });
+
+  const tmpPath = `${projectsPath}.reconcile.tmp`;
+  writeFileSync(
+    tmpPath,
+    JSON.stringify({ ...parsed, outbox: updatedOutbox }, null, 2),
+    'utf8',
+  );
+  renameSync(tmpPath, projectsPath);
+
+  return {
+    ok: true,
+    profileDir: absDir,
+    projectsFileFound: true,
+    normalizedCount,
+    legacyVerifiedCount,
+    reconciliationRequiredIds,
+    externalActionRollbackNote,
   };
 }
 
