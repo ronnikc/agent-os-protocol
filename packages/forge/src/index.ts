@@ -29,3 +29,6 @@ export * from './hardware-matrix.js';
 export * from './grpo-gym-runner.js';
 export * from './project-dataset-compiler.js';
 export * from './data-partitions-and-abstention.js';
+export * from './harness-optimizer.js';
+export * from './gpu-recipe-qualification.js';
+export * from './skill-recommendations.js';
