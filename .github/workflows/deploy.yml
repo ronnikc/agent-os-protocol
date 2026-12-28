@@ -112,21 +112,24 @@ jobs:
           dir="$RUNNER_TEMP/aos-ssh"
           mkdir -m 700 "$dir"
           refuse() {
-            echo "::error::Deployment stopped before connecting. Configure SSH_KNOWN_HOSTS with independently verified keys for both hosts and ports." >&2
+            local detail="${1:-Configure SSH_KNOWN_HOSTS with independently verified keys for both hosts and ports.}"
+            echo "::error::Deployment stopped before connecting ($detail)." >&2
             exit 1
           }
-          [[ -n "$PINNED_KNOWN_HOSTS" ]] || refuse
-          printf '%s\n' "$PINNED_KNOWN_HOSTS" > "$dir/known_hosts"
+          [[ -n "$PINNED_KNOWN_HOSTS" ]] || refuse "SSH_KNOWN_HOSTS secret is empty"
+          printf '%s\n' "$PINNED_KNOWN_HOSTS" | tr -d '\r' > "$dir/known_hosts"
           # Accept exact host entries and hashed hostnames, never broad patterns.
-          awk 'NF && $1 !~ /^#/ && ($1 ~ /[?*!]/ || $1 ~ /^@/) {exit 1}' "$dir/known_hosts" || refuse
+          awk 'NF && $1 !~ /^#/ && ($1 ~ /[?*!]/ || $1 ~ /^@/) {exit 1}' "$dir/known_hosts" || refuse "SSH_KNOWN_HOSTS contains disallowed wildcard or @ marker"
           check_pin() {
-            local name="$1" port="$2"
-            [[ -n "$name" && "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || refuse
+            local label="$1" name="$2" port="$3"
+            name="$(printf '%s' "$name" | tr -d ' \t\r\n')"
+            port="$(printf '%s' "$port" | tr -d ' \t\r\n')"
+            [[ -n "$name" && "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || refuse "invalid host or port format for $label"
             if [[ "$port" != 22 ]]; then name="[$name]:$port"; fi
-            ssh-keygen -F "$name" -f "$dir/known_hosts" 2>/dev/null | ssh-keygen -lf - >/dev/null 2>&1 || refuse
+            ssh-keygen -F "$name" -f "$dir/known_hosts" 2>/dev/null | ssh-keygen -lf - >/dev/null 2>&1 || refuse "no pinned host key matching $label in SSH_KNOWN_HOSTS"
           }
-          check_pin "$WEBSITE_SSH_HOST" "$WEBSITE_SSH_PORT"
-          check_pin "$LOBBY_SSH_HOST" "$LOBBY_SSH_PORT"
+          check_pin "website (SSH_HOST / SSH_PORT)" "$WEBSITE_SSH_HOST" "$WEBSITE_SSH_PORT"
+          check_pin "lobby (SSH_HOST_LOBBY / SSH_PORT_LOBBY)" "$LOBBY_SSH_HOST" "$LOBBY_SSH_PORT"
           cat > "$dir/config" <<EOF
           BatchMode yes
           IdentitiesOnly yes

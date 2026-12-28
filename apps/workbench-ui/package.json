@@ -1,9 +1,9 @@
 {
   "name": "@agent-os/workbench-ui",
-  "version": "7.1.0",
+  "version": "7.2.0",
   "private": true,
   "type": "module",
-  "description": "Agent OS Protocol — Compiled zero-CDN React 19 Desktop & Local Workbench UI (Sprint 37.1.0)",
+  "description": "Agent OS Protocol — Compiled zero-CDN React 19 Desktop & Local Workbench UI (Sprint 37.2.0)",
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",

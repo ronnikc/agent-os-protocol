@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Agent OS Protocol — Control Plane & Interop API
-  version: 7.1.0
+  version: 7.2.0
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -10,9 +10,9 @@ info:
     Operations Cockpit, Live Browser Takeover & Skill Recorder, SwarmSessionRuntime,
     Lobby HTTP control plane, MCP Streamable-HTTP 2025-03-26, Google A2A, and AG-UI endpoints.
 servers:
-  - url: http://127.1.0.1:4800
+  - url: http://127.0.0.1:4800
     description: Local Agent OS Panel (loopback-only mutations)
-  - url: http://127.1.0.1:4810
+  - url: http://127.0.0.1:4810
     description: Agent OS Swarm Lobby Server (SQLite WAL / PostgreSQL RLS)
 paths:
   /health:
