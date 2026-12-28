@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons &amp; Formal Policy Kernel | Agent OS Protocol</title>
+  <meta name="description" content="v7.3.0 ships Phase 50 (&quot;Delegate One GitHub Queue Safely&quot;): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v7.3.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v7.3.0.html">
+  <meta property="og:title" content="Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert…">
+  <meta property="og:description" content="v7.3.0 ships Phase 50 (&quot;Delegate One GitHub Queue Safely&quot;): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2026-12-28T12:00:00Z">
+  <meta property="article:modified_time" content="2026-12-28T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v7.3.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 50">
+  <meta property="article:tag" content="GitHub Queue">
+  <meta property="article:tag" content="OIDC Action">
+  <meta property="article:tag" content="browser-assert">
+  <meta property="article:tag" content="SARIF Assurance">
+  <meta property="article:tag" content="Review Lessons">
+  <meta property="article:tag" content="Formal Policy Kernel">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert…">
+  <meta name="twitter:description" content="v7.3.0 ships Phase 50 (&quot;Delegate One GitHub Queue Safely&quot;): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v7.3.0.html"
+  },
+  "headline": "Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons & Formal Policy Kernel",
+  "description": "v7.3.0 ships Phase 50 (\"Delegate One GitHub Queue Safely\"): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree execution stopping strictly at human-approved Draft PRs, a pinned short-lived OIDC GitHub Action separating job identity from write grants, code-first browser-assert verification with CDP same-origin blocking and redacted PNG evidence, defensive CI/SARIF 2.1.0 security assurance honoring SECURITY.md and expiring digest-pinned AGENT_OS_ASSURANCE_GRANT, human-reviewed executable review lessons with script SHA-256 pinning, and mechanized formal policy-kernel models verified exhaustively against live stores.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2026-12-28T12:00:00Z",
+  "dateModified": "2026-12-28T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v7.3.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v7.3.0, Minor Release, Phase 50, GitHub Queue, OIDC Action, browser-assert, SARIF Assurance, Review Lessons, Formal Policy Kernel"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v7.3.0</span>
+    </nav>
+
+    <article class="p41-release-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v7.3.0</span>
+        <span class="p41-tag">Phase 50 · Minor Release</span>
+        <time class="p41-tag" datetime="2026-12-28">December 28, 2026</time>
+        <span class="p41-tag">4 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons &amp; Formal Policy Kernel</h1>
+      <p class="p41-release-lead">v7.3.0 ships Phase 50 (&quot;Delegate One GitHub Queue Safely&quot;): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree execution stopping strictly at human-approved Draft PRs, a pinned short-lived OIDC GitHub Action separating job identity from write grants, code-first browser-assert verification with CDP same-origin blocking and redacted PNG evidence, defensive CI/SARIF 2.1.0 security assurance honoring SECURITY.md and expiring digest-pinned AGENT_OS_ASSURANCE_GRANT, human-reviewed executable review lessons with script SHA-256 pinning, and mechanized formal policy-kernel models verified exhaustively against live stores.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download v7.3.0 Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v7.3.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
+        <a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=v7.3.0">v7.3.0</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Minor%20Release">Minor Release</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Phase%2050">Phase 50</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=GitHub%20Queue">GitHub Queue</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=OIDC%20Action">OIDC Action</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=browser-assert">browser-assert</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=SARIF%20Assurance">SARIF Assurance</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Review%20Lessons">Review Lessons</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Formal%20Policy%20Kernel">Formal Policy Kernel</a>
+      </div>
+    </article>
+
+    <section class="p41-card p41-release-why p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Connecting coding agents directly to GitHub issues and CI fails catastrophically when bots run untrusted checkout code, inherit write tokens on forks, claim UI fixes without reproducing them, or dump unbounded review rules into prompts. v7.3.0 confines queue automation to observation-by-default, at most one active issue in an isolated worktree, pinned short-lived OIDC identity, verifiable failing-to-passing browser proofs, and machine-checked policy invariants.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v7.3.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
+            <h3 class="p38-h3">Single-Repo GitHub Queue Observation &amp; Bounded Single-Issue Execution (#851, #856)</h3>
+            <p>Configures one repository outside the checkout via AGENT_OS_GITHUB_QUEUE in read-only observation mode by default. Opting into single_issue_execution enforces &lt;= 1 active issue with durable out-of-checkout stateDir, re-reads issue/PR revisions before admission, editing, and draft publication, blocks stale or failed Windows/Linux checks, and stops strictly at human-approved Draft PRs — verified end-to-end under Linux bubblewrap and Windows AppContainer confinement (docs/phase-50/operator-setup.md).</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
+            <h3 class="p38-h3">Pinned Short-Lived OIDC GitHub Action — actions/agent-os-action (#851, #856)</h3>
+            <p>Runs bin/agent-os.mjs github-action strictly from $ACTION_PATH (never untrusted target checkouts; clears NODE_OPTIONS/NODE_PATH), enforces pull_request same-repo fork read-only posture (read_only_no_secrets), verifies live PR head/origin, separates OIDC job identity from write grants (OIDC_IDENTITY_NOT_WRITE_GRANT), and reconciles one status marker comment across paginated trusted-author comments.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
+            <h3 class="p38-h3">Code-First browser-assert Verification with CDP Same-Origin Guard (#852, #856)</h3>
+            <p>Runs failing-before to passing-after browser checks inside fresh disposable Chromium profiles (refusing caller-supplied profileDir), intercepts subresources and redirects via CDP Fetch.enable to block cross-origin leaks before navigation, evaluates assertions in isolated DOM context, requires data-aos-redact secret redaction + PNG SHA-256 evidence, and binds before/after runs to the exact same spec hash.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
+            <h3 class="p38-h3">Defensive CI &amp; SARIF 2.1.0 Assurance — agent-os scan --assurance-intake (#852, #856)</h3>
+            <p>Honors SECURITY.md fail-closed (refusing missing or opted-out policies), routes findings via CODEOWNERS, blocks offensive probing permanently (OFFENSIVE_ACTION_FORBIDDEN), requires expiring digest-pinned operator env AGENT_OS_ASSURANCE_GRANT (no caller CLI approval switch), and closes findings only on independent aos_verified regression passes against the current worktree.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">05 · Highlight</span>
+            <h3 class="p38-h3">Human-Reviewed Executable Review Lessons &amp; Mechanized Formal Policy Kernel (#853, #856)</h3>
+            <p>Binds review-lesson proposers and approvers strictly to authenticated operator identities (SELF_APPROVAL_FORBIDDEN), pins Node regression scripts with script_sha256, prunes expired/redundant lessons, and avoids permanent prompt bloat. Publishes spec/formal/policy-kernel-v1.md with 3 bounded FSMs replayed exhaustively across all 13,824 authority-intersection states and real SQLite/Project receipt &amp; budget verifiers (0 counterexamples), paired with responsive Desktop &amp; Hosted Steward UI verified at 390px and 1440px via headless Chrome CDP.</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+        <li><strong>Operator setup &amp; deferred hardware checks:</strong> Automated Phase 50 CI verification passes 40/40 checks across PRs #850–#853 and Astra remediation #856 (Linux bubblewrap, Windows AppContainer, macOS port check, Projects Chromium, Rust Ubuntu/Windows, and all 4 security audits). Opt-in live providers, post-tag deployed probes, and deferred physical laptop checks (O1–O8) remain honestly recorded as Pending in docs/phase-50/evidence-register.csv.</li>
+        <li><strong>Installer signing &amp; separate tracks:</strong> Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.</li>
+      </ul>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v7.3.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase50 &amp;&amp; npm run verify-phase48-review-and-publish &amp;&amp; npm run verify-release-workflows &amp;&amp; npm run verify-all</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v7.3.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v7.3.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v7.2.0.html">← Previous: v7.2.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>
