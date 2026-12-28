@@ -159,6 +159,9 @@ export class PairedLinuxNodeWorkerServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse) {
     const start = performance.now();
+    // Worktree operations can outlast the HTTP keep-alive window. Do not leave
+    // sockets pooled across independent authenticated worker transactions.
+    res.setHeader('Connection', 'close');
     const path = req.url ?? '';
     if (req.method !== 'POST' || !['/health', '/offload/run', '/cleanup-status', '/cancel'].includes(path)) throw new Error();
     const header = (name: string) => String(req.headers['x-aos-' + name] ?? '');
@@ -328,13 +331,22 @@ export class PairedLinuxNodeSnapshotRunner {
 
   async heartbeat(signal = AbortSignal.timeout(5000)) {
     let ticket = '';
-    await this.exchange('/health', '{}', '', signal, frame => {
+    const check = () => this.exchange('/health', '{}', '', signal, frame => {
       if (frame.profile !== profile(this.node.pinnedRunnerImages, this.node.resourceCeilings)) {
         throw new Error('Worker profile changed. Pair again before dispatch.');
       }
       ticket = frame.ticket ?? '';
       this.warmKey = frame.warmKey;
     });
+    try {
+      await check();
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+      // A proxy can still recycle an idle upstream connection. Retry only the
+      // liveness probe with a fresh nonce and the original deadline. Never replay a job.
+      if (signal.aborted || ticket || !['ECONNRESET', 'UND_ERR_SOCKET'].includes(cause?.code ?? '')) throw error;
+      await check();
+    }
     if (!ticket) throw new Error('No signed ticket');
     return ticket;
   }

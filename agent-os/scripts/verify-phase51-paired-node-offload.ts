@@ -118,6 +118,7 @@ async function main(): Promise<void> {
     for (const route of ['/offload/run', '/snapshot/build', '/cleanup-orphan', '/health']) {
       const res = await fetch(endpoint + route, { method: 'POST', body: '{}' });
       assert.equal(res.status, 403);
+      assert.equal(res.headers.get('connection'), 'close');
     }
     assert.throws(() => validateNodeTransportEndpoint('wireguard_mesh', 'https://fcloud.example'), refused('INVALID_TRANSPORT_ENDPOINT'));
     assert.throws(() => validateNodeTransportEndpoint('direct_lan', 'http://192.168.0.8'), refused('INVALID_TRANSPORT_ENDPOINT'));
