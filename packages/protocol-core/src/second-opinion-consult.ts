@@ -186,6 +186,9 @@ function redactField(text: string): { sanitized: string; redacted: boolean } {
  */
 export function buildConsultPreview(input: BuildConsultPreviewInput): ConsultPreview {
   const depth = input.depth ?? 1;
+  if (input.parentConsultId != null && typeof input.parentConsultId !== 'string') {
+    throw new ConsultError(409, 'CONSULT_RECURSION_FORBIDDEN', 'Invalid parent consultation.');
+  }
   if (depth > MAX_CONSULT_DEPTH || (typeof input.parentConsultId === 'string' && input.parentConsultId.trim().length > 0)) {
     throw new ConsultError(
       409,
@@ -219,23 +222,14 @@ export function buildConsultPreview(input: BuildConsultPreviewInput): ConsultPre
 
   const sourceProvider = String(input.sourceProviderId || '').trim();
   const sourceModel = input.sourceModel ? String(input.sourceModel).trim() : null;
-  if (input.requireDistinctProvider !== false && sourceProvider && sourceProvider === targetProvider) {
-    if (!sourceModel || sourceModel === targetModel) {
-      throw new ConsultError(
-        409,
-        'CONSULT_SAME_PROVIDER_REFUSED',
-        `Second-opinion consultation requires a distinct provider/model from "${sourceProvider}${sourceModel ? `/${sourceModel}` : ''}".`,
-      );
-    }
+  if (sourceProvider && sourceProvider.toLowerCase() === targetProvider.toLowerCase()) {
+    throw new ConsultError(409, 'CONSULT_SAME_PROVIDER_REFUSED', 'Select an independent provider.');
   }
-
-  const maxCostUsd =
-    typeof input.maxCostUsd === 'number' && Number.isFinite(input.maxCostUsd) && input.maxCostUsd >= 0
-      ? Number(input.maxCostUsd.toFixed(6))
-      : DEFAULT_CONSULT_MAX_COST_USD;
-  const estimatedCostUsd = Number.isFinite(input.estimatedCostUsd) && input.estimatedCostUsd >= 0
-    ? Number(input.estimatedCostUsd.toFixed(6))
-    : 0;
+  const maxCostUsd = input.maxCostUsd === undefined ? DEFAULT_CONSULT_MAX_COST_USD : input.maxCostUsd;
+  const estimatedCostUsd = input.estimatedCostUsd;
+  if (![maxCostUsd, estimatedCostUsd].every(n => Number.isFinite(n) && n >= 0)) {
+    throw new ConsultError(400, 'CONSULT_INVALID_INPUT', 'Expected finite non-negative USD amounts.');
+  }
   if (estimatedCostUsd > maxCostUsd) {
     throw new ConsultError(
       402,
@@ -260,6 +254,11 @@ export function buildConsultPreview(input: BuildConsultPreviewInput): ConsultPre
       };
     });
 
+  if (redactedExcerpts.some(e => /[:\x00-\x1f]/.test(e.relativePath) ||
+      e.relativePath.split('/').some(p => !p || p === '.' || p === '..') ||
+      redactSensitiveText(e.relativePath).redacted)) {
+    throw new ConsultError(400, 'CONSULT_INVALID_INPUT', 'Expected a safe relative excerpt path.');
+  }
   const isCloudDestination = !input.target.isLocalOnly;
   const filesLeavingDevice = isCloudDestination ? redactedExcerpts.map((e) => e.relativePath) : [];
   const totalOutboundBytes = isCloudDestination
@@ -278,22 +277,7 @@ export function buildConsultPreview(input: BuildConsultPreviewInput): ConsultPre
   const originalReceiptDigests = [...(input.originalReceiptDigests ?? [])];
   const createdAt = new Date().toISOString();
 
-  const digestPayload = {
-    schemaVersion: CONSULT_SCHEMA_VERSION,
-    projectId: input.projectId,
-    operationId: input.operationId ?? null,
-    workUnitId: input.workUnitId ?? null,
-    depth: 1,
-    destination,
-    redactedQuestion: qRedacted.sanitized,
-    redactedDiffExcerpt: diffRaw ? diffRedacted.sanitized : null,
-    redactedExcerpts: redactedExcerpts.map((e) => ({ relativePath: e.relativePath, excerpt: e.excerpt })),
-    estimatedCostUsd,
-    maxCostUsd,
-  };
-  const previewDigest = createHash('sha256').update(JSON.stringify(digestPayload)).digest('hex');
-
-  return {
+  const preview: ConsultPreview = {
     schemaVersion: CONSULT_SCHEMA_VERSION,
     projectId: input.projectId,
     operationId: input.operationId ?? null,
@@ -321,8 +305,14 @@ export function buildConsultPreview(input: BuildConsultPreviewInput): ConsultPre
     originalDiffDigest: input.originalDiffDigest ?? null,
     originalReceiptDigests,
     createdAt,
-    previewDigest,
+    previewDigest: '',
   };
+  preview.previewDigest = digestConsult(preview);
+  return preview;
+}
+
+function digestConsult({ previewDigest: _, ...payload }: ConsultPreview): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 /**
@@ -358,7 +348,7 @@ export function renderConsultPreviewText(preview: ConsultPreview): string {
  * strictly isolated as `advisoryOnly: true`).
  */
 export function recordConsultDecision(preview: ConsultPreview, decision: ConsultDecisionInput): ConsultRecord {
-  if (decision.previewDigest !== preview.previewDigest) {
+  if (decision.previewDigest !== preview.previewDigest || digestConsult(preview) !== preview.previewDigest) {
     throw new ConsultError(
       409,
       'CONSULT_PREVIEW_DRIFT',
@@ -373,7 +363,7 @@ export function recordConsultDecision(preview: ConsultPreview, decision: Consult
   const consultId = `cns_${randomUUID().slice(0, 12)}`;
   const decidedAt = new Date().toISOString();
 
-  if (!decision.approved) {
+  if (decision.approved !== true) {
     return {
       schemaVersion: CONSULT_SCHEMA_VERSION,
       consultId,
@@ -405,10 +395,10 @@ export function recordConsultDecision(preview: ConsultPreview, decision: Consult
     };
   }
 
-  const actualCostUsd =
-    typeof decision.actualCostUsd === 'number' && Number.isFinite(decision.actualCostUsd) && decision.actualCostUsd >= 0
-      ? Number(decision.actualCostUsd.toFixed(6))
-      : preview.estimatedCostUsd;
+  const actualCostUsd = decision.actualCostUsd === undefined ? preview.estimatedCostUsd : decision.actualCostUsd;
+  if (!Number.isFinite(actualCostUsd) || actualCostUsd < 0 || !decision.rawAdviceText?.trim()) {
+    throw new ConsultError(400, 'CONSULT_INVALID_INPUT', 'A completed consultation requires actual advice and valid cost.');
+  }
   if (actualCostUsd > preview.maxCostUsd) {
     throw new ConsultError(
       402,

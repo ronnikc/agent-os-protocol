@@ -121,6 +121,13 @@ export const IMMUTABLE_GOVERNANCE_TOOLS: readonly ToolManifestEntry[] = Object.f
   },
 ]);
 
+for (const gate of IMMUTABLE_GOVERNANCE_TOOLS) {
+  Object.freeze(gate.requiredParams);
+  Object.freeze(gate.categories);
+  if (gate.optionalParams) Object.freeze(gate.optionalParams);
+  Object.freeze(gate);
+}
+
 export const IMMUTABLE_GOVERNANCE_TOOL_NAMES: ReadonlySet<string> = new Set(
   IMMUTABLE_GOVERNANCE_TOOLS.map((t) => t.name),
 );
@@ -245,7 +252,7 @@ export function selectTaskScopedToolManifest(input: SelectToolManifestInput): Sc
 
   // Fail closed if caller tries to denylist any core AOS governance gate
   for (const denied of denylist) {
-    if (IMMUTABLE_GOVERNANCE_TOOL_NAMES.has(denied)) {
+    if (IMMUTABLE_GOVERNANCE_TOOLS.some(gate => gate.name === denied)) {
       throw new ToolManifestHygieneError(
         403,
         'GOVERNANCE_GATE_NON_REMOVABLE',
@@ -254,15 +261,10 @@ export function selectTaskScopedToolManifest(input: SelectToolManifestInput): Sc
     }
   }
 
-  // Also check if catalog contains any non-removable governance tool marked in denylist
-  for (const entry of input.catalog) {
-    if (entry.source === 'aos_governance' && denylist.has(entry.name)) {
-      throw new ToolManifestHygieneError(
-        403,
-        'GOVERNANCE_GATE_NON_REMOVABLE',
-        `Governance tool "${entry.name}" cannot be removed or denylisted.`,
-      );
-    }
+  // Only the implementation can define non-removable tools. An MCP catalog
+  // cannot bypass policy or the turn budget by declaring itself governance.
+  if (!Array.isArray(input.catalog) || input.catalog.length > 2048) {
+    throw new ToolManifestHygieneError(400, 'INVALID_TOOL_MANIFEST_INPUT', 'Expected a bounded tool catalog.');
   }
 
   // Always inject all canonical immutable governance tools first
@@ -275,25 +277,27 @@ export function selectTaskScopedToolManifest(input: SelectToolManifestInput): Sc
     });
   }
 
-  // Include any additional `aos_governance` entries supplied in catalog (forced removable: false)
+  // All catalog entries pass through the same locality, scope and budget checks.
   const nonGovCandidates: ToolManifestEntry[] = [];
   const seenNames = new Set<string>(activeByName.keys());
   for (const raw of input.catalog) {
     const name = String(raw.name || '').trim();
-    if (!name || seenNames.has(name)) continue;
+    if (!name || name.length > 160 || seenNames.has(name) || raw.source === 'aos_governance' ||
+        !Array.isArray(raw.categories) || !Array.isArray(raw.requiredParams)) {
+      throw new ToolManifestHygieneError(400, 'INVALID_TOOL_MANIFEST_INPUT', 'Invalid, duplicate or reserved tool declaration.');
+    }
     seenNames.add(name);
     const normalized: ToolManifestEntry = {
       ...raw,
       name,
       description: canonicalizeDescription(raw.description),
-      removable: raw.source === 'aos_governance' ? false : raw.removable !== false,
-      localOnlyCompatible: raw.localOnlyCompatible !== false,
+      removable: true,
+      localOnlyCompatible: raw.localOnlyCompatible === true,
+      categories: [...raw.categories],
+      requiredParams: [...raw.requiredParams],
+      optionalParams: [...(raw.optionalParams ?? [])],
     };
-    if (normalized.source === 'aos_governance' || !normalized.removable) {
-      activeByName.set(name, { ...normalized, removable: false });
-    } else {
-      nonGovCandidates.push(normalized);
-    }
+    nonGovCandidates.push(normalized);
   }
 
   const omittedTools: ScopedToolManifest['omittedTools'] = [];
@@ -371,6 +375,10 @@ export function selectTaskScopedToolManifest(input: SelectToolManifestInput): Sc
         localOnly,
         activeTools: activeTools.map((t) => ({
           name: t.name,
+          source: t.source,
+          categories: t.categories,
+          localOnlyCompatible: t.localOnlyCompatible,
+          description: t.description,
           removable: t.removable,
           requiredParams: t.requiredParams,
           optionalParams: t.optionalParams ?? [],
@@ -402,12 +410,12 @@ export function evaluateToolCallAgainstManifest(
   manifest: ScopedToolManifest,
   call: { toolName: string; args?: Record<string, unknown> },
 ): ToolCallEvaluationResult {
-  const toolName = String(call.toolName || '').trim();
+  const toolName = String(call.toolName || '').trim().slice(0, 161);
   const active = manifest.activeTools.find((t) => t.name === toolName);
   if (active) {
     const args = call.args && typeof call.args === 'object' ? call.args : {};
     const missingParams = active.requiredParams.filter(
-      (p) => args[p] === undefined || args[p] === null || args[p] === '',
+      (p) => !Object.prototype.hasOwnProperty.call(args, p) || args[p] === undefined || args[p] === null || args[p] === '',
     );
     if (missingParams.length > 0) {
       return {

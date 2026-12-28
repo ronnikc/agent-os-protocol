@@ -2174,6 +2174,7 @@ export class DesktopProjectStore {
       threadManager?: ThreadWorkbenchManager;
       promotedOperationIds?: string[];
       nextAssigneeAgentId?: string;
+      approvedHandoff?: NonNullable<ProjectOutboxRecord['worker_handoff']> & { runtime: string };
       nextBillingMode?: 'free_local' | 'included_plan' | 'metered_api';
       explicitBillingSwitchApproved?: boolean;
       reason?: string;
@@ -2207,6 +2208,24 @@ export class DesktopProjectStore {
       }
       if ((input.action === 'resume' || input.action === 'reassign') && project.status !== 'active') {
         throw new DesktopProjectError('PROJECT_NOT_ACTIVE', 'Resume the project before restarting a work unit.', 409);
+      }
+      const handoff = input.approvedHandoff;
+      if (handoff?.reviewerRuntime) {
+        // Routing a review cannot transfer authorship, grant acceptance or discard the tested tree.
+        const reviewer = input.nextAssigneeAgentId?.trim();
+        if (!reviewer || reviewer === cur.assignee_agent_id || !project.selected_roster_ids.includes(reviewer)
+            || cur.status !== 'in_review' || cur.requires_human_approval || cur.blocked_by_request_id
+            || cur.evidence?.reviewer_agent_id || cur.reviewed_selection_digest || cur.workbench_publish_op_id) {
+          throw new DesktopProjectError('REVIEW_ROUTE_FORBIDDEN', 'An independent reviewer and an unreviewed result are required.', 409);
+        }
+        const routed: ProjectOutboxRecord = {
+          ...cur, reviewer_agent_id: reviewer, assignment_revision: cur.assignment_revision + 1,
+          lease_token: 'dlease_' + randomUUID().replace(/-/g, ''), updated_at: new Date().toISOString(),
+        };
+        input.threadManager?.updateThreadCoordination(cur.child_thread_id, { assignedAgents: [cur.assignee_agent_id, reviewer] });
+        this.outbox.set(cur.operation_id, routed);
+        this.persistNoLock();
+        return structuredClone(routed);
       }
       if (input.action === 'reassign') {
         const nextAgent = String(input.nextAssigneeAgentId ?? '').trim();
@@ -2251,6 +2270,11 @@ export class DesktopProjectStore {
         runtime_model_revision: undefined,
         ...(retrying ? { evidence: null, tested_tree_sha256: null, reviewed_selection_digest: null, completed_at: null, last_error: null, task_input_digest: undefined, attempt_id: `datt_${randomUUID().slice(0, 8)}` } : {}),
         ...(cancelling ? { blocked_by_request_id: null } : {}),
+        ...(input.action === 'reassign' ? {
+          worker_handoff: handoff ? { id: handoff.id, digest: handoff.digest, brief: handoff.brief,
+            excerpts: handoff.excerpts, editorBinding: handoff.editorBinding } : undefined,
+          ...(handoff ? { provider_profile: handoff.runtime, estimated_cost_usd: 0 } : {}),
+        } : {}),
         ...(input.action === 'reassign'
           ? { assignee_agent_id: input.nextAssigneeAgentId!.trim(), billing_mode: input.nextBillingMode ?? cur.billing_mode, status: preservedStatus, blocked_reason: preservedReason }
           : input.action === 'cancel'

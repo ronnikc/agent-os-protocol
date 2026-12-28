@@ -281,6 +281,15 @@ export interface ProjectOutboxRecord {
   /** Capability & eligible executor explanation surfaced on Hosted & Desktop boards. */
   eligible_executors?: EligibleExecutorSummary[];
   capability_reason?: string | null;
+  /** Persisted after explicit operator approval. No credentials or executable configuration. */
+  worker_handoff?: {
+    id: string;
+    digest: string;
+    editorBinding: string | null;
+    brief: string;
+    excerpts: { relativePath: string; excerpt: string }[];
+    reviewerRuntime?: string;
+  };
   /** Captured at dispatch. A local draft is text only, never verified repository execution. */
   instruction?: string;
   runtime_model?: string;

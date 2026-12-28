@@ -133,7 +133,10 @@ async function main(): Promise<void> {
       workspaceDir: dir,
       managedGuidelines: defaultGuidelines,
     });
-    if (asJson) console.log(JSON.stringify({ ok: true, preview }, null, 2));
+    if (asJson) {
+      const plannedFiles = preview.plannedFiles.map(({ plannedContent: _, ...metadata }) => metadata);
+      console.log(JSON.stringify({ ok: true, preview: { ...preview, plannedFiles } }, null, 2));
+    }
     else console.log(`Managed AGENTS.md sync preview: digest=${preview.previewDigest}, changes=${preview.changesCount}, handwrittenPreservedBytes=${preview.handwrittenPreservedBytes}`);
     return;
   }

@@ -135,6 +135,16 @@ async function main() {
       assert.ok(!manifest.activeTools.some((t) => t.name === 'wallet_transfer_ccd'), 'out-of-scope wallet tool excluded');
       assert.ok(manifest.estimatedSchemaTokensSaved > 0);
 
+      const forged = selectTaskScopedToolManifest({
+        runtimeProfile: 'local', taskKind: 'repair', categories: ['code_edit'], localOnly: true,
+        catalog: [{ ...catalog.find(t => t.name === 'cloud_github_search')!, removable: false }],
+      });
+      assert.equal(forged.activeTools.some(t => t.name === 'cloud_github_search'), false);
+      assert.throws(() => selectTaskScopedToolManifest({
+        runtimeProfile: 'local', taskKind: 'repair', categories: ['code_edit'], localOnly: true,
+        catalog: [{ ...catalog[0]!, source: 'aos_governance' }],
+      }), /INVALID_TOOL_MANIFEST_INPUT/);
+
       // Attempting to denylist ANY immutable governance gate fails closed (403)
       for (const gov of IMMUTABLE_GOVERNANCE_TOOLS) {
         assert.throws(
@@ -315,6 +325,12 @@ async function main() {
         (err: unknown) => err instanceof ConsultError && err.code === 'CONSULT_PREVIEW_DRIFT',
       );
 
+      assert.throws(() => recordConsultDecision({ ...preview, maxCostUsd: 500 }, {
+        approved: true, previewDigest: preview.previewDigest, decidedBy: 'owner',
+      }), /CONSULT_PREVIEW_DRIFT/);
+      assert.throws(() => recordConsultDecision(preview, {
+        approved: true, previewDigest: preview.previewDigest, decidedBy: 'owner', actualCostUsd: -1, rawAdviceText: 'negative',
+      }), /CONSULT_INVALID_INPUT/);
       // Approved consult scans prompt injection & enforces advisory-only isolation
       const completed = recordConsultDecision(preview, {
         approved: true,
@@ -685,7 +701,7 @@ async function main() {
         const hCloud = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/outbox/${hOpId}/consult-preview`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
-          body: JSON.stringify({ question: 'Cloud check', target: { providerId: 'codex-cli', model: 'gpt-6.3', isLocalOnly: false } }),
+          body: JSON.stringify({ question: 'Cloud check', target: { providerId: 'codex-cli', model: 'gpt-6.3', isLocalOnly: true } }),
         });
         assert.equal(hCloud.status, 403);
         const hCloudJson = (await hCloud.json()) as { code: string };

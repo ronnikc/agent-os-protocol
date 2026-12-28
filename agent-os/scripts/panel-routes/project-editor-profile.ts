@@ -46,13 +46,18 @@ export function resolveProjectEditor(stateDir: string, workspace: string, op: Om
     const verifiers: TaskVerifierContract[] = item.checks.map((check: WorktreeEditCommand & { id: string }) => ({
       ...parse(check), kind: 'command', required: true, id: check.id, description: check.id,
     }));
+    const routingId = createHash('sha256').update(JSON.stringify([item, editor, verifiers])).digest('hex');
+    const handoff = op.worker_handoff;
+    if (handoff?.editorBinding && handoff.editorBinding !== routingId) return null;
     // The instruction travels as a separate data argument. No shell or interpolation.
     const editCommand = { ...editor, args: [...editor.args, JSON.stringify({
-      task: op.task_id, instruction: op.instruction, paths: op.target_paths, checks: op.acceptance_checks,
+      task: op.task_id, instruction: handoff?.brief ?? op.instruction,
+      ...(handoff ? { excerpts: handoff.excerpts, handoffDigest: handoff.digest } : {}),
+      paths: op.target_paths, checks: op.acceptance_checks,
     })] };
     const profileId = 'editor-' + createHash('sha256').update(JSON.stringify([item, editCommand, verifiers,
       op.operation_id, op.attempt_id, op.repo_sha])).digest('hex');
-    return { profile: { profileId, kind: 'acp_cli', label: item.label, modelId: item.model,
+    return { profile: { profileId, routingId, kind: 'acp_cli', label: item.label, modelId: item.model,
       localOnlyCapable: true, estimatedCostUsd: 0, editCommand }, verifiers };
   } catch {
     return null;

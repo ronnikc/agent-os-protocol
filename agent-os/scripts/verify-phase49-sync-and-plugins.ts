@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -205,6 +205,22 @@ async function main() {
       // Precedence & conflict preview first (zero mutations)
       const guidelines = ['Run AOS independent verifiers before PR review.', 'Keep local_only projects strictly on-device.'];
       const skills = [{ slug: 'worktree-guard', title: 'Worktree Guard', summary: 'Enforce isolated worktrees', markdownBody: 'Always edit in worktree.' }];
+      const isolated = join(scratch, 'sync-isolation');
+      const other = join(scratch, 'unrelated-workspace');
+      for (const path of [isolated, other]) mkdirSync(path, {recursive: true});
+      const safe = { workspaceDir: isolated, managedGuidelines: guidelines };
+      assert.throws(() => previewManagedSkillSync({ ...safe, agentsRelPath: '.git/config' }), /SYNC_PATH_TRAVERSAL/);
+      assert.throws(() => previewManagedSkillSync({ ...safe, skills: [...skills, ...skills] }), /SYNC_INVALID_INPUT/);
+      assert.throws(() => previewManagedSkillSync({ ...safe, managedGuidelines: ['<!-- agent-os:managed:end -->'] }), /SYNC_INVALID_INPUT/);
+      writeFileSync(join(isolated, 'AGENTS.md'), 'Original\r\n');
+      const first = applyManagedSkillSync({ ...safe, approvedPreviewDigest: previewManagedSkillSync(safe).previewDigest, explicitApproval: true });
+      assert.equal(previewManagedSkillSync(safe).changesCount, 0);
+      assert.throws(() => rollbackManagedSkillSync({ workspaceDir: other, backupId: first.backupId! }), /SYNC_BACKUP_NOT_FOUND/);
+      rollbackManagedSkillSync({ workspaceDir: isolated, backupId: first.backupId! });
+      assert.equal(readFileSync(join(isolated, 'AGENTS.md'), 'utf8'), 'Original\r\n');
+      symlinkSync(other, join(isolated, '.agent-os'), process.platform === 'win32' ? 'junction' : 'dir');
+      assert.throws(() => previewManagedSkillSync({ ...safe, skills }), /SYNC_PATH_TRAVERSAL/);
+      assert.equal(existsSync(join(other, 'synced-skills')), false);
       const preview = previewManagedSkillSync({ workspaceDir: ws, managedGuidelines: guidelines, skills });
       assert.equal(preview.idempotentNoOp, false);
       assert.equal(preview.changesCount, 2);
@@ -369,6 +385,19 @@ async function main() {
         (err: unknown) => err instanceof PluginInstallError && err.code === 'PLUGIN_HOOKS_APPROVAL_REQUIRED',
       );
 
+      const altered = structuredClone(installed);
+      altered.hooks[0]!.command = 'node changed.js';
+      assert.throws(() => approvePluginHooksSeparately(altered, {
+        confirmed: true, artifactSha256: installed.artifactSha256, hooksDigest: installed.hooksDigest,
+        hookIds: [altered.hooks[0]!.id], approvedBy: 'owner',
+      }), /PLUGIN_PREVIEW_DRIFT/);
+      const duplicate = structuredClone(signed.manifest);
+      duplicate.hooks!.push(duplicate.hooks![0]!);
+      assert.throws(() => previewSignedPluginInstall({ manifest: duplicate, artifactContent: VALID_SKILL_MD }), /PLUGIN_POLICY_BLOCKED/);
+      assert.throws(() => installSignedPluginFromPreview({ ...preview, publisherDid: 'changed' }, {
+        confirmed: true, previewDigest: preview.installPreviewDigest, installedBy: 'owner',
+      }), /PLUGIN_PREVIEW_DRIFT/);
+
       // Tampered artifact fails (`ARTIFACT_SHA256_MISMATCH`)
       const tamperedPreview = previewSignedPluginInstall({
         manifest: signed.manifest,
@@ -441,6 +470,7 @@ async function main() {
         } as unknown as PanelRouteContext;
         const handled = await handleDesktopProjectRoutes(ctx, {
           projectStore,
+          pluginPolicy: { trustedPublisherKeys: { [pubDid]: pubPem } },
           threadManager: manager,
           getActiveWorkspaceDir: () => repoDir,
           operator: {
@@ -559,6 +589,11 @@ async function main() {
         const instJson = (await okInst.json()) as { plugin: { packageId: string; artifactSha256: string; hooksDigest: string; hooks: Array<{ enabled: boolean }> } };
         assert.equal(instJson.plugin.hooks[0]!.enabled, false);
 
+        const replay = await fetch(`${dBase}/api/workbench/projects/${projectId}/plugin-install`, {
+          method: 'POST', headers: authH,
+          body: JSON.stringify({ confirmed: true, preview_digest: ppJson.preview.installPreviewDigest }),
+        });
+        assert.equal(replay.status, 409);
         const appHook = await fetch(`${dBase}/api/workbench/projects/${projectId}/plugin-hooks-approve`, {
           method: 'POST',
           headers: authH,
@@ -600,7 +635,8 @@ async function main() {
         });
         assert.equal(hOwner.status, 200);
         const hOwnerJson = (await hOwner.json()) as { preview: { publisherTrust: string; hooksDisabledByDefault: boolean } };
-        assert.equal(hOwnerJson.preview.publisherTrust, 'trusted_pinned_publisher');
+        // A project owner cannot pin a publisher through the package request.
+        assert.equal(hOwnerJson.preview.publisherTrust, 'untrusted_self_supplied_key');
         assert.equal(hOwnerJson.preview.hooksDisabledByDefault, true);
       } finally {
         await new Promise<void>((r) => desktopServer.close(() => r()));

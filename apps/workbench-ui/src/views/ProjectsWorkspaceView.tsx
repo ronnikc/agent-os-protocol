@@ -144,6 +144,10 @@ function WorkerHandoffRecoveryPane({
   const [error, setError] = useState('');
   const [recovery, setRecovery] = useState<{
     reconciliationRequired: boolean;
+    lastConfirmedEdit: {summary: string};
+    lastVerifiedTest: {provenance: string; passed: boolean | null};
+    remainingAllowanceUsd: {value: number | null; freshness: string};
+    unconfirmedExternalActions: {actionId: string; reconciliationHint: string}[];
     quotaWindow: { freshness: string; resetAt: string | null };
     choices: Array<{
       id: string;
@@ -151,7 +155,7 @@ function WorkerHandoffRecoveryPane({
       available: boolean;
       blockedCode?: string;
       reason: string;
-      eligibleTargets?: Array<{ runtimeId: string; model?: string; label: string; billingMode: string; isLocalOnly: boolean }>;
+      eligibleTargets?: Array<{ agentId?: string; runtimeId: string; model?: string; label: string; billingMode: string; isLocalOnly: boolean }>;
     }>;
   } | null>(null);
   const [preview, setPreview] = useState<{
@@ -159,6 +163,9 @@ function WorkerHandoffRecoveryPane({
     purpose: string;
     targetAgentId: string;
     targetRuntimeId: string;
+    targetModel: string | null;
+    structuredBrief: string;
+    redactedExcerpts: {relativePath: string; excerpt: string}[];
     resumeNegotiation: { mode: string; reason: string };
     filesLeavingDevice: string[];
     totalOutboundBytes: number;
@@ -177,6 +184,8 @@ function WorkerHandoffRecoveryPane({
     try {
       const data = await fetchJson<{ ok: boolean; recovery: typeof recovery }>(`${endpoint}/recovery`);
       setRecovery(data.recovery);
+      const first = data.recovery?.choices.find(c => c.available && c.eligibleTargets?.length)?.eligibleTargets?.[0];
+      if (first?.agentId) setTargetAgent(first.agentId);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -227,6 +236,7 @@ function WorkerHandoffRecoveryPane({
           }),
         },
       );
+      setRecovery(null);
       setCommittedMsg(`Handoff ${data.handoff.handoffId} committed to ${data.handoff.targetRuntimeId} (${data.handoff.resumeMode}).`);
       setPreview(null);
       await onCommitted();
@@ -262,7 +272,8 @@ function WorkerHandoffRecoveryPane({
                 aria-label="Handoff purpose"
                 className="wb-input text-xs"
                 value={purpose}
-                onChange={(e) => setPurpose(e.target.value === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work')}
+                disabled={loading}
+                onChange={(e) => {setPreview(null); setPurpose(e.target.value === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work');}}
               >
                 <option value="continue_work">Continue work in-thread</option>
                 <option value="cross_provider_review">Route to independent review</option>
@@ -271,7 +282,8 @@ function WorkerHandoffRecoveryPane({
                 aria-label="Target specialist agent"
                 className="wb-input text-xs"
                 value={targetAgent}
-                onChange={(e) => setTargetAgent(e.target.value)}
+                disabled={loading}
+                onChange={(e) => {setPreview(null); setTargetAgent(e.target.value);}}
               >
                 {rosterIds.map((id) => <option key={id} value={id}>{id}</option>)}
               </select>
@@ -282,6 +294,10 @@ function WorkerHandoffRecoveryPane({
           {recovery && (
             <div className="space-y-2">
               <div className="wb-muted">
+                <div>Last edit: {recovery.lastConfirmedEdit.summary}</div>
+                <div>Checks: {recovery.lastVerifiedTest.provenance} · {recovery.lastVerifiedTest.passed == null ? 'no verified result' : recovery.lastVerifiedTest.passed ? 'passed' : 'failed'}</div>
+                <div>Allowance: {recovery.remainingAllowanceUsd.value ?? 'unknown'} ({recovery.remainingAllowanceUsd.freshness})</div>
+                {recovery.unconfirmedExternalActions.map(a => <div key={a.actionId}>{a.reconciliationHint}</div>)}
                 Quota reset window: {recovery.quotaWindow.resetAt ?? `unavailable (${recovery.quotaWindow.freshness})`}
                 {recovery.reconciliationRequired ? ' · External reconciliation required before handoff.' : ''}
               </div>
@@ -290,7 +306,7 @@ function WorkerHandoffRecoveryPane({
                   <div key={c.id} className="wb-panel rounded border p-2 space-y-1">
                     <div className="font-semibold">{c.label}</div>
                     <p className="wb-muted text-[11px]">{c.reason}</p>
-                    {c.available && c.eligibleTargets && c.eligibleTargets.map((t) => (
+                    {c.available && c.eligibleTargets && c.eligibleTargets.filter(t => !t.agentId || t.agentId === targetAgent).map((t) => (
                       <button
                         key={t.runtimeId}
                         type="button"
@@ -309,6 +325,9 @@ function WorkerHandoffRecoveryPane({
           {preview && (
             <div className="wb-panel rounded border border-sky-500 p-2.5 space-y-1.5" data-testid="desktop-handoff-preview-card">
               <div className="font-semibold">Handoff Preview ({preview.previewDigest.slice(0, 12)})</div>
+              <div>Worker: {preview.targetAgentId} · {preview.targetRuntimeId} · {preview.targetModel}</div>
+              <pre className="whitespace-pre-wrap break-all">{preview.structuredBrief}</pre>
+              {preview.redactedExcerpts.map((e, i) => <pre className="whitespace-pre-wrap break-all" key={i}>{e.relativePath}{'\n'}{e.excerpt}</pre>)}
               <div className="wb-muted">Resume mode: {preview.resumeNegotiation.mode} — {preview.resumeNegotiation.reason}</div>
               <div>Files leaving device: {preview.filesLeavingDevice.length > 0 ? preview.filesLeavingDevice.join(', ') : 'None (0 bytes outbound)'}</div>
               <div>{preview.billingDelta.disclosure}</div>
@@ -346,6 +365,7 @@ function SecondOpinionConsultPane({
   const [question, setQuestion] = useState('Verify edge cases and failure modes for this patch.');
   const [targetProvider, setTargetProvider] = useState(localOnly ? 'local-ollama' : 'codex-cli');
   const [targetModel, setTargetModel] = useState(localOnly ? 'qwen2.5-coder:7b' : 'gpt-6.3');
+  const [dispatchAvailable, setDispatchAvailable] = useState(false);
   const [maxCostUsd, setMaxCostUsd] = useState('0.15');
   const [preview, setPreview] = useState<{
     previewDigest: string;
@@ -362,8 +382,8 @@ function SecondOpinionConsultPane({
     setError('');
     setStatusMsg('');
     try {
-      const isLocalTarget = targetProvider.startsWith('local-');
-      const data = await fetchJson<{ ok: boolean; preview: typeof preview }>(`${endpoint}/consult-preview`, {
+      const isLocalTarget = targetProvider === 'local-ollama';
+      const data = await fetchJson<{ ok: boolean; preview: typeof preview; dispatchAvailable: boolean }>(`${endpoint}/consult-preview`, {
         method: 'POST',
         body: JSON.stringify({
           question,
@@ -372,10 +392,11 @@ function SecondOpinionConsultPane({
             model: targetModel,
             isLocalOnly: isLocalTarget,
           },
-          max_cost_usd: Number(maxCostUsd) || 0.25,
+          max_cost_usd: Number(maxCostUsd),
           estimated_cost_usd: isLocalTarget ? 0 : 0.03,
         }),
       });
+      setDispatchAvailable(data.dispatchAvailable);
       setPreview(data.preview);
     } catch (err) {
       setPreview(null);
@@ -444,6 +465,7 @@ function SecondOpinionConsultPane({
               onChange={(e) => {
                 const p = e.target.value;
                 setTargetProvider(p);
+                setPreview(null);
                 setTargetModel(p === 'local-ollama' ? 'qwen2.5-coder:7b' : p === 'codex-cli' ? 'gpt-6.3' : 'claude-opus');
               }}
             >
@@ -455,13 +477,15 @@ function SecondOpinionConsultPane({
               aria-label="Consult target model"
               className="wb-input text-xs"
               value={targetModel}
-              onChange={(e) => setTargetModel(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {setPreview(null); setTargetModel(e.target.value);}}
             />
             <input
               aria-label="Consult hard cost cap USD"
               className="wb-input text-xs"
               value={maxCostUsd}
-              onChange={(e) => setMaxCostUsd(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {setPreview(null); setMaxCostUsd(e.target.value);}}
               placeholder="Max USD (e.g. 0.15)"
             />
           </div>
@@ -470,7 +494,8 @@ function SecondOpinionConsultPane({
             className="wb-input w-full text-xs"
             rows={2}
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            disabled={loading}
+              onChange={(e) => {setPreview(null); setQuestion(e.target.value);}}
           />
           <div className="flex flex-wrap gap-2">
             <button
@@ -490,6 +515,8 @@ function SecondOpinionConsultPane({
               <div className="font-semibold">Consult Preview ({preview.previewDigest.slice(0, 12)})</div>
               <div>Destination: {preview.destination.endpointLabel} ({preview.destination.providerId} / {preview.destination.model})</div>
               <div>Outbound payload: {preview.totalOutboundBytes} bytes · Files leaving device: {preview.filesLeavingDevice.length > 0 ? preview.filesLeavingDevice.join(', ') : 'None'}</div>
+              <pre className="whitespace-pre-wrap break-all">{preview.redactedQuestion}</pre>
+              {!dispatchAvailable && <p>Preview only. No matching provider is configured for this consultation.</p>}
               <div>Cost cap: est ${preview.estimatedCostUsd.toFixed(4)} / max ${preview.maxCostUsd.toFixed(4)}</div>
               <div className="wb-muted">Advisory only: requires independent AOS verification before acceptance; never promoted to Project facts or Forge.</div>
               <div className="flex flex-wrap gap-2 pt-1">
@@ -497,7 +524,7 @@ function SecondOpinionConsultPane({
                   type="button"
                   className="wb-btn wb-btn-accent text-xs"
                   data-testid="desktop-consult-approve-btn"
-                  disabled={loading}
+                  disabled={loading || !dispatchAvailable}
                   onClick={() => void handleDecision(true)}
                 >
                   Confirm Bounded Consult
@@ -555,6 +582,7 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
     setError('');
     setStatusMsg('');
     try {
+      setInstalled(null);
       const parsed = JSON.parse(manifestJson || '{}');
       const data = await fetchJson<{ ok: boolean; preview: typeof preview }>(
         `/api/workbench/projects/${encodeURIComponent(projectId)}/plugin-preview`,
@@ -654,7 +682,8 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
             rows={3}
             placeholder="Paste signed agent-os-package/v1 manifest JSON..."
             value={manifestJson}
-            onChange={(e) => setManifestJson(e.target.value)}
+            disabled={loading}
+            onChange={(e) => { setManifestJson(e.target.value); setPreview(null); setInstalled(null); setStatusMsg(''); }}
           />
           <textarea
             aria-label="Plugin artifact content"
@@ -662,7 +691,8 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
             rows={2}
             placeholder="Paste artifact content for offline SHA-256 & static safety verification..."
             value={artifactContent}
-            onChange={(e) => setArtifactContent(e.target.value)}
+            disabled={loading}
+            onChange={(e) => { setArtifactContent(e.target.value); setPreview(null); setInstalled(null); setStatusMsg(''); }}
           />
           <div className="flex flex-wrap gap-2">
             <button
@@ -683,13 +713,18 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
               <div>Publisher: {preview.publisherDid} · Trust: {preview.publisherTrust} · Safety: {preview.safetyReport.safetyScore}/100</div>
               <div>New permissions: {preview.permissionDiff.newlyRequested.join(', ') || 'None'} · Blocked: {preview.permissionDiff.blockedByPolicy.join(', ') || 'None'}</div>
               <div>Executable hooks: {preview.hooks.length > 0 ? `${preview.hooks.length} declared (ALL disabled by default — PLUGIN_HOOKS_APPROVAL_REQUIRED)` : 'None'}</div>
+              {preview.hooks.map(h => (
+                <div key={h.id} className="break-all">
+                  <strong>{h.id} · {h.event}</strong> <code dir="ltr">{h.command}</code>
+                </div>
+              ))}
               {preview.installBlockReason && <div className="text-red-400">Blocked: {preview.installBlockReason}</div>}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
                   className="wb-btn wb-btn-accent text-xs"
                   data-testid="desktop-plugin-install-btn"
-                  disabled={loading || !preview.installAllowed}
+                  disabled={loading || !!installed || !preview.installAllowed}
                   onClick={() => void handleInstall()}
                 >
                   Install (Hooks Disabled)

@@ -15,8 +15,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import {
+  consumeWorkerHandoff,
+  selectTaskScopedToolManifest,
+  type SelectToolManifestInput,
   formatSessionNdjsonEvent,
   negotiateSessionResumeMode,
   redactSensitiveText,
@@ -47,6 +51,8 @@ export interface AgentHostSessionSpec {
   supportsContextRebuild?: boolean;
   structuredContextSummary?: string;
   isLocalOnly?: boolean;
+  /** Host-owned tool catalog for the turn. No request-supplied governance gates. */
+  toolScope?: Pick<SelectToolManifestInput, 'taskKind' | 'categories' | 'catalog' | 'denylistNames' | 'maxNonGovernanceTools'>;
   billingMode?: SessionCapabilityDeclaration['billingMode'];
 }
 
@@ -337,20 +343,34 @@ export class MultiplexedAgentHost {
         400,
       );
     }
-    if (this.live.has(slug)) {
-      await this.stopSession(slug);
+    const source = this.live.get(slug);
+    const preview = handoff.approvedPreview;
+    const sidHash = source?.sessionId ? createHash('sha256').update(source.sessionId).digest('hex') : null;
+    const target = this.opts.adapterFor(handoff.targetRuntimeId as RuntimeId);
+    if (!source || source.status !== 'running' || source.adapter.id !== handoff.sourceRuntimeId ||
+        source.spec.cwd !== nextSpec.cwd || !preview || preview.sourceSessionDigest !== sidHash ||
+        target?.id !== handoff.targetRuntimeId || preview.structuredBrief !== nextSpec.structuredContextSummary ||
+        (nextSpec.model !== undefined && nextSpec.model !== handoff.targetModel) ||
+        Object.keys(nextSpec).some(key => !['cwd', 'model', 'structuredContextSummary'].includes(key))) {
+      throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'Source session, runtime or approved context changed.', 409);
     }
-    // Start fresh on the target runtime using ONLY explicitly passed env (never prior session env/tokens).
-    const snapshot = await this.startSession({
-      ...nextSpec,
-      slug,
-      runtime: handoff.targetRuntimeId as RuntimeId,
-      model: nextSpec.model ?? handoff.targetModel ?? undefined,
-      structuredContextSummary: nextSpec.structuredContextSummary,
+    consumeWorkerHandoff(handoff);
+    const context = [preview.structuredBrief, ...preview.redactedExcerpts.map(
+      e => JSON.stringify({ path: e.relativePath, excerpt: e.excerpt }),
+    )].filter(Boolean).join('\n');
+    // Capture only the approved data before yielding. Do not accept ambient
+    // env, MCP servers, system prompts, workspace grants or permission modes.
+    const cleanSpec: AgentHostSessionSpec = {
+      cwd: source.spec.cwd, slug, runtime: target.id,
+      model: handoff.targetModel ?? undefined,
+      structuredContextSummary: context,
       supportsContextRebuild: true,
       billingMode: handoff.billingDelta.toBillingMode,
-      isLocalOnly: handoff.filesLeavingDevice.length === 0 && handoff.totalOutboundBytes === 0,
-    });
+      isLocalOnly: preview.targetLocalOnly,
+    };
+    await this.stopSession(slug);
+    if (handoff.resumeMode !== 'native_resume') this.persisted.delete(slug);
+    const snapshot = await this.startSession(cleanSpec);
     const live = this.live.get(slug);
     if (live) {
       live.activeHandoffId = handoff.handoffId;
@@ -376,7 +396,7 @@ export class MultiplexedAgentHost {
 
     let result!: AgentTurnResult;
     const run = session.queue.then(async () => {
-      if (!this.live.has(slug)) {
+      if (this.live.get(slug) !== session) {
         result = { ok: false, output: '', tokensUsed: 0, costUSD: 0, error: `Agent session '${slug}' stopped`, redacted: false };
         return;
       }
@@ -387,12 +407,17 @@ export class MultiplexedAgentHost {
       let errorMsg: string | undefined;
 
       let content = prompt;
+      if (session.spec.toolScope) {
+        const scoped = selectTaskScopedToolManifest({
+          ...session.spec.toolScope, runtimeProfile: session.adapter.id, localOnly: session.spec.isLocalOnly,
+        });
+        content = '[Task-scoped tools] ' + JSON.stringify(scoped.activeTools) + '\n' + content;
+      }
       if (session.pendingRebuildContext) {
         content = `[Rebuilt Handoff Context — ${session.resumeMode}]\n${session.pendingRebuildContext}\n\n${content}`;
-        session.pendingRebuildContext = undefined;
       }
       let contextChars = 0;
-      if (this.opts.turnContext) {
+      if (this.opts.turnContext && !session.activeHandoffId) {
         let timer: NodeJS.Timeout | undefined;
         try {
           const ctx = await Promise.race([
@@ -402,7 +427,7 @@ export class MultiplexedAgentHost {
             }),
           ]);
           if (typeof ctx === 'string' && ctx.trim()) {
-            content = `${ctx.trim()}\n\n${prompt}`;
+            content = `${ctx.trim()}\n\n${content}`;
             contextChars = ctx.trim().length;
           }
         } catch {
@@ -413,9 +438,11 @@ export class MultiplexedAgentHost {
       }
 
       try {
+        if (this.live.get(slug) !== session) throw new Error('Session stopped before dispatch.');
         await session.adapter.sendInput(session.handle, { type: 'user', content });
+        session.pendingRebuildContext = undefined;
         for await (const evt of session.adapter.readOutput(session.handle)) {
-          if (!this.live.has(slug)) break;
+          if (this.live.get(slug) !== session) break;
           if (evt.type === 'output' && evt.content) {
             rawOutput += evt.content;
           } else if (evt.type === 'status' && evt.data && typeof evt.data === 'object') {

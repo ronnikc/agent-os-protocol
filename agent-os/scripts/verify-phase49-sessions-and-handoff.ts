@@ -239,6 +239,9 @@ async function main() {
         previewDigest: preview.previewDigest,
         authorizedBy: 'owner-human',
       });
+      await assert.rejects(() => host.handoffSession('worker-alpha', auth, {
+        cwd: scratch, structuredContextSummary: 'substituted', env: { UNAPPROVED: 'value' },
+      }), /HANDOFF_PREVIEW_DRIFT/);
       const s3 = await host.handoffSession('worker-alpha', auth, {
         cwd: scratch,
         structuredContextSummary: preview.structuredBrief,
@@ -253,6 +256,10 @@ async function main() {
       assert.equal(t2.ok, true);
       assert.ok(secondTurnPrompt.includes('[Rebuilt Handoff Context — rebuilt_context]'));
       assert.ok(secondTurnPrompt.includes('Repair math.mjs'));
+      assert.ok(secondTurnPrompt.includes('src/math.mjs'));
+      await assert.rejects(() => host.handoffSession('worker-alpha', auth, {
+        cwd: scratch, structuredContextSummary: preview.structuredBrief,
+      }), /HANDOFF_PREVIEW_DRIFT/);
 
       // Verify NDJSON schema & secret redaction
       assert.ok(ndjsonLines.length >= 5);
@@ -583,7 +590,7 @@ async function main() {
           body: JSON.stringify({
             purpose: 'continue_work',
             target_agent_id: 'frontend',
-            target: { runtimeId: 'local-ollama', model: 'qwen2.5-coder:7b', isLocalOnly: true, billingMode: 'free_local' },
+            target: { runtimeId: 'local-roster', isLocalOnly: true, billingMode: 'free_local' },
             file_excerpts: [{ relativePath: 'src/calc.mjs', excerpt: readFileSync(join(repoDir, 'src', 'calc.mjs'), 'utf8') }],
           }),
         });
@@ -600,7 +607,7 @@ async function main() {
           body: JSON.stringify({
             purpose: 'continue_work',
             target_agent_id: 'security',
-            target: { runtimeId: 'local-ollama', model: 'qwen2.5-coder:7b', isLocalOnly: true, billingMode: 'free_local' },
+            target: { runtimeId: 'local-roster', isLocalOnly: true, billingMode: 'free_local' },
             file_excerpts: [{ relativePath: 'src/calc.mjs', excerpt: readFileSync(join(repoDir, 'src', 'calc.mjs'), 'utf8') }],
           }),
         });
@@ -624,7 +631,7 @@ async function main() {
           body: JSON.stringify({
             purpose: 'continue_work',
             target_agent_id: 'frontend',
-            target: { runtimeId: 'local-ollama', model: 'qwen2.5-coder:7b', isLocalOnly: true, billingMode: 'free_local' },
+            target: { runtimeId: 'local-roster', isLocalOnly: true, billingMode: 'free_local' },
             file_excerpts: [{ relativePath: 'src/calc.mjs', excerpt: readFileSync(join(repoDir, 'src', 'calc.mjs'), 'utf8') }],
           }),
         });
@@ -646,6 +653,12 @@ async function main() {
         assert.equal(commitJson.outbox.assignee_agent_id, 'frontend');
         assert.ok(commitJson.outbox.assignment_revision > staleRevision);
 
+        const replay = await fetch(`${base}/api/workbench/projects/${projectId}/outbox/${opId}/handoff-commit`, {
+          method: 'POST', headers: authHeaders,
+          body: JSON.stringify({ confirmed: true, preview_digest: prevJson2.preview.previewDigest,
+            expected_assignment_revision: commitJson.outbox.assignment_revision }),
+        });
+        assert.equal(replay.status, 409);
         // Late report from interrupted worker 1 with stale revision/lease MUST be fenced (409 WORK_UNIT_FENCED)
         assert.throws(
           () => store.reportOutboxResult(repoDir, projectId, manager, {
@@ -660,7 +673,8 @@ async function main() {
           (err: unknown) => err instanceof Error && ((err as { code?: string }).code === 'WORK_UNIT_FENCED' || err.message.includes('fenced') || err.message.includes('Stale worker')),
         );
 
-        // Second worker completes the real repair and independent AOS verifier confirms pass
+        // Isolated verifier fixture. The Phase 48 project route integration also exercises
+        // the complete interrupted operator-owned editor path under native confinement.
         writeFileSync(join(repoDir, 'src', 'calc.mjs'), 'export const add = (a, b) => a + b;\n', 'utf8');
         const verifier: TaskVerifierContract = {
           id: 'calc-unit',
@@ -796,7 +810,7 @@ async function main() {
         const guestPrev = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/handoff-preview`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
-          body: JSON.stringify({ target_agent_id: 'frontend', target: { runtimeId: 'codex-cli', isLocalOnly: false, billingMode: 'metered_api' } }),
+          body: JSON.stringify({ target_agent_id: 'frontend', target: { runtimeId: 'codex-cli', isLocalOnly: true, billingMode: 'free_local' } }),
         });
         assert.equal(guestPrev.status, 403, 'Guest must be denied Hosted handoff preview');
 
@@ -814,7 +828,7 @@ async function main() {
           headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
           body: JSON.stringify({
             target_agent_id: 'frontend',
-            target: { runtimeId: 'codex-cli', isLocalOnly: false, billingMode: 'metered_api' },
+            target: { runtimeId: 'codex-cli', isLocalOnly: true, billingMode: 'free_local' },
           }),
         });
         assert.equal(ownerCloud.status, 403);

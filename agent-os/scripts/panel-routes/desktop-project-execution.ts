@@ -161,6 +161,8 @@ export interface WorktreeEditCommand {
 
 export interface WorktreeEditingProfile {
   profileId: string;
+  /** Stable across attempts, changes when the approved editor or checks change. */
+  routingId?: string;
   kind: WorktreeProfileKind;
   label: string;
   modelId: string;

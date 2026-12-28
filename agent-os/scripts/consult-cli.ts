@@ -10,8 +10,8 @@
  * hard cost cap, and `advisory_only` isolation.
  */
 
-import { readFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   ConsultError,
   DEFAULT_CONSULT_MAX_COST_USD,
@@ -85,27 +85,36 @@ function main(): void {
     process.exit(2);
   }
 
-  const cwd = process.cwd();
-  const filePaths = readMultiFlag(args, '--file');
-  const fileExcerpts: ConsultExcerptInput[] = filePaths.map((p) => {
-    const abs = resolve(cwd, p);
-    return {
-      relativePath: relative(cwd, abs).replace(/\\/g, '/') || p,
-      excerpt: readFileSync(abs, 'utf8'),
-    };
-  });
-
-  const diffFile = readFlag(args, '--diff-file');
-  const diffExcerpt = diffFile ? readFileSync(resolve(cwd, diffFile), 'utf8') : null;
-
-  const depthRaw = readFlag(args, '--depth');
-  const depth = depthRaw !== undefined ? Number(depthRaw) : 1;
-  const maxCostRaw = readFlag(args, '--max-cost');
-  const maxCostUsd = maxCostRaw !== undefined ? Number(maxCostRaw) : DEFAULT_CONSULT_MAX_COST_USD;
-  const estCostRaw = readFlag(args, '--estimated-cost');
-  const estimatedCostUsd = estCostRaw !== undefined ? Number(estCostRaw) : 0;
-
   try {
+    const cwd = realpathSync(process.cwd());
+    const readExcerpt = (path: string) => {
+      const abs = realpathSync(resolve(cwd, path));
+      const rel = relative(cwd, abs);
+      const info = statSync(abs);
+      if (!rel || isAbsolute(rel) || rel.startsWith('..' + sep) || !info.isFile() || info.size > 256 * 1024) {
+        throw new ConsultError(400, 'CONSULT_INVALID_INPUT', 'Expected a workspace file of at most 256 KiB.');
+      }
+      return readFileSync(abs, 'utf8');
+    };
+    const filePaths = readMultiFlag(args, '--file');
+    const fileExcerpts: ConsultExcerptInput[] = filePaths.map((p) => {
+      const abs = resolve(cwd, p);
+      return {
+        relativePath: relative(cwd, abs).replace(/\\/g, '/') || p,
+        excerpt: readExcerpt(abs),
+      };
+    });
+
+    const diffFile = readFlag(args, '--diff-file');
+    const diffExcerpt = diffFile ? readExcerpt(diffFile) : null;
+
+    const depthRaw = readFlag(args, '--depth');
+    const depth = depthRaw !== undefined ? Number(depthRaw) : 1;
+    const maxCostRaw = readFlag(args, '--max-cost');
+    const maxCostUsd = maxCostRaw !== undefined ? Number(maxCostRaw) : DEFAULT_CONSULT_MAX_COST_USD;
+    const estCostRaw = readFlag(args, '--estimated-cost');
+    const estimatedCostUsd = estCostRaw !== undefined ? Number(estCostRaw) : 0;
+
     const preview = buildConsultPreview({
       projectId: readFlag(args, '--project') ?? 'cli-project',
       workUnitId: readFlag(args, '--work-unit') ?? null,
@@ -115,7 +124,7 @@ function main(): void {
       target: {
         providerId: readFlag(args, '--target-provider') ?? '',
         model: readFlag(args, '--target-model') ?? '',
-        isLocalOnly: args.includes('--target-local'),
+        isLocalOnly: args.includes('--target-local') && readFlag(args, '--target-provider') === 'local-ollama',
       },
       question: readFlag(args, '--question') ?? '',
       diffExcerpt,
