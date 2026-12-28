@@ -31,6 +31,7 @@ import {
   openCreateProjectDatasetDialog,
   openDispatchProjectUnitDialog,
   handleHostedDraftAction,
+  openHostedMachines,
   openNewProjectChildThreadDialog,
   openNewProjectDialog,
   openPublishProjectContextDialog,
@@ -2336,6 +2337,11 @@ export async function initHostedRolePanelShell(readSession) {
         projectSubViewState = 'root';
         void refresh();
       }
+      return;
+    }
+    if (model && action === 'project-machines') {
+      const prior = model;
+      void openHostedMachines(root, prior, request, () => model === prior);
       return;
     }
     if (model && action === 'project-subview') {

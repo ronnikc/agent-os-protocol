@@ -7,6 +7,7 @@
  * 6-Role RBAC & Real Headless Chrome CDP (390px & 1440px) Verification Gate.
  */
 
+import { generateKeyPairSync } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -82,13 +83,14 @@ async function main(): Promise<void> {
   const nodePoolDir = join(root, 'node-pool');
   mkdirSync(join(wsDir, 'src'), { recursive: true });
   mkdirSync(join(dataDir, 'workbench'), { recursive: true });
-  mkdirSync(nodePoolDir, { recursive: true });
+  mkdirSync(nodePoolDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(wsDir, 'src', 'service.ts'), 'export const ping = () => "pong";\n', 'utf8');
 
   const worker = new PairedLinuxNodeWorkerServer({
     nodeId: 'linux-ci-node-1',
     displayName: 'Spare Linux Build Box',
     poolDir: nodePoolDir,
+    operatorPublicKeyPem: generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     pinnedRunnerImages: [PINNED_IMAGE],
     transport: 'wireguard_mesh',
   });
@@ -203,6 +205,8 @@ async function main(): Promise<void> {
     // Unpaired access to /api/workbench/machines-environments MUST fail closed (403)
     const unauthDesktop = await fetch(`${baseUrl}/api/workbench/machines-environments`);
     assert.equal(unauthDesktop.status, 403);
+    assert.equal((await fetch(baseUrl + '/api/workbench/machines-environments/nodes/example/submit-result',
+      { method: 'POST', body: '{}' })).status, 403);
 
     const chromeProfile = join(root, 'chrome-prof');
     mkdirSync(chromeProfile, { recursive: true });
@@ -337,6 +341,15 @@ async function main(): Promise<void> {
     });
     assert.equal(localOnlyPolicyRes.status, 403);
     assert.equal(((await localOnlyPolicyRes.json()) as any).code, 'LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED');
+    const spoof = await fetch(baseUrl + '/api/workbench/machines-environments/offload-policy', {
+      method: 'POST', headers: opHeaders, body: JSON.stringify({
+        projectId: 'proj-local', operationId: 'forged', localOnly: false, nodeId: worker.nodeId, runnerImage: PINNED_IMAGE,
+      }),
+    });
+    assert.equal(spoof.status, 403);
+    const state = await (await fetch(baseUrl + '/api/workbench/machines-environments', { headers: opHeaders })).text();
+    assert.ok(!/leaseToken|lease_token|PRIVATE KEY/.test(state));
+    assert.match(state, /BEGIN PUBLIC KEY/);
     console.log('  PASS 3 [CI-FIXTURE] Desktop Machines & Environments operator auth, Ed25519 pairing & local_only 403 refusal verified');
 
     // Open Settings workspace in headless Chrome at 1440px, inspect Machines & Environments, trigger pairing challenge, index sync & 1-click revoke, then check 390px overflow!

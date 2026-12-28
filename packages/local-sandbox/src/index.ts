@@ -24,3 +24,5 @@ export * from './snapshot-pool.js';
 export * from './paired-node-runner.js';
 export * from './incremental-repo-indexer.js';
 export * from './microsandbox-experiment.js';
+export * from './reviewed-node-input.js';
+export { measurePairedBaseline } from './paired-node-container.js';

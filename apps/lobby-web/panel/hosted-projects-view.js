@@ -254,6 +254,7 @@ export function renderProjectsWorkspace(m) {
             ${pill('local_only Offload Blocked (0 B)', 'p39-pill-ok')}
             ${pill('Revoked Late Results: 409 WORK_UNIT_FENCED')}
           </div>
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="project-machines">Manage paired machines</button>
           <p class="p39-note">Hosted cloud runs stay distinct from paired Linux execution nodes and on-device <code>local_only</code> workspaces. Paired nodes require digest-pinned runner images (<code>@sha256:…</code>), reviewed diff digests, and zero mounted credentials or wallet keys.</p>
         </div>
         <div class="p47-outbox-grid">${workerCards}</div>
@@ -1148,4 +1149,78 @@ export function openCreateProjectDatasetDialog(root, m, project, request, onSucc
     }
   });
   dialog.showModal();
+}
+
+// Use text nodes for worker-supplied names, keys and pairing data. Authorization is
+// resolved again on the server for every action, including after a slow request body.
+export async function openHostedMachines(root, m, request, current) {
+  const base = m.base + 'machines-environments';
+  const dialog = document.createElement('dialog');
+  dialog.className = 'p39-card';
+  const add = (tag, text = '') => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    dialog.append(el);
+    return el;
+  };
+  const button = (label, action) => {
+    const btn = add('button', label);
+    btn.type = 'button';
+    btn.className = 'p39-btn-secondary p39-btn-sm';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try { if (current()) await action(); }
+      catch { status.textContent = 'Action refused or pairing expired. Refresh and check your access.'; }
+      finally { btn.disabled = false; }
+    });
+    return btn;
+  };
+  const send = (suffix, body) => request(base + suffix, m.session, AbortSignal.timeout(10000), body);
+  const draw = async () => {
+    const data = await send('');
+    if (!current() || !dialog.open) return dialog.close();
+    dialog.replaceChildren();
+    add('h3', 'Machines & Environments');
+    button('Close', () => dialog.close());
+    add('p', 'Lobby pairings last for this server session. The workstation owner controls source review and execution on Desktop.');
+    dialog.append(status);
+    status.textContent = '';
+    for (const n of data.pairedNodes) {
+      add('p', [n.displayName, n.transport, n.status, n.heartbeatFreshness].join(' · '));
+      if (data.canManageNodes) {
+        add('p', [n.endpoint, n.keyFingerprintSha256, ...n.pinnedRunnerImages].join(' · '));
+        if (n.status !== 'revoked') button('Revoke ' + n.displayName, async () => {
+          await send('/nodes/' + encodeURIComponent(n.nodeId) + '/revoke', {});
+          await draw();
+        });
+      }
+    }
+    if (!data.canManageNodes) return;
+    const select = add('select');
+    select.setAttribute('aria-label', 'Transport');
+    for (const t of data.supportedTransports) select.append(new Option(t, t));
+    button('Start 60s pairing', async () => {
+      const { challenge } = await send('/pair-challenge', { transport: select.value });
+      if (!current() || !dialog.open) return;
+      add('p', 'Sign this challenge on the worker and compare its fingerprint and limits.');
+      const raw = add('textarea');
+      raw.readOnly = true;
+      raw.value = JSON.stringify(challenge);
+      const reply = add('textarea');
+      reply.placeholder = 'Signed worker response';
+      button('Confirm pairing', async () => {
+        const proof = JSON.parse(reply.value);
+        if (proof.challengeId !== challenge.challengeId || !confirm('Confirm worker, public key and limits?\\n' + JSON.stringify(proof, null, 2))) return;
+        await send('/pair-complete', proof);
+        await draw();
+      });
+    });
+  };
+  const status = add('p', 'Checking access…');
+  status.setAttribute('role', 'status');
+  button('Close', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  root.append(dialog);
+  dialog.showModal();
+  try { await draw(); } catch { status.textContent = 'Machines unavailable for this account.'; }
 }

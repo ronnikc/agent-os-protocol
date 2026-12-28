@@ -80,16 +80,20 @@ export async function handleHostedMachinesEnvironmentsRoutes(
     lobby,
   );
 
-  const isPublicLobby = lobby.visibility === 'public';
-  if (!actor.identity && !isPublicLobby) {
+  if (!actor.identity) {
     ctx.json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required to inspect Machines & Environments.' }, 401);
     return true;
   }
-  if (!actor.isMember && !actor.isManager && !isPublicLobby) {
+  if (!actor.isMember && !actor.isManager) {
     ctx.json({ ok: false, code: 'FORBIDDEN', error: 'Lobby membership required.' }, 403);
     return true;
   }
 
+  if ((sub && ctx.req.method !== 'POST') || (!sub && ctx.req.method !== 'GET')
+      || (sub === 'nodes' && (!nodeId || action !== 'revoke')) || (sub !== 'nodes' && nodeId)) {
+    ctx.json({ ok: false, code: 'INVALID_NODE_INPUT' }, 400);
+    return true;
+  }
   const registry = getLobbyRegistry(ctx.registriesByLobby, lobbyId);
 
   // GET /machines-environments
@@ -119,7 +123,10 @@ export async function handleHostedMachinesEnvironmentsRoutes(
         canManageNodes,
         supportedTransports: ['direct_lan', 'wireguard_mesh', 'hosted_relay'],
         pairedNodes: nodes,
-        recentAttempts: canManageNodes ? registry.listAttempts().slice(-20).reverse() : [],
+        recentAttempts: canManageNodes ? registry.listAttempts().slice(-20).reverse().map(a => ({
+          attemptId: a.attemptId, status: a.status, nodeId: a.nodeId, telemetry: a.telemetry,
+        })) : [],
+        persistence: 'server_session',
         guardrails: {
           localOnlyCannotOffload: true,
           pinnedRunnerImagesRequired: true,
@@ -133,10 +140,6 @@ export async function handleHostedMachinesEnvironmentsRoutes(
   }
 
   // All mutations strictly require Owner / Admin / Manager (`actor.isManager === true`)
-  if (!actor.identity) {
-    ctx.json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required.' }, 401);
-    return true;
-  }
   if (!actor.isManager) {
     ctx.json(
       { ok: false, code: 'FORBIDDEN', error: 'Only Lobby Owners/Admins/Managers can pair or revoke execution nodes.' },
@@ -146,8 +149,13 @@ export async function handleHostedMachinesEnvironmentsRoutes(
   }
 
   try {
+    const body = await ctx.readBody(ctx.req, 16_384);
+    const live = await resolveLiveLobbyActor(ctx, lobby);
+    if (!live.isManager || live.identity !== actor.identity) {
+      ctx.json({ ok: false, code: 'FORBIDDEN' }, 403);
+      return true;
+    }
     if (sub === 'pair-challenge' && ctx.req.method === 'POST') {
-      const body = await ctx.readBody(ctx.req);
       const challenge = registry.createPairingChallenge({
         authenticatedOwnerId: actor.identity,
         transport: String(body?.transport ?? 'wireguard_mesh') as PairedNodeTransport,
@@ -158,7 +166,6 @@ export async function handleHostedMachinesEnvironmentsRoutes(
     }
 
     if (sub === 'pair-complete' && ctx.req.method === 'POST') {
-      const body = await ctx.readBody(ctx.req);
       const node = registry.completePairingChallenge({
         challengeId: String(body?.challengeId ?? ''),
         authenticatedOwnerId: actor.identity,
@@ -176,7 +183,6 @@ export async function handleHostedMachinesEnvironmentsRoutes(
     }
 
     if (sub === 'nodes' && nodeId && action === 'revoke' && ctx.req.method === 'POST') {
-      const body = await ctx.readBody(ctx.req);
       const result = registry.revokeNode({
         nodeId,
         authenticatedRevokerId: actor.identity,
@@ -190,7 +196,7 @@ export async function handleHostedMachinesEnvironmentsRoutes(
       ctx.json({ ok: false, code: err.code, error: err.message, ...(err.details ? { details: err.details } : {}) }, err.status);
       return true;
     }
-    ctx.json({ ok: false, code: 'MACHINES_ENV_ERROR', error: err instanceof Error ? err.message : String(err) }, 500);
+    ctx.json({ ok: false, code: 'MACHINES_ENV_ERROR', error: 'Unable to process machine request.' }, 500);
     return true;
   }
 

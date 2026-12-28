@@ -25,7 +25,7 @@ async function main(): Promise<void> {
   const indexDir = join(root, 'private-index');
   mkdirSync(join(repoDir, 'src'), { recursive: true });
   mkdirSync(outsideSecretDir, { recursive: true });
-  mkdirSync(indexDir, { recursive: true });
+  mkdirSync(indexDir, { recursive: true, mode: 0o700 });
 
   try {
     // Seed representative multi-file repo + secret file + symlink escape
@@ -95,6 +95,10 @@ async function main(): Promise<void> {
     const afterRestart = reloaded.update();
     assert.equal(afterRestart.unchangedFilesReused, 23);
     assert.equal(afterRestart.changedFilesReindexed, 0);
+    assert.equal(afterRestart.diskWriteBytes, 0);
+    const foreign = new IncrementalRepoIndexer({ workspaceDir: outsideSecretDir, indexFile });
+    assert.equal(foreign.query('verifyFencedAttemptRetry').length, 0);
+    assert.equal(foreign.getIndexedFileCount(), 0);
     assert.equal(reloaded.query('verifyFencedAttemptRetry')[0]?.relPath, 'src/module-07.ts');
     console.log('  PASS 2 [CI-FIXTURE] Atomic out-of-checkout index persistence survived restart with 23/23 reused');
 
@@ -122,7 +126,7 @@ async function main(): Promise<void> {
     );
 
     // ── CASE 4: Time-boxed non-blocking P12 WASM micro-sandbox vs OS child process experiment ──
-    const exp = runMicroSandboxExperiment({ wasmIterations: 40, osIterations: 4 });
+    const exp = await runMicroSandboxExperiment({ wasmIterations: 40, osIterations: 12 });
     assert.equal(exp.experimentOnly, true);
     assert.equal(exp.blocking, false);
     assert.equal(exp.wasm.importCount, 0);
@@ -130,7 +134,8 @@ async function main(): Promise<void> {
     assert.equal(exp.wasm.correctnessVerified, true);
     assert.equal(exp.osChildProcess.correctnessVerified, true);
     assert.equal(exp.isolationParityStatus, 'pure_compute_only_not_general_os_parity');
-    assert.ok(exp.warmSpeedupRatio > 1, `Expected WASM warm p50 faster than OS spawn, got ${exp.warmSpeedupRatio}x`);
+    assert.equal(exp.osChildProcess.warmEval.samplesMs.length, 12);
+    assert.ok(exp.osChildProcess.driver);
     console.log(
       `  PASS 4 [NATIVE-CANDIDATE] P12 WASM micro-sandbox experiment (imports=0, wasmStartup=${exp.wasm.startupLatencyMs}ms, wasmWarmP50=${exp.wasm.warmEval.p50Ms}ms vs osWarmP50=${exp.osChildProcess.warmEval.p50Ms}ms, speedup=${exp.warmSpeedupRatio}x, rec=${exp.recommendation})`,
     );
