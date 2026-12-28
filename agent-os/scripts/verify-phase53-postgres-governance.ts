@@ -18,6 +18,7 @@
  *   `[SKIP-NO-PG-DAEMON]` without fabricating live PostgreSQL evidence.
  */
 
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,7 +33,7 @@ import {
 
 const ROOT = resolve(process.cwd());
 
-async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<void> {
+async function runGovernanceSuite(plane: GovernancePlane, tag: string, peer: GovernancePlane): Promise<void> {
   await plane.initializeSchema();
 
   const tenantId = `tenant-eu-${plane.backend}`;
@@ -74,69 +75,48 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   assert.equal(unpriced.ok, false);
   assert.equal(unpriced.status, 403);
   assert.equal(unpriced.code, 'model_unpriced');
-  const snapAfterUnpriced = await plane.getBudgetSnapshot(budgetId);
+  const snapAfterUnpriced = await plane.getBudgetSnapshot(budgetId, tenantId);
   assert.equal(snapAfterUnpriced?.reservedMicroUsd, 0);
 
-  // 2. Formal trace BT-01: Two concurrent workers racing for the last $0.50 of $1.00!
-  const tracesDoc = JSON.parse(
-    readFileSync(join(ROOT, 'spec', 'formal', 'policy-kernel-v1.1-traces.json'), 'utf8'),
-  ) as {
-    budgetTraces: Array<{ id: string; capMicroUsd: number; expectRaceWinners: number; expectRaceBudgetExceeded: number; expectFinalCommittedMicroUsd: number }>;
-  };
-  const bt01 = tracesDoc.budgetTraces.find((t) => t.id === 'BT-01-last-dollar-mutual-exclusion')!;
-  await plane.createOrResetBudget({ budgetId, tenantId, capMicroUsd: bt01.capMicroUsd });
-
-  const initRes = await plane.reserveModelCall({
-    budgetId,
-    tenantId,
-    workerId: 'worker-0',
-    operationId: `${plane.backend}-bt01-init`,
-    modelId: 'eu-reasoning-v1',
-    estimatedInputTokens: 1000, // $0.50
-    estimatedOutputTokens: 0,
-    promptRegion: 'eu-central-1',
+  // Replay the published inputs against each store. Keep the two race calls concurrent.
+  const traces = JSON.parse(readFileSync(join(ROOT, 'spec/formal/policy-kernel-v1.1-traces.json'), 'utf8'));
+  await plane.upsertModelPricing({
+    modelId: 'trace', inputMicroUsdPer1k: 1000, outputMicroUsdPer1k: 0, providerRegion: 'eu-central-1',
   });
-  assert.equal(initRes.ok, true);
-  assert.equal(initRes.status, 201);
-  assert.equal(initRes.remainingMicroUsd, 500_000);
-
-  // Launch TWO concurrent workers racing for the remaining $0.50 simultaneously
-  const [race1, race2] = await Promise.all([
-    plane.reserveModelCall({
-      budgetId,
-      tenantId,
-      workerId: 'worker-1',
-      operationId: `${plane.backend}-bt01-w1`,
-      modelId: 'eu-reasoning-v1',
-      estimatedInputTokens: 1000, // $0.50
-      estimatedOutputTokens: 0,
-      promptRegion: 'eu-central-1',
-      lockHoldMsForTest: plane.backend === 'postgres' ? 40 : 0,
-    }),
-    plane.reserveModelCall({
-      budgetId,
-      tenantId,
-      workerId: 'worker-2',
-      operationId: `${plane.backend}-bt01-w2`,
-      modelId: 'eu-reasoning-v1',
-      estimatedInputTokens: 1000, // $0.50
-      estimatedOutputTokens: 0,
-      promptRegion: 'eu-central-1',
-      lockHoldMsForTest: plane.backend === 'postgres' ? 40 : 0,
-    }),
-  ]);
-
-  const winners = [race1, race2].filter((r) => r.ok);
-  const losers = [race1, race2].filter((r) => !r.ok);
-  assert.equal(winners.length, bt01.expectRaceWinners, `${tag}: strictly 1 concurrent worker may win last $0.50`);
-  assert.equal(losers.length, bt01.expectRaceBudgetExceeded, `${tag}: strictly 1 concurrent worker must get 429 budget_exceeded`);
-  assert.equal(losers[0]!.ok, false);
-  if (!losers[0]!.ok) {
-    assert.equal(losers[0]!.status, 429);
-    assert.equal(losers[0]!.code, 'budget_exceeded');
+  assert.equal(traces.budgetTraces.length, 3);
+  for (const trace of traces.budgetTraces) {
+    const scope = { tenantId, budgetId: trace.id };
+    await plane.createOrResetBudget({ ...scope, capMicroUsd: trace.capMicroUsd });
+    const race = [];
+    for (const step of trace.steps) {
+      const worker = step.worker === 'w2' ? peer : plane;
+      const key = { ...scope, operationId: step.operationId };
+      const reserve = () => worker.reserveModelCall({
+        ...key, workerId: step.worker, modelId: 'trace', estimatedInputTokens: step.microUsd,
+        estimatedOutputTokens: 0, promptRegion: 'eu-central-1',
+        lockHoldMsForTest: worker.backend === 'postgres' && step.op === 'race_reserve' ? 40 : 0,
+      });
+      if (step.op === 'race_reserve') {
+        race.push(reserve());
+        continue;
+      }
+      const result = step.op === 'reserve' ? await reserve()
+        : step.op === 'mark_unknown' ? await worker.markUnknownOutcome({ ...key, reason: 'lost ack' })
+        : step.op === 'reconcile_released' ? await worker.reconcileUnknownOutcome({ ...key, outcome: 'released' })
+        : step.op === 'settle' ? await worker.settleReservation(key)
+        : assert.fail(`Unknown trace operation ${step.op}`);
+      assert.equal(result.ok, step.expectOk, trace.id);
+      if (step.expectCode) assert.equal(result.ok ? String(result.status) : result.code, step.expectCode);
+    }
+    const results = await Promise.all(race);
+    assert.equal(results.filter(r => r.ok).length, trace.expectRaceWinners ?? 0);
+    assert.equal(results.filter(r => !r.ok && r.status === 429 && r.code === 'budget_exceeded').length,
+      trace.expectRaceBudgetExceeded ?? 0);
+    const snap = await plane.getBudgetSnapshot(trace.id, tenantId);
+    assert.ok(snap);
+    assert.equal(snap.spentMicroUsd + snap.reservedMicroUsd, trace.expectFinalCommittedMicroUsd);
+    console.log(`  PASS ${tag} ${trace.id}`);
   }
-  const snapRace = await plane.getBudgetSnapshot(budgetId);
-  assert.equal((snapRace?.spentMicroUsd ?? 0) + (snapRace?.reservedMicroUsd ?? 0), bt01.expectFinalCommittedMicroUsd);
 
   // 3. Formal traces BT-02 & BT-03: single-settlement + unknown-outcome lock & reconciliation
   const bt2Budget = `budget-bt02-${plane.backend}`;
@@ -153,7 +133,18 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   });
   assert.equal(rHold.ok, true);
 
-  const mkUnk = await plane.markUnknownOutcome({
+  const claim = { tenantId, budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op1`, workerId: 'worker-1' };
+  assert.equal(await plane.claimDispatch({ ...claim, tenantId: 'other' }), false);
+  assert.ok(!(await plane.getBudgetSnapshot(bt2Budget, 'other')));
+  assert.equal((await plane.settleReservation({ ...claim, tenantId: 'other' })).ok, false);
+  await plane.setTenantResidencyPolicy({ ...residency, allowedRegions: ['eu-west-1'] });
+  assert.equal(await peer.claimDispatch(claim), false);
+  await plane.setTenantResidencyPolicy(residency);
+  const claims = await Promise.all([plane.claimDispatch(claim), peer.claimDispatch({ ...claim, workerId: 'worker-2' })]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  assert.equal(await peer.claimDispatch(claim), false);
+
+  const mkUnk = await plane.markUnknownOutcome({ tenantId,
     budgetId: bt2Budget,
     operationId: `${plane.backend}-bt02-op1`,
     reason: 'Lost provider HTTP response after TCP disconnect',
@@ -192,7 +183,15 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   assert.equal(otherDuringUnk.code, 'budget_exceeded');
 
   // Reconcile as released -> capacity frees cleanly and worker-2 succeeds, settles once, rejects double settle!
-  const recRel = await plane.reconcileUnknownOutcome({
+  const cap = { tenantId, budgetId: bt2Budget, capMicroUsd: 1_000_000 };
+  await peer.createOrResetBudget(cap);
+  await assert.rejects(peer.createOrResetBudget({ ...cap, tenantId: 'other' }), /CONFLICT/);
+  await assert.rejects(peer.createOrResetBudget({ ...cap, capMicroUsd: 1 }), /CONFLICT/);
+  for (const actualMicroUsd of [-1, 0.5, Number.NaN]) {
+    assert.equal((await peer.reconcileUnknownOutcome({ ...claim, outcome: 'settled', actualMicroUsd })).ok, false);
+  }
+  assert.equal((await plane.getBudgetSnapshot(bt2Budget, tenantId))?.reservedMicroUsd, 750_000);
+  const recRel = await plane.reconcileUnknownOutcome({ tenantId,
     budgetId: bt2Budget,
     operationId: `${plane.backend}-bt02-op1`,
     outcome: 'released',
@@ -212,10 +211,10 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   });
   assert.equal(w2After.ok, true);
 
-  const s1 = await plane.settleReservation({ budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op2` });
+  const s1 = await plane.settleReservation({ tenantId, budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op2` });
   assert.equal(s1.ok, true);
   assert.equal(s1.spentMicroUsd, 500_000);
-  const sDup = await plane.settleReservation({ budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op2` });
+  const sDup = await plane.settleReservation({ tenantId, budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op2` });
   assert.equal(sDup.ok, false);
   assert.equal(sDup.status, 409);
   assert.equal(sDup.code, 'ALREADY_SETTLED');
@@ -224,12 +223,15 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   const rcptDigest = `${plane.backend === 'postgres' ? 'a' : 'b'}`.repeat(64);
   const [rc1, rc2] = await Promise.all([
     plane.consumeDecisionReceipt({ payloadDigest: rcptDigest, requestId: 'req-rt01', signerId: 'owner', workerId: 'worker-1' }),
-    plane.consumeDecisionReceipt({ payloadDigest: rcptDigest, requestId: 'req-rt01', signerId: 'owner', workerId: 'worker-2' }),
+    peer.consumeDecisionReceipt({ payloadDigest: rcptDigest, requestId: 'req-rt01', signerId: 'owner', workerId: 'worker-2' }),
   ]);
   const rcWin = [rc1, rc2].filter((x) => x.ok);
   const rcLose = [rc1, rc2].filter((x) => !x.ok);
-  assert.equal(rcWin.length, 1, `${tag}: strictly 1 worker may consume a single-use DecisionReceipt`);
-  assert.equal(rcLose.length, 1);
+  assert.equal(rcWin.length, traces.receiptTraces[0].expectWinners, `${tag}: strictly 1 worker may consume a single-use DecisionReceipt`);
+  assert.equal(rcLose.length, traces.receiptTraces[0].expectReplayed);
+  assert.equal((await peer.consumeDecisionReceipt({
+    payloadDigest: 'c'.repeat(64), requestId: 'req-rt01', signerId: 'owner', workerId: 'worker-3',
+  })).ok, false);
   if (!rcLose[0]!.ok) {
     assert.equal(rcLose[0]!.status, 409);
     assert.equal(rcLose[0]!.code, 'RECEIPT_REPLAYED');
@@ -270,7 +272,7 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
     {
       execId: 'exec-1',
       ruleId: 'rule-1',
-      ruleName: 'EU Compliance Audit',
+      ruleName: 'Confidential EU prompt',
       triggerKind: 'cron' as const,
       targetAgent: 'auditor',
       status: 'dispatched' as const,
@@ -298,6 +300,15 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string): Promise<
   assert.equal(badOtlpHost.status, 403);
   assert.equal(badOtlpHost.code, 'RESIDENCY_VIOLATION');
 
+  for (const collectorUrl of ['http://otel.eu.example.internal/v1/traces',
+    'https://private@otel.eu.example.internal/v1/traces', 'https://otel.eu.example.internal:4433/v1/traces',
+    'https://otel.eu.example.internal/v1/traces?private']) {
+    const denied = exportResidencyCheckedOtlpTraces({
+      exportInput: { automations: sampleAutomations }, residencyPolicy: loadedPolicy, collectorUrl, collectorRegion: 'eu-central-1',
+    });
+    assert.equal(denied.ok, false);
+    assert.ok(!JSON.stringify(denied).includes('private'));
+  }
   const goodOtlp = exportResidencyCheckedOtlpTraces({
     exportInput: { workspaceName: 'eu-ws', automations: sampleAutomations },
     residencyPolicy: loadedPolicy,
@@ -318,10 +329,12 @@ async function main(): Promise<void> {
   // 1. Always verify real SQLite WAL governance plane parity
   const workDir = mkdtempSync(join(tmpdir(), 'aos-phase53-sqlite-gov-'));
   const sqlitePlane = new SqliteGovernancePlane(join(workDir, 'gov.sqlite'));
+  const sqlitePeer = new SqliteGovernancePlane(join(workDir, 'gov.sqlite'));
   try {
-    await runGovernanceSuite(sqlitePlane, 'SQLite WAL');
+    await runGovernanceSuite(sqlitePlane, 'SQLite WAL', sqlitePeer);
     console.log('  PASS 1 [NATIVE-CANDIDATE] SQLite WAL GovernancePlane: 403 model_unpriced, atomic 429 budget_exceeded, unknown-outcome lock, receipt replay & EU prompt/OTLP residency');
   } finally {
+    sqlitePeer.close();
     sqlitePlane.close();
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -339,7 +352,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const pool = new Pool({ connectionString: pgUrl, max: 6 });
+  const schema = 'gov_' + randomUUID().replaceAll('-', '');
+  const pool = new Pool({ connectionString: pgUrl, max: 6, options: '-c search_path=' + schema });
+  let created = false;
   try {
     // Verify real server version is PostgreSQL 16+
     const verRes = await pool.query<{ version: string; num: string }>(
@@ -348,15 +363,27 @@ async function main(): Promise<void> {
     const serverVersionNum = Number(verRes.rows[0]?.num ?? 0);
     assert.ok(serverVersionNum >= 160000, `Expected PostgreSQL 16+ (>=160000), got ${serverVersionNum} (${verRes.rows[0]?.version})`);
 
-    // Clean any leftover test rows from prior runs on shared CI DB
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    created = true;
     const pgPlane = new PostgresGovernancePlane(pool);
-    await pgPlane.initializeSchema();
-    await pool.query("DELETE FROM agent_os_gov_consumed_receipts WHERE request_id = 'req-rt01'");
-
-    await runGovernanceSuite(pgPlane, 'PostgreSQL 16+');
+    const peer = new PostgresGovernancePlane(pool);
+    await runGovernanceSuite(pgPlane, 'PostgreSQL 16+', peer);
+    // Fail the outbox insert after the reservation write. Both must roll back.
+    const request = { tenantId: 'tenant-eu-postgres', budgetId: 'rollback', workerId: 'w',
+      operationId: 'interrupted', modelId: 'trace', estimatedInputTokens: 50,
+      estimatedOutputTokens: 0, promptRegion: 'eu-central-1' };
+    await pgPlane.createOrResetBudget({ ...request, capMicroUsd: 50 });
+    await pool.query('ALTER TABLE agent_os_gov_outbox ADD CONSTRAINT interrupt CHECK (false) NOT VALID');
+    await assert.rejects(pgPlane.reserveModelCall(request), /interrupt/);
+    assert.equal((await peer.getBudgetSnapshot(request.budgetId, request.tenantId))?.reservedMicroUsd, 0);
+    await pool.query('ALTER TABLE agent_os_gov_outbox DROP CONSTRAINT interrupt');
+    assert.equal((await peer.reserveModelCall(request)).ok, true);
+    assert.equal((await pgPlane.reserveModelCall(request)).ok, false);
+    assert.equal(await peer.claimDispatch(request), true);
     console.log(`  PASS 2 [CI-FIXTURE] Real PostgreSQL 16+ (${verRes.rows[0]?.version.split(' ').slice(0, 2).join(' ')}) 2-worker concurrent transactions: 403 model_unpriced, atomic 429 budget_exceeded (1/1 race), 409 RECONCILIATION_REQUIRED, 409 RECEIPT_REPLAYED & EU residency/OTLP`);
   } finally {
-    await pool.end();
+    try { if (created) await pool.query(`DROP SCHEMA ${schema} CASCADE`); }
+    finally { await pool.end(); }
   }
 
   console.log('\nPhase 53 (Sprint 53.0.3 — Postgres/SQLite Governance) — ALL CHECKS PASSED.\n');

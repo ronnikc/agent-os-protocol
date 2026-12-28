@@ -106,6 +106,11 @@ async function main(): Promise<void> {
   }
   console.log(`  PASS 1 [CI-FIXTURE] TypeScript SDK v2 passed ${handoffDoc.vectors.length} handoff + ${deliveryDoc.vectors.length} delivery-result conformance vectors`);
 
+  for (const patch of [{ confirmed: 'false' }, { inheritedAuthorityKeys: 'wallet' }, { billingChangeApproved: 1 }]) {
+    const malformed = { ...handoffDoc.vectors[0]!.request, ...patch } as unknown as SdkV2HandoffRequest;
+    assert.equal(evaluateSdkV2Handoff(malformed).code, 'INVALID_HANDOFF_REQUEST');
+  }
+
   // 2. Python SDK v2 conformance unittest
   const pyBin = findPythonBinary();
   execFileSync(pyBin, ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_sdk_v2.py', '-v'], {
@@ -156,6 +161,11 @@ async function main(): Promise<void> {
     });
 
     // Code generation pins exact schemaSha256 and strict TypeScript argument interfaces
+    assert.throws(() => createPinnedMcpSchemaManifest({ ...pinnedManifest, tools: [...tools, tools[0]!] }), /MCP_SCHEMA/);
+    assert.throws(() => generateTypedMcpClientSource({ ...pinnedManifest, serverName: 'line\nbreak' }), /MCP_SCHEMA/);
+    assert.throws(() => generateTypedMcpClientSource({
+      ...pinnedManifest, tools: [{ ...tools[0]!, classification: 'mutating' }, tools[1]!],
+    }), /MCP_SCHEMA/);
     const generated = generateTypedMcpClientSource(pinnedManifest);
     assert.ok(generated.includes(`PINNED_SCHEMA_SHA256 = ${JSON.stringify(pinnedManifest.schemaSha256)}`));
     assert.ok(generated.includes('export interface ListIssuesArgs'));
@@ -220,6 +230,10 @@ async function main(): Promise<void> {
     });
 
     // 3a. Valid read-only call succeeds under Browse-Only $0
+    pinnedManifest.tools[0]!.classification = 'payment';
+    assert.equal(typedClient.pinnedManifest.tools[0]!.classification, 'readOnly');
+    const spoof = await typedClient.callTool('list_issues', { repo: 'org/test' }, { resource: 'unrelated' });
+    assert.equal(spoof.ok, false);
     const rOk = await typedClient.callTool('list_issues', { repo: 'ronnikc/agent-os-protocol', limit: 5 });
     assert.equal(rOk.ok, true, `Expected read-only typed MCP call to succeed: ${JSON.stringify(rOk)}`);
     assert.equal(upstreamCallCount, 1);
@@ -267,6 +281,10 @@ async function main(): Promise<void> {
       },
       { privateKey: privPem, publicKey: pubPem, signerId: 'owner-human' },
     );
+    const drift = await typedClient.callTool('propose_draft_pr', { ...mutArgs, branch: 'other' }, { decisionReceipt: receipt });
+    assert.equal(drift.ok, false);
+    assert.equal(budgetLedger.hasConsumedReceipt(receipt.payload_digest), false);
+    assert.equal(upstreamCallCount, 1);
     const rMutOk = await typedClient.callTool('propose_draft_pr', mutArgs, { decisionReceipt: receipt });
     assert.equal(rMutOk.ok, true, `Expected receipt-backed mutating MCP call to succeed: ${JSON.stringify(rMutOk)}`);
     assert.equal(upstreamCallCount, 2);
@@ -329,6 +347,10 @@ async function main(): Promise<void> {
     assert.equal(blockedOther.code, 'VOICE_NAVIGATION_FORBIDDEN');
 
     // HTTP/body VOICE_CANNOT_SIGN guard remains immutable
+    assert.equal(assertNotVoiceSigned({ body: { inputSource: 'ui', input_source: 'voice' } }).allowed, false);
+    assert.equal(assertNotVoiceSigned({ headers: { 'X-AGENT-OS-input-source': ['ui', 'Voice'] } }).allowed, false);
+    assert.equal(assertNotVoiceSigned({ headers: { 'x-agent-os-input-source': 'ui, voice' } }).allowed, false);
+    assert.equal(draftTaskFromVoiceTranscript('open projects/private').intent, 'draft_task');
     const voiceBlocked = assertNotVoiceSigned({
       headers: { 'x-agent-os-input-source': 'voice' },
       actionDescription: 'merge pull request',

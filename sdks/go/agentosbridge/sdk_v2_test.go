@@ -123,7 +123,16 @@ func TestFormalKernelV11TracesReplayGo(t *testing.T) {
 		BudgetTraces                          []struct {
 			ID                string `json:"id"`
 			CapMicroUsd       int64  `json:"capMicroUsd"`
-			ExpectRaceWinners int    `json:"expectRaceWinners"`
+			ExpectRaceWinners            int   `json:"expectRaceWinners"`
+			ExpectRaceBudgetExceeded     int   `json:"expectRaceBudgetExceeded"`
+			ExpectFinalCommittedMicroUsd int64 `json:"expectFinalCommittedMicroUsd"`
+			Steps []struct {
+				Op          string
+				OperationID string
+				MicroUsd    int64
+				ExpectOk    bool
+				ExpectCode  string
+			} `json:"steps"`
 		} `json:"budgetTraces"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -132,34 +141,49 @@ func TestFormalKernelV11TracesReplayGo(t *testing.T) {
 	if !doc.ModelProofDoesNotReplaceRuntimeChecks {
 		t.Fatalf("expected modelProofDoesNotReplaceRuntimeChecks=true")
 	}
-	cap1 := 1.0
-	ledger, err := NewGovernBudgetLedger(cap1, "shared")
-	if err != nil {
-		t.Fatalf("NewGovernBudgetLedger: %v", err)
+	if len(doc.BudgetTraces) != 3 {
+		t.Fatal("expected all three budget traces")
 	}
-	w1 := GovernWithOptions("w1_call", GovernPolicy{AllowedTools: []string{"w1_call"}, MaxSpendUsd: &cap1}, func(s string) (string, error) {
-		return s, nil
-	}, GovernWrapperOptions{BudgetLedger: ledger})
-	w2 := GovernWithOptions("w2_call", GovernPolicy{AllowedTools: []string{"w2_call"}, MaxSpendUsd: &cap1}, func(s string) (string, error) {
-		return s, nil
-	}, GovernWrapperOptions{BudgetLedger: ledger})
-
-	if _, _, err := w1.Call("init", GovernCallOptions{SpendUsd: 0.50}); err != nil {
-		t.Fatalf("initial $0.50 reserve failed: %v", err)
-	}
-	_, dec1, err1 := w1.Call("race1", GovernCallOptions{SpendUsd: 0.50})
-	_, dec2, err2 := w2.Call("race2", GovernCallOptions{SpendUsd: 0.50})
-	winners := 0
-	if err1 == nil {
-		winners++
-	}
-	if err2 == nil {
-		winners++
-	}
-	if winners != 1 {
-		t.Fatalf("expected strictly 1 winner on last $0.50 race, got %d (dec1=%+v dec2=%+v)", winners, dec1, dec2)
-	}
-	if dec2.Code != "SPEND_CAP_EXCEEDED" && dec1.Code != "SPEND_CAP_EXCEEDED" {
-		t.Fatalf("expected SPEND_CAP_EXCEEDED on losing worker, got dec1=%s dec2=%s", dec1.Code, dec2.Code)
+	for _, trace := range doc.BudgetTraces {
+		l, err := NewGovernBudgetLedger(float64(trace.CapMicroUsd)/1e6, "shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		out := make(chan error, len(trace.Steps))
+		races := 0
+		for _, step := range trace.Steps {
+			switch step.Op {
+			case "reserve":
+				err = l.ReserveOperation(step.OperationID, step.MicroUsd)
+			case "race_reserve":
+				races++
+				go func(id string, amount int64) {
+					<-start
+					out <- l.ReserveOperation(id, amount)
+				}(step.OperationID, step.MicroUsd)
+				continue
+			default:
+				err = l.ResolveOperation(step.OperationID, step.Op)
+			}
+			if (err == nil) != step.ExpectOk || (err != nil && err.Error() != step.ExpectCode) {
+				t.Fatalf("%s %s: %v", trace.ID, step.Op, err)
+			}
+		}
+		close(start)
+		wins, losses := 0, 0
+		for i := 0; i < races; i++ {
+			if err := <-out; err == nil {
+				wins++
+			} else if err.Error() == "budget_exceeded" {
+				losses++
+			} else {
+				t.Fatal(err)
+			}
+		}
+		if wins != trace.ExpectRaceWinners || losses != trace.ExpectRaceBudgetExceeded ||
+			l.spentMicros+l.heldMicros != trace.ExpectFinalCommittedMicroUsd {
+			t.Fatalf("%s: wrong race or balance", trace.ID)
+		}
 	}
 }

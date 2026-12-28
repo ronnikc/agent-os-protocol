@@ -67,10 +67,26 @@ interface ReceiptState {
 }
 
 // Each explorer implements specific published models (`1.0.0` Phase 50 and `1.1.0` Phase 53).
+const modelAssumptionsV11: Record<string, string[]> = {
+  "authority-intersection": [
+    "Every tier uses the canonical 4-level CAPABILITY_LADDER (read-only < supervised < policy-auto < full-access).",
+    "Missing Organization spend cap defaults fail-closed to Browse-Only $0."
+  ],
+  "budget-reservation": [
+    "Reservation admission checks (reservedUnits + settledUnits + unitReservation <= capUnits) execute atomically under store transaction isolation.",
+    "Workers disconnecting after external side effects transition to unknown_outcome and keep reservations held until reconciliation."
+  ],
+  "single-use-receipt": [
+    "Ed25519 signature verification and SHA-256 payload_digest binding hold per spec/v1/decision-receipt-v1.md.",
+    "Consumed payload_digest persistence is durable across process restarts."
+  ]
+};
+
 // Refuse descriptors that would attribute an unsupported version, bound or invariant to that run.
 function requireDescriptor(d: FormalModelDescriptor, model: FormalModelDescriptor['modelId'],
   bounds: Record<string, number>, invariants: string[], allowedVersions: readonly string[] = ['1.0.0', '1.1.0']) {
-  if (!allowedVersions.includes(d.modelVersion) || d.modelId !== model || !d.assumptions?.length ||
+  if ((d.modelVersion === '1.1.0' && JSON.stringify(d.assumptions) !== JSON.stringify(modelAssumptionsV11[model])) ||
+      !allowedVersions.includes(d.modelVersion) || d.modelId !== model || !d.assumptions?.length ||
       Object.keys(d.bounds).length !== Object.keys(bounds).length ||
       Object.entries(bounds).some(([k, v]) => d.bounds[k] !== v) ||
       JSON.stringify(d.invariants) !== JSON.stringify(invariants)) {

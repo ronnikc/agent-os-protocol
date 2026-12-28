@@ -23,6 +23,9 @@ class TestSdkV2HandoffResultConformance(unittest.TestCase):
         doc = json.loads(vec_path.read_text(encoding="utf-8"))
         self.assertEqual(doc["schemaVersion"], SDK_V2_HANDOFF_RESULT_SCHEMA)
         self.assertGreaterEqual(len(doc["vectors"]), 10)
+        for key, value in [("confirmed", "false"), ("inheritedAuthorityKeys", "wallet"), ("billingChangeApproved", 1)]:
+            malformed = {**doc["vectors"][0]["request"], key: value}
+            self.assertEqual(evaluate_sdk_v2_handoff(malformed).code, "INVALID_HANDOFF_REQUEST")
         for v in doc["vectors"]:
             got = evaluate_sdk_v2_handoff(v["request"])
             exp = v["expected"]

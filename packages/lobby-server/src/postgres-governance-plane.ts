@@ -23,6 +23,22 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { computePgAdvisoryLockKey, type PgQueryClient } from './postgres-store.js';
 
+// A durable reservation and its dispatch ticket are committed together. A claim
+// is never reissued on timeout. Resolve unknown external outcomes first.
+const OUTBOX_SCHEMA = `
+CREATE TABLE IF NOT EXISTS agent_os_gov_outbox (
+  reservation_id TEXT PRIMARY KEY REFERENCES agent_os_gov_reservations(reservation_id),
+  provider_region TEXT NOT NULL,
+  input_rate BIGINT NOT NULL,
+  output_rate BIGINT NOT NULL,
+  claimed_by TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_os_gov_tenant_operation
+  ON agent_os_gov_reservations (tenant_id, operation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_os_gov_receipt_request
+  ON agent_os_gov_consumed_receipts (request_id);
+`;
+
 export const POSTGRES_GOVERNANCE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS agent_os_gov_model_pricing (
   model_id TEXT PRIMARY KEY,
@@ -47,7 +63,7 @@ CREATE TABLE IF NOT EXISTS agent_os_gov_reservations (
   budget_id TEXT NOT NULL REFERENCES agent_os_gov_budgets(budget_id) ON DELETE CASCADE,
   tenant_id TEXT NOT NULL,
   worker_id TEXT NOT NULL,
-  operation_id TEXT NOT NULL UNIQUE,
+  operation_id TEXT NOT NULL,
   model_id TEXT NOT NULL,
   prompt_region TEXT NOT NULL,
   reserved_micro_usd BIGINT NOT NULL CHECK (reserved_micro_usd >= 0),
@@ -73,6 +89,7 @@ CREATE TABLE IF NOT EXISTS agent_os_gov_residency_policies (
   allowed_collector_hosts JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+${OUTBOX_SCHEMA}
 `.trim();
 
 export interface ModelPricingSpec {
@@ -155,18 +172,26 @@ export interface BudgetSnapshot {
   remainingMicroUsd: number;
 }
 
+export interface DispatchClaim {
+  tenantId: string;
+  budgetId: string;
+  operationId: string;
+  workerId: string;
+}
+
 export interface GovernancePlane {
+  claimDispatch(input: DispatchClaim): Promise<boolean>;
   readonly backend: 'postgres' | 'sqlite';
   initializeSchema(): Promise<void>;
   upsertModelPricing(spec: ModelPricingSpec): Promise<void>;
   createOrResetBudget(input: { budgetId: string; tenantId: string; capMicroUsd: number }): Promise<void>;
   setTenantResidencyPolicy(policy: TenantResidencyPolicy): Promise<void>;
   getTenantResidencyPolicy(tenantId: string): Promise<TenantResidencyPolicy | null>;
-  getBudgetSnapshot(budgetId: string): Promise<BudgetSnapshot | null>;
+  getBudgetSnapshot(budgetId: string, tenantId: string): Promise<BudgetSnapshot | null>;
   reserveModelCall(input: ReserveModelCallInput): Promise<ReserveModelCallResult>;
-  settleReservation(input: { budgetId: string; operationId: string; actualMicroUsd?: number }): Promise<SettleOrReconcileResult>;
-  markUnknownOutcome(input: { budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult>;
-  reconcileUnknownOutcome(input: {
+  settleReservation(input: { tenantId: string; budgetId: string; operationId: string; actualMicroUsd?: number }): Promise<SettleOrReconcileResult>;
+  markUnknownOutcome(input: { tenantId: string; budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult>;
+  reconcileUnknownOutcome(input: { tenantId: string;
     budgetId: string;
     operationId: string;
     outcome: 'settled' | 'released';
@@ -193,11 +218,34 @@ export function computeEstimatedMicroUsd(
   estimatedInputTokens: number,
   estimatedOutputTokens: number,
 ): number {
-  const inTok = Math.max(0, Math.floor(estimatedInputTokens));
-  const outTok = Math.max(0, Math.floor(estimatedOutputTokens));
-  const raw = (inTok * pricing.inputMicroUsdPer1k + outTok * pricing.outputMicroUsdPer1k) / 1000;
-  if (raw <= 0) return 0;
-  return Math.max(1, Math.ceil(raw));
+  const fields = [estimatedInputTokens, estimatedOutputTokens, pricing.inputMicroUsdPer1k, pricing.outputMicroUsdPer1k];
+  if (!fields.every(validatePositiveInt)) throw new Error('INVALID_MODEL_COST');
+  const units = BigInt(estimatedInputTokens) * BigInt(pricing.inputMicroUsdPer1k)
+    + BigInt(estimatedOutputTokens) * BigInt(pricing.outputMicroUsdPer1k);
+  const cost = (units + 999n) / 1000n;
+  if (cost > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('MODEL_COST_OUT_OF_RANGE');
+  return Number(cost);
+}
+
+function validatePolicy(p: TenantResidencyPolicy): void {
+  if (!p.tenantId.trim() || !p.allowedRegions.length || p.allowedRegions.some(r => !r.trim())
+    || typeof p.requirePromptRedactionInTraces !== 'boolean' || !Array.isArray(p.allowedCollectorHosts)
+    || p.allowedCollectorHosts.some(h => typeof h !== 'string' || !h.trim())) throw new Error('INVALID_RESIDENCY_POLICY');
+}
+
+function validReservation(r: ReserveModelCallInput): boolean {
+  return [r.tenantId, r.budgetId, r.operationId, r.workerId, r.modelId, r.promptRegion]
+    .every(x => typeof x === 'string' && !!x.trim()) && validatePositiveInt(r.estimatedInputTokens)
+    && validatePositiveInt(r.estimatedOutputTokens) && (r.estimatedInputTokens > 0 || r.estimatedOutputTokens > 0);
+}
+
+function requireReceiptKey(input: { payloadDigest: string; requestId: string; signerId: string; workerId: string }) {
+  if (!/^[0-9a-f]{64}$/i.test(input.payloadDigest) || !input.requestId.trim()
+    || !input.signerId.trim() || !input.workerId.trim()) throw new Error('INVALID_RECEIPT_KEY');
+}
+
+function invalidTransition(): SettleOrReconcileResult {
+  return { ok: false, status: 400, code: 'INVALID_TRANSITION', error: 'Invalid outcome or amount.' };
 }
 
 function normalizeRegion(raw: string): string {
@@ -229,7 +277,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async upsertModelPricing(spec: ModelPricingSpec): Promise<void> {
-    if (!spec.modelId.trim() || !validatePositiveInt(spec.inputMicroUsdPer1k) || !validatePositiveInt(spec.outputMicroUsdPer1k)) {
+    if (!spec.providerRegion.trim() || !spec.modelId.trim() || !validatePositiveInt(spec.inputMicroUsdPer1k) || !validatePositiveInt(spec.outputMicroUsdPer1k)) {
       throw new Error('INVALID_MODEL_PRICING');
     }
     const client = await this.pool.connect();
@@ -256,18 +304,14 @@ export class PostgresGovernancePlane implements GovernancePlane {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('DELETE FROM agent_os_gov_reservations WHERE budget_id = $1', [input.budgetId.trim()]);
-      await client.query(
-        `INSERT INTO agent_os_gov_budgets (budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd, updated_at)
-         VALUES ($1, $2, $3, 0, 0, NOW())
-         ON CONFLICT (budget_id) DO UPDATE
-         SET tenant_id = EXCLUDED.tenant_id,
-             cap_micro_usd = EXCLUDED.cap_micro_usd,
-             spent_micro_usd = 0,
-             reserved_micro_usd = 0,
-             updated_at = NOW()`,
-        [input.budgetId.trim(), input.tenantId.trim(), input.capMicroUsd],
-      );
+      await client.query('SELECT pg_advisory_xact_lock($1)', [computePgAdvisoryLockKey(`gov-budget:${input.budgetId.trim()}`)]);
+      const result = await client.query(
+        `INSERT INTO agent_os_gov_budgets AS b (budget_id, tenant_id, cap_micro_usd)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (budget_id) DO UPDATE SET cap_micro_usd = EXCLUDED.cap_micro_usd, updated_at = NOW()
+         WHERE b.tenant_id = EXCLUDED.tenant_id AND b.spent_micro_usd + b.reserved_micro_usd <= EXCLUDED.cap_micro_usd
+         RETURNING budget_id`, [input.budgetId.trim(), input.tenantId.trim(), input.capMicroUsd]);
+      if (!result.rows.length) throw new Error('BUDGET_OWNER_OR_COMMITMENT_CONFLICT');
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
@@ -278,6 +322,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async setTenantResidencyPolicy(policy: TenantResidencyPolicy): Promise<void> {
+    validatePolicy(policy);
     const client = await this.pool.connect();
     try {
       await client.query(
@@ -330,7 +375,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
     }
   }
 
-  async getBudgetSnapshot(budgetId: string): Promise<BudgetSnapshot | null> {
+  async getBudgetSnapshot(budgetId: string, tenantId: string): Promise<BudgetSnapshot | null> {
     const client = await this.pool.connect();
     try {
       const res = await client.query<{
@@ -341,8 +386,8 @@ export class PostgresGovernancePlane implements GovernancePlane {
         reserved_micro_usd: string | number;
       }>(
         `SELECT budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd
-         FROM agent_os_gov_budgets WHERE budget_id = $1`,
-        [budgetId.trim()],
+         FROM agent_os_gov_budgets WHERE budget_id = $1 AND tenant_id = $2`,
+        [budgetId.trim(), tenantId.trim()],
       );
       const row = res.rows[0];
       if (!row) return null;
@@ -363,15 +408,8 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async reserveModelCall(input: ReserveModelCallInput): Promise<ReserveModelCallResult> {
-    if (
-      !input.budgetId.trim() ||
-      !input.tenantId.trim() ||
-      !input.workerId.trim() ||
-      !input.operationId.trim() ||
-      !input.modelId.trim() ||
-      !validatePositiveInt(input.estimatedInputTokens) ||
-      !validatePositiveInt(input.estimatedOutputTokens)
-    ) {
+    input = { ...input };
+    if (!validReservation(input)) {
       return { ok: false, status: 400, code: 'INVALID_INPUT', error: 'Invalid reservation request parameters.' };
     }
 
@@ -385,9 +423,13 @@ export class PostgresGovernancePlane implements GovernancePlane {
 
       // 1. Residency policy check (fail closed before model call or reservation)
       const resPol = await client.query<{ allowed_regions: string[] | string }>(
-        'SELECT allowed_regions FROM agent_os_gov_residency_policies WHERE tenant_id = $1',
+        'SELECT allowed_regions FROM agent_os_gov_residency_policies WHERE tenant_id = $1 FOR SHARE',
         [input.tenantId.trim()],
       );
+      if (!resPol.rows[0]) {
+        await client.query('ROLLBACK');
+        return { ok: false, status: 403, code: 'RESIDENCY_VIOLATION', error: 'No active tenant policy.' };
+      }
       if (resPol.rows[0]) {
         const allowed: string[] =
           typeof resPol.rows[0].allowed_regions === 'string'
@@ -410,7 +452,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
         output_micro_usd_per_1k: string | number;
         provider_region: string;
       }>(
-        'SELECT input_micro_usd_per_1k, output_micro_usd_per_1k, provider_region FROM agent_os_gov_model_pricing WHERE model_id = $1',
+        'SELECT input_micro_usd_per_1k, output_micro_usd_per_1k, provider_region FROM agent_os_gov_model_pricing WHERE model_id = $1 FOR SHARE',
         [input.modelId.trim()],
       );
       const priceRow = priceRes.rows[0];
@@ -452,13 +494,14 @@ export class PostgresGovernancePlane implements GovernancePlane {
       );
 
       // 3. Check for existing operationId or unknown_outcome reconciliation block
-      const existingOp = await client.query<{ status: string }>(
-        'SELECT status FROM agent_os_gov_reservations WHERE operation_id = $1',
-        [input.operationId.trim()],
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [53, computePgAdvisoryLockKey(input.operationId.trim())]);
+      const existingOp = await client.query<{ status: string; tenant_id: string; budget_id: string }>(
+        'SELECT status, tenant_id, budget_id FROM agent_os_gov_reservations WHERE operation_id = $1 AND tenant_id = $2',
+        [input.operationId.trim(), input.tenantId.trim()],
       );
       if (existingOp.rows[0]) {
         await client.query('ROLLBACK');
-        if (existingOp.rows[0].status === 'unknown_outcome') {
+        if (existingOp.rows[0].tenant_id === input.tenantId.trim() && existingOp.rows[0].budget_id === input.budgetId.trim() && existingOp.rows[0].status === 'unknown_outcome') {
           return {
             ok: false,
             status: 409,
@@ -470,7 +513,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
           ok: false,
           status: 409,
           code: 'DUPLICATE_OPERATION_ID',
-          error: `Operation "${input.operationId}" was already recorded with status "${existingOp.rows[0].status}".`,
+          error: 'Operation already recorded.',
         };
       }
 
@@ -497,7 +540,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
       const cap = Number(bRow.cap_micro_usd);
       const spent = Number(bRow.spent_micro_usd);
       const reserved = Number(bRow.reserved_micro_usd);
-      if (spent + reserved + costMicroUsd > cap) {
+      if (costMicroUsd > cap - spent - reserved) {
         await client.query('ROLLBACK');
         return {
           ok: false,
@@ -528,6 +571,10 @@ export class PostgresGovernancePlane implements GovernancePlane {
         ],
       );
 
+      await client.query(
+        `INSERT INTO agent_os_gov_outbox (reservation_id,provider_region,input_rate,output_rate)
+         VALUES ($1,$2,$3,$4)`,
+        [reservationId, priceRow.provider_region, priceRow.input_micro_usd_per_1k, priceRow.output_micro_usd_per_1k]);
       await client.query('COMMIT');
       return {
         ok: true,
@@ -545,19 +592,40 @@ export class PostgresGovernancePlane implements GovernancePlane {
     }
   }
 
-  async settleReservation(input: {
+  async claimDispatch(input: DispatchClaim): Promise<boolean> {
+    if (!input.workerId.trim()) return false;
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query(
+        `UPDATE agent_os_gov_outbox AS o SET claimed_by = $4
+         WHERE o.claimed_by IS NULL AND o.reservation_id IN (
+           SELECT r.reservation_id FROM agent_os_gov_reservations r
+           JOIN agent_os_gov_residency_policies p ON p.tenant_id = r.tenant_id
+           JOIN agent_os_gov_model_pricing m ON m.model_id = r.model_id
+           WHERE r.tenant_id = $1 AND r.budget_id = $2 AND r.operation_id = $3 AND r.status = 'reserved'
+             AND p.allowed_regions ? r.prompt_region AND p.allowed_regions ? m.provider_region
+             AND o.provider_region = m.provider_region AND o.input_rate = m.input_micro_usd_per_1k
+             AND o.output_rate = m.output_micro_usd_per_1k FOR UPDATE OF r FOR SHARE OF p,m)
+         RETURNING o.reservation_id`,
+        [input.tenantId.trim(), input.budgetId.trim(), input.operationId.trim(), input.workerId.trim()]);
+      return result.rows.length === 1;
+    } finally { client.release(); }
+  }
+
+  async settleReservation(input: { tenantId: string;
     budgetId: string;
     operationId: string;
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    if (input.actualMicroUsd !== undefined && !validatePositiveInt(input.actualMicroUsd)) return invalidTransition();
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock($1)', [computePgAdvisoryLockKey(`gov-budget:${input.budgetId.trim()}`)]);
 
       const rRes = await client.query<{ status: string; reserved_micro_usd: string | number }>(
-        'SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 FOR UPDATE',
-        [input.budgetId.trim(), input.operationId.trim()],
+        'SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 AND tenant_id = $3 FOR UPDATE',
+        [input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim()],
       );
       const rRow = rRes.rows[0];
       if (!rRow) {
@@ -586,9 +654,9 @@ export class PostgresGovernancePlane implements GovernancePlane {
       );
       const bRow = bRes.rows[0]!;
       const cap = Number(bRow.cap_micro_usd);
-      const nextReserved = Math.max(0, Number(bRow.reserved_micro_usd) - reservedAmt);
+      const nextReserved = Number(bRow.reserved_micro_usd) - reservedAmt;
       const nextSpent = Number(bRow.spent_micro_usd) + settleAmt;
-      if (nextSpent + nextReserved > cap) {
+      if (nextReserved < 0 || nextSpent + nextReserved > cap) {
         await client.query('ROLLBACK');
         return { ok: false, status: 409, code: 'ACTUAL_EXCEEDS_CAP', error: 'Settled actual cost exceeds budget cap.' };
       }
@@ -619,14 +687,14 @@ export class PostgresGovernancePlane implements GovernancePlane {
     }
   }
 
-  async markUnknownOutcome(input: { budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult> {
+  async markUnknownOutcome(input: { tenantId: string; budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock($1)', [computePgAdvisoryLockKey(`gov-budget:${input.budgetId.trim()}`)]);
       const rRes = await client.query<{ status: string }>(
-        'SELECT status FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 FOR UPDATE',
-        [input.budgetId.trim(), input.operationId.trim()],
+        'SELECT status FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 AND tenant_id = $3 FOR UPDATE',
+        [input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim()],
       );
       if (!rRes.rows[0]) {
         await client.query('ROLLBACK');
@@ -662,19 +730,22 @@ export class PostgresGovernancePlane implements GovernancePlane {
     }
   }
 
-  async reconcileUnknownOutcome(input: {
+  async reconcileUnknownOutcome(input: { tenantId: string;
     budgetId: string;
     operationId: string;
     outcome: 'settled' | 'released';
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    if (!['settled', 'released'].includes(input.outcome) ||
+      (input.actualMicroUsd !== undefined && (!validatePositiveInt(input.actualMicroUsd)
+        || (input.outcome === 'released' && input.actualMicroUsd !== 0)))) return invalidTransition();
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock($1)', [computePgAdvisoryLockKey(`gov-budget:${input.budgetId.trim()}`)]);
       const rRes = await client.query<{ status: string; reserved_micro_usd: string | number }>(
-        'SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 FOR UPDATE',
-        [input.budgetId.trim(), input.operationId.trim()],
+        'SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = $1 AND operation_id = $2 AND tenant_id = $3 FOR UPDATE',
+        [input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim()],
       );
       if (!rRes.rows[0]) {
         await client.query('ROLLBACK');
@@ -690,9 +761,9 @@ export class PostgresGovernancePlane implements GovernancePlane {
         'SELECT cap_micro_usd, spent_micro_usd, reserved_micro_usd FROM agent_os_gov_budgets WHERE budget_id = $1 FOR UPDATE',
         [input.budgetId.trim()],
       );
-      const nextReserved = Math.max(0, Number(bRes.rows[0]!.reserved_micro_usd) - reservedAmt);
+      const nextReserved = Number(bRes.rows[0]!.reserved_micro_usd) - reservedAmt;
       const nextSpent = Number(bRes.rows[0]!.spent_micro_usd) + settleAmt;
-      if (nextSpent + nextReserved > Number(bRes.rows[0]!.cap_micro_usd)) {
+      if (nextReserved < 0 || nextSpent + nextReserved > Number(bRes.rows[0]!.cap_micro_usd)) {
         await client.query('ROLLBACK');
         return { ok: false, status: 409, code: 'ACTUAL_EXCEEDS_CAP', error: 'Reconciled settlement exceeds cap.' };
       }
@@ -728,13 +799,14 @@ export class PostgresGovernancePlane implements GovernancePlane {
     signerId: string;
     workerId: string;
   }): Promise<ConsumeReceiptResult> {
+    requireReceiptKey(input);
     const digest = input.payloadDigest.trim().toLowerCase();
     const client = await this.pool.connect();
     try {
       const res = await client.query<{ payload_digest: string }>(
         `INSERT INTO agent_os_gov_consumed_receipts (payload_digest, request_id, signer_id, worker_id)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (payload_digest) DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING payload_digest`,
         [digest, input.requestId.trim(), input.signerId.trim(), input.workerId.trim()],
       );
@@ -776,7 +848,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
     }
     const mod = requireMod('node:sqlite') as { DatabaseSync: new (p: string) => SqliteDbLike };
     this.db = new mod.DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
   }
 
   close(): void {
@@ -803,7 +875,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
         budget_id TEXT NOT NULL,
         tenant_id TEXT NOT NULL,
         worker_id TEXT NOT NULL,
-        operation_id TEXT NOT NULL UNIQUE,
+        operation_id TEXT NOT NULL,
         model_id TEXT NOT NULL,
         prompt_region TEXT NOT NULL,
         reserved_micro_usd INTEGER NOT NULL,
@@ -823,10 +895,13 @@ export class SqliteGovernancePlane implements GovernancePlane {
         require_prompt_redaction_in_traces INTEGER NOT NULL DEFAULT 1,
         allowed_collector_hosts TEXT NOT NULL
       );
+      ${OUTBOX_SCHEMA}
     `);
   }
 
   async upsertModelPricing(spec: ModelPricingSpec): Promise<void> {
+    if (!spec.providerRegion.trim() || !spec.modelId.trim() || !validatePositiveInt(spec.inputMicroUsdPer1k)
+      || !validatePositiveInt(spec.outputMicroUsdPer1k)) throw new Error('INVALID_MODEL_PRICING');
     this.db
       .prepare(
         `INSERT INTO agent_os_gov_model_pricing (model_id, input_micro_usd_per_1k, output_micro_usd_per_1k, provider_region)
@@ -840,20 +915,16 @@ export class SqliteGovernancePlane implements GovernancePlane {
   }
 
   async createOrResetBudget(input: { budgetId: string; tenantId: string; capMicroUsd: number }): Promise<void> {
+    if (!input.budgetId.trim() || !input.tenantId.trim() || !validatePositiveInt(input.capMicroUsd)) throw new Error('INVALID_BUDGET_SPEC');
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('DELETE FROM agent_os_gov_reservations WHERE budget_id = ?').run(input.budgetId.trim());
-      this.db
-        .prepare(
-          `INSERT INTO agent_os_gov_budgets (budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd)
-           VALUES (?, ?, ?, 0, 0)
-           ON CONFLICT(budget_id) DO UPDATE SET
-             tenant_id = excluded.tenant_id,
-             cap_micro_usd = excluded.cap_micro_usd,
-             spent_micro_usd = 0,
-             reserved_micro_usd = 0`,
-        )
-        .run(input.budgetId.trim(), input.tenantId.trim(), input.capMicroUsd);
+      const result = this.db.prepare(
+        `INSERT INTO agent_os_gov_budgets (budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd)
+         VALUES (?, ?, ?, 0, 0)
+         ON CONFLICT(budget_id) DO UPDATE SET cap_micro_usd = excluded.cap_micro_usd
+         WHERE tenant_id = excluded.tenant_id AND spent_micro_usd + reserved_micro_usd <= excluded.cap_micro_usd`,
+      ).run(input.budgetId.trim(), input.tenantId.trim(), input.capMicroUsd);
+      if (!result.changes) throw new Error('BUDGET_OWNER_OR_COMMITMENT_CONFLICT');
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -862,6 +933,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
   }
 
   async setTenantResidencyPolicy(policy: TenantResidencyPolicy): Promise<void> {
+    validatePolicy(policy);
     this.db
       .prepare(
         `INSERT INTO agent_os_gov_residency_policies (tenant_id, allowed_regions, require_prompt_redaction_in_traces, allowed_collector_hosts)
@@ -892,10 +964,10 @@ export class SqliteGovernancePlane implements GovernancePlane {
     };
   }
 
-  async getBudgetSnapshot(budgetId: string): Promise<BudgetSnapshot | null> {
+  async getBudgetSnapshot(budgetId: string, tenantId: string): Promise<BudgetSnapshot | null> {
     const row = this.db
-      .prepare('SELECT budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd FROM agent_os_gov_budgets WHERE budget_id = ?')
-      .get(budgetId.trim());
+      .prepare('SELECT budget_id, tenant_id, cap_micro_usd, spent_micro_usd, reserved_micro_usd FROM agent_os_gov_budgets WHERE budget_id = ? AND tenant_id = ?')
+      .get(budgetId.trim(), tenantId.trim());
     if (!row) return null;
     const cap = Number(row.cap_micro_usd);
     const spent = Number(row.spent_micro_usd);
@@ -911,6 +983,8 @@ export class SqliteGovernancePlane implements GovernancePlane {
   }
 
   async reserveModelCall(input: ReserveModelCallInput): Promise<ReserveModelCallResult> {
+    input = { ...input };
+    if (!validReservation(input)) return { ok: false, status: 400, code: 'INVALID_INPUT', error: 'Invalid reservation.' };
     const promptRegion = normalizeRegion(input.promptRegion);
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -918,7 +992,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
         .prepare('SELECT allowed_regions FROM agent_os_gov_residency_policies WHERE tenant_id = ?')
         .get(input.tenantId.trim());
       const allowedRegions: string[] | null = polRow ? JSON.parse(String(polRow.allowed_regions)) : null;
-      if (allowedRegions && !allowedRegions.map(normalizeRegion).includes(promptRegion)) {
+      if (!allowedRegions || !allowedRegions.map(normalizeRegion).includes(promptRegion)) {
         this.db.exec('ROLLBACK');
         return {
           ok: false,
@@ -957,11 +1031,11 @@ export class SqliteGovernancePlane implements GovernancePlane {
       );
 
       const exRow = this.db
-        .prepare('SELECT status FROM agent_os_gov_reservations WHERE operation_id = ?')
-        .get(input.operationId.trim());
+        .prepare('SELECT status, tenant_id, budget_id FROM agent_os_gov_reservations WHERE operation_id = ? AND tenant_id = ?')
+        .get(input.operationId.trim(), input.tenantId.trim());
       if (exRow) {
         this.db.exec('ROLLBACK');
-        if (String(exRow.status) === 'unknown_outcome') {
+        if (exRow.tenant_id === input.tenantId.trim() && exRow.budget_id === input.budgetId.trim() && String(exRow.status) === 'unknown_outcome') {
           return { ok: false, status: 409, code: 'RECONCILIATION_REQUIRED', error: 'Unknown outcome requires reconciliation.' };
         }
         return { ok: false, status: 409, code: 'DUPLICATE_OPERATION_ID', error: 'Duplicate operationId.' };
@@ -978,7 +1052,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
       const cap = Number(bRow.cap_micro_usd);
       const spent = Number(bRow.spent_micro_usd);
       const reserved = Number(bRow.reserved_micro_usd);
-      if (spent + reserved + costMicroUsd > cap) {
+      if (costMicroUsd > cap - spent - reserved) {
         this.db.exec('ROLLBACK');
         return {
           ok: false,
@@ -1008,6 +1082,8 @@ export class SqliteGovernancePlane implements GovernancePlane {
           promptRegion,
           costMicroUsd,
         );
+      this.db.prepare(`INSERT INTO agent_os_gov_outbox (reservation_id,provider_region,input_rate,output_rate)
+        VALUES (?, ?, ?, ?)`).run(reservationId, priceRow.provider_region, priceRow.input_micro_usd_per_1k, priceRow.output_micro_usd_per_1k);
       this.db.exec('COMMIT');
       return {
         ok: true,
@@ -1023,16 +1099,34 @@ export class SqliteGovernancePlane implements GovernancePlane {
     }
   }
 
-  async settleReservation(input: {
+  async claimDispatch(input: DispatchClaim): Promise<boolean> {
+    if (!input.workerId.trim()) return false;
+    const result = this.db.prepare(
+      `UPDATE agent_os_gov_outbox AS o SET claimed_by = ?
+       WHERE o.claimed_by IS NULL AND o.reservation_id IN (
+         SELECT r.reservation_id FROM agent_os_gov_reservations r
+         JOIN agent_os_gov_residency_policies p ON p.tenant_id = r.tenant_id
+         JOIN agent_os_gov_model_pricing m ON m.model_id = r.model_id
+         WHERE r.tenant_id = ? AND r.budget_id = ? AND r.operation_id = ? AND r.status = 'reserved'
+           AND r.prompt_region IN (SELECT value FROM json_each(p.allowed_regions))
+           AND m.provider_region IN (SELECT value FROM json_each(p.allowed_regions))
+           AND o.provider_region = m.provider_region AND o.input_rate = m.input_micro_usd_per_1k
+           AND o.output_rate = m.output_micro_usd_per_1k)`,
+    ).run(input.workerId.trim(), input.tenantId.trim(), input.budgetId.trim(), input.operationId.trim());
+    return result.changes === 1;
+  }
+
+  async settleReservation(input: { tenantId: string;
     budgetId: string;
     operationId: string;
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    if (input.actualMicroUsd !== undefined && !validatePositiveInt(input.actualMicroUsd)) return invalidTransition();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const rRow = this.db
-        .prepare('SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ?')
-        .get(input.budgetId.trim(), input.operationId.trim());
+        .prepare('SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ? AND tenant_id = ?')
+        .get(input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim());
       if (!rRow) {
         this.db.exec('ROLLBACK');
         return { ok: false, status: 404, code: 'RESERVATION_NOT_FOUND', error: 'Reservation not found.' };
@@ -1050,9 +1144,9 @@ export class SqliteGovernancePlane implements GovernancePlane {
       const bRow = this.db
         .prepare('SELECT cap_micro_usd, spent_micro_usd, reserved_micro_usd FROM agent_os_gov_budgets WHERE budget_id = ?')
         .get(input.budgetId.trim())!;
-      const nextReserved = Math.max(0, Number(bRow.reserved_micro_usd) - reservedAmt);
+      const nextReserved = Number(bRow.reserved_micro_usd) - reservedAmt;
       const nextSpent = Number(bRow.spent_micro_usd) + settleAmt;
-      if (nextSpent + nextReserved > Number(bRow.cap_micro_usd)) {
+      if (nextReserved < 0 || nextSpent + nextReserved > Number(bRow.cap_micro_usd)) {
         this.db.exec('ROLLBACK');
         return { ok: false, status: 409, code: 'ACTUAL_EXCEEDS_CAP', error: 'Actual cost exceeds cap.' };
       }
@@ -1077,12 +1171,12 @@ export class SqliteGovernancePlane implements GovernancePlane {
     }
   }
 
-  async markUnknownOutcome(input: { budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult> {
+  async markUnknownOutcome(input: { tenantId: string; budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult> {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const rRow = this.db
-        .prepare('SELECT status FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ?')
-        .get(input.budgetId.trim(), input.operationId.trim());
+        .prepare('SELECT status FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ? AND tenant_id = ?')
+        .get(input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim());
       if (!rRow) {
         this.db.exec('ROLLBACK');
         return { ok: false, status: 404, code: 'RESERVATION_NOT_FOUND', error: 'Reservation not found.' };
@@ -1112,17 +1206,20 @@ export class SqliteGovernancePlane implements GovernancePlane {
     }
   }
 
-  async reconcileUnknownOutcome(input: {
+  async reconcileUnknownOutcome(input: { tenantId: string;
     budgetId: string;
     operationId: string;
     outcome: 'settled' | 'released';
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    if (!['settled', 'released'].includes(input.outcome) ||
+      (input.actualMicroUsd !== undefined && (!validatePositiveInt(input.actualMicroUsd)
+        || (input.outcome === 'released' && input.actualMicroUsd !== 0)))) return invalidTransition();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const rRow = this.db
-        .prepare('SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ?')
-        .get(input.budgetId.trim(), input.operationId.trim());
+        .prepare('SELECT status, reserved_micro_usd FROM agent_os_gov_reservations WHERE budget_id = ? AND operation_id = ? AND tenant_id = ?')
+        .get(input.budgetId.trim(), input.operationId.trim(), input.tenantId.trim());
       if (!rRow) {
         this.db.exec('ROLLBACK');
         return { ok: false, status: 404, code: 'RESERVATION_NOT_FOUND', error: 'Reservation not found.' };
@@ -1136,9 +1233,9 @@ export class SqliteGovernancePlane implements GovernancePlane {
       const bRow = this.db
         .prepare('SELECT cap_micro_usd, spent_micro_usd, reserved_micro_usd FROM agent_os_gov_budgets WHERE budget_id = ?')
         .get(input.budgetId.trim())!;
-      const nextReserved = Math.max(0, Number(bRow.reserved_micro_usd) - reservedAmt);
+      const nextReserved = Number(bRow.reserved_micro_usd) - reservedAmt;
       const nextSpent = Number(bRow.spent_micro_usd) + settleAmt;
-      if (nextSpent + nextReserved > Number(bRow.cap_micro_usd)) {
+      if (nextReserved < 0 || nextSpent + nextReserved > Number(bRow.cap_micro_usd)) {
         this.db.exec('ROLLBACK');
         return { ok: false, status: 409, code: 'ACTUAL_EXCEEDS_CAP', error: 'Reconciled settlement exceeds cap.' };
       }
@@ -1169,6 +1266,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
     signerId: string;
     workerId: string;
   }): Promise<ConsumeReceiptResult> {
+    requireReceiptKey(input);
     const digest = input.payloadDigest.trim().toLowerCase();
     const res = this.db
       .prepare(

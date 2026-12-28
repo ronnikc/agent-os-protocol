@@ -20,6 +20,8 @@ import { writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import {
+  computeRequestTermsDigest,
+  verifyDecisionReceipt,
   scanAndSanitizeUntrustedInput,
   type CapabilityRefusalRecord,
   type DecisionReceipt,
@@ -522,6 +524,27 @@ function sanitizeJsonValue(
 
 export class McpGovernanceProxy {
   private readonly bridge: AgentOsGovernanceBridge;
+
+  // Non-consuming preflight. The execution pipeline still authorizes the actual dispatch.
+  async verifyTypedApproval(tool: string, args: Record<string, unknown>, receipt: DecisionReceipt): Promise<boolean> {
+    const payload = receipt?.payload;
+    const at = Date.parse(payload?.decided_at ?? '');
+    const age = Date.now() - at;
+    if (payload?.decision !== 'approved' || payload.lobby_id !== this.bridge.lobbyId ||
+        payload.agent_id !== this.bridge.agentId || !Number.isFinite(age) || age < -30_000 || age > 300_000 ||
+        !this.bridge.trustedPublicKeys.length || !/^[a-f0-9]{64}$/i.test(receipt.payload_digest)) return false;
+    const digest = computeRequestTermsDigest({
+      title: `MCP tool ${tool}`,
+      category: this.classifyTool(tool, args) === 'payment' ? 'payment' : 'mcp_tool_call',
+      terms: { tool, arguments: args },
+    });
+    if (payload.terms_digest !== digest) return false;
+    const check = await verifyDecisionReceipt(receipt, {
+      trustedPublicKeys: this.bridge.trustedPublicKeys, requireTrustedSigner: true,
+    });
+    return check.valid;
+  }
+
   private readonly pipeline: ExecutionGovernancePipeline;
   private readonly upstream: McpUpstreamTransport;
   private readonly readOnlyTools: Set<string>;
@@ -669,10 +692,10 @@ export class McpGovernanceProxy {
     const { receipt, cleanArgs } = extractDecisionReceipt(params, rawArgs);
     const amountUsd = extractAmountUsd(cleanArgs);
     const classification = this.classifyTool(toolName, cleanArgs);
-    const inputSource =
-      typeof (params._meta as Record<string, unknown> | undefined)?.inputSource === 'string'
-        ? String((params._meta as Record<string, unknown>).inputSource)
-        : undefined;
+    const meta = params._meta as Record<string, unknown> | undefined;
+    const sources = [meta?.inputSource, meta?.input_source, cleanArgs.inputSource, cleanArgs.input_source];
+    const voice = sources.some(v => String(v ?? '').split(',').some(s => s.trim().toLowerCase() === 'voice'));
+    const inputSource = voice ? 'voice' : typeof meta?.inputSource === 'string' ? meta.inputSource : undefined;
 
     // 1. Mandate preflight
     const mandateCheck = this.checkMandate(toolName, amountUsd);

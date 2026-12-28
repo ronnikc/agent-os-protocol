@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::{compute_terms_digest, verify_decision_receipt_ed25519_with_trusted_keys};
@@ -327,6 +327,8 @@ pub struct GovernBudgetLedger {
     pub scope: String,
     cap_micros: i64,
     spent_micros: i64,
+    operation_holds: HashMap<String, (i64, &'static str)>,
+    held_micros: i64,
     reserved_micros: i64,
     revoked: bool,
     used_receipt_digests: HashSet<String>,
@@ -340,6 +342,8 @@ impl GovernBudgetLedger {
             scope: if scope == "handle" { "handle".to_string() } else { "shared".to_string() },
             cap_micros: cap,
             spent_micros: 0,
+            operation_holds: HashMap::new(),
+            held_micros: 0,
             reserved_micros: 0,
             revoked: false,
             used_receipt_digests: HashSet::new(),
@@ -354,12 +358,57 @@ impl GovernBudgetLedger {
         self.spent_micros as f64 / MICRO_USD_SCALE
     }
 
+    /// Operation holds and synchronous tool calls share a single in-memory cap.
+    pub fn reserve_operation(&mut self, id: &str, micros: i64) -> Result<(), &'static str> {
+        let id = id.trim();
+        if id.is_empty() || micros <= 0 {
+            return Err("INVALID_INPUT");
+        }
+        if self.revoked {
+            return Err("KILL_SWITCH_ACTIVE");
+        }
+        if let Some((_, state)) = self.operation_holds.get(id) {
+            return Err(if *state == "unknown" { "RECONCILIATION_REQUIRED" } else { "DUPLICATE_OPERATION_ID" });
+        }
+        if micros > self.cap_micros - self.committed_micros() {
+            return Err("budget_exceeded");
+        }
+        self.held_micros += micros;
+        self.operation_holds.insert(id.to_string(), (micros, "reserved"));
+        Ok(())
+    }
+
+    pub fn committed_micros(&self) -> i64 {
+        self.spent_micros + self.held_micros + self.reserved_micros
+    }
+
+    pub fn resolve_operation(&mut self, id: &str, action: &str) -> Result<(), &'static str> {
+        let (micros, state) = self.operation_holds.get_mut(id.trim()).ok_or("RESERVATION_NOT_FOUND")?;
+        match (*state, action) {
+            ("reserved", "mark_unknown") => *state = "unknown",
+            ("reserved", "settle") | ("unknown", "reconcile_settled") => {
+                self.held_micros -= *micros;
+                self.spent_micros += *micros;
+                *state = "settled";
+            }
+            ("unknown", "reconcile_released") => {
+                self.held_micros -= *micros;
+                *state = "released";
+            }
+            ("settled", _) => return Err("ALREADY_SETTLED"),
+            _ => return Err("INVALID_TRANSITION"),
+        }
+        Ok(())
+    }
+
     pub fn settle(&mut self, micros: i64) {
+        if micros < 0 || micros > self.reserved_micros { return; }
         self.reserved_micros = (self.reserved_micros - micros).max(0);
         self.spent_micros += micros;
     }
 
     pub fn rollback(&mut self, micros: i64) {
+        if micros < 0 || micros > self.reserved_micros { return; }
         self.reserved_micros = (self.reserved_micros - micros).max(0);
     }
 }
@@ -645,7 +694,7 @@ impl<F> GovernedTool<F> {
                     ));
                 }
             }
-            let committed_usd = (guard.spent_micros + guard.reserved_micros) as f64 / MICRO_USD_SCALE;
+            let committed_usd = (guard.spent_micros + guard.held_micros + guard.reserved_micros) as f64 / MICRO_USD_SCALE;
             let dec = evaluate_govern_policy(
                 &self.policy,
                 &GovernPolicyInvocation {
@@ -665,7 +714,7 @@ impl<F> GovernedTool<F> {
             let spend_micros = spend_to_micro_usd(opts.spend_usd).ok_or_else(|| {
                 make_decision(false, "INVALID_SPEND_AMOUNT", false, "Invalid spend amount.".to_string())
             })?;
-            if guard.spent_micros + guard.reserved_micros + spend_micros > guard.cap_micros {
+            if guard.spent_micros + guard.held_micros + guard.reserved_micros + spend_micros > guard.cap_micros {
                 return Err(make_decision(
                     false,
                     "SPEND_CAP_EXCEEDED",

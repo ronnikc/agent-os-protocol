@@ -85,20 +85,62 @@ export type TypedMcpCallResult<T = unknown> =
       policyDecision?: GovernPolicyDecision;
     };
 
-function normalizeToolsForHash(
-  tools: ReadonlyArray<{ name: string; inputSchema: Record<string, unknown> }>,
-): Array<{ name: string; inputSchema: Record<string, unknown> }> {
-  return [...tools]
-    .map((t) => ({ name: t.name, inputSchema: t.inputSchema }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+type McpSchemaEntry = Pick<PinnedMcpToolSchema, 'name' | 'classification' | 'inputSchema'>;
+
+export function computeMcpSchemaManifestDigest(tools: ReadonlyArray<McpSchemaEntry>): string {
+  const entries = tools.map(({ name, classification, inputSchema }) => ({ name, classification, inputSchema }))
+    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return createHash('sha256')
+    .update(`agent-os-pinned-mcp-schema-v1:${canonicalDeliveryJson(entries)}`, 'utf8')
+    .digest('hex');
 }
 
-export function computeMcpSchemaManifestDigest(
-  tools: ReadonlyArray<{ name: string; inputSchema: Record<string, unknown> }>,
-): string {
-  return createHash('sha256')
-    .update(`agent-os-pinned-mcp-schema-v1:${canonicalDeliveryJson(normalizeToolsForHash(tools))}`, 'utf8')
-    .digest('hex');
+function checkManifest(input: Pick<PinnedMcpSchemaManifest, 'tools' | 'serverName' | 'serverVersion'>): void {
+  const invalid = () => { throw new Error('MCP_SCHEMA_DRIFT_DETECTED: unsupported or ambiguous schema'); };
+  const names = new Set(['constructor', 'client', 'then', 'prototype']);
+  const safeName = /^[a-zA-Z][a-zA-Z0-9_.-]*$/;
+  if (!safeName.test(input.serverName) || !/^[a-zA-Z0-9_.+-]+$/.test(input.serverVersion) || !input.tools.length) invalid();
+  for (const tool of input.tools) {
+    const method = toCamel(tool.name);
+    const schema = tool.inputSchema;
+    if (!safeName.test(tool.name) || names.has(method) ||
+        !['readOnly', 'mutating', 'payment'].includes(tool.classification) ||
+        schema.type !== 'object' || schema.additionalProperties !== false || !Array.isArray(schema.required) ||
+        Object.keys(schema).some(k => !['type', 'properties', 'required', 'additionalProperties'].includes(k)) ||
+        schema.required.some(k => !Object.hasOwn(schema.properties, k))) invalid();
+    names.add(method);
+    for (const [key, spec] of Object.entries(schema.properties)) {
+      if (!safeName.test(key) || Object.hasOwn(Object.prototype, key) || key === 'prototype' ||
+          !['string', 'number', 'integer', 'boolean', 'array', 'object'].includes(spec.type) ||
+          Object.keys(spec).some(k => !['type', 'description', 'enum', 'minLength', 'maxLength', 'minimum', 'maximum'].includes(k)) ||
+          (spec.enum !== undefined && (!Array.isArray(spec.enum) || !spec.enum.length ||
+            spec.enum.some(v => !['string', 'number', 'boolean'].includes(typeof v)))) ||
+          [spec.minLength, spec.maxLength].some(x => x !== undefined &&
+            (spec.type !== 'string' || !Number.isSafeInteger(x) || x < 0)) ||
+          [spec.minimum, spec.maximum].some(x => x !== undefined &&
+            (!['integer', 'number'].includes(spec.type) || !Number.isFinite(x)))) invalid();
+    }
+  }
+}
+
+function snapshotManifest(input: PinnedMcpSchemaManifest): PinnedMcpSchemaManifest {
+  const manifest = structuredClone(input);
+  checkManifest(manifest);
+  if (manifest.schemaVersion !== PINNED_MCP_SCHEMA_VERSION ||
+      manifest.schemaSha256 !== computeMcpSchemaManifestDigest(manifest.tools)) {
+    throw new Error('MCP_SCHEMA_DRIFT_DETECTED: invalid schema pin');
+  }
+  return manifest;
+}
+
+function validJson(value: unknown, depth = 0): boolean {
+  if (depth > 48) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object') return false;
+  if (Array.isArray(value)) return Object.keys(value).length === value.length && value.every(v => validJson(v, depth + 1));
+  return Object.getPrototypeOf(value) === Object.prototype && Object.entries(value).every(([k, v]) =>
+    !['__proto__', 'constructor', 'prototype', '_decisionReceipt', '_meta'].includes(k) && validJson(v, depth + 1));
 }
 
 export function createPinnedMcpSchemaManifest(input: {
@@ -106,10 +148,9 @@ export function createPinnedMcpSchemaManifest(input: {
   serverVersion: string;
   tools: readonly PinnedMcpToolSchema[];
 }): PinnedMcpSchemaManifest {
-  const sortedTools = [...input.tools].sort((a, b) => a.name.localeCompare(b.name));
-  const schemaSha256 = computeMcpSchemaManifestDigest(
-    sortedTools.map((t) => ({ name: t.name, inputSchema: t.inputSchema as unknown as Record<string, unknown> })),
-  );
+  checkManifest(input);
+  const sortedTools = [...structuredClone(input.tools)].sort((a, b) => a.name.localeCompare(b.name));
+  const schemaSha256 = computeMcpSchemaManifestDigest(sortedTools);
   return {
     schemaVersion: PINNED_MCP_SCHEMA_VERSION,
     serverName: input.serverName.trim(),
@@ -123,21 +164,21 @@ export function validateTypedToolArgs(
   tool: PinnedMcpToolSchema,
   args: unknown,
 ): { ok: true; validated: Record<string, unknown> } | { ok: false; error: string } {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+  if (!validJson(args) || !args || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, error: `Tool "${tool.name}" arguments must be a JSON object.` };
   }
   const obj = args as Record<string, unknown>;
   const props = tool.inputSchema.properties;
 
   for (const reqKey of tool.inputSchema.required) {
-    if (!(reqKey in obj) || obj[reqKey] === undefined || obj[reqKey] === null) {
+    if (!Object.hasOwn(obj, reqKey) || obj[reqKey] === undefined || obj[reqKey] === null) {
       return { ok: false, error: `Tool "${tool.name}" missing required argument "${reqKey}".` };
     }
   }
 
   for (const [key, val] of Object.entries(obj)) {
     const spec = props[key];
-    if (!spec) {
+    if (!Object.hasOwn(props, key) || !spec) {
       return { ok: false, error: `Tool "${tool.name}" forbids unexpected property "${key}" (additionalProperties: false).` };
     }
     if (val === undefined) continue;
@@ -153,7 +194,7 @@ export function validateTypedToolArgs(
       if (typeof val !== 'number' || !Number.isFinite(val)) {
         return { ok: false, error: `Argument "${key}" must be a finite number.` };
       }
-      if (spec.type === 'integer' && !Number.isInteger(val)) {
+      if (spec.type === 'integer' && !Number.isSafeInteger(val)) {
         return { ok: false, error: `Argument "${key}" must be an integer.` };
       }
       if (spec.minimum !== undefined && val < spec.minimum) {
@@ -191,13 +232,7 @@ export function createGovernedTypedMcpClient(config: {
   policy: GovernPolicy;
   budgetLedger?: GovernBudgetLedger;
 }): GovernedTypedMcpClient {
-  const expectedDigest = computeMcpSchemaManifestDigest(
-    config.pinnedManifest.tools.map((t) => ({ name: t.name, inputSchema: t.inputSchema as unknown as Record<string, unknown> })),
-  );
-  if (config.pinnedManifest.schemaSha256 !== expectedDigest) {
-    throw new Error('MCP_SCHEMA_DRIFT_DETECTED: pinnedManifest.schemaSha256 does not match its declared tools.');
-  }
-
+  config = { ...config, pinnedManifest: snapshotManifest(config.pinnedManifest), policy: structuredClone(config.policy) };
   const toolMap = new Map<string, PinnedMcpToolSchema>(config.pinnedManifest.tools.map((t) => [t.name, t]));
   const ledger = config.budgetLedger ?? new GovernBudgetLedger({ maxSpendUsd: config.policy.maxSpendUsd ?? 0 });
   let rpcCounter = 0;
@@ -206,21 +241,22 @@ export function createGovernedTypedMcpClient(config: {
     { ok: true; liveSchemaSha256: string } | { ok: false; code: 'MCP_SCHEMA_DRIFT_DETECTED'; error: string }
   > {
     rpcCounter += 1;
-    const listRes: McpJsonRpcResponse | null = await config.proxy.handleRequest({
-      jsonrpc: '2.0',
-      id: `schema-check-${rpcCounter}`,
-      method: 'tools/list',
-      params: {},
-    });
-    const toolsList = (listRes?.result as { tools?: Array<{ name: string; inputSchema: Record<string, unknown> }> } | undefined)?.tools;
-    if (!Array.isArray(toolsList)) {
-      return {
-        ok: false,
-        code: 'MCP_SCHEMA_DRIFT_DETECTED',
-        error: 'Upstream MCP server did not return a valid tools/list response.',
-      };
+    const id = `schema-check-${rpcCounter}`;
+    let liveDigest: string;
+    try {
+      const response: McpJsonRpcResponse | null = await config.proxy.handleRequest({
+        jsonrpc: '2.0', id, method: 'tools/list', params: {},
+      });
+      const result = response?.result as { tools?: McpSchemaEntry[]; nextCursor?: string } | undefined;
+      if (!response || response.error || response.id !== id || !Array.isArray(result?.tools) || result.nextCursor) {
+        throw new Error('Incomplete tools/list');
+      }
+      liveDigest = computeMcpSchemaManifestDigest(result.tools.map(t => ({
+        name: t.name, inputSchema: t.inputSchema, classification: t.classification ?? toolMap.get(t.name)!.classification,
+      })));
+    } catch {
+      return { ok: false, code: 'MCP_SCHEMA_DRIFT_DETECTED', error: 'Cannot verify complete tools/list.' };
     }
-    const liveDigest = computeMcpSchemaManifestDigest(toolsList);
     if (liveDigest !== config.pinnedManifest.schemaSha256) {
       return {
         ok: false,
@@ -232,7 +268,7 @@ export function createGovernedTypedMcpClient(config: {
   }
 
   return {
-    pinnedManifest: config.pinnedManifest,
+    get pinnedManifest() { return structuredClone(config.pinnedManifest); },
     verifySchemaParity,
 
     async callTool<T = unknown>(
@@ -240,6 +276,12 @@ export function createGovernedTypedMcpClient(config: {
       args: Record<string, unknown>,
       opts: TypedMcpCallOptions = {},
     ): Promise<TypedMcpCallResult<T>> {
+      try {
+        args = structuredClone(args);
+        opts = structuredClone(opts);
+      } catch {
+        return { ok: false, tool: toolName, code: 'MCP_TYPED_INPUT_INVALID', error: 'Invalid tool invocation.' };
+      }
       const schemaCheck = await verifySchemaParity();
       if (!schemaCheck.ok) {
         return { ok: false, tool: toolName, code: schemaCheck.code, error: schemaCheck.error };
@@ -260,19 +302,34 @@ export function createGovernedTypedMcpClient(config: {
         return { ok: false, tool: toolName, code: 'MCP_TYPED_INPUT_INVALID', error: validation.error };
       }
 
-      const spendUsd = opts.spendUsd ?? 0;
-      const isMutatingOrPay = toolSchema.classification !== 'readOnly';
+      const resource = `mcp://${config.pinnedManifest.serverName}/${toolName}`;
+      const classification = config.proxy.classifyTool(toolName, validation.validated);
+      if (classification !== toolSchema.classification || (opts.resource !== undefined && opts.resource !== resource)) {
+        return { ok: false, tool: toolName, code: 'MCP_SCHEMA_DRIFT_DETECTED', error: 'Tool authority or resource mismatch.' };
+      }
+      const amounts = ['amountUsd', 'amount_usd', 'maxSpendUsd', 'costUsd']
+        .filter(k => Object.hasOwn(args, k)).map(k => args[k]);
+      const amount = amounts[0];
+      if ((classification === 'payment' || amounts.length) &&
+          (amounts.length !== 1 || typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 ||
+           (opts.spendUsd !== undefined && opts.spendUsd !== amount))) {
+        return { ok: false, tool: toolName, code: 'INVALID_SPEND_AMOUNT', error: 'Missing or inconsistent payment amount.' };
+      }
+      const spendUsd = typeof amount === 'number' ? amount : opts.spendUsd ?? 0;
+      const receipt = opts.decisionReceipt;
+      const approved = !!receipt && await config.proxy.verifyTypedApproval(toolName, validation.validated, receipt).catch(() => false);
+      if (!approved && (receipt || classification !== 'readOnly')) {
+        return { ok: false, tool: toolName, code: 'APPROVAL_REQUIRED', error: 'A current approval for this exact action is required.' };
+      }
       const policyDecision = evaluateGovernPolicy(config.policy, {
         tool: toolName,
-        resource: opts.resource ?? `mcp://${config.pinnedManifest.serverName}/${toolName}`,
+        resource,
         spendUsd,
-        cumulativeSpendUsd: ledger.getSpentUsd(),
+        cumulativeSpendUsd: ledger.getCommittedAndReservedUsd(),
         killSwitchActive: Boolean(opts.killSwitchActive || ledger.isRevoked()),
-        // Never allow client-supplied booleans to bypass receipt check: if approval is required,
-        // the downstream McpGovernanceProxy cryptographically verifies the real DecisionReceipt!
-        hasVerifiedReceipt: Boolean(opts.decisionReceipt && isMutatingOrPay),
-        receiptApproved: opts.decisionReceipt?.payload?.decision === 'approved',
-        receiptTermsDigestMatches: Boolean(opts.decisionReceipt),
+        hasVerifiedReceipt: approved,
+        receiptApproved: approved,
+        receiptTermsDigestMatches: approved,
       });
 
       if (!policyDecision.allowed) {
@@ -301,9 +358,10 @@ export function createGovernedTypedMcpClient(config: {
 
       try {
         rpcCounter += 1;
+        const id = `typed-call-${rpcCounter}`;
         const rpcRes = await config.proxy.handleRequest({
           jsonrpc: '2.0',
-          id: `typed-call-${rpcCounter}`,
+          id,
           method: 'tools/call',
           params: {
             name: toolName,
@@ -312,8 +370,9 @@ export function createGovernedTypedMcpClient(config: {
           },
         });
 
-        if (!rpcRes || rpcRes.error) {
-          ledger.rollback(reservation.reservationMicros);
+        // An upstream error or lost response does not prove absence of side effects.
+        if (!rpcRes || rpcRes.id !== id || rpcRes.error || !rpcRes.result ||
+            (rpcRes.result as { isError?: boolean }).isError) {
           const errData = (rpcRes?.error?.data ?? {}) as { code?: string };
           return {
             ok: false,
@@ -333,7 +392,7 @@ export function createGovernedTypedMcpClient(config: {
           policyDecision,
         };
       } catch (err) {
-        ledger.rollback(reservation.reservationMicros);
+        // Keep unknown spend reserved until the operator reconciles it.
         return {
           ok: false,
           tool: toolName,
@@ -383,6 +442,7 @@ function toCamel(name: string): string {
  * Deterministically generates a strictly typed TypeScript wrapper module pinned to `manifest.schemaSha256`.
  */
 export function generateTypedMcpClientSource(manifest: PinnedMcpSchemaManifest): string {
+  manifest = snapshotManifest(manifest);
   const lines: string[] = [
     '// SPDX-License-Identifier: Apache-2.0',
     `// Generated from pinned MCP schema "${manifest.serverName}@${manifest.serverVersion}"`,
@@ -400,7 +460,7 @@ export function generateTypedMcpClientSource(manifest: PinnedMcpSchemaManifest):
     lines.push(`export interface ${ifaceName} {`);
     for (const [propName, spec] of Object.entries(tool.inputSchema.properties)) {
       const opt = tool.inputSchema.required.includes(propName) ? '' : '?';
-      lines.push(`  ${propName}${opt}: ${toTsType(spec)};`);
+      lines.push(`  ${JSON.stringify(propName)}${opt}: ${toTsType(spec)};`);
     }
     lines.push('}', '');
   }
@@ -408,7 +468,7 @@ export function generateTypedMcpClientSource(manifest: PinnedMcpSchemaManifest):
   const className = `${toPascal(manifest.serverName)}TypedMcpClient`;
   lines.push(`export class ${className} {`);
   lines.push('  constructor(private readonly client: GovernedTypedMcpClient) {');
-  lines.push('    if (client.pinnedManifest.schemaSha256 !== PINNED_SCHEMA_SHA256) {');
+  lines.push('    if (client.pinnedManifest.serverName !== PINNED_MCP_SERVER || client.pinnedManifest.schemaSha256 !== PINNED_SCHEMA_SHA256) {');
   lines.push('      throw new Error("MCP_SCHEMA_DRIFT_DETECTED: Generated client digest mismatch.");');
   lines.push('    }');
   lines.push('  }');

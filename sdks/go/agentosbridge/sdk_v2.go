@@ -337,11 +337,8 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 					appendUniqueString(&reasons, "DELIVERY_SIGNER_UNTRUSTED")
 					errs = append(errs, "Signer public key is not pinned.")
 				} else {
-					idStr, _ := signer["id"].(string)
-					if idStr != "" {
-						trustedSignerID = idStr
-					} else {
-						trustedSignerID = signerHex[:16]
+					if integrity == "verified" {
+						trustedSignerID = signerHex
 					}
 				}
 			}
@@ -390,6 +387,13 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 		reqSet[rc] = true
 	}
 
+	actors, _ := record["actors"].(map[string]any)
+	evidenceOK := len(reqSet) > 0 && len(reqSet) == len(requiredChecks)
+	for _, role := range []string{"worker", "reviewer"} {
+		actor, _ := actors[role].(map[string]any)
+		id, _ := actor["agent_id"].(string)
+		evidenceOK = evidenceOK && strings.TrimSpace(id) != ""
+	}
 	withheldRequired := 0
 	if rm, ok := doc["redaction_manifest"].(map[string]any); ok {
 		if rawOm, ok := rm["omissions"].([]any); ok {
@@ -524,7 +528,50 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 	// 4. REPRODUCTION
 	reproduction := "not_reproducible"
 	inputDigest, _ := agreement["input_digest"].(string)
-	if sdkV2Hex64Re.MatchString(inputDigest) && sdkV2Hex64Re.MatchString(testedTree) && len(authPassing) > 0 && withheldRequired == 0 {
+	spec, _ := doc["reproduction_spec"].(map[string]any)
+	artifacts, _ := spec["artifact_digests"].(map[string]any)
+	instructions, _ := spec["instructions"].(string)
+	listed, hasList := spec["reproducible_checks"].([]any)
+	ids := make(map[string]bool)
+	for _, raw := range listed {
+		id, _ := raw.(string)
+		ids[id] = true
+	}
+	bound := hasList && len(listed) == len(authPassing) && strings.TrimSpace(instructions) != "" &&
+		spec["input_digest"] == inputDigest && artifacts["tested_tree_sha256"] == testedTree &&
+		artifacts["reviewed_selection_digest"] == reviewedSel
+	seen := make(map[string]bool)
+	hits := make(map[string]int)
+	rawChecks, _ := record["checks"].([]any)
+	for _, raw := range rawChecks {
+		check, _ := raw.(map[string]any)
+		id, _ := check["check_id"].(string)
+		name, _ := check["name"].(string)
+		evidenceOK = evidenceOK && id != "" && !seen[id]
+		seen[id] = true
+		hits[id]++
+		if name != id {
+			hits[name]++
+		}
+	}
+	for req := range reqSet {
+		evidenceOK = evidenceOK && hits[req] <= 1
+	}
+	for _, check := range authPassing {
+		id, _ := check["check_id"].(string)
+		attempt, _ := check["attempt_id"].(string)
+		digest, _ := check["evidence_digest"].(string)
+		evidenceOK = evidenceOK && attempt != "" && attempt == actors["attempt_id"] && sdkV2Hex64Re.MatchString(digest)
+		bound = bound && ids[id]
+	}
+	if !evidenceOK {
+		coverage = "invalid"
+		appendUniqueString(&reasons, "DELIVERY_INVALID_EVIDENCE")
+	}
+	if !bound || !sdkV2Hex64Re.MatchString(inputDigest) || !sdkV2Hex64Re.MatchString(testedTree) {
+		appendUniqueString(&reasons, "DELIVERY_REPRODUCTION_SPEC_INVALID")
+	}
+	if bound && sdkV2Hex64Re.MatchString(inputDigest) && sdkV2Hex64Re.MatchString(testedTree) && len(authPassing) > 0 && withheldRequired == 0 {
 		reproduction = "reproducible"
 		supplied := strings.TrimSpace(opts.ReproducedArtifactSha256)
 		if supplied != "" {
