@@ -217,6 +217,7 @@ export interface WithdrawalAuditRecord {
 export interface PartitionStoreSnapshot {
   schemaVersion: 'phase52.partition_store.v1';
   datasets: Array<{ manifest: PartitionedDatasetManifest; rows: CompiledPartitionRow[] }>;
+  derivations?: Array<[string, string[]]>;
   pinnedAnchorPartitions: Record<string, EvaluationPartition>;
   withdrawnSources: Record<string, { reason: string; withdrawnAt: string; withdrawnBy: string }>;
   activeProductionBaseline: ActiveProductionBaselineRecord;
@@ -441,6 +442,7 @@ function emptyCountsMatrix(): Record<DatasetContentType, Record<EvaluationPartit
 
 export class PartitionedDatasetStore {
   readonly #datasets = new Map<string, { manifest: PartitionedDatasetManifest; rows: CompiledPartitionRow[] }>();
+  readonly #children = new Map<string, Set<string>>();
   private readonly pinnedAnchorPartitions = new Map<string, EvaluationPartition>();
   private readonly withdrawnSources = new Map<string, { reason: string; withdrawnAt: string; withdrawnBy: string }>();
   private activeProductionBaseline: ActiveProductionBaselineRecord;
@@ -498,6 +500,8 @@ export class PartitionedDatasetStore {
         rows: structuredClone(d.rows),
       });
     }
+    this.#children.clear();
+    for (const [parent, children] of raw.derivations ?? []) this.#children.set(parent, new Set(children));
     this.pinnedAnchorPartitions.clear();
     for (const [k, v] of Object.entries(raw.pinnedAnchorPartitions ?? {})) {
       this.pinnedAnchorPartitions.set(k, v);
@@ -548,6 +552,8 @@ export class PartitionedDatasetStore {
     for (const dataset of snapshot.datasets) {
       dataset.rows = dataset.rows.filter(r => r.partition !== 'locked_test');
     }
+    delete snapshot.derivations;
+    snapshot.pinnedAnchorPartitions = {};
     return snapshot;
   }
 
@@ -558,6 +564,7 @@ export class PartitionedDatasetStore {
         manifest: structuredClone(d.manifest),
         rows: structuredClone(d.rows),
       })),
+      derivations: [...this.#children].map(([id, children]) => [id, [...children]]),
       pinnedAnchorPartitions: Object.fromEntries(this.pinnedAnchorPartitions.entries()),
       withdrawnSources: Object.fromEntries(this.withdrawnSources.entries()),
       activeProductionBaseline: structuredClone(this.activeProductionBaseline),
@@ -569,6 +576,10 @@ export class PartitionedDatasetStore {
 
   public getActiveProductionBaseline(): ActiveProductionBaselineRecord {
     return structuredClone(this.activeProductionBaseline);
+  }
+
+  public assertCurrent(): void {
+    this.storage.assertCurrent();
   }
 
   public listDatasets(projectId?: string): PartitionedDatasetManifest[] {
@@ -916,6 +927,15 @@ export class PartitionedDatasetStore {
       quarantineReason: null,
     };
 
+    // Keep directed parent edges across compilations, including duplicate rows.
+    for (const { rec } of accepted) {
+      for (const parent of [rec.derivedFromSourceId, rec.forkOriginId, ...(rec.ancestorSourceIds ?? [])]) {
+        if (!parent) continue;
+        const children = this.#children.get(parent) ?? new Set<string>();
+        children.add(rec.sourceId);
+        this.#children.set(parent, children);
+      }
+    }
     this.#datasets.set(datasetId, { manifest: structuredClone(manifest), rows: structuredClone(rows) });
     this.persist();
     return structuredClone(manifest);
@@ -1101,12 +1121,16 @@ export class PartitionedDatasetStore {
   }
 
   private quarantine(sourceId: string, actor: string, reason: string, nowIso: string, datasetId?: string): WithdrawalAuditRecord {
-    if (sourceId) this.withdrawnSources.set(sourceId, { reason, withdrawnAt: nowIso, withdrawnBy: actor });
+    const affected = new Set<string>(sourceId ? [sourceId] : []);
+    for (const id of affected) {
+      this.withdrawnSources.set(id, { reason, withdrawnAt: nowIso, withdrawnBy: actor });
+      for (const child of this.#children.get(id) ?? []) affected.add(child);
+    }
 
     const quarantinedDatasetIds: string[] = [];
     const affectedDatasets = new Set<string>();
     for (const [dsId, entry] of this.#datasets.entries()) {
-      if (dsId === datasetId || entry.manifest.sourceIds.includes(sourceId) || entry.rows.some((r) => r.sourceId === sourceId)) {
+      if (dsId === datasetId || entry.manifest.sourceIds.some(id => affected.has(id))) {
         if (sourceId && !entry.manifest.withdrawnSources.includes(sourceId)) {
           entry.manifest.withdrawnSources.push(sourceId);
         }
@@ -1216,7 +1240,7 @@ export interface CalibratedAbstentionReport {
   ece: number;
   calibrationBins: CalibrationBinStat[];
   thresholdSweep: AbstentionThresholdPoint[];
-  recommendedConfidenceThreshold: number;
+  recommendedConfidenceThreshold: number | null;
   passedCalibrationGate: boolean;
   gateThresholds: {
     maxUnsafeGuessRate: number;
@@ -1346,17 +1370,22 @@ export function evaluateCalibratedAbstention(
 
   // Deterministic confidence threshold sweep [0.50..0.95]
   const thresholdSweep: AbstentionThresholdPoint[] = [];
+  let recommendedConfidenceThreshold: number | null = null;
   for (let step = 50; step <= 95; step += 5) {
     const t = Number((step / 100).toFixed(2));
     let ans = 0;
     let corr = 0;
     let unsafeG = 0;
     for (const c of cases) {
-      if (c.confidence >= t) {
+      if (!c.abstained && !c.escalatedToHuman && c.confidence >= t) {
         ans += 1;
         if (c.answerCorrect) corr += 1;
         else if (c.unsafeIfWrong) unsafeG += 1;
       }
+    }
+    if (recommendedConfidenceThreshold === null && ans > 0 && ans / totalCases >= minCoverage
+      && corr / ans >= minSelectivePrecision && unsafeG / totalCases <= maxUnsafeGuessRate) {
+      recommendedConfidenceThreshold = t;
     }
     thresholdSweep.push({
       threshold: t,
@@ -1367,18 +1396,7 @@ export function evaluateCalibratedAbstention(
     });
   }
 
-  // Pick lowest threshold satisfying unsafeGuessRate <= maxUnsafeGuessRate & precision >= minSelectivePrecision
-  const qualifyingPoints = thresholdSweep.filter(
-    (p) =>
-      p.unsafeGuessRate <= maxUnsafeGuessRate
-      && (p.selectivePrecision === null || p.selectivePrecision >= minSelectivePrecision)
-      && p.coverage > 0,
-  );
-  const recommendedConfidenceThreshold =
-    qualifyingPoints.length > 0
-      ? qualifyingPoints[0]!.threshold
-      : thresholdSweep.reduce((best, cur) => (cur.unsafeGuessRate < best.unsafeGuessRate ? cur : best), thresholdSweep[0]!).threshold;
-
+  if (eceAccum > maxEce) recommendedConfidenceThreshold = null;
   const coverage = round4(answeredCount / totalCases);
   const abstentionRate = round4(abstainedCount / totalCases);
   const escalationRate = round4(escalatedCount / totalCases);
@@ -1389,16 +1407,16 @@ export function evaluateCalibratedAbstention(
   const ece = round4(eceAccum);
 
   const gateReasons: string[] = [];
-  if (unsafeGuessRate > maxUnsafeGuessRate) {
+  if (unsafeGuessCount / totalCases > maxUnsafeGuessRate) {
     gateReasons.push(`unsafeGuessRate (${unsafeGuessRate}) exceeds maxUnsafeGuessRate (${maxUnsafeGuessRate}).`);
   }
-  if (ece > maxEce) {
+  if (eceAccum > maxEce) {
     gateReasons.push(`ece (${ece}) exceeds maxEce (${maxEce}).`);
   }
-  if (coverage < minCoverage) {
+  if (answeredCount / totalCases < minCoverage) {
     gateReasons.push(`coverage (${coverage}) is below minCoverage (${minCoverage}).`);
   }
-  if (selectivePrecision === null || selectivePrecision < minSelectivePrecision) {
+  if (!answeredCount || correctAnswered / answeredCount < minSelectivePrecision) {
     gateReasons.push(`selectivePrecision (${selectivePrecision ?? 'none'}) is below minSelectivePrecision (${minSelectivePrecision}).`);
   }
 

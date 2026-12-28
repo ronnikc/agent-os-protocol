@@ -265,6 +265,7 @@ async function main(): Promise<void> {
     assert.ok(bench.corpusBytes >= 12 * 4096);
     for (const key of ['no_cache_baseline', 'ram_kv_cache', 'disk_cache_offload'] as const) {
       const m = bench.strategies[key];
+      assert.equal(m.firstAnswer, 'agent-os-context-block-11');
       assert.ok(m.coldTtfaMs >= 0 && Number.isFinite(m.coldTtfaMs));
       assert.ok(m.warmTtfaMs >= 0 && Number.isFinite(m.warmTtfaMs));
       assert.ok(m.peakSystemRamBytes > 0);

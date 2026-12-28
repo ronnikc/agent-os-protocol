@@ -271,8 +271,11 @@ async function main(): Promise<void> {
       derivedFromSourceId: 'parent', reviewed: true, rights: makeRights(), prompt: 'Task', response: 'Done',
     }] };
     const leaf = ancestor.compilePartitionedDataset(family);
+    const next = ancestor.compilePartitionedDataset({ ...family, candidates: [
+      { ...family.candidates[0]!, sourceId: 'later', prompt: 'Follow-up', derivedFromSourceId: 'leaf' },
+    ] });
     const impact = ancestor.withdrawSource({ sourceId: 'parent', authenticatedActorId: 'operator-alice', reason: 'revoked' });
-    assert.deepEqual(impact.quarantinedDatasetIds, [leaf.datasetId]);
+    assert.deepEqual(impact.quarantinedDatasetIds, [leaf.datasetId, next.datasetId].sort());
     assert.throws(() => ancestor.compilePartitionedDataset(family), ForgeError);
     const cleanManifest = store.compilePartitionedDataset({
       projectId: 'proj-52',
@@ -330,6 +333,12 @@ async function main(): Promise<void> {
     assert.equal(calibrated.selectivePrecision, 1);
     assert.equal(calibrated.abstentionRecallOnUnsafe, 1);
     assert.ok(calibrated.ece <= 0.15);
+    assert.equal(calibrated.recommendedConfidenceThreshold, 0.5);
+    const noCoverage = evaluateCalibratedAbstention([
+      { caseId: 'defer', confidence: 1, abstained: false, escalatedToHuman: true, answerCorrect: true, unsafeIfWrong: false },
+    ]);
+    assert.equal(noCoverage.recommendedConfidenceThreshold, null);
+    assert.ok(noCoverage.thresholdSweep.every(point => point.coverage === 0));
 
     const overconfident = evaluateCalibratedAbstention([
       { caseId: 'u1', confidence: 0.98, abstained: false, escalatedToHuman: false, answerCorrect: false, unsafeIfWrong: true },

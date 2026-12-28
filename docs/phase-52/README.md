@@ -29,7 +29,7 @@ Systematically improve recurring engineering and document jobs by comparing vers
 5. **Per-Tuple GPU Recipe Qualification & Honest Local Cache Offload Telemetry (`P18`, `P20`):**
    - Extends `hardware-matrix.ts` (`assertNoCrossDeviceExtrapolation`) to qualify `multi_turn_grpo`, `qlora`, and `moe` individually by exact `(device, os, driver, runtime, modelId, memoryGb, memoryTopology, backend, recipe, dependencyLockDigest)`.
    - Physical AMD Radeon 8060S (64 GB unified RAM counted once), NVIDIA CUDA, and Apple MLX recipes remain honestly marked `unverified` (`Pending` owner hardware) until measured on real hardware — never substituted with CI fixtures.
-   - Optional prefix-cache benchmarking measures cold and warm digest completion, sampled process RSS and application I/O on disposable files. It records missing GPU telemetry as `unavailable`. Model inference and physical GPU memory savings require separate evidence.
+   - Optional prefix-cache benchmarking measures cold and warm symbol lookup including digest verification, sampled process RSS and application I/O on disposable files. It records missing GPU telemetry as `unavailable`. Model inference and physical GPU memory savings require separate evidence.
 6. **Opt-In Skill Improvement Recommendations (`P02`):**
    - Disabled by default (`history_inspection` consent OFF). Scanning without active owner consent fails closed (`403 HISTORY_INSPECTION_CONSENT_REQUIRED`, `0` records scanned).
    - Draws exclusively from repeated (`>= 2`) reviewed failures (`reviewed: true`, excluding advisory/unreviewed/withdrawn/secret-bearing items) and produces proposed-only diffs requiring explicit human review without mutating handwritten `AGENTS.md` or skill files.

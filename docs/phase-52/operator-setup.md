@@ -32,7 +32,7 @@
 ## 4. Per-Tuple GPU Recipe Qualification & Local Cache Offload Benchmark
 - GPU training recipes (`multi_turn_grpo`, `qlora`, `moe`) are qualified individually by exact `(device, os, driver, runtime, modelId, memoryGb, memoryTopology, backend, recipe, dependencyLockDigest)` with zero cross-device or cross-recipe extrapolation.
 - Physical AMD Radeon 8060S (Ryzen AI Max+ 392, 64 GB unified RAM counted once), NVIDIA CUDA, and Apple MLX rows stay honestly `unverified` until measured on real physical hardware with step, checkpoint-reload, and OOM-recovery evidence.
-- The disposable prefix-cache benchmark checks cold and warm digest agreement and reports elapsed time through completion, sampled process RSS and application I/O bytes. GPU measurements require a live sensor. This does not measure LLM inference, physical disk traffic or model KV memory. The native CPU fit checks JSON reload and held-out performance only. Physical OOM recovery remains untested.
+- The disposable prefix-cache benchmark checks cold and warm symbol lookup and digest agreement and reports elapsed time through completion, sampled process RSS and application I/O bytes. GPU measurements require a live sensor. This does not measure LLM inference, physical disk traffic or model KV memory. The native CPU fit checks JSON reload and held-out performance only. Physical OOM recovery remains untested.
 
 ## 5. Opt-In Skill Improvement Recommendations (`P02`)
 - Requires explicit revocable `history_inspection` consent (`403 HISTORY_INSPECTION_CONSENT_REQUIRED` when OFF).

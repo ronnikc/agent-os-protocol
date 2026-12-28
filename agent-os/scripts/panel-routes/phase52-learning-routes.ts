@@ -26,9 +26,8 @@ import {
   LOCKED_TEST_PARTITION_FORBIDDEN_CODE,
   PartitionedDatasetStore,
   SkillRecommendationStore,
-  assertNoClientEvalScores,
+  parseHarnessComparison,
   sha256Hex,
-  type HarnessPolicySpec,
   type PartitionCandidateRecord,
   ProjectForgeController,
   workspacesEqual,
@@ -142,6 +141,7 @@ function resolveSelection(projects: Phase52Projects | undefined, workspace: stri
 }
 
 function reconcile(st: WorkspacePhase52State, projects: Phase52Projects | undefined, workspace: string, actor: string) {
+  st.partitions.assertCurrent();
   for (const manifest of st.partitions.listDatasets()) {
     const auth = manifest.authority;
     if (manifest.status !== 'active') continue;
@@ -165,50 +165,21 @@ function reconcile(st: WorkspacePhase52State, projects: Phase52Projects | undefi
       st.optimizer.quarantineByLineage({ datasetId, authenticatedActorId: actor, reason });
     }
   }
+  // Missing evidence after restart is never a usable project authorization.
+  const available = new Set(st.partitions.listDatasets().filter(d => d.status === 'active').map(d => d.datasetId));
+  for (const policy of st.optimizer.listVersions()) {
+    for (const datasetId of policy.spec.derivedFromDatasetIds ?? []) {
+      if (!available.has(datasetId)) st.optimizer.quarantineByLineage({
+        datasetId, authenticatedActorId: actor, reason: 'Project benchmark no longer available',
+      });
+    }
+  }
   st.skills.reconcileReviews(st.optimizer.reviewedFailureIds());
 }
 
 export function refreshPhase52ProjectAccess(stateDir: string, workspace: string, projects: Phase52Projects) {
   if (!existsSync(workspace) || !existsSync(join(stateDir, sha256Hex(realpathSync(workspace)), 'partitions.json'))) return;
   reconcile(getWorkspacePhase52State(stateDir, workspace), projects, workspace, 'desktop-operator');
-}
-
-function parseCandidateSpec(raw: unknown): HarnessPolicySpec {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'candidateSpec object is required.', 400);
-  }
-  const obj = raw as Record<string, unknown>;
-  const routingRaw = obj.routingPolicy;
-  if (!routingRaw || typeof routingRaw !== 'object' || Array.isArray(routingRaw)) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'candidateSpec.routingPolicy object is required.', 400);
-  }
-  const rp = routingRaw as Record<string, unknown>;
-  const threshold = Number(rp.escalationConfidenceThreshold ?? 0.8);
-  const maxCost = Number(rp.maxCostPerTaskUsd ?? 0.05);
-  if (!Number.isFinite(threshold) || threshold < 0.5 || threshold > 0.99) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'escalationConfidenceThreshold must be in [0.5, 0.99].', 400);
-  }
-  if (!Number.isFinite(maxCost) || maxCost < 0 || maxCost > 100) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'maxCostPerTaskUsd must be a finite non-negative number.', 400);
-  }
-  return {
-    label: String(obj.label ?? '').trim(),
-    promptTemplate: String(obj.promptTemplate ?? '').trim(),
-    skillBundleRef: String(obj.skillBundleRef ?? '').trim(),
-    routingPolicy: {
-      primaryProfile: String(rp.primaryProfile ?? 'local-specialist-default').trim(),
-      fallbackProfile: String(rp.fallbackProfile ?? 'operator-approved-secondary').trim(),
-      escalationConfidenceThreshold: threshold,
-      maxCostPerTaskUsd: maxCost,
-      localOnlyPreferred: rp.localOnlyPreferred === true,
-    },
-    ...(Array.isArray(obj.derivedFromDatasetIds)
-      ? { derivedFromDatasetIds: obj.derivedFromDatasetIds.map(String).filter(Boolean) }
-      : {}),
-    ...(Array.isArray(obj.derivedFromSourceIds)
-      ? { derivedFromSourceIds: obj.derivedFromSourceIds.map(String).filter(Boolean) }
-      : {}),
-  };
 }
 
 export async function handlePhase52LearningRoutes(
@@ -236,12 +207,19 @@ export async function handlePhase52LearningRoutes(
   }
 
   const st = getWorkspacePhase52State(deps.stateDir, deps.workspaceDir);
+  const originalWorkspace = realpathSync(deps.workspaceDir);
   const refresh = () => {
     deps.assertWorkspace();
+    if (!workspacesEqual(originalWorkspace, realpathSync(deps.workspaceDir))) {
+      throw new ForgeError('FORGE_STATE_CONFLICT', 'Workspace directory changed.', 409);
+    }
     reconcile(st, deps.projects, deps.workspaceDir, actorId);
   };
   const read = async () => {
     const body = await deps.readBody();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'A JSON object is required.', 400);
+    }
     refresh();
     return body;
   };
@@ -308,7 +286,7 @@ export async function handlePhase52LearningRoutes(
 
   if (path === '/api/forge/phase52/sources/withdraw' && method === 'POST') {
     const body = await read();
-    const sourceId = String(body.sourceId ?? '').trim();
+    const sourceId = typeof body.sourceId === 'string' ? body.sourceId.trim() : '';
     if (!st.partitions.listDatasets().some(d => d.sourceIds.includes(sourceId))) {
       throw new ForgeError('FORGE_INVALID_REQUEST', 'Select an existing partition source.', 400);
     }
@@ -340,15 +318,8 @@ export async function handlePhase52LearningRoutes(
 
   if (path === '/api/forge/phase52/optimizer/evaluate' && method === 'POST') {
     const body = await read();
-    assertNoClientEvalScores(body);
-    if (body.candidateSpec && typeof body.candidateSpec === 'object' && !Array.isArray(body.candidateSpec)) {
-      assertNoClientEvalScores(body.candidateSpec as Record<string, unknown>);
-    }
-    const candidateSpec = parseCandidateSpec(body.candidateSpec);
+    const candidateSpec = parseHarnessComparison(body, true);
     const ids = candidateSpec.derivedFromDatasetIds ?? [];
-    if (ids.length > 1 || candidateSpec.derivedFromSourceIds !== undefined) {
-      throw new ForgeError('FORGE_INVALID_REQUEST', 'Select one current benchmark. The server resolves its sources.', 400);
-    }
     if (ids.length) {
       const manifest = st.partitions.listDatasets().find(d => d.datasetId === ids[0]);
       if (!manifest?.authority || manifest.status !== 'active') throw new ForgeError('FORGE_PERMISSION_DENIED', 'Project benchmark unavailable.', 403);
@@ -395,6 +366,9 @@ export async function handlePhase52LearningRoutes(
 
   if (path === '/api/forge/phase52/optimizer/rollback' && method === 'POST') {
     const body = await read();
+    if (typeof body.targetVersionId !== 'string' || !body.targetVersionId.trim()) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Confirm a rollback target.', 400);
+    }
     const result = st.optimizer.rollbackPolicy({
       targetVersionId: typeof body.targetVersionId === 'string' && body.targetVersionId.trim() ? body.targetVersionId.trim() : null,
       authenticatedOperatorId: actorId,

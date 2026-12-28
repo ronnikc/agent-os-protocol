@@ -274,6 +274,11 @@ async function main(): Promise<void> {
     assert.equal(unconsentedAnalyze.status, 403);
     assert.equal(((await unconsentedAnalyze.json()) as any).code, 'HISTORY_INSPECTION_CONSENT_REQUIRED');
 
+    const forged = await fetch(`${baseEndpoint}/evaluate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ candidateSpec: { derivedFromDatasetIds: ['other-project'] } }),
+    });
+    assert.equal(forged.status, 400);
     // Owner: evaluate -> activate -> rollback cleanly
     const evalRes = await fetch(`${baseEndpoint}/evaluate`, {
       method: 'POST',
@@ -306,7 +311,7 @@ async function main(): Promise<void> {
     const rbRes = await fetch(`${baseEndpoint}/rollback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ targetVersionId: evalBody.report.baselineVersionId }),
     });
     assert.equal(rbRes.status, 200);
     console.log('  PASS 1 [CI-FIXTURE] Hosted Learning Optimizer live 6-role RBAC, CLIENT_EVAL_SCORE_FORBIDDEN, consent gate & evaluate/activate/rollback');
@@ -442,6 +447,30 @@ async function main(): Promise<void> {
       await post(learn + '/optimizer/review', { evalReportId: report.evalReportId }, 200);
     }
 
+    // Exercise the live project grant path without substituting caller-generated permissions.
+    const { manifest } = await post(learn + '/partitions/compile', { ...selection, curateGrantId: grant.grant_id }, 201);
+    assert.ok(manifest.countsByPartition.locked_test > 0);
+    const projectSpec = {
+      label: 'Project policy', skillBundleRef: 'skills/core-verified@v2',
+      promptTemplate: 'List failures or unfinished tasks from {{input}}', derivedFromDatasetIds: [manifest.datasetId],
+      routingPolicy: { primaryProfile: 'local-specialist-default', fallbackProfile: 'human-review',
+        escalationConfidenceThreshold: 0.85, localOnlyPreferred: true, maxCostPerTaskUsd: 0 },
+    };
+    const { report: checked } = await post(learn + '/optimizer/evaluate', { candidateSpec: projectSpec }, 200);
+    assert.equal(checked.projectBenchmark.candidatePassed, checked.projectBenchmark.total);
+    assert.equal(checked.decision, 'candidate_improved');
+    const approval = { evalReportId: checked.evalReportId, candidatePolicyDigest: checked.candidatePolicyDigest };
+    await post(learn + '/optimizer/activate', approval, 200);
+    const revoked = await fetch(baseUrl + p + '/forge/grants/' + encodeURIComponent(grant.grant_id),
+      { method: 'DELETE', headers: opHeaders });
+    assert.equal(revoked.status, 200);
+    const restored = await post(learn + '/optimizer/run', { input: '* [ ] Check fallback' }, 200);
+    assert.equal(restored.versionId, 'hpol_baseline_v1');
+    await post(learn + '/optimizer/activate', approval, 409);
+    await post(learn + '/optimizer/evaluate', { candidateSpec: projectSpec }, 403);
+    await post(learn + '/optimizer/rollback', { targetVersionId: checked.candidateVersionId }, 409);
+    const { grant: replacement } = await post(p + '/forge/grants', { purpose: 'project:dataset_curate' }, 201);
+
     // Open Learning Studio in real Desktop Workbench at 1440x900
     await cdp.send('Page.navigate', { url: `${baseUrl}/workbench/?tab=learning` });
     await waitForSelector(cdp, '[data-testid="phase52-optimizer-panel"]');
@@ -479,7 +508,7 @@ async function main(): Promise<void> {
     await waitForSelector(cdp, '[data-testid="phase52-skill-rec"]');
 
     await post(learn + '/skill-recommendations/analyze', { failures: [] }, 400);
-    for (const [field, value] of [['project', project.project_id], ['sources', ids.join(',')], ['curate', grant.grant_id]]) {
+    for (const [field, value] of [['project', project.project_id], ['sources', ids.join(',')], ['curate', replacement.grant_id]]) {
       await cdp.evalJs(`(() => {
         const el = document.querySelector('[data-testid="phase52-${field}"]');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
@@ -491,7 +520,7 @@ async function main(): Promise<void> {
     await waitForSelector(cdp, '[data-testid="phase52-ds-active"]');
     await waitForSelector(cdp, '[data-testid="phase52-withdraw-btn"]:enabled');
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-withdraw-btn"]')?.click()`);
-    await waitForSelector(cdp, '[data-testid="phase52-ds-quarantined"]');
+    await waitForSelector(cdp, '[data-testid="phase52-ds-quarantined"] + [data-testid="phase52-ds-quarantined"]');
 
     // Check 0px horizontal overflow at 1440px AND 390px!
     const overflow1440 = await cdp.evalJs<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
