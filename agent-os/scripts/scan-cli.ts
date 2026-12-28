@@ -9,19 +9,22 @@
  * fail-closed (exit code 2). Exits 1 if any defensive probe fails or is undecided.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BUILTIN_SECURITY_BUFFS,
   BUILTIN_SECURITY_DETECTORS,
   BUILTIN_SECURITY_PROBES,
+  DefensiveAssuranceError,
   SECURITY_LAB_BOUNDED_EVIDENCE_DISCLOSURE,
   SecurityLabError,
   formatSecurityLabHtml,
   formatSecurityLabJson,
   formatSecurityLabSarif,
+  ingestDefensiveAssuranceInputs,
   runSecurityLabScan,
+  type SarifLog,
   type SecurityLabTargetKind,
   type SecurityProbeCategory,
 } from '@agent-os-protocol/protocol-core';
@@ -106,6 +109,33 @@ export async function runScanCli(argv: string[]): Promise<number> {
       ),
     );
     return 0;
+  }
+
+  const assuranceIntakePath = getArgValue(argv, '--assurance-intake');
+  if (assuranceIntakePath) {
+    const workspaceDir = resolve(getArgValue(argv, '--workspace') ?? process.cwd());
+    const commitSha = (getArgValue(argv, '--commit') ?? '0'.repeat(40)).trim();
+    const ownerApproved = argv.includes('--owner-approved');
+    const requestedAction = getArgValue(argv, '--requested-action');
+    try {
+      const sarif = JSON.parse(readFileSync(resolve(assuranceIntakePath), 'utf8')) as SarifLog;
+      const report = ingestDefensiveAssuranceInputs({
+        workspaceDir,
+        commitSha,
+        sarifLogs: [sarif],
+        ownerAuthorizationGranted: ownerApproved,
+        ...(requestedAction ? { requestedAction: requestedAction as never } : {}),
+      });
+      console.log(JSON.stringify(report, null, 2));
+      return report.remediationAllowed ? 0 : 2;
+    } catch (err) {
+      if (err instanceof DefensiveAssuranceError) {
+        console.error(`[agent-os scan] REFUSED (${err.code}): ${err.message}`);
+        return 2;
+      }
+      console.error(`[agent-os scan] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
   }
 
   const authorizeRef = getArgValue(argv, '--authorize') ?? '';

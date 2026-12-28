@@ -93,3 +93,5 @@ export * from './tool-manifest-hygiene.js';
 export * from './second-opinion-consult.js';
 export * from './github-queue-autopilot.js';
 export * from './oidc-github-action.js';
+export * from './browser-assert-verifier.js';
+export * from './defensive-assurance.js';
