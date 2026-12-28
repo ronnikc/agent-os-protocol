@@ -217,9 +217,13 @@ export function draftTaskFromVoiceTranscript(rawTranscript: string): VoiceDraftA
   const cleaned = String(rawTranscript ?? '').replace(/\s+/g, ' ').trim();
   const lower = cleaned.toLowerCase();
 
-  // Fail-closed authority guard FIRST: any spoken approval, signing, merge, release, payment,
+  // Fail-closed authority guard FIRST: any spoken approval, signing, merge, release action, payment,
   // export, delete, or revoke verb ALWAYS downgrades to open_approval_modal with canSign: false.
-  if (/\b(approve|sign|confirm|pay|mint|deploy|transfer|spend|merge|release|publish|export|revoke|delete|authorize|grant)\b/.test(lower)) {
+  // (Allows benign noun phrases like "release notes" to stay editable drafts with canSign: false.)
+  const hasPrivilegedVerb =
+    /\b(approve|sign|confirm|pay|mint|deploy|transfer|spend|merge|publish|export|revoke|delete|authorize|grant)\b/.test(lower) ||
+    /\brelease\b(?!\s+(?:notes?|checklist|plan|summary|doc|docs|history)\b)/.test(lower);
+  if (hasPrivilegedVerb) {
     return {
       inputSource: 'voice',
       intent: 'open_approval_modal',
