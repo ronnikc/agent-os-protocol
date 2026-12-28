@@ -10,6 +10,7 @@
  *   agent-os setup [options]  Guided local LLM / API / shell & optional remote lobby setup wizard
  *   agent-os status [--json]  Canonical operator decision summary (pending decisions, stalled runs, spend/quota freshness)
  *   agent-os consult --render Bounded single-hop second-opinion consultation dry-run preview & cost cap
+ *   agent-os github-action    Short-lived OIDC GitHub Action PR Steward (identity separate from write grants)
  *   agent-os doctor [--json]  Cross-platform prerequisite check + OS install recipes + local LLM discovery
  *   agent-os doctor --x402 <url>    Preflight a paid x402/x401 endpoint before spending
  *   agent-os panel [...args]        Start Agent OS Panel + local lobby
@@ -156,6 +157,9 @@ switch (cmd) {
     break;
   case 'consult':
     delegateTsx('agent-os/scripts/consult-cli.ts', rest);
+    break;
+  case 'github-action':
+    delegateTsx('agent-os/scripts/oidc-action-cli.ts', rest);
     break;
   case 'doctor':
     if (rest.includes('--x402')) {

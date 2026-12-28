@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+
+name: 'Agent OS PR Steward & OIDC Queue Action'
+description: 'Verify short-lived GitHub Actions OIDC job identity separately from repository write grants, keep untrusted forks strictly read-only, and maintain one reconciled marker-backed PR/issue status comment (never auto-merging or auto-closing).'
+inputs:
+  repository:
+    description: 'Target GitHub repository in owner/repo format'
+    required: false
+    default: ${{ github.repository }}
+  pr-number:
+    description: 'Pull request or issue number to observe / reconcile'
+    required: true
+  head-sha:
+    description: 'Pinned 40-char commit SHA under observation'
+    required: false
+    default: ${{ github.sha }}
+  audience:
+    description: 'Expected OIDC audience claim'
+    required: false
+    default: 'agent-os-protocol'
+  mode:
+    description: 'read_only_observe | upsert_reconciled_comment (untrusted forks always stay read_only)'
+    required: false
+    default: 'read_only_observe'
+  write-grant-id:
+    description: 'Optional separate operator write grant ID (OIDC identity alone NEVER authorizes writes)'
+    required: false
+    default: ''
+  is-fork:
+    description: 'Whether the PR originates from an external fork (defaults to true / fail-closed if omitted)'
+    required: false
+    default: 'true'
+  node-version:
+    description: 'Node.js version to use'
+    required: false
+    default: '22'
+outputs:
+  identity-verified:
+    description: 'true when short-lived GitHub OIDC JWT verified cleanly'
+    value: ${{ steps.steward.outputs.identity_verified }}
+  effective-mode:
+    description: 'read_only | authorized_write'
+    value: ${{ steps.steward.outputs.effective_mode }}
+  comment-action:
+    description: 'create | update | noop | skipped_read_only'
+    value: ${{ steps.steward.outputs.comment_action }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Run Agent OS OIDC PR Steward
+      id: steward
+      shell: bash
+      env:
+        AOS_ACTION_REPO: ${{ inputs.repository }}
+        AOS_ACTION_PR_NUMBER: ${{ inputs.pr-number }}
+        AOS_ACTION_HEAD_SHA: ${{ inputs.head-sha }}
+        AOS_ACTION_AUDIENCE: ${{ inputs.audience }}
+        AOS_ACTION_MODE: ${{ inputs.mode }}
+        AOS_ACTION_WRITE_GRANT_ID: ${{ inputs.write-grant-id }}
+        AOS_ACTION_IS_FORK: ${{ inputs.is-fork }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ -f "./bin/agent-os.mjs" ]; then
+          AGENT_OS_BIN="./bin/agent-os.mjs"
+        else
+          AGENT_OS_BIN="${ACTION_PATH}/../../bin/agent-os.mjs"
+        fi
+        node "$AGENT_OS_BIN" github-action \
+          --repo "$AOS_ACTION_REPO" \
+          --pr "$AOS_ACTION_PR_NUMBER" \
+          --sha "$AOS_ACTION_HEAD_SHA" \
+          --audience "$AOS_ACTION_AUDIENCE" \
+          --mode "$AOS_ACTION_MODE" \
+          --is-fork "$AOS_ACTION_IS_FORK" \
+          ${AOS_ACTION_WRITE_GRANT_ID:+--write-grant-id "$AOS_ACTION_WRITE_GRANT_ID"}
