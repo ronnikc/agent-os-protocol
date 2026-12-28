@@ -22,3 +22,5 @@ export * from './windows-appcontainer.js';
 export * from './cli-sandbox.js';
 export * from './snapshot-pool.js';
 export * from './paired-node-runner.js';
+export * from './incremental-repo-indexer.js';
+export * from './microsandbox-experiment.js';
