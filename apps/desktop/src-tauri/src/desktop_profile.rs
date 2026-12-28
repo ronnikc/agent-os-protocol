@@ -7,6 +7,7 @@ use super::{inspect_migration_status, SnapshotRestoreReport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,14 @@ struct Manifest {
 
 fn check(ok: bool) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::from(io::ErrorKind::InvalidData)) }
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 fn inventory(root: &Path, original: bool) -> io::Result<Inventory> {
@@ -57,7 +66,7 @@ fn inventory(root: &Path, original: bool) -> io::Result<Inventory> {
                 if n == 0 { break; }
                 digest.update(&buffer[..n]);
             }
-            result.insert(name, format!("{:x}", digest.finalize()));
+            result.insert(name, lower_hex(digest.finalize().as_ref()));
         }
     }
     Ok(result)
@@ -68,7 +77,7 @@ fn checksum(files: &Inventory) -> io::Result<String> {
     let mut entries: Vec<_> = files.iter().collect();
     entries.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     let bytes = serde_json::to_vec(&entries)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(lower_hex(Sha256::digest(bytes).as_ref()))
 }
 
 fn subdir(root: &Path, name: &str) -> io::Result<PathBuf> {
