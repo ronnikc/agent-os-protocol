@@ -49,6 +49,26 @@ class TestSdkV2HandoffResultConformance(unittest.TestCase):
             self.assertEqual(res["overall_acceptable"], v["expected"]["overall_acceptable"], f"{v['id']} mismatch")
             self.assertEqual(res["verdicts"], v["expected"]["verdicts"], f"{v['id']} verdicts mismatch")
 
+    def test_formal_kernel_v11_traces_replayed_against_python_budget_ledger(self) -> None:
+        from agent_os_bridge import GovernBudgetLedger, govern
+
+        repo_root = pathlib.Path(__file__).resolve().parents[4]
+        trace_path = repo_root / "spec" / "formal" / "policy-kernel-v1.1-traces.json"
+        doc = json.loads(trace_path.read_text(encoding="utf-8"))
+        self.assertTrue(doc["modelProofDoesNotReplaceRuntimeChecks"])
+        # Replay BT-01 last-dollar mutual exclusion ($0.50 + two racing $0.50 against $1.00 cap)
+        bt01 = next(t for t in doc["budgetTraces"] if t["id"] == "BT-01-last-dollar-mutual-exclusion")
+        cap_usd = bt01["capMicroUsd"] / 1_000_000.0
+        ledger = GovernBudgetLedger(max_spend_usd=cap_usd, scope="shared")
+        w1 = govern(lambda x: x, tool_name="w1_call", policy={"allowedTools": ["w1_call"], "maxSpendUsd": cap_usd}, budget_ledger=ledger)
+        w2 = govern(lambda x: x, tool_name="w2_call", policy={"allowedTools": ["w2_call"], "maxSpendUsd": cap_usd}, budget_ledger=ledger)
+        self.assertTrue(w1("init", spend_usd=0.50)["ok"])
+        r1 = w1("race1", spend_usd=0.50)
+        r2 = w2("race2", spend_usd=0.50)
+        winners = int(bool(r1["ok"])) + int(bool(r2["ok"]))
+        self.assertEqual(winners, bt01["expectRaceWinners"])
+        self.assertAlmostEqual(ledger.spent_usd, bt01["expectFinalCommittedMicroUsd"] / 1_000_000.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,3 +70,34 @@ jobs:
       - run: npm ci
       - run: npx tsc -b
       - run: npm run verify-phase37-forge-managed-server
+
+  postgres-governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agentos
+          POSTGRES_PASSWORD: agentos_ci_password
+          POSTGRES_DB: agentos_governance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -b
+      - name: Verify real two-worker transactional PostgreSQL 16+ governance & formal trace replay
+        run: npm run verify-phase53-postgres-governance
+        env:
+          AGENT_OS_TEST_POSTGRES_URL: postgres://agentos:agentos_ci_password@127.0.0.1:5432/agentos_governance
+          AGENT_OS_REQUIRE_LIVE_POSTGRES: '1'

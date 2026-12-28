@@ -68,25 +68,51 @@ export function decodeBytes(input) {
   }
 }
 
+const ED25519_SPKI_PREFIX_HEX = '302a300506032b6570032100';
+
+function normalizeSpkiOrRawEd25519Hex(rawEntry) {
+  const text = String(rawEntry || '').trim();
+  if (!text) return null;
+  if (text.includes('BEGIN PUBLIC KEY')) {
+    const b64 = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('-----'))
+      .join('');
+    const der = decodeBytes(b64);
+    if (der && der.length === 44 && bytesToHex(der.slice(0, 12)) === ED25519_SPKI_PREFIX_HEX) {
+      return bytesToHex(der.slice(12));
+    }
+    return null;
+  }
+  const eqIdx = text.indexOf('=');
+  const candidate = eqIdx > 0 && !text.endsWith('=') ? text.slice(eqIdx + 1).trim() : text;
+  const decoded = decodeBytes(candidate);
+  if (!decoded || decoded.length < 16) return null;
+  if (decoded.length === 44 && bytesToHex(decoded.slice(0, 12)) === ED25519_SPKI_PREFIX_HEX) {
+    return bytesToHex(decoded.slice(12));
+  }
+  return bytesToHex(decoded);
+}
+
 export function parsePinnedKeys(rawPinned) {
   if (Array.isArray(rawPinned)) {
-    return rawPinned
-      .map((entry) => decodeBytes(String(entry)))
-      .filter(Boolean)
-      .map((b) => bytesToHex(b));
+    return Array.from(new Set(rawPinned.map((e) => normalizeSpkiOrRawEd25519Hex(e)).filter(Boolean)));
   }
-  const text = String(rawPinned || '').trim();
+  let text = String(rawPinned || '').trim();
   if (!text) return [];
   const hexSet = new Set();
+  const pemMatches = text.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/g) || [];
+  for (const pem of pemMatches) {
+    const h = normalizeSpkiOrRawEd25519Hex(pem);
+    if (h) hexSet.add(h);
+    text = text.replace(pem, '');
+  }
   for (const rawLine of text.split(/\r?\n|,/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
-    const eqIdx = line.indexOf('=');
-    const candidate = eqIdx > 0 ? line.slice(eqIdx + 1).trim() : line;
-    const decoded = decodeBytes(candidate);
-    if (decoded && decoded.length >= 16) {
-      hexSet.add(bytesToHex(decoded));
-    }
+    const h = normalizeSpkiOrRawEd25519Hex(line);
+    if (h) hexSet.add(h);
   }
   return Array.from(hexSet);
 }
@@ -153,6 +179,236 @@ function extractSigningTarget(obj) {
  * mathematically against at least one pinned trusted public key and the
  * artifact is not expired.
  */
+const DR_ENVELOPE_SCHEMA = 'agent-os/delivery-record-envelope/v1';
+const DR_RECORD_PREFIX = 'agent-os-delivery-record-v1:';
+const DR_ENVELOPE_PREFIX = 'agent-os-delivery-record-envelope-v1:';
+const DR_FORBIDDEN_KEY_RE =
+  /(api[_-]?key|secret|password|passwd|private[_-]?key|access[_-]?token|refresh[_-]?token|bearer|vault|credential|signing[_-]?key|authorization|mnemonic|wallet[_-]?seed)/i;
+const DR_SECRET_VALUE_RES = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bsk-[A-Za-z0-9_-]{16,}\b/,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/i,
+];
+
+function detectDeliverySecretsBrowser(val, out) {
+  if (typeof val === 'string') {
+    for (const pat of DR_SECRET_VALUE_RES) {
+      if (pat.test(val)) {
+        out.push('DELIVERY_SECRET_LEAK_DETECTED');
+        return;
+      }
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    val.forEach((x) => detectDeliverySecretsBrowser(x, out));
+    return;
+  }
+  if (val && typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      if (DR_FORBIDDEN_KEY_RE.test(k)) {
+        out.push('DELIVERY_SECRET_LEAK_DETECTED');
+        continue;
+      }
+      detectDeliverySecretsBrowser(v, out);
+    }
+  }
+}
+
+async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinnedKeys, pqEngineReady) {
+  const maxAgeSec = typeof options.maxCheckAgeSeconds === 'number' ? options.maxCheckAgeSeconds : 86_400;
+  const reasons = [];
+  const addCode = (c) => {
+    if (!reasons.includes(c)) reasons.push(c);
+  };
+  const liveLookup = ['signer_revocation_status', 'current_repository_permissions', 'latest_ci_head_status'];
+
+  const rec = parsed.record;
+  if (!rec || typeof rec !== 'object' || rec.schema_version !== '1.0') {
+    return {
+      verifiedOffline: false,
+      overall_acceptable: false,
+      verdict: 'Unverified',
+      verdictClass: 'unverified',
+      symbol: '○',
+      code: 'DELIVERY_INVALID_ENVELOPE',
+      detectedArtifactKind: 'delivery-record-envelope/v1',
+      verdicts: { integrity: 'invalid', coverage: 'invalid', freshness: 'stale', reproduction: 'not_reproducible' },
+      reason_codes: ['DELIVERY_INVALID_ENVELOPE'],
+      omissions: [],
+      requires_live_lookup: liveLookup,
+      executed_bundled_code: false,
+      made_network_calls: false,
+      nistFips204And205EngineReady: pqEngineReady,
+      reason: 'Missing or unsupported Delivery Record v1.0 payload.',
+    };
+  }
+
+  let integrity = 'verified';
+  const secrets = [];
+  detectDeliverySecretsBrowser(parsed, secrets);
+  if (secrets.length > 0) {
+    integrity = 'invalid';
+    addCode('DELIVERY_SECRET_LEAK_DETECTED');
+  }
+
+  const { record_sha256, ...recBody } = rec;
+  const expectedRecSha = await sha256Hex(enc.encode(DR_RECORD_PREFIX + canonicalizeJson(recBody)));
+  if (!record_sha256 || record_sha256 !== expectedRecSha) {
+    integrity = 'tampered';
+    addCode('DELIVERY_RECORD_TAMPERED');
+  }
+
+  const signingInput =
+    DR_ENVELOPE_PREFIX +
+    canonicalizeJson({
+      envelope_schema: DR_ENVELOPE_SCHEMA,
+      record: rec,
+      redaction_manifest: parsed.redaction_manifest ?? null,
+      reproduction_spec: parsed.reproduction_spec ?? null,
+    });
+  const expectedEnvDigest = await sha256Hex(enc.encode(signingInput));
+  if (!parsed.envelope_digest || parsed.envelope_digest !== expectedEnvDigest) {
+    integrity = 'tampered';
+    addCode('DELIVERY_RECORD_TAMPERED');
+  }
+
+  let trustedSignerId = null;
+  const signer = parsed.signer;
+  const sigClean = String(parsed.signature || '').trim();
+  const signerHex = signer && signer.public_key ? normalizeSpkiOrRawEd25519Hex(signer.public_key) : null;
+  const sigBytes = /^[0-9a-fA-F]{128}$/.test(sigClean) ? decodeBytes(sigClean) : null;
+  if (!signer || signer.scheme !== 'ed25519' || !signerHex || !sigBytes) {
+    integrity = 'tampered';
+    addCode('DELIVERY_SIGNATURE_INVALID');
+  } else {
+    const res = await verifySignatureBytes('ed25519', decodeBytes(signerHex), sigBytes, enc.encode(signingInput));
+    if (!res.valid) {
+      integrity = 'tampered';
+      addCode('DELIVERY_SIGNATURE_INVALID');
+    } else if (!pinnedKeys.includes(signerHex)) {
+      if (integrity === 'verified') integrity = 'untrusted';
+      addCode('DELIVERY_SIGNER_UNTRUSTED');
+    } else {
+      trustedSignerId = signer.id || signerHex.slice(0, 16);
+    }
+  }
+
+  let coverage = 'complete';
+  if (rec.actors?.worker && rec.actors?.reviewer && rec.actors.worker.agent_id === rec.actors.reviewer.agent_id) {
+    coverage = 'invalid';
+    addCode('DELIVERY_SELF_REVIEW_FORBIDDEN');
+  }
+  if (!rec.changes?.tested_tree_sha256 || rec.changes.tested_tree_sha256 !== rec.changes?.reviewed_selection_digest) {
+    if (coverage === 'complete') coverage = 'invalid';
+    addCode('DELIVERY_SELECTION_DIGEST_MISMATCH');
+  }
+
+  const omissions = Array.isArray(parsed.redaction_manifest?.omissions) ? parsed.redaction_manifest.omissions : [];
+  const reqChecks = Array.isArray(rec.agreement?.acceptance_checks) ? rec.agreement.acceptance_checks : [];
+  const withheldReq = omissions.filter((o) => {
+    if (o.is_required_evidence) return true;
+    const fp = String(o.field_path || '');
+    if (fp.startsWith('changes.tested_tree_sha256') || fp.startsWith('agreement.input_digest')) return true;
+    if (fp.startsWith('checks[') && fp.endsWith(']')) return reqChecks.includes(fp.slice(7, -1));
+    return false;
+  });
+  if (withheldReq.length > 0) {
+    if (coverage === 'complete') coverage = 'incomplete_omissions';
+    addCode('DELIVERY_EVIDENCE_WITHHELD');
+  }
+
+  const checks = Array.isArray(rec.checks) ? rec.checks : [];
+  const isAuth = (c) =>
+    c.provenance === 'aos_verified' || c.provenance === 'ci_observed' || c.provenance === 'independent_reproduction';
+  const authPass = checks.filter((c) => isAuth(c) && c.verdict === 'passed');
+  const workerOnly = checks.filter((c) => !isAuth(c));
+  const missingReq = reqChecks.filter((rc) => !authPass.some((c) => c.check_id === rc || c.name === rc));
+  if (authPass.length === 0) {
+    if (coverage === 'complete') coverage = withheldReq.length > 0 ? 'incomplete_omissions' : 'missing_required_checks';
+    addCode(workerOnly.length > 0 ? 'DELIVERY_WORKER_ONLY_CHECKS' : 'DELIVERY_MISSING_REQUIRED_CHECK');
+  } else if (missingReq.length > 0) {
+    if (coverage === 'complete') coverage = 'missing_required_checks';
+    addCode('DELIVERY_MISSING_REQUIRED_CHECK');
+  }
+
+  let freshness = 'fresh';
+  if (rec.agreement?.expires_at) {
+    const expMs = Date.parse(String(rec.agreement.expires_at));
+    if (!Number.isFinite(expMs) || expMs < nowMs) {
+      freshness = 'stale';
+      addCode('DELIVERY_EXPIRED');
+    }
+  }
+  for (const c of authPass) {
+    const obsMs = Date.parse(String(c.observed_at || ''));
+    if (!Number.isFinite(obsMs)) {
+      freshness = 'stale';
+      addCode('DELIVERY_CHECK_STALE');
+      continue;
+    }
+    const ageSec = (nowMs - obsMs) / 1000;
+    if (ageSec > maxAgeSec || ageSec < -300) {
+      freshness = 'stale';
+      addCode('DELIVERY_CHECK_STALE');
+    }
+  }
+  if ((rec.open_items || []).some((i) => i && i.kind === 'stale_check')) {
+    freshness = 'stale';
+    addCode('DELIVERY_CHECK_STALE');
+  }
+
+  let reproduction = 'not_reproducible';
+  if (
+    /^[0-9a-fA-F]{64}$/.test(String(rec.agreement?.input_digest || '')) &&
+    /^[0-9a-fA-F]{64}$/.test(String(rec.changes?.tested_tree_sha256 || '')) &&
+    authPass.length > 0 &&
+    withheldReq.length === 0
+  ) {
+    reproduction = 'reproducible';
+  }
+
+  const overall = integrity === 'verified' && coverage === 'complete' && freshness === 'fresh' && reproduction !== 'not_reproducible';
+  const verdict = overall
+    ? 'Verified (offline)'
+    : integrity === 'tampered' || integrity === 'invalid' || integrity === 'untrusted'
+      ? 'Unverified'
+      : freshness === 'stale'
+        ? 'Stale'
+        : 'Incomplete';
+  const verdictClass = overall ? 'verified' : freshness === 'stale' ? 'stale' : 'unverified';
+  const symbol = overall ? '✓' : freshness === 'stale' ? '⏱' : '○';
+
+  return {
+    verifiedOffline: overall,
+    overall_acceptable: overall,
+    verdict,
+    verdictClass,
+    symbol,
+    code: overall ? 'VERIFIED_DELIVERY_RECORD_V1' : reasons[0] || 'DELIVERY_VERIFICATION_FAILED',
+    detectedArtifactKind: 'delivery-record-envelope/v1',
+    sha256: expectedEnvDigest,
+    record_sha256: record_sha256 || null,
+    trusted_signer_id: trustedSignerId,
+    verdicts: { integrity, coverage, freshness, reproduction },
+    reason_codes: reasons,
+    omissions,
+    requires_live_lookup: liveLookup,
+    executed_bundled_code: false,
+    made_network_calls: false,
+    nistFips204And205EngineReady: pqEngineReady,
+    reason: overall
+      ? 'Delivery Record v1.0 verified offline across all 4 independent verdicts (integrity, coverage, freshness, reproduction).'
+      : `Delivery Record v1.0 flagged: integrity=${integrity}, coverage=${coverage}, freshness=${freshness}, reproduction=${reproduction}.`,
+    proofScopeNote:
+      'Four separate verdicts never collapse. Offline verification never proves live signer revocation, current repository permissions, or latest CI head.',
+  };
+}
+
 export async function verifyArtifactOffline(rawJson, options = {}) {
   const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
   const pinnedKeys = parsePinnedKeys(options.pinnedKeys ?? options.trustedKeys ?? '');
@@ -183,6 +439,10 @@ export async function verifyArtifactOffline(rawJson, options = {}) {
       reason: 'Artifact must be a JSON object containing a payload and cryptographic signature.',
       nistFips204And205EngineReady: pqEngineReady,
     };
+  }
+
+  if (parsed.envelope_schema === DR_ENVELOPE_SCHEMA) {
+    return verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinnedKeys, pqEngineReady);
   }
 
   const targetPayload = extractSigningTarget(parsed);
@@ -447,6 +707,133 @@ async function buildLiveWebCryptoSample(tamper) {
   return { artifactJson: JSON.stringify(artifact, null, 2), pinnedKeyHex: pubHex };
 }
 
+async function buildLiveDeliveryRecordSample(mode) {
+  const keyPair = await globalThis.crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pubRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', keyPair.publicKey));
+  const pubHex = bytesToHex(pubRaw);
+  const nowIso = new Date().toISOString();
+  const checkObsIso =
+    mode === 'stale' ? new Date(Date.now() - 48 * 3600_000).toISOString() : new Date(Date.now() - 600_000).toISOString();
+  const expiresIso = new Date(Date.now() + 86_400_000).toISOString();
+
+  const checks = [
+    {
+      check_id: 'chk_unit',
+      name: 'Unit Tests',
+      provenance: 'aos_verified',
+      runner_id: 'aos-local-runner',
+      attempt_id: 'att_demo_1',
+      observed_at: checkObsIso,
+      verdict: 'passed',
+      evidence_digest: 'c'.repeat(64),
+    },
+  ];
+  if (mode !== 'withheld') {
+    checks.push({
+      check_id: 'chk_ci',
+      name: 'CI Verify',
+      provenance: 'ci_observed',
+      runner_id: 'github-actions-ubuntu',
+      attempt_id: 'att_demo_1',
+      observed_at: checkObsIso,
+      verdict: 'passed',
+      evidence_digest: 'd'.repeat(64),
+    });
+  }
+
+  const recordBody = {
+    schema_version: '1.0',
+    delivery_record_id: `delrec_webcrypto_${mode}`,
+    created_at: nowIso,
+    agreement: {
+      project_id: 'proj_cross_org_demo',
+      task_id: 'task_offline_verify',
+      operation_id: 'op_demo_1',
+      assignment_revision: 1,
+      input_digest: 'a'.repeat(64),
+      acceptance_checks: ['chk_unit', 'chk_ci'],
+      allowed_scope: ['src/parser.ts'],
+      owner_id: 'org-a-owner',
+      budget_ceiling_usd: 0,
+      expires_at: expiresIso,
+    },
+    actors: {
+      attempt_id: 'att_demo_1',
+      worker: { account_id: 'w1', agent_id: 'backend-worker', model_id: 'local-model', display_name: 'Backend Worker' },
+      reviewer: { account_id: 'r1', agent_id: 'org-a-reviewer', model_id: 'human', display_name: 'Org-A Reviewer' },
+      execution_location: 'desktop_local',
+      decision_receipt_digests: ['e'.repeat(64)],
+    },
+    changes: {
+      base_sha: '1'.repeat(40),
+      pr_head_sha: '2'.repeat(40),
+      tested_tree_sha256: 'b'.repeat(64),
+      reviewed_selection_digest: 'b'.repeat(64),
+      selected_files: ['src/parser.ts'],
+      pr_number: 42,
+      pr_url: 'https://github.com/example/repo/pull/42',
+      pr_draft: true,
+      merged_sha: null,
+    },
+    checks,
+    cost_breakdown: { confirmed_usd: 0, reserved_usd: 0, estimated_usd: 0, unresolved_usd: 0, units: [] },
+    open_items: [
+      { kind: 'merge_authority', summary: 'Draft PR requires human maintainer merge authority.', required_authority: 'human_repo_maintainer' },
+    ],
+    linked_audit_bundle_sha256: null,
+    linked_attestation_digest: null,
+  };
+  const recordSha = await sha256Hex(enc.encode(DR_RECORD_PREFIX + canonicalizeJson(recordBody)));
+  const record = { ...recordBody, record_sha256: recordSha };
+
+  const redactionManifest =
+    mode === 'withheld'
+      ? {
+          redaction_schema: 'agent-os/delivery-redaction-manifest/v1',
+          source_record_sha256: '9'.repeat(64),
+          recipient_scope: 'org-b-external-auditor',
+          exported_by: 'org-a-owner',
+          exported_at: nowIso,
+          omissions: [
+            {
+              field_path: 'checks[chk_ci]',
+              omitted_sha256: '8'.repeat(64),
+              reason: 'Proprietary CI runner log withheld under NDA',
+              is_required_evidence: true,
+            },
+          ],
+        }
+      : null;
+
+  const reproductionSpec = {
+    input_digest: 'a'.repeat(64),
+    artifact_digests: { tested_tree_sha256: 'b'.repeat(64) },
+    reproducible_checks: checks.map((c) => c.check_id),
+    instructions: 'Re-run acceptance checks on input_digest and compare tested_tree_sha256.',
+  };
+
+  const signingInput =
+    DR_ENVELOPE_PREFIX +
+    canonicalizeJson({
+      envelope_schema: DR_ENVELOPE_SCHEMA,
+      record,
+      redaction_manifest: redactionManifest,
+      reproduction_spec: reproductionSpec,
+    });
+  const envDigest = await sha256Hex(enc.encode(signingInput));
+  const sigBuf = await globalThis.crypto.subtle.sign('Ed25519', keyPair.privateKey, enc.encode(signingInput));
+  const envelope = {
+    envelope_schema: DR_ENVELOPE_SCHEMA,
+    record,
+    redaction_manifest: redactionManifest,
+    reproduction_spec: reproductionSpec,
+    signer: { scheme: 'ed25519', id: 'org-a-release-signer', public_key: pubHex },
+    envelope_digest: envDigest,
+    signature: bytesToHex(new Uint8Array(sigBuf)),
+  };
+  return { artifactJson: JSON.stringify(envelope, null, 2), pinnedKeyHex: pubHex };
+}
+
 export function initVerifierPage(doc = globalThis.document) {
   if (!doc) return;
   const fileInput = doc.getElementById('artifactFile');
@@ -455,23 +842,48 @@ export function initVerifierPage(doc = globalThis.document) {
   const verifyBtn = doc.getElementById('verifyBtn');
   const sampleValidBtn = doc.getElementById('sampleValidBtn');
   const sampleTamperBtn = doc.getElementById('sampleTamperBtn');
+  const sampleDeliveryValidBtn = doc.getElementById('sampleDeliveryValidBtn');
+  const sampleDeliveryWithheldBtn = doc.getElementById('sampleDeliveryWithheldBtn');
+  const sampleDeliveryStaleBtn = doc.getElementById('sampleDeliveryStaleBtn');
   const clearBtn = doc.getElementById('clearBtn');
   const badgeEl = doc.getElementById('verifyBadge');
   const scopeTagEl = doc.getElementById('verifyScopeTag');
   const summaryEl = doc.getElementById('verifySummary');
   const outEl = doc.getElementById('verifyOut');
+  const drSectionEl = doc.getElementById('deliveryVerdictSection');
+  const drIntegrityEl = doc.getElementById('drVerdictIntegrity');
+  const drCoverageEl = doc.getElementById('drVerdictCoverage');
+  const drFreshnessEl = doc.getElementById('drVerdictFreshness');
+  const drReproductionEl = doc.getElementById('drVerdictReproduction');
+  const drOmissionsEl = doc.getElementById('drOmissionsText');
+  const drLiveLookupEl = doc.getElementById('drLiveLookupText');
   const copyBadgeBtn = doc.getElementById('copyBadgeBtn');
   const badgeCode = doc.getElementById('badgeCode');
   const copyBadgeStatus = doc.getElementById('copyBadgeStatus');
 
   if (!artifactInput || !verifyBtn || !outEl) return;
 
-  const actionButtons = [verifyBtn, sampleValidBtn, sampleTamperBtn, clearBtn].filter(Boolean);
+  const actionButtons = [
+    verifyBtn,
+    sampleValidBtn,
+    sampleTamperBtn,
+    sampleDeliveryValidBtn,
+    sampleDeliveryWithheldBtn,
+    sampleDeliveryStaleBtn,
+    clearBtn,
+  ].filter(Boolean);
 
   function setBusy(busy) {
     actionButtons.forEach((btn) => {
       btn.disabled = busy;
     });
+  }
+
+  function styleFourVerdictBadge(el, value, goodValues) {
+    if (!el) return;
+    const isGood = goodValues.includes(value);
+    el.className = `p41-verdict ${isGood ? 'verified' : value === 'stale' ? 'stale' : 'unverified'}`;
+    el.textContent = `${isGood ? '✓' : value === 'stale' ? '⏱' : '○'} ${value}`;
   }
 
   function renderResult(res) {
@@ -484,6 +896,28 @@ export function initVerifierPage(doc = globalThis.document) {
     }
     if (summaryEl) {
       summaryEl.textContent = res.proofScopeNote ? `${res.reason} ${res.proofScopeNote}` : res.reason;
+    }
+    if (drSectionEl) {
+      if (res.verdicts && typeof res.verdicts === 'object') {
+        drSectionEl.classList.remove('p41-hidden');
+        styleFourVerdictBadge(drIntegrityEl, res.verdicts.integrity, ['verified']);
+        styleFourVerdictBadge(drCoverageEl, res.verdicts.coverage, ['complete']);
+        styleFourVerdictBadge(drFreshnessEl, res.verdicts.freshness, ['fresh']);
+        styleFourVerdictBadge(drReproductionEl, res.verdicts.reproduction, ['reproducible', 'verified_reproduced']);
+        if (drOmissionsEl) {
+          drOmissionsEl.textContent =
+            Array.isArray(res.omissions) && res.omissions.length > 0
+              ? res.omissions
+                  .map((o) => `${o.field_path} (${o.is_required_evidence ? 'REQUIRED WITHHELD' : 'optional'}): ${o.reason}`)
+                  .join(' | ')
+              : 'None declared.';
+        }
+        if (drLiveLookupEl && Array.isArray(res.requires_live_lookup)) {
+          drLiveLookupEl.textContent = res.requires_live_lookup.join(', ');
+        }
+      } else {
+        drSectionEl.classList.add('p41-hidden');
+      }
     }
     outEl.textContent = JSON.stringify(res, null, 2);
   }
@@ -499,6 +933,7 @@ export function initVerifierPage(doc = globalThis.document) {
     }
     if (scopeTagEl) scopeTagEl.textContent = code;
     if (summaryEl) summaryEl.textContent = message;
+    if (drSectionEl) drSectionEl.classList.add('p41-hidden');
     outEl.textContent = message;
     setBusy(false);
   }
@@ -510,7 +945,7 @@ export function initVerifierPage(doc = globalThis.document) {
   artifactInput.addEventListener('input', edited);
   pinnedKeysInput?.addEventListener('input', edited);
 
-  async function runVerify({ file, sample } = {}) {
+  async function runVerify({ file, sample, deliverySample } = {}) {
     resetVerdict('CHECKING', 'Checking the current inputs offline…');
     const current = revision;
     setBusy(true);
@@ -522,6 +957,12 @@ export function initVerifierPage(doc = globalThis.document) {
         artifactInput.value = content;
       } else if (sample !== undefined) {
         const data = await buildLiveWebCryptoSample(sample);
+        if (current !== revision) return;
+        if (fileInput) fileInput.value = '';
+        artifactInput.value = data.artifactJson;
+        if (pinnedKeysInput) pinnedKeysInput.value = data.pinnedKeyHex;
+      } else if (deliverySample !== undefined) {
+        const data = await buildLiveDeliveryRecordSample(deliverySample);
         if (current !== revision) return;
         if (fileInput) fileInput.value = '';
         artifactInput.value = data.artifactJson;
@@ -545,7 +986,7 @@ export function initVerifierPage(doc = globalThis.document) {
       if (current === revision) renderResult(result);
     } catch (err) {
       if (current !== revision) return;
-      const sampleError = sample !== undefined;
+      const sampleError = sample !== undefined || deliverySample !== undefined;
       renderResult({
         verifiedOffline: false,
         verdict: sampleError ? 'Unsupported' : 'Unverified',
@@ -566,6 +1007,9 @@ export function initVerifierPage(doc = globalThis.document) {
   verifyBtn.addEventListener('click', () => void runVerify());
   sampleValidBtn?.addEventListener('click', () => void runVerify({ sample: false }));
   sampleTamperBtn?.addEventListener('click', () => void runVerify({ sample: true }));
+  sampleDeliveryValidBtn?.addEventListener('click', () => void runVerify({ deliverySample: 'valid' }));
+  sampleDeliveryWithheldBtn?.addEventListener('click', () => void runVerify({ deliverySample: 'withheld' }));
+  sampleDeliveryStaleBtn?.addEventListener('click', () => void runVerify({ deliverySample: 'stale' }));
   clearBtn?.addEventListener('click', () => {
     artifactInput.value = '';
     if (pinnedKeysInput) pinnedKeysInput.value = '';

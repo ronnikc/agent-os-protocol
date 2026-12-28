@@ -7,6 +7,7 @@ export * from './store.js';
 export * from './sqlite-store.js';
 export * from './sqlite-lobby-store.js';
 export * from './postgres-store.js';
+export * from './postgres-governance-plane.js';
 export * from './pubsub-adapter.js';
 export * from './enterprise-sso.js';
 export * from './companion-pairing.js';
