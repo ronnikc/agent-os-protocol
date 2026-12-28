@@ -102,16 +102,18 @@ function readGpuTelemetry(
 export function runLocalCacheOffloadBenchmark(
   options: LocalCacheOffloadBenchmarkOptions = {},
 ): LocalCacheOffloadBenchmarkReport {
+  if (![options.corpusFileCount ?? 16, options.bytesPerFile ?? 8192].every(Number.isFinite)) {
+    throw new RangeError('Cache benchmark sizes must be finite.');
+  }
   const fileCount = Math.max(4, Math.min(64, Math.floor(options.corpusFileCount ?? 16)));
   const bytesPerFile = Math.max(1024, Math.min(65_536, Math.floor(options.bytesPerFile ?? 8192)));
 
   const root = mkdtempSync(join(tmpdir(), 'aos-phase52-cache-bench-'));
   const corpusDir = join(root, 'corpus');
   const cacheDir = join(root, 'offload-cache');
-  mkdirSync(corpusDir, { recursive: true, mode: 0o700 });
-  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-
   try {
+    mkdirSync(corpusDir, { recursive: true, mode: 0o700 });
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     const filePaths: string[] = [];
     let corpusBytes = 0;
     for (let i = 0; i < fileCount; i += 1) {
@@ -137,10 +139,11 @@ export function runLocalCacheOffloadBenchmark(
         acc.update(tokenizeAndDigestChunk(buf));
         peakRss = Math.max(peakRss, process.memoryUsage().rss);
       }
+      const digest = acc.digest('hex');
       return {
         elapsedMs: Number((performance.now() - t0).toFixed(3)),
         readBytes,
-        digest: acc.digest('hex'),
+        digest,
         peakRss,
       };
     };
@@ -172,8 +175,8 @@ export function runLocalCacheOffloadBenchmark(
       ramColdHash.update(kv);
       ramPeakRss = Math.max(ramPeakRss, process.memoryUsage().rss);
     }
+    const ramColdDigest = ramColdHash.digest('hex');
     const ramColdMs = Number((performance.now() - ramColdT0).toFixed(3));
-    ramColdHash.digest('hex');
 
     const ramWarmT0 = performance.now();
     const ramWarmHash = createHash('sha256');
@@ -181,8 +184,8 @@ export function runLocalCacheOffloadBenchmark(
       ramWarmHash.update(ramCache.get(fp)!);
       ramPeakRss = Math.max(ramPeakRss, process.memoryUsage().rss);
     }
-    const ramWarmMs = Number((performance.now() - ramWarmT0).toFixed(3));
     const ramDigest = ramWarmHash.digest('hex');
+    const ramWarmMs = Number((performance.now() - ramWarmT0).toFixed(3));
     ramCache.clear();
 
     const ramMeasurement: CacheStrategyMeasurement = {
@@ -213,6 +216,9 @@ export function runLocalCacheOffloadBenchmark(
     const combinedCache = Buffer.concat(chunks);
     writeFileSync(cacheFile, combinedCache, { mode: 0o600 });
     diskWriteBytes += combinedCache.length;
+    const diskColdDigest = createHash('sha256').update(combinedCache).digest('hex');
+    diskPeakRss = Math.max(diskPeakRss, process.memoryUsage().rss);
+    chunks.length = 0;
     const diskColdMs = Number((performance.now() - diskColdT0).toFixed(3));
 
     const diskWarmT0 = performance.now();
@@ -234,6 +240,9 @@ export function runLocalCacheOffloadBenchmark(
       firstAnswerDigest: diskDigest,
     };
 
+    if (![ncWarm.digest, ramColdDigest, ramDigest, diskColdDigest, diskDigest].every(d => d === ncCold.digest)) {
+      throw new Error('Cold/warm prefix answers differ. Benchmark discarded.');
+    }
     const body = {
       schemaVersion: 'phase52.local_cache_offload_benchmark.v1' as const,
       measuredAt: new Date().toISOString(),
@@ -243,7 +252,7 @@ export function runLocalCacheOffloadBenchmark(
       corpusBytes,
       noUniversalFlatMemoryClaim: true as const,
       disclosure:
-        'Measured locally on disposable context files. Cache offload trades system RAM for disk I/O; real LLM KV-cache latency and VRAM impact vary by model architecture, context length, storage bandwidth, and backend runtime. No universal flat-VRAM claim is made.',
+        'Local prefix digest benchmark on disposable files. Times include digest completion. Bytes reflect application reads and writes, memory is sampled process RSS. LLM token latency, physical disk traffic and universal VRAM savings are outside this measurement.',
       strategies: {
         no_cache_baseline: noCacheMeasurement,
         ram_kv_cache: ramMeasurement,

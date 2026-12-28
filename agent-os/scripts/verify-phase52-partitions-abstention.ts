@@ -10,7 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -50,6 +50,7 @@ async function main(): Promise<void> {
       'State file inside project workspace must fail closed',
     );
 
+    assert.throws(() => new PartitionedDatasetStore({ stateFile: join(wsDir, '..private', 'state.json'), workspaceDir: wsDir }), ForgeError);
     const stateFile = join(privateStateDir, 'partitions.json');
     const store = new PartitionedDatasetStore({ stateFile, workspaceDir: wsDir });
 
@@ -200,11 +201,10 @@ async function main(): Promise<void> {
     assert.equal(manifest.exclusions.some((e) => e.sourceId === 'src-other-proj' && e.reason === 'cross_project_source_forbidden'), true);
 
     // Verify connected component A (src-a1, src-a2, src-a3) all landed in the EXACT same partition & lineageGroupKey!
-    const allRows = [
-      ...store.readPartitionRows({ datasetId: manifest.datasetId, partition: 'train', consumer: 'locked_evaluator' }),
-      ...store.readPartitionRows({ datasetId: manifest.datasetId, partition: 'validation', consumer: 'locked_evaluator' }),
-      ...store.readPartitionRows({ datasetId: manifest.datasetId, partition: 'locked_test', consumer: 'locked_evaluator' }),
-    ];
+    // White-box assertion over the private test file, never a runtime row-export permission.
+    const allRows = (JSON.parse(readFileSync(stateFile, 'utf8')).datasets[0].rows as
+      Array<{ sourceId: string; partition: string; lineageGroupKey: string; payload: unknown }>);
+    assert.ok(!store.exportSnapshot().datasets.some(d => d.rows.some(r => r.partition === 'locked_test')));
     const chainRows = allRows.filter((r) => ['src-a1', 'src-a2', 'src-a3'].includes(r.sourceId));
     assert.equal(chainRows.length, 3);
     assert.equal(new Set(chainRows.map((r) => r.partition)).size, 1, 'Transitive issue->fork->derived chain must never split across partitions');
@@ -217,7 +217,7 @@ async function main(): Promise<void> {
     console.log('  PASS 1 [CI-FIXTURE] Orthogonal content types x partitions, transitive union-find grouping & redaction/exclusions');
 
     // ── CASE 2: Locked held-out test set isolation (403 LOCKED_TEST_PARTITION_FORBIDDEN) & Diagnostic-only n-gram overlap ──
-    for (const consumer of ['optimizer', 'trainer'] as const) {
+    for (const consumer of ['optimizer', 'trainer', 'locked_evaluator'] as const) {
       assert.throws(
         () => store.readPartitionRows({ datasetId: manifest.datasetId, partition: 'locked_test', consumer }),
         (err: unknown) => err instanceof ForgeError && err.code === LOCKED_TEST_PARTITION_FORBIDDEN_CODE && err.status === 403,
@@ -265,6 +265,15 @@ async function main(): Promise<void> {
     console.log('  PASS 3 [CI-FIXTURE] Immediate mid-run withdrawal scrubs payloads, quarantines descendants & preserves active baseline');
 
     // ── CASE 4: Mid-run crash recovery on store reload aborts orphaned runs with zero partial activation ──
+    const ancestor = new PartitionedDatasetStore();
+    const family = { projectId: 'proj-52', authenticatedActorId: 'operator-alice', candidates: [{
+      sourceId: 'leaf', sourceRevision: 1, projectId: 'proj-52', contentType: 'sft_verified' as const,
+      derivedFromSourceId: 'parent', reviewed: true, rights: makeRights(), prompt: 'Task', response: 'Done',
+    }] };
+    const leaf = ancestor.compilePartitionedDataset(family);
+    const impact = ancestor.withdrawSource({ sourceId: 'parent', authenticatedActorId: 'operator-alice', reason: 'revoked' });
+    assert.deepEqual(impact.quarantinedDatasetIds, [leaf.datasetId]);
+    assert.throws(() => ancestor.compilePartitionedDataset(family), ForgeError);
     const cleanManifest = store.compilePartitionedDataset({
       projectId: 'proj-52',
       authenticatedActorId: 'operator-alice',

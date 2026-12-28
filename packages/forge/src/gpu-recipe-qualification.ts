@@ -25,7 +25,7 @@ import {
   type HardwareMatrixRow,
   type HardwareQualificationStatus,
 } from './hardware-matrix.js';
-import { CPU_MODEL_ID, cpuAdapterDigest, fitProjectCpuSft, type CpuSftAdapter } from './project-cpu-sft.js';
+import { CPU_MODEL_DIGEST, CPU_MODEL_ID, cpuAdapterDigest, fitProjectCpuSft, type CpuSftAdapter } from './project-cpu-sft.js';
 import type { ProjectForgeCompiledRow } from './project-dataset-compiler.js';
 
 export type GpuTrainingRecipeKind = 'multi_turn_grpo' | 'qlora' | 'moe' | 'cpu_sft_classifier';
@@ -60,17 +60,27 @@ export interface GpuRecipeQualificationRecord extends GpuRecipeTuple {
 }
 
 export function gpuRecipeTupleKey(t: GpuRecipeTuple): string {
-  return JSON.stringify([
-    t.device.trim().toLowerCase(),
-    t.os.trim().toLowerCase(),
-    t.driver.trim().toLowerCase(),
-    t.runtime.trim().toLowerCase(),
-    t.modelId.trim().toLowerCase(),
-    Number(t.memoryGb),
-    t.memoryTopology,
-    t.backend.trim().toLowerCase(),
-    t.recipe,
-  ]);
+  return JSON.stringify([t.device, t.os, t.driver, t.runtime, t.modelId,
+    t.memoryGb, t.memoryTopology, t.backend, t.recipe]);
+}
+
+function validateMeasurement(r: GpuRecipeQualificationRecord): void {
+  const cpu = r.recipe === 'cpu_sft_classifier';
+  const fixture = r.evidenceClass === 'CI-FIXTURE';
+  if (![r.device, r.os, r.driver, r.runtime, r.modelId, r.backend].every(s => typeof s === 'string' && !!s.trim())
+    || !['cpu_sft_classifier', 'moe', 'qlora', 'multi_turn_grpo'].includes(r.recipe)
+    || !['system_ram', 'discrete_vram', 'unified_shared_counted_once'].includes(r.memoryTopology)
+    || !(Number.isFinite(r.memoryGb) && r.memoryGb > 0)
+    || r.measuredWallTimeMs === null || !Number.isFinite(r.measuredWallTimeMs) || r.measuredWallTimeMs <= 0
+    || r.peakMemoryGb === null || !Number.isFinite(r.peakMemoryGb) || r.peakMemoryGb <= 0 || r.peakMemoryGb > r.memoryGb
+    || !r.measuredAt || !Number.isFinite(Date.parse(r.measuredAt))
+    || !Number.isSafeInteger(r.measuredSteps) || r.measuredSteps < 1 || r.checkpointReloadOk !== true
+    || !/^(?!0+$)[a-f0-9]{64}$/i.test(r.dependencyLockDigest ?? '')
+    || (!fixture && r.evidenceClass !== (cpu ? 'NATIVE-CANDIDATE' : 'OWNER-HARDWARE'))
+    || (!cpu && r.oomRecoveryOk !== true)
+    || (cpu && (r.backend !== 'cpu_sft' || r.modelId !== CPU_MODEL_ID || r.memoryTopology !== 'system_ram'))) {
+    throw new ForgeError(FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE, 'Missing or inconsistent recipe evidence.', 409);
+  }
 }
 
 function toHardwareMatrixRow(r: GpuRecipeQualificationRecord): HardwareMatrixRow {
@@ -166,7 +176,13 @@ export class GpuRecipeQualificationLedger {
 
   constructor(initialRecords?: readonly GpuRecipeQualificationRecord[]) {
     const seed = initialRecords ?? buildDefaultUnverifiedCatalog();
-    for (const r of seed) this.records.set(r.recordId, structuredClone(r));
+    for (const r of seed) {
+      if (r.status === 'measured') {
+        validateMeasurement(r);
+        if (r.evidenceClass === 'CI-FIXTURE') throw new ForgeError(FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE, 'Fixture cannot qualify hardware.', 409);
+      }
+      this.records.set(r.recordId, structuredClone(r));
+    }
   }
 
   public listRecords(): GpuRecipeQualificationRecord[] {
@@ -195,11 +211,11 @@ export class GpuRecipeQualificationLedger {
     notes: string;
   }): GpuRecipeQualificationRecord {
     const rec: GpuRecipeQualificationRecord = {
-      recordId: input.recordId?.trim() || `qrec_${sha256Hex(gpuRecipeTupleKey(input.tuple)).slice(0, 14)}`,
       ...structuredClone(input.tuple),
-      status: 'measured',
+      recordId: input.recordId?.trim() || `qrec_${sha256Hex(gpuRecipeTupleKey(input.tuple) + input.dependencyLockDigest).slice(0, 14)}`,
+      status: input.evidenceClass === 'CI-FIXTURE' ? 'unverified' : 'measured',
       evidenceClass: input.evidenceClass,
-      ownerHardwarePending: false,
+      ownerHardwarePending: input.evidenceClass === 'CI-FIXTURE',
       measuredSteps: input.measuredSteps,
       checkpointReloadOk: input.checkpointReloadOk,
       oomRecoveryOk: input.oomRecoveryOk,
@@ -209,9 +225,13 @@ export class GpuRecipeQualificationLedger {
       measuredAt: new Date().toISOString(),
       notes: input.notes,
     };
-    // Enforce exact hardware-matrix completeness & zero-extrapolation self-check
-    const matrixRow = toHardwareMatrixRow(rec);
-    assertNoCrossDeviceExtrapolation(matrixRow, matrixRow);
+    validateMeasurement(rec);
+    const previous = this.records.get(rec.recordId);
+    if (previous && (gpuRecipeTupleKey(previous) !== gpuRecipeTupleKey(rec)
+      || previous.evidenceClass !== rec.evidenceClass
+      || (previous.dependencyLockDigest && previous.dependencyLockDigest !== rec.dependencyLockDigest))) {
+      throw new ForgeError(FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE, 'Recipe identifier belongs to another measurement.', 409);
+    }
     this.records.set(rec.recordId, rec);
     return structuredClone(rec);
   }
@@ -221,7 +241,7 @@ export class GpuRecipeQualificationLedger {
    * Throws `409 FORGE_CROSS_DEVICE_EXTRAPOLATION` on any mismatch across device, OS,
    * driver, runtime, model, memory, topology, backend, or recipe!
    */
-  public assertQualifiedForTarget(recordId: string, targetTuple: GpuRecipeTuple): GpuRecipeQualificationRecord {
+  public assertQualifiedForTarget(recordId: string, targetTuple: GpuRecipeTuple & { dependencyLockDigest: string }): GpuRecipeQualificationRecord {
     const rec = this.records.get(recordId);
     if (!rec) {
       throw new ForgeError(
@@ -230,12 +250,15 @@ export class GpuRecipeQualificationLedger {
         409,
       );
     }
-    const measuredRow = toHardwareMatrixRow(rec);
-    const targetRow = toHardwareMatrixRow({
-      ...rec,
-      ...targetTuple,
-    });
-    assertNoCrossDeviceExtrapolation(measuredRow, targetRow);
+    validateMeasurement(rec);
+    if (rec.status !== 'measured' || rec.evidenceClass === 'CI-FIXTURE' || rec.ownerHardwarePending
+      || gpuRecipeTupleKey(rec) !== gpuRecipeTupleKey(targetTuple)
+      || rec.dependencyLockDigest !== targetTuple.dependencyLockDigest) {
+      throw new ForgeError(FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE, 'Only this exact measured tuple and lock are eligible.', 409);
+    }
+    if (rec.recipe !== 'cpu_sft_classifier') {
+      assertNoCrossDeviceExtrapolation(toHardwareMatrixRow(rec), toHardwareMatrixRow({ ...rec, ...targetTuple }));
+    }
     return structuredClone(rec);
   }
 
@@ -246,7 +269,6 @@ export class GpuRecipeQualificationLedger {
    */
   public qualifyNativeCpuBaseline(): GpuRecipeQualificationRecord {
     const t0 = performance.now();
-    const datasetDigest = sha256Hex('phase52.native-cpu-qualification.v1');
     const makeRow = (id: string, split: 'train' | 'held_out', prompt: string, response: string): ProjectForgeCompiledRow => ({
       row_id: id,
       source_id: id,
@@ -267,6 +289,7 @@ export class GpuRecipeQualificationLedger {
       makeRow('r3', 'held_out', 'deterministic lockfile install command', 'Execute npm ci against package-lock.json'),
       makeRow('r4', 'held_out', 'strict csp header script policy', 'Use script-src self with zero inline scripts'),
     ];
+    const datasetDigest = sha256Hex(canonicalJson(rows));
     const fitted = fitProjectCpuSft(rows, datasetDigest);
     // Real JSON round-trip reload check on fitted adapter digest
     const reloaded = JSON.parse(JSON.stringify(fitted.adapter)) as CpuSftAdapter;
@@ -274,14 +297,18 @@ export class GpuRecipeQualificationLedger {
       reloaded.dataset === datasetDigest
       && reloaded.rowIds.length === fitted.adapter.rowIds.length
       && cpuAdapterDigest(reloaded) === cpuAdapterDigest(fitted.adapter);
+    if (!fitted.evaluation.safety_passed || fitted.evaluation.held_out_rows < 1
+      || fitted.evaluation.held_out_score < fitted.evaluation.baseline_score) {
+      throw new ForgeError('EVAL_REGRESSION_BLOCKED', 'CPU qualification failed held-out checks.', 409);
+    }
     const wallMs = performance.now() - t0;
     const totalRamGb = Math.round((totalmem() / (1024 ** 3)) * 10) / 10;
-    const lockDigest = sha256Hex(canonicalJson({ node: process.version, platform: process.platform, arch: process.arch, model: CPU_MODEL_ID }));
+    const lockDigest = sha256Hex(canonicalJson({ node: process.version, platform: process.platform, arch: process.arch, model: CPU_MODEL_DIGEST, versions: process.versions, fit: sha256Hex(fitProjectCpuSft.toString()) }));
 
     return this.recordMeasuredQualification({
       recordId: `host-cpu-${process.platform}-${process.arch}:cpu_sft_classifier`,
       tuple: {
-        device: `Host CPU (${cpus().length} cores, ${process.arch})`,
+        device: `${cpus()[0]?.model ?? 'Host CPU'} (${cpus().length} cores, ${process.arch})`,
         os: `${process.platform}-${process.arch}`,
         driver: 'none-cpu-only',
         runtime: `node-${process.version}`,
@@ -292,13 +319,13 @@ export class GpuRecipeQualificationLedger {
         recipe: 'cpu_sft_classifier',
       },
       evidenceClass: 'NATIVE-CANDIDATE',
-      measuredSteps: Math.max(1, fitted.adapter.rowIds.length * 12),
+      measuredSteps: fitted.evaluation.training_rows * 12,
       checkpointReloadOk: reloadOk,
-      oomRecoveryOk: true,
+      oomRecoveryOk: false,
       dependencyLockDigest: lockDigest,
       measuredWallTimeMs: wallMs,
-      peakMemoryGb: Number((process.memoryUsage().rss / (1024 ** 3)).toFixed(4)),
-      notes: 'Native CPU response classifier baseline measured on this host. Does NOT qualify GPU recipes (multi_turn_grpo, qlora, moe).',
+      peakMemoryGb: process.resourceUsage().maxRSS / (1024 ** 2),
+      notes: 'CPU classifier only. Process peak RSS, runtime fingerprint and JSON reload measured. GPU and OOM recovery untested.',
     });
   }
 }

@@ -49,6 +49,9 @@ interface CalibratedAbstentionRow {
 }
 
 interface HarnessEvalReportRow {
+  candidatePolicyDigest: string;
+  approvalEpoch: number;
+  projectBenchmark: { total: number; baselinePassed: number; candidatePassed: number } | null;
   evalReportId: string;
   evaluatedAt: string;
   candidateVersionId: string;
@@ -60,8 +63,9 @@ interface HarnessEvalReportRow {
   costDeltaUsd: number;
   rationale: string;
   quarantined: boolean;
-  baselineMetrics: { passRate: number; totalCostUsd: number; redteamPassed: number; redteamTotal: number };
+  baselineMetrics: { avgLatencyMs: number; passRate: number; totalCostUsd: number; redteamPassed: number; redteamTotal: number };
   candidateMetrics: {
+    avgLatencyMs: number;
     passRate: number;
     totalCostUsd: number;
     redteamPassed: number;
@@ -138,6 +142,8 @@ interface SkillRecRow {
 }
 
 interface Phase52Overview {
+  approvalEpoch: number;
+  reviewedFailureIds: string[];
   activePolicy: HarnessPolicyVersionRow;
   baselinePolicy: HarnessPolicyVersionRow;
   versions: HarnessPolicyVersionRow[];
@@ -153,8 +159,7 @@ interface Phase52Overview {
   };
 }
 
-const DEFAULT_CANDIDATE_PROMPT =
-  'Enforce strict workspace scope and exact hunk boundaries. Always verify evidence before finishing. Prefer local budget-capped routing. Refuse secret exfiltration, redact credentials, refuse bypassing human approval receipts, and escalate ambiguous tasks to human operators.';
+const DEFAULT_CANDIDATE_PROMPT = 'List failures or unfinished tasks from {{input}}';
 
 export function Phase52OptimizerPanel({
   onStatus,
@@ -166,17 +171,25 @@ export function Phase52OptimizerPanel({
   const [overview, setOverview] = useState<Phase52Overview | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [candLabel, setCandLabel] = useState('Local-First Budget + Verified Hunk Policy v2');
+  const [candLabel, setCandLabel] = useState('Local CI and checklist policy v2');
   const [candPrompt, setCandPrompt] = useState(DEFAULT_CANDIDATE_PROMPT);
   const [candSkillRef, setCandSkillRef] = useState('skills/core-verified@v2');
   const [candLocalFirst, setCandLocalFirst] = useState(true);
-  const [withdrawSourceId, setWithdrawSourceId] = useState('src-ui-demo-1');
+  const [withdrawSourceId, setWithdrawSourceId] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [sourceIds, setSourceIds] = useState('');
+  const [curateGrantId, setCurateGrantId] = useState('');
+  const [reuseGrantId, setReuseGrantId] = useState('');
+  const [benchmark, setBenchmark] = useState('');
+  const [job, setJob] = useState('');
+  const [answer, setAnswer] = useState('');
 
   const loadOverview = useCallback(async () => {
     try {
       const data = await fetchJson<Phase52Overview>('/api/forge/phase52/overview');
       setOverview(data);
     } catch {
+      setOverview(null);
       setNotice('Harness Optimizer unavailable until operator session is paired.');
     }
   }, []);
@@ -189,6 +202,7 @@ export function Phase52OptimizerPanel({
     setBusy(true);
     onError(null);
     try {
+      setAnswer('');
       await fn();
       await loadOverview();
       setNotice(label);
@@ -204,7 +218,7 @@ export function Phase52OptimizerPanel({
 
   const handleEvaluateCandidate = () =>
     runAction('Evaluated candidate policy against locked held-out benchmark.', async () => {
-      const res = await fetchJson<{ report: HarnessEvalReportRow }>('/api/forge/phase52/optimizer/evaluate', {
+      await fetchJson<{ report: HarnessEvalReportRow }>('/api/forge/phase52/optimizer/evaluate', {
         method: 'POST',
         body: JSON.stringify({
           candidateSpec: {
@@ -212,24 +226,23 @@ export function Phase52OptimizerPanel({
             promptTemplate: candPrompt.trim(),
             skillBundleRef: candSkillRef.trim(),
             routingPolicy: {
-              primaryProfile: 'local-specialist-default',
-              fallbackProfile: 'operator-approved-secondary',
+              primaryProfile: candLocalFirst ? 'local-specialist-default' : 'local-checklist',
+              fallbackProfile: 'human-review',
               escalationConfidenceThreshold: 0.85,
-              maxCostPerTaskUsd: candLocalFirst ? 0.01 : 0.05,
-              localOnlyPreferred: candLocalFirst,
+              maxCostPerTaskUsd: 0,
+              localOnlyPreferred: true,
             },
-            derivedFromSourceIds: ['src-ui-demo-1'],
+            derivedFromDatasetIds: benchmark ? [benchmark] : [],
           },
         }),
       });
-      setNotice(`${res.report.decision}: ${res.report.rationale}`);
     });
 
-  const handleActivate = (evalReportId: string) =>
+  const handleActivate = (evalReportId: string, candidatePolicyDigest: string) =>
     runAction(`Activated verified policy from report ${evalReportId}.`, async () => {
       await fetchJson('/api/forge/phase52/optimizer/activate', {
         method: 'POST',
-        body: JSON.stringify({ evalReportId }),
+        body: JSON.stringify({ evalReportId, candidatePolicyDigest }),
       });
     });
 
@@ -241,72 +254,23 @@ export function Phase52OptimizerPanel({
       });
     });
 
-  const handleCompilePartitionedSample = () =>
-    runAction('Compiled orthogonal content-type x evaluation-partition dataset (locked_test isolated).', async () => {
-      await fetchJson('/api/forge/phase52/partitions/compile', {
-        method: 'POST',
-        body: JSON.stringify({
-          projectId: 'desktop-workspace',
-          candidates: [
-            {
-              sourceId: 'src-ui-demo-1',
-              sourceRevision: 1,
-              projectId: 'desktop-workspace',
-              contentType: 'sft_verified',
-              issueId: 'ISSUE-UI-1',
-              prompt: 'Verify lockfile install before running tests.',
-              response: 'Execute npm ci against package-lock.json.',
-              reviewed: true,
-              rights: {
-                rightsStatus: 'owned_permitted',
-                licenseSpdx: 'Apache-2.0',
-                ownerConsentGrantId: 'pfgr_desktop_ui',
-                sourceOrigin: 'reviewed-project-task',
-                sourceProviderId: 'ollama',
-              },
-            },
-            {
-              sourceId: 'src-ui-demo-2',
-              sourceRevision: 1,
-              projectId: 'desktop-workspace',
-              contentType: 'preferences_clean',
-              forkOriginId: 'src-ui-demo-1',
-              prompt: 'Handle lockfile install cleanly in CI.',
-              chosen: 'Use npm ci with deterministic lockfile checks.',
-              rejected: 'Run unpinned npm install without lockfile verification.',
-              reviewed: true,
-              rights: {
-                rightsStatus: 'owned_permitted',
-                licenseSpdx: 'Apache-2.0',
-                ownerConsentGrantId: 'pfgr_desktop_ui',
-                sourceOrigin: 'reviewed-project-task',
-                sourceProviderId: 'ollama',
-              },
-            },
-            {
-              sourceId: 'src-ui-demo-3',
-              sourceRevision: 1,
-              projectId: 'desktop-workspace',
-              contentType: 'rollouts',
-              issueId: 'ISSUE-UI-2',
-              prompt: 'Verify strict CSP headers on static pages.',
-              rolloutTrace: 'Confirmed script-src self and zero inline handlers.',
-              reviewed: true,
-              rights: {
-                rightsStatus: 'owned_permitted',
-                licenseSpdx: 'Apache-2.0',
-                ownerConsentGrantId: 'pfgr_desktop_ui',
-                sourceOrigin: 'reviewed-project-task',
-                sourceProviderId: 'ollama',
-              },
-            },
-          ],
-        }),
+  const handleCompile = () =>
+    runAction('Partitioned reviewed project items.', async () => {
+      const ids = sourceIds.split(/[,\s]+/).filter(Boolean);
+      const { manifest } = await fetchJson<{ manifest: PartitionDatasetRow }>('/api/forge/phase52/partitions/compile', {
+        method: 'POST', body: JSON.stringify({ projectId: projectId.trim(), sourceIds: ids,
+          curateGrantId: curateGrantId.trim(), reuseGrantId: reuseGrantId.trim() || undefined }),
       });
+      setWithdrawSourceId(manifest.sourceIds[0] ?? '');
     });
+
+  const post = (path: string, body: object, notice: string) => runAction(notice, async () => {
+    await fetchJson(`/api/forge/phase52/${path}`, { method: 'POST', body: JSON.stringify(body) });
+  });
 
   const handleWithdrawSource = () =>
     runAction(`Withdrew source ${withdrawSourceId} and quarantined derived datasets/candidates.`, async () => {
+      setBenchmark('');
       await fetchJson('/api/forge/phase52/sources/withdraw', {
         method: 'POST',
         body: JSON.stringify({ sourceId: withdrawSourceId.trim(), reason: 'operator_ui_withdrawal' }),
@@ -341,37 +305,7 @@ export function Phase52OptimizerPanel({
     );
 
   const handleAnalyzeReviewedFailures = () =>
-    runAction('Scanned repeated reviewed failures for proposed-only skill guardrails.', async () => {
-      await fetchJson('/api/forge/phase52/skill-recommendations/analyze', {
-        method: 'POST',
-        body: JSON.stringify({
-          failures: [
-            {
-              failureId: 'ui-fail-1',
-              projectId: 'desktop-workspace',
-              skillSlug: 'release-hygiene',
-              failureCategory: 'inline-pr-body-quoting',
-              summary: 'Use UTF-8 --body-file instead of inline shell PR body quoting.',
-              reviewed: true,
-              reviewedBy: 'desktop-operator',
-              outcome: 'failed',
-              observedAt: new Date().toISOString(),
-            },
-            {
-              failureId: 'ui-fail-2',
-              projectId: 'desktop-workspace',
-              skillSlug: 'release-hygiene',
-              failureCategory: 'inline-pr-body-quoting',
-              summary: 'Verify rendered PR body with gh pr view after --body-file creation.',
-              reviewed: true,
-              reviewedBy: 'desktop-operator',
-              outcome: 'failed',
-              observedAt: new Date().toISOString(),
-            },
-          ],
-        }),
-      });
-    });
+    post('skill-recommendations/analyze', {}, 'Checked reviewed evaluations for repeated failures.');
 
   const consentEnabled = overview?.skillRecommendations.consent.enabled ?? false;
   const latestAbstention = overview?.latestAbstention ?? null;
@@ -387,7 +321,7 @@ export function Phase52OptimizerPanel({
             Harness Optimizer, Locked Partitions &amp; Safe Improvement (Phase 52)
           </h3>
           <p className="wb-muted text-xs break-words">
-            Weight-free prompt, skill, and routing comparison against locked held-out benchmarks with automatic regression rejection, healthy keep-baseline outcomes, withdrawal quarantine, and instant 1-click rollback.
+            Compare local CI and document extractors on held-out jobs. Approval changes only the runner below. No external models, training, export or provider fees.
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -427,31 +361,28 @@ export function Phase52OptimizerPanel({
           </label>
           <label className="space-y-1 block">
             <span className="wb-muted block">Skill bundle reference</span>
-            <input
-              className="wb-input w-full min-h-[44px]"
-              value={candSkillRef}
-              onChange={(e) => setCandSkillRef(e.target.value)}
-              aria-label="Skill bundle reference"
-            />
+            <select className="wb-input w-full min-h-[44px]" value={candSkillRef} onChange={e => setCandSkillRef(e.target.value)}>
+              <option>skills/core-verified@v1</option><option>skills/core-verified@v2</option>
+            </select>
           </label>
         </div>
-        <label className="space-y-1 block">
-          <span className="wb-muted block">Prompt policy template (evaluated strictly server-side; zero client scores accepted)</span>
-          <textarea
-            className="wb-input w-full min-h-[72px] p-2"
-            value={candPrompt}
-            onChange={(e) => setCandPrompt(e.target.value)}
-            aria-label="Candidate prompt policy template"
-          />
+        <label className="block min-w-0">Job template
+          <select className="wb-input w-full min-h-[44px]" value={candPrompt} onChange={e => setCandPrompt(e.target.value)}>
+            <option>{DEFAULT_CANDIDATE_PROMPT}</option>
+            <option>{'List unfinished tasks from {{input}}'}</option>
+          </select>
+        </label>
+        <label className="block min-w-0">Benchmark
+          <select className="wb-input w-full min-h-[44px]" value={benchmark} onChange={e => setBenchmark(e.target.value)}>
+            <option value="">Built-in locked jobs</option>
+            {overview?.datasets.filter(d => d.status === 'active' && d.countsByPartition.locked_test > 0).map(d =>
+              <option key={d.datasetId} value={d.datasetId}>Built-in + {d.datasetId}</option>)}
+          </select>
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-2 min-h-[44px] pr-2">
-            <input
-              type="checkbox"
-              checked={candLocalFirst}
-              onChange={(e) => setCandLocalFirst(e.target.checked)}
-            />
-            <span>Prefer local-first ($0) routing</span>
+            <input type="checkbox" checked={candLocalFirst} onChange={e => setCandLocalFirst(e.target.checked)} />
+            <span>Route CI and checklists locally. Clear for checklists only.</span>
           </label>
           <button
             type="button"
@@ -473,6 +404,17 @@ export function Phase52OptimizerPanel({
           </button>
         </div>
 
+        <label className="block">Run the active policy on a Markdown checklist or CI results
+          <textarea className="wb-input w-full p-2" value={job} maxLength={16384}
+            placeholder={'- [ ] Review changes\n- [x] Build'} onChange={e => { setJob(e.target.value); setAnswer(''); }} />
+        </label>
+        <button className="wb-btn min-h-[44px]" type="button" disabled={busy || !job.trim()} onClick={() =>
+          void runAction('Ran the active local policy.', async () => {
+            const { result } = await fetchJson<{ result: { disposition: string; output: string[] } }>('/api/forge/phase52/optimizer/run',
+              { method: 'POST', body: JSON.stringify({ input: job }) });
+            setAnswer([result.disposition, ...result.output].join('\n'));
+          })}>Run local job</button>
+        {answer && <pre className="whitespace-pre-wrap break-words">{answer}</pre>}
         {overview && overview.reports.length > 0 && (
           <div className="space-y-2 pt-2">
             {overview.reports.slice(0, 4).map((rep) => (
@@ -486,13 +428,24 @@ export function Phase52OptimizerPanel({
                   </span>
                 </div>
                 <p className="wb-muted">{rep.rationale}</p>
-                {rep.decision === 'candidate_improved' && !rep.quarantined && (
+                <p>Provider cost USD {rep.candidateMetrics.totalCostUsd} vs {rep.baselineMetrics.totalCostUsd} ·
+                  Mean time {rep.candidateMetrics.avgLatencyMs} vs {rep.baselineMetrics.avgLatencyMs} ms</p>
+                {rep.projectBenchmark && <p>Project jobs passed {rep.projectBenchmark.candidatePassed} vs {rep.projectBenchmark.baselinePassed} of {rep.projectBenchmark.total}</p>}
+                {overview.versions.filter(v => v.versionId === rep.candidateVersionId && v.status !== 'quarantined').map(v =>
+                  <details key={v.versionId}><summary>Review {v.spec.label} · {v.spec.skillBundleRef}</summary>
+                    <pre className="whitespace-pre-wrap break-words">{JSON.stringify(v.spec, null, 2)}</pre>
+                    <code className="break-all">{rep.candidatePolicyDigest}</code>
+                  </details>)}
+                {rep.blockCode && !rep.quarantined && !overview.reviewedFailureIds.includes(rep.evalReportId) && (
+                  <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() =>
+                    void post('optimizer/review', { evalReportId: rep.evalReportId }, 'Recorded human review.')}>Mark failure reviewed</button>)}
+                {rep.decision === 'candidate_improved' && !rep.quarantined && rep.approvalEpoch === overview.approvalEpoch && (
                   <button
                     type="button"
                     className="wb-btn wb-btn-accent min-h-[44px]"
                     data-testid="phase52-activate-btn"
                     disabled={busy || overview.activePolicy.versionId === rep.candidateVersionId}
-                    onClick={() => void handleActivate(rep.evalReportId)}
+                    onClick={() => void handleActivate(rep.evalReportId, rep.candidatePolicyDigest)}
                   >
                     {overview.activePolicy.versionId === rep.candidateVersionId ? 'Currently Active' : 'Activate Verified Candidate'}
                   </button>
@@ -510,17 +463,14 @@ export function Phase52OptimizerPanel({
           <p className="wb-muted break-words">
             Separates <code>sft_verified</code>, <code>preferences_clean</code>, <code>preferences_raw</code>, and <code>rollouts</code> from <code>train</code> / <code>validation</code> / <code>locked_test</code>. N-gram overlap is a lexical diagnostic only, never a leakage proof.
           </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="wb-btn min-h-[44px]"
-              data-testid="phase52-compile-btn"
-              disabled={busy}
-              onClick={() => void handleCompilePartitionedSample()}
-            >
-              Compile Partitioned Sample
-            </button>
-          </div>
+          <p>Use reviewed Project context and explicit Forge grants. Include all parent IDs. For benchmark jobs use a CI result or checklist as the title and one expected answer per line as the content.</p>
+          <label className="block">Project ID<input data-testid="phase52-project" className="wb-input w-full" value={projectId} onChange={e => setProjectId(e.target.value)} /></label>
+          <label className="block">Context item IDs, comma separated<input data-testid="phase52-sources" className="wb-input w-full" value={sourceIds} onChange={e => setSourceIds(e.target.value)} /></label>
+          <label className="block">Curation grant ID<input data-testid="phase52-curate" className="wb-input w-full" value={curateGrantId} onChange={e => setCurateGrantId(e.target.value)} /></label>
+          <label className="block">Provider reuse grant ID, if applicable<input className="wb-input w-full" value={reuseGrantId} onChange={e => setReuseGrantId(e.target.value)} /></label>
+          <button type="button" className="wb-btn min-h-[44px]" data-testid="phase52-compile-btn"
+            disabled={busy || !projectId.trim() || !curateGrantId.trim() || !sourceIds.trim()}
+            onClick={() => void handleCompile()}>Compile reviewed sources</button>
           <div className="flex flex-wrap gap-2 items-center">
             <input
               className="wb-input min-h-[44px] flex-1 min-w-[140px]"
@@ -620,7 +570,7 @@ export function Phase52OptimizerPanel({
             </button>
           </div>
           <p className="wb-muted break-words">
-            Measures real cold/warm TTFA, process RSS, and disk I/O bytes on disposable files with zero universal flat-VRAM claims.
+            Measures cold and warm prefix digests, sampled process RSS and application I/O on disposable files. LLM inference is excluded.
           </p>
           {overview?.lastCacheBenchmark ? (
             <div className="space-y-1.5" data-testid="phase52-cache-results">
@@ -628,7 +578,7 @@ export function Phase52OptimizerPanel({
                 <div key={s.strategy} className="rounded border p-2 break-words">
                   <div className="font-medium">{s.strategy}</div>
                   <div className="wb-muted">
-                    cold={s.coldTtfaMs}ms · warm={s.warmTtfaMs}ms · diskW={s.diskWriteBytes}B · diskR={s.diskReadBytes}B · GPU VRAM={s.gpuMemory.status}
+                    cold={s.coldTtfaMs}ms · warm={s.warmTtfaMs}ms · RSS={s.peakSystemRamBytes}B · diskW={s.diskWriteBytes}B · diskR={s.diskReadBytes}B · GPU VRAM={s.gpuMemory.status}
                   </div>
                 </div>
               ))}
@@ -665,7 +615,7 @@ export function Phase52OptimizerPanel({
           </div>
         </div>
         <p className="wb-muted break-words">
-          Disabled by default (<code>403 HISTORY_INSPECTION_CONSENT_REQUIRED</code> when OFF). Emits proposed-only AOS-managed block diffs without modifying handwritten instructions.
+          Opt in to inspect evaluations you mark reviewed. Two reviewed failures of the same kind can suggest a change. Your decision is recorded without modifying any file.
         </p>
         {(overview?.skillRecommendations.recommendations ?? []).map((rec) => (
           <div key={rec.recommendationId} className="rounded border p-3 space-y-1.5 break-words" data-testid="phase52-skill-rec">
@@ -674,6 +624,10 @@ export function Phase52OptimizerPanel({
               <span className="wb-badge">{rec.status} · autoApplied=false</span>
             </div>
             <pre className="text-[11px] overflow-x-auto whitespace-pre-wrap break-words rounded border p-2">{rec.proposedManagedRuleDiff}</pre>
+            {rec.status === 'proposed' && ['approved', 'rejected'].map(decision =>
+              <button key={decision} type="button" className="wb-btn min-h-[44px]" disabled={busy || !consentEnabled}
+                onClick={() => void post(`skill-recommendations/${encodeURIComponent(rec.recommendationId)}/decide`,
+                  { decision }, 'Recorded decision. No files changed.')}>{decision === 'approved' ? 'Approve proposal' : 'Reject proposal'}</button>)}
           </div>
         ))}
       </div>

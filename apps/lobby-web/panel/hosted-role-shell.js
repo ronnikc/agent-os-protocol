@@ -32,6 +32,7 @@ import {
   openDispatchProjectUnitDialog,
   handleHostedDraftAction,
   openHostedMachines,
+  openHostedLearning,
   openNewProjectChildThreadDialog,
   openNewProjectDialog,
   openPublishProjectContextDialog,
@@ -2337,6 +2338,11 @@ export async function initHostedRolePanelShell(readSession) {
         projectSubViewState = 'root';
         void refresh();
       }
+      return;
+    }
+    if (model && action === 'project-learning') {
+      const prior = model;
+      void openHostedLearning(root, prior, request, () => model === prior);
       return;
     }
     if (model && action === 'project-machines') {

@@ -20,7 +20,7 @@
  * - Optional durable private storage via `AGENT_OS_PHASE52_STATE_DIR`.
  */
 
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { LobbySession } from '@agent-os-protocol/protocol-core';
 import {
@@ -32,7 +32,6 @@ import {
   assertNoClientEvalScores,
   sha256Hex,
   type HarnessPolicySpec,
-  type ReviewedFailureHistoryRecord,
 } from '@agent-os/forge';
 import type { LobbyStore } from '../store.js';
 import { resolveLiveLobbyActor } from './project-scope.js';
@@ -65,6 +64,7 @@ function getLobbyPhase52State(
   let entry = map.get(lobbyId);
   if (!entry) {
     const root = process.env.AGENT_OS_PHASE52_STATE_DIR?.trim() || null;
+    if (root && !isAbsolute(root)) throw new ForgeError('FORGE_STATE_INVALID', 'Absolute state root required.', 503);
     const lobbyDir = root ? join(root, sha256Hex(lobbyId)) : null;
     entry = {
       partitions: new PartitionedDatasetStore({
@@ -89,6 +89,9 @@ function parseHostedCandidateSpec(raw: unknown): HarnessPolicySpec {
     throw new ForgeError('FORGE_INVALID_REQUEST', 'candidateSpec object is required.', 400);
   }
   const obj = raw as Record<string, unknown>;
+  if ('derivedFromDatasetIds' in obj || 'derivedFromSourceIds' in obj) {
+    throw new ForgeError('FORGE_PERMISSION_DENIED', 'Hosted comparisons use the built-in benchmark only.', 403);
+  }
   const rp = (obj.routingPolicy && typeof obj.routingPolicy === 'object' ? obj.routingPolicy : {}) as Record<string, unknown>;
   const threshold = Number(rp.escalationConfidenceThreshold ?? 0.8);
   const maxCost = Number(rp.maxCostPerTaskUsd ?? 0.05);
@@ -109,7 +112,6 @@ function parseHostedCandidateSpec(raw: unknown): HarnessPolicySpec {
       maxCostPerTaskUsd: maxCost,
       localOnlyPreferred: rp.localOnlyPreferred === true,
     },
-    ...(Array.isArray(obj.derivedFromSourceIds) ? { derivedFromSourceIds: obj.derivedFromSourceIds.map(String).filter(Boolean) } : {}),
   };
 }
 
@@ -117,15 +119,19 @@ export async function handleHostedPhase52LearningRoutes(
   ctx: HostedPhase52LearningRouteContext,
 ): Promise<boolean> {
   const match = ctx.path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/learning-optimizer(?:\/(evaluate|activate|rollback|withdraw|consent|analyze))?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/learning-optimizer(?:\/(evaluate|activate|rollback|withdraw|consent|analyze|review|decide|run))?$/,
   );
   if (!match) return false;
 
-  const lobbyId = decodeURIComponent(match[1]!);
+  let lobbyId: string;
+  try { lobbyId = decodeURIComponent(match[1]!); } catch {
+    ctx.json({ ok: false, code: 'FORGE_INVALID_REQUEST', error: 'Invalid lobby identifier.' }, 400);
+    return true;
+  }
   const sub = match[2];
 
   const lobby = ctx.scopedLobby?.lobby_id === lobbyId ? ctx.scopedLobby : await ctx.store.getLobby(lobbyId);
-  if (!lobby) {
+  if (!lobby || lobby.status !== 'active') {
     ctx.json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
     return true;
   }
@@ -158,6 +164,8 @@ export async function handleHostedPhase52LearningRoutes(
   let st: HostedPhase52LobbyState;
   try {
     st = getLobbyPhase52State(ctx.stateByLobby, lobbyId);
+    st.optimizer.getActiveVersion();
+    st.skills.getConsentStatus();
   } catch {
     ctx.json({ ok: false, code: 'PHASE52_STATE_UNAVAILABLE', error: 'Learning optimizer state unavailable.' }, 503);
     return true;
@@ -178,11 +186,9 @@ export async function handleHostedPhase52LearningRoutes(
           localDiskCacheBenchmarkOnHosted: false,
           activePolicySummary: {
             versionId: active.versionId,
-            label: active.spec.label,
             weightFree: true,
             status: active.status,
           },
-          historyInspectionEnabled: consent.enabled,
           guardrails: {
             lockedTestInaccessibleToOptimizer: true,
             clientEvalScoresForbidden: true,
@@ -204,6 +210,10 @@ export async function handleHostedPhase52LearningRoutes(
         localDiskCacheBenchmarkOnHosted: false,
         persistence: process.env.AGENT_OS_PHASE52_STATE_DIR ? 'private_state' : 'server_session',
         activePolicy: active,
+        approvalEpoch: st.optimizer.listAuditLog().length,
+        reviewedFailureIds: st.optimizer.reviewedFailureIds(),
+        canInspectHistory: actor.memberRole === 'owner',
+        versions: st.optimizer.listVersions().slice(-10),
         baselinePolicy: st.optimizer.getBaselineVersion(),
         reports: st.optimizer.listReports().slice(-10).reverse(),
         auditLog: st.optimizer.listAuditLog().slice(-15).reverse(),
@@ -214,10 +224,10 @@ export async function handleHostedPhase52LearningRoutes(
           status: r.status,
           ownerHardwarePending: r.ownerHardwarePending,
         })),
-        skillRecommendations: {
+        skillRecommendations: actor.memberRole === 'owner' ? {
           consent,
-          recommendations: st.skills.listRecommendations(),
-        },
+          recommendations: consent.grantedBy === actor.identity ? st.skills.listRecommendations() : [],
+        } : null,
         guardrails: {
           lockedTestInaccessibleToOptimizer: true,
           clientEvalScoresForbidden: true,
@@ -242,22 +252,45 @@ export async function handleHostedPhase52LearningRoutes(
   try {
     const body = await ctx.readBody(ctx.req, 32_768);
     // Live permission re-verification after reading body (prevents stale/revoked race!)
+    const current = await ctx.store.getLobby(lobbyId);
+    if (current?.status !== 'active' || !body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Active lobby and a JSON object required.', 400);
+    }
     const live = await resolveLiveLobbyActor(
       {
         store: ctx.store,
-        scopedLobby: lobby,
+        scopedLobby: current,
         isVerifiedPlatformAdminReq: ctx.isVerifiedPlatformAdminReq,
         verifiedAdminIdentity: ctx.verifiedAdminIdentity,
         sessionIdentity: ctx.sessionIdentity,
         isLobbyManager: ctx.isLobbyManager,
       },
-      lobby,
+      current,
     );
     if (!live.isManager || live.identity !== actor.identity) {
       ctx.json({ ok: false, code: 'FORBIDDEN', error: 'Live manager permission check failed.' }, 403);
       return true;
     }
 
+    if (['consent', 'analyze', 'decide'].includes(sub ?? '') && live.memberRole !== 'owner') {
+      throw new ForgeError('FORGE_PERMISSION_DENIED', 'Only a live lobby owner may inspect reviewed history.', 403);
+    }
+    if (sub === 'run') {
+      if (typeof body.input !== 'string') throw new ForgeError('FORGE_INVALID_REQUEST', 'Job input required.', 400);
+      ctx.json({ ok: true, ...st.optimizer.runActiveJob(body.input) }, 200);
+      return true;
+    }
+    if (sub === 'review') {
+      st.optimizer.reviewFailure(String(body.evalReportId ?? ''), live.identity);
+      ctx.json({ ok: true }, 200);
+      return true;
+    }
+    if (sub === 'decide') {
+      const recommendation = st.skills.decideRecommendation({ recommendationId: String(body.recommendationId ?? ''),
+        authenticatedOwnerId: live.identity, decision: body.decision });
+      ctx.json({ ok: true, recommendation }, 200);
+      return true;
+    }
     if (sub === 'evaluate') {
       assertNoClientEvalScores(body);
       if (body?.candidateSpec && typeof body.candidateSpec === 'object' && !Array.isArray(body.candidateSpec)) {
@@ -272,6 +305,10 @@ export async function handleHostedPhase52LearningRoutes(
     }
 
     if (sub === 'activate') {
+      const report = st.optimizer.getReport(String(body.evalReportId ?? ''));
+      if (report.candidatePolicyDigest !== body.candidatePolicyDigest) {
+        throw new ForgeError('FORGE_STATE_CONFLICT', 'Review and confirm the candidate digest.', 409);
+      }
       const result = st.optimizer.activateCandidate({
         evalReportId: String(body?.evalReportId ?? '').trim(),
         authenticatedOperatorId: live.identity,
@@ -293,7 +330,10 @@ export async function handleHostedPhase52LearningRoutes(
 
     if (sub === 'withdraw') {
       const sourceId = String(body?.sourceId ?? '').trim();
-      const reason = String(body?.reason ?? 'hosted_manager_withdrawn').trim() || 'hosted_manager_withdrawn';
+      if (!st.partitions.listDatasets().some(d => d.sourceIds.includes(sourceId))) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', 'No such hosted benchmark source.', 400);
+      }
+      const reason = 'hosted_manager_withdrawn';
       const withdrawal = st.partitions.withdrawSource({ sourceId, authenticatedActorId: live.identity, reason });
       const optimizerQuarantine = st.optimizer.quarantineByLineage({ sourceId, authenticatedActorId: live.identity, reason });
       ctx.json({ ok: true, withdrawal, optimizerQuarantine }, 200);
@@ -321,11 +361,7 @@ export async function handleHostedPhase52LearningRoutes(
     }
 
     if (sub === 'analyze') {
-      const failures = Array.isArray(body?.failures) ? (body.failures as ReviewedFailureHistoryRecord[]) : [];
-      const result = st.skills.analyzeReviewedFailures({
-        failures,
-        minRepeatedFailures: typeof body?.minRepeatedFailures === 'number' ? body.minRepeatedFailures : 2,
-      });
+      const result = st.skills.analyzeOptimizer(st.optimizer, live.identity, lobbyId, body);
       ctx.json({ ok: true, ...result }, 200);
       return true;
     }
