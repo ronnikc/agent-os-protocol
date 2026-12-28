@@ -279,6 +279,20 @@ export function runTaskVerifier(
       };
     }
 
+    if (contract.kind === 'browser-assert') {
+      return {
+        verdictId: randomUUID(),
+        taskId: opts.taskId,
+        verifierId: contract.id,
+        kind: contract.kind,
+        passed: false,
+        artifactSha256: hashOf(`async-required:${contract.id}`),
+        summary: `BROWSER_ASSERT_ASYNC_REQUIRED: Execute browser-assert verifier "${contract.id}" via runBrowserAssertWithCdp() + buildBrowserAssertBeforeAfterProof() with a disposable browser profile.`,
+        executedAt,
+        durationMs: Date.now() - start,
+      };
+    }
+
     // `command` or approved `skill-verifier`
     const cmd = String(contract.command ?? '').trim();
     if (!cmd) {
