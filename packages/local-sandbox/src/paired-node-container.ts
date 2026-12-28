@@ -48,7 +48,7 @@ export async function runPairedContainer(image: string, fork: string, entry: str
   const volumes = docker(['image', 'inspect', '--format', '{{json .Config.Volumes}}', args.at(-2)!]);
   if (volumes !== 'null' && volumes !== '{}') throw new Error('Implicit image volumes are forbidden');
   const name = 'aos-paired-' + randomUUID();
-  const started = performance.now();
+  const started = Math.round(performance.now());
   let exitCode = 125;
   let log = '';
   let pending = '';
@@ -118,16 +118,16 @@ export async function runPairedContainer(image: string, fork: string, entry: str
       if (!match || Number(match[1]) !== status) throw new Error('Unconfirmed container exit');
       exitCode = status;
     }
-    executionMs = Math.round(performance.now() - started);
+    executionMs = Math.round(performance.now()) - started;
   } finally {
     if (created) docker(['rm', '--force', '--volumes', name]);
   }
   signal.throwIfAborted();
   const memory = peakBytes as number | null;
   const cpu = cpuUs as number | null;
-  return { exitCode, log, executionMs,
+  return { exitCode, log, executionMs, started,
     peakMb: memory === null ? null : memory / 1048576,
-    cpuPct: cpu === null || !executionMs ? null : cpu / (10 * executionMs), teardownMs: Math.max(0, Math.round(performance.now() - started) - executionMs) };
+    cpuPct: cpu === null || !executionMs ? null : cpu / (10 * executionMs) };
 }
 
 // Explicit, local-only measurement of the identical immutable input under identical limits.

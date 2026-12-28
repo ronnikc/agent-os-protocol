@@ -1210,7 +1210,8 @@ export class PairedExecutionNodeRegistry {
         || !t || typeof t.cacheHit !== 'boolean'
         || ![t.snapshotTransferMs, t.queueDelayMs, t.executionMs, t.teardownMs, t.totalWallMs, v.durationMs]
           .every(n => Number.isFinite(n) && n >= 0) || v.durationMs !== t.executionMs
-        || t.totalWallMs < t.executionMs || scanObjectForRemoteSecrets(v.summary)) {
+        || t.totalWallMs !== t.snapshotTransferMs + t.queueDelayMs + t.executionMs + t.teardownMs
+        || scanObjectForRemoteSecrets(v.summary)) {
       throw new PairedNodeError('RESULT_SIGNATURE_INVALID', 'Inconsistent verifier result or metrics.', 403);
     }
     const hasLocalBaseline = typeof t.localBaselineWallMs === 'number' && Number.isFinite(t.localBaselineWallMs) && t.localBaselineWallMs > 0;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import {
-  createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify,
+  createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify,
 } from 'node:crypto';
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
@@ -36,7 +36,6 @@ interface Frame {
   warmKey?: string;
   profile?: string;
   cleaned?: boolean;
-  received?: boolean;
   line?: string;
   submission?: SignedOffloadResultSubmission;
 }
@@ -202,7 +201,8 @@ export class PairedLinuxNodeWorkerServer {
       const controller = this.active = new AbortController();
       res.once('close', () => { if (!res.writableEnded) controller.abort(); });
       try {
-        const transferMs = Math.round(performance.now() - start);
+        const received = Math.round(performance.now());
+        const transferMs = received - Math.round(start);
         const job = JSON.parse(bytes.toString()) as Job;
         const { binding: b, input } = job;
         if (Array.isArray(input.files) && !input.files.length && this.warm && b.sourceFingerprint === this.warm.key) {
@@ -213,16 +213,14 @@ export class PairedLinuxNodeWorkerServer {
             || b.sourceFingerprint !== description.sourceFingerprint || b.reviewedDiffDigest !== description.reviewedDiffDigest
             || !/^offload_[a-f0-9-]{12,36}$/.test(b.attemptId) || this.finished.has(b.attemptId)) throw new Error();
         this.activeId = b.attemptId;
-        emit({ received: true });
-        const submission = await this.execute(job, transferMs, controller.signal, line => emit({ line }));
+        const submission = await this.execute(job, transferMs, received, controller.signal, line => emit({ line }));
         emit({ submission });
       } finally { this.active = undefined; this.activeId = undefined; }
     }
     res.end();
   }
 
-  private async execute({ binding, input }: Job, snapshotTransferMs: number, signal: AbortSignal, emit: (line: string) => void) {
-    const start = performance.now();
+  private async execute({ binding, input }: Job, snapshotTransferMs: number, received: number, signal: AbortSignal, emit: (line: string) => void) {
     const key = binding.sourceFingerprint;
     const cacheHit = this.warm?.key === key;
     if (!cacheHit) {
@@ -244,8 +242,7 @@ export class PairedLinuxNodeWorkerServer {
       ownerTag: binding.attemptId, ttlMs: this.resourceCeilings.maxWallTimeMs + 30_000,
     });
     let run: Awaited<ReturnType<typeof runPairedContainer>>;
-    let queueDelayMs = 0;
-    let cleanupMs = 0;
+    let cleanedAt: number;
     try {
       chmodSync(fork.forkDir, 0o755);
       const overlay = new Map(input.patches.map(f => [f.relPath, f.content]));
@@ -256,15 +253,13 @@ export class PairedLinuxNodeWorkerServer {
         if (overlay.has(relPath)) writeFileSync(path, overlay.get(relPath)!);
         chmodSync(path, 0o444);
       }
-      queueDelayMs = Math.round(performance.now() - start);
       run = await runPairedContainer(input.runnerImage, fork.forkDir, input.entry, this.resourceCeilings, signal, emit);
     } finally {
-      const before = performance.now();
       await this.snapshots.cleanupRemoteFork(fork.forkId);
       if (existsSync(fork.forkDir)) throw new Error('Fork cleanup unconfirmed');
       this.finished.add(binding.attemptId);
       if (this.finished.size > 4096) this.finished.delete(this.finished.values().next().value!);
-      cleanupMs = Math.round(performance.now() - before);
+      cleanedAt = Math.round(performance.now());
     }
     const at = new Date().toISOString();
     const verdict: VerificationVerdict = {
@@ -274,8 +269,9 @@ export class PairedLinuxNodeWorkerServer {
       summary: `Paired verifier exited ${run.exitCode}.`,
     };
     const telemetry = {
-      snapshotTransferMs, cacheHit, queueDelayMs, executionMs: run.executionMs, teardownMs: cleanupMs + run.teardownMs,
-      totalWallMs: snapshotTransferMs + Math.round(performance.now() - start),
+      snapshotTransferMs, cacheHit, queueDelayMs: run.started - received, executionMs: run.executionMs,
+      teardownMs: cleanedAt - run.started - run.executionMs,
+      totalWallMs: snapshotTransferMs + cleanedAt - received,
       remotePeakRssMb: run.peakMb, source: 'paired-node:' + this.nodeId, observedAt: at,
     };
     const fields = { ...binding, nodeId: this.nodeId };
@@ -363,7 +359,7 @@ export class PairedLinuxNodeSnapshotRunner {
       sourceFingerprint: d.sourceFingerprint, reviewedDiffDigest: d.reviewedDiffDigest, runnerImage: d.runnerImage };
     const bytes = JSON.stringify({ binding, input: this.warmKey === d.sourceFingerprint ? { ...input, files: [] } : input });
     let submission: SignedOffloadResultSubmission | undefined;
-    let transferMs = 0;
+    const output = createHash('sha256');
     const cpu = process.cpuUsage();
     const rss = process.memoryUsage().rss;
     let peak = rss;
@@ -373,12 +369,20 @@ export class PairedLinuxNodeSnapshotRunner {
       signal, AbortSignal.timeout(this.node.resourceCeilings.maxWallTimeMs + 45_000),
     ]), frame => {
       peak = Math.max(peak, process.memoryUsage().rss);
-      if (frame.received) transferMs = Math.round(performance.now() - start);
-      if (frame.line !== undefined) onLine(frame.line);
+      if (frame.line !== undefined) {
+        output.update(frame.line + '\n');
+        onLine(frame.line);
+      }
       if (frame.submission) submission = frame.submission;
     });
+    signal.throwIfAborted();
     if (!submission || submission.attemptId !== attemptId || submission.nodeId !== this.node.nodeId) throw new Error('Missing result or wrong assignment');
     const wallMs = Math.round(performance.now() - start);
+    if (output.digest('hex') !== submission.verdict.outputDigest) throw new Error('Streamed output does not match the signed verdict');
+    // Both clocks are monotonic, but their origins differ. Subtract a duration,
+    // never absolute timestamps. An ACK can arrive after container startup.
+    const t = submission.telemetry;
+    const transferMs = wallMs - (t.totalWallMs - t.snapshotTransferMs);
     const used = process.cpuUsage(cpu);
     return { submission, transferMs, wallMs, bytes: Buffer.byteLength(bytes),
       observedLaptopCpuPct: wallMs ? (used.user + used.system) / (10 * wallMs) : undefined,
