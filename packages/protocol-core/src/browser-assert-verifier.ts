@@ -273,7 +273,7 @@ function killBrowserTree(proc: ChildProcess | null | undefined): void {
  * before capturing PNG screenshots).
  */
 // Keep Chrome off the network. Serve only approved read requests via CDP,
- // with a single DNS resolution and no ambient cookies, proxies or credentials.
+// with a single DNS resolution and no ambient cookies, proxies or credentials.
 async function previewAddress(url: URL): Promise<string> {
   const host = url.hostname;
   if (host === 'localhost' || host === '127.0.0.1') return '127.0.0.1';
@@ -326,7 +326,8 @@ export async function runBrowserAssertWithCdp(
 ): Promise<BrowserAssertRunResult> {
   const start = Date.now();
   const executedAt = new Date().toISOString();
-  if (!spec || !spec.id || !Array.isArray(spec.assertions) || spec.assertions.length === 0) {
+  if (!spec || !spec.id || !Array.isArray(spec.assertions) || !spec.assertions.length || spec.assertions.length > 100 ||
+      (spec.viewport && ![spec.viewport.width, spec.viewport.height].every(d => Number.isSafeInteger(d) && d > 0 && d <= 4096))) {
     throw new BrowserAssertError('BROWSER_ASSERT_SPEC_INVALID', 'BrowserAssertSpec requires id and at least one assertion.');
   }
 
@@ -433,7 +434,7 @@ export async function runBrowserAssertWithCdp(
       await new Promise((r) => setTimeout(r, 120));
     }
 
-    if (!wsUrl) {
+    if (!wsUrl || !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/page\/[A-Za-z0-9-]+$/.test(wsUrl)) {
       throw new Error(`Headless browser CDP failed to attach (exit=${exitCode}, stderr=${stderr.slice(0, 400)})`);
     }
 
@@ -619,17 +620,19 @@ export async function runBrowserAssertWithCdp(
     const redactEval = await cdp('Runtime.evaluate', {
       contextId,
       expression: `(() => {
+        if (!document.body) throw new Error('No document');
         let redactedNodes = 0;
         let redactedTokens = 0;
         document.querySelectorAll('input, textarea, select, [contenteditable], iframe, canvas, video, [data-aos-redact]').forEach((el) => {
           redactedNodes += 1;
-          if ('value' in el && typeof el.value === 'string') el.value = '[REDACTED]';
+          if ('value' in el && typeof el.value === 'string') el.value = '';
           if (el.tagName !== 'INPUT') el.textContent = '[REDACTED]';
           el.setAttribute('data-aos-redacted', 'true');
           el.style.setProperty('visibility', 'hidden', 'important');
         });
         const patterns = [
-          /\\b(?:sk-|sk-ant-|sk-live-|sk_live_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{10,}\\b/g,
+          /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+          /\\b(?:sk-|sk-ant-|sk-live-|sk_live_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{10,}\\b/g,
           /\\bBearer\\s+[A-Za-z0-9._~+/-]{12,}=*\\b/gi
         ];
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -647,7 +650,7 @@ export async function runBrowserAssertWithCdp(
       returnByValue: true,
     });
     const redactStats = (redactEval.result as { value?: { redactedNodes: number; redactedTokens: number } } | undefined)?.value;
-    if (!redactStats || denied) throw new Error('Preview redaction or origin check failed');
+    if (!redactStats || !Number.isSafeInteger(redactStats.redactedNodes) || !Number.isSafeInteger(redactStats.redactedTokens) || denied) throw new Error('Preview redaction or origin check failed');
     await cdp('Emulation.setScriptExecutionDisabled', { value: true });
     const shotRes = await cdp('Page.captureScreenshot', { format: 'png' });
     const pngBase64 = typeof shotRes.data === 'string' ? shotRes.data : '';

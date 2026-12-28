@@ -20,7 +20,7 @@
  *     paired-operator auth and 6-role RBAC (Viewer reads 200, Viewer denied 403 on lesson approval).
  *  4. [CANDIDATE-BROWSER] Real headless Chrome CDP at BOTH `390px` AND `1440px` against live
  *     `agent-os-panel-server.ts` verifying `GitHubQueueAssurancePane` (live `SECURITY.md`,
- *     Observation Mode posture, interactive Human Approve + Prune Review Lessons, Escape dismissal,
+ *     Observation Mode posture, script pin and self-approval guard,
  *     0 CSP/console errors, and 0 horizontal overflow `<= 2px`).
  */
 

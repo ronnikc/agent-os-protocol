@@ -21,6 +21,22 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 export type TaskVerifierKind = 'command' | 'file-exists' | 'json-schema' | 'skill-verifier' | 'browser-assert';
 
+// Browser checks are asynchronous and use operator-resolved specs. A task
+// supplies only the verifier id. It cannot extend the allowed origins.
+export async function runBrowserTaskVerifier(contract: TaskVerifierContract, operator: {
+  specs: readonly import('./browser-assert-verifier.js').BrowserAssertSpec[];
+  worktreeDir: string;
+}) {
+  const matches = operator.specs.filter(s => s.id === contract.id);
+  if (contract.kind !== 'browser-assert' || !contract.required || matches.length !== 1 ||
+      contract.command || contract.args || contract.targetPath) throw new Error('BROWSER_ASSERT_SPEC_INVALID');
+  const { runBrowserAssertWithCdp } = await import('./browser-assert-verifier.js');
+  const tree = computeWorktreeTreeSha256(operator.worktreeDir).treeSha256;
+  const run = await runBrowserAssertWithCdp(matches[0]!);
+  if (computeWorktreeTreeSha256(operator.worktreeDir).treeSha256 !== tree) throw new Error('WORKTREE_CHANGED_DURING_VERIFICATION');
+  return { run, tree };
+}
+
 export interface TaskVerifierContract {
   id: string;
   kind: TaskVerifierKind;
@@ -287,7 +303,7 @@ export function runTaskVerifier(
         kind: contract.kind,
         passed: false,
         artifactSha256: hashOf(`async-required:${contract.id}`),
-        summary: `BROWSER_ASSERT_ASYNC_REQUIRED: Execute browser-assert verifier "${contract.id}" via runBrowserAssertWithCdp() + buildBrowserAssertBeforeAfterProof() with a disposable browser profile.`,
+        summary: `BROWSER_ASSERT_ASYNC_REQUIRED: Execute browser-assert verifier "${contract.id}" via runBrowserTaskVerifier() + buildBrowserAssertBeforeAfterProof() with a disposable browser profile.`,
         executedAt,
         durationMs: Date.now() - start,
       };
