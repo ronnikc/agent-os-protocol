@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 28 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v7.4.0: Offload Heavy Builds &amp; Tests to One Paired Linux Node, Unified Machines &amp; Environments, Incremental Indexing &amp; P12 Probe</title>
+      <link>https://agent-os-protocol.com/news/v7.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.4.0.html</guid>
+      <pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.4.0 ships Phase 51 (&quot;Offload Heavy Builds &amp; Tests to One Paired Node&quot;): one unified Machines &amp; Environments surface combining Direct LAN, Private WireGuard Mesh, and opt-in Hosted Relay Ed25519 pairing, mutual-authenticated preloaded digest-pinned Linux Docker execution (UID 65534, --network=none, zero host fallback), explicitly reviewed 256-file UTF-8 warm transfers with 409 WORK_UNIT_FENCED revocation recovery, file-aligned incremental repo indexing, and a time-boxed non-blocking WASM micro-sandbox experiment. Heavy builds, test suites, and browser checks bog down an engineer&apos;s laptop — yet naive remote execution copies long-lived GitHub tokens, wallet keys, and unreviewed secrets onto external boxes. v7.4.0 pairs one owner-controlled Linux execution node with mutual Ed25519 authentication, preloaded digest-pinned --network=none containers, explicit file-level review before any byte leaves the laptop, and atomic 409 WORK_UNIT_FENCED revocation recovery.</description>
+      <category>v7.4.0</category>
+      <category>Minor Release</category>
+      <category>Phase 51</category>
+      <category>Paired Execution Node</category>
+      <category>Machines &amp; Environments</category>
+      <category>WireGuard Mesh</category>
+      <category>Warm Test Box</category>
+      <category>Incremental Indexing</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons &amp; Formal Policy Kernel</title>
       <link>https://agent-os-protocol.com/news/v7.3.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.3.0.html</guid>
