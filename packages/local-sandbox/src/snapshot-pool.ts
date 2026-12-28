@@ -249,7 +249,7 @@ export interface SnapshotBenchmarkResult {
  */
 export interface RemoteSnapshotRunner {
   readonly id: string;
-  readonly providerKind: 'local-snapshot-pool' | 'remote-microvm' | 'remote-container' | 'unconfigured';
+  readonly providerKind: 'local-snapshot-pool' | 'paired-linux-node' | 'remote-microvm' | 'remote-container' | 'unconfigured';
   readonly capabilities: {
     supportsCopyOnWrite: boolean;
     supportsSuspendRestore: boolean;
