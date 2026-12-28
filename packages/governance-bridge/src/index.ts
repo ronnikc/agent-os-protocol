@@ -794,3 +794,5 @@ export * from './a2a-gateway.js';
 export * from './ag-ui-adapter.js';
 export * from './byoa-harnesses.js';
 export * from './govern.js';
+export * from './sdk-v2-contract.js';
+export * from './typed-mcp-client.js';
