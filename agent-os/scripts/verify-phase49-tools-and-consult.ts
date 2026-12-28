@@ -40,6 +40,7 @@ import {
   assertConsultExcludedFromForge,
   assertConsultNotPromotedToProjectFacts,
   buildConsultPreview,
+  buildProjectContextItem,
   evaluateToolCallAgainstManifest,
   recordConsultDecision,
   renderConsultPreviewText,
@@ -47,6 +48,7 @@ import {
   type ToolManifestEntry,
 } from '@agent-os-protocol/protocol-core';
 import { ProjectForgeController } from '@agent-os/forge';
+import { LobbyMcpServer, lobbyTurnScope, type LobbyMcpBackend } from '../../packages/relay/src/lobby-mcp-server.js';
 import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
@@ -207,7 +209,7 @@ async function main() {
     });
 
     // ── Case 2: P08 Bounded Consultation Refusals, Zero-Mutation Denial & Forge Isolation ──
-    await check('2. P08 bounded consultation enforces single-hop, local_only, cost cap, zero-mutation denial, firewalling & Forge exclusion', () => {
+    await check('2. P08 bounded consultation enforces single-hop, local_only, cost cap, zero-mutation denial, firewalling & Forge exclusion', async () => {
       // Recursion depth > 1 fails closed
       assert.throws(
         () => buildConsultPreview({
@@ -349,6 +351,19 @@ async function main() {
       assert.throws(() => assertConsultExcludedFromForge(completed), (e: unknown) => e instanceof ConsultError && e.code === 'ADVISORY_EXCLUDED_FROM_FORGE');
 
       // Defense-in-depth: real ProjectForgeController excludes advisory_only / second_opinion_consult items even from local models!
+      let task = 'Review the PR';
+      const mcp = new LobbyMcpServer({
+        agentId: 'fixture', lobbyId: 'fixture', workspace: scratch,
+        backend: {} as LobbyMcpBackend, turnScope: () => lobbyTurnScope(task, 'fixture'),
+      });
+      const toolList = async () => JSON.stringify(await mcp.handleRequest({jsonrpc: '2.0', id: 1, method: 'tools/list'}));
+      assert.match(await toolList(), /inspect_project_board/);
+      assert.doesNotMatch(await toolList(), /skill_read/);
+      const refusal = await mcp.handleRequest({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'skill_read'}});
+      assert.match(JSON.stringify(refusal), /TOOL_NOT_IN_SCOPE_HINT/);
+      task = 'Read a skill';
+      assert.match(await toolList(), /skill_read/);
+
       const forge = new ProjectForgeController();
       const dsPreview = forge.compileProjectDataset({
         projectId: 'proj_1',
@@ -528,8 +543,15 @@ async function main() {
         worktree: null,
       });
       const opId = disp.outbox.operation_id;
+      assert.throws(() => buildProjectContextItem(created.project, {
+        sourceRef: 'consult:cns_fixture', sourceKind: 'human_pinned', tier: 'reviewed_knowledge',
+        title: 'Review', content: 'Unverified advice', contributorId: 'owner', allowDirectApprove: true,
+      }), (err: unknown) => (err as {code?: string}).code === 'ADVISORY_EXCLUDED_FROM_PROJECT_FACTS');
+      let providerCalls = 0;
       const beforeBoard = projectStore.getProjectBoard(repoDir, projectId, manager);
-      const beforeOpJson = JSON.stringify(beforeBoard.outbox.find((o) => o.operation_id === opId));
+      const operation = (board: Record<string, unknown>) =>
+        (board.outbox as Array<{operation_id: string}>).find(o => o.operation_id === opId);
+      const beforeOpJson = JSON.stringify(operation(beforeBoard));
 
       const desktopServer = createServer(async (req, res) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -544,11 +566,20 @@ async function main() {
         } as unknown as PanelRouteContext;
         const handled = await handleDesktopProjectRoutes(ctx, {
           projectStore,
+          consultation: {
+            revision: 'fixture-v1', providerId: 'codex-cli', model: 'gpt-6.3', estimatedCostUsd: 0.02, isLocalOnly: false,
+            async run(payload) {
+              providerCalls += 1;
+              assert.equal(payload.maxCostUsd, 0.15);
+              assert.ok(!payload.redactedQuestion.includes('sk-proj-secretvalue1234567890abcdef'));
+              return { advice: 'Check the empty token case.', costUsd: 0.01 };
+            },
+          },
           threadManager: manager,
           getActiveWorkspaceDir: () => repoDir,
           operator: {
-            isOperatorBrowserRequest: (r) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
-            hasOperatorSession: (r) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
+            isOperatorBrowserRequest: (r: IncomingMessage) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
+            hasOperatorSession: (r: IncomingMessage) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
             status: () => ({ paired: true, expiresAt: null, sessions: 1 }),
           } as any,
           getOperatorIdentity: () => 'owner-local',
@@ -647,9 +678,34 @@ async function main() {
         assert.equal(cDenyJson.consult.sideEffects, 'none');
 
         const afterDenyOpJson = JSON.stringify(
-          projectStore.getProjectBoard(repoDir, projectId, manager).outbox.find((o) => o.operation_id === opId),
+          operation(projectStore.getProjectBoard(repoDir, projectId, manager)),
         );
         assert.equal(afterDenyOpJson, beforeOpJson, 'Denying consultation MUST leave outbox attempt/diff/receipts untouched');
+
+        assert.equal(providerCalls, 0);
+        const consultPath = `${dBase}/api/workbench/projects/${projectId}/outbox/${opId}/consult-`;
+        const post = (action: string, payload: Record<string, unknown>) => fetch(consultPath + action, {
+          method: 'POST', headers: authH, body: JSON.stringify(payload),
+        });
+        const proposal = {
+          question: 'Check sk-proj-secretvalue1234567890abcdef', max_cost_usd: 0.15,
+          target: { providerId: 'codex-cli', model: 'gpt-6.3', isLocalOnly: true },
+        };
+        const tooCheap = await post('preview', { ...proposal, max_cost_usd: 0, estimated_cost_usd: 0 });
+        assert.equal(tooCheap.status, 402);
+        assert.equal((await post('decide', {approved: true, preview_digest: cPrevJson.preview.previewDigest})).status, 409);
+        const allowed = await post('preview', proposal);
+        assert.equal(allowed.status, 200);
+        const approvedPreview = (await allowed.json() as {preview: {previewDigest: string; totalOutboundBytes: number}}).preview;
+        assert.ok(approvedPreview.totalOutboundBytes > 0);
+        const decision = {approved: true, preview_digest: approvedPreview.previewDigest};
+        assert.equal((await post('decide', {...decision, raw_advice_text: 'fabricated'})).status, 409);
+        const results = await Promise.all([post('decide', decision), post('decide', decision)]);
+        assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+        assert.equal(providerCalls, 1);
+        const advice = await results.find(r => r.status === 201)!.json() as { consult: { advisoryOnly: boolean; actualCostUsd: number } };
+        assert.equal(advice.consult.advisoryOnly, true);
+        assert.equal(advice.consult.actualCostUsd, 0.01);
 
         // Hosted project + local_only outbox unit
         const hProjRes = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects`, {

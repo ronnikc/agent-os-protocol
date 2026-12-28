@@ -600,6 +600,10 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
     dialog.innerHTML = `<div class="p43-dialog-form">
       <h2 id="p49-recovery-title">Recovery &amp; Handoff · ${esc(op.work_unit_id)}</h2>
       <p class="p39-note">Quota reset window: ${esc(rec.quotaWindow?.resetAt || `unavailable (${rec.quotaWindow?.freshness || 'unavailable'})`)}${rec.reconciliationRequired ? ' · External reconciliation required before handoff.' : ''}</p>
+      <p class="p39-note">Last edit: ${esc(rec.lastConfirmedEdit?.summary || 'No confirmed edit')}</p>
+      <p class="p39-note">Last check: ${esc(rec.lastVerifiedTest?.provenance || 'none')} · ${rec.lastVerifiedTest?.passed == null ? 'No verified result' : rec.lastVerifiedTest.passed ? 'Passed' : 'Failed'}</p>
+      <p class="p39-note">Allowance: ${esc(String(rec.remainingAllowanceUsd?.value ?? 'unknown'))} (${esc(rec.remainingAllowanceUsd?.freshness || 'unavailable')})</p>
+      ${(rec.unconfirmedExternalActions || []).map(a => `<p class="p39-note">${esc(a.reconciliationHint)}</p>`).join('')}
       <div class="p47-outbox-grid">${choicesHtml}</div>
       <div class="p39-hosted-actions">
         <button type="button" class="p39-btn-secondary" data-preview-consult>Render Consult Dry-Run</button>
@@ -614,7 +618,7 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
         target: { providerId: 'local-ollama', model: 'qwen2.5-coder:7b', isLocalOnly: true },
         estimated_cost_usd: 0,
       }, 'POST').then((res) => {
-        if (outEl) {
+        if (outEl && current() && dialog.open) {
           outEl.hidden = false;
           outEl.textContent = `Consult Preview (${String(res?.preview?.previewDigest || '').slice(0, 12)}): advisory_only=true · ${res?.preview?.totalOutboundBytes ?? 0} outbound bytes · excluded from Project facts & Forge.`;
         }

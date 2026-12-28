@@ -108,6 +108,7 @@ import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion,
 import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime, handleJobServicesRoutes } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
+import { lobbyTurnScope } from '../../packages/relay/src/lobby-mcp-server.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import { deriveAgentCapabilityClaims } from '../../packages/relay/src/agent-lobby/capability-claims.js';
 import {
@@ -1515,6 +1516,7 @@ const LOBBY_MCP_SERVER_PATH = join(REPO_ROOT, 'packages/relay/src/lobby-mcp-serv
 
 const multiplexedAgentHost = new MultiplexedAgentHost({
   stateFile: AGENT_HOST_STATE_FILE,
+  lobbyTurnScope,
   adapterFor: (id) => runtimeRegistry.get(id),
   defaultRuntime: ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
   // AC3: every multiplexed turn receives the agent's top-K Watercooler beacons for the turn's text.

@@ -46,3 +46,16 @@ Phase 49 (`v7.2.0`) lets an operator keep a real job moving through a quota limi
 - **Operator-Owned Verifiers & Checks:** Proposed fixes from handoffs or second-opinion consultations still require independent AOS test verification (`aos_verified`) before acceptance — advice or caller booleans never substitute for verified checks.
 - **Honest Freshness & Evidence Separation:** Quota reset windows without provider headers report `'unavailable'` (never invented countdowns). Deferred physical laptop checks (`O1`–`O8`) remain honestly `Pending` in the evidence register.
 - **Strict Boundaries Preserved:** Apache-2.0, `DESIGN.md`, strict CSP (`script-src 'self'`, zero inline handlers/styles/scripts), 6-role RBAC, isolated Wallet (`Browse only · $0`), locked `docs/phase-38/`..`docs/phase-42/`, and untouched Draft PRs `#647`/`#781`.
+
+## 4. Independent review and remediation · Sprint 49.0.4
+
+[PR #847](https://github.com/ronnikc/agent-os-protocol/pull/847) is based on #846. Use its head checks for candidate evidence. The release remains a separate owner decision.
+
+- Run `npm run verify-phase49` for the session, handoff, consultation, tool, sync, signed package and browser fixtures. The three Phase 49 suites and consult CLI also participate in `npm run typecheck-scripts`.
+- Run `npm run verify-phase48-review-and-publish` for the integrated repair case. The fixture interrupts an assignment with a partial edit, rejects stale revisions, changed editor configuration and intervening edits, then gives the replacement the original brief and redacted patch. Linux and Windows CI require native confinement, an initial failing assertion and an independent verifier pass before selection review.
+- Desktop recovery resolves zero-cost local editors from operator-owned `project-editors.json`. Billing, runtime capabilities and local status come from the approved profile. Hosted recovery is a preview surface. A provider listed in a preview does not establish live credentials or authority to run.
+- Desktop second opinions use a distinct project agent with a bound, digest-verified Ollama model or a trusted provider adapter. A missing binding leaves dry-run preview and denial available. The operator sees sanitized advisory output. A consultation ID cannot be cited as verified knowledge or used as training input.
+- Publisher keys come from trusted host policy or the operator environment variable `AGENT_OS_PLUGIN_PUBLISHER_PINS`, a JSON object mapping publisher DIDs to SPKI public PEM keys. Unpinned packages can be inspected. Pinning alone cannot enable a hook.
+- Rollback manifests live under `~/.agent-os-sync/<workspace-hash>/<backup-id>/` outside the checkout. Keep this operator directory private. A backup ID is scoped to the canonical workspace and rollback refuses intervening edits.
+
+The CDP fixtures exercise the Desktop panels. Hosted API authorization, browser checks, real provider usage, deployed probes and owner hardware runs are separate evidence classes.

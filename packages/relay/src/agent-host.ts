@@ -13,9 +13,8 @@
  * - Built-in secret/PII redaction on output and structured token/cost telemetry
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import {
   consumeWorkerHandoff,
@@ -59,6 +58,7 @@ export interface AgentHostSessionSpec {
 export interface PersistedAgentSessionRecord {
   slug: string;
   runtime: RuntimeId;
+  workspace?: string;
   sessionId?: string;
   model?: string;
   updatedAt: string;
@@ -127,6 +127,9 @@ export interface MultiplexedAgentHostOptions {
   /** Optional hook notified on session lifecycle or turn completion. */
   onEvent?: (event: { type: 'start' | 'stop' | 'turn' | 'error'; slug: string; detail?: Record<string, unknown> }) => void;
   /** Phase 49 (P06): Optional sink receiving versioned `agent-os/session-event/v1` NDJSON lines. */
+  /** Locality for a relay adapter comes from host configuration, never from the receipt alone. */
+  isLocalRuntime?: (runtime: RuntimeId, model: string | undefined) => boolean;
+  lobbyTurnScope?: (prompt: string, runtime: string, localOnly: boolean) => SelectToolManifestInput;
   onNdjsonEvent?: (line: string) => void;
   /**
    * Optional per-turn context provider (e.g. the agent's top-K Watercooler beacons for this turn's
@@ -165,7 +168,7 @@ export class MultiplexedAgentHost {
   }
 
   private savePersisted(): void {
-    const obj: Record<string, PersistedAgentSessionRecord> = {};
+    const obj: Record<string, PersistedAgentSessionRecord> = Object.create(null);
     for (const [slug, rec] of this.persisted) obj[slug] = rec;
     mkdirSync(dirname(this.opts.stateFile), { recursive: true });
     const temp = `${this.opts.stateFile}.${randomUUID()}.tmp`;
@@ -181,6 +184,7 @@ export class MultiplexedAgentHost {
     this.persisted.set(slug, {
       slug,
       runtime,
+      workspace: this.live.get(slug)?.spec.cwd,
       ...(sessionId ? { sessionId } : {}),
       ...(model ? { model } : {}),
       updatedAt: new Date().toISOString(),
@@ -257,7 +261,8 @@ export class MultiplexedAgentHost {
       throw new Error(`Runtime adapter '${requestedRuntime}' is not registered`);
     }
 
-    const prior = this.persisted.get(spec.slug);
+    const saved = this.persisted.get(spec.slug);
+    const prior = saved?.workspace === spec.cwd && saved.model === spec.model ? saved : undefined;
     const structuredSummary = spec.structuredContextSummary?.trim() || '';
     const negotiated = negotiateSessionResumeMode({
       priorSessionId: prior?.sessionId,
@@ -354,6 +359,10 @@ export class MultiplexedAgentHost {
         Object.keys(nextSpec).some(key => !['cwd', 'model', 'structuredContextSummary'].includes(key))) {
       throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'Source session, runtime or approved context changed.', 409);
     }
+    if ((source.spec.isLocalOnly || preview.localOnly || preview.targetLocalOnly) &&
+        (!preview.targetLocalOnly || !this.opts.isLocalRuntime?.(target.id, handoff.targetModel ?? undefined))) {
+      throw new WorkerHandoffError('LOCAL_ONLY_CLOUD_EXPORT_BLOCKED', 'A verified local adapter is required.', 403);
+    }
     consumeWorkerHandoff(handoff);
     const context = [preview.structuredBrief, ...preview.redactedExcerpts.map(
       e => JSON.stringify({ path: e.relativePath, excerpt: e.excerpt }),
@@ -400,22 +409,26 @@ export class MultiplexedAgentHost {
         result = { ok: false, output: '', tokensUsed: 0, costUSD: 0, error: `Agent session '${slug}' stopped`, redacted: false };
         return;
       }
-      session.status = 'busy';
       let rawOutput = '';
       let turnTokens = 0;
       let turnCost = 0;
       let errorMsg: string | undefined;
 
       let content = prompt;
-      if (session.spec.toolScope) {
+      const scope = session.spec.toolScope ?? (session.spec.mcpServers?.['agent-os-lobby']
+        ? this.opts.lobbyTurnScope?.(prompt, session.adapter.id, session.spec.isLocalOnly === true) : undefined);
+      if (scope) {
         const scoped = selectTaskScopedToolManifest({
-          ...session.spec.toolScope, runtimeProfile: session.adapter.id, localOnly: session.spec.isLocalOnly,
+          ...scope, runtimeProfile: session.adapter.id, localOnly: session.spec.isLocalOnly,
         });
-        content = '[Task-scoped tools] ' + JSON.stringify(scoped.activeTools) + '\n' + content;
+        content = '[Task-scoped tools] ' + JSON.stringify(scoped.activeTools.map(tool => ({
+          name: tool.name, description: tool.description, required: tool.requiredParams,
+        }))) + '\n' + content;
       }
       if (session.pendingRebuildContext) {
         content = `[Rebuilt Handoff Context — ${session.resumeMode}]\n${session.pendingRebuildContext}\n\n${content}`;
       }
+      session.status = 'busy';
       let contextChars = 0;
       if (this.opts.turnContext && !session.activeHandoffId) {
         let timer: NodeJS.Timeout | undefined;

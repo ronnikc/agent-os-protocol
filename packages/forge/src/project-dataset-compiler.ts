@@ -742,7 +742,8 @@ export class ProjectForgeController {
         });
         continue;
       }
-      if (cand.advisory_only === true || cand.kind === 'second_opinion_consult') {
+      if (cand.advisory_only === true || cand.kind === 'second_opinion_consult' ||
+          cand.source_family === 'second_opinion_consult' || /^cns_/i.test(cand.source_id)) {
         exclusions.push({
           source_id: cand.source_id,
           source_revision: cand.source_revision,

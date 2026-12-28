@@ -31,6 +31,10 @@ import {
   slugifySkillName,
   validateLobbyMessageContent,
   validateSkillRecord,
+  selectTaskScopedToolManifest,
+  evaluateToolCallAgainstManifest,
+  type SelectToolManifestInput,
+  type ToolTaskCategory,
   isLobbyMessageType,
   isHumanOnlyProjectCategory,
   LOBBY_MESSAGE_TYPES,
@@ -153,6 +157,8 @@ export interface LobbyMcpServerOptions {
   agentRole?: string;
   workspace: string;
   backend: LobbyMcpBackend;
+  /** Set by the controlling host. A JSON-RPC caller cannot widen this scope. */
+  turnScope?: () => SelectToolManifestInput;
 }
 
 export interface McpToolDefinition {
@@ -468,6 +474,27 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+// Derive discovery hints from the real server schemas. This ranks tools, never grants authority.
+// Every invocation must still pass the original backend and room authorization checks.
+export function lobbyTurnScope(prompt: string, runtimeProfile: string, localOnly = false): SelectToolManifestInput {
+  const categories: ToolTaskCategory[] = ['governance'];
+  if (/\b(review|merge|approve|pr)\b/i.test(prompt)) categories.push('pr_review');
+  if (/\b(project|task|fix|edit|worktree|implement|assign)\b/i.test(prompt)) categories.push('code_edit');
+  if (/\b(context|recall|memory|skill|docs|search)\b/i.test(prompt)) categories.push('docs_analysis');
+  if (categories.length === 1 || /\b(lobby|room|team|message)\b/i.test(prompt)) categories.push('mcp_integration');
+  return {
+    taskKind: 'lobby_turn', runtimeProfile, localOnly, categories, maxNonGovernanceTools: 10,
+    catalog: LOBBY_MCP_TOOLS.map(({ name, description, inputSchema }) => ({
+      name, description, source: 'mcp_server', removable: true, localOnlyCompatible: false,
+      requiredParams: inputSchema.required ?? [],
+      optionalParams: Object.keys(inputSchema.properties).filter(key => !inputSchema.required?.includes(key)),
+      categories: ['request_approval', 'get_decision_receipt'].includes(name) ? ['governance', 'pr_review'] :
+        name.includes('project') || name.includes('task') ? ['code_edit', 'pr_review'] :
+        name.startsWith('lobby_') ? ['mcp_integration'] : ['docs_analysis'],
+    })),
+  };
+}
+
 function canAccessRoom(room: LobbyRoom | undefined, agentId: string, agentRole?: string): boolean {
   if (!room || room.room_id === DEFAULT_ROOM_ID) return true;
   // A lobby server redacts room ACL lists for non-managers and returns the caller's own verdict
@@ -523,7 +550,10 @@ export class LobbyMcpServer {
     }
 
     if (req.method === 'tools/list') {
-      return this.ok(id, { tools: LOBBY_MCP_TOOLS });
+      const scope = this.opts.turnScope?.();
+      if (!scope) return this.ok(id, { tools: LOBBY_MCP_TOOLS });
+      const active = selectTaskScopedToolManifest(scope).activeTools;
+      return this.ok(id, { tools: LOBBY_MCP_TOOLS.filter(tool => active.some(entry => entry.name === tool.name)) });
     }
 
     if (req.method === 'tools/call') {
@@ -532,6 +562,11 @@ export class LobbyMcpServer {
         ? req.params.arguments as Record<string, unknown>
         : {};
       try {
+        const scope = this.opts.turnScope?.();
+        if (scope) {
+          const decision = evaluateToolCallAgainstManifest(selectTaskScopedToolManifest(scope), {toolName: name, args});
+          if (!decision.allowed) return this.ok(id, this.toolResult(decision, true));
+        }
         const result = await this.callTool(name, args);
         return this.ok(id, result);
       } catch (e) {

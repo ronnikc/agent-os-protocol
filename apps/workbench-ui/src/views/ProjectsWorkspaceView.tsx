@@ -365,6 +365,7 @@ function SecondOpinionConsultPane({
   const [question, setQuestion] = useState('Verify edge cases and failure modes for this patch.');
   const [targetProvider, setTargetProvider] = useState(localOnly ? 'local-ollama' : 'codex-cli');
   const [targetModel, setTargetModel] = useState(localOnly ? 'qwen2.5-coder:7b' : 'gpt-6.3');
+  const [advice, setAdvice] = useState('');
   const [dispatchAvailable, setDispatchAvailable] = useState(false);
   const [maxCostUsd, setMaxCostUsd] = useState('0.15');
   const [preview, setPreview] = useState<{
@@ -382,6 +383,7 @@ function SecondOpinionConsultPane({
     setError('');
     setStatusMsg('');
     try {
+      setAdvice('');
       const isLocalTarget = targetProvider === 'local-ollama';
       const data = await fetchJson<{ ok: boolean; preview: typeof preview; dispatchAvailable: boolean }>(`${endpoint}/consult-preview`, {
         method: 'POST',
@@ -411,7 +413,7 @@ function SecondOpinionConsultPane({
     setLoading(true);
     setError('');
     try {
-      const data = await fetchJson<{ ok: boolean; consult: { consultId: string; status: string; sideEffects: string } }>(
+      const data = await fetchJson<{ ok: boolean; consult: { consultId: string; status: string; sideEffects: string; sanitizedAdviceText: string | null } }>(
         `${endpoint}/consult-decide`,
         {
           method: 'POST',
@@ -422,6 +424,7 @@ function SecondOpinionConsultPane({
           }),
         },
       );
+      setAdvice(data.consult.sanitizedAdviceText ?? '');
       setStatusMsg(
         approved
           ? `Bounded consult ${data.consult.consultId} recorded (advisory_only; excluded from Project facts & Forge).`
@@ -462,6 +465,7 @@ function SecondOpinionConsultPane({
               aria-label="Consult target provider"
               className="wb-input text-xs"
               value={targetProvider}
+              disabled={loading}
               onChange={(e) => {
                 const p = e.target.value;
                 setTargetProvider(p);
@@ -510,6 +514,10 @@ function SecondOpinionConsultPane({
           </div>
           {error && <p role="alert" className="text-red-400">{error}</p>}
           {statusMsg && <p role="status" className="text-emerald-400">{statusMsg}</p>}
+          {advice && <div>
+            <strong>Unverified advice · Independent checks required</strong>
+            <pre className="whitespace-pre-wrap break-all">{advice}</pre>
+          </div>}
           {preview && (
             <div className="wb-panel rounded border border-sky-500 p-2.5 space-y-1.5" data-testid="desktop-consult-preview-card">
               <div className="font-semibold">Consult Preview ({preview.previewDigest.slice(0, 12)})</div>
