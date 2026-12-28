@@ -71,6 +71,13 @@ from .delivery_record import (
     normalize_ed25519_public_key_hex,
     verify_delivery_record_cross_org,
 )
+from .sdk_v2 import (
+    SDK_V2_HANDOFF_RESULT_SCHEMA,
+    SdkV2HandoffDecision,
+    evaluate_sdk_v2_delivery_result,
+    evaluate_sdk_v2_handoff,
+    negotiate_sdk_v2_resume_mode,
+)
 
 __all__ = [
     "__version__",
@@ -91,6 +98,8 @@ __all__ = [
     "PQ_DELEGATION_DOMAIN_PREFIX",
     "PQ_ID_HANDOFF_DOMAIN_PREFIX",
     "PQ_PACK_DOMAIN_PREFIX",
+    "SDK_V2_HANDOFF_RESULT_SCHEMA",
+    "SdkV2HandoffDecision",
     "canonical_json",
     "compute_delivery_record_digest",
     "compute_pq_artifact_signing_bytes",
@@ -104,7 +113,10 @@ __all__ = [
     "encode_concordium_account_address",
     "encode_get_account_info_request",
     "evaluate_govern_policy",
+    "evaluate_sdk_v2_delivery_result",
+    "evaluate_sdk_v2_handoff",
     "govern",
+    "negotiate_sdk_v2_resume_mode",
     "normalize_ed25519_public_key_hex",
     "verify_agent_passport_v2",
     "verify_concordium_account_signature",

@@ -197,6 +197,7 @@
     "verify-phase52-learning-ui": "tsx agent-os/scripts/verify-phase52-learning-ui.ts",
     "verify-phase52": "npm run verify-phase52-partitions-abstention && npm run verify-phase52-optimizer-recipes-cache && npm run verify-phase52-learning-ui",
     "verify-phase53-delivery-verifier": "tsx agent-os/scripts/verify-phase53-delivery-verifier.ts",
+    "verify-phase53-sdk-mcp-voice": "tsx agent-os/scripts/verify-phase53-sdk-mcp-voice.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",

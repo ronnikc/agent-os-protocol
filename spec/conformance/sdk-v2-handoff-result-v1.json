@@ -1,0 +1,276 @@
+{
+  "schemaVersion": "agent-os/sdk-v2-handoff-result/v1",
+  "description": "Shared 4-language (TypeScript, Python, Go, Rust) conformance vectors for unified cross-provider handoff validation & delivery-result orchestration contracts (Phase 53 Sprint 53.0.2 / P21).",
+  "vectors": [
+    {
+      "id": "HR-01-valid-local-rebuilt-context",
+      "description": "Cross-runtime local-to-local handoff with explicit confirmation, matching previewDigest, and zero ambient authority succeeds with rebuilt_context.",
+      "request": {
+        "projectLocalOnly": true,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "ollama-local",
+        "targetIsLocalOnly": true,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_01",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "confirmedPreviewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": true,
+        "code": "HANDOFF_ALLOWED",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-02-valid-same-runtime-native-resume",
+      "description": "Same-runtime handoff supporting native resume negotiates native_resume honestly.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "claude-acp",
+        "targetRuntimeId": "claude-acp",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": true,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_02",
+        "nativeVendorContinuityClaimed": true,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confirmedPreviewDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": true,
+        "code": "HANDOFF_ALLOWED",
+        "negotiatedResumeMode": "native_resume"
+      }
+    },
+    {
+      "id": "HR-03-valid-fresh-start-approved-billing-switch",
+      "description": "Fresh-start handoff across billing modes succeeds when both handoff and billing switch are explicitly approved.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "ollama-local",
+        "targetRuntimeId": "anthropic-api",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": false,
+        "hasStructuredContextSummary": false,
+        "priorSessionId": "",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "confirmedPreviewDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "confirmed": true,
+        "billingModeChanged": true,
+        "billingChangeApproved": true
+      },
+      "expected": {
+        "allowed": true,
+        "code": "HANDOFF_ALLOWED",
+        "negotiatedResumeMode": "fresh_start"
+      }
+    },
+    {
+      "id": "HR-04-local-only-blocks-cloud-export",
+      "description": "local_only Project fails closed before handing off to any non-local cloud runtime.",
+      "request": {
+        "projectLocalOnly": true,
+        "sourceRuntimeId": "ollama-local",
+        "targetRuntimeId": "openai-api",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_04",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "confirmedPreviewDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "LOCAL_ONLY_CLOUD_EXPORT_BLOCKED",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-05-ambient-authority-inheritance-blocked",
+      "description": "Passing prior worker tokens, wallet grants, or credentials fails closed.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "claude-cli",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_05",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": ["GITHUB_TOKEN"],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "confirmedPreviewDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "AMBIENT_AUTHORITY_INHERITANCE_BLOCKED",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-06-unconfirmed-external-action-blocks-handoff",
+      "description": "Unconfirmed PR or metered charge blocks dispatching a second worker until reconciled.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "claude-cli",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_06",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": ["github_pr_publish:op_42"],
+        "previewDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "confirmedPreviewDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "RECONCILIATION_REQUIRED_BEFORE_HANDOFF",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-07-false-native-continuity-claim-blocked",
+      "description": "Claiming nativeVendorContinuityClaimed across different runtimes fails closed.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "claude-cli",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": true,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_07",
+        "nativeVendorContinuityClaimed": true,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmedPreviewDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "FALSE_NATIVE_CONTINUITY_CLAIM",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-08-unconfirmed-handoff-blocked",
+      "description": "Handoff without explicit confirmed=true fails closed.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "claude-cli",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_08",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "confirmedPreviewDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "confirmed": false,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "HANDOFF_APPROVAL_REQUIRED",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-09-preview-digest-drift-blocked",
+      "description": "Mismatched confirmedPreviewDigest vs current previewDigest fails closed.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "codex-cli",
+        "targetRuntimeId": "claude-cli",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_09",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "confirmedPreviewDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "confirmed": true,
+        "billingModeChanged": false,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "HANDOFF_PREVIEW_DRIFT",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    },
+    {
+      "id": "HR-10-silent-billing-switch-blocked",
+      "description": "Switching billing modes without explicit billingChangeApproved=true fails closed.",
+      "request": {
+        "projectLocalOnly": false,
+        "sourceRuntimeId": "ollama-local",
+        "targetRuntimeId": "openai-api",
+        "targetIsLocalOnly": false,
+        "targetSupportsNativeResume": false,
+        "targetSupportsContextRebuild": true,
+        "hasStructuredContextSummary": true,
+        "priorSessionId": "sess_10",
+        "nativeVendorContinuityClaimed": false,
+        "inheritedAuthorityKeys": [],
+        "unconfirmedExternalActions": [],
+        "previewDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "confirmedPreviewDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "confirmed": true,
+        "billingModeChanged": true,
+        "billingChangeApproved": false
+      },
+      "expected": {
+        "allowed": false,
+        "code": "BILLING_SWITCH_APPROVAL_REQUIRED",
+        "negotiatedResumeMode": "rebuilt_context"
+      }
+    }
+  ]
+}

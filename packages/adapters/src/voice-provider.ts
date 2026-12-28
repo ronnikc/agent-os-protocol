@@ -71,17 +71,64 @@ export type VoiceDraftIntent =
   | 'draft_task'
   | 'brief_boss'
   | 'status_summary'
+  | 'navigate_view'
   | 'open_approval_modal';
+
+export type VoiceAllowedNavigationView =
+  | 'home'
+  | 'projects'
+  | 'threads'
+  | 'review'
+  | 'learning'
+  | 'machines';
+
+export const VOICE_ALLOWED_NAVIGATION_VIEWS: readonly VoiceAllowedNavigationView[] = Object.freeze([
+  'home',
+  'projects',
+  'threads',
+  'review',
+  'learning',
+  'machines',
+]);
 
 export interface VoiceDraftAction {
   inputSource: 'voice';
   intent: VoiceDraftIntent;
   title: string;
   prompt: string;
+  /** Present only for allowlisted read-only UI navigation intents (`navigate_view`). */
+  navigateTo?: VoiceAllowedNavigationView;
   requiresVisualConfirmation: true;
   /** Architectural invariant: voice drafts can NEVER sign or commit approvals. */
   canSign: false;
   notice?: string;
+}
+
+/**
+ * Fail-closed guard ensuring voice navigation can ONLY target allowlisted read-only views
+ * and can never invoke mutating endpoints, external URLs, or signing modals automatically.
+ */
+export function assertVoiceNavigationAllowed(target: string):
+  | { allowed: true; view: VoiceAllowedNavigationView }
+  | { allowed: false; status: 403; code: 'VOICE_CANNOT_SIGN' | 'VOICE_NAVIGATION_FORBIDDEN'; error: string } {
+  const normalized = String(target ?? '').trim().toLowerCase();
+  if (/(approve|sign|decide|wallet|pay|merge|release|publish|delete|revoke|export)/.test(normalized)) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'VOICE_CANNOT_SIGN',
+      error: `Voice navigation cannot target privileged action "${target}" (VOICE_CANNOT_SIGN).`,
+    };
+  }
+  if ((VOICE_ALLOWED_NAVIGATION_VIEWS as readonly string[]).includes(normalized)) {
+    return { allowed: true, view: normalized as VoiceAllowedNavigationView };
+  }
+  return {
+    allowed: false,
+    status: 403,
+    code: 'VOICE_NAVIGATION_FORBIDDEN',
+    error: `Voice navigation target "${target}" is not in the allowlisted read views (${VOICE_ALLOWED_NAVIGATION_VIEWS.join(', ')}).`,
+  };
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -170,7 +217,9 @@ export function draftTaskFromVoiceTranscript(rawTranscript: string): VoiceDraftA
   const cleaned = String(rawTranscript ?? '').replace(/\s+/g, ' ').trim();
   const lower = cleaned.toLowerCase();
 
-  if (/\b(approve|sign|confirm|pay|mint|deploy|transfer|spend)\b/.test(lower)) {
+  // Fail-closed authority guard FIRST: any spoken approval, signing, merge, release, payment,
+  // export, delete, or revoke verb ALWAYS downgrades to open_approval_modal with canSign: false.
+  if (/\b(approve|sign|confirm|pay|mint|deploy|transfer|spend|merge|release|publish|export|revoke|delete|authorize|grant)\b/.test(lower)) {
     return {
       inputSource: 'voice',
       intent: 'open_approval_modal',
@@ -180,6 +229,21 @@ export function draftTaskFromVoiceTranscript(rawTranscript: string): VoiceDraftA
       canSign: false,
       notice:
         'VOICE_CANNOT_SIGN: Opening approval modal for visual review. Physical click + Passkey/Wallet confirmation is required.',
+    };
+  }
+
+  // Allowlisted read-only UI view navigation (`navigate_view`)
+  const navMatch = lower.match(/\b(?:open|go to|show|switch to|navigate to)\s+(home|projects|threads|review|learning|machines)\b/);
+  if (navMatch) {
+    const view = navMatch[1] as VoiceAllowedNavigationView;
+    return {
+      inputSource: 'voice',
+      intent: 'navigate_view',
+      title: `Navigate to ${view[0]!.toUpperCase() + view.slice(1)} View`,
+      prompt: cleaned,
+      navigateTo: view,
+      requiresVisualConfirmation: true,
+      canSign: false,
     };
   }
 
