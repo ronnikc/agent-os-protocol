@@ -91,3 +91,5 @@ export * from './decision-summary.js';
 export * from './worker-handoff.js';
 export * from './tool-manifest-hygiene.js';
 export * from './second-opinion-consult.js';
+export * from './github-queue-autopilot.js';
+export * from './oidc-github-action.js';

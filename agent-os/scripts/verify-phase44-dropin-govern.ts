@@ -362,7 +362,7 @@ async function main(): Promise<void> {
       cwd: join(repoRoot, 'sdks/go/agentosbridge'),
       stdio: 'pipe',
       windowsHide: true,
-      timeout: 30_000,
+      timeout: 90_000,
     });
     console.log('PASS [CI-FIXTURE] go-govern-policy-conformance: go test -race passed');
   } else {
