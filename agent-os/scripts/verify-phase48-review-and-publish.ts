@@ -957,6 +957,9 @@ async function main() {
       // Phase 49: interrupt a real failing assignment and authorize the replacement
       // by scope and digest. The replacement CLI receives the original brief.
       const original = unit;
+      const partialPath = join(unit.worktree_path, 'src', 'math.mjs');
+      const partialText = readFileSync(partialPath, 'utf8') + '\n// First worker inspected arithmetic\n';
+      writeFileSync(partialPath, partialText);
       const initial = { purpose: 'continue_work', target_agent_id: profile.agent, target: {runtimeId:'local-editor'} };
       const stale = (await call(prefix + 'handoff-preview', initial)).preview;
       const paused = (await call(prefix + 'control', {
@@ -970,6 +973,11 @@ async function main() {
       assert.equal(handoff.totalOutboundBytes, 0);
       assert.ok(handoff.structuredBrief.includes('Fix the addition test'));
       assert.equal(handoff.targetModel, profile.model);
+      assert.equal(handoff.redactedExcerpts[0].relativePath, 'src/math.mjs');
+      assert.match(handoff.redactedExcerpts[0].excerpt, /First worker inspected arithmetic/);
+      writeFileSync(partialPath, partialText + '// intervening edit\n');
+      await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
+      writeFileSync(partialPath, partialText);
       const edited = {...profile, model: 'different'};
       writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [edited]}));
       await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
@@ -984,6 +992,7 @@ async function main() {
       const payload = JSON.parse(editor.profile.editCommand!.args.at(-1)!);
       assert.equal(payload.instruction, handoff.structuredBrief);
       assert.equal(payload.handoffDigest, handoff.previewDigest);
+      assert.match(payload.excerpts[0].excerpt, /First worker inspected arithmetic/);
       assert.ok(editor);
       if (process.platform === 'win32') {
         const wrapper = join(stateDir, 'wrapper.cmd');

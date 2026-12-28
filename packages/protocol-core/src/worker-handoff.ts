@@ -407,6 +407,7 @@ export interface BuildHandoffPreviewInput {
   assignmentRevision?: number;
   attemptId?: string;
   editorBinding?: string;
+  worktreeDigest?: string;
   /** Caller flags that MUST remain false — setting any to true fails closed. */
   inheritTokens?: boolean;
   inheritWalletGrants?: boolean;
@@ -421,6 +422,7 @@ export interface WorkerHandoffPreview {
   assignmentRevision: number | null;
   attemptId: string | null;
   editorBinding: string | null;
+  worktreeDigest: string | null;
   targetLocalOnly: boolean;
   sourceSessionDigest: string | null;
   createdAt: string;
@@ -548,6 +550,10 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
     }
   }
 
+  if ((input.fileExcerpts ?? []).length > 64 || (input.fileExcerpts ?? []).reduce(
+    (bytes, item) => bytes + Buffer.byteLength(item.excerpt ?? ''), 0) + Buffer.byteLength(input.structuredBrief ?? '') > 65536) {
+    throw new WorkerHandoffError('INVALID_HANDOFF_TARGET', 'Handoff context exceeds the 64 KiB limit.', 400);
+  }
   const redactedBrief = redactSensitiveText(input.structuredBrief || '').text.trim();
   const redactedExcerpts = (input.fileExcerpts ?? []).map((item) => {
     const rel = normalizeRelativePath(item.relativePath);
@@ -598,6 +604,7 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
     assignmentRevision: input.assignmentRevision ?? null,
     attemptId: input.attemptId ?? null,
     editorBinding: input.editorBinding ?? null,
+    worktreeDigest: input.worktreeDigest ?? null,
     targetLocalOnly: input.target.isLocalOnly,
     sourceSessionDigest: input.sourceSessionId ? createHash('sha256').update(input.sourceSessionId).digest('hex') : null,
     schema: WORKER_HANDOFF_SCHEMA_VERSION,

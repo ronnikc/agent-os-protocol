@@ -49,7 +49,7 @@ export interface ToolManifestEntry {
   optionalParams?: readonly string[];
   /** Governance gates are ALWAYS forced to `removable: false`. */
   removable: boolean;
-  /** Whether the tool is safe to expose on `local_only: true` Projects (default true). */
+  /** Whether the tool is safe to expose on `local_only: true` Projects (default false). */
   localOnlyCompatible?: boolean;
   /** Optional approximate schema token footprint for honest savings estimation. */
   estimatedSchemaTokens?: number;
@@ -282,14 +282,14 @@ export function selectTaskScopedToolManifest(input: SelectToolManifestInput): Sc
   const seenNames = new Set<string>(activeByName.keys());
   for (const raw of input.catalog) {
     const name = String(raw.name || '').trim();
-    if (!name || name.length > 160 || seenNames.has(name) || raw.source === 'aos_governance' ||
+    if (!name || name.length > 160 || !/^[a-zA-Z0-9_./:-]+$/.test(name) || seenNames.has(name) || raw.source === 'aos_governance' ||
         !Array.isArray(raw.categories) || !Array.isArray(raw.requiredParams)) {
       throw new ToolManifestHygieneError(400, 'INVALID_TOOL_MANIFEST_INPUT', 'Invalid, duplicate or reserved tool declaration.');
     }
     seenNames.add(name);
     const normalized: ToolManifestEntry = {
-      ...raw,
-      name,
+      name, source: raw.source,
+      estimatedSchemaTokens: raw.estimatedSchemaTokens,
       description: canonicalizeDescription(raw.description),
       removable: true,
       localOnlyCompatible: raw.localOnlyCompatible === true,

@@ -346,6 +346,8 @@ export async function handleProjectContextRoutes(deps: ProjectContextRouteDeps):
         sourceThreadId,
         tier: (body.tier ?? 'reviewed_knowledge') as ProjectContextTier,
         sourceKind: (body.source_kind ?? (isAgentSubmission ? 'task_handoff' : 'human_pinned')) as ProjectContextSourceKind,
+        advisoryOnly: body.advisory_only === true || body.advisoryOnly === true || body.consult_id != null ||
+          body.consultId != null || body.verificationProvenance === 'unverified_advisory',
         sourceRef: String(body.source_ref ?? `thread:${scope.project.root_thread_id}`),
         contributorId: actorId,
         modelProviderId: serverProviderId,

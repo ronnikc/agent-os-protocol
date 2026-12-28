@@ -2272,7 +2272,7 @@ export class DesktopProjectStore {
         ...(cancelling ? { blocked_by_request_id: null } : {}),
         ...(input.action === 'reassign' ? {
           worker_handoff: handoff ? { id: handoff.id, digest: handoff.digest, brief: handoff.brief,
-            excerpts: handoff.excerpts, editorBinding: handoff.editorBinding } : undefined,
+            excerpts: handoff.excerpts, editorBinding: handoff.editorBinding, worktreeDigest: handoff.worktreeDigest } : undefined,
           ...(handoff ? { provider_profile: handoff.runtime, estimated_cost_usd: 0 } : {}),
         } : {}),
         ...(input.action === 'reassign'

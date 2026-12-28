@@ -474,8 +474,8 @@ async function main() {
           threadManager: manager,
           getActiveWorkspaceDir: () => repoDir,
           operator: {
-            isOperatorBrowserRequest: (r) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
-            hasOperatorSession: (r) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
+            isOperatorBrowserRequest: (r: IncomingMessage) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
+            hasOperatorSession: (r: IncomingMessage) => r.headers['x-agent-os-operator-session'] === 'paired-ok',
             status: () => ({ paired: true, expiresAt: null, sessions: 1 }),
           } as any,
           getOperatorIdentity: () => 'owner-local',

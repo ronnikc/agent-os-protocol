@@ -286,6 +286,7 @@ export interface ProjectOutboxRecord {
     id: string;
     digest: string;
     editorBinding: string | null;
+    worktreeDigest: string | null;
     brief: string;
     excerpts: { relativePath: string; excerpt: string }[];
     reviewerRuntime?: string;

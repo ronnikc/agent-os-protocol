@@ -309,6 +309,7 @@ export function buildProjectContextItem(
     tier: ProjectContextTier;
     sourceKind: ProjectContextSourceKind;
     sourceRef: string;
+    advisoryOnly?: boolean;
     contributorId: string;
     modelProviderId?: string | null;
     approvalState?: ProjectContextApprovalState;
@@ -334,6 +335,10 @@ export function buildProjectContextItem(
     throw new ProjectContextError('INVALID_SOURCE_KIND', `Invalid source_kind "${String(input.sourceKind)}".`, 400);
   }
   const sourceRef = String(input.sourceRef ?? '').trim();
+  if (input.advisoryOnly || /(?:^|[/:])(?:cns_|second_opinion_consult(?:[:/]|$)|consult(?:ation)?[:/])/i.test(sourceRef)) {
+    throw new ProjectContextError('ADVISORY_EXCLUDED_FROM_PROJECT_FACTS',
+      'Consultation advice cannot be a Project fact. Cite an independently verified result.', 403);
+  }
   if (!sourceRef) {
     throw new ProjectContextError('SOURCE_REF_REQUIRED', 'Every project context item requires an explicit source_ref citation.', 400);
   }
