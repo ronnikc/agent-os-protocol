@@ -1,0 +1,1481 @@
+{
+  "schemaVersion": "agent-os/delivery-record-conformance/v1",
+  "specRef": "spec/v1/delivery-record-v1.md",
+  "description": "10 golden cross-organization Delivery Record v1.0 offline verification vectors shared across TypeScript, Python, Go, and Rust (Phase 53 Sprint 53.0.1).",
+  "trustedSignerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----",
+  "vectors": [
+    {
+      "id": "DR-01-valid-trusted",
+      "description": "Valid signed Delivery Record verified with pinned trusted Org-A key",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "893804d50cfd4af7803108c025e237be6d5bac49c291c499158f132084a91e30",
+        "signature": "8243274e2636ca23ea29c947680e13342b80e9bf927dd54629bfd020188b4c14dd03a0757b2c0e7f225a9ed3f27b0cfd19911778249af0659416597e7fe5d301"
+      },
+      "expected": {
+        "overall_acceptable": true,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": []
+      }
+    },
+    {
+      "id": "DR-02-valid-reproduced",
+      "description": "Valid signed Delivery Record with matching recipient reproduction digest",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "reproducedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "893804d50cfd4af7803108c025e237be6d5bac49c291c499158f132084a91e30",
+        "signature": "8243274e2636ca23ea29c947680e13342b80e9bf927dd54629bfd020188b4c14dd03a0757b2c0e7f225a9ed3f27b0cfd19911778249af0659416597e7fe5d301"
+      },
+      "expected": {
+        "overall_acceptable": true,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "verified_reproduced"
+        },
+        "required_reason_codes": []
+      }
+    },
+    {
+      "id": "DR-03-reproduction-mismatch",
+      "description": "Valid signed Delivery Record with mismatched recipient reproduction digest",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "reproducedArtifactSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "893804d50cfd4af7803108c025e237be6d5bac49c291c499158f132084a91e30",
+        "signature": "8243274e2636ca23ea29c947680e13342b80e9bf927dd54629bfd020188b4c14dd03a0757b2c0e7f225a9ed3f27b0cfd19911778249af0659416597e7fe5d301"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "reproduction_mismatch"
+        },
+        "required_reason_codes": [
+          "DELIVERY_REPRODUCTION_MISMATCH"
+        ]
+      }
+    },
+    {
+      "id": "DR-04-tampered-bytes",
+      "description": "Modified record bytes fail integrity as tampered",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 9999,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "893804d50cfd4af7803108c025e237be6d5bac49c291c499158f132084a91e30",
+        "signature": "8243274e2636ca23ea29c947680e13342b80e9bf927dd54629bfd020188b4c14dd03a0757b2c0e7f225a9ed3f27b0cfd19911778249af0659416597e7fe5d301"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "tampered",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_RECORD_TAMPERED",
+          "DELIVERY_SIGNATURE_INVALID"
+        ]
+      }
+    },
+    {
+      "id": "DR-05-unknown-self-supplied-signer",
+      "description": "Mathematically valid signature from unpinned self-supplied signer fails closed as untrusted",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "untrusted-self-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAoJql9HpnWYAv+VX43C0qFKXJnSO+l/hkEn/5ODRVpPA=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "893804d50cfd4af7803108c025e237be6d5bac49c291c499158f132084a91e30",
+        "signature": "bf49606bfff39db31052358701a280fdb4db1ec8c4ba5c50134fb7529a46aefce577c9fe8238fc3a3a4cf778c1a5b9b15cdf1fe52c3869e3162e8f376eedf10f"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "untrusted",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_SIGNER_UNTRUSTED"
+        ]
+      }
+    },
+    {
+      "id": "DR-06-redacted-optional-field",
+      "description": "Redacted export omitting optional cost_units preserves complete coverage with visible omission manifest",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": []
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            },
+            {
+              "kind": "redaction_omission",
+              "summary": "Recipient-scoped export for org-b-external-auditor withheld 1 item(s): cost_breakdown.units."
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "f544251e9b27a72444f273e2fcd7e42922ca60c3d0220750382c01092fc76dfe"
+        },
+        "redaction_manifest": {
+          "redaction_schema": "agent-os/delivery-redaction-manifest/v1",
+          "source_record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167",
+          "recipient_scope": "org-b-external-auditor",
+          "exported_by": "owner_org_a",
+          "exported_at": "2026-12-29T11:45:00Z",
+          "omissions": [
+            {
+              "field_path": "cost_breakdown.units",
+              "omitted_sha256": "400e2f1d0d5bd70d611874b146d190725e67d488f1a12cdab4a824addf662e10",
+              "reason": "Internal compute billing breakdown redacted for external partner",
+              "is_required_evidence": false
+            }
+          ]
+        },
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "ec08d97f65ff1ecef19f1ba37c03faaa731669ec27ce6496b03bf7c3c56d1670",
+        "signature": "c8e839e396c47c7bef92856bf12631765a515b1f208d337423f6712d90b97e9378bd528e2be8c5f1d00372bea389f71adfc7449bc894bfef8864123c2c767f09"
+      },
+      "expected": {
+        "overall_acceptable": true,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "fresh",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": []
+      }
+    },
+    {
+      "id": "DR-07-redacted-withheld-required",
+      "description": "Redacted export withholding required check preserves verified integrity but flags incomplete_omissions coverage",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_001",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            },
+            {
+              "kind": "redaction_omission",
+              "summary": "Recipient-scoped export for org-b-external-auditor withheld 1 item(s): checks[chk_ci]."
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "38c052965f102d88ebe1b20736f030f911c21b8f49a51c591fb4390a25881f78"
+        },
+        "redaction_manifest": {
+          "redaction_schema": "agent-os/delivery-redaction-manifest/v1",
+          "source_record_sha256": "68d842b627dca0116f235211b5958e1ad595dcdca68b01e275c1f55501610167",
+          "recipient_scope": "org-b-external-auditor",
+          "exported_by": "owner_org_a",
+          "exported_at": "2026-12-29T11:46:00Z",
+          "omissions": [
+            {
+              "field_path": "checks[chk_ci]",
+              "omitted_sha256": "7af34c6d9ed5ab740d9d88bfcbabebce143dab71a9a14421765180d32d7b13f5",
+              "reason": "Proprietary CI runner log withheld under NDA",
+              "is_required_evidence": true
+            }
+          ]
+        },
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "32b6afefb7cb3dc5bc7b56170b1b9ddc94281e5207f38b54034b7304de52ade2",
+        "signature": "5cba101ebd15cfb5af506d38706e3f2819cb662f3964ff3c25842226388a1449ae8de4d88cbd80d23128159f42ae8ac05d91a1fdd1419ce1960d89b82ec81507"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "incomplete_omissions",
+          "freshness": "fresh",
+          "reproduction": "not_reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_EVIDENCE_WITHHELD",
+          "DELIVERY_MISSING_REQUIRED_CHECK"
+        ]
+      }
+    },
+    {
+      "id": "DR-08-stale-check-timestamp",
+      "description": "Check observation older than maxCheckAgeSeconds preserves verified integrity but fails freshness as stale",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_stale",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-27T10:00:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-27T10:00:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "f4437736e3457cfa9cdd0e7928eb12b3d145d7198a004259793af1db99d6682b"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "6ff371d994e6b862c9a3edb6a2c9ac706da2732165fa3bf4d38324a0c3e59e2e",
+        "signature": "7c63b84597780dcb34a089c0d02fbb02fec45076c3586db274f169a218f067447b919cb549ddea7a86bae790a8b1ba98174539b727e0a82978a350b25cd7cb0a"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "stale",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_CHECK_STALE"
+        ]
+      }
+    },
+    {
+      "id": "DR-09-expired-agreement",
+      "description": "Expired delivery agreement fails freshness as stale with DELIVERY_EXPIRED",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_expired",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-29T11:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "aos_verified",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "ci_observed",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "87e2e05f8b3ae85a03a7b5f24692975335c1adda929c9dec2a67aec3871856fb"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [
+            "chk_ci",
+            "chk_unit"
+          ],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "7e3c17c0bb87e49423a6916ee92f8cf793d9994fc07d5c21a67a3aff33563261",
+        "signature": "c8671634a9a7dc51f1fd594a556d2dda5b6c7843e6aec539ea40cc8c9cb258175b20e04540d5e0a2836398ea826170f87e57d67bc3f569540631d7e4b37a5f04"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "complete",
+          "freshness": "stale",
+          "reproduction": "reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_EXPIRED"
+        ]
+      }
+    },
+    {
+      "id": "DR-10-worker-only-checks",
+      "description": "Worker-reported-only checks fail coverage and reproduction even with valid signature",
+      "trustedPublicKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+      ],
+      "now": "2026-12-29T12:00:00Z",
+      "maxCheckAgeSeconds": 86400,
+      "envelope": {
+        "envelope_schema": "agent-os/delivery-record-envelope/v1",
+        "record": {
+          "schema_version": "1.0",
+          "delivery_record_id": "delrec_conformance_v1_worker_only",
+          "created_at": "2026-12-29T11:30:00Z",
+          "agreement": {
+            "project_id": "proj_cross_org_01",
+            "task_id": "task_fix_parser",
+            "operation_id": "op_001",
+            "assignment_revision": 1,
+            "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "acceptance_checks": [
+              "chk_unit",
+              "chk_ci"
+            ],
+            "allowed_scope": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "owner_id": "owner_org_a",
+            "budget_ceiling_usd": 5,
+            "expires_at": "2026-12-30T12:00:00Z"
+          },
+          "actors": {
+            "attempt_id": "att_001",
+            "worker": {
+              "account_id": "acct_worker_1",
+              "agent_id": "backend-worker",
+              "model_id": "local-qwen-32b",
+              "display_name": "Backend Worker"
+            },
+            "reviewer": {
+              "account_id": "acct_reviewer_1",
+              "agent_id": "independent-reviewer",
+              "model_id": "human-reviewer",
+              "display_name": "Org-A Reviewer"
+            },
+            "execution_location": "desktop_local",
+            "decision_receipt_digests": [
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ]
+          },
+          "changes": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "pr_head_sha": "2222222222222222222222222222222222222222",
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "selected_files": [
+              "src/parser.ts",
+              "tests/parser.test.ts"
+            ],
+            "pr_number": 42,
+            "pr_url": "https://github.com/example/repo/pull/42",
+            "pr_draft": true,
+            "merged_sha": null
+          },
+          "checks": [
+            {
+              "check_id": "chk_unit",
+              "name": "Unit Tests",
+              "provenance": "worker_reported",
+              "runner_id": "aos-local-runner",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:20:00Z",
+              "verdict": "passed",
+              "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "check_id": "chk_ci",
+              "name": "CI Verify",
+              "provenance": "worker_reported",
+              "runner_id": "github-actions-ubuntu",
+              "attempt_id": "att_001",
+              "observed_at": "2026-12-29T11:25:00Z",
+              "verdict": "passed",
+              "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "cost_breakdown": {
+            "confirmed_usd": 0,
+            "reserved_usd": 0,
+            "estimated_usd": 0,
+            "unresolved_usd": 0,
+            "units": [
+              {
+                "category": "compute",
+                "amount_usd": 0,
+                "freshness": "reported",
+                "unit_label": "local-cpu"
+              }
+            ]
+          },
+          "open_items": [
+            {
+              "kind": "merge_authority",
+              "summary": "Draft PR opened; human review and explicit repository merge authority remain required.",
+              "required_authority": "human_repo_maintainer"
+            }
+          ],
+          "linked_audit_bundle_sha256": null,
+          "linked_attestation_digest": null,
+          "record_sha256": "9a00bb6722d55ca5ba2cc6fd4f980b265d435bfe0da5759758476f9ae341b6d6"
+        },
+        "redaction_manifest": null,
+        "reproduction_spec": {
+          "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "artifact_digests": {
+            "tested_tree_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "reviewed_selection_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "reproducible_checks": [],
+          "instructions": "Re-run the declared acceptance checks against agreement.input_digest offline or in an isolated workspace and compare artifact_digests.tested_tree_sha256."
+        },
+        "signer": {
+          "scheme": "ed25519",
+          "id": "org-a-signer",
+          "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----"
+        },
+        "envelope_digest": "69795bc1ea01dfe109019ad90e1ec39406f105724fc2aee45dab82adce59a8d2",
+        "signature": "df91b3bb4b13c81bb1907a1a7c4ffd0b25865101452e9aa5437d2b5ece9d217e983afe36d886f39abd791974b0f1bebaf4a6bdde5991a33ad365265b9d96d303"
+      },
+      "expected": {
+        "overall_acceptable": false,
+        "verdicts": {
+          "integrity": "verified",
+          "coverage": "missing_required_checks",
+          "freshness": "fresh",
+          "reproduction": "not_reproducible"
+        },
+        "required_reason_codes": [
+          "DELIVERY_WORKER_ONLY_CHECKS"
+        ]
+      }
+    }
+  ]
+}

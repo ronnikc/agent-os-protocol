@@ -87,6 +87,7 @@ export * from './project-orchestration.js';
 export * from './project-context.js';
 export * from './pr-event-reconciler.js';
 export * from './delivery-record.js';
+export * from './delivery-record-verifier.js';
 export * from './decision-summary.js';
 export * from './worker-handoff.js';
 export * from './tool-manifest-hygiene.js';

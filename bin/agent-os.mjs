@@ -22,6 +22,7 @@
  *   agent-os cmp-mcp                Start AesirX CMP MCP server (stdio JSON-RPC 2.0)
  *   agent-os demo-phase4            Start interactive Phase 4 consent & x402 browser sandbox
  *   agent-os verify-receipt <file>  Verify a signed DecisionReceipt offline against expected terms
+ *   agent-os verify-delivery <file> Verify a signed Delivery Record v1.0 offline across organizations (4 verdicts)
  *   agent-os audit <export|verify>  Export or offline-verify a tamper-evident Governance Audit Bundle
  *   agent-os marketplace <sign|verify> Sign or offline-verify a Marketplace package manifest
  *   agent-os compliance <export|verify> Export or offline-verify EU AI Act / ISO 27001 / SOC 2 Evidence Packs
@@ -215,6 +216,9 @@ switch (cmd) {
   case 'verify-receipt':
     delegateTsx('agent-os/scripts/verify-receipt-cli.ts', rest);
     break;
+  case 'verify-delivery':
+    delegateTsx('agent-os/scripts/verify-delivery-cli.ts', rest);
+    break;
   case 'audit':
     delegateTsx('agent-os/scripts/audit-cli.ts', rest);
     break;
@@ -316,6 +320,6 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/migrate-cli.ts', rest);
     break;
   default:
-    console.log('Usage: agent-os <init|setup|status|consult|doctor|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|status|consult|doctor|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|verify-delivery|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

@@ -202,6 +202,8 @@
     "agent-os/scripts/verify-phase50-*.ts",
     "agent-os/scripts/verify-phase51-*.ts",
     "agent-os/scripts/verify-phase52-*.ts",
+    "agent-os/scripts/verify-phase53-*.ts",
+    "agent-os/scripts/verify-delivery-cli.ts",
     "agent-os/scripts/paired-node-worker.ts",
     "agent-os/scripts/verify-phase46-harness-migration.ts",
     "agent-os/scripts/panel-routes/desktop-project-routes.ts",

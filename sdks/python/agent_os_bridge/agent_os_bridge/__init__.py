@@ -64,6 +64,13 @@ from .govern import (
     evaluate_govern_policy,
     govern,
 )
+from .delivery_record import (
+    DELIVERY_RECORD_ENVELOPE_DOMAIN_PREFIX,
+    DELIVERY_RECORD_ENVELOPE_SCHEMA,
+    compute_delivery_record_digest,
+    normalize_ed25519_public_key_hex,
+    verify_delivery_record_cross_org,
+)
 
 __all__ = [
     "__version__",
@@ -72,6 +79,8 @@ __all__ = [
     "CONCORDIUM_MAINNET_GRPC_ENDPOINT",
     "CONCORDIUM_TESTNET_GRPC_ENDPOINT",
     "ConcordiumAccountVerifier",
+    "DELIVERY_RECORD_ENVELOPE_DOMAIN_PREFIX",
+    "DELIVERY_RECORD_ENVELOPE_SCHEMA",
     "GOVERN_MEDIATION_BOUNDARY",
     "GOVERN_POLICY_SCHEMA_VERSION",
     "GovernPolicyDecision",
@@ -83,6 +92,7 @@ __all__ = [
     "PQ_ID_HANDOFF_DOMAIN_PREFIX",
     "PQ_PACK_DOMAIN_PREFIX",
     "canonical_json",
+    "compute_delivery_record_digest",
     "compute_pq_artifact_signing_bytes",
     "compute_pq_public_key_sha256",
     "create_google_adk_plugin",
@@ -95,10 +105,12 @@ __all__ = [
     "encode_get_account_info_request",
     "evaluate_govern_policy",
     "govern",
+    "normalize_ed25519_public_key_hex",
     "verify_agent_passport_v2",
     "verify_concordium_account_signature",
     "verify_decision_receipt",
     "verify_delegation_chain",
+    "verify_delivery_record_cross_org",
     "verify_ed25519_signature",
     "verify_execution_attestation_v12",
     "verify_pq_cosignature_envelope",
