@@ -730,8 +730,8 @@ export class GitHubQueueAutopilotEngine {
 
     return {
       ok: true,
-      stale: assignment.state === 'stale_reverification_required',
-      blocked: Boolean(prObs.blockingCode),
+      stale: false,
+      blocked: false,
       assignment: { ...assignment },
       prObservation: prObs,
     };

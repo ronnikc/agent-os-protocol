@@ -19,15 +19,14 @@
 
 import { generateKeyPairSync } from 'node:crypto';
 import {
-  computeRequestTermsDigest,
   signDecisionReceiptEd25519,
-  verifyDecisionReceipt,
 } from './decision-receipts.js';
 import {
   CAPABILITY_LADDER,
   resolveMonotonicPolicyHierarchy,
   type AgentCapabilityLevel,
 } from './policy-hierarchy.js';
+import { computeProjectApprovalTermsDigest, verifyProjectScopedDecisionReceipt } from './project-orchestration.js';
 import { UnifiedFinOpsCostLedger } from './cost-ledger.js';
 
 export interface FormalModelDescriptor {
@@ -373,10 +372,9 @@ export function replayFormalTracesAgainstRuntime(): FormalTraceReplayResult[] {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    const termsDigest = computeRequestTermsDigest({
-      title: 'Approve draft PR #101',
-      category: 'code_publish',
-      terms: { prNumber: 101, headSha: '2'.repeat(40) },
+    const termsDigest = computeProjectApprovalTermsDigest({
+      lobby_id: 'lobby-formal', project_id: 'pr-test', thread_id: 'thread', task_id: 'task',
+      request_id: 'req-formal-1', category: 'code_publish', project_revision: 1, operation_digest: '2'.repeat(64),
     });
     const receipt = signDecisionReceiptEd25519(
       {
@@ -391,24 +389,19 @@ export function replayFormalTracesAgainstRuntime(): FormalTraceReplayResult[] {
       },
       { privateKey: privPem, publicKey: pubPem, signerId: 'owner-human' },
     );
-    const consumedDigests = new Set<string>();
-    const acceptReceipt = (revoked: boolean, expired: boolean): boolean => {
-      if (revoked || expired) return false;
-      if (consumedDigests.has(receipt.payload_digest)) return false;
-      const v = verifyDecisionReceipt(receipt, {
-        expectedTermsDigest: termsDigest,
-        trustedPublicKeys: [pubPem],
-        requireTrustedSigner: true,
-      });
-      if (!v.valid) return false;
-      consumedDigests.add(receipt.payload_digest);
-      return true;
-    };
-
-    if (acceptReceipt(false, false) !== true) mismatches.push('First valid receipt consumption rejected unexpectedly');
-    if (acceptReceipt(false, false) !== false) mismatches.push('Second replay consumption accepted unexpectedly');
-    if (acceptReceipt(true, false) !== false) mismatches.push('Revoked receipt accepted unexpectedly');
-    if (acceptReceipt(false, true) !== false) mismatches.push('Expired receipt accepted unexpectedly');
+    const nowMs = Date.parse(receipt.payload.decided_at);
+    const input = { receipt, expectedLobbyId: 'lobby-formal', expectedProjectId: 'pr-test',
+      expectedThreadId: 'thread', expectedTaskId: 'task', expectedRequestId: 'req-formal-1',
+      expectedCategory: 'code_publish', expectedProjectRevision: 1, expectedOperationDigest: '2'.repeat(64),
+      expectedAgentId: 'backend', expectedDecidedBy: 'owner-human', trustedPublicKeysPem: [pubPem], nowMs };
+    const first = verifyProjectScopedDecisionReceipt(input);
+    if (!first.ok) mismatches.push('First consumption failed ' + first.code);
+    const duplicate = verifyProjectScopedDecisionReceipt({ ...input, consumedDigests: new Set([receipt.payload_digest]) });
+    if (duplicate.ok || duplicate.code !== 'RECEIPT_REPLAYED') mismatches.push('Replay guard failed');
+    const revoked = verifyProjectScopedDecisionReceipt({ ...input, revokedSignerIds: new Set(['owner-human']) });
+    if (revoked.ok || revoked.code !== 'SIGNER_REVOKED') mismatches.push('Signer revocation failed');
+    const expired = verifyProjectScopedDecisionReceipt({ ...input, nowMs: nowMs + 3600000 });
+    if (expired.ok || expired.code !== 'RECEIPT_EXPIRED') mismatches.push('Expiry guard failed');
     results.push({ modelId: 'single-use-receipt', tracesReplayed: 4, mismatches, passed: mismatches.length === 0 });
   }
 
