@@ -14,6 +14,7 @@
  * - Remote result callbacks verify Ed25519 signatures and fail closed with `409 WORK_UNIT_FENCED`.
  */
 
+import { realpathSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -21,10 +22,13 @@ import {
   PairedExecutionNodeRegistry,
   PairedNodeError,
   type PairedNodeTransport,
-  type SignedOffloadResultSubmission,
+  pairedNodeSha256Hex as hash,
+  type RemoteOffloadAttemptRecord,
 } from '@agent-os-protocol/protocol-core';
 import {
   IncrementalRepoIndexer,
+  operatorSigningKey, prepareReviewedNodeInput, describeNodeInput,
+  PairedLinuxNodeSnapshotRunner, measurePairedBaseline,
   runMicroSandboxExperiment,
   type IncrementalIndexUpdateStats,
   type MicroSandboxExperimentReport,
@@ -41,24 +45,23 @@ export interface DesktopMachinesEnvironmentsDeps {
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
-const registryByStateDir = new Map<string, PairedExecutionNodeRegistry>();
+const running = new Map<string, AbortController>();
+const logs = new Map<string, string[]>();
+const baselines = new Map<string, Awaited<ReturnType<typeof measurePairedBaseline>>>();
+
+function present(a: RemoteOffloadAttemptRecord) {
+  return { attemptId: a.attemptId, status: a.status, executionTarget: a.executionTarget,
+    projectId: a.projectId, operationId: a.operationId, nodeId: a.nodeId, workUnitId: a.workUnitId,
+    assignmentRevision: a.assignmentRevision, orphanedWorkspaceCleaned: a.orphanedWorkspaceCleaned,
+    outboundBytes: a.outboundBytes, telemetry: a.telemetry, passed: a.verdict?.passed,
+    outputDigest: a.verdict?.outputDigest, lines: logs.get(a.attemptId) ?? [] };
+}
+
 const lastIndexStatsByWs = new Map<string, IncrementalIndexUpdateStats>();
 let cachedMicroSandboxSummary: Pick<
   MicroSandboxExperimentReport,
   'experimentOnly' | 'blocking' | 'isolationParityStatus' | 'recommendation' | 'disclosure'
 > | null = null;
-
-function getRegistry(stateDir: string, workspaceDir: string): PairedExecutionNodeRegistry {
-  let reg = registryByStateDir.get(stateDir);
-  if (!reg) {
-    reg = new PairedExecutionNodeRegistry({
-      stateFile: join(stateDir, 'paired-nodes.json'),
-      workspaceDir,
-    });
-    registryByStateDir.set(stateDir, reg);
-  }
-  return reg;
-}
 
 function sendPairedErr(ctx: PanelRouteContext, err: unknown): void {
   if (err instanceof PairedNodeError) {
@@ -72,7 +75,7 @@ function sendPairedErr(ctx: PanelRouteContext, err: unknown): void {
   }
   ctx.sendJson(
     ctx.res,
-    { ok: false, error: err instanceof Error ? err.message : String(err), code: 'MACHINES_ENV_ERROR' },
+    { ok: false, error: 'Machine request failed. Check pairing, private state and the Linux container runtime.', code: 'MACHINES_ENV_ERROR' },
     500,
     ctx.req,
   );
@@ -100,15 +103,27 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
     return !refuseWithoutOperator(ctx, deps.operator, action);
   };
 
+  if (method === 'GET' ? !requirePairedOperatorRead('workbench.machines_environments.read')
+    : !requirePairedOperator('workbench.machines_environments.write')) return true;
+  const stateDir = join(deps.stateDir, 'paired-execution', hash(JSON.stringify([realpathSync(activeWs), actorId])));
   let registry: PairedExecutionNodeRegistry;
   try {
-    registry = getRegistry(deps.stateDir, activeWs);
+    registry = new PairedExecutionNodeRegistry({ workspaceDir: activeWs, stateFile: join(stateDir, 'nodes.json') });
   } catch (err) {
     sendPairedErr(ctx, err);
     return true;
   }
 
   // GET /api/workbench/machines-environments — unified view of Machines, Environments & Sharing/Access
+  const operations = () => deps.projectStore?.pairedOperations(activeWs, actorId) ?? [];
+  function eligible(project: unknown, operation: unknown) {
+    const op = operations().find(o => o.project_id === project && o.operation_id === operation);
+    if (!op || activeWs !== deps.getActiveWorkspaceDir()) {
+      throw new PairedNodeError('LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED',
+        'An active non-local assignment owned by this operator is required.', 403, { outboundBytes: 0 });
+    }
+    return op;
+  }
   if (path === '/api/workbench/machines-environments' && method === 'GET') {
     if (!requirePairedOperatorRead('workbench.machines_environments.read')) return true;
     const projects = deps.projectStore
@@ -145,10 +160,13 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
           { id: 'wireguard_mesh', label: 'Private WireGuard Mesh VPN (Ed25519)', firstClass: true, requiresCloudRelay: false },
           { id: 'hosted_relay', label: 'Opt-In Hosted Relay (Workstation Bridge)', firstClass: false, requiresCloudRelay: true },
         ],
+        operatorPublicKeyPem: operatorSigningKey(stateDir, activeWs).publicKeyPem,
+        operations: operations().map(o => ({ projectId: o.project_id, operationId: o.operation_id,
+          workUnitId: o.work_unit_id, revision: o.assignment_revision, repoSha: o.repo_sha })),
         pairedNodes: registry.listNodes(),
         projectOffloadPolicies: registry.listProjectOffloadPolicies(),
         projects,
-        recentAttempts: registry.listAttempts().slice(-20).reverse(),
+        recentAttempts: registry.listAttempts().slice(-20).reverse().map(present),
         indexing: {
           noUniversalFlatVramClaim: true,
           lastUpdate: lastIndexStatsByWs.get(activeWs) ?? null,
@@ -212,10 +230,17 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
     if (!requirePairedOperator('workbench.machines_environments.offload_policy')) return true;
     const body = (await parseBody(req)) as Record<string, unknown> | null;
     try {
+      if (body?.disable === true) {
+        registry.disableProjectOffload(String(body.projectId));
+        for (const a of registry.listAttempts({ projectId: String(body.projectId) })) running.get(a.attemptId)?.abort();
+        sendJson(res, { ok: true }, 200, req);
+        return true;
+      }
+      const op = eligible(body?.projectId, body?.operationId);
       const policy = registry.approveProjectOffloadPolicy({
         projectId: String(body?.projectId ?? ''),
         workspaceDir: activeWs,
-        localOnly: Boolean(body?.localOnly),
+        localOnly: op.local_only || body?.localOnly === true,
         nodeId: String(body?.nodeId ?? ''),
         runnerImage: String(body?.runnerImage ?? ''),
         authenticatedOwnerId: actorId,
@@ -234,11 +259,15 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
     try {
       const indexer = new IncrementalRepoIndexer({
         workspaceDir: activeWs,
-        indexFile: join(deps.stateDir, 'incremental-repo-index.json'),
+        indexFile: join(stateDir, 'incremental-repo-index.json'),
       });
       const stats = indexer.update();
       lastIndexStatsByWs.set(activeWs, stats);
-      const exp = runMicroSandboxExperiment({ wasmIterations: 20, osIterations: 3 });
+      const exp = await runMicroSandboxExperiment({ wasmIterations: 20, osIterations: 3 }).catch(() => null);
+      if (!exp) {
+        sendJson(res, { ok: true, stats, experiment: null }, 200, req);
+        return true;
+      }
       cachedMicroSandboxSummary = {
         experimentOnly: exp.experimentOnly,
         blocking: exp.blocking,
@@ -265,6 +294,7 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
         authenticatedRevokerId: actorId,
         reason: typeof body?.reason === 'string' ? body.reason : 'operator_revoked',
       });
+      for (const id of result.fencedAttemptIds) running.get(id)?.abort();
       deps.onEvent?.('machines.node_revoked', { nodeId, fencedAttemptIds: result.fencedAttemptIds });
       sendJson(res, { ok: true, ...result }, 200, req);
     } catch (err) {
@@ -274,19 +304,118 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
   }
 
   // POST /api/workbench/machines-environments/nodes/:nodeId/submit-result (Ed25519-verified callback; enforces 409 WORK_UNIT_FENCED)
-  const submitMatch = path.match(/^\/api\/workbench\/machines-environments\/nodes\/([^/]+)\/submit-result$/);
-  if (submitMatch && method === 'POST') {
-    const nodeId = decodeURIComponent(submitMatch[1]!);
-    const body = (await parseBody(req)) as Record<string, unknown> | null;
+  const action = path.split('/').at(-1)!;
+  if (method === 'POST' && ['review', 'run', 'baseline', 'recover', 'heartbeat'].includes(action)
+      && path === '/api/workbench/machines-environments/' + action) {
     try {
-      const submission = { ...(body as unknown as SignedOffloadResultSubmission), nodeId };
-      const attempt = registry.submitSignedOffloadResult(submission);
-      sendJson(res, { ok: true, attempt }, 200, req);
-    } catch (err) {
-      sendPairedErr(ctx, err);
-    }
+      const b = (await parseBody(req)) as Record<string, unknown>;
+      if (action === 'recover') {
+        const a = registry.getAttempt(String(b.attemptId));
+        if (!a || a.executionTarget !== 'paired_node' || !['fenced', 'failed'].includes(a.status)) {
+          throw new PairedNodeError('WORK_UNIT_FENCED', 'Select a fenced or failed attempt.', 409);
+        }
+        const op = eligible(a.projectId, a.operationId);
+        if (a.assignmentRevision !== op.assignment_revision || a.leaseToken !== hash(op.lease_token)) {
+          throw new PairedNodeError('WORK_UNIT_FENCED', 'The assignment has changed.', 409);
+        }
+        const next = deps.projectStore!.controlOutboxUnit(activeWs, a.projectId, {
+          operationId: op.operation_id, action: 'reassign', expectedAssignmentRevision: op.assignment_revision,
+          nextAssigneeAgentId: op.assignee_agent_id, reason: 'Operator returned paired work to Desktop',
+        });
+        const recovered = registry.reassignAttempt({ previousAttemptId: a.attemptId, target: 'local_desktop',
+          newAssignmentRevision: next.assignment_revision, newLeaseToken: hash(next.lease_token) });
+        sendJson(res, { ok: true, attempt: present(recovered) }, 200, req);
+        return true;
+      }
+      const node = registry.getNode(String(b.nodeId));
+      if (!node || node.ownerId !== actorId || node.status === 'revoked') {
+        throw new PairedNodeError('NODE_REVOKED', 'An active owner pairing is required.', 403, { outboundBytes: 0 });
+      }
+      const runner = new PairedLinuxNodeSnapshotRunner(node, operatorSigningKey(stateDir, activeWs).privateKeyPem);
+      const heartbeat = async () => {
+        try {
+          const ticket = await runner.heartbeat();
+          if (registry.getNode(node.nodeId)?.nodeEpoch !== node.nodeEpoch) throw new Error('Pairing changed');
+          registry.recordHeartbeat(node.nodeId);
+          return ticket;
+        } catch (error) {
+          if (registry.getNode(node.nodeId)?.nodeEpoch === node.nodeEpoch) registry.recordHeartbeat(node.nodeId, false);
+          throw error;
+        }
+      };
+      if (action === 'heartbeat') {
+        await heartbeat();
+        sendJson(res, { ok: true }, 200, req);
+        return true;
+      }
+      const op = eligible(b.projectId, b.operationId);
+      const policy = registry.getProjectOffloadPolicy(op.project_id);
+      if (!policy?.remoteOffloadApproved || policy.localOnly || policy.approvedBy !== actorId
+          || policy.workspaceDir !== realpathSync(activeWs) || policy.approvedNodeId !== node.nodeId
+          || policy.approvedEpoch !== node.nodeEpoch || policy.approvedKey !== node.keyFingerprintSha256
+          || !policy.approvedRunnerImage || b.localOnly === true) {
+        throw new PairedNodeError('REMOTE_OFFLOAD_POLICY_REQUIRED', 'Approve this project and runner first.', 403, { outboundBytes: 0 });
+      }
+      const input = prepareReviewedNodeInput(op.worktree_path ?? activeWs, op.repo_sha!, policy.approvedRunnerImage,
+        String(b.entry), Array.isArray(b.paths) ? b.paths.map(String) : []);
+      const review = describeNodeInput(input);
+      if (Buffer.byteLength(review.diffText) > policy.maxDiffBytes) {
+        throw new PairedNodeError('UNREVIEWED_OR_SECRET_DIFF_BLOCKED', 'Review exceeds approved limit.', 403, { outboundBytes: 0 });
+      }
+      const approval = hash(JSON.stringify([review.reviewedDiffDigest, op.operation_id, op.assignment_revision,
+        op.lease_token, policy.approvedAt, node.nodeEpoch, node.keyFingerprintSha256]));
+      if (action === 'review') {
+        sendJson(res, { ok: true, approval, input, reviewedDiffDigest: review.reviewedDiffDigest }, 200, req);
+        return true;
+      }
+      if (b.approval !== approval || b.reviewedDiffDigest !== review.reviewedDiffDigest) {
+        throw new PairedNodeError('UNREVIEWED_OR_SECRET_DIFF_BLOCKED', 'Review the current files and assignment again.', 403, { outboundBytes: 0 });
+      }
+      const controller = new AbortController();
+      res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+      if (action === 'baseline') {
+        const baseline = await measurePairedBaseline(input, node.resourceCeilings, controller.signal);
+        if (baselines.size > 100) baselines.clear();
+        baselines.set(approval, baseline);
+        sendJson(res, { ok: true, baseline }, 200, req);
+        return true;
+      }
+      const ticket = await heartbeat();
+      const attempt = registry.prepareAndDispatchOffload({ ...review, localOnly: op.local_only,
+        workspaceDir: activeWs, projectId: op.project_id, operationId: op.operation_id, workUnitId: op.work_unit_id,
+        assignmentRevision: op.assignment_revision, leaseToken: hash(op.lease_token), nodeId: node.nodeId });
+      const current = () => {
+        const live = eligible(op.project_id, op.operation_id);
+        if (live.lease_token !== op.lease_token || live.assignment_revision !== op.assignment_revision
+            || live.worktree_path !== op.worktree_path || live.repo_sha !== op.repo_sha
+            || registry.getProjectOffloadPolicy(op.project_id)?.approvedAt !== policy.approvedAt
+            || registry.getAttempt(attempt.attemptId)?.status !== 'dispatched') {
+          throw new PairedNodeError('WORK_UNIT_FENCED', 'Assignment, policy or pairing changed.', 409);
+        }
+      };
+      running.set(attempt.attemptId, controller);
+      const lines: string[] = [];
+      if (logs.size >= 50) logs.delete(logs.keys().next().value!);
+      logs.set(attempt.attemptId, lines);
+      const monitor = setInterval(() => { try { current(); } catch { controller.abort(); } }, 1000);
+      try {
+        const result = await runner.executeOffload(attempt, input, ticket, current, line => {
+          if (lines.length === 100) lines.shift();
+          lines.push(line.slice(0, 1024));
+        }, controller.signal);
+        current();
+        const complete = registry.submitSignedOffloadResult(result.submission, { ...result, ...baselines.get(approval) });
+        sendJson(res, { ok: true, attempt: present(complete) }, 200, req);
+      } catch {
+        registry.fenceAttempt(attempt.attemptId, 'disconnect_or_invalid_result');
+        if (await runner.confirmedCleanup(attempt.attemptId).catch(() => false)) registry.markOrphanWorkspaceCleaned(attempt.attemptId);
+        throw new PairedNodeError('WORK_UNIT_FENCED', 'Result unavailable or stale. Check cleanup and recover the assignment.', 409);
+      } finally {
+        clearInterval(monitor);
+        running.delete(attempt.attemptId);
+      }
+    } catch (error) { sendPairedErr(ctx, error); }
     return true;
   }
-
   return false;
 }

@@ -26,7 +26,8 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify,
 } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, rmSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { isIPv6 } from 'node:net';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { redactSensitiveText } from './guardrails.js';
 import type { VerificationVerdict } from './task-verifiers.js';
@@ -115,7 +116,9 @@ export interface ProjectRemoteOffloadPolicy {
   workspaceDir: string;
   localOnly: boolean;
   remoteOffloadApproved: boolean;
-  approvedNodeId: string | null;
+  approvedNodeId: string;
+  approvedEpoch: number;
+  approvedKey: string;
   approvedRunnerImage: string | null;
   approvedBy: string | null;
   approvedAt: string | null;
@@ -154,6 +157,7 @@ export interface RemoteOffloadAttemptRecord {
   snapshotId: string;
   repoSha: string;
   sourceFingerprint: string;
+  verifierId: string;
   reviewedDiffDigest: string | null;
   outboundBytes: number;
   status: 'dispatched' | 'completed' | 'failed' | 'fenced' | 'reassigned';
@@ -194,6 +198,7 @@ export interface DispatchOffloadInput {
   snapshotId: string;
   repoSha: string;
   sourceFingerprint: string;
+  verifierId: string;
   snapshotBytes: number;
   diffText?: string;
   diffPaths?: string[];
@@ -211,6 +216,9 @@ export interface SignedOffloadResultSubmission {
   leaseToken: string;
   nodeId: string;
   nodeEpoch: number;
+  sourceFingerprint: string;
+  reviewedDiffDigest: string;
+  runnerImage: string;
   verdict: VerificationVerdict;
   telemetry: Omit<RemoteOffloadTurnaroundTelemetry, 'localBaselineWallMs' | 'wallTimeDeltaMs' | 'laptopCpuSavedPct' | 'laptopRamSavedMb' | 'freshness'> & {
     localBaselineWallMs?: number | null;
@@ -238,7 +246,7 @@ const FORBIDDEN_SECRET_VALUE_PATTERNS: RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/i,
 ];
 
-const SCHEMA_VERSION = 'agent-os-paired-nodes/v1';
+const SCHEMA_VERSION = 'agent-os-paired-nodes/v2';
 
 interface PersistedPairedNodeState {
   schema: typeof SCHEMA_VERSION;
@@ -265,19 +273,14 @@ export function canonicalPairingSignPayload(input: {
   endpoint: string;
   publicKeyPem: string;
   pinnedRunnerImages: string[];
+  resourceCeilings: NodeResourceCeilings;
 }): string {
   const keyFp = computeKeyFingerprintSha256(input.publicKeyPem);
   const sortedImages = [...input.pinnedRunnerImages].sort();
-  return [
-    'agent-os-node-pair/v1',
-    input.challengeId,
-    input.nonce,
-    input.nodeId,
-    input.transport,
-    input.endpoint,
-    keyFp,
-    sortedImages.join(','),
-  ].join('\n');
+  const c = input.resourceCeilings;
+  return JSON.stringify(['agent-os-node-pair/v2', input.challengeId, input.nonce, input.nodeId,
+    'linux', input.transport, input.endpoint, keyFp, sortedImages,
+    c.maxCpuCores, c.maxRamMb, c.maxDiskMb, c.maxWallTimeMs, c.egressPolicy]);
 }
 
 export function signPairingChallengePayload(
@@ -295,11 +298,15 @@ export function canonicalResultSignPayload(input: {
   leaseToken: string;
   nodeId: string;
   nodeEpoch: number;
+  sourceFingerprint: string;
+  reviewedDiffDigest: string;
+  runnerImage: string;
   verdictDigest: string;
   telemetryDigest: string;
 }): string {
-  return [
-    'agent-os-node-result/v1',
+  return JSON.stringify([
+    'agent-os-node-result/v2',
+    input.sourceFingerprint, input.reviewedDiffDigest, input.runnerImage,
     input.attemptId,
     input.operationId,
     String(input.assignmentRevision),
@@ -308,7 +315,7 @@ export function canonicalResultSignPayload(input: {
     String(input.nodeEpoch),
     input.verdictDigest,
     input.telemetryDigest,
-  ].join('\n');
+  ]);
 }
 
 export function signOffloadResultPayload(
@@ -375,7 +382,7 @@ function isWireGuardMeshHost(hostname: string): boolean {
   if (h === '127.0.0.1' || h === '::1') return true; // loopback permitted for local WireGuard port-forward/CI
   const mCgnat = h.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
   if (mCgnat && Number(mCgnat[1]) >= 64 && Number(mCgnat[1]) <= 127) return true;
-  if (h.startsWith('fd7a:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  if (isIPv6(h) && /^f[cd]/.test(h)) return true;
   if (h.endsWith('.ts.net') || h.endsWith('.wg.internal') || h.endsWith('.mesh.internal')) return true;
   return false;
 }
@@ -398,6 +405,10 @@ export function validateNodeTransportEndpoint(transport: PairedNodeTransport, en
     );
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if ((parsed.protocol !== 'https:' && host !== '127.0.0.1' && host !== '::1')
+      || parsed.pathname !== '/' || parsed.href.includes('?') || parsed.href.includes('#')) {
+    throw new PairedNodeError('INVALID_TRANSPORT_ENDPOINT', 'Use an HTTPS origin or a numeric HTTP loopback tunnel.', 400);
+  }
   if (host === '169.254.169.254' || host === 'metadata.google.internal' || host.startsWith('169.254.')) {
     throw new PairedNodeError('INVALID_TRANSPORT_ENDPOINT', 'Cloud metadata endpoints are strictly forbidden.', 403);
   }
@@ -434,6 +445,19 @@ export function validateNodeTransportEndpoint(transport: PairedNodeTransport, en
 export function assertStatePathOutsideWorkspace(stateFile: string, workspaceDir?: string): void {
   if (!isAbsolute(stateFile)) {
     throw new PairedNodeError('STATE_DIR_INSIDE_WORKSPACE', 'Paired node stateFile must be an absolute path.', 400);
+  }
+  // Validate existing ancestors as well as the file, even for first-use paths.
+  for (let cur = stateFile; ; cur = dirname(cur)) {
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (st && (st.isSymbolicLink() || (cur === stateFile && (!st.isFile() || st.nlink !== 1))
+        || (cur !== stateFile && !st.isDirectory()))) {
+      throw new PairedNodeError('STATE_DIR_INSIDE_WORKSPACE', 'Unsafe paired state path.', 403);
+    }
+    if (st && process.platform !== 'win32' && (cur === stateFile || cur === dirname(stateFile))
+        && ((st.mode & 0o077) || st.uid !== process.getuid?.())) {
+      throw new PairedNodeError('STATE_DIR_INSIDE_WORKSPACE', 'Private owner-only state directory and files required.', 403);
+    }
+    if (dirname(cur) === cur) break;
   }
   if (!workspaceDir) return;
   const resolvedWs = existsSync(workspaceDir) ? realpathSync(workspaceDir) : resolve(workspaceDir);
@@ -526,15 +550,19 @@ export class PairedExecutionNodeRegistry {
     this.load();
   }
 
+  private loadedBytes: string | undefined;
   private load(): void {
     const file = this.opts.stateFile;
-    if (!file || !existsSync(file)) return;
-    const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedPairedNodeState>;
-    if (raw.schema !== SCHEMA_VERSION) return;
+    if (!file) return;
+    assertStatePathOutsideWorkspace(file, this.opts.workspaceDir);
+    this.loadedBytes = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
     this.challenges.clear();
     this.nodes.clear();
     this.policies.clear();
     this.attempts.clear();
+    if (this.loadedBytes === undefined) return;
+    const raw = JSON.parse(this.loadedBytes) as PersistedPairedNodeState;
+    if (raw.schema !== SCHEMA_VERSION) throw new Error('Unsupported paired state schema');
     for (const c of raw.challenges ?? []) this.challenges.set(c.challengeId, c);
     for (const n of raw.nodes ?? []) this.nodes.set(n.nodeId, n);
     for (const p of raw.policies ?? []) this.policies.set(p.projectId, p);
@@ -553,12 +581,24 @@ export class PairedExecutionNodeRegistry {
       attempts: [...this.attempts.values()],
     };
     const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, file);
+    assertStatePathOutsideWorkspace(file, this.opts.workspaceDir);
+    const lock = file + '.lock';
+    try { mkdirSync(lock, { mode: 0o700 }); }
+    catch { throw new PairedNodeError('WORK_UNIT_FENCED', 'Concurrent state update. Reload before retrying.', 409); }
+    try {
+      if ((existsSync(file) ? readFileSync(file, 'utf8') : undefined) !== this.loadedBytes) {
+        throw new PairedNodeError('WORK_UNIT_FENCED', 'State changed. Reload before retrying.', 409);
+      }
+      writeFileSync(tmp, JSON.stringify(payload), { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, file);
+    } finally {
+      rmSync(tmp, { force: true });
+      rmSync(lock, { recursive: true, force: true });
+    }
   }
 
   private computeHeartbeatFreshness(node: PairedExecutionNodeRecord): TelemetryFreshness {
-    if (node.status === 'revoked' || !node.lastHeartbeatAt) return 'unavailable';
+    if (node.status !== 'paired' || !node.lastHeartbeatAt) return 'unavailable';
     const ageMs = this.now().getTime() - new Date(node.lastHeartbeatAt).getTime();
     if (!Number.isFinite(ageMs) || ageMs < 0) return 'unavailable';
     return ageMs <= this.heartbeatStaleMs ? 'reported' : 'stale';
@@ -578,8 +618,14 @@ export class PairedExecutionNodeRegistry {
     if (!['direct_lan', 'wireguard_mesh', 'hosted_relay'].includes(input.transport)) {
       throw new PairedNodeError('INVALID_NODE_INPUT', `Unsupported transport "${String(input.transport)}".`, 400);
     }
-    const ttlMs = Math.max(10_000, Math.min(120_000, Math.round(input.ttlMs ?? 60_000)));
+    const ttlMs = Math.max(10_000, Math.min(60_000, Math.round(input.ttlMs ?? 60_000)));
     const createdAt = this.now();
+    for (const [id, pending] of this.challenges) {
+      if (Date.parse(pending.expiresAt) <= createdAt.getTime()) this.challenges.delete(id);
+    }
+    if (!Number.isFinite(ttlMs) || this.challenges.size >= 128) {
+      throw new PairedNodeError('INVALID_NODE_INPUT', 'Invalid TTL or too many challenges.', 400);
+    }
     const challenge: PairedNodePairingChallenge = {
       challengeId: `pair_${randomUUID().slice(0, 12)}`,
       nonce: randomBytes(24).toString('base64url'),
@@ -604,7 +650,7 @@ export class PairedExecutionNodeRegistry {
     if (challenge.consumed) {
       throw new PairedNodeError('PAIRING_CHALLENGE_CONSUMED', 'Pairing challenge was already used.', 409);
     }
-    if (this.now().getTime() > new Date(challenge.expiresAt).getTime()) {
+    if (this.now().getTime() >= new Date(challenge.expiresAt).getTime()) {
       throw new PairedNodeError('PAIRING_CHALLENGE_EXPIRED', 'Pairing challenge expired; start a fresh 60-second challenge.', 410);
     }
     if (challenge.ownerId !== input.authenticatedOwnerId) {
@@ -631,11 +677,11 @@ export class PairedExecutionNodeRegistry {
     }
     const ceilings = input.resourceCeilings;
     if (
-      !ceilings ||
-      !Number.isFinite(ceilings.maxCpuCores) || ceilings.maxCpuCores < 1 || ceilings.maxCpuCores > 256 ||
-      !Number.isFinite(ceilings.maxRamMb) || ceilings.maxRamMb < 256 || ceilings.maxRamMb > 1_048_576 ||
-      !Number.isFinite(ceilings.maxDiskMb) || ceilings.maxDiskMb < 256 || ceilings.maxDiskMb > 10_485_760 ||
-      !Number.isFinite(ceilings.maxWallTimeMs) || ceilings.maxWallTimeMs < 5_000 || ceilings.maxWallTimeMs > 3_600_000 ||
+      !ceilings || Object.keys(ceilings).length !== 5 ||
+      !Number.isSafeInteger(ceilings.maxCpuCores) || ceilings.maxCpuCores < 1 || ceilings.maxCpuCores > 256 ||
+      !Number.isSafeInteger(ceilings.maxRamMb) || ceilings.maxRamMb < 256 || ceilings.maxRamMb > 1_048_576 ||
+      !Number.isSafeInteger(ceilings.maxDiskMb) || ceilings.maxDiskMb < 256 || ceilings.maxDiskMb > 10_485_760 ||
+      !Number.isSafeInteger(ceilings.maxWallTimeMs) || ceilings.maxWallTimeMs < 5_000 || ceilings.maxWallTimeMs > 3_600_000 ||
       (ceilings.egressPolicy !== 'none' && ceilings.egressPolicy !== 'loopback_only')
     ) {
       throw new PairedNodeError('INVALID_NODE_INPUT', 'Valid bounded resourceCeilings (CPU/RAM/disk/wallTime/egressPolicy) are required.', 400);
@@ -643,7 +689,11 @@ export class PairedExecutionNodeRegistry {
 
     let publicKey;
     try {
+      if (typeof input.publicKeyPem !== 'string' || input.publicKeyPem.length > 256) throw new Error('Invalid public key');
       publicKey = createPublicKey(input.publicKeyPem);
+      if (publicKey.export({ format: 'pem', type: 'spki' }).toString().trim() !== input.publicKeyPem.replaceAll('\r', '').trim()) {
+        throw new Error('Canonical public key required');
+      }
       if (publicKey.asymmetricKeyType !== 'ed25519') {
         throw new Error('Expected Ed25519 public key');
       }
@@ -663,6 +713,7 @@ export class PairedExecutionNodeRegistry {
         endpoint,
         publicKeyPem: input.publicKeyPem,
         pinnedRunnerImages,
+        resourceCeilings: ceilings,
       }),
       'utf8',
     );
@@ -672,8 +723,11 @@ export class PairedExecutionNodeRegistry {
       throw new PairedNodeError('PAIRING_SIGNATURE_INVALID', 'Node Ed25519 pairing signature verification failed.', 403);
     }
 
-    challenge.consumed = true;
     const prev = this.nodes.get(nodeId);
+    if (prev && (prev.status !== 'revoked' || prev.ownerId !== challenge.ownerId)) {
+      throw new PairedNodeError('INVALID_NODE_INPUT', 'Revoke the previous pairing first.', 409);
+    }
+    challenge.consumed = true;
     const nowIso = this.now().toISOString();
     const record: PairedExecutionNodeRecord = {
       nodeId,
@@ -689,8 +743,8 @@ export class PairedExecutionNodeRegistry {
       status: 'paired',
       nodeEpoch: (prev?.nodeEpoch ?? 0) + 1,
       pairedAt: nowIso,
-      lastHeartbeatAt: nowIso,
-      heartbeatFreshness: 'reported',
+      lastHeartbeatAt: null,
+      heartbeatFreshness: 'unavailable',
       heartbeatProvesConnectivityOnly: true,
       credentialsMounted: false,
       walletAccess: false,
@@ -706,6 +760,14 @@ export class PairedExecutionNodeRegistry {
     if (!node) throw new PairedNodeError('NODE_NOT_FOUND', `Paired node "${nodeId}" not found.`, 404);
     if (node.status === 'revoked') {
       throw new PairedNodeError('NODE_REVOKED', `Paired node "${nodeId}" has been revoked.`, 403);
+    }
+    if (!online) {
+      for (const a of this.attempts.values()) {
+        if (a.nodeId === nodeId && a.status === 'dispatched') {
+          a.status = 'fenced';
+          a.fencedReason = 'disconnected';
+        }
+      }
     }
     node.status = online ? 'paired' : 'offline';
     if (online) {
@@ -757,6 +819,11 @@ export class PairedExecutionNodeRegistry {
     if (node.status === 'revoked') {
       throw new PairedNodeError('NODE_REVOKED', `Cannot approve revoked node "${input.nodeId}".`, 403);
     }
+    if (!input.authenticatedOwnerId || node.ownerId !== input.authenticatedOwnerId
+        || !input.projectId?.trim() || input.localOnly !== false || !isAbsolute(input.workspaceDir)
+        || !Number.isSafeInteger(input.maxDiffBytes ?? 1)) {
+      throw new PairedNodeError('REMOTE_OFFLOAD_POLICY_REQUIRED', 'Project owner and valid policy required.', 403);
+    }
     const image = assertPinnedRunnerImage(input.runnerImage);
     if (!node.pinnedRunnerImages.includes(image)) {
       throw new PairedNodeError(
@@ -767,16 +834,24 @@ export class PairedExecutionNodeRegistry {
     }
     const policy: ProjectRemoteOffloadPolicy = {
       projectId: input.projectId,
-      workspaceDir: input.workspaceDir,
+      workspaceDir: realpathSync(input.workspaceDir),
       localOnly: false,
       remoteOffloadApproved: true,
       approvedNodeId: node.nodeId,
+      approvedEpoch: node.nodeEpoch,
+      approvedKey: node.keyFingerprintSha256,
       approvedRunnerImage: image,
       approvedBy: input.authenticatedOwnerId,
       approvedAt: this.now().toISOString(),
       maxDiffBytes: Math.max(1024, Math.min(4 * 1024 * 1024, Math.round(input.maxDiffBytes ?? 512 * 1024))),
       requireReviewedDiffDigest: true,
     };
+    for (const a of this.attempts.values()) {
+      if (a.projectId === input.projectId && a.status === 'dispatched' && a.executionTarget === 'paired_node') {
+        a.status = 'fenced';
+        a.fencedReason = 'policy_replaced';
+      }
+    }
     this.policies.set(input.projectId, policy);
     this.save();
     return structuredClone(policy);
@@ -819,7 +894,9 @@ export class PairedExecutionNodeRegistry {
         outboundBytes: 0,
       });
     }
-    if (policy.approvedNodeId && policy.approvedNodeId !== node.nodeId) {
+    if (input.localOnly !== false || policy.workspaceDir !== realpathSync(input.workspaceDir)
+        || policy.approvedNodeId !== node.nodeId || policy.approvedEpoch !== node.nodeEpoch
+        || policy.approvedKey !== node.keyFingerprintSha256 || policy.approvedRunnerImage !== input.runnerImage) {
       throw new PairedNodeError(
         'REMOTE_OFFLOAD_POLICY_REQUIRED',
         `Project "${input.projectId}" is only approved for node "${policy.approvedNodeId}", not "${node.nodeId}".`,
@@ -837,22 +914,16 @@ export class PairedExecutionNodeRegistry {
       );
     }
     if (input.extraEnv) {
-      const secretHit = scanObjectForRemoteSecrets(input.extraEnv, 'extraEnv');
-      if (secretHit) {
-        throw new PairedNodeError('REMOTE_NODE_SECRET_FORBIDDEN', secretHit, 403, { outboundBytes: 0 });
-      }
+      throw new PairedNodeError('REMOTE_NODE_SECRET_FORBIDDEN', 'Environment forwarding is disabled.', 403, { outboundBytes: 0 });
     }
-    if (
-      (input.requestedWallTimeMs !== undefined && input.requestedWallTimeMs > node.resourceCeilings.maxWallTimeMs) ||
-      (input.requestedRamMb !== undefined && input.requestedRamMb > node.resourceCeilings.maxRamMb) ||
-      (input.requestedDiskMb !== undefined && input.requestedDiskMb > node.resourceCeilings.maxDiskMb)
-    ) {
-      throw new PairedNodeError(
-        'RESOURCE_CEILING_EXCEEDED',
-        `Requested execution budget exceeds node "${node.nodeId}" resource ceilings.`,
-        400,
-        { outboundBytes: 0, ceilings: node.resourceCeilings },
-      );
+    if (this.computeHeartbeatFreshness(node) !== 'reported') {
+      throw new PairedNodeError('WORK_UNIT_FENCED', 'Fresh signed connectivity proof required.', 409);
+    }
+    for (const [requested, max] of [[input.requestedWallTimeMs, node.resourceCeilings.maxWallTimeMs],
+      [input.requestedRamMb, node.resourceCeilings.maxRamMb], [input.requestedDiskMb, node.resourceCeilings.maxDiskMb]] as const) {
+      if (requested !== undefined && (!Number.isSafeInteger(requested) || requested <= 0 || requested > max)) {
+        throw new PairedNodeError('RESOURCE_CEILING_EXCEEDED', 'Invalid resource budget.', 400, { outboundBytes: 0 });
+      }
     }
     const diffCheck = validateReviewedDiffForTransfer({
       diffText: input.diffText,
@@ -862,13 +933,21 @@ export class PairedExecutionNodeRegistry {
     });
 
     // Fence any older active attempt on the same operationId
+    if (!Number.isSafeInteger(input.assignmentRevision) || input.assignmentRevision < 1
+        || !input.operationId || !input.workUnitId || !input.leaseToken?.trim() || !input.verifierId
+        || !/^[a-f0-9]{64}$/.test(input.sourceFingerprint) || !diffCheck.reviewedDiffDigest
+        || !Number.isSafeInteger(input.snapshotBytes) || input.snapshotBytes <= 0
+        || [...this.attempts.values()].some(a => a.leaseToken === input.leaseToken ||
+          (a.operationId === input.operationId && (a.assignmentRevision >= input.assignmentRevision ||
+            a.projectId !== input.projectId || a.workUnitId !== input.workUnitId || a.status === 'completed')))) {
+      throw new PairedNodeError('WORK_UNIT_FENCED', 'Invalid or stale assignment, lease or review.', 409);
+    }
     for (const prev of this.attempts.values()) {
       if (prev.operationId === input.operationId && prev.status === 'dispatched') {
         prev.status = 'fenced';
         prev.fencedReason = 'superseded_by_new_dispatch';
       }
     }
-
     const attempt: RemoteOffloadAttemptRecord = {
       attemptId: `offload_${randomUUID().slice(0, 12)}`,
       projectId: input.projectId,
@@ -883,6 +962,7 @@ export class PairedExecutionNodeRegistry {
       snapshotId: input.snapshotId,
       repoSha: input.repoSha,
       sourceFingerprint: input.sourceFingerprint,
+      verifierId: input.verifierId,
       reviewedDiffDigest: diffCheck.reviewedDiffDigest,
       outboundBytes: Math.max(0, Math.round(input.snapshotBytes)) + diffCheck.diffBytes,
       status: 'dispatched',
@@ -903,6 +983,8 @@ export class PairedExecutionNodeRegistry {
     const node = this.nodes.get(input.nodeId);
     if (!node) throw new PairedNodeError('NODE_NOT_FOUND', `Paired node "${input.nodeId}" not found.`, 404);
     const nowIso = this.now().toISOString();
+    if (!input.authenticatedRevokerId?.trim()) throw new PairedNodeError('INVALID_NODE_INPUT', 'Authenticated revoker required.', 403);
+    if (node.status === 'revoked') throw new PairedNodeError('NODE_REVOKED', 'Already revoked.', 409);
     node.status = 'revoked';
     node.nodeEpoch += 1;
     node.revokedAt = nowIso;
@@ -940,16 +1022,15 @@ export class PairedExecutionNodeRegistry {
     if (!prev) {
       throw new PairedNodeError('ATTEMPT_NOT_FOUND', `Offload attempt "${input.previousAttemptId}" not found.`, 404);
     }
-    if (input.newAssignmentRevision <= prev.assignmentRevision) {
+    if (!['local_desktop', 'paired_node'].includes(input.target) || !['fenced', 'dispatched', 'failed'].includes(prev.status)
+        || !Number.isSafeInteger(input.newAssignmentRevision) || input.newAssignmentRevision <= prev.assignmentRevision
+        || !input.newLeaseToken?.trim() || [...this.attempts.values()].some(a =>
+          a.leaseToken === input.newLeaseToken || (a.operationId === prev.operationId && a.assignmentRevision > prev.assignmentRevision))) {
       throw new PairedNodeError(
         'WORK_UNIT_FENCED',
         'Reassignment must strictly increment assignmentRevision.',
         409,
       );
-    }
-    if (prev.status === 'dispatched') {
-      prev.status = 'reassigned';
-      prev.fencedReason = 'reassigned_mid_job';
     }
     let nextNodeEpoch = 0;
     let resolvedNodeId: string | null = null;
@@ -967,10 +1048,18 @@ export class PairedExecutionNodeRegistry {
       if (!nextNode.pinnedRunnerImages.includes(resolvedRunnerImage)) {
         throw new PairedNodeError('UNPINNED_RUNNER_IMAGE', `Runner image "${resolvedRunnerImage}" not pinned on "${nextNode.nodeId}".`, 403);
       }
+      const policy = this.policies.get(prev.projectId);
+      if (!policy?.remoteOffloadApproved || policy.localOnly || policy.approvedNodeId !== nextNode.nodeId
+          || policy.approvedRunnerImage !== resolvedRunnerImage || policy.approvedEpoch !== nextNode.nodeEpoch
+          || policy.approvedKey !== nextNode.keyFingerprintSha256 || this.computeHeartbeatFreshness(nextNode) !== 'reported') {
+        throw new PairedNodeError('REMOTE_OFFLOAD_POLICY_REQUIRED', 'Fresh destination approval required.', 403);
+      }
       resolvedNodeId = nextNode.nodeId;
       nextNodeEpoch = nextNode.nodeEpoch;
     }
 
+    prev.status = 'reassigned';
+    prev.fencedReason ??= 'reassigned_mid_job';
     const nextAttempt: RemoteOffloadAttemptRecord = {
       attemptId: `offload_${randomUUID().slice(0, 12)}`,
       projectId: prev.projectId,
@@ -985,6 +1074,7 @@ export class PairedExecutionNodeRegistry {
       snapshotId: prev.snapshotId,
       repoSha: prev.repoSha,
       sourceFingerprint: prev.sourceFingerprint,
+      verifierId: prev.verifierId,
       reviewedDiffDigest: prev.reviewedDiffDigest,
       outboundBytes: input.target === 'local_desktop' ? 0 : prev.outboundBytes,
       status: 'dispatched',
@@ -997,18 +1087,44 @@ export class PairedExecutionNodeRegistry {
     return structuredClone(nextAttempt);
   }
 
+  fenceAttempt(attemptId: string, reason: string): void {
+    this.load();
+    const a = this.attempts.get(attemptId);
+    if (a?.status !== 'dispatched') return;
+    a.status = 'fenced';
+    a.fencedReason = reason;
+    this.save();
+  }
+
+  disableProjectOffload(projectId: string): void {
+    this.load();
+    this.policies.delete(projectId);
+    for (const a of this.attempts.values()) {
+      if (a.projectId === projectId && a.executionTarget === 'paired_node' && a.status === 'dispatched') {
+        a.status = 'fenced';
+        a.fencedReason = 'owner_disabled';
+      }
+    }
+    this.save();
+  }
+
   markOrphanWorkspaceCleaned(attemptId: string): RemoteOffloadAttemptRecord {
     this.load();
     const attempt = this.attempts.get(attemptId);
     if (!attempt) {
       throw new PairedNodeError('ATTEMPT_NOT_FOUND', `Offload attempt "${attemptId}" not found.`, 404);
     }
+    if (attempt.status === 'dispatched') throw new PairedNodeError('INVALID_NODE_INPUT', 'Attempt is active.', 409);
     attempt.orphanedWorkspaceCleaned = true;
     this.save();
     return structuredClone(attempt);
   }
 
-  submitSignedOffloadResult(submission: SignedOffloadResultSubmission): RemoteOffloadAttemptRecord {
+  submitSignedOffloadResult(submission: SignedOffloadResultSubmission, observed?: {
+    bytes: number; transferMs: number; wallMs: number;
+    localBaselineWallMs?: number; localBaselineCpuPct?: number; localBaselineRamMb?: number;
+    observedLaptopCpuPct?: number; observedLaptopRamMb?: number;
+  }): RemoteOffloadAttemptRecord {
     this.load();
     const attempt = this.attempts.get(submission.attemptId);
     if (!attempt) {
@@ -1030,6 +1146,9 @@ export class PairedExecutionNodeRegistry {
         leaseToken: submission.leaseToken,
         nodeId: submission.nodeId,
         nodeEpoch: submission.nodeEpoch,
+        sourceFingerprint: submission.sourceFingerprint,
+        reviewedDiffDigest: submission.reviewedDiffDigest,
+        runnerImage: submission.runnerImage,
         verdictDigest,
         telemetryDigest,
       }),
@@ -1046,7 +1165,10 @@ export class PairedExecutionNodeRegistry {
       (a) => a.operationId === attempt.operationId && a.assignmentRevision > attempt.assignmentRevision,
     );
     if (
-      node.status === 'revoked' ||
+      node.status !== 'paired' ||
+      attempt.reviewedDiffDigest !== submission.reviewedDiffDigest ||
+      attempt.sourceFingerprint !== submission.sourceFingerprint ||
+      attempt.runnerImage !== submission.runnerImage ||
       attempt.status !== 'dispatched' ||
       hasNewerAttempt ||
       attempt.operationId !== submission.operationId ||
@@ -1069,16 +1191,33 @@ export class PairedExecutionNodeRegistry {
       );
     }
 
-    const t = submission.telemetry;
+    // A node cannot attest to measurements on the owner's laptop.
+    const t = { ...submission.telemetry, localBaselineWallMs: observed?.localBaselineWallMs,
+      localBaselineCpuPct: observed?.localBaselineCpuPct, localBaselineRamMb: observed?.localBaselineRamMb,
+      observedLaptopCpuPct: observed?.observedLaptopCpuPct, observedLaptopRamMb: observed?.observedLaptopRamMb };
+    if (observed) {
+      t.snapshotTransferMs = observed.transferMs;
+      t.totalWallMs = observed.wallMs;
+    }
+    const v = submission.verdict;
+    if (!v || v.taskId !== attempt.operationId || v.verifierId !== attempt.verifierId || v.kind !== 'command'
+        || v.required !== true || v.passed !== (v.exitCode === 0) || !Number.isInteger(v.exitCode)
+        || !/^[a-f0-9]{64}$/.test(v.artifactSha256) || v.outputDigest !== v.artifactSha256
+        || !t || typeof t.cacheHit !== 'boolean'
+        || ![t.snapshotTransferMs, t.queueDelayMs, t.executionMs, t.teardownMs, t.totalWallMs, v.durationMs]
+          .every(n => Number.isFinite(n) && n >= 0) || v.durationMs !== t.executionMs
+        || t.totalWallMs < t.executionMs || scanObjectForRemoteSecrets(v.summary)) {
+      throw new PairedNodeError('RESULT_SIGNATURE_INVALID', 'Inconsistent verifier result or metrics.', 403);
+    }
     const hasLocalBaseline = typeof t.localBaselineWallMs === 'number' && Number.isFinite(t.localBaselineWallMs) && t.localBaselineWallMs > 0;
     const wallTimeDeltaMs = hasLocalBaseline ? Math.round((t.localBaselineWallMs as number) - t.totalWallMs) : null;
     const laptopCpuSavedPct =
-      typeof t.localBaselineCpuPct === 'number' && typeof t.observedLaptopCpuPct === 'number'
-        ? Math.max(0, Math.round((t.localBaselineCpuPct - t.observedLaptopCpuPct) * 10) / 10)
+      hasLocalBaseline && typeof t.localBaselineCpuPct === 'number' && typeof t.observedLaptopCpuPct === 'number'
+        ? Math.round((t.localBaselineCpuPct - t.observedLaptopCpuPct) * 10) / 10
         : null;
     const laptopRamSavedMb =
-      typeof t.localBaselineRamMb === 'number' && typeof t.observedLaptopRamMb === 'number'
-        ? Math.max(0, Math.round(t.localBaselineRamMb - t.observedLaptopRamMb))
+      hasLocalBaseline && typeof t.localBaselineRamMb === 'number' && typeof t.observedLaptopRamMb === 'number'
+        ? Math.round(t.localBaselineRamMb - t.observedLaptopRamMb)
         : null;
 
     const telemetry: RemoteOffloadTurnaroundTelemetry = {
@@ -1094,10 +1233,12 @@ export class PairedExecutionNodeRegistry {
       laptopRamSavedMb,
       remotePeakRssMb: typeof t.remotePeakRssMb === 'number' && Number.isFinite(t.remotePeakRssMb) ? Math.round(t.remotePeakRssMb * 10) / 10 : null,
       freshness: hasLocalBaseline ? 'reported' : 'unavailable',
-      source: t.source || `paired-node:${node.nodeId}`,
-      observedAt: t.observedAt || this.now().toISOString(),
+      source: `paired-node:${node.nodeId}`,
+      observedAt: this.now().toISOString(),
     };
 
+    if (observed) attempt.outboundBytes = observed.bytes;
+    attempt.orphanedWorkspaceCleaned = true;
     attempt.verdict = structuredClone(submission.verdict);
     attempt.telemetry = telemetry;
     attempt.status = submission.verdict.passed ? 'completed' : 'failed';

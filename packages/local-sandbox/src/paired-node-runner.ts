@@ -1,507 +1,364 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-/**
- * Phase 51 (Sprint 51.0.1 / P10 & P11) — Paired Linux Node Warm Snapshot Worker & Runner.
- *
- * Implements `RemoteSnapshotRunner` backed by a real Ed25519-authenticated loopback/LAN HTTP
- * execution worker using `GoldenSnapshotPool` warm forks:
- * - Zero long-lived credentials, wallet material, or provider keys in worker child env.
- * - Verifies digest-pinned runner images and human-reviewed diff SHA-256 prior to applying edits.
- * - Reuses warm golden snapshot caches across runs while running every verifier inside an
- *   isolated disposable fork copy with strict process-tree teardown.
- * - Tracks active attempt forks and cleans orphaned workspaces deterministically on disconnect,
- *   revocation, or `409 WORK_UNIT_FENCED`.
- */
-
-import { execFileSync, spawn } from 'node:child_process';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify,
+} from 'node:crypto';
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
-  assertPinnedRunnerImage,
-  pairedNodeSha256Hex,
-  redactSensitiveText,
-  signOffloadResultPayload,
-  signPairingChallengePayload,
-  type NodeResourceCeilings,
-  type PairedNodeTransport,
-  type SignedOffloadResultSubmission,
-  type VerificationVerdict,
+  assertPinnedRunnerImage, assertStatePathOutsideWorkspace, pairedNodeSha256Hex as hash,
+  PairedNodeError, signOffloadResultPayload, signPairingChallengePayload, validateNodeTransportEndpoint,
+  type NodeResourceCeilings, type PairedExecutionNodeRecord, type PairedNodeTransport,
+  type RemoteOffloadAttemptRecord, type SignedOffloadResultSubmission, type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
-import {
-  GoldenSnapshotPool,
-  type BuildSnapshotInput,
-  type ForkSnapshotInput,
-  type GoldenSnapshotRecord,
-  type RemoteSnapshotRunner,
-  type SnapshotForkRecord,
-  type SuspendedForkManifest,
-} from './snapshot-pool.js';
-import { assertInsideRoot } from './snapshot-workspace.js';
+import { GoldenSnapshotPool, LocalSnapshotPoolRunner, type RemoteSnapshotRunner } from './snapshot-pool.js';
+import { runPairedContainer } from './paired-node-container.js';
+import { describeNodeInput, type ReviewedNodeInput } from './reviewed-node-input.js';
 
-export interface PairedNodeDiffPatchFile {
-  relPath: string;
-  content: string;
-}
-
-export interface PairedNodeOffloadRunRequest {
+interface Binding {
   attemptId: string;
   operationId: string;
   assignmentRevision: number;
   leaseToken: string;
   nodeEpoch: number;
-  sourceWorkspaceDir: string;
+  sourceFingerprint: string;
+  reviewedDiffDigest: string;
   runnerImage: string;
-  reviewedDiffDigest: string | null;
-  diffPatches?: PairedNodeDiffPatchFile[];
-  verifierId: string;
-  command: 'node';
-  args: string[];
-  timeoutMs?: number;
-  /** Optional simulated mid-job hold (used in CI disconnect/revocation/fencing verification). */
-  simulateDelayMs?: number;
-  localBaselineWallMs?: number | null;
-  localBaselineCpuPct?: number | null;
-  localBaselineRamMb?: number | null;
-  observedLaptopCpuPct?: number | null;
-  observedLaptopRamMb?: number | null;
 }
+interface Job { binding: Binding; input: ReviewedNodeInput }
+interface Frame {
+  ticket?: string;
+  cleaned?: boolean;
+  received?: boolean;
+  line?: string;
+  submission?: SignedOffloadResultSubmission;
+}
+interface Credentials { nonce: string; ticket: string; signature: string; digest: string }
 
 export interface PairedNodeWorkerServerOptions {
   nodeId: string;
   displayName: string;
   poolDir: string;
   pinnedRunnerImages: string[];
+  operatorPublicKeyPem: string;
+  privateKeyPem?: string;
   resourceCeilings?: NodeResourceCeilings;
   transport?: PairedNodeTransport;
-  host?: string;
-  port?: number;
+  advertisedOrigin?: string;
 }
 
-function killProcessTreeSync(pid: number | undefined): void {
-  if (!pid) return;
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } else {
-      process.kill(-pid, 'SIGKILL');
-    }
-  } catch {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+function proof(node: string, path: string, nonce: string, ticket: string, digest: string) {
+  return Buffer.from(JSON.stringify(['agent-os-dispatch/v2', node, 'POST', path, nonce, ticket, digest]));
+}
+
+function frameProof(nonce: string, seq: number, frame: Frame) {
+  return Buffer.from(JSON.stringify(['agent-os-worker-frame/v2', nonce, seq, frame]));
+}
+
+export function operatorSigningKey(stateDir: string, workspaceDir: string) {
+  const file = join(stateDir, 'operator-ed25519.pem');
+  assertStatePathOutsideWorkspace(file, workspaceDir);
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  if (!existsSync(file)) {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
   }
+  assertStatePathOutsideWorkspace(file, workspaceDir);
+  const privateKeyPem = readFileSync(file, 'utf8');
+  if (createPrivateKey(privateKeyPem).asymmetricKeyType !== 'ed25519') throw new Error('Invalid operator key');
+  return { privateKeyPem, publicKeyPem: createPublicKey(privateKeyPem).export({ type: 'spki', format: 'pem' }).toString() };
 }
 
-function buildStrippedNodeEnv(): Record<string, string> {
-  const allowKeys = ['PATH', 'SystemRoot', 'COMSPEC', 'WINDIR', 'TMP', 'TEMP', 'HOME', 'LANG', 'LC_ALL'];
-  const out: Record<string, string> = {
-    AGENT_OS_REMOTE_NODE_ISOLATED: '1',
-    NODE_OPTIONS: '',
-  };
-  for (const key of allowKeys) {
-    const val = process.env[key];
-    if (typeof val === 'string' && val.length > 0) out[key] = val;
-  }
-  return out;
-}
-
-function readJsonRequest(req: IncomingMessage, maxBytes = 4 * 1024 * 1024): Promise<any> {
-  return new Promise((res, rej) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > maxBytes) {
-        rej(new Error('PAYLOAD_TOO_LARGE'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      try {
-        res(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch (err) {
-        rej(err);
-      }
-    });
-    req.on('error', rej);
-  });
-}
-
-function writeJson(res: ServerResponse, status: number, body: unknown): void {
-  const data = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(data) });
-  res.end(data);
-}
-
-/**
- * Real Ed25519-authenticated warm snapshot worker daemon (`P10`/`P11`).
- * Maintains a warm `GoldenSnapshotPool` cache, executes allowlisted verifiers inside
- * disposable forks with zero mounted credentials, and supports deterministic orphan cleanup.
- */
+// Only a loopback listener. Put TLS on a private ingress or use a private port-forward.
+// The operator public key is provisioned on the worker independently of any HTTP request.
 export class PairedLinuxNodeWorkerServer {
-  public readonly nodeId: string;
-  public readonly displayName: string;
-  public readonly publicKeyPem: string;
+  readonly nodeId: string;
+  readonly displayName: string;
+  readonly publicKeyPem: string;
   private readonly privateKeyPem: string;
-  public readonly pinnedRunnerImages: string[];
-  public readonly resourceCeilings: NodeResourceCeilings;
-  public readonly transport: PairedNodeTransport;
-  public readonly pool: GoldenSnapshotPool;
-
-  private server: Server | null = null;
+  readonly pinnedRunnerImages: string[];
+  readonly resourceCeilings: NodeResourceCeilings;
+  readonly pool: GoldenSnapshotPool;
+  private readonly snapshots: RemoteSnapshotRunner;
   private endpoint = '';
-  private disconnected = false;
-  private readonly snapshotCacheBySourceKey = new Map<string, GoldenSnapshotRecord>();
-  private readonly activeForkByAttemptId = new Map<string, SnapshotForkRecord>();
+  private server?: Server;
+  private active?: AbortController;
+  private warm?: { key: string; snapshotId: string };
+  private readonly tickets = new Map<string, number>();
+  private readonly finished = new Set<string>();
 
-  constructor(opts: PairedNodeWorkerServerOptions) {
+  constructor(private readonly opts: PairedNodeWorkerServerOptions) {
     this.nodeId = opts.nodeId;
     this.displayName = opts.displayName;
     this.pinnedRunnerImages = opts.pinnedRunnerImages.map(assertPinnedRunnerImage);
-    this.transport = opts.transport ?? 'direct_lan';
-    this.resourceCeilings = opts.resourceCeilings ?? {
-      maxCpuCores: 8,
-      maxRamMb: 16384,
-      maxDiskMb: 32768,
-      maxWallTimeMs: 120_000,
-      egressPolicy: 'none',
-    };
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    this.publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    this.resourceCeilings = structuredClone(opts.resourceCeilings ?? {
+      maxCpuCores: 2, maxRamMb: 1024, maxDiskMb: 1024, maxWallTimeMs: 120_000, egressPolicy: 'none',
+    });
+    const operatorKey = createPublicKey(opts.operatorPublicKeyPem);
+    if (operatorKey.asymmetricKeyType !== 'ed25519' || !opts.operatorPublicKeyPem.startsWith('-----BEGIN PUBLIC KEY-----')) {
+      throw new Error('An Ed25519 operator public key is required');
+    }
+    const privateKey = opts.privateKeyPem ? createPrivateKey(opts.privateKeyPem) : generateKeyPairSync('ed25519').privateKey;
+    if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('Invalid worker key');
     this.privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    this.pool = new GoldenSnapshotPool({ poolDir: opts.poolDir, maxActiveForks: 16 });
+    this.publicKeyPem = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString();
+    const guard = join(opts.poolDir, 'private-pool');
+    assertStatePathOutsideWorkspace(guard);
+    mkdirSync(opts.poolDir, { recursive: true, mode: 0o700 });
+    assertStatePathOutsideWorkspace(guard);
+    this.pool = new GoldenSnapshotPool({ poolDir: opts.poolDir, maxActiveForks: 1 });
+    this.snapshots = new LocalSnapshotPoolRunner(this.pool);
+    this.pool.reconcileOrphanedForks();
   }
 
-  getEndpoint(): string {
-    return this.endpoint;
-  }
-
-  setDisconnected(disconnected: boolean): void {
-    this.disconnected = disconnected;
-  }
-
-  getActiveForkPath(attemptId: string): string | null {
-    return this.activeForkByAttemptId.get(attemptId)?.forkDir ?? null;
-  }
-
-  signChallenge(challenge: { challengeId: string; nonce: string; transport?: PairedNodeTransport }): string {
+  signChallenge(challenge: { challengeId: string; nonce: string; transport: PairedNodeTransport }) {
+    const endpoint = validateNodeTransportEndpoint(challenge.transport, this.endpoint);
     return signPairingChallengePayload(this.privateKeyPem, {
-      challengeId: challenge.challengeId,
-      nonce: challenge.nonce,
-      nodeId: this.nodeId,
-      transport: challenge.transport ?? this.transport,
-      endpoint: this.endpoint,
-      publicKeyPem: this.publicKeyPem,
-      pinnedRunnerImages: this.pinnedRunnerImages,
+      challengeId: challenge.challengeId, nonce: challenge.nonce, transport: challenge.transport,
+      endpoint, nodeId: this.nodeId, publicKeyPem: this.publicKeyPem,
+      pinnedRunnerImages: this.pinnedRunnerImages, resourceCeilings: this.resourceCeilings,
     });
   }
 
-  async start(host = '127.0.0.1', port = 0): Promise<{ endpoint: string; port: number }> {
-    if (this.server) return { endpoint: this.endpoint, port: Number(new URL(this.endpoint).port) };
-    this.server = createServer((req, res) => {
-      void this.handleRequest(req, res).catch((err) => {
-        writeJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  async start(host = '127.0.0.1', port = 0) {
+    if (host !== '127.0.0.1' || this.server) throw new Error('Use a single loopback worker and private TLS ingress');
+    const advertised = this.opts.advertisedOrigin
+      ? validateNodeTransportEndpoint(this.opts.transport ?? 'direct_lan', this.opts.advertisedOrigin) : undefined;
+    const server = this.server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (req, res) => {
+      this.handle(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(403);
+        res.end();
       });
     });
-    await new Promise<void>((resolveStart, rejectStart) => {
-      this.server!.once('error', rejectStart);
-      this.server!.listen(port, host, () => resolveStart());
+    server.maxConnections = 16;
+    await new Promise<void>((ok, fail) => server.once('error', fail).listen(port, host, ok));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing worker address');
+    this.endpoint = advertised ?? `http://127.0.0.1:${address.port}`;
+    return { endpoint: this.endpoint };
+  }
+
+  async stop() {
+    this.active?.abort();
+    this.tickets.clear();
+    const server = this.server;
+    if (server) await new Promise<void>(ok => { server.close(() => ok()); server.closeAllConnections(); });
+    this.server = undefined;
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    const start = performance.now();
+    const path = req.url ?? '';
+    if (req.method !== 'POST' || !['/health', '/offload/run', '/cleanup-status'].includes(path)) throw new Error();
+    const header = (name: string) => String(req.headers['x-aos-' + name] ?? '');
+    const nonce = header('nonce'), ticket = header('ticket'), digest = header('digest');
+    if (!/^[a-f0-9-]{36}$/.test(nonce) || !verify(null, proof(this.nodeId, path, nonce, ticket, digest),
+        this.opts.operatorPublicKeyPem, Buffer.from(header('signature'), 'base64'))) throw new Error();
+    const now = Date.now();
+    for (const [id, expires] of this.tickets) if (expires <= now) this.tickets.delete(id);
+    if (path !== '/health' && !this.tickets.delete(ticket)) throw new Error();
+    let size = 0;
+    const parts: Buffer[] = [];
+    for await (const part of req) {
+      size += part.length;
+      if (size > (path === '/offload/run' ? 13 * 1024 * 1024 : 256)) throw new Error();
+      parts.push(part);
+    }
+    const bytes = Buffer.concat(parts);
+    if (hash(bytes) !== digest) throw new Error();
+    let seq = 0;
+    const emit = (frame: Frame) => {
+      if (res.destroyed) return;
+      const signature = sign(null, frameProof(nonce, seq++, frame), this.privateKeyPem).toString('base64');
+      if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+      res.write(JSON.stringify({ frame, signature }) + '\n');
+    };
+    if (path === '/health') {
+      if (this.tickets.size >= 128) throw new Error();
+      const next = randomUUID();
+      this.tickets.set(next, Date.now() + 30_000);
+      emit({ ticket: next });
+    } else if (path === '/cleanup-status') {
+      emit({ cleaned: this.finished.has(bytes.toString()) });
+    } else {
+      if (this.active) { res.writeHead(409); res.end(); return; }
+      const controller = this.active = new AbortController();
+      res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+      try {
+        const transferMs = Math.round(performance.now() - start);
+        const job = JSON.parse(bytes.toString()) as Job;
+        const { binding: b, input } = job;
+        const description = describeNodeInput(input);
+        if (!this.pinnedRunnerImages.includes(input.runnerImage) || b.runnerImage !== input.runnerImage
+            || b.sourceFingerprint !== description.sourceFingerprint || b.reviewedDiffDigest !== description.reviewedDiffDigest
+            || !/^offload_[a-f0-9-]{12,36}$/.test(b.attemptId) || this.finished.has(b.attemptId)) throw new Error();
+        emit({ received: true });
+        const submission = await this.execute(job, transferMs, controller.signal, line => emit({ line }));
+        emit({ submission });
+      } finally { this.active = undefined; }
+    }
+    res.end();
+  }
+
+  private async execute({ binding, input }: Job, snapshotTransferMs: number, signal: AbortSignal, emit: (line: string) => void) {
+    const start = performance.now();
+    const key = binding.sourceFingerprint;
+    const cacheHit = this.warm?.key === key;
+    if (!cacheHit) {
+      this.warm = undefined;
+      for (const old of this.pool.listSnapshots()) this.pool.deleteSnapshot(old.snapshotId);
+      const dir = mkdtempSync(join(this.opts.poolDir, 'receive-'));
+      try {
+        for (const { relPath, content } of input.files) {
+          const path = join(dir, relPath);
+          mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+          writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+        }
+        const snap = await this.snapshots.buildRemoteSnapshot({ sourceDir: dir, profileTag: key, allowDirtyWorktree: true });
+        if (snap.fileCount !== input.files.length || !snap.secretScanPassed) throw new Error('Incomplete snapshot');
+        this.warm = { key, snapshotId: snap.snapshotId };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    const fork = await this.snapshots.forkRemoteSnapshot(this.warm!.snapshotId, {
+      ownerTag: binding.attemptId, ttlMs: this.resourceCeilings.maxWallTimeMs + 30_000,
     });
-    const addr = this.server.address();
-    const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    this.endpoint = `http://${host}:${boundPort}`;
-    return { endpoint: this.endpoint, port: boundPort };
-  }
-
-  async stop(): Promise<void> {
-    for (const [attemptId, fork] of [...this.activeForkByAttemptId.entries()]) {
-      try { this.pool.cleanup(fork.forkId); } catch { /* ignore */ }
-      this.activeForkByAttemptId.delete(attemptId);
-    }
-    if (!this.server) return;
-    const srv = this.server;
-    this.server = null;
-    await new Promise<void>((r) => srv.close(() => r()));
-  }
-
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (this.disconnected && req.url !== '/cleanup-orphan') {
-      writeJson(res, 503, { ok: false, code: 'NODE_DISCONNECTED', error: 'Paired node is currently disconnected.' });
-      return;
-    }
-    const url = req.url ?? '/';
-    if (req.method === 'GET' && url === '/health') {
-      writeJson(res, 200, {
-        ok: true,
-        nodeId: this.nodeId,
-        platform: 'linux',
-        pinnedRunnerImages: this.pinnedRunnerImages,
-        activeAttempts: this.activeForkByAttemptId.size,
-        credentialsMounted: false,
-      });
-      return;
-    }
-    if (req.method === 'POST' && url === '/snapshot/build') {
-      const body = (await readJsonRequest(req)) as BuildSnapshotInput;
-      const snap = this.pool.build(body);
-      writeJson(res, 200, { ok: true, snapshot: snap });
-      return;
-    }
-    if (req.method === 'POST' && url === '/snapshot/fork') {
-      const body = (await readJsonRequest(req)) as { snapshotId: string; input?: ForkSnapshotInput };
-      const fork = this.pool.fork(body.snapshotId, body.input);
-      writeJson(res, 200, { ok: true, fork });
-      return;
-    }
-    if (req.method === 'POST' && url === '/snapshot/suspend') {
-      const body = (await readJsonRequest(req)) as { forkId: string };
-      writeJson(res, 200, { ok: true, result: this.pool.suspend(body.forkId) });
-      return;
-    }
-    if (req.method === 'POST' && url === '/snapshot/restore') {
-      const body = (await readJsonRequest(req)) as { forkId: string; ttlMs?: number };
-      writeJson(res, 200, { ok: true, fork: this.pool.restore(body.forkId, { ttlMs: body.ttlMs }) });
-      return;
-    }
-    if (req.method === 'POST' && url === '/snapshot/cleanup') {
-      const body = (await readJsonRequest(req)) as { forkId: string };
-      writeJson(res, 200, { ok: true, result: this.pool.cleanup(body.forkId) });
-      return;
-    }
-    if (req.method === 'POST' && url === '/cleanup-orphan') {
-      const body = (await readJsonRequest(req)) as { attemptId?: string };
-      const attemptId = String(body.attemptId ?? '').trim();
-      const fork = this.activeForkByAttemptId.get(attemptId);
-      let cleaned = false;
-      if (fork) {
-        try { this.pool.cleanup(fork.forkId); } catch { /* ignore */ }
-        this.activeForkByAttemptId.delete(attemptId);
-        cleaned = !existsSync(fork.forkDir);
+    let run: Awaited<ReturnType<typeof runPairedContainer>>;
+    let queueDelayMs = 0;
+    let cleanupMs = 0;
+    try {
+      chmodSync(fork.forkDir, 0o755);
+      const overlay = new Map(input.patches.map(f => [f.relPath, f.content]));
+      for (const { relPath, content } of input.files) {
+        const path = join(fork.forkDir, relPath);
+        for (let d = dirname(path); d !== fork.forkDir; d = dirname(d)) chmodSync(d, 0o755);
+        if (hash(readFileSync(path)) !== hash(content)) throw new Error('Fork integrity check failed');
+        if (overlay.has(relPath)) writeFileSync(path, overlay.get(relPath)!);
+        chmodSync(path, 0o444);
       }
-      const reconciled = this.pool.reconcileOrphanedForks();
-      writeJson(res, 200, { ok: true, attemptId, cleaned, reconciled });
-      return;
+      queueDelayMs = Math.round(performance.now() - start);
+      run = await runPairedContainer(input.runnerImage, fork.forkDir, input.entry, this.resourceCeilings, signal, emit);
+    } finally {
+      const before = performance.now();
+      await this.snapshots.cleanupRemoteFork(fork.forkId);
+      if (existsSync(fork.forkDir)) throw new Error('Fork cleanup unconfirmed');
+      this.finished.add(binding.attemptId);
+      if (this.finished.size > 4096) this.finished.delete(this.finished.values().next().value!);
+      cleanupMs = Math.round(performance.now() - before);
     }
-    if (req.method === 'POST' && url === '/offload/run') {
-      const body = (await readJsonRequest(req)) as PairedNodeOffloadRunRequest;
-      const result = await this.executeOffloadRun(body);
-      writeJson(res, 200, { ok: true, submission: result });
-      return;
-    }
-    writeJson(res, 404, { ok: false, error: 'Not found' });
-  }
-
-  async executeOffloadRun(req: PairedNodeOffloadRunRequest): Promise<SignedOffloadResultSubmission> {
-    if (!this.pinnedRunnerImages.includes(req.runnerImage)) {
-      throw new Error(`UNPINNED_RUNNER_IMAGE: ${req.runnerImage}`);
-    }
-    if (req.command !== 'node') {
-      throw new Error(`UNSUPPORTED_COMMAND: Only allowlisted "node" verifier commands are permitted.`);
-    }
-
-    const wallStart = performance.now();
-    const transferStart = performance.now();
-    const sourceKey = resolve(req.sourceWorkspaceDir);
-    let snapshot = this.snapshotCacheBySourceKey.get(sourceKey);
-    const cacheHit = Boolean(snapshot);
-    if (!snapshot) {
-      snapshot = this.pool.build({ sourceDir: req.sourceWorkspaceDir, profileTag: `warm-${this.nodeId}` });
-      this.snapshotCacheBySourceKey.set(sourceKey, snapshot);
-    }
-    const fork = this.pool.fork(snapshot.snapshotId, { ownerTag: req.attemptId });
-    this.activeForkByAttemptId.set(req.attemptId, fork);
-
-    // Apply reviewed diff patches safely inside fork boundary
-    if (Array.isArray(req.diffPatches) && req.diffPatches.length > 0) {
-      for (const patch of req.diffPatches) {
-        const dest = assertInsideRoot(fork.forkDir, patch.relPath);
-        mkdirSync(dirname(dest), { recursive: true });
-        writeFileSync(dest, patch.content, 'utf8');
-      }
-    }
-    const snapshotTransferMs = Math.max(1, Math.round(performance.now() - transferStart));
-
-    const queueStart = performance.now();
-    const delayMs = req.simulateDelayMs ?? 0;
-    if (delayMs > 0) {
-      await new Promise((r) => setTimeout(r, Math.min(10_000, delayMs)));
-    }
-    const queueDelayMs = Math.round(performance.now() - queueStart);
-
-    const execStart = performance.now();
-    const timeoutMs = Math.min(this.resourceCeilings.maxWallTimeMs, Math.max(1_000, req.timeoutMs ?? 30_000));
-    const runOut = await new Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>((resolveRun) => {
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-      const child = spawn(process.execPath, req.args, {
-        cwd: fork.forkDir,
-        env: buildStrippedNodeEnv(),
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killProcessTreeSync(child.pid);
-      }, timeoutMs);
-      child.stdout?.on('data', (d: Buffer) => { stdout += d.toString('utf8'); });
-      child.stderr?.on('data', (d: Buffer) => { stderr += d.toString('utf8'); });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        resolveRun({ exitCode: code ?? (timedOut ? 124 : 1), stdout, stderr, timedOut });
-      });
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        resolveRun({ exitCode: 1, stdout, stderr: `${stderr}\n${err.message}`, timedOut });
-      });
-    });
-    const executionMs = Math.max(1, Math.round(performance.now() - execStart));
-
-    const teardownStart = performance.now();
-    // If disconnected during run, intentionally leave fork until explicit orphan cleanup proves deletion!
-    if (!this.disconnected) {
-      try { this.pool.cleanup(fork.forkId); } catch { /* ignore */ }
-      this.activeForkByAttemptId.delete(req.attemptId);
-    }
-    const teardownMs = Math.max(1, Math.round(performance.now() - teardownStart));
-    const totalWallMs = Math.max(1, Math.round(performance.now() - wallStart));
-
-    const safeOut = redactSensitiveText(`${runOut.stdout}\n${runOut.stderr}`.trim()).text.slice(0, 4096);
-    const outDigest = pairedNodeSha256Hex(safeOut);
-    const passed = !runOut.timedOut && runOut.exitCode === 0;
+    const at = new Date().toISOString();
     const verdict: VerificationVerdict = {
-      verdictId: `verdict_${randomUUID().slice(0, 12)}`,
-      taskId: req.operationId,
-      verifierId: req.verifierId,
-      kind: 'command',
-      command: `node ${req.args.join(' ')}`,
-      exitCode: runOut.exitCode,
-      required: true,
-      passed,
-      artifactSha256: outDigest,
-      outputDigest: outDigest,
-      durationMs: executionMs,
-      summary: passed
-        ? `Paired node "${this.nodeId}" verified ${req.verifierId} (${cacheHit ? 'warm' : 'cold'} box, exit 0).`
-        : `Paired node "${this.nodeId}" failed ${req.verifierId} (exit ${runOut.exitCode}${runOut.timedOut ? ', timeout' : ''}).`,
-      executedAt: new Date().toISOString(),
+      verdictId: 'verdict_' + randomUUID(), taskId: binding.operationId, verifierId: input.entry, kind: 'command',
+      command: 'node ./' + input.entry, required: true, passed: run.exitCode === 0, exitCode: run.exitCode,
+      artifactSha256: hash(run.log), outputDigest: hash(run.log), durationMs: run.executionMs, executedAt: at,
+      summary: `Paired verifier exited ${run.exitCode}.`,
     };
-
-    const telemetry: SignedOffloadResultSubmission['telemetry'] = {
-      snapshotTransferMs,
-      cacheHit,
-      queueDelayMs,
-      executionMs,
-      teardownMs,
-      totalWallMs,
-      remotePeakRssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
-      source: `paired-node:${this.nodeId}`,
-      observedAt: new Date().toISOString(),
-      ...(req.localBaselineWallMs !== undefined ? { localBaselineWallMs: req.localBaselineWallMs } : {}),
-      ...(req.localBaselineCpuPct !== undefined ? { localBaselineCpuPct: req.localBaselineCpuPct } : {}),
-      ...(req.localBaselineRamMb !== undefined ? { localBaselineRamMb: req.localBaselineRamMb } : {}),
-      ...(req.observedLaptopCpuPct !== undefined ? { observedLaptopCpuPct: req.observedLaptopCpuPct } : {}),
-      ...(req.observedLaptopRamMb !== undefined ? { observedLaptopRamMb: req.observedLaptopRamMb } : {}),
+    const telemetry = {
+      snapshotTransferMs, cacheHit, queueDelayMs, executionMs: run.executionMs, teardownMs: cleanupMs + run.teardownMs,
+      totalWallMs: snapshotTransferMs + Math.round(performance.now() - start),
+      remotePeakRssMb: run.peakMb, source: 'paired-node:' + this.nodeId, observedAt: at,
     };
-
-    const verdictDigest = pairedNodeSha256Hex(JSON.stringify(verdict));
-    const telemetryDigest = pairedNodeSha256Hex(JSON.stringify(telemetry));
+    const fields = { ...binding, nodeId: this.nodeId };
     const signatureBase64 = signOffloadResultPayload(this.privateKeyPem, {
-      attemptId: req.attemptId,
-      operationId: req.operationId,
-      assignmentRevision: req.assignmentRevision,
-      leaseToken: req.leaseToken,
-      nodeId: this.nodeId,
-      nodeEpoch: req.nodeEpoch,
-      verdictDigest,
-      telemetryDigest,
+      ...fields, verdictDigest: hash(JSON.stringify(verdict)), telemetryDigest: hash(JSON.stringify(telemetry)),
     });
-
-    return {
-      attemptId: req.attemptId,
-      operationId: req.operationId,
-      assignmentRevision: req.assignmentRevision,
-      leaseToken: req.leaseToken,
-      nodeId: this.nodeId,
-      nodeEpoch: req.nodeEpoch,
-      verdict,
-      telemetry,
-      signatureBase64,
-    };
+    return { ...fields, verdict, telemetry, signatureBase64 };
   }
 }
 
-/**
- * Concrete `RemoteSnapshotRunner` targeting a paired Linux execution node over HTTP/Ed25519.
- */
-export class PairedLinuxNodeSnapshotRunner implements RemoteSnapshotRunner {
-  public readonly id: string;
-  public readonly providerKind = 'paired-linux-node' as const;
-  public readonly capabilities = {
-    supportsCopyOnWrite: true,
-    supportsSuspendRestore: true,
-    supportsRemoteExecution: true,
-    hardlinksForbidden: true as const,
-  };
-
-  constructor(
-    public readonly nodeId: string,
-    public readonly endpoint: string,
-  ) {
-    this.id = `paired-node:${nodeId}`;
+// No public API accepting a host source directory, executable, environment or fork path.
+// RemoteSnapshotRunner operations stay behind the worker's single reviewed transaction.
+export class PairedLinuxNodeSnapshotRunner {
+  private readonly endpoint: string;
+  constructor(private readonly node: PairedExecutionNodeRecord, private readonly operatorPrivateKeyPem: string) {
+    if (node.status === 'revoked') throw new PairedNodeError('NODE_REVOKED', 'Pairing revoked.', 403);
+    this.endpoint = validateNodeTransportEndpoint(node.transport, node.endpoint);
   }
 
-  private async postJson<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(`${this.endpoint.replace(/\/+$/, '')}${path}`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+  private async exchange(path: string, text: string, ticket: string, signal: AbortSignal, receive: (frame: Frame) => void) {
+    const nonce = randomUUID();
+    const digest = hash(text);
+    const signature = sign(null, proof(this.node.nodeId, path, nonce, ticket, digest), this.operatorPrivateKeyPem).toString('base64');
+    const fields: Credentials = { nonce, ticket, digest, signature };
+    const headers = Object.fromEntries(Object.entries(fields).map(([k, v]) => ['x-aos-' + k, v]));
+    const response = await fetch(this.endpoint + path, {
+      method: 'POST', body: text, headers, redirect: 'error', credentials: 'omit', signal,
     });
-    const parsed = (await res.json()) as any;
-    if (!res.ok || !parsed?.ok) {
-      throw new Error(parsed?.error || `Paired node request ${path} failed (HTTP ${res.status})`);
+    if (!response.ok || !response.body) throw new Error(`Worker refused request (${response.status})`);
+    let pending = '', seq = 0, total = 0;
+    const decoder = new TextDecoder('utf8', { fatal: true });
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 512 * 1024) throw new Error('Worker response limit exceeded');
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop()!;
+        for (const line of lines) {
+          const { frame, signature: sig } = JSON.parse(line) as { frame: Frame; signature: string };
+          if (!verify(null, frameProof(nonce, seq++, frame), this.node.publicKeyPem, Buffer.from(sig, 'base64'))) {
+            throw new Error('Invalid worker proof');
+          }
+          receive(frame);
+        }
+      }
+      if (pending || !seq || decoder.decode()) throw new Error('Incomplete worker response');
+    } finally { await reader.cancel().catch(() => {}); }
+  }
+
+  async heartbeat(signal = AbortSignal.timeout(5000)) {
+    let ticket = '';
+    await this.exchange('/health', '{}', '', signal, frame => { ticket = frame.ticket ?? ''; });
+    if (!ticket) throw new Error('No signed ticket');
+    return ticket;
+  }
+
+  async confirmedCleanup(attemptId: string) {
+    const ticket = await this.heartbeat();
+    let clean = false;
+    await this.exchange('/cleanup-status', attemptId, ticket, AbortSignal.timeout(5000), f => { clean = f.cleaned === true; });
+    return clean;
+  }
+
+  async executeOffload(attempt: RemoteOffloadAttemptRecord, input: ReviewedNodeInput, ticket: string,
+      assertCurrent: () => void, onLine: (line: string) => void, signal: AbortSignal) {
+    const d = describeNodeInput(input);
+    const { attemptId, operationId, assignmentRevision, leaseToken, nodeEpoch } = attempt;
+    if (attempt.nodeId !== this.node.nodeId || nodeEpoch !== this.node.nodeEpoch || attempt.status !== 'dispatched'
+        || d.sourceFingerprint !== attempt.sourceFingerprint || d.reviewedDiffDigest !== attempt.reviewedDiffDigest
+        || d.verifierId !== attempt.verifierId || d.runnerImage !== attempt.runnerImage || !ticket) {
+      throw new PairedNodeError('UNREVIEWED_OR_SECRET_DIFF_BLOCKED', 'Review or assignment changed.', 403, { outboundBytes: 0 });
     }
-    return parsed as T;
-  }
-
-  async buildRemoteSnapshot(input: BuildSnapshotInput): Promise<GoldenSnapshotRecord> {
-    const r = await this.postJson<{ snapshot: GoldenSnapshotRecord }>('/snapshot/build', input);
-    return r.snapshot;
-  }
-
-  async forkRemoteSnapshot(snapshotId: string, input?: ForkSnapshotInput): Promise<SnapshotForkRecord> {
-    const r = await this.postJson<{ fork: SnapshotForkRecord }>('/snapshot/fork', { snapshotId, input });
-    return r.fork;
-  }
-
-  async suspendRemoteFork(forkId: string): Promise<{ fork: SnapshotForkRecord; manifest: SuspendedForkManifest }> {
-    const r = await this.postJson<{ result: { fork: SnapshotForkRecord; manifest: SuspendedForkManifest } }>('/snapshot/suspend', { forkId });
-    return r.result;
-  }
-
-  async restoreRemoteFork(forkId: string, opts?: { ttlMs?: number }): Promise<SnapshotForkRecord> {
-    const r = await this.postJson<{ fork: SnapshotForkRecord }>('/snapshot/restore', { forkId, ttlMs: opts?.ttlMs });
-    return r.fork;
-  }
-
-  async cleanupRemoteFork(forkId: string): Promise<{ forkId: string; cleaned: true }> {
-    const r = await this.postJson<{ result: { forkId: string; cleaned: true } }>('/snapshot/cleanup', { forkId });
-    return r.result;
-  }
-
-  async executeOffload(req: PairedNodeOffloadRunRequest): Promise<SignedOffloadResultSubmission> {
-    const r = await this.postJson<{ submission: SignedOffloadResultSubmission }>('/offload/run', req);
-    return r.submission;
-  }
-
-  async cleanupOrphanAttempt(attemptId: string): Promise<{ cleaned: boolean }> {
-    const r = await this.postJson<{ cleaned: boolean }>('/cleanup-orphan', { attemptId });
-    return { cleaned: Boolean(r.cleaned) };
+    const binding = { attemptId, operationId, assignmentRevision, leaseToken, nodeEpoch,
+      sourceFingerprint: d.sourceFingerprint, reviewedDiffDigest: d.reviewedDiffDigest, runnerImage: d.runnerImage };
+    const bytes = JSON.stringify({ binding, input });
+    let submission: SignedOffloadResultSubmission | undefined;
+    let transferMs = 0;
+    const cpu = process.cpuUsage();
+    const rss = process.memoryUsage().rss;
+    let peak = rss;
+    const start = performance.now();
+    assertCurrent();
+    await this.exchange('/offload/run', bytes, ticket, AbortSignal.any([
+      signal, AbortSignal.timeout(this.node.resourceCeilings.maxWallTimeMs + 45_000),
+    ]), frame => {
+      peak = Math.max(peak, process.memoryUsage().rss);
+      if (frame.received) transferMs = Math.round(performance.now() - start);
+      if (frame.line !== undefined) onLine(frame.line);
+      if (frame.submission) submission = frame.submission;
+    });
+    if (!submission || submission.attemptId !== attemptId) throw new Error('Missing result or wrong assignment');
+    const wallMs = Math.round(performance.now() - start);
+    const used = process.cpuUsage(cpu);
+    return { submission, transferMs, wallMs, bytes: Buffer.byteLength(bytes),
+      observedLaptopCpuPct: wallMs ? (used.user + used.system) / (10 * wallMs) : undefined,
+      observedLaptopRamMb: (peak - rss) / 1048576 };
   }
 }

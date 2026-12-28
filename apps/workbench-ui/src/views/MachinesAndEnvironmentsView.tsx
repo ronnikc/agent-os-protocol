@@ -44,6 +44,9 @@ interface PairedNodeView {
 interface OffloadAttemptView {
   attemptId: string;
   workUnitId: string;
+  lines: string[];
+  outputDigest?: string;
+  passed?: boolean;
   executionTarget: 'paired_node' | 'local_desktop';
   nodeId: string | null;
   status: string;
@@ -81,6 +84,8 @@ interface MachinesEnvironmentsSnapshot {
     requiresCloudRelay: boolean;
   }>;
   pairedNodes: PairedNodeView[];
+  operatorPublicKeyPem: string;
+  operations: Array<{ projectId: string; operationId: string; workUnitId: string; revision: number; repoSha: string }>;
   projectOffloadPolicies: Array<{
     projectId: string;
     localOnly: boolean;
@@ -129,6 +134,19 @@ export function MachinesAndEnvironmentsView() {
   const [displayNameHint, setDisplayNameHint] = useState('Linux Build Node');
   const [activeChallenge, setActiveChallenge] = useState<PairingChallengeResponse['challenge'] | null>(null);
 
+  const [proof, setProof] = useState('');
+  const [nodeId, setNodeId] = useState('');
+  const [operationId, setOperationId] = useState('');
+  const [runnerImage, setRunnerImage] = useState('');
+  const [entry, setEntry] = useState('');
+  const [paths, setPaths] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{ approval: string; reviewedDiffDigest: string; input: unknown } | null>(null);
+  const operation = snapshot?.operations.find(o => o.operationId === operationId);
+  const node = snapshot?.pairedNodes.find(n => n.nodeId === nodeId && n.status !== 'revoked');
+  const policy = snapshot?.projectOffloadPolicies.find(p => p.projectId === operation?.projectId && p.remoteOffloadApproved);
+  const approved = !!node && policy?.approvedNodeId === node.nodeId && policy?.approvedRunnerImage === runnerImage;
+
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -146,6 +164,55 @@ export function MachinesAndEnvironmentsView() {
     void loadSnapshot();
   }, [loadSnapshot]);
 
+  useEffect(() => { setReview(null); }, [nodeId, operationId, entry, paths, runnerImage]);
+  useEffect(() => {
+    if (!busy && !snapshot?.recentAttempts.some(a => a.status === 'dispatched' && a.executionTarget === 'paired_node')) return;
+    const timer = window.setInterval(() => { void loadSnapshot(); }, 1500);
+    return () => window.clearInterval(timer);
+  }, [busy, loadSnapshot, snapshot]);
+
+  async function perform(action: string, specific?: Record<string, unknown>) {
+    setError(null);
+    setStatusMsg(null);
+    if (action === 'run' || action === 'baseline') setBusy(true);
+    try {
+      const body = specific ?? { projectId: operation?.projectId, operationId, nodeId, runnerImage, entry,
+        paths: paths.split(/\r?\n/).map(p => p.trim()).filter(Boolean), approval: review?.approval,
+        reviewedDiffDigest: review?.reviewedDiffDigest };
+      const result = await fetchJson<{ approval: string; reviewedDiffDigest: string; input: unknown;
+        baseline?: { localBaselineWallMs: number }; attempt?: OffloadAttemptView }>(
+        '/api/workbench/machines-environments/' + action, { method: 'POST', body: JSON.stringify(body) });
+      if (action === 'review') setReview(result);
+      else if (action === 'baseline') setStatusMsg('Local run measured ' + result.baseline?.localBaselineWallMs + ' ms.');
+      else {
+        if (action === 'pair-complete') { setActiveChallenge(null); setProof(''); }
+        setReview(null);
+        setStatusMsg(result.attempt ? 'Assignment ' + result.attempt.status : 'Machine settings updated.');
+      }
+    } catch (err) {
+      setReview(null);
+      setError(extractErrorMessage(err));
+      return;
+    } finally { if (action === 'run' || action === 'baseline') setBusy(false); }
+    await loadSnapshot();
+  }
+
+  async function finishPairing() {
+    try {
+      const data = JSON.parse(proof);
+      if (!activeChallenge || data.challengeId !== activeChallenge.challengeId || Date.parse(activeChallenge.expiresAt) <= Date.now()) {
+        throw new Error('Start a fresh challenge and sign it on the worker.');
+      }
+      const der = atob(String(data.publicKeyPem).replace(/-----(BEGIN|END) PUBLIC KEY-----|\s/g, ''));
+      const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(der, c => c.charCodeAt(0)));
+      const fp = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+      const details = [data.nodeId, data.endpoint, fp, ...data.pinnedRunnerImages, JSON.stringify(data.resourceCeilings)];
+      if (window.confirm(['Compare the fingerprint and limits with your worker before approving.', ...details].join('\n'))) {
+        await perform('pair-complete', data);
+      }
+    } catch { setError('Check the signed pairing response and challenge expiry.'); }
+  }
+
   const handleStartPairing = async () => {
     setLoading(true);
     setError(null);
@@ -155,6 +222,7 @@ export function MachinesAndEnvironmentsView() {
         method: 'POST',
         body: JSON.stringify({ transport, displayNameHint, ttlMs: 60_000 }),
       });
+      setProof('');
       setActiveChallenge(res.challenge);
       setStatusMsg(`60-second Ed25519 challenge ${res.challenge.challengeId} created for ${res.challenge.transport}.`);
     } catch (err) {
@@ -302,11 +370,19 @@ export function MachinesAndEnvironmentsView() {
           >
             Start 60s Ed25519 Pairing Challenge
           </button>
+          <details>
+            <summary>Operator public key for worker setup</summary>
+            <pre className="whitespace-pre-wrap break-all">{snapshot?.operatorPublicKeyPem}</pre>
+          </details>
           {activeChallenge && (
             <div className="rounded border border-[var(--wb-border)] p-2 space-y-0.5 break-all" data-testid="p51-active-challenge">
               <div className="font-semibold">Challenge: <code>{activeChallenge.challengeId}</code> ({activeChallenge.transport})</div>
               <div className="wb-muted">Nonce: <code>{activeChallenge.nonce}</code></div>
               <div className="wb-muted">Expires: {activeChallenge.expiresAt}</div>
+              <textarea readOnly className="wb-input w-full" aria-label="Challenge JSON" value={JSON.stringify(activeChallenge)} />
+              <textarea className="wb-input w-full" aria-label="Signed worker response" placeholder="Paste the signed worker response"
+                value={proof} onChange={e => setProof(e.target.value)} />
+              <button type="button" className="wb-btn" disabled={!proof} onClick={() => void finishPairing()}>Review and pair</button>
             </div>
           )}
         </div>
@@ -339,6 +415,8 @@ export function MachinesAndEnvironmentsView() {
                     <span className="wb-badge">heartbeat: {node.heartbeatFreshness}</span>
                     <span className="wb-badge">0 credentials · 0 wallet</span>
                   </div>
+                  {node.status !== 'revoked' && <button className="wb-btn" type="button"
+                    onClick={() => void perform('heartbeat', { nodeId: node.nodeId })}>Check connection</button>}
                   {node.status !== 'revoked' && (
                     <button
                       type="button"
@@ -352,7 +430,7 @@ export function MachinesAndEnvironmentsView() {
                   )}
                 </div>
                 <div className="wb-muted break-all">
-                  Endpoint: <code>{node.endpoint}</code> · Key SHA-256: <code>{node.keyFingerprintSha256.slice(0, 16)}…</code> · Epoch {node.nodeEpoch}
+                  Endpoint: <code>{node.endpoint}</code> · Key SHA-256: <code>{node.keyFingerprintSha256}</code> · Epoch {node.nodeEpoch}
                 </div>
                 <div className="wb-muted break-all">
                   Pinned runners: {node.pinnedRunnerImages.map((img) => <code key={img} className="mr-1.5">{img}</code>)}
@@ -366,6 +444,47 @@ export function MachinesAndEnvironmentsView() {
         )}
       </div>
 
+      <section className="wb-panel-alt rounded-lg border p-3 space-y-2 text-xs" data-testid="p51-dispatch">
+        <strong>Project access and reviewed execution</strong>
+        <p>Only active, owner-controlled assignments eligible for remote verification appear here. Source stays on this device until you approve a run.</p>
+        {!snapshot?.operations.length ? <p>No eligible assignments.</p> : <>
+          <select aria-label="Assignment" className="wb-input w-full" value={operationId} onChange={e => setOperationId(e.target.value)}>
+            <option value="">Choose assignment</option>
+            {snapshot.operations.map(o => <option key={o.operationId} value={o.operationId}>
+              {snapshot.projects.find(p => p.projectId === o.projectId)?.name ?? o.projectId} · {o.workUnitId} · revision {o.revision}
+            </option>)}
+          </select>
+          <select aria-label="Paired node" className="wb-input w-full" value={nodeId}
+            onChange={e => { setNodeId(e.target.value); setRunnerImage(''); }}>
+            <option value="">Choose execution node</option>
+            {snapshot.pairedNodes.filter(n => n.status !== 'revoked').map(n => <option key={n.nodeId} value={n.nodeId}>{n.displayName} · {n.nodeId}</option>)}
+          </select>
+          <select aria-label="Pinned image" className="wb-input w-full" value={runnerImage} onChange={e => setRunnerImage(e.target.value)}>
+            <option value="">Choose pinned image</option>
+            {node?.pinnedRunnerImages.map(image => <option key={image}>{image}</option>)}
+          </select>
+          <p className="break-all">{runnerImage}</p>
+          {!approved && <button className="wb-btn" type="button" disabled={!runnerImage || !operation || busy}
+            onClick={() => void perform('offload-policy')}>Approve this project, node and image</button>}
+          {approved && <>
+            <input aria-label="Node verifier" className="wb-input w-full" value={entry} placeholder="tests/check.mjs" onChange={e => setEntry(e.target.value.trim())} />
+            <textarea className="wb-input w-full" aria-label="Reviewed paths" placeholder="Tracked files, one relative path per line, including the verifier"
+              value={paths} onChange={e => setPaths(e.target.value)} />
+            <button className="wb-btn" type="button" disabled={busy || !entry || !paths} onClick={() => void perform('review')}>Preview exact files and edits</button>
+            {review && <>
+              <p className="break-all">Review SHA-256 {review.reviewedDiffDigest}</p>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(review.input, null, 2)}</pre>
+              <button className="wb-btn" type="button" disabled={busy} onClick={() => void perform('baseline')}>Measure locally in Linux Docker</button>
+              <button className="wb-btn wb-btn-accent" type="button" disabled={busy} onClick={() => void perform('run')}>Approve and send reviewed files</button>
+            </>}
+          </>}
+        </>}
+        {snapshot?.projectOffloadPolicies.filter(p => p.remoteOffloadApproved).map(p => <div key={p.projectId} className="break-all">
+          {p.projectId} · {p.approvedNodeId} · {p.approvedRunnerImage}{' '}
+          <button className="wb-btn" type="button" onClick={() => void perform('offload-policy', { projectId: p.projectId, disable: true })}>Disable access</button>
+        </div>)}
+      </section>
+
       {/* 3. Recent Offload Turnaround & Laptop Resource Savings */}
       {snapshot && snapshot.recentAttempts.length > 0 && (
         <div className="space-y-2 text-xs" data-testid="p51-attempts-list">
@@ -377,11 +496,15 @@ export function MachinesAndEnvironmentsView() {
                   <code>{att.attemptId}</code>
                   <span className="wb-badge">{att.status}</span>
                   <span className="wb-badge">{att.executionTarget}</span>
-                  {att.orphanedWorkspaceCleaned && <span className="wb-badge">orphan cleaned</span>}
+                  {att.orphanedWorkspaceCleaned && <span className="wb-badge">workspace cleaned</span>}
                 </div>
+                {att.lines.length > 0 && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{att.lines.join('\n')}</pre>}
+                {att.outputDigest && <p className="break-all">Verified {att.passed ? 'PASS' : 'FAIL'} · Output {att.outputDigest}</p>}
+                {att.executionTarget === 'paired_node' && ['failed', 'fenced'].includes(att.status) &&
+                  <button type="button" className="wb-btn" onClick={() => void perform('recover', { attemptId: att.attemptId })}>Return to Desktop with a fresh lease</button>}
                 {att.telemetry && (
                   <p className="wb-muted break-words">
-                    Total {att.telemetry.totalWallMs}ms (transfer {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Laptop savings:{' '}
+                    Total {att.telemetry.totalWallMs}ms (transfer {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Local baseline {att.telemetry.localBaselineWallMs ?? 'unavailable'} · Estimated process savings{' '}
                     {att.telemetry.freshness === 'reported'
                       ? `CPU ${att.telemetry.laptopCpuSavedPct ?? 'unavailable'}% · RAM ${att.telemetry.laptopRamSavedMb ?? 'unavailable'} MB`
                       : 'unavailable (no local baseline)'}

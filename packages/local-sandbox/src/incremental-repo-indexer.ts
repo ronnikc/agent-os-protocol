@@ -15,6 +15,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  constants, closeSync, fstatSync, openSync, readSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -24,14 +25,16 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative } from 'node:path';
+import { isUtf8 } from 'node:buffer';
+import { isSensitiveRelPath } from './snapshot-pool.js';
 import { performance } from 'node:perf_hooks';
 import {
   assertStatePathOutsideWorkspace,
   scanObjectForRemoteSecrets,
 } from '@agent-os-protocol/protocol-core';
 
-const INDEX_SCHEMA = 'agent-os-incremental-index/v1';
+const INDEX_SCHEMA = 'agent-os-incremental-index/v2';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -151,7 +154,7 @@ function chunkFileAligned(relPath: string, content: string, maxLinesPerChunk = 4
     const slice = lines.slice(startIdx, endIdx + 1);
     const text = slice.join('\n');
     const tokens = tokenize(`${relPath} ${currentSymbol ?? ''} ${text}`);
-    const termCounts: Record<string, number> = {};
+    const termCounts: Record<string, number> = Object.create(null);
     for (const tok of tokens) {
       termCounts[tok] = (termCounts[tok] ?? 0) + 1;
     }
@@ -187,14 +190,6 @@ function chunkFileAligned(relPath: string, content: string, maxLinesPerChunk = 4
   return chunks;
 }
 
-function hasBinaryNullByte(buf: Buffer): boolean {
-  const len = Math.min(buf.length, 4096);
-  for (let i = 0; i < len; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
 export class IncrementalRepoIndexer {
   private files = new Map<string, IndexedFileEntry>();
   private sourceWorkspaceDir = '';
@@ -208,15 +203,16 @@ export class IncrementalRepoIndexer {
   private load(): void {
     if (!existsSync(this.opts.indexFile)) return;
     const raw = JSON.parse(readFileSync(this.opts.indexFile, 'utf8')) as Partial<PersistedIndex>;
-    if (raw.schema !== INDEX_SCHEMA || !raw.files || typeof raw.files !== 'object') return;
+    if (raw.sourceWorkspaceDir !== this.sourceWorkspaceDir || raw.schema !== INDEX_SCHEMA || !raw.files || typeof raw.files !== 'object') return;
     this.files.clear();
     for (const [k, v] of Object.entries(raw.files)) {
-      this.files.set(k, v);
+      this.files.set(k, { ...v, chunks: v.chunks.map(c => ({ ...c, termCounts: Object.assign(Object.create(null), c.termCounts) })) });
     }
   }
 
   private save(): number {
     mkdirSync(dirname(this.opts.indexFile), { recursive: true, mode: 0o700 });
+    assertStatePathOutsideWorkspace(this.opts.indexFile, this.sourceWorkspaceDir);
     const payload: PersistedIndex = {
       schema: INDEX_SCHEMA,
       sourceWorkspaceDir: this.sourceWorkspaceDir,
@@ -225,7 +221,7 @@ export class IncrementalRepoIndexer {
     };
     const serialized = JSON.stringify(payload);
     const tmp = `${this.opts.indexFile}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, serialized, { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(tmp, serialized, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
     renameSync(tmp, this.opts.indexFile);
     return Buffer.byteLength(serialized, 'utf8');
   }
@@ -233,7 +229,9 @@ export class IncrementalRepoIndexer {
   update(maxFileBytes = 512 * 1024): IncrementalIndexUpdateStats {
     const started = performance.now();
     const rootReal = realpathSync(this.opts.workspaceDir);
-    this.sourceWorkspaceDir = rootReal;
+    assertStatePathOutsideWorkspace(this.opts.indexFile, rootReal);
+    if (this.sourceWorkspaceDir !== rootReal) throw new Error('Workspace binding changed');
+    if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1 || maxFileBytes > 1024 * 1024) throw new Error('Invalid index limit');
 
     const seenPaths = new Set<string>();
     let unchangedFilesReused = 0;
@@ -248,19 +246,7 @@ export class IncrementalRepoIndexer {
         if (IGNORED_DIRS.has(entry.name)) continue;
         const abs = join(dirAbs, entry.name);
         const st = lstatSync(abs);
-        if (st.isSymbolicLink()) {
-          try {
-            const targetReal = realpathSync(abs);
-            const relTarget = relative(rootReal, targetReal);
-            if (isAbsolute(relTarget) || /^\.\.(?:[\\/]|$)/.test(relTarget)) {
-              skippedSymlinkEscapes++;
-              continue;
-            }
-          } catch {
-            skippedSymlinkEscapes++;
-            continue;
-          }
-          // Skip symlinked entries altogether to prevent cycle/escape indexing
+        if (st.isSymbolicLink() || (st.isFile() && st.nlink !== 1) || realpathSync(abs) !== abs) {
           skippedSymlinkEscapes++;
           continue;
         }
@@ -271,16 +257,25 @@ export class IncrementalRepoIndexer {
         if (!st.isFile()) continue;
 
         const relPath = relative(rootReal, abs).replaceAll('\\', '/');
-        if (SECRET_FILE_RE.test(relPath)) {
+        if (SECRET_FILE_RE.test(relPath) || isSensitiveRelPath(relPath) || scanObjectForRemoteSecrets(relPath)) {
           skippedSecretFiles++;
           continue;
         }
         const ext = extname(relPath).toLowerCase();
         if (!INDEXABLE_EXTS.has(ext) || st.size > maxFileBytes) continue;
 
-        const buf = readFileSync(abs);
+        if (diskReadBytes + st.size > 32 * 1024 * 1024) throw new Error('Repository exceeds bounded preview index size');
+        const fd = openSync(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        const buf = Buffer.alloc(st.size);
+        try {
+          const current = fstatSync(fd);
+          if (current.dev !== st.dev || current.ino !== st.ino || !current.isFile() || current.nlink !== 1
+              || current.size !== st.size || realpathSync(abs) !== abs || readSync(fd, buf, 0, st.size, 0) !== st.size) {
+            throw new Error('Repository changed during indexing');
+          }
+        } finally { closeSync(fd); }
         diskReadBytes += buf.length;
-        if (hasBinaryNullByte(buf)) continue;
+        if (!isUtf8(buf) || buf.includes(0)) continue;
 
         const sha256 = createHash('sha256').update(buf).digest('hex');
         const prev = this.files.get(relPath);
@@ -293,7 +288,7 @@ export class IncrementalRepoIndexer {
         const text = buf.toString('utf8');
         if (scanObjectForRemoteSecrets(text, relPath)) {
           skippedSecretFiles++;
-          this.files.delete(relPath);
+          // Eviction below also invalidates a formerly public file.
           continue;
         }
 
@@ -320,7 +315,7 @@ export class IncrementalRepoIndexer {
       }
     }
 
-    const diskWriteBytes = this.save();
+    const diskWriteBytes = changedFilesReindexed || deletedFilesEvicted || !existsSync(this.opts.indexFile) ? this.save() : 0;
     return {
       totalFilesIndexed: this.files.size,
       unchangedFilesReused,
@@ -335,7 +330,7 @@ export class IncrementalRepoIndexer {
   }
 
   query(queryText: string, opts?: { maxResults?: number }): IncrementalQueryHit[] {
-    const terms = [...new Set(tokenize(queryText))];
+    const terms = [...new Set(tokenize(queryText.slice(0, 1024)))].slice(0, 32);
     if (terms.length === 0) return [];
     const maxResults = Math.max(1, Math.min(50, Math.round(opts?.maxResults ?? 8)));
     const allChunks: Array<{ entry: IndexedFileEntry; chunk: FileAlignedChunk }> = [];
@@ -394,12 +389,13 @@ export function benchmarkIncrementalRepoIndex(input: {
   probeQuery: string;
   mutateOnce: () => void;
 }): IncrementalIndexBenchmarkResult {
+  if (existsSync(input.indexFile)) throw new Error('Cold benchmark requires a fresh index path');
+  const coldStart = performance.now();
   const indexer = new IncrementalRepoIndexer({
     workspaceDir: input.workspaceDir,
     indexFile: input.indexFile,
   });
 
-  const coldStart = performance.now();
   const coldUpdate = indexer.update();
   const coldHits = indexer.query(input.probeQuery, { maxResults: 5 });
   const coldTtfaMs = Math.max(0.1, Math.round((performance.now() - coldStart) * 100) / 100);
@@ -423,7 +419,7 @@ export function benchmarkIncrementalRepoIndex(input: {
     warmUpdate,
     warmTtfaMs,
     warmHitCount: warmHits.length,
-    peakRssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
+    peakRssMb: Math.round((process.resourceUsage().maxRSS / 1024) * 10) / 10,
     measuredAt: new Date().toISOString(),
   };
 }

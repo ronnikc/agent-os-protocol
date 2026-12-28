@@ -16,7 +16,10 @@
  *   arbitrary filesystem/CLI verifiers.
  */
 
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSandboxedCommand } from './os-sandbox.js';
 import { performance } from 'node:perf_hooks';
 
 export interface LatencyStats {
@@ -45,11 +48,12 @@ export interface MicroSandboxExperimentReport {
     correctnessVerified: boolean;
   };
   osChildProcess: {
+    driver: string;
     startupLatencyMs: number;
     warmEval: LatencyStats;
     correctnessVerified: boolean;
   };
-  warmSpeedupRatio: number;
+  warmSpeedupRatio: number | null;
   isolationParityStatus: 'pure_compute_only_not_general_os_parity';
   recommendation: 'candidate_for_pure_verifiers_only' | 'keep_as_experiment_only';
   disclosure: string;
@@ -90,7 +94,7 @@ const VERIFY_BUDGET_WASM_BYTES = new Uint8Array([
 
 function summarizeLatencies(samples: number[]): LatencyStats {
   const sorted = [...samples].sort((a, b) => a - b);
-  const round = (v: number) => Math.round(v * 1000) / 1000;
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
   const pick = (p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1))] ?? 0;
   const mean = sorted.reduce((a, b) => a + b, 0) / Math.max(1, sorted.length);
   return {
@@ -103,24 +107,38 @@ function summarizeLatencies(samples: number[]): LatencyStats {
   };
 }
 
-function runOsChildBudgetCheck(cap: number, spend: number): number {
-  const out = execFileSync(
-    process.execPath,
-    ['-e', 'const c=Number(process.argv[1]), s=Number(process.argv[2]); process.stdout.write(s>=0 && s<=c ? "1" : "0");', String(cap), String(spend)],
-    {
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '' },
-      windowsHide: true,
-      timeout: 15_000,
-    },
-  );
-  return Number(out.trim());
+async function measureOsChild(iterations: number) {
+  const dir = mkdtempSync(join(tmpdir(), 'aos-budget-'));
+  const source = `
+    const check = (cap, spend) => Number(spend >= 0 && spend <= cap);
+    const correct = check(100,50) === 1 && check(100,100) === 1 && check(100,-1) === 0 && check(100,101) === 0;
+    const samples = [];
+    for (let i = 0; i < Number(process.argv[1]); i++) {
+      const start = performance.now();
+      const result = check(1000,i*100);
+      samples.push(performance.now()-start);
+      if (result !== Number(i*100 <= 1000)) throw new Error('Budget mismatch');
+    }
+    process.stdout.write(JSON.stringify({ correct, samples }));
+  `;
+  try {
+    for (const useNativeConfinement of [true, false]) {
+      const started = performance.now();
+      const result = await runSandboxedCommand({ command: process.execPath, args: ['-e', source, String(iterations)],
+        sandboxWorkDir: dir, useNativeConfinement, timeoutMs: 4000 });
+      if (result.exitCode !== 0 || result.timedOut) continue;
+      const { samples, correct } = JSON.parse(result.stdout) as { samples: number[]; correct: boolean };
+      return { samples, correct, driver: result.driver, elapsed: performance.now() - started };
+    }
+    throw new Error('No OS child measurement available');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-export function runMicroSandboxExperiment(opts?: {
+export async function runMicroSandboxExperiment(opts?: {
   wasmIterations?: number;
   osIterations?: number;
-}): MicroSandboxExperimentReport {
+}): Promise<MicroSandboxExperimentReport> {
+  if (![opts?.wasmIterations ?? 50, opts?.osIterations ?? 5].every(Number.isSafeInteger)) throw new Error('Invalid iterations');
   const wasmIterations = Math.max(10, Math.min(200, Math.round(opts?.wasmIterations ?? 50)));
   const osIterations = Math.max(3, Math.min(12, Math.round(opts?.osIterations ?? 5)));
 
@@ -147,27 +165,18 @@ export function runMicroSandboxExperiment(opts?: {
     wasmSamples.push(performance.now() - t0);
   }
 
-  // 2. OS child process cold startup + repeated invocations
-  const osColdStart = performance.now();
-  const osFirst = runOsChildBudgetCheck(100, 50);
-  const osStartupMs = Math.round((performance.now() - osColdStart) * 1000) / 1000;
-  const osCorrect = osFirst === 1 && runOsChildBudgetCheck(100, 101) === 0;
-
-  const osSamples: number[] = [];
-  for (let i = 0; i < osIterations; i++) {
-    const t0 = performance.now();
-    const r = runOsChildBudgetCheck(1000, i * 100);
-    if (r !== 1) throw new Error('OS child verifier mismatch');
-    osSamples.push(performance.now() - t0);
-  }
+  // Cold includes the child process round trip. Warm samples are taken inside the same child.
+  const os = await measureOsChild(osIterations);
+  const osSamples = os.samples;
+  const osCorrect = os.correct;
+  const osStartupMs = Math.round(os.elapsed * 1000) / 1000;
 
   const wasmWarm = summarizeLatencies(wasmSamples);
   const osWarm = summarizeLatencies(osSamples);
-  const denom = Math.max(0.001, wasmWarm.p50Ms);
-  const warmSpeedupRatio = Math.round((osWarm.p50Ms / denom) * 10) / 10;
+  const warmSpeedupRatio = wasmWarm.p50Ms > 0 && osWarm.p50Ms > 0 ? Math.round((osWarm.p50Ms / wasmWarm.p50Ms) * 10) / 10 : null;
   const zeroAmbientCapabilities = imports.length === 0;
   const recommendation =
-    zeroAmbientCapabilities && wasmCorrect && warmSpeedupRatio >= 5
+    zeroAmbientCapabilities && wasmCorrect && osCorrect && (warmSpeedupRatio ?? 0) >= 5
       ? 'candidate_for_pure_verifiers_only'
       : 'keep_as_experiment_only';
 
@@ -188,6 +197,7 @@ export function runMicroSandboxExperiment(opts?: {
       correctnessVerified: wasmCorrect,
     },
     osChildProcess: {
+      driver: os.driver,
       startupLatencyMs: osStartupMs,
       warmEval: osWarm,
       correctnessVerified: osCorrect,
@@ -196,7 +206,7 @@ export function runMicroSandboxExperiment(opts?: {
     isolationParityStatus: 'pure_compute_only_not_general_os_parity',
     recommendation,
     disclosure:
-      'Time-boxed P12 experiment only: zero-import WebAssembly isolates pure numeric/policy checks with sub-millisecond warm latency but does NOT provide general OS filesystem/process parity with Linux bwrap, macOS Seatbelt, or Windows AppContainer.',
+      'Time-boxed P12 experiment only: zero-import WebAssembly isolates pure numeric/policy checks with measured warm latency but does NOT provide general OS filesystem/process parity with Linux bwrap, macOS Seatbelt, or Windows AppContainer.',
     measuredAt: new Date().toISOString(),
   };
 }

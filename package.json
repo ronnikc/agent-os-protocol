@@ -187,6 +187,7 @@
     "verify-phase50-browser-assert-assurance": "tsx agent-os/scripts/verify-phase50-browser-assert-assurance.ts",
     "verify-phase50-lessons-formal-and-ui": "tsx agent-os/scripts/verify-phase50-lessons-formal-and-ui.ts",
     "verify-phase50": "npm run verify-phase50-github-queue-oidc && npm run verify-phase50-browser-assert-assurance && npm run verify-phase50-lessons-formal-and-ui",
+    "paired-node-worker": "tsx agent-os/scripts/paired-node-worker.ts",
     "verify-phase51-paired-node-offload": "tsx agent-os/scripts/verify-phase51-paired-node-offload.ts",
     "verify-phase51-index-and-experiment": "tsx agent-os/scripts/verify-phase51-index-and-experiment.ts",
     "verify-phase51-machines-ui": "tsx agent-os/scripts/verify-phase51-machines-ui.ts",
