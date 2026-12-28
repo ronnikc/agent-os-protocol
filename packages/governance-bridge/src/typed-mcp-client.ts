@@ -64,6 +64,7 @@ export interface PinnedMcpSchemaManifest {
 
 export interface TypedMcpCallOptions {
   spendUsd?: number;
+  inputSource?: string;
   resource?: string;
   decisionReceipt?: DecisionReceipt;
   killSwitchActive?: boolean;
@@ -181,7 +182,7 @@ export function validateTypedToolArgs(
     if (!Object.hasOwn(props, key) || !spec) {
       return { ok: false, error: `Tool "${tool.name}" forbids unexpected property "${key}" (additionalProperties: false).` };
     }
-    if (val === undefined) continue;
+    if (val === undefined) return { ok: false, error: 'Undefined arguments are not JSON.' };
     if (spec.type === 'string') {
       if (typeof val !== 'string') return { ok: false, error: `Argument "${key}" must be a string.` };
       if (spec.minLength !== undefined && val.length < spec.minLength) {
@@ -316,6 +317,10 @@ export function createGovernedTypedMcpClient(config: {
         return { ok: false, tool: toolName, code: 'INVALID_SPEND_AMOUNT', error: 'Missing or inconsistent payment amount.' };
       }
       const spendUsd = typeof amount === 'number' ? amount : opts.spendUsd ?? 0;
+      if (String(opts.inputSource ?? '').split(',').some(s => s.trim().toLowerCase() === 'voice') &&
+          (classification !== 'readOnly' || spendUsd !== 0 || opts.decisionReceipt)) {
+        return { ok: false, tool: toolName, code: 'VOICE_CANNOT_SIGN', error: 'Voice cannot authorize this call.' };
+      }
       const receipt = opts.decisionReceipt;
       const approved = !!receipt && await config.proxy.verifyTypedApproval(toolName, validation.validated, receipt).catch(() => false);
       if (!approved && (receipt || classification !== 'readOnly')) {
@@ -366,7 +371,10 @@ export function createGovernedTypedMcpClient(config: {
           params: {
             name: toolName,
             arguments: validation.validated,
-            ...(opts.decisionReceipt ? { _meta: { decisionReceipt: opts.decisionReceipt } } : {}),
+            _meta: {
+              ...(receipt ? { decisionReceipt: receipt } : {}),
+              ...(opts.inputSource ? { inputSource: opts.inputSource } : {}),
+            },
           },
         });
 
@@ -378,7 +386,7 @@ export function createGovernedTypedMcpClient(config: {
             ok: false,
             tool: toolName,
             code: errData.code || `MCP_RPC_ERROR_${rpcRes?.error?.code ?? 'UNKNOWN'}`,
-            error: rpcRes?.error?.message || 'Upstream MCP proxy rejected call.',
+            error: 'MCP dispatch did not return a confirmed success. Reconcile any reserved spend.',
             policyDecision,
           };
         }
@@ -391,13 +399,13 @@ export function createGovernedTypedMcpClient(config: {
           result: rpcRes.result as T,
           policyDecision,
         };
-      } catch (err) {
+      } catch {
         // Keep unknown spend reserved until the operator reconciles it.
         return {
           ok: false,
           tool: toolName,
           code: 'MCP_TRANSPORT_ERROR',
-          error: err instanceof Error ? err.message : String(err),
+          error: 'MCP transport failed. Reconcile any reserved spend.',
           policyDecision,
         };
       }

@@ -179,7 +179,25 @@ export interface DispatchClaim {
   workerId: string;
 }
 
+export interface OpenDispatch {
+  operationId: string;
+  budgetId: string;
+  modelId: string;
+  promptRegion: string;
+  providerRegion: string;
+  claimedBy: string | null;
+  status: 'reserved' | 'unknown_outcome';
+}
+
+// Persist only references and routing metadata. Prompts stay in the authorized tenant store.
+const OPEN_DISPATCHES = `SELECT r.operation_id AS "operationId", r.budget_id AS "budgetId",
+  r.model_id AS "modelId", r.prompt_region AS "promptRegion", o.provider_region AS "providerRegion",
+  o.claimed_by AS "claimedBy", r.status
+  FROM agent_os_gov_outbox o JOIN agent_os_gov_reservations r ON r.reservation_id = o.reservation_id
+  WHERE r.status IN ('reserved','unknown_outcome') AND r.tenant_id = `;
+
 export interface GovernancePlane {
+  listOpenDispatches(tenantId: string, afterOperationId?: string): Promise<OpenDispatch[]>;
   claimDispatch(input: DispatchClaim): Promise<boolean>;
   readonly backend: 'postgres' | 'sqlite';
   initializeSchema(): Promise<void>;
@@ -277,6 +295,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async upsertModelPricing(spec: ModelPricingSpec): Promise<void> {
+    spec = { ...spec };
     if (!spec.providerRegion.trim() || !spec.modelId.trim() || !validatePositiveInt(spec.inputMicroUsdPer1k) || !validatePositiveInt(spec.outputMicroUsdPer1k)) {
       throw new Error('INVALID_MODEL_PRICING');
     }
@@ -298,6 +317,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async createOrResetBudget(input: { budgetId: string; tenantId: string; capMicroUsd: number }): Promise<void> {
+    input = { ...input };
     if (!input.budgetId.trim() || !input.tenantId.trim() || !validatePositiveInt(input.capMicroUsd)) {
       throw new Error('INVALID_BUDGET_SPEC');
     }
@@ -322,6 +342,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async setTenantResidencyPolicy(policy: TenantResidencyPolicy): Promise<void> {
+    policy = structuredClone(policy);
     validatePolicy(policy);
     const client = await this.pool.connect();
     try {
@@ -592,7 +613,18 @@ export class PostgresGovernancePlane implements GovernancePlane {
     }
   }
 
+  async listOpenDispatches(tenantId: string, afterOperationId = ''): Promise<OpenDispatch[]> {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<OpenDispatch & Record<string, unknown>>(
+        OPEN_DISPATCHES + '$1 AND r.operation_id > $2 ORDER BY r.operation_id LIMIT 100',
+        [tenantId.trim(), afterOperationId]);
+      return result.rows;
+    } finally { client.release(); }
+  }
+
   async claimDispatch(input: DispatchClaim): Promise<boolean> {
+    input = { ...input };
     if (!input.workerId.trim()) return false;
     const client = await this.pool.connect();
     try {
@@ -617,6 +649,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
     operationId: string;
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    input = { ...input };
     if (input.actualMicroUsd !== undefined && !validatePositiveInt(input.actualMicroUsd)) return invalidTransition();
     const client = await this.pool.connect();
     try {
@@ -688,6 +721,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
   }
 
   async markUnknownOutcome(input: { tenantId: string; budgetId: string; operationId: string; reason: string }): Promise<SettleOrReconcileResult> {
+    input = { ...input };
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -736,6 +770,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
     outcome: 'settled' | 'released';
     actualMicroUsd?: number;
   }): Promise<SettleOrReconcileResult> {
+    input = { ...input };
     if (!['settled', 'released'].includes(input.outcome) ||
       (input.actualMicroUsd !== undefined && (!validatePositiveInt(input.actualMicroUsd)
         || (input.outcome === 'released' && input.actualMicroUsd !== 0)))) return invalidTransition();
@@ -799,6 +834,7 @@ export class PostgresGovernancePlane implements GovernancePlane {
     signerId: string;
     workerId: string;
   }): Promise<ConsumeReceiptResult> {
+    input = { ...input };
     requireReceiptKey(input);
     const digest = input.payloadDigest.trim().toLowerCase();
     const client = await this.pool.connect();
@@ -832,6 +868,7 @@ interface SqliteDbLike {
   prepare(sql: string): {
     run(...params: unknown[]): { changes?: number };
     get(...params: unknown[]): Record<string, unknown> | undefined;
+    all(...params: unknown[]): unknown[];
   };
   close(): void;
 }
@@ -848,7 +885,7 @@ export class SqliteGovernancePlane implements GovernancePlane {
     }
     const mod = requireMod('node:sqlite') as { DatabaseSync: new (p: string) => SqliteDbLike };
     this.db = new mod.DatabaseSync(dbPath);
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
   }
 
   close(): void {
@@ -1097,6 +1134,11 @@ export class SqliteGovernancePlane implements GovernancePlane {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  async listOpenDispatches(tenantId: string, afterOperationId = ''): Promise<OpenDispatch[]> {
+    return this.db.prepare(OPEN_DISPATCHES + '? AND r.operation_id > ? ORDER BY r.operation_id LIMIT 100')
+      .all(tenantId.trim(), afterOperationId) as OpenDispatch[];
   }
 
   async claimDispatch(input: DispatchClaim): Promise<boolean> {

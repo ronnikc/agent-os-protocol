@@ -34,7 +34,7 @@ python -m agent_os_bridge.delivery_record ./delivery-record.json \
 - Uses only Python standard library + bundled RFC 8032 Ed25519 verification (`sdks/python/agent_os_bridge`).
 
 ### Option C — Air-Gapped Browser Reader (`/verify/`)
-- Open `https://agent-os-protocol.com/verify/` (or save the static page locally; strict `connect-src 'none'` CSP guarantees zero network calls).
+- Open `https://agent-os-protocol.com/verify/` (or save the static page locally; the reader uses local assets and a `connect-src 'none'` policy).
 - Paste or upload the `SignedDeliveryRecordEnvelope` JSON and paste the pinned Ed25519 public key (hex, base64url, or SPKI PEM).
 - Inspect all four separate verdict badges (`Integrity`, `Coverage`, `Freshness`, `Reproduction`), the explicit **Redaction / Omission Manifest**, and the **Requires Live Lookup** list.
 
@@ -58,7 +58,7 @@ export AGENT_OS_LOBBY_POSTGRES_URL="postgres://agentos:<password>@127.0.0.1:5432
 
 A database connection alone does not mediate calls. Bind `tenantId` to the authenticated tenant at the service boundary. Set an explicit residency policy and register pricing before admitting work. `createOrResetBudget` can adjust a cap while preserving commitments and operation history. It rejects reassignment and caps below committed spend.
 
-Reserve and persist the dispatch ticket atomically with `reserveModelCall`. Call `claimDispatch` with the same tenant, budget and operation immediately before sending to the registered model. Only the winning worker may dispatch. A failed claim never authorizes a retry. Mark a lost response or an interrupted claim as unknown, verify the provider outcome, then reconcile once. Use a new operation ID only after confirmed release. `consumeDecisionReceipt` tracks replay after independent receipt verification. The store does not authenticate signatures itself.
+Reserve and persist the dispatch ticket atomically with `reserveModelCall`. Use `listOpenDispatches(tenantId, afterOperationId)` to recover up to 100 open tickets in operation ID order. Resume after the last ID and rescan from the start on the next pass. Payloads stay in the tenant store. Check the model and region against the ticket. A claimed or unknown ticket is for reconciliation only. Call `claimDispatch` with the same tenant, budget and operation immediately before sending to the registered model. Only the winning worker may dispatch. A failed claim never authorizes a retry. Mark a lost response or an interrupted claim as unknown, verify the provider outcome, then reconcile once. Use a new operation ID only after confirmed release. `consumeDecisionReceipt` tracks replay after independent receipt verification. The store does not authenticate signatures itself.
 
 ### Local PostgreSQL 16+ Verification Command
 ```bash

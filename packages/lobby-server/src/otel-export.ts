@@ -404,6 +404,7 @@ export function exportResidencyCheckedOtlpTraces(input: {
     );
     if (promptsRedacted) {
       for (const ss of rs.scopeSpans) {
+        ss.scope.version = marker;
         for (const span of ss.spans) {
           span.name = 'agent_os.redacted';
           delete span.status.message;

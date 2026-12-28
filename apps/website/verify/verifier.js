@@ -228,7 +228,17 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
   const liveLookup = ['signer_revocation_status', 'current_repository_permissions', 'latest_ci_head_status'];
 
   const rec = parsed.record;
-  if (!rec || typeof rec !== 'object' || rec.schema_version !== '1.0') {
+  const m = parsed.redaction_manifest;
+  const nonempty = v => typeof v === 'string' && !!v.trim();
+  const malformedManifest = m != null && (m.redaction_schema !== 'agent-os/delivery-redaction-manifest/v1' ||
+    !nonempty(m.recipient_scope) || !nonempty(m.exported_by) || !nonempty(m.exported_at) ||
+    !/^[a-f0-9]{64}$/i.test(m.source_record_sha256) || !Array.isArray(m.omissions) || !m.omissions.length ||
+    m.omissions.some(o => !o || !nonempty(o.field_path) || !nonempty(o.reason) ||
+      typeof o.is_required_evidence !== 'boolean' || !/^[a-f0-9]{64}$/i.test(o.omitted_sha256)));
+  if (!rec || typeof rec !== 'object' || rec.schema_version !== '1.0' || malformedManifest ||
+      !Number.isFinite(nowMs) || !Number.isFinite(maxAgeSec) || maxAgeSec < 0 ||
+      !Array.isArray(rec.checks) || rec.checks.some(c => !c || typeof c !== 'object') ||
+      (rec.open_items != null && !Array.isArray(rec.open_items))) {
     return {
       verifiedOffline: false,
       overall_acceptable: false,
@@ -282,7 +292,7 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
   const sigClean = String(parsed.signature || '').trim();
   const signerHex = signer && signer.public_key ? normalizeSpkiOrRawEd25519Hex(signer.public_key) : null;
   const sigBytes = /^[0-9a-fA-F]{128}$/.test(sigClean) ? decodeBytes(sigClean) : null;
-  if (!signer || signer.scheme !== 'ed25519' || !signerHex || !sigBytes) {
+  if (!signer || signer.scheme !== 'ed25519' || typeof parsed.signature !== 'string' || typeof signer.public_key !== 'string' || !signerHex || !sigBytes) {
     integrity = 'tampered';
     addCode('DELIVERY_SIGNATURE_INVALID');
   } else {
@@ -326,11 +336,11 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
   const isAuth = (c) =>
     c.provenance === 'aos_verified' || c.provenance === 'ci_observed' || c.provenance === 'independent_reproduction';
   const authPass = checks.filter((c) => isAuth(c) && c.verdict === 'passed');
-  if (!rec.actors?.worker?.agent_id?.trim() || !rec.actors?.reviewer?.agent_id?.trim() ||
+  if (!nonempty(rec.actors?.worker?.agent_id) || !nonempty(rec.actors?.reviewer?.agent_id) ||
       !reqChecks.length || new Set(reqChecks).size !== reqChecks.length ||
       reqChecks.some(req => checks.filter(c => c.check_id === req || c.name === req).length > 1) ||
       new Set(checks.map(c => c.check_id)).size !== checks.length ||
-      authPass.some(c => !c.check_id?.trim() || !c.attempt_id || c.attempt_id !== rec.actors.attempt_id ||
+      authPass.some(c => !nonempty(c.check_id) || !c.attempt_id || c.attempt_id !== rec.actors.attempt_id ||
         !/^[a-f0-9]{64}$/i.test(c.evidence_digest))) {
     coverage = 'invalid';
     addCode('DELIVERY_INVALID_EVIDENCE');
@@ -346,9 +356,9 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
   }
 
   let freshness = 'fresh';
-  if (rec.agreement?.expires_at) {
+  if (rec.agreement?.expires_at != null) {
     const expMs = Date.parse(String(rec.agreement.expires_at));
-    if (!Number.isFinite(expMs) || expMs < nowMs) {
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
       freshness = 'stale';
       addCode('DELIVERY_EXPIRED');
     }
@@ -373,7 +383,7 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
 
   const spec = parsed.reproduction_spec;
   const listed = spec?.reproducible_checks;
-  const bound = spec && spec.input_digest === rec.agreement?.input_digest && spec.instructions?.trim() &&
+  const bound = spec && spec.input_digest === rec.agreement?.input_digest && nonempty(spec.instructions) &&
     spec.artifact_digests?.tested_tree_sha256 === rec.changes?.tested_tree_sha256 &&
     spec.artifact_digests?.reviewed_selection_digest === rec.changes?.reviewed_selection_digest &&
     Array.isArray(listed) && listed.length === authPass.length && authPass.every(c => listed.includes(c.check_id));

@@ -177,6 +177,7 @@ async function main(): Promise<void> {
     const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
 
     let simulateDrift = false;
+    let simulateToolError = false;
     let upstreamCallCount = 0;
     const upstream: McpUpstreamTransport = {
       async send(req: McpJsonRpcRequest): Promise<McpJsonRpcResponse> {
@@ -192,6 +193,7 @@ async function main(): Promise<void> {
         }
         if (req.method === 'tools/call') {
           upstreamCallCount += 1;
+          if (simulateToolError) return { jsonrpc: '2.0', id: req.id ?? null, result: { isError: true } };
           const p = req.params as { name: string; arguments: Record<string, unknown> };
           return {
             jsonrpc: '2.0',
@@ -281,6 +283,9 @@ async function main(): Promise<void> {
       },
       { privateKey: privPem, publicKey: pubPem, signerId: 'owner-human' },
     );
+    const spoken = await typedClient.callTool('propose_draft_pr', mutArgs, { inputSource: 'Voice', decisionReceipt: receipt });
+    assert.equal(spoken.ok, false);
+    assert.equal(spoken.code, 'VOICE_CANNOT_SIGN');
     const drift = await typedClient.callTool('propose_draft_pr', { ...mutArgs, branch: 'other' }, { decisionReceipt: receipt });
     assert.equal(drift.ok, false);
     assert.equal(budgetLedger.hasConsumedReceipt(receipt.payload_digest), false);
@@ -301,6 +306,20 @@ async function main(): Promise<void> {
     assert.equal(rDrifted.ok, false);
     assert.equal(rDrifted.code, 'MCP_SCHEMA_DRIFT_DETECTED');
     assert.equal(upstreamCallCount, 2, 'Drifted schema must fail closed before executing tools/call');
+
+    simulateDrift = false;
+    simulateToolError = true;
+    const held = new GovernBudgetLedger({ maxSpendUsd: 1 });
+    const metered = createGovernedTypedMcpClient({
+      proxy, pinnedManifest: typedClient.pinnedManifest, budgetLedger: held,
+      policy: { defaultEffect: 'deny', allowedTools: ['list_issues'], maxSpendUsd: 1 },
+    });
+    const toolFailure = await metered.callTool('list_issues', { repo: 'org/test' }, { spendUsd: 1 });
+    assert.equal(toolFailure.ok, false);
+    assert.equal(held.getSpentUsd(), 0);
+    assert.equal(held.getCommittedAndReservedUsd(), 1);
+    assert.equal((await metered.callTool('list_issues', { repo: 'org/test' }, { spendUsd: 1 })).ok, false);
+    assert.equal(upstreamCallCount, 3);
   }
   console.log('  PASS 3 [CI-FIXTURE] Pinned-schema governed MCP typed client (P07) enforces schema drift, typed validation, Browse-Only $0 & DecisionReceipts');
 

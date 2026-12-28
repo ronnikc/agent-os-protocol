@@ -134,6 +134,9 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string, peer: Gov
   assert.equal(rHold.ok, true);
 
   const claim = { tenantId, budgetId: bt2Budget, operationId: `${plane.backend}-bt02-op1`, workerId: 'worker-1' };
+  const readTicket = async () => (await peer.listOpenDispatches(tenantId)).find(t => t.operationId === claim.operationId);
+  assert.equal((await readTicket())?.claimedBy, null);
+  assert.deepEqual(await peer.listOpenDispatches('other'), []);
   assert.equal(await plane.claimDispatch({ ...claim, tenantId: 'other' }), false);
   assert.ok(!(await plane.getBudgetSnapshot(bt2Budget, 'other')));
   assert.equal((await plane.settleReservation({ ...claim, tenantId: 'other' })).ok, false);
@@ -150,6 +153,9 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string, peer: Gov
     reason: 'Lost provider HTTP response after TCP disconnect',
   });
   assert.equal(mkUnk.ok, true);
+  assert.equal((await readTicket())?.status, 'unknown_outcome');
+  assert.ok((await readTicket())?.claimedBy);
+  assert.equal(await peer.claimDispatch(claim), false);
   assert.equal(mkUnk.reservedMicroUsd, 750_000);
 
   // Retrying same op fails closed (`409 RECONCILIATION_REQUIRED`)
@@ -197,6 +203,7 @@ async function runGovernanceSuite(plane: GovernancePlane, tag: string, peer: Gov
     outcome: 'released',
   });
   assert.equal(recRel.ok, true);
+  assert.equal(await readTicket(), undefined);
   assert.equal(recRel.reservedMicroUsd, 0);
 
   const w2After = await plane.reserveModelCall({
@@ -365,6 +372,7 @@ async function main(): Promise<void> {
 
     await pool.query(`CREATE SCHEMA ${schema}`);
     created = true;
+    assert.equal((await pool.query('SELECT current_schema() AS name')).rows[0].name, schema);
     const pgPlane = new PostgresGovernancePlane(pool);
     const peer = new PostgresGovernancePlane(pool);
     await runGovernanceSuite(pgPlane, 'PostgreSQL 16+', peer);
