@@ -171,17 +171,12 @@ export function isVoiceOriginatedRequest(input: {
   body?: Record<string, unknown> | null;
   headers?: Record<string, string | string[] | undefined> | null;
 }): boolean {
-  const bodySource = String(
-    input.body?.inputSource ?? input.body?.input_source ?? '',
-  )
-    .trim()
-    .toLowerCase();
-  if (bodySource === 'voice') return true;
-
-  const headers = input.headers ?? {};
-  const rawHeader = headers['x-agent-os-input-source'] ?? headers['X-Agent-OS-Input-Source'];
-  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  return typeof headerVal === 'string' && headerVal.trim().toLowerCase() === 'voice';
+  const indicatesVoice = (value: unknown): boolean => Array.isArray(value)
+    ? value.some(indicatesVoice)
+    : typeof value === 'string' && value.split(',').some(part => part.trim().toLowerCase() === 'voice');
+  return indicatesVoice(input.body?.inputSource) || indicatesVoice(input.body?.input_source) ||
+    Object.entries(input.headers ?? {}).some(([name, value]) =>
+      name.toLowerCase() === 'x-agent-os-input-source' && indicatesVoice(value));
 }
 
 /**
@@ -215,13 +210,13 @@ export function assertNotVoiceSigned(input: {
  */
 export function draftTaskFromVoiceTranscript(rawTranscript: string): VoiceDraftAction {
   const cleaned = String(rawTranscript ?? '').replace(/\s+/g, ' ').trim();
-  const lower = cleaned.toLowerCase();
+  const lower = cleaned.normalize('NFKC').toLowerCase();
 
   // Fail-closed authority guard FIRST: any spoken approval, signing, merge, release action, payment,
   // export, delete, or revoke verb ALWAYS downgrades to open_approval_modal with canSign: false.
   // (Allows benign noun phrases like "release notes" to stay editable drafts with canSign: false.)
   const hasPrivilegedVerb =
-    /\b(approve|sign|confirm|pay|mint|deploy|transfer|spend|merge|publish|export|revoke|delete|authorize|grant)\b/.test(lower) ||
+    /\b(approve|sign|confirm|pay|mint|deploy|transfer|spend|merge|publish|export|revoke|delete|authorize|authorise|grant|withdraw|purchase|send|reject|execute)\b/.test(lower) ||
     /\brelease\b(?!\s+(?:notes?|checklist|plan|summary|doc|docs|history)\b)/.test(lower);
   if (hasPrivilegedVerb) {
     return {
@@ -237,7 +232,7 @@ export function draftTaskFromVoiceTranscript(rawTranscript: string): VoiceDraftA
   }
 
   // Allowlisted read-only UI view navigation (`navigate_view`)
-  const navMatch = lower.match(/\b(?:open|go to|show|switch to|navigate to)\s+(home|projects|threads|review|learning|machines)\b/);
+  const navMatch = lower.match(/^(?:please\s+)?(?:open|go to|show|switch to|navigate to)\s+(home|projects|threads|review|learning|machines)[.!?]?$/);
   if (navMatch) {
     const view = navMatch[1] as VoiceAllowedNavigationView;
     return {

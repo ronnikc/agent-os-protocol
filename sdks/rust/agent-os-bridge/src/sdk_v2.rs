@@ -464,13 +464,9 @@ pub fn verify_delivery_record_cross_org(
                         push_unique(&mut reason_codes, "DELIVERY_SIGNER_UNTRUSTED");
                         errors.push("Signer public key is not pinned.".to_string());
                     } else {
-                        let id = signer
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|x| !x.is_empty())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| s_hex[..16].to_string());
-                        trusted_signer_id = Some(id);
+                        if integrity == "verified" {
+                            trusted_signer_id = Some(s_hex);
+                        }
                     }
                 }
             }
@@ -673,7 +669,43 @@ pub fn verify_delivery_record_cross_org(
         .and_then(|a| a.get("input_digest"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    if is_hex_len(input_digest, 64)
+    let actors = record.get("actors");
+    let attempt = actors.and_then(|a| a.get("attempt_id")).and_then(Value::as_str);
+    let checks = record.get("checks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut seen = HashSet::new();
+    let identities = ["worker", "reviewer"].iter().all(|role| {
+        actors.and_then(|a| a.get(*role)).and_then(|a| a.get("agent_id"))
+            .and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+    });
+    if !identities || req_set.is_empty() || req_set.len() != required_checks.len()
+        || !checks.iter().all(|c| c.get("check_id").and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty() && seen.insert(id)))
+        || required_checks.iter().any(|req| checks.iter().filter(|c| {
+            ["check_id", "name"].iter().any(|k| c.get(*k).and_then(Value::as_str) == Some(req.as_str()))
+        }).count() > 1)
+        || auth_passing.iter().any(|c| {
+            attempt.unwrap_or("").is_empty() || c.get("attempt_id").and_then(Value::as_str) != attempt
+                || !is_hex_len(c.get("evidence_digest").and_then(Value::as_str).unwrap_or(""), 64)
+        })
+    {
+        coverage = "invalid".to_string();
+        push_unique(&mut reason_codes, "DELIVERY_INVALID_EVIDENCE");
+    }
+    let bound = env_obj.get("reproduction_spec").is_some_and(|spec| {
+        spec.get("input_digest").and_then(Value::as_str) == Some(input_digest)
+            && spec.get("instructions").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+            && spec.pointer("/artifact_digests/tested_tree_sha256").and_then(Value::as_str) == Some(tested_tree)
+            && spec.pointer("/artifact_digests/reviewed_selection_digest").and_then(Value::as_str) == Some(reviewed_sel)
+            && spec.get("reproducible_checks").and_then(Value::as_array).is_some_and(|listed| {
+                listed.len() == auth_passing.len() && auth_passing.iter().all(|c| {
+                    c.get("check_id").is_some_and(|id| listed.contains(id))
+                })
+            })
+    });
+    if !bound || !is_hex_len(input_digest, 64) || !is_hex_len(tested_tree, 64) {
+        push_unique(&mut reason_codes, "DELIVERY_REPRODUCTION_SPEC_INVALID");
+    }
+    if bound && is_hex_len(input_digest, 64)
         && is_hex_len(tested_tree, 64)
         && !auth_passing.is_empty()
         && withheld_required == 0
@@ -796,9 +828,7 @@ mod tests {
 
     #[test]
     fn formal_kernel_v11_traces_replay_rust() {
-        use crate::govern::{
-            govern_with_options, GovernBudgetLedger, GovernCallOptions, GovernPolicy, GovernWrapperOptions,
-        };
+        use crate::govern::GovernBudgetLedger;
         use std::sync::Arc;
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../../spec/formal/policy-kernel-v1.1-traces.json");
@@ -806,38 +836,52 @@ mod tests {
         let doc: Value = serde_json::from_str(&raw).expect("valid formal traces json");
         assert_eq!(doc["modelProofDoesNotReplaceRuntimeChecks"].as_bool(), Some(true));
 
-        let shared = GovernBudgetLedger::new(1.0, "shared").expect("ledger");
-        let mut w1 = govern_with_options(
-            "w1_call",
-            GovernPolicy {
-                allowed_tools: vec!["w1_call".to_string()],
-                max_spend_usd: Some(1.0),
-                ..Default::default()
-            },
-            |s: &str| s.to_string(),
-            GovernWrapperOptions {
-                budget_ledger: Some(Arc::clone(&shared)),
-                ..Default::default()
-            },
-        );
-        let mut w2 = govern_with_options(
-            "w2_call",
-            GovernPolicy {
-                allowed_tools: vec!["w2_call".to_string()],
-                max_spend_usd: Some(1.0),
-                ..Default::default()
-            },
-            |s: &str| s.to_string(),
-            GovernWrapperOptions {
-                budget_ledger: Some(Arc::clone(&shared)),
-                ..Default::default()
-            },
-        );
-        assert!(w1.call("init", GovernCallOptions { spend_usd: 0.50, ..Default::default() }).is_ok());
-        let r1 = w1.call("race1", GovernCallOptions { spend_usd: 0.50, ..Default::default() });
-        let r2 = w2.call("race2", GovernCallOptions { spend_usd: 0.50, ..Default::default() });
-        let winners = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
-        assert_eq!(winners, 1, "last-dollar race must allow strictly 1 winner");
-        assert_eq!(r2.unwrap_err().code, "SPEND_CAP_EXCEEDED");
+        let traces = doc["budgetTraces"].as_array().unwrap();
+        assert_eq!(traces.len(), 3);
+        for trace in traces {
+            let shared = GovernBudgetLedger::new(trace["capMicroUsd"].as_f64().unwrap() / 1e6, "shared").unwrap();
+            let steps = trace["steps"].as_array().unwrap();
+            let races = steps.iter().filter(|s| s["op"] == "race_reserve").count();
+            let start = Arc::new(std::sync::Barrier::new(races + 1));
+            let mut workers = Vec::new();
+            for step in steps {
+                let id = step["operationId"].as_str().unwrap().to_string();
+                let op = step["op"].as_str().unwrap();
+                let amount = step["microUsd"].as_i64().unwrap_or_default();
+                if op == "race_reserve" {
+                    let ledger = Arc::clone(&shared);
+                    let barrier = Arc::clone(&start);
+                    workers.push(std::thread::spawn(move || {
+                        barrier.wait();
+                        let mut guard = ledger.lock().unwrap();
+                        guard.reserve_operation(&id, amount)
+                    }));
+                    continue;
+                }
+                let mut ledger = shared.lock().unwrap();
+                let result = if op == "reserve" {
+                    ledger.reserve_operation(&id, amount)
+                } else {
+                    ledger.resolve_operation(&id, op)
+                };
+                assert_eq!(Some(result.is_ok()), step["expectOk"].as_bool());
+                if let Err(code) = result {
+                    assert_eq!(Some(code), step["expectCode"].as_str());
+                }
+            }
+            start.wait();
+            let mut wins = 0;
+            let mut losses = 0;
+            for worker in workers {
+                match worker.join().unwrap() {
+                    Ok(()) => wins += 1,
+                    Err("budget_exceeded") => losses += 1,
+                    Err(err) => panic!("unexpected outcome: {}", err),
+                }
+            }
+            assert_eq!(wins, trace["expectRaceWinners"].as_u64().unwrap_or(0));
+            assert_eq!(losses, trace["expectRaceBudgetExceeded"].as_u64().unwrap_or(0));
+            assert_eq!(shared.lock().unwrap().committed_micros(), trace["expectFinalCommittedMicroUsd"].as_i64().unwrap());
+        }
     }
 }

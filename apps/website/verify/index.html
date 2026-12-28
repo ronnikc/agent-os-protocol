@@ -214,6 +214,23 @@
         </div>
         <div class="p41-callout p41-delivery-meta">
           <p><strong>Redaction / Omission Manifest:</strong> <span id="drOmissionsText">None declared.</span></p>
+          <details id="recipientExport" hidden>
+            <summary>Prepare a recipient copy</summary>
+            <p>Choose the one field you are authorized to withhold. All other fields remain visible.
+              This browser signs the copy with a new, one-time key. Share its public key through a separate trusted channel.</p>
+            <label>Recipient <input id="recipientScope" maxlength="120" required /></label>
+            <label>Authorized by <input id="recipientOperator" maxlength="120" required /></label>
+            <label>Omit <select id="recipientField">
+              <option value="">Select a field</option>
+              <option value="cost_units">Itemized costs</option>
+              <option value="selected_files">Selected paths</option>
+              <option value="linked_audit_bundle">Audit bundle reference</option>
+            </select></label>
+            <label>Reason <input id="recipientReason" maxlength="200" required /></label>
+            <button id="recipientPrepare" type="button">Sign recipient copy locally</button>
+            <p id="recipientMessage" role="status"></p>
+            <a id="recipientDownload" download="delivery-redacted.json" hidden>Download signed copy</a>
+          </details>
           <p><strong>Requires Live Lookup:</strong> <span id="drLiveLookupText">signer_revocation_status, current_repository_permissions, latest_ci_head_status</span></p>
         </div>
       </div>

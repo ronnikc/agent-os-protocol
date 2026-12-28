@@ -155,6 +155,7 @@ export interface RedactionTargetSpec {
 }
 
 export interface CreateRedactedDeliveryExportInput {
+  trustedSourcePublicKeys?: readonly string[];
   recipientScope: string;
   exportedBy: string;
   exportedAt?: string;
@@ -233,6 +234,7 @@ export function normalizeEd25519PublicKeyHex(rawKey: string): string | null {
   }
 
   try {
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(trimmed)) return null;
     const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
     const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
     const buf = Buffer.from(b64 + pad, 'base64');
@@ -283,7 +285,7 @@ function buildDefaultReproductionSpec(record: ProjectDeliveryRecord): DeliveryRe
     artifactDigests.reviewed_selection_digest = record.changes.reviewed_selection_digest;
   }
   const reproducibleChecks = (record.checks ?? [])
-    .filter((c) => c.provenance === 'aos_verified' || c.provenance === 'ci_observed' || c.provenance === 'independent_reproduction')
+    .filter((c) => isAuthoritativeCheck(c) && c.verdict === 'passed')
     .map((c) => c.check_id)
     .sort();
   return {
@@ -308,6 +310,7 @@ export function signDeliveryRecordEnvelope(
 ): SignedDeliveryRecordEnvelope {
   const leaks: string[] = [];
   detectLeakedSecrets(record, 'record', leaks);
+  detectLeakedSecrets(options.reproductionSpec, 'reproduction_spec', leaks);
   if (options.redactionManifest) {
     detectLeakedSecrets(options.redactionManifest, 'redaction_manifest', leaks);
   }
@@ -328,6 +331,9 @@ export function signDeliveryRecordEnvelope(
         ? createPublicKey(signer.publicKeyPem)
         : signer.publicKeyPem
       : createPublicKey(privKey);
+  if (privKey.asymmetricKeyType !== 'ed25519' || !createPublicKey(privKey).equals(pubKeyObj)) {
+    throw new Error('DELIVERY_SIGNER_KEY_MISMATCH');
+  }
   const pubPem = pubKeyObj.export({ type: 'spki', format: 'pem' }).toString().trim();
 
   const redaction_manifest = options.redactionManifest ?? null;
@@ -374,6 +380,15 @@ export function createRedactedDeliveryExport(
     throw new Error('SILENT_OMISSION_FORBIDDEN: At least one explicit redaction target with a reason is required.');
   }
 
+  if (sourceEnvelope.redaction_manifest || new Set(input.redactions.map(r => r.target)).size !== input.redactions.length) {
+    throw new Error('REDACTION_ALREADY_APPLIED');
+  }
+  const trustedPublicKeys = input.trustedSourcePublicKeys ?? [
+    createPublicKey(input.signer.privateKeyPem).export({ type: 'spki', format: 'pem' }).toString(),
+  ];
+  const source = verifyDeliveryRecordCrossOrg(sourceEnvelope, { trustedPublicKeys });
+  if (source.verdicts.integrity !== 'verified' || source.verdicts.coverage !== 'complete' ||
+      source.verdicts.reproduction !== 'reproducible') throw new Error('REDACTION_SOURCE_UNVERIFIED');
   const cloned = structuredClone(sourceEnvelope.record);
   const sourceRecordSha = sourceEnvelope.record.record_sha256;
   const requiredCheckSet = new Set((cloned.agreement?.acceptance_checks ?? []).map((s) => String(s).trim()));
@@ -525,6 +540,7 @@ export function verifyDeliveryRecordCrossOrg(
     return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Delivery envelope must be a JSON object.');
   }
 
+  try {
   const env = envelope as Partial<SignedDeliveryRecordEnvelope>;
   if (env.envelope_schema !== DELIVERY_RECORD_ENVELOPE_SCHEMA) {
     return failInvalid(
@@ -545,6 +561,13 @@ export function verifyDeliveryRecordCrossOrg(
     : [];
 
   // ── 1. INTEGRITY VERDICT ───────────────────────────────────────────────────
+  if (env.redaction_manifest != null && (env.redaction_manifest.redaction_schema !== DELIVERY_REDACTION_MANIFEST_SCHEMA ||
+      !env.redaction_manifest.recipient_scope?.trim() || !env.redaction_manifest.exported_by?.trim() ||
+      !/^[a-f0-9]{64}$/i.test(env.redaction_manifest.source_record_sha256) || !omissions.length ||
+      omissions.some(o => !o.field_path?.trim() || !o.reason?.trim() || typeof o.is_required_evidence !== 'boolean' ||
+        !/^[a-f0-9]{64}$/i.test(o.omitted_sha256)))) {
+    return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Invalid redaction manifest.');
+  }
   let integrity: DeliveryIntegrityVerdict = 'verified';
   let trustedSignerId: string | null = null;
 
@@ -621,7 +644,7 @@ export function verifyDeliveryRecordCrossOrg(
             'Signer public key is not in the recipient-pinned trusted key set; self-supplied keys are never trusted.',
           );
         } else {
-          trustedSignerId = env.signer.id || signerHex.slice(0, 16);
+          if (integrity === 'verified') trustedSignerId = signerHex;
         }
       }
     }
@@ -662,6 +685,16 @@ export function verifyDeliveryRecordCrossOrg(
     : [];
 
   // Check explicit redaction manifest for withheld required evidence
+  if (!record.actors?.worker?.agent_id?.trim() || !record.actors?.reviewer?.agent_id?.trim() ||
+      !requiredChecks.length || new Set(requiredChecks).size !== requiredChecks.length ||
+      requiredChecks.some(req => checks.filter(c => c.check_id === req || c.name === req).length > 1) ||
+      new Set(checks.map(c => c.check_id)).size !== checks.length ||
+      authoritativePassing.some(c => !c.check_id?.trim() || !c.attempt_id || c.attempt_id !== record.actors.attempt_id ||
+        !/^[a-f0-9]{64}$/i.test(c.evidence_digest))) {
+    coverage = 'invalid';
+    reasonCodes.add('DELIVERY_INVALID_EVIDENCE');
+    errors.push('Missing or ambiguous identities, acceptance criteria or check evidence.');
+  }
   const withheldRequired = omissions.filter((o) => {
     if (o.is_required_evidence) return true;
     const fp = String(o.field_path ?? '');
@@ -761,7 +794,15 @@ export function verifyDeliveryRecordCrossOrg(
   const hasTreeDigest = Boolean(record.changes?.tested_tree_sha256 && /^[0-9a-fA-F]{64}$/.test(record.changes.tested_tree_sha256));
   const hasReproChecks = authoritativePassing.length > 0 && withheldRequired.length === 0;
 
-  if (hasInputDigest && hasTreeDigest && hasReproChecks) {
+  const spec = env.reproduction_spec;
+  const listed = spec?.reproducible_checks;
+  const bound = spec && spec.input_digest === record.agreement?.input_digest && spec.instructions?.trim() &&
+    spec.artifact_digests?.tested_tree_sha256 === record.changes?.tested_tree_sha256 &&
+    spec.artifact_digests?.reviewed_selection_digest === record.changes?.reviewed_selection_digest &&
+    Array.isArray(listed) && listed.length === authoritativePassing.length &&
+    authoritativePassing.every(c => listed.includes(c.check_id));
+  if (!bound || !hasInputDigest || !hasTreeDigest) reasonCodes.add('DELIVERY_REPRODUCTION_SPEC_INVALID');
+  if (hasInputDigest && hasTreeDigest && hasReproChecks && bound) {
     reproduction = 'reproducible';
 
     const suppliedArtifact = options.reproducedArtifactSha256?.trim().toLowerCase();
@@ -785,7 +826,7 @@ export function verifyDeliveryRecordCrossOrg(
           }
         }
       }
-      reproduction = reproMismatch ? 'reproduction_mismatch' : 'verified_reproduced';
+      reproduction = reproMismatch ? 'reproduction_mismatch' : suppliedArtifact ? 'verified_reproduced' : 'reproducible';
     }
   }
 
@@ -815,4 +856,7 @@ export function verifyDeliveryRecordCrossOrg(
     executed_bundled_code: false,
     made_network_calls: false,
   };
+  } catch {
+    return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Malformed delivery record or verification options.');
+  }
 }

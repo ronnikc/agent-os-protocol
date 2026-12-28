@@ -294,7 +294,7 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
       if (integrity === 'verified') integrity = 'untrusted';
       addCode('DELIVERY_SIGNER_UNTRUSTED');
     } else {
-      trustedSignerId = signer.id || signerHex.slice(0, 16);
+      if (integrity === 'verified') trustedSignerId = signerHex;
     }
   }
 
@@ -326,6 +326,15 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
   const isAuth = (c) =>
     c.provenance === 'aos_verified' || c.provenance === 'ci_observed' || c.provenance === 'independent_reproduction';
   const authPass = checks.filter((c) => isAuth(c) && c.verdict === 'passed');
+  if (!rec.actors?.worker?.agent_id?.trim() || !rec.actors?.reviewer?.agent_id?.trim() ||
+      !reqChecks.length || new Set(reqChecks).size !== reqChecks.length ||
+      reqChecks.some(req => checks.filter(c => c.check_id === req || c.name === req).length > 1) ||
+      new Set(checks.map(c => c.check_id)).size !== checks.length ||
+      authPass.some(c => !c.check_id?.trim() || !c.attempt_id || c.attempt_id !== rec.actors.attempt_id ||
+        !/^[a-f0-9]{64}$/i.test(c.evidence_digest))) {
+    coverage = 'invalid';
+    addCode('DELIVERY_INVALID_EVIDENCE');
+  }
   const workerOnly = checks.filter((c) => !isAuth(c));
   const missingReq = reqChecks.filter((rc) => !authPass.some((c) => c.check_id === rc || c.name === rc));
   if (authPass.length === 0) {
@@ -362,11 +371,18 @@ async function verifyDeliveryRecordEnvelopeOffline(parsed, options, nowMs, pinne
     addCode('DELIVERY_CHECK_STALE');
   }
 
+  const spec = parsed.reproduction_spec;
+  const listed = spec?.reproducible_checks;
+  const bound = spec && spec.input_digest === rec.agreement?.input_digest && spec.instructions?.trim() &&
+    spec.artifact_digests?.tested_tree_sha256 === rec.changes?.tested_tree_sha256 &&
+    spec.artifact_digests?.reviewed_selection_digest === rec.changes?.reviewed_selection_digest &&
+    Array.isArray(listed) && listed.length === authPass.length && authPass.every(c => listed.includes(c.check_id));
+  if (!bound) addCode('DELIVERY_REPRODUCTION_SPEC_INVALID');
   let reproduction = 'not_reproducible';
   if (
     /^[0-9a-fA-F]{64}$/.test(String(rec.agreement?.input_digest || '')) &&
     /^[0-9a-fA-F]{64}$/.test(String(rec.changes?.tested_tree_sha256 || '')) &&
-    authPass.length > 0 &&
+    bound && authPass.length > 0 &&
     withheldReq.length === 0
   ) {
     reproduction = 'reproducible';
@@ -807,7 +823,7 @@ async function buildLiveDeliveryRecordSample(mode) {
 
   const reproductionSpec = {
     input_digest: 'a'.repeat(64),
-    artifact_digests: { tested_tree_sha256: 'b'.repeat(64) },
+    artifact_digests: { tested_tree_sha256: 'b'.repeat(64), reviewed_selection_digest: 'b'.repeat(64) },
     reproducible_checks: checks.map((c) => c.check_id),
     instructions: 'Re-run acceptance checks on input_digest and compare tested_tree_sha256.',
   };
@@ -832,6 +848,49 @@ async function buildLiveDeliveryRecordSample(mode) {
     signature: bytesToHex(new Uint8Array(sigBuf)),
   };
   return { artifactJson: JSON.stringify(envelope, null, 2), pinnedKeyHex: pubHex };
+}
+
+// The operator selects a field manually. Private keys never enter this page from a file.
+async function recipientCopy(raw, pinnedKeys, field, recipient, operator, reason) {
+  const source = JSON.parse(raw);
+  const verified = await verifyArtifactOffline(raw, { pinnedKeys });
+  if (!verified.overall_acceptable || source.redaction_manifest || source.envelope_schema !== DR_ENVELOPE_SCHEMA ||
+      !recipient || !operator || !reason) throw new Error('Invalid export request');
+  const { record_sha256: sourceHash, ...record } = source.record;
+  let path, omitted;
+  if (field === 'cost_units') {
+    path = 'cost_breakdown.units';
+    omitted = record.cost_breakdown.units;
+    record.cost_breakdown.units = [];
+  } else if (field === 'selected_files') {
+    path = 'changes.selected_files';
+    omitted = record.changes.selected_files;
+    record.changes.selected_files = [];
+  } else if (field === 'linked_audit_bundle') {
+    path = 'linked_audit_bundle_sha256';
+    omitted = record.linked_audit_bundle_sha256;
+    record.linked_audit_bundle_sha256 = null;
+  }
+  if (!path || omitted == null) throw new Error('Field unavailable');
+  const manifest = {
+    redaction_schema: 'agent-os/delivery-redaction-manifest/v1', source_record_sha256: sourceHash,
+    recipient_scope: recipient, exported_by: operator, exported_at: new Date().toISOString(),
+    omissions: [{ field_path: path, reason, is_required_evidence: false,
+      omitted_sha256: await sha256Hex(enc.encode(canonicalizeJson(omitted))) }],
+  };
+  record.open_items = [...(record.open_items || []), { kind: 'redaction_omission', summary: `Withheld ${path}` }];
+  const hash = await sha256Hex(enc.encode(DR_RECORD_PREFIX + canonicalizeJson(record)));
+  const body = { envelope_schema: DR_ENVELOPE_SCHEMA, record: { ...record, record_sha256: hash },
+    redaction_manifest: manifest, reproduction_spec: source.reproduction_spec };
+  const bytes = enc.encode(DR_ENVELOPE_PREFIX + canonicalizeJson(body));
+  const keys = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const key = bytesToHex(new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey)));
+  const json = JSON.stringify({ ...body, signer: { scheme: 'ed25519', id: key, public_key: key },
+    envelope_digest: await sha256Hex(bytes),
+    signature: bytesToHex(new Uint8Array(await crypto.subtle.sign('Ed25519', keys.privateKey, bytes))),
+  }, null, 2);
+  if (!(await verifyArtifactOffline(json, { pinnedKeys: key })).overall_acceptable) throw new Error('Invalid copy');
+  return { json, key };
 }
 
 export function initVerifierPage(doc = globalThis.document) {
@@ -925,8 +984,39 @@ export function initVerifierPage(doc = globalThis.document) {
   // A verdict belongs to one exact pair of inputs. Editing either must also
   // invalidate any file read or WebCrypto operation still in flight.
   let revision = 0;
+  let exportRevision = 0;
+  const panel = doc.getElementById('recipientExport');
+  const message = doc.getElementById('recipientMessage');
+  const download = doc.getElementById('recipientDownload');
+  function invalidateCopy() {
+    exportRevision++;
+    if (download?.hasAttribute('href')) {
+      URL.revokeObjectURL(download.href);
+      download.removeAttribute('href');
+      download.hidden = true;
+    }
+    if (message) message.textContent = '';
+  }
+  panel?.addEventListener('input', invalidateCopy);
+  doc.getElementById('recipientPrepare')?.addEventListener('click', async () => {
+    invalidateCopy();
+    const current = exportRevision;
+    const value = name => doc.getElementById('recipient' + name).value.trim();
+    try {
+      const { json, key } = await recipientCopy(artifactInput.value, pinnedKeysInput.value,
+        value('Field'), value('Scope'), value('Operator'), value('Reason'));
+      if (current !== exportRevision) return;
+      download.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      download.hidden = false;
+      message.textContent = `Send this public key independently to the recipient. ${key}`;
+    } catch {
+      if (current === exportRevision) message.textContent = 'Export refused. Verify the original, choose an available field and complete the authorization.';
+    }
+  });
   function resetVerdict(code, message) {
     revision++;
+    invalidateCopy();
+    if (panel) panel.hidden = true;
     if (badgeEl) {
       badgeEl.className = 'p41-verdict offline';
       badgeEl.textContent = code === 'CHECKING' ? '◌ Offline · Checking' : '◌ Offline · Ready';
@@ -983,7 +1073,10 @@ export function initVerifierPage(doc = globalThis.document) {
       const result = await verifyArtifactOffline(raw, {
         pinnedKeys: pinnedKeysInput ? pinnedKeysInput.value : '',
       });
-      if (current === revision) renderResult(result);
+      if (current === revision) {
+        renderResult(result);
+        if (panel) panel.hidden = !result.overall_acceptable || !result.verdicts || !!JSON.parse(raw).redaction_manifest;
+      }
     } catch (err) {
       if (current !== revision) return;
       const sampleError = sample !== undefined || deliverySample !== undefined;

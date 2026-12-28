@@ -69,7 +69,7 @@ async function main(): Promise<void> {
   assert.equal(vecDoc.schemaVersion, 'agent-os/delivery-record-conformance/v1');
   assert.ok(vecDoc.vectors.length >= 10, 'Expected at least 10 Delivery Record v1.0 golden vectors');
 
-  // 1. TypeScript conformance over all 10 golden vectors
+  // 1. TypeScript conformance over all golden vectors
   for (const v of vecDoc.vectors) {
     const res = verifyDeliveryRecordCrossOrg(v.envelope, {
       trustedPublicKeys: v.trustedPublicKeys,
@@ -157,6 +157,20 @@ async function main(): Promise<void> {
     );
 
     // Caller tries to mark withholding a required check as isRequiredEvidence: false -> server MUST upgrade to true!
+    const auth = { recipientScope: 'org-b', exportedBy: 'owner-a',
+      redactions: [{ target: 'cost_units' as const, reason: 'commercial terms' }],
+      signer: { signerId: 'org-a', privateKeyPem: privPem } };
+    const renamed = { ...signed, signer: { ...signed.signer, id: 'different-label' } };
+    const renamedResult = verifyDeliveryRecordCrossOrg(renamed, { trustedPublicKeys: [pubPem], now: '2026-12-29T12:00:00Z' });
+    assert.match(renamedResult.trusted_signer_id!, /^[0-9a-f]{64}$/);
+    assert.throws(() => createRedactedDeliveryExport({ ...signed, signature: '00'.repeat(64) }, auth), /SOURCE_UNVERIFIED/);
+    assert.throws(() => createRedactedDeliveryExport(signed, { ...auth, trustedSourcePublicKeys: [] }), /SOURCE_UNVERIFIED/);
+    const optional = createRedactedDeliveryExport(signed, auth);
+    assert.throws(() => createRedactedDeliveryExport(optional, auth), /ALREADY_APPLIED/);
+    assert.equal(verifyDeliveryRecordCrossOrg(optional, {
+      trustedPublicKeys: [pubPem], now: '2026-12-29T12:00:00Z',
+    }).overall_acceptable, true);
+
     const withheld = createRedactedDeliveryExport(signed, {
       recipientScope: 'org-b',
       exportedBy: 'owner-a',

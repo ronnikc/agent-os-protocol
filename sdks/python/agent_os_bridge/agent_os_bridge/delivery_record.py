@@ -287,7 +287,7 @@ def verify_delivery_record_cross_org(
                         "Signer public key is not in the recipient-pinned trusted key set; self-supplied keys are never trusted."
                     )
                 else:
-                    trusted_signer_id = str(signer.get("id") or signer_hex[:16])
+                    trusted_signer_id = signer_hex if integrity == "verified" else None
 
     # 2. COVERAGE
     coverage = "complete"
@@ -322,6 +322,15 @@ def verify_delivery_record_cross_org(
         [str(s).strip() for s in raw_req if str(s).strip()] if isinstance(raw_req, list) else []
     )
 
+    check_ids = [str(c.get("check_id") or "") for c in checks]
+    if (not all(isinstance((a or {}).get("agent_id"), str) and a["agent_id"].strip() for a in (worker, reviewer))
+            or not required_checks or len(set(required_checks)) != len(required_checks)
+            or len(set(check_ids)) != len(check_ids)
+            or any(sum(q in (c.get("check_id"), c.get("name")) for c in checks) > 1 for q in required_checks)
+            or any(not c.get("check_id") or not c.get("attempt_id") or c.get("attempt_id") != actors.get("attempt_id")
+                   or not _HEX64_RE.fullmatch(str(c.get("evidence_digest") or "")) for c in authoritative_passing)):
+        coverage = "invalid"
+        add_code("DELIVERY_INVALID_EVIDENCE")
     withheld_required: list[Mapping[str, Any]] = []
     for om in omissions:
         if bool(om.get("is_required_evidence")):
@@ -412,7 +421,19 @@ def verify_delivery_record_cross_org(
     input_digest = agreement.get("input_digest")
     has_input_digest = isinstance(input_digest, str) and bool(_HEX64_RE.match(input_digest))
     has_tree_digest = isinstance(tested_tree, str) and bool(_HEX64_RE.match(tested_tree))
-    if has_input_digest and has_tree_digest and authoritative_passing and not withheld_required:
+    spec = envelope.get("reproduction_spec")
+    spec = spec if isinstance(spec, Mapping) else {}
+    listed = spec.get("reproducible_checks")
+    artifacts = spec.get("artifact_digests")
+    bound = (spec.get("input_digest") == input_digest and isinstance(spec.get("instructions"), str)
+             and spec["instructions"].strip() and isinstance(artifacts, Mapping)
+             and artifacts.get("tested_tree_sha256") == tested_tree
+             and artifacts.get("reviewed_selection_digest") == reviewed_sel
+             and isinstance(listed, list) and len(listed) == len(authoritative_passing)
+             and all(c.get("check_id") in listed for c in authoritative_passing))
+    if not bound or not has_input_digest or not has_tree_digest:
+        add_code("DELIVERY_REPRODUCTION_SPEC_INVALID")
+    if has_input_digest and has_tree_digest and authoritative_passing and not withheld_required and bound:
         reproduction = "reproducible"
         supplied_art = (reproduced_artifact_sha256 or "").strip().lower()
         if supplied_art or (reproduced_check_digests and len(reproduced_check_digests) > 0):
@@ -430,7 +451,7 @@ def verify_delivery_record_cross_org(
                         mismatch = True
                         add_code("DELIVERY_REPRODUCTION_MISMATCH")
                         errors.append(f"Reproduced check evidence digest mismatch for {cid!r}.")
-            reproduction = "reproduction_mismatch" if mismatch else "verified_reproduced"
+            reproduction = "reproduction_mismatch" if mismatch else ("verified_reproduced" if supplied_art else "reproducible")
 
     overall_acceptable = (
         integrity == "verified"

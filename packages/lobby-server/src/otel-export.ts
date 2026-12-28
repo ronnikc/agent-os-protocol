@@ -370,17 +370,19 @@ export function exportResidencyCheckedOtlpTraces(input: {
       ok: false,
       status: 403,
       code: 'RESIDENCY_VIOLATION',
-      error: `Invalid OTLP collector URL "${input.collectorUrl}".`,
+      error: 'Invalid OTLP collector URL.',
     };
   }
   const host = parsedUrl.hostname.toLowerCase();
   const allowedHosts = input.residencyPolicy.allowedCollectorHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
-  if (allowedHosts.length > 0 && !allowedHosts.includes(host)) {
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password ||
+      parsedUrl.port || parsedUrl.search || parsedUrl.hash || parsedUrl.pathname !== '/v1/traces' ||
+      !allowedHosts.includes(host) || typeof input.residencyPolicy.requirePromptRedactionInTraces !== 'boolean') {
     return {
       ok: false,
       status: 403,
       code: 'RESIDENCY_VIOLATION',
-      error: `OTLP collector host "${host}" is not in tenant "${input.residencyPolicy.tenantId}" allowlist (${allowedHosts.join(', ')}).`,
+      error: 'A pinned HTTPS trace endpoint and an explicit redaction policy are required.',
     };
   }
 
@@ -388,6 +390,13 @@ export function exportResidencyCheckedOtlpTraces(input: {
   const promptsRedacted = Boolean(input.residencyPolicy.requirePromptRedactionInTraces);
 
   for (const rs of payload.resourceSpans) {
+    // Free text can also occur in resource names, status messages and labels.
+    const marker = '[PROMPT_REDACTED_BY_RESIDENCY_POLICY]';
+    if (promptsRedacted) {
+      for (const attr of rs.resource.attributes) {
+        if (!attr.key.startsWith('telemetry.sdk.') && attr.value.stringValue !== undefined) attr.value.stringValue = marker;
+      }
+    }
     rs.resource.attributes.push(
       strAttr('agent_os.residency.tenant_id', input.residencyPolicy.tenantId),
       strAttr('agent_os.residency.region', region),
@@ -396,9 +405,11 @@ export function exportResidencyCheckedOtlpTraces(input: {
     if (promptsRedacted) {
       for (const ss of rs.scopeSpans) {
         for (const span of ss.spans) {
+          span.name = 'agent_os.redacted';
+          delete span.status.message;
           for (const attr of span.attributes) {
-            if (/(prompt|body|content)/i.test(attr.key) && attr.value.stringValue !== undefined) {
-              attr.value.stringValue = '[PROMPT_REDACTED_BY_RESIDENCY_POLICY]';
+            if (attr.value.stringValue !== undefined) {
+              attr.value.stringValue = marker;
             }
           }
         }

@@ -40,6 +40,15 @@ def negotiate_sdk_v2_resume_mode(req: Mapping[str, Any]) -> str:
 
 
 def evaluate_sdk_v2_handoff(req: Mapping[str, Any]) -> SdkV2HandoffDecision:
+    flags = ("projectLocalOnly", "targetIsLocalOnly", "targetSupportsNativeResume", "targetSupportsContextRebuild",
+             "hasStructuredContextSummary", "nativeVendorContinuityClaimed", "confirmed", "billingModeChanged", "billingChangeApproved")
+    texts = ("sourceRuntimeId", "targetRuntimeId", "previewDigest", "confirmedPreviewDigest")
+    if (not isinstance(req, Mapping) or any(type(req.get(key)) is not bool for key in flags)
+            or any(not isinstance(req.get(key), str) for key in texts)
+            or not isinstance(req.get("priorSessionId", ""), str)
+            or not isinstance(req.get("inheritedAuthorityKeys"), list)
+            or not isinstance(req.get("unconfirmedExternalActions"), list)):
+        return SdkV2HandoffDecision(False, "INVALID_HANDOFF_REQUEST", "fresh_start", "Malformed handoff fields.")
     mode = negotiate_sdk_v2_resume_mode(req)
     src = str(req.get("sourceRuntimeId") or "").strip()
     dst = str(req.get("targetRuntimeId") or "").strip()

@@ -268,6 +268,8 @@ func EvaluateGovernPolicy(policy GovernPolicy, inv GovernPolicyInvocation) Gover
 // GovernBudgetLedger provides atomic mutex-protected micro-USD budget accounting (per-handle or shared),
 // single-use receipt replay tracking, and synchronized kill-switch revocation.
 type GovernBudgetLedger struct {
+	operationHolds     map[string]operationHold
+	heldMicros         int64
 	mu                 sync.Mutex
 	Scope              string
 	capMicros          int64
@@ -288,6 +290,7 @@ func NewGovernBudgetLedger(maxSpendUsd float64, scope string) (*GovernBudgetLedg
 		sc = "handle"
 	}
 	return &GovernBudgetLedger{
+		operationHolds:     make(map[string]operationHold),
 		Scope:              sc,
 		capMicros:          capMicros,
 		usedReceiptDigests: make(map[string]bool),
@@ -327,6 +330,66 @@ func (l *GovernBudgetLedger) rollback(reservationMicros int64) {
 	} else {
 		l.reservedMicros = 0
 	}
+}
+
+type operationHold struct {
+	micros int64
+	state  string
+}
+
+// ReserveOperation holds micro-USD against the same cap as synchronous tool calls.
+// Operation IDs are single-use for the life of this in-memory ledger.
+func (l *GovernBudgetLedger) ReserveOperation(id string, micros int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	id = strings.TrimSpace(id)
+	if id == "" || micros <= 0 {
+		return fmt.Errorf("INVALID_INPUT")
+	}
+	if l.revoked {
+		return fmt.Errorf("KILL_SWITCH_ACTIVE")
+	}
+	if hold, exists := l.operationHolds[id]; exists {
+		if hold.state == "unknown" {
+			return fmt.Errorf("RECONCILIATION_REQUIRED")
+		}
+		return fmt.Errorf("DUPLICATE_OPERATION_ID")
+	}
+	if micros > l.capMicros-l.spentMicros-l.reservedMicros-l.heldMicros {
+		return fmt.Errorf("budget_exceeded")
+	}
+	l.heldMicros += micros
+	l.operationHolds[id] = operationHold{micros, "reserved"}
+	return nil
+}
+
+// ResolveOperation records settlement, a lost acknowledgement, or its confirmed resolution.
+func (l *GovernBudgetLedger) ResolveOperation(id, action string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	id = strings.TrimSpace(id)
+	hold, ok := l.operationHolds[id]
+	if !ok {
+		return fmt.Errorf("RESERVATION_NOT_FOUND")
+	}
+	if hold.state == "settled" {
+		return fmt.Errorf("ALREADY_SETTLED")
+	}
+	switch {
+	case action == "mark_unknown" && hold.state == "reserved":
+		hold.state = "unknown"
+	case action == "settle" && hold.state == "reserved", action == "reconcile_settled" && hold.state == "unknown":
+		hold.state = "settled"
+		l.heldMicros -= hold.micros
+		l.spentMicros += hold.micros
+	case action == "reconcile_released" && hold.state == "unknown":
+		hold.state = "released"
+		l.heldMicros -= hold.micros
+	default:
+		return fmt.Errorf("INVALID_TRANSITION")
+	}
+	l.operationHolds[id] = hold
+	return nil
 }
 
 // GovernWrapperOptions configures cryptographic verification, shared budgets, revocation, and remote approval.
@@ -627,7 +690,7 @@ func (g *GovernedTool[TArgs, TResult]) Call(args TArgs, opts GovernCallOptions) 
 		dec := GovernPolicyDecision{Allowed: false, Code: "RECEIPT_REPLAYED", RequiresApproval: true, Reason: "DecisionReceipt has already been consumed.", MediationBoundary: GovernMediationBoundary}
 		return zero, dec, fmt.Errorf("%s: %s", dec.Code, dec.Reason)
 	}
-	committedUsd := float64(g.ledger.spentMicros+g.ledger.reservedMicros) / microUsdScale
+	committedUsd := float64(g.ledger.spentMicros+g.ledger.heldMicros+g.ledger.reservedMicros) / microUsdScale
 	decision := EvaluateGovernPolicy(g.policy, GovernPolicyInvocation{
 		Tool:                      g.toolName,
 		Resource:                  res,
@@ -644,7 +707,7 @@ func (g *GovernedTool[TArgs, TResult]) Call(args TArgs, opts GovernCallOptions) 
 		return zero, decision, fmt.Errorf("%s: %s", decision.Code, decision.Reason)
 	}
 	spendMicros, ok := spendToMicroUsd(opts.SpendUsd)
-	if !ok || g.ledger.spentMicros+g.ledger.reservedMicros+spendMicros > g.ledger.capMicros {
+	if !ok || g.ledger.spentMicros+g.ledger.heldMicros+g.ledger.reservedMicros+spendMicros > g.ledger.capMicros {
 		g.ledger.mu.Unlock()
 		g.mu.Unlock()
 		dec := GovernPolicyDecision{Allowed: false, Code: "SPEND_CAP_EXCEEDED", Reason: "Atomic spend reservation exceeds budget ledger cap.", MediationBoundary: GovernMediationBoundary}

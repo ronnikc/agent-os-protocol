@@ -30,7 +30,7 @@ A **Delivery Record `v1.0`** lets an independent recipient outside the originati
   "record": { "... ProjectDeliveryRecord (schema_version: '1.0') ..." },
   "redaction_manifest": null,
   "reproduction_spec": {
-    "artifact_digests": { "tested_tree_sha256": "<64-hex>" },
+    "artifact_digests": { "reviewed_selection_digest": "<same 64-hex digest>", "tested_tree_sha256": "<64-hex>" },
     "input_digest": "<64-hex>",
     "reproducible_checks": ["check_id_1"],
     "instructions": "Run agreed acceptance checks on input_digest and compare tested_tree_sha256."
@@ -132,4 +132,12 @@ When an organization exports a Delivery Record for an external recipient while w
 | `DELIVERY_WORKER_ONLY_CHECKS` | Only `worker_reported` or `legacy_worker_reported` checks are present |
 | `DELIVERY_EXPIRED` | `agreement.expires_at` is earlier than verification time `now` |
 | `DELIVERY_CHECK_STALE` | Required check `observed_at` exceeds `max_check_age_seconds` or `open_items` flags `stale_check` |
+| `DELIVERY_INVALID_EVIDENCE` | Missing reviewer, ambiguous required check, empty criteria, invalid evidence digest or a check from a different attempt |
+| `DELIVERY_REPRODUCTION_SPEC_INVALID` | Missing instructions or inconsistency with the signed input, tested tree, selection or authoritative passing check IDs |
 | `DELIVERY_REPRODUCTION_MISMATCH` | Independent recipient reproduction digest differs from delivered digest |
+
+## Recipient trust and reproduction
+
+The v1 signature excludes the display label `signer.id`. Readers return the complete lower-case hex of the verified, independently pinned public key as `trusted_signer_id`. A recipient can map that key to an identity using their own trusted directory. A missing trust pin, invalid signature or digest mismatch leaves this field unset.
+
+A reproducible record needs nonempty instructions, the agreement input digest, both artifact digests and the exact set of authoritative passing check IDs. A matching independent artifact digest upgrades the verdict to `verified_reproduced`. Check-only comparisons can identify a mismatch but cannot establish that an artifact was reproduced. Readers never run the instructions.

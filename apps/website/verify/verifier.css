@@ -260,3 +260,15 @@
 .p41-delivery-meta p {
   margin: 0;
 }
+
+#recipientExport { margin-top: 1rem; overflow-wrap: anywhere; }
+#recipientExport summary { cursor: pointer; font-weight: 600; }
+#recipientExport label { display: grid; gap: .2rem; margin: .6rem 0; }
+#recipientExport :is(input, select, button) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  padding: .45rem;
+  font: inherit;
+}
+#recipientExport button { cursor: pointer; }

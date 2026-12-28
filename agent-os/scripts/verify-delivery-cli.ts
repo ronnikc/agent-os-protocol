@@ -11,7 +11,7 @@
  *   and exits 0 iff `overall_acceptable === true`.
  */
 
-import { lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   verifyDeliveryRecordCrossOrg,
@@ -30,7 +30,15 @@ function readRegularFileStrictly(filePath: string, label: string): string {
   if (st.nlink !== 1) {
     throw new Error(`HARDLINK_INPUT_FORBIDDEN: Refusing to read hardlinked ${label} "${filePath}" (nlink=${st.nlink}).`);
   }
-  return readFileSync(abs, 'utf8');
+  const fd = openSync(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const actual = fstatSync(fd);
+    if (!actual.isFile() || actual.nlink !== 1 || actual.dev !== st.dev || actual.ino !== st.ino ||
+        actual.size > 16 * 1024 * 1024) throw new Error('INPUT_CHANGED_OR_TOO_LARGE');
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function printUsage(): void {
@@ -77,7 +85,7 @@ function main(): void {
       trustedKeys.push(val.trim());
     } else if (arg === '--now') {
       const val = args[++i];
-      if (!val) throw new Error('--now requires an ISO-8601 timestamp.');
+      if (!val || !Number.isFinite(Date.parse(val))) throw new Error('--now requires an ISO-8601 timestamp.');
       now = val;
     } else if (arg === '--max-age-seconds') {
       const val = args[++i];
@@ -88,7 +96,7 @@ function main(): void {
       maxCheckAgeSeconds = parsed;
     } else if (arg === '--reproduced-artifact-sha256') {
       const val = args[++i];
-      if (!val) throw new Error('--reproduced-artifact-sha256 requires a 64-char hex digest.');
+      if (!val || !/^[a-f0-9]{64}$/i.test(val)) throw new Error('--reproduced-artifact-sha256 requires a 64-char hex digest.');
       reproducedArtifactSha256 = val;
     } else if (!arg.startsWith('-') && !envelopePath) {
       envelopePath = arg;

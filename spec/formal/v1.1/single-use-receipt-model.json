@@ -1,0 +1,16 @@
+{
+  "modelId": "single-use-receipt",
+  "modelVersion": "1.1.0",
+  "bounds": {
+    "maxDepth": 6,
+    "receiptCount": 1
+  },
+  "assumptions": [
+    "Ed25519 signature verification and SHA-256 payload_digest binding hold per spec/v1/decision-receipt-v1.md.",
+    "Consumed payload_digest persistence is durable across process restarts."
+  ],
+  "invariants": [
+    "INV-RECEIPT-SINGLE-USE",
+    "INV-EXPIRED-OR-REVOKED-NEVER-ACCEPTED"
+  ]
+}

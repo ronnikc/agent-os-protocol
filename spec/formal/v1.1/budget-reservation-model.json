@@ -1,0 +1,20 @@
+{
+  "modelId": "budget-reservation",
+  "modelVersion": "1.1.0",
+  "bounds": {
+    "workers": 2,
+    "capUnits": 4,
+    "unitReservation": 3,
+    "maxDepth": 8
+  },
+  "assumptions": [
+    "Reservation admission checks (reservedUnits + settledUnits + unitReservation <= capUnits) execute atomically under store transaction isolation.",
+    "Workers disconnecting after external side effects transition to unknown_outcome and keep reservations held until reconciliation."
+  ],
+  "invariants": [
+    "INV-NO-OVER-RESERVATION",
+    "INV-MUTUAL-EXCLUSION-LAST-DOLLAR",
+    "INV-NO-DOUBLE-SETTLE",
+    "INV-UNKNOWN-OUTCOME-BLOCKS-RETRY"
+  ]
+}

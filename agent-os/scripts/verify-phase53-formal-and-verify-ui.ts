@@ -206,9 +206,13 @@ async function main(): Promise<void> {
 
   // 1. Verify all 3 Policy Kernel formal models at v1.1.0 + cross-store trace replay
   const loadDesc = (name: string): FormalModelDescriptor => {
-    const raw = JSON.parse(readFileSync(join(ROOT, 'spec', 'formal', name), 'utf8')) as FormalModelDescriptor;
-    return { ...raw, modelVersion: '1.1.0' };
+    const raw = JSON.parse(readFileSync(join(ROOT, 'spec', 'formal', 'v1.1', name), 'utf8')) as FormalModelDescriptor;
+    assert.equal(raw.modelVersion, '1.1.0');
+    return raw;
   };
+  assert.throws(() => checkBudgetReservationModel({
+    ...loadDesc('budget-reservation-model.json'), assumptions: ['unconstrained'],
+  }), /Unsupported formal model/);
   const mReceipt = checkSingleUseReceiptModel(loadDesc('single-use-receipt-model.json'));
   const mAuth = checkAuthorityIntersectionModel(loadDesc('authority-intersection-model.json'));
   const mBudget = checkBudgetReservationModel(loadDesc('budget-reservation-model.json'));
@@ -365,6 +369,26 @@ async function main(): Promise<void> {
       assert.ok(validState.reproduction.includes('reproducible'), `${vp.name}: reproduction=${validState.reproduction}`);
       assert.equal(validState.outJson.executed_bundled_code, false);
       assert.equal(validState.outJson.made_network_calls, false);
+
+      const copy = await session.eval<{ recipient: string; field: string; hidden: boolean; overflow: number }>(`(async () => {
+        const get = name => document.getElementById('recipient' + name);
+        get('Export').open = true;
+        get('Scope').value = 'Org B';
+        get('Operator').value = 'org-a-operator';
+        get('Field').value = 'selected_files';
+        get('Reason').value = 'internal paths';
+        get('Prepare').click();
+        for (let i = 0; i < 100 && get('Download').hidden; i++) await new Promise(resolve => setTimeout(resolve, 25));
+        if (get('Download').hidden) throw new Error(get('Message').textContent || 'No recipient copy');
+        const result = { recipient: get('Message').textContent, field: get('Download').download,
+          overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth) };
+        get('Scope').dispatchEvent(new Event('input', { bubbles: true }));
+        return { ...result, hidden: get('Download').hidden };
+      })()`);
+      assert.match(copy.recipient, /[a-f0-9]{64}/);
+      assert.equal(copy.field, 'delivery-redacted.json');
+      assert.equal(copy.hidden, true);
+      assert.equal(copy.overflow, 0);
 
       // Click Delivery Record (withheld evidence) sample button -> Integrity stays verified while Coverage=incomplete_omissions!
       await session.eval(`document.getElementById('sampleDeliveryWithheldBtn').click()`);

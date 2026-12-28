@@ -76,6 +76,15 @@ export function negotiateSdkV2ResumeMode(req: SdkV2HandoffRequest): SdkV2ResumeM
  * Python, Go, and Rust identically across `spec/conformance/sdk-v2-handoff-result-v1.json`.
  */
 export function evaluateSdkV2Handoff(req: SdkV2HandoffRequest): SdkV2HandoffDecision {
+  const flags = ['projectLocalOnly', 'targetIsLocalOnly', 'targetSupportsNativeResume', 'targetSupportsContextRebuild',
+    'hasStructuredContextSummary', 'nativeVendorContinuityClaimed', 'confirmed', 'billingModeChanged', 'billingChangeApproved'] as const;
+  if (!req || flags.some(key => typeof req[key] !== 'boolean') ||
+      [req.sourceRuntimeId, req.targetRuntimeId, req.previewDigest, req.confirmedPreviewDigest].some(v => typeof v !== 'string') ||
+      (req.priorSessionId !== undefined && typeof req.priorSessionId !== 'string') ||
+      !Array.isArray(req.inheritedAuthorityKeys) || !Array.isArray(req.unconfirmedExternalActions)) {
+    return { allowed: false, code: 'INVALID_HANDOFF_REQUEST', negotiatedResumeMode: 'fresh_start',
+      reason: 'Handoff fields must have their declared JSON types.' };
+  }
   const negotiatedResumeMode = negotiateSdkV2ResumeMode(req);
   const src = String(req?.sourceRuntimeId ?? '').trim();
   const dst = String(req?.targetRuntimeId ?? '').trim();
