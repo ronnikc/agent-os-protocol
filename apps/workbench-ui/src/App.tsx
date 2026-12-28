@@ -115,6 +115,7 @@ import { HomeView, type SampleRunResult } from './views/HomeView';
 import { FirstLaunchWizard } from './views/FirstLaunchWizard';
 import { SettingsView } from './views/SettingsView';
 import { DeviceAndModelView } from './views/DeviceAndModelView';
+import { MachinesAndEnvironmentsView } from './views/MachinesAndEnvironmentsView';
 import { MyAgentsView } from './views/MyAgentsView';
 import { WorkView } from './views/WorkView';
 import { ProjectsWorkspaceView } from './views/ProjectsWorkspaceView';
@@ -1468,6 +1469,7 @@ function WorkbenchApp() {
                 <DeviceAndModelView
                   onModelModeChanged={(m) => void updatePreferences({ activeModelMode: m })}
                 />
+                <MachinesAndEnvironmentsView />
                 <SettingsView
                   preferences={preferences}
                   saving={savingPrefs}
