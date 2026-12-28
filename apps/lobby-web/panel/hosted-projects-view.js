@@ -247,6 +247,15 @@ export function renderProjectsWorkspace(m) {
           ` : ''}
           ${(board?.reviewLessons || []).map(l => `<p>${esc(l.title)} · ${esc(l.status)} · Expires ${esc(l.expiresAt)}</p>`).join('')}
         </div>
+        <div class="p39-card" data-phase51-hosted-machines>
+          <div class="p43-thread-badges">
+            ${pill('Machines & Environments · Unified View', 'p39-pill-info')}
+            ${pill('Direct LAN / WireGuard Mesh / Opt-In Hosted Relay')}
+            ${pill('local_only Offload Blocked (0 B)', 'p39-pill-ok')}
+            ${pill('Revoked Late Results: 409 WORK_UNIT_FENCED')}
+          </div>
+          <p class="p39-note">Hosted cloud runs stay distinct from paired Linux execution nodes and on-device <code>local_only</code> workspaces. Paired nodes require digest-pinned runner images (<code>@sha256:…</code>), reviewed diff digests, and zero mounted credentials or wallet keys.</p>
+        </div>
         <div class="p47-outbox-grid">${workerCards}</div>
       `;
     } else if (subView === 'children') {

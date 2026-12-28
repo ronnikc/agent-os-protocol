@@ -132,6 +132,7 @@ import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
+import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -282,7 +283,7 @@ import {
 } from '@agent-os/identity-derived';
 import { OBSERVATION_GUIDE, parseHandRaise } from './hosted/agent-observation.js';
 import { collectAgentOsSeed, buildManifest, AGENT_OS_MANIFEST_PATH } from './hosted/repo-initializer.js';
-import type { ProviderId } from '@agent-os-protocol/protocol-core';
+import type { PairedExecutionNodeRegistry, ProviderId } from '@agent-os-protocol/protocol-core';
 
 const DEFAULT_PORT = 4730;
 const WS_PATH = '/api/v1/agent-lobby/ws/agent';
@@ -865,6 +866,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const metricsRegistry = options.metricsRegistry ?? new AgentOsMetricsRegistry();
   const hostedEventHistoryEtagCache = new Map<string, PrEtagCacheEntry>();
   const hostedEventHistoryRateLimits = new Map<string, number[]>();
+  const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -6493,6 +6495,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const caps = await resolvePhase39Capabilities(requestedLobby);
       res.setHeader('cache-control', 'no-store');
       return json(caps, 200);
+    }
+
+    // Phase 51 / Sprint 51.0.3 — Hosted Unified Machines & Environments (6-role RBAC)
+    if (path.includes('/machines-environments')) {
+      if (
+        await handleHostedMachinesEnvironmentsRoutes({
+          path,
+          req,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          registriesByLobby: hostedMachinesRegistriesByLobby,
+        })
+      ) {
+        return;
+      }
     }
 
     // Phase 48 / Sprint 48.0.1 — Hosted Revision-Pinned Event History, Offline #827 Replay & Auth-Guarded PR Check

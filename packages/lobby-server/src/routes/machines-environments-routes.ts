@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 51 (Sprint 51.0.3 / P22) — Hosted Unified Machines & Environments Routes
+ * (`/api/v1/agent-lobby/lobbies/:lobbyId/machines-environments*`).
+ *
+ * Security invariants:
+ * - Enforces strict 6-role RBAC:
+ *   - Unauthenticated / non-member on private lobby -> 401/403.
+ *   - Viewer / Contributor / Guest -> redacted read-only summary (zero endpoints/keys, `canManageNodes: false`).
+ *   - Owner / Admin / Manager (`isManager === true`) -> full paired node list, challenge creation & revocation.
+ *   - Viewer / Contributor / Approver calling revoke or pairing mutations -> 403 FORBIDDEN.
+ */
+
+import type { IncomingMessage } from 'node:http';
+import {
+  PairedExecutionNodeRegistry,
+  PairedNodeError,
+  type LobbySession,
+  type PairedNodeTransport,
+} from '@agent-os-protocol/protocol-core';
+import type { LobbyStore } from '../store.js';
+import { resolveLiveLobbyActor } from './project-scope.js';
+
+export interface HostedMachinesEnvironmentsRouteContext {
+  path: string;
+  req: IncomingMessage;
+  store: LobbyStore;
+  scopedLobby: LobbySession | undefined;
+  isVerifiedPlatformAdminReq: boolean;
+  verifiedAdminIdentity: string | null;
+  sessionIdentity: (lobbyId: string) => string | null;
+  isLobbyManager: (store: LobbyStore, lobbyId: string, identity: string) => Promise<boolean>;
+  readBody: (req: IncomingMessage, maxBytes?: number) => Promise<Record<string, any>>;
+  json: (data: unknown, status?: number) => void;
+  registriesByLobby: Map<string, PairedExecutionNodeRegistry>;
+}
+
+function getLobbyRegistry(
+  map: Map<string, PairedExecutionNodeRegistry>,
+  lobbyId: string,
+): PairedExecutionNodeRegistry {
+  let reg = map.get(lobbyId);
+  if (!reg) {
+    reg = new PairedExecutionNodeRegistry({ stateFile: null });
+    map.set(lobbyId, reg);
+  }
+  return reg;
+}
+
+export async function handleHostedMachinesEnvironmentsRoutes(
+  ctx: HostedMachinesEnvironmentsRouteContext,
+): Promise<boolean> {
+  const match = ctx.path.match(
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/machines-environments(?:\/(pair-challenge|pair-complete|nodes)(?:\/([^/]+)(?:\/(revoke))?)?)?$/,
+  );
+  if (!match) return false;
+
+  const lobbyId = decodeURIComponent(match[1]!);
+  const sub = match[2];
+  const nodeId = match[3] ? decodeURIComponent(match[3]) : undefined;
+  const action = match[4];
+
+  const lobby = ctx.scopedLobby?.lobby_id === lobbyId ? ctx.scopedLobby : await ctx.store.getLobby(lobbyId);
+  if (!lobby) {
+    ctx.json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
+    return true;
+  }
+
+  const actor = await resolveLiveLobbyActor(
+    {
+      store: ctx.store,
+      scopedLobby: lobby,
+      isVerifiedPlatformAdminReq: ctx.isVerifiedPlatformAdminReq,
+      verifiedAdminIdentity: ctx.verifiedAdminIdentity,
+      sessionIdentity: ctx.sessionIdentity,
+      isLobbyManager: ctx.isLobbyManager,
+    },
+    lobby,
+  );
+
+  const isPublicLobby = lobby.visibility === 'public';
+  if (!actor.identity && !isPublicLobby) {
+    ctx.json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required to inspect Machines & Environments.' }, 401);
+    return true;
+  }
+  if (!actor.isMember && !actor.isManager && !isPublicLobby) {
+    ctx.json({ ok: false, code: 'FORBIDDEN', error: 'Lobby membership required.' }, 403);
+    return true;
+  }
+
+  const registry = getLobbyRegistry(ctx.registriesByLobby, lobbyId);
+
+  // GET /machines-environments
+  if (!sub && ctx.req.method === 'GET') {
+    const canManageNodes = Boolean(actor.isManager);
+    const nodes = registry.listNodes().map((n) =>
+      canManageNodes
+        ? n
+        : {
+            nodeId: n.nodeId,
+            displayName: n.displayName,
+            platform: n.platform,
+            transport: n.transport,
+            status: n.status,
+            heartbeatFreshness: n.heartbeatFreshness,
+            heartbeatProvesConnectivityOnly: true,
+            credentialsMounted: false,
+            walletAccess: false,
+            redacted: true,
+          },
+    );
+    ctx.json(
+      {
+        ok: true,
+        lobbyId,
+        executionBoundary: 'hosted_cloud_distinct_from_local_only',
+        canManageNodes,
+        supportedTransports: ['direct_lan', 'wireguard_mesh', 'hosted_relay'],
+        pairedNodes: nodes,
+        recentAttempts: canManageNodes ? registry.listAttempts().slice(-20).reverse() : [],
+        guardrails: {
+          localOnlyCannotOffload: true,
+          pinnedRunnerImagesRequired: true,
+          longLivedCredentialsForbidden: true,
+          fencedCode: 'WORK_UNIT_FENCED',
+        },
+      },
+      200,
+    );
+    return true;
+  }
+
+  // All mutations strictly require Owner / Admin / Manager (`actor.isManager === true`)
+  if (!actor.identity) {
+    ctx.json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required.' }, 401);
+    return true;
+  }
+  if (!actor.isManager) {
+    ctx.json(
+      { ok: false, code: 'FORBIDDEN', error: 'Only Lobby Owners/Admins/Managers can pair or revoke execution nodes.' },
+      403,
+    );
+    return true;
+  }
+
+  try {
+    if (sub === 'pair-challenge' && ctx.req.method === 'POST') {
+      const body = await ctx.readBody(ctx.req);
+      const challenge = registry.createPairingChallenge({
+        authenticatedOwnerId: actor.identity,
+        transport: String(body?.transport ?? 'wireguard_mesh') as PairedNodeTransport,
+        displayNameHint: typeof body?.displayNameHint === 'string' ? body.displayNameHint : undefined,
+      });
+      ctx.json({ ok: true, challenge }, 201);
+      return true;
+    }
+
+    if (sub === 'pair-complete' && ctx.req.method === 'POST') {
+      const body = await ctx.readBody(ctx.req);
+      const node = registry.completePairingChallenge({
+        challengeId: String(body?.challengeId ?? ''),
+        authenticatedOwnerId: actor.identity,
+        nodeId: String(body?.nodeId ?? ''),
+        displayName: String(body?.displayName ?? ''),
+        platform: (body?.platform === 'linux' ? 'linux' : String(body?.platform ?? '')) as 'linux',
+        endpoint: String(body?.endpoint ?? ''),
+        publicKeyPem: String(body?.publicKeyPem ?? ''),
+        pinnedRunnerImages: Array.isArray(body?.pinnedRunnerImages) ? body.pinnedRunnerImages.map(String) : [],
+        resourceCeilings: body?.resourceCeilings,
+        signatureBase64: String(body?.signatureBase64 ?? ''),
+      });
+      ctx.json({ ok: true, node }, 201);
+      return true;
+    }
+
+    if (sub === 'nodes' && nodeId && action === 'revoke' && ctx.req.method === 'POST') {
+      const body = await ctx.readBody(ctx.req);
+      const result = registry.revokeNode({
+        nodeId,
+        authenticatedRevokerId: actor.identity,
+        reason: typeof body?.reason === 'string' ? body.reason : 'hosted_manager_revoked',
+      });
+      ctx.json({ ok: true, ...result }, 200);
+      return true;
+    }
+  } catch (err) {
+    if (err instanceof PairedNodeError) {
+      ctx.json({ ok: false, code: err.code, error: err.message, ...(err.details ? { details: err.details } : {}) }, err.status);
+      return true;
+    }
+    ctx.json({ ok: false, code: 'MACHINES_ENV_ERROR', error: err instanceof Error ? err.message : String(err) }, 500);
+    return true;
+  }
+
+  return false;
+}

@@ -111,6 +111,7 @@ import { paused as desktopPaused } from './desktop-execution.js';
 import { resolveProjectEditor } from './project-editor-profile.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
+import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -852,6 +853,25 @@ export async function handleWorkbenchRoutes(
 
     sendJson(res, { ok: true, summary, tray: formatTrayDecisionPayload(summary) }, 200, req);
     return true;
+  }
+
+  // ── Phase 51 / Sprint 51.0.3 — Unified Machines & Environments (`/api/workbench/machines-environments*`) ──
+  if (path === '/api/workbench/machines-environments' || path.startsWith('/api/workbench/machines-environments/')) {
+    const machinesStateDir = deps.mcpGatewayStateDir ?? deps.projectDraftRuntime?.stateDir;
+    if (machinesStateDir) {
+      if (
+        await handleDesktopMachinesEnvironmentsRoutes(ctx, {
+          stateDir: machinesStateDir,
+          getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+          projectStore: deps.projectStore,
+          operator: deps.operator,
+          getOperatorIdentity: deps.getOperatorIdentity,
+          onEvent: deps.onEvent,
+        })
+      ) {
+        return true;
+      }
+    }
   }
 
   // ── Phase 48 / Sprint 48.0.1 — Desktop Event History, Offline #827 Replay & Public PR Check ──
