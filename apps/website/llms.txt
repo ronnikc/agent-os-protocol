@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v7.1.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v7.2.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals, Canonical Catalog & Launchers
@@ -13,7 +13,7 @@
 - Desktop App Downloads (Windows, macOS, Linux + Verified SHA-256 Checksums): https://agent-os-protocol.com/download/
 - Searchable Resources, SDKs & Public Directory: https://agent-os-protocol.com/resources/
 - Trust, Concordium & 9-Dimension Proof Ledger: https://agent-os-protocol.com/trust/
-- v7.1.0 Proof Pack (Offline PR #827 Replay, Delivery Record v1 Sample, Projects Witness, Redacted Forge Manifest, Measured Budgets & Honest Boundaries): https://agent-os-protocol.com/proof-pack/
+- v7.2.0 Proof Pack (Quota Recovery & Cross-Provider Handoffs, Offline PR #827 Replay, Delivery Record v1 Sample, Projects Witness, Redacted Forge Manifest, Measured Budgets & Honest Boundaries): https://agent-os-protocol.com/proof-pack/
 - Concordium Mainnet Age-Range Proof Pilot (Read-Only, Zero PII, 0 CCD): https://agent-os-protocol.com/mainnet-proof/
 - Agent Wallet Isolation Architecture Guide (Owner / Payer / Sponsor / Buyer): https://agent-os-protocol.com/wallet/
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
@@ -45,7 +45,7 @@
 - `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
 ## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
-### npm (`@agent-os-protocol/*` @ `7.1.0`)
+### npm (`@agent-os-protocol/*` @ `7.2.0`)
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)
@@ -66,6 +66,8 @@
 ## Core CLI Commands (`agent-os`)
 - `agent-os quickstart` — 30-second guided governance, policy & receipt quickstart
 - `agent-os status [--json]` — Inspect the canonical Unified Decision Surface (pending decisions, stalled runs, reconciliation flags, spend/quota freshness) matching Desktop Home, Hosted Panel, and Tauri System Tray
+- `agent-os consult --render` — Dry-run preview a bounded single-hop second-opinion consultation (secret-redacted payload, destination, cost cap, non-recursive, `local_only` guard, `advisory_only` isolation from Project facts & Forge)
+- `agent-os migrate --sync-preview|--sync-apply|--sync-rollback` — Reversible, idempotent AOS-managed `AGENTS.md` & repo skill sync preserving handwritten bytes with out-of-checkout backups and intervening-edit rollback protection
 - `agent-os init [--framework]` — Initialize workspace governance config and framework guardrails
 - `agent-os run "<task>"` — Governed single-command agent run
 - `agent-os watch` — Live kill-switch and behavioral circuit-breaker telemetry watch
@@ -100,3 +102,4 @@
 8. `agent-os roster audit` enforces 142 non-overlapping agents × 142 skills × 31 presets with zero catalog drift.
 9. Autonomous agent spending defaults strictly to `browse_only` (Spending Off, zero hardcoded paid defaults/presets), enforces dedicated owner-controlled payers distinct from the owner account and its 29-byte Concordium aliases, and accepts owner approvals strictly out-of-band (never via model tool calls, chat, or voice).
 10. Revision-pinned event history binds every CI check, review, and deploy record to its exact `commit_sha` / `tree_sha256`; AOS test verification (`aos_verified`) stays separated from `worker_reported` claims; trimming hunks invalidates prior passes (`409 SELECTION_RETEST_REQUIRED`); Draft PR publication never confers merge authority (`readiness != merge authority`); and production deploys fail closed against out-of-band pinned `SSH_KNOWN_HOSTS`.
+11. Cross-provider worker handoffs inherit zero ambient authority (0 prior tokens, wallet grants, hidden reasoning, or unspent permissions), block cloud export on `local_only` Projects (`403 LOCAL_ONLY_CLOUD_EXPORT_BLOCKED`), and fence stale workers (`409 WORK_UNIT_FENCED`); second-opinion consultations are strictly single-hop (`409 CONSULT_RECURSION_FORBIDDEN`) and excluded from verified `project:<id>` facts and Forge training (`advisory_consult_excluded`); and signed plugin bundles prove provenance only while keeping executable hooks blocked (`403 PLUGIN_HOOKS_APPROVAL_REQUIRED`) until separately approved.

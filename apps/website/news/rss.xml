@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Sun, 27 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Mon, 28 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v7.2.0: Quota-Reset Recovery, Previewed Cross-Provider Handoffs, Tool Hygiene, Bounded Consult &amp; Signed Plugins</title>
+      <link>https://agent-os-protocol.com/news/v7.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.2.0.html</guid>
+      <pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.2.0 ships Phase 49 (&quot;Change Workers &amp; Survive Quota Resets&quot;): named stateful sessions with honest resume capability negotiation (native_resume vs rebuilt_context vs fresh_start) and nested-redacted NDJSON events, 3-choice quota recovery and explicit previewed in-thread cross-provider handoffs (zero inherited credentials/grants/CoT), task-scoped dynamic tool-manifest hygiene locking all 6 governance gates, bounded single-hop second-opinion consultation (agent-os consult --render), reversible idempotent AOS-managed AGENTS.md/skill sync, and signed plugin install preview keeping executable hooks disabled until separately approved. Real multi-agent work stalls when a subscription hits a quota cap or rate limit mid-patch — forcing engineers to copy-paste chats, lose review context, or accidentally leak private code to cloud providers. v7.2.0 makes mid-task worker handoffs explicit, previewed, fenced against stale workers, and strictly bounded by zero ambient authority inheritance.</description>
+      <category>v7.2.0</category>
+      <category>Minor Release</category>
+      <category>Phase 49</category>
+      <category>Quota Recovery</category>
+      <category>Cross-Provider Handoff</category>
+      <category>Tool Hygiene</category>
+      <category>Bounded Consult</category>
+      <category>Signed Plugins</category>
+    </item>
     <item>
       <title>Agent OS Protocol v7.1.0: Revision-Pinned History, Isolated Worktree Editing, Delivery Record v1 &amp; Unified Decision Surface</title>
       <link>https://agent-os-protocol.com/news/v7.1.0.html</link>

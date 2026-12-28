@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.2.0',
+    slug: 'v7.2.0',
+    date: '2026-12-28',
+    phase: 'Phase 49 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.2.0: Quota-Reset Recovery, Previewed Cross-Provider Handoffs, Tool Hygiene, Bounded Consult & Signed Plugins',
+    summary:
+      'v7.2.0 ships Phase 49 ("Change Workers & Survive Quota Resets"): named stateful sessions with honest resume capability negotiation (native_resume vs rebuilt_context vs fresh_start) and nested-redacted NDJSON events, 3-choice quota recovery and explicit previewed in-thread cross-provider handoffs (zero inherited credentials/grants/CoT), task-scoped dynamic tool-manifest hygiene locking all 6 governance gates, bounded single-hop second-opinion consultation (agent-os consult --render), reversible idempotent AOS-managed AGENTS.md/skill sync, and signed plugin install preview keeping executable hooks disabled until separately approved.',
+    whyItMatters:
+      'Real multi-agent work stalls when a subscription hits a quota cap or rate limit mid-patch — forcing engineers to copy-paste chats, lose review context, or accidentally leak private code to cloud providers. v7.2.0 makes mid-task worker handoffs explicit, previewed, fenced against stale workers, and strictly bounded by zero ambient authority inheritance.',
+    highlights: [
+      {
+        title: 'Named Stateful Sessions, Quota-Reset 3-Choice Recovery & Previewed Handoffs (#844, #847)',
+        body: 'Negotiates and labels native_resume vs rebuilt_context vs fresh_start honestly without fabricating vendor session continuity, emits nested-redacted agent-os/session-event/v1 NDJSON events, and surfaces Wait for reset, Continue locally, or Review another provider with unavailable missing reset windows and an external reconciliation gate. Handoffs bind original worker, revision, attempt, editor profile, brief, and redacted excerpts — transferring zero prior env tokens, wallet grants, hidden reasoning, or unspent permissions while fencing stale workers (409 WORK_UNIT_FENCED) and proving quota-interrupted repair under Linux bubblewrap and Windows AppContainer confinement.',
+      },
+      {
+        title: 'Task-Scoped Dynamic Tool-Manifest Hygiene (#845, #847)',
+        body: 'Injects only relevant active AOS and MCP tools per turn across multi-provider runtimes while keeping all 6 core governance gates (DecisionReceipt, DelegationChain, InboundPromptFirewall, PayeeVerificationGate, PayOnceIdempotencyLedger, TaskVerifierContract) permanently non-removable (403 GOVERNANCE_GATE_NON_REMOVABLE) and emitting structured recovery hints without bypassing execution policy.',
+      },
+      {
+        title: 'Bounded Single-Hop Second-Opinion Consultation — agent-os consult --render (#845, #847)',
+        body: 'Requires a mandatory dry-run --render preview disclosing exact redacted payload, destination, outbound byte count, cost cap (402 CONSULT_COST_CAP_EXCEEDED), and SHA-256 previewDigest. Enforces single-hop non-recursion (409 CONSULT_RECURSION_FORBIDDEN), blocks cloud consultation on local_only Projects (403 LOCAL_ONLY_CLOUD_EXPORT_BLOCKED), preserves original attempts untouched on denial, firewalls advice, and permanently excludes advisory outputs from verified project:<id> facts and Forge training datasets (advisory_consult_excluded).',
+      },
+      {
+        title: 'Reversible Idempotent AOS-Managed AGENTS.md & Repo Skill Sync (#846, #847)',
+        body: 'Previews instruction precedence and conflicts across AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, and copilot-instructions.md, writes strictly inside bounded AOS managed markers (preserving handwritten bytes and CRLF/UTF-8 round trips), stores private backups outside checkouts (~/.agent-os-sync/), validates directory ancestors against symlink escape, and refuses rollback on intervening edits (409 SYNC_ROLLBACK_INTERVENING_EDIT).',
+      },
+      {
+        title: 'Signed Plugin Install Preview & Disabled-by-Default Hooks (#846, #847)',
+        body: 'Verifies offline Ed25519/ES256 signatures against operator-configured publisher pins (AGENT_OS_PLUGIN_PUBLISHER_PINS), diffs requested permissions against workspace policy, displays exact hook commands, and enforces that valid signatures prove provenance only — keeping executable hooks blocked (403 PLUGIN_HOOKS_APPROVAL_REQUIRED) until separately approved post-install. Verified across Desktop Workbench and Hosted Panel at 390px and 1440px via headless Chrome CDP (0 CSP/console errors, 0 overflow).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Operator configuration & deferred hardware checks',
+        text: 'Automated Phase 49 CI verification passes 8/8 checks across Linux, Windows, macOS port check, Projects Chromium, and all 4 security audits (including Linux bubblewrap and Windows AppContainer quota-interrupted repair). Live authenticated providers, deployed probes, and deferred physical laptop checks (O1–O8) remain honestly recorded as Pending in docs/phase-49/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase49 && npm run verify-phase48 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.2.0', 'Minor Release', 'Phase 49', 'Quota Recovery', 'Cross-Provider Handoff', 'Tool Hygiene', 'Bounded Consult', 'Signed Plugins'],
+  },
+  {
     version: '7.1.0',
     slug: 'v7.1.0',
     date: '2026-12-27',

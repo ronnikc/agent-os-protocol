@@ -51,7 +51,7 @@ function main(): void {
   const fakeToken = 'Bearer ' + 'abc123def456ghi789';
   const sarifDirect = toSarifLog({
     toolName: 'agent-os-test',
-    toolVersion: '7.1.0',
+    toolVersion: '7.2.0',
     findings: [
       {
         ruleId: 'CCD-SC-002',
@@ -232,7 +232,7 @@ fn admin_withdraw(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult
     );
 
     // The generated server really answers MCP over stdio
-    const server = defaultConnectServer('http://127.1.0.1:9');
+    const server = defaultConnectServer('http://127.0.0.1:9');
     const probe = spawnSync(server.command, server.args, {
       input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`,
       encoding: 'utf8',
