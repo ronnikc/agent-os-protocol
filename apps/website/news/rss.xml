@@ -8,6 +8,22 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 28 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons &amp; Formal Policy Kernel</title>
+      <link>https://agent-os-protocol.com/news/v7.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.3.0.html</guid>
+      <pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.3.0 ships Phase 50 (&quot;Delegate One GitHub Queue Safely&quot;): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree execution stopping strictly at human-approved Draft PRs, a pinned short-lived OIDC GitHub Action separating job identity from write grants, code-first browser-assert verification with CDP same-origin blocking and redacted PNG evidence, defensive CI/SARIF 2.1.0 security assurance honoring SECURITY.md and expiring digest-pinned AGENT_OS_ASSURANCE_GRANT, human-reviewed executable review lessons with script SHA-256 pinning, and mechanized formal policy-kernel models verified exhaustively against live stores. Connecting coding agents directly to GitHub issues and CI fails catastrophically when bots run untrusted checkout code, inherit write tokens on forks, claim UI fixes without reproducing them, or dump unbounded review rules into prompts. v7.3.0 confines queue automation to observation-by-default, at most one active issue in an isolated worktree, pinned short-lived OIDC identity, verifiable failing-to-passing browser proofs, and machine-checked policy invariants.</description>
+      <category>v7.3.0</category>
+      <category>Minor Release</category>
+      <category>Phase 50</category>
+      <category>GitHub Queue</category>
+      <category>OIDC Action</category>
+      <category>browser-assert</category>
+      <category>SARIF Assurance</category>
+      <category>Review Lessons</category>
+      <category>Formal Policy Kernel</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v7.2.0: Quota-Reset Recovery, Previewed Cross-Provider Handoffs, Tool Hygiene, Bounded Consult &amp; Signed Plugins</title>
       <link>https://agent-os-protocol.com/news/v7.2.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.2.0.html</guid>

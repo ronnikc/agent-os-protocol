@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.3.0',
+    slug: 'v7.3.0',
+    date: '2026-12-28',
+    phase: 'Phase 50 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.3.0: Safe GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Review Lessons & Formal Policy Kernel',
+    summary:
+      'v7.3.0 ships Phase 50 ("Delegate One GitHub Queue Safely"): operator-owned single-repo GitHub queue observation and bounded single-issue isolated worktree execution stopping strictly at human-approved Draft PRs, a pinned short-lived OIDC GitHub Action separating job identity from write grants, code-first browser-assert verification with CDP same-origin blocking and redacted PNG evidence, defensive CI/SARIF 2.1.0 security assurance honoring SECURITY.md and expiring digest-pinned AGENT_OS_ASSURANCE_GRANT, human-reviewed executable review lessons with script SHA-256 pinning, and mechanized formal policy-kernel models verified exhaustively against live stores.',
+    whyItMatters:
+      'Connecting coding agents directly to GitHub issues and CI fails catastrophically when bots run untrusted checkout code, inherit write tokens on forks, claim UI fixes without reproducing them, or dump unbounded review rules into prompts. v7.3.0 confines queue automation to observation-by-default, at most one active issue in an isolated worktree, pinned short-lived OIDC identity, verifiable failing-to-passing browser proofs, and machine-checked policy invariants.',
+    highlights: [
+      {
+        title: 'Single-Repo GitHub Queue Observation & Bounded Single-Issue Execution (#851, #856)',
+        body: 'Configures one repository outside the checkout via AGENT_OS_GITHUB_QUEUE in read-only observation mode by default. Opting into single_issue_execution enforces <= 1 active issue with durable out-of-checkout stateDir, re-reads issue/PR revisions before admission, editing, and draft publication, blocks stale or failed Windows/Linux checks, and stops strictly at human-approved Draft PRs — verified end-to-end under Linux bubblewrap and Windows AppContainer confinement (docs/phase-50/operator-setup.md).',
+      },
+      {
+        title: 'Pinned Short-Lived OIDC GitHub Action — actions/agent-os-action (#851, #856)',
+        body: 'Runs bin/agent-os.mjs github-action strictly from $ACTION_PATH (never untrusted target checkouts; clears NODE_OPTIONS/NODE_PATH), enforces pull_request same-repo fork read-only posture (read_only_no_secrets), verifies live PR head/origin, separates OIDC job identity from write grants (OIDC_IDENTITY_NOT_WRITE_GRANT), and reconciles one status marker comment across paginated trusted-author comments.',
+      },
+      {
+        title: 'Code-First browser-assert Verification with CDP Same-Origin Guard (#852, #856)',
+        body: 'Runs failing-before to passing-after browser checks inside fresh disposable Chromium profiles (refusing caller-supplied profileDir), intercepts subresources and redirects via CDP Fetch.enable to block cross-origin leaks before navigation, evaluates assertions in isolated DOM context, requires data-aos-redact secret redaction + PNG SHA-256 evidence, and binds before/after runs to the exact same spec hash.',
+      },
+      {
+        title: 'Defensive CI & SARIF 2.1.0 Assurance — agent-os scan --assurance-intake (#852, #856)',
+        body: 'Honors SECURITY.md fail-closed (refusing missing or opted-out policies), routes findings via CODEOWNERS, blocks offensive probing permanently (OFFENSIVE_ACTION_FORBIDDEN), requires expiring digest-pinned operator env AGENT_OS_ASSURANCE_GRANT (no caller CLI approval switch), and closes findings only on independent aos_verified regression passes against the current worktree.',
+      },
+      {
+        title: 'Human-Reviewed Executable Review Lessons & Mechanized Formal Policy Kernel (#853, #856)',
+        body: 'Binds review-lesson proposers and approvers strictly to authenticated operator identities (SELF_APPROVAL_FORBIDDEN), pins Node regression scripts with script_sha256, prunes expired/redundant lessons, and avoids permanent prompt bloat. Publishes spec/formal/policy-kernel-v1.md with 3 bounded FSMs replayed exhaustively across all 13,824 authority-intersection states and real SQLite/Project receipt & budget verifiers (0 counterexamples), paired with responsive Desktop & Hosted Steward UI verified at 390px and 1440px via headless Chrome CDP.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Operator setup & deferred hardware checks',
+        text: 'Automated Phase 50 CI verification passes 40/40 checks across PRs #850–#853 and Astra remediation #856 (Linux bubblewrap, Windows AppContainer, macOS port check, Projects Chromium, Rust Ubuntu/Windows, and all 4 security audits). Opt-in live providers, post-tag deployed probes, and deferred physical laptop checks (O1–O8) remain honestly recorded as Pending in docs/phase-50/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase50 && npm run verify-phase48-review-and-publish && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.3.0', 'Minor Release', 'Phase 50', 'GitHub Queue', 'OIDC Action', 'browser-assert', 'SARIF Assurance', 'Review Lessons', 'Formal Policy Kernel'],
+  },
+  {
     version: '7.2.0',
     slug: 'v7.2.0',
     date: '2026-12-28',
