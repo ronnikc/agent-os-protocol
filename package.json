@@ -192,6 +192,7 @@
     "verify-phase51-index-and-experiment": "tsx agent-os/scripts/verify-phase51-index-and-experiment.ts",
     "verify-phase51-machines-ui": "tsx agent-os/scripts/verify-phase51-machines-ui.ts",
     "verify-phase51": "npm run verify-phase51-paired-node-offload && npm run verify-phase51-index-and-experiment && npm run verify-phase51-machines-ui",
+    "verify-phase52-partitions-abstention": "tsx agent-os/scripts/verify-phase52-partitions-abstention.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
