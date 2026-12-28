@@ -28,3 +28,4 @@ export * from './learning-scheduler.js';
 export * from './hardware-matrix.js';
 export * from './grpo-gym-runner.js';
 export * from './project-dataset-compiler.js';
+export * from './data-partitions-and-abstention.js';
