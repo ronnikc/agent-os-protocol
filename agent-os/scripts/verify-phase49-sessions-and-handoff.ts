@@ -22,7 +22,7 @@
  *     unconfirmed handoff blocked (`400`), and revoked handoff refuses execution (`409`).
  *  5. [CI-FIXTURE] Desktop HTTP routes (`/api/workbench/projects/:id/outbox/:opId/recovery|handoff-preview|handoff-commit|handoff-revoke`)
  *     + Hosted HTTP routes (`/api/v1/agent-lobby/lobbies/:lobbyId/projects/:id/outbox/:opId/recovery|handoff-preview`)
- *     enforcing operator pairing and 6-role RBAC (Guest / non-member refused `403`).
+ *     enforcing operator pairing and 6-role RBAC (Viewer / non-member refused `403`).
  */
 
 import assert from 'node:assert/strict';
@@ -80,25 +80,25 @@ function makeFakeAdapter(
   let lastPrompt = '';
   return {
     id,
-    displayName: `Fake ${id}`,
+    label: `Fake ${id}`,
+    supportsInteractiveMode: false,
+    supportsHeadlessMode: true,
     supportsSessionResume,
     async detect() {
-      return { runtimeId: id, installed: true, version: '1.0.0-test' };
+      return { installed: true, version: '1.0.0-test' };
     },
     async startAgent(cfg: StartAgentConfig): Promise<AgentProcessHandle> {
       onStart?.(cfg);
       return {
-        pid: Math.floor(Math.random() * 10000) + 1000,
-        runtimeId: id,
-        startedAt: new Date().toISOString(),
-        sessionId: cfg.resumeSessionId || `sid_${id}_001`,
+        runtime: id,
+        id: cfg.resumeSessionId || `sid_${id}_001`,
       };
     },
     async sendInput(_h, msg) {
       lastPrompt = msg.content;
     },
     async *readOutput(h): AsyncGenerator<RuntimeEvent> {
-      yield { type: 'status', data: { session_id: h.sessionId, usage: { inputTokens: 42, outputTokens: 18, costUSD: 0.001 } } };
+      yield { type: 'status', data: { session_id: h.id, usage: { inputTokens: 42, outputTokens: 18, costUSD: 0.001 } } };
       const out = onTurn ? onTurn(lastPrompt) : `Handled by ${id}: ${lastPrompt.slice(0, 60)}`;
       yield { type: 'output', content: out };
     },
@@ -163,7 +163,7 @@ async function main() {
           return 'Completed fix on codex-cli';
         },
       );
-      const ollamaAdapter = makeFakeAdapter('ollama' as RuntimeId, false);
+      const ollamaAdapter = makeFakeAdapter('api', false);
 
       const host = new MultiplexedAgentHost({
         stateFile: join(scratch, 'sessions.json'),
@@ -358,7 +358,7 @@ async function main() {
         supportsToolCalling: true,
         supportsIsolatedWorktree: true,
         isLocalOnly: false,
-        billingMode: 'subscription_cli',
+        billingMode: 'included_plan',
       };
       const cloudTarget: SessionCapabilityDeclaration = {
         runtimeId: 'codex-cli',
@@ -545,7 +545,7 @@ async function main() {
           method: req.method || 'GET',
           path: url.pathname,
           url,
-          sendJson: (r, d, s = 200) => sendJson(r, d, s),
+          sendJson: (r: ServerResponse, d: unknown, s = 200) => sendJson(r, d, s),
           parseBody: () => parseBody(req),
         } as unknown as PanelRouteContext;
         const handled = await handleDesktopProjectRoutes(ctx, {
@@ -708,11 +708,11 @@ async function main() {
     });
 
     // ── Case 5: Hosted Project Recovery & Handoff Preview Enforce 6-Role RBAC & local_only ──
-    await check('5. Hosted Project recovery & handoff-preview routes enforce 6-role RBAC (Guest denied 403) and local_only refusal', async () => {
+    await check('5. Hosted Project recovery & handoff-preview routes enforce 6-role RBAC (Viewer denied 403) and local_only refusal', async () => {
       const dbPath = join(scratch, 'hosted-p49.sqlite');
       const store = new SqliteLobbyStore(dbPath);
       const ownerDid = 'did:ccd:testnet:4OwnerP49111111111111111111111111111111111111';
-      const guestDid = 'did:ccd:testnet:4GuestP49111111111111111111111111111111111111';
+      const viewerDid = 'did:ccd:testnet:4ViewerP49111111111111111111111111111111111111';
       const lobbyId = 'lobby-p49';
       const nowIso = new Date().toISOString();
       await store.createLobby({
@@ -735,10 +735,10 @@ async function main() {
         status: 'active',
       });
       await store.addMember({
-        id: 'mem_guest_p49',
+        id: 'mem_viewer_p49',
         lobby_id: lobbyId,
-        identity_ref: guestDid,
-        role: 'guest',
+        identity_ref: viewerDid,
+        role: 'viewer',
         status: 'active',
       });
       for (const agentId of ['backend', 'frontend', 'security']) {
@@ -759,7 +759,7 @@ async function main() {
       try {
         const base = `http://127.0.0.1:${hosted.port}`;
         const ownerToken = issueSessionToken(ownerDid, lobbyId);
-        const guestToken = issueSessionToken(guestDid, lobbyId);
+        const viewerToken = issueSessionToken(viewerDid, lobbyId);
 
         // Create private local_only-capable project & dispatch a docs_text outbox unit
         const createRes = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects`, {
@@ -801,18 +801,18 @@ async function main() {
         const dispJson = (await dispRes.json()) as { outbox: { operation_id: string } };
         const opId = dispJson.outbox.operation_id;
 
-        // Guest denied 403 on recovery & handoff-preview
-        const guestRec = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/recovery`, {
-          headers: { authorization: `Bearer ${guestToken}` },
+        // Viewer denied 403 on recovery & handoff-preview
+        const viewerRec = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/recovery`, {
+          headers: { authorization: `Bearer ${viewerToken}` },
         });
-        assert.equal(guestRec.status, 403, 'Guest must be denied Hosted outbox recovery');
+        assert.equal(viewerRec.status, 403, 'Viewer must be denied Hosted outbox recovery');
 
-        const guestPrev = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/handoff-preview`, {
+        const viewerPrev = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/handoff-preview`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${viewerToken}` },
           body: JSON.stringify({ target_agent_id: 'frontend', target: { runtimeId: 'codex-cli', isLocalOnly: true, billingMode: 'free_local' } }),
         });
-        assert.equal(guestPrev.status, 403, 'Guest must be denied Hosted handoff preview');
+        assert.equal(viewerPrev.status, 403, 'Viewer must be denied Hosted handoff preview');
 
         // Owner sees honest recovery state with cloud target blocked for local_only
         const ownerRec = await fetch(`${base}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${projectId}/outbox/${opId}/recovery`, {

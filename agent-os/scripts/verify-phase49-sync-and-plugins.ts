@@ -21,7 +21,7 @@
  *       blocked workspace permissions fail (`PLUGIN_POLICY_BLOCKED`)
  *     - Separate explicit hook approval (`approvePluginHooksSeparately`) unlocks ONLY approved hook IDs
  *  3. [CI-FIXTURE] Desktop & Hosted HTTP Routes for managed sync & signed plugin preview/install/hook approval
- *     behind paired-operator auth and 6-role RBAC (Guest denied `403`).
+ *     behind paired-operator auth and 6-role RBAC (Viewer denied `403`).
  *  4. [CANDIDATE-BROWSER] Real headless Chromium CDP at BOTH `390px` AND `1440px` against live
  *     `agent-os-panel-server.ts` with a seeded Project + outbox work unit:
  *     - Verifies `WorkerHandoffRecoveryPane`, `SecondOpinionConsultPane`, and `PluginInstallPreviewPane`
@@ -465,7 +465,7 @@ async function main() {
           method: req.method || 'GET',
           path: url.pathname,
           url,
-          sendJson: (r, d, s = 200) => sendJson(r, d, s),
+          sendJson: (r: ServerResponse, d: unknown, s = 200) => sendJson(r, d, s),
           parseBody: () => parseBody(req),
         } as unknown as PanelRouteContext;
         const handled = await handleDesktopProjectRoutes(ctx, {
@@ -489,7 +489,7 @@ async function main() {
       // Hosted Lobby setup
       const hostedStore = new SqliteLobbyStore(join(scratch, 'hosted-s3.sqlite'));
       const ownerDid = 'did:ccd:testnet:4OwnerP49S3111111111111111111111111111111111';
-      const guestDid = 'did:ccd:testnet:4GuestP49S3111111111111111111111111111111111';
+      const viewerDid = 'did:ccd:testnet:4ViewerP49S3111111111111111111111111111111111';
       const lobbyId = 'lobby-p49-s3';
       const nowIso = new Date().toISOString();
       await hostedStore.createLobby({
@@ -505,11 +505,11 @@ async function main() {
         visibility: 'private',
       });
       await hostedStore.addMember({ id: 'm1', lobby_id: lobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
-      await hostedStore.addMember({ id: 'm2', lobby_id: lobbyId, identity_ref: guestDid, role: 'guest', status: 'active' });
+      await hostedStore.addMember({ id: 'm2', lobby_id: lobbyId, identity_ref: viewerDid, role: 'viewer', status: 'active' });
       const hosted = await startLobbyServer({ port: 0, store: hostedStore });
       const hBase = `http://127.0.0.1:${hosted.port}`;
       const ownerToken = issueSessionToken(ownerDid, lobbyId);
-      const guestToken = issueSessionToken(guestDid, lobbyId);
+      const viewerToken = issueSessionToken(viewerDid, lobbyId);
 
       const { privateKey, publicKey } = generateKeyPairSync('ed25519');
       const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -608,7 +608,7 @@ async function main() {
         assert.equal(appHook.status, 200);
         assert.equal(((await appHook.json()) as { plugin: { hooks: Array<{ enabled: boolean }> } }).plugin.hooks[0]!.enabled, true);
 
-        // Hosted plugin-preview enforces 6-role RBAC (Guest denied 403, Owner succeeds 200)
+        // Hosted plugin-preview enforces 6-role RBAC (Viewer denied 403, Owner succeeds 200)
         const hProjRes = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
@@ -617,12 +617,12 @@ async function main() {
         assert.equal(hProjRes.status, 201);
         const hProjId = ((await hProjRes.json()) as { project: { project_id: string } }).project.project_id;
 
-        const hGuest = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/plugin-preview`, {
+        const hViewer = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/plugin-preview`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${viewerToken}` },
           body: JSON.stringify({ manifest: signed.manifest, artifact_content: VALID_SKILL_MD }),
         });
-        assert.equal(hGuest.status, 403);
+        assert.equal(hViewer.status, 403);
 
         const hOwner = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/plugin-preview`, {
           method: 'POST',
