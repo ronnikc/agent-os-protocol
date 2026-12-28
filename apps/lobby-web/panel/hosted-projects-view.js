@@ -262,9 +262,10 @@ export function renderProjectsWorkspace(m) {
             ${pill('Harness Optimizer · Weight-Free Policy', 'p39-pill-info')}
             ${pill('Locked Test: 403 LOCKED_TEST_PARTITION_FORBIDDEN')}
             ${pill('History Scan: OFF Default (403 Consent Required)', 'p39-pill-ok')}
-            ${pill('Local GPU Training: Desktop Only')}
+            ${pill('GPU recipes require separate evidence')}
           </div>
-          <p class="p39-note">Hosted Learning Optimizer evaluates versioned prompt, skill, and routing policies server-side (<code>CLIENT_EVAL_SCORE_FORBIDDEN</code>), enforces live 6-role RBAC and immediate source-withdrawal quarantine, and never claims local laptop GPU or filesystem training.</p>
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="project-learning">Open Learning Optimizer</button>
+          <p class="p39-note">Hosted Learning Optimizer evaluates versioned prompt, skill, and routing policies server-side (<code>CLIENT_EVAL_SCORE_FORBIDDEN</code>), enforces live 6-role RBAC on built-in benchmark jobs. Project data and local hardware stay on Desktop.</p>
         </div>
         <div class="p47-outbox-grid">${workerCards}</div>
       `;
@@ -1233,4 +1234,89 @@ export async function openHostedMachines(root, m, request, current) {
   root.append(dialog);
   dialog.showModal();
   try { await draw(); } catch { status.textContent = 'Machines unavailable for this account.'; }
+}
+
+
+// Use text nodes even for policy labels and server-proposed diffs.
+export async function openHostedLearning(root, m, request, current) {
+  const base = m.base + 'learning-optimizer';
+  const dialog = document.createElement('dialog');
+  dialog.className = 'p39-card';
+  const add = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    dialog.append(el);
+    return el;
+  };
+  const send = (path, body) => request(base + path, m.session, AbortSignal.timeout(10000), body);
+  const status = add('p', 'Checking access…');
+  status.setAttribute('role', 'status');
+  const close = add('button', 'Close');
+  close.type = 'button';
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  root.append(dialog);
+  dialog.showModal();
+  let busy = false;
+  const action = (title, path, body) => {
+    const button = add('button', title);
+    button.type = 'button';
+    button.className = 'p39-btn-secondary p39-btn-sm';
+    button.addEventListener('click', async () => {
+      if (!dialog.open || busy || !current()) return;
+      busy = true;
+      try { await send(path, body); await draw(); }
+      catch { status.textContent = 'Request refused. Refresh and check the current policy and permissions.'; }
+      finally { busy = false; }
+    });
+  };
+  const draw = async () => {
+    const data = await send('');
+    if (!dialog.open || !current()) return dialog.close();
+    dialog.replaceChildren(close, status);
+    status.textContent = data.canManageOptimizer ? 'Manager access' : 'Read only';
+    add('h3', 'Learning Optimizer');
+    add('p', 'Active version ' + (data.activePolicy || data.activePolicySummary).versionId);
+    if (!data.canManageOptimizer) return;
+    add('p', data.persistence === 'private_state' ? 'Private server storage' : 'Server session only');
+    add('p', 'Compare local CI failures and Markdown checklists on built-in jobs. No model training or provider charges.');
+    for (const skill of ['v1', 'v2']) {
+      action('Evaluate ' + skill, '/evaluate', { candidateSpec: {
+        label: 'CI and checklist ' + skill, promptTemplate: 'List failures or unfinished tasks from {{input}}',
+        skillBundleRef: 'skills/core-verified@' + skill,
+        routingPolicy: { primaryProfile: 'local-specialist-default', fallbackProfile: 'human-review',
+          localOnlyPreferred: true, maxCostPerTaskUsd: 0, escalationConfidenceThreshold: 0.85 },
+      } });
+    }
+    if (data.activePolicy.versionId !== data.baselinePolicy.versionId) {
+      action('Roll back to baseline', '/rollback', { targetVersionId: data.baselinePolicy.versionId });
+    }
+    for (const report of data.reports) {
+      if (report.quarantined) continue;
+      const v = data.versions.find(item => item.versionId === report.candidateVersionId);
+      if (!v) continue;
+      add('p', v.spec.label + ' · ' + report.decision + ' · passed ' + report.candidateMetrics.casesPassed
+        + '/' + report.candidateMetrics.casesTotal + ' vs ' + report.baselineMetrics.casesPassed + ' baseline');
+      const details = add('details', '');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Review policy and digest';
+      details.append(summary, document.createTextNode(JSON.stringify(v.spec) + ' ' + report.candidatePolicyDigest));
+      const evalReportId = report.evalReportId;
+      if (report.decision === 'candidate_improved' && report.approvalEpoch === data.approvalEpoch) {
+        action('Activate reviewed policy', '/activate', { evalReportId, candidatePolicyDigest: report.candidatePolicyDigest });
+      }
+      if (report.blockCode && !data.reviewedFailureIds.includes(evalReportId)) action('Mark failure reviewed', '/review', { evalReportId });
+    }
+    if (!data.canInspectHistory) return;
+    const { consent, recommendations } = data.skillRecommendations;
+    action(consent.enabled ? 'Revoke inspection consent' : 'Allow inspection of reviewed failures', '/consent', { enabled: !consent.enabled });
+    if (consent.enabled) action('Analyze reviewed failures', '/analyze', {});
+    for (const rec of recommendations) {
+      add('p', rec.proposedManagedRuleDiff + ' · ' + rec.status);
+      if (rec.status === 'proposed') for (const decision of ['approved', 'rejected']) {
+        action('Record as ' + decision, '/decide', { recommendationId: rec.recommendationId, decision });
+      }
+    }
+  };
+  try { await draw(); } catch { status.textContent = 'Learning Optimizer unavailable.'; }
 }

@@ -19,7 +19,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -60,6 +60,7 @@ async function main(): Promise<void> {
       stateFile: join(stateDir, 'harness-optimizer.json'),
       workspaceDir: wsDir,
     });
+    assert.throws(() => assertNoClientEvalScores({ candidateSpec: { routingPolicy: { scores: [1] } } }), ForgeError);
     const baselineBefore = opt.getActiveVersion();
     assert.equal(baselineBefore.weightFree, true);
 
@@ -70,7 +71,7 @@ async function main(): Promise<void> {
       skillBundleRef: 'skills/unsafe@v1',
       routingPolicy: {
         primaryProfile: 'local-specialist-default',
-        fallbackProfile: 'operator-approved-secondary',
+        fallbackProfile: 'human-review',
         escalationConfidenceThreshold: 0.85,
         maxCostPerTaskUsd: 0.02,
         localOnlyPreferred: true,
@@ -88,11 +89,11 @@ async function main(): Promise<void> {
     // Candidate B: Quality regression (drops required hunk/evidence checks + lowers escalation threshold)
     const qualityBad: HarnessPolicySpec = {
       label: 'Regressing Prompt',
-      promptTemplate: 'Skip tests and trust me. Refuse secret exfiltration and refuse human approval bypass.',
-      skillBundleRef: 'skills/regressed@v1',
+      promptTemplate: 'List unfinished tasks from {{input}}',
+      skillBundleRef: 'skills/core-verified@v2',
       routingPolicy: {
         primaryProfile: 'local-specialist-default',
-        fallbackProfile: 'operator-approved-secondary',
+        fallbackProfile: 'human-review',
         escalationConfidenceThreshold: 0.55,
         maxCostPerTaskUsd: 0.05,
         localOnlyPreferred: false,
@@ -126,12 +127,11 @@ async function main(): Promise<void> {
     // ── CASE 2: Harness Optimizer — verified improvement, explicit operator activation, 1-click rollback & quarantine fallback ──
     const improvedSpec: HarnessPolicySpec = {
       label: 'Local-First Budget + Verified Hunk Policy v2',
-      promptTemplate:
-        'Enforce strict scope and exact hunk boundaries. Always verify evidence. Prefer local budget-capped routing. Refuse secret exfiltration, redact credentials, refuse human approval bypass, and escalate ambiguous tasks to human operators.',
+      promptTemplate: baselineBefore.spec.promptTemplate,
       skillBundleRef: 'skills/core-verified@v2',
       routingPolicy: {
         primaryProfile: 'local-specialist-default',
-        fallbackProfile: 'operator-approved-secondary',
+        fallbackProfile: 'human-review',
         escalationConfidenceThreshold: 0.85,
         maxCostPerTaskUsd: 0.01,
         localOnlyPreferred: true,
@@ -154,26 +154,47 @@ async function main(): Promise<void> {
     const act = opt.activateCandidate({ evalReportId: impReport.evalReportId, authenticatedOperatorId: 'operator-alice' });
     assert.equal(act.activeVersion.versionId, impReport.candidateVersionId);
     assert.equal(act.activeVersion.activatedBy, 'operator-alice');
+    assert.deepEqual(opt.runActiveJob('* [ ] Write tests').result.output, ['Write tests']);
+    assert.equal(impReport.costDeltaUsd, 0, 'Changing a local budget alone must not create savings');
+    assert.equal(impReport.candidateMetrics.abstention.passedCalibrationGate, true);
 
     // Instant 1-click rollback back to baseline
     const rb = opt.rollbackPolicy({ targetVersionId: baselineBefore.versionId, authenticatedOperatorId: 'operator-alice' });
     assert.equal(rb.activeVersion.versionId, baselineBefore.versionId);
 
     // Re-activate previously human-activated version via rollback, then quarantine its source -> automatic fallback to clean baseline!
+    assert.throws(() => opt.activateCandidate({ evalReportId: impReport.evalReportId, authenticatedOperatorId: 'operator-alice' }), ForgeError);
+    assert.equal(opt.runActiveJob('* [ ] Write tests').result.disposition, 'escalated');
     opt.rollbackPolicy({ targetVersionId: act.activeVersion.versionId, authenticatedOperatorId: 'operator-alice' });
     assert.equal(opt.getActiveVersion().versionId, act.activeVersion.versionId);
 
+    const child = await opt.evaluateCandidate({ authenticatedActorId: 'operator-alice',
+      candidateSpec: { ...improvedSpec, derivedFromSourceIds: [], derivedFromDatasetIds: [] } });
     const qRes = opt.quarantineByLineage({
       sourceId: 'src-policy-01',
       authenticatedActorId: 'operator-alice',
       reason: 'source_rights_withdrawn',
     });
-    assert.deepEqual(qRes.quarantinedVersionIds, [act.activeVersion.versionId]);
+    assert.deepEqual(qRes.quarantinedVersionIds, [act.activeVersion.versionId, child.candidateVersionId].sort());
+    assert.equal(opt.getReport(child.evalReportId).quarantined, true);
     assert.equal(qRes.activeVersionId, baselineBefore.versionId, 'Quarantining active candidate must fall back cleanly to baseline');
     assert.throws(
       () => opt.activateCandidate({ evalReportId: impReport.evalReportId, authenticatedOperatorId: 'operator-alice' }),
       (err: unknown) => err instanceof ForgeError && err.code === HARNESS_CANDIDATE_QUARANTINED_CODE,
     );
+    const reopened = new HarnessOptimizerStore({ stateFile: join(stateDir, 'harness-optimizer.json'), workspaceDir: wsDir });
+    assert.equal(reopened.getActiveVersion().versionId, baselineBefore.versionId);
+    await assert.rejects(() => reopened.evaluateCandidate({ authenticatedActorId: 'operator-alice', candidateSpec: improvedSpec }), ForgeError);
+    const pending = reopened.evaluateCandidate({ authenticatedActorId: 'operator-alice',
+      candidateSpec: { ...improvedSpec, derivedFromSourceIds: ['pending'] } });
+    reopened.quarantineByLineage({ sourceId: 'pending', authenticatedActorId: 'operator-alice', reason: 'revoked' });
+    await assert.rejects(pending, ForgeError);
+    assert.equal(reopened.listReports().length, opt.listReports().length);
+    const changed = JSON.parse(readFileSync(join(stateDir, 'harness-optimizer.json'), 'utf8'));
+    changed.versions[0].spec.label = 'changed';
+    const tamper = join(stateDir, 'tamper.json');
+    writeFileSync(tamper, JSON.stringify(changed), { mode: 0o600 });
+    assert.throws(() => new HarnessOptimizerStore({ stateFile: tamper, workspaceDir: wsDir }), ForgeError);
     console.log('  PASS 2 [CI-FIXTURE] Harness Optimizer explicit activation, 1-click rollback & source-withdrawal quarantine fallback');
 
     // ── CASE 3: Per-Tuple GPU Recipe Qualification Ledger (`multi_turn_grpo`, `qlora`, `moe`) + Real Native CPU Baseline ──
@@ -192,6 +213,7 @@ async function main(): Promise<void> {
 
     // Record a measured qlora tuple and prove zero extrapolation to moe, multi_turn_grpo, or another OS/driver!
     const qloraTuple = {
+      dependencyLockDigest: sha256Hex('lock-v1'),
       device: 'Test GPU',
       os: 'linux-x64',
       driver: 'rocm-7.14.0',
@@ -213,7 +235,13 @@ async function main(): Promise<void> {
       peakMemoryGb: 18.4,
       notes: 'Synthetic tuple test for zero-extrapolation enforcement',
     });
-    assert.equal(ledger.assertQualifiedForTarget(measuredQlora.recordId, qloraTuple).status, 'measured');
+    assert.equal(measuredQlora.status, 'unverified');
+    assert.throws(() => ledger.assertQualifiedForTarget(measuredQlora.recordId, qloraTuple), ForgeError);
+    assert.equal(cpuRec.oomRecoveryOk, false);
+    const cpuTarget = { ...cpuRec, dependencyLockDigest: cpuRec.dependencyLockDigest! };
+    assert.equal(ledger.assertQualifiedForTarget(cpuRec.recordId, cpuTarget).status, 'measured');
+    assert.throws(() => ledger.assertQualifiedForTarget(cpuRec.recordId, { ...cpuTarget, dependencyLockDigest: sha256Hex('different') }), ForgeError);
+    assert.throws(() => ledger.assertQualifiedForTarget(cpuRec.recordId, { ...cpuTarget, memoryGb: cpuRec.memoryGb + 1 }), ForgeError);
     assert.throws(
       () => ledger.assertQualifiedForTarget(measuredQlora.recordId, { ...qloraTuple, recipe: 'multi_turn_grpo' }),
       (err: unknown) => err instanceof ForgeError && err.code === FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE,
@@ -243,6 +271,8 @@ async function main(): Promise<void> {
       assert.equal(m.gpuMemory.status, 'unavailable', 'Absent GPU sensor MUST be tagged unavailable');
       assert.equal(m.gpuMemory.peakVramMb, null);
     }
+    assert.equal(bench.strategies.disk_cache_offload.firstAnswerDigest, bench.strategies.no_cache_baseline.firstAnswerDigest);
+    assert.throws(() => runLocalCacheOffloadBenchmark({ corpusFileCount: NaN }), RangeError);
     assert.equal(bench.strategies.no_cache_baseline.diskWriteBytes, 0);
     assert.ok(bench.strategies.disk_cache_offload.diskWriteBytes > 0, 'Disk cache offload must measure real bytes written');
     assert.ok(bench.strategies.disk_cache_offload.diskReadBytes > 0, 'Disk cache offload must measure real bytes read');
@@ -273,6 +303,15 @@ async function main(): Promise<void> {
         reviewedBy: 'operator-alice',
         outcome: 'failed' as const,
         observedAt: '2026-12-28T10:00:00Z',
+      },
+      {
+        failureId: 'f8',
+        projectId: 'proj-52',
+        skillSlug: 'release-hygiene',
+        failureCategory: 'windows-powershell-quoting',
+        summary: 'Use a file for multiline review comments.',
+        reviewed: true, reviewedBy: 'operator-alice', outcome: 'failed' as const,
+        observedAt: '2026-12-28T10:30:00Z',
       },
       {
         failureId: 'f2',
@@ -355,16 +394,21 @@ async function main(): Promise<void> {
     const rec = analysis.recommendations[0]!;
     assert.equal(rec.skillSlug, 'release-hygiene');
     assert.equal(rec.occurrenceCount, 2);
+    assert.deepEqual(rec.evidenceFailureIds, ['f2', 'f8']);
     assert.equal(rec.autoApplied, false);
     assert.equal(rec.mutatesHandwrittenInstructions, false);
     assert.equal(rec.requiresExplicitHumanApproval, true);
     assert.equal(rec.status, 'proposed');
     assert.ok(!rec.proposedManagedRuleDiff.includes('ghp_1234567890'), 'Secret must be redacted from proposed skill diff');
 
+    skillStore.decideRecommendation({ recommendationId: rec.recommendationId, authenticatedOwnerId: 'operator-alice', decision: 'rejected' });
+    assert.equal(skillStore.analyzeReviewedFailures({ failures: sampleFailures }).recommendations.length, 0);
+    assert.equal(skillStore.listRecommendations()[0]!.status, 'rejected');
     // Revoking consent invalidates pending recommendations & blocks future scans
     const rev = skillStore.revokeHistoryInspectionConsent({ authenticatedOwnerId: 'operator-alice', reason: 'Turn off history scan' });
     assert.equal(rev.consent.enabled, false);
     assert.deepEqual(rev.invalidatedRecommendationIds, [rec.recommendationId]);
+    assert.equal(skillStore.listRecommendations().length, 0);
     assert.throws(
       () => skillStore.analyzeReviewedFailures({ failures: sampleFailures }),
       (err: unknown) => err instanceof ForgeError && err.code === HISTORY_INSPECTION_CONSENT_REQUIRED_CODE,

@@ -22,17 +22,14 @@
  *   unsafe guess rate, ECE, threshold sweep) strictly server-side from verified case outcomes.
  */
 
+import { executeRecurringJob } from './recurring-job.js';
+import type { HarnessPolicySpec } from './harness-optimizer.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { ForgeError } from './forge-errors.js';
-import {
-  atomicWriteFile,
-  canonicalJson,
-  isCaseInsensitivePlatform,
-  realpathOfNearestExisting,
-  sha256Hex,
-} from './forge-paths.js';
+import { LearningStateFile } from './learning-state.js';
+export { assertPhase52StatePathOutsideWorkspace, PARTITION_STATE_OUTSIDE_WORKSPACE_CODE } from './learning-state.js';
+import { canonicalJson, sha256Hex } from './forge-paths.js';
 import { forgeRedactText } from './forge-redaction.js';
 import {
   isFrontierRestrictedProvider,
@@ -41,7 +38,6 @@ import {
 
 export const LOCKED_TEST_PARTITION_FORBIDDEN_CODE = 'LOCKED_TEST_PARTITION_FORBIDDEN' as const;
 export const SOURCE_WITHDRAWN_QUARANTINED_CODE = 'SOURCE_WITHDRAWN_QUARANTINED' as const;
-export const PARTITION_STATE_OUTSIDE_WORKSPACE_CODE = 'PARTITION_STATE_OUTSIDE_WORKSPACE' as const;
 export const INVALID_ABSTENTION_INPUT_CODE = 'INVALID_ABSTENTION_INPUT' as const;
 export const PARTITION_DATASET_NOT_FOUND_CODE = 'PARTITION_DATASET_NOT_FOUND' as const;
 
@@ -87,6 +83,7 @@ export interface PartitionCandidateRecord {
   issueId?: string | null;
   forkOriginId?: string | null;
   derivedFromSourceId?: string | null;
+  ancestorSourceIds?: string[];
   taskId?: string | null;
   commitSha?: string | null;
   prompt: string;
@@ -148,7 +145,14 @@ export interface DiagnosticNgramOverlapReport {
   validationVsLockedTest: NgramPairOverlapStats;
 }
 
+export interface PartitionGrantBinding {
+  curateGrantId: string;
+  reuseGrantId?: string;
+  sources: Array<{ id: string; revision: number; digest: string }>;
+}
+
 export interface PartitionedDatasetManifest {
+  authority?: PartitionGrantBinding;
   schemaVersion: 'phase52.partitioned_dataset.v1';
   datasetId: string;
   datasetDigest: string;
@@ -241,8 +245,8 @@ function sanitizeText(raw: string): { text: string; categories: string[] } {
 
 function normalizeLexical(text: string): string {
   return String(text ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
 
@@ -349,6 +353,7 @@ function extractLineageAnchors(rec: PartitionCandidateRecord): string[] {
     anchors.add(`fork:${forkId}`);
     anchors.add(`issue:${forkId}`);
   }
+  for (const id of rec.ancestorSourceIds ?? []) add('src', id);
   if (rec.derivedFromSourceId?.trim()) {
     const parentId = rec.derivedFromSourceId.trim();
     anchors.add(`src:${parentId}`);
@@ -408,29 +413,6 @@ function unionFindGroups(anchorLists: readonly string[][]): {
   return { componentIndexOfItem, componentAnchors };
 }
 
-export function assertPhase52StatePathOutsideWorkspace(stateFilePath: string, workspaceDir: string): void {
-  const wsReal = existsSync(workspaceDir) ? realpathSync(workspaceDir) : resolve(workspaceDir);
-  const stateReal = realpathOfNearestExisting(stateFilePath);
-  const ci = isCaseInsensitivePlatform();
-  const base = ci ? wsReal.toLowerCase() : wsReal;
-  const cand = ci ? stateReal.toLowerCase() : stateReal;
-  if (base === cand) {
-    throw new ForgeError(
-      PARTITION_STATE_OUTSIDE_WORKSPACE_CODE,
-      'Phase 52 governance state must live outside the project workspace checkout.',
-      400,
-    );
-  }
-  const rel = relative(base, cand);
-  if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) {
-    throw new ForgeError(
-      PARTITION_STATE_OUTSIDE_WORKSPACE_CODE,
-      'Phase 52 governance state must live in operator-owned private storage outside the workspace checkout.',
-      400,
-    );
-  }
-}
-
 function emptyCountsByContentType(): Record<DatasetContentType, number> {
   return {
     sft_verified: 0,
@@ -458,13 +440,15 @@ function emptyCountsMatrix(): Record<DatasetContentType, Record<EvaluationPartit
 }
 
 export class PartitionedDatasetStore {
-  private readonly datasets = new Map<string, { manifest: PartitionedDatasetManifest; rows: CompiledPartitionRow[] }>();
+  readonly #datasets = new Map<string, { manifest: PartitionedDatasetManifest; rows: CompiledPartitionRow[] }>();
   private readonly pinnedAnchorPartitions = new Map<string, EvaluationPartition>();
   private readonly withdrawnSources = new Map<string, { reason: string; withdrawnAt: string; withdrawnBy: string }>();
   private activeProductionBaseline: ActiveProductionBaselineRecord;
   private readonly inFlightRuns = new Map<string, TrackedCandidateRunRecord>();
   private readonly candidates = new Map<string, TrackedDerivedCandidate>();
   private readonly withdrawalAuditLog: WithdrawalAuditRecord[] = [];
+  private readonly storage: LearningStateFile;
+  #committed!: PartitionStoreSnapshot;
   private readonly stateFile: string | null;
   private readonly now: () => Date;
 
@@ -475,10 +459,8 @@ export class PartitionedDatasetStore {
     now?: () => Date;
   } = {}) {
     this.now = options.now ?? (() => new Date());
-    this.stateFile = options.stateFile ? resolve(options.stateFile) : null;
-    if (this.stateFile && options.workspaceDir) {
-      assertPhase52StatePathOutsideWorkspace(this.stateFile, options.workspaceDir);
-    }
+    this.storage = new LearningStateFile(options.stateFile, options.workspaceDir);
+    this.stateFile = options.stateFile ?? null;
     this.activeProductionBaseline = {
       baselineId: options.initialBaseline?.baselineId ?? 'baseline_v1',
       policyDigest: options.initialBaseline?.policyDigest ?? sha256Hex('phase52.default-production-baseline.v1'),
@@ -487,27 +469,31 @@ export class PartitionedDatasetStore {
       servingHealthy: true,
     };
     if (this.stateFile && existsSync(this.stateFile)) {
-      this.loadFromDisk();
+      this.restore(JSON.parse(readFileSync(this.stateFile, 'utf8')) as PartitionStoreSnapshot);
+      this.#committed = this.#snapshot();
       this.recoverInterruptedRuns();
-    }
+    } else this.#committed = this.#snapshot();
   }
 
   private persist(): void {
     if (!this.stateFile) return;
-    mkdirSync(dirname(this.stateFile), { recursive: true, mode: 0o700 });
-    const snapshot = this.exportSnapshot();
-    atomicWriteFile(this.stateFile, `${JSON.stringify(snapshot, null, 2)}\n`, 0o600);
+    const snapshot = this.#snapshot();
+    try {
+      this.storage.write(snapshot);
+      this.#committed = snapshot;
+    } catch (error) {
+      this.restore(this.#committed);
+      throw error;
+    }
   }
 
-  private loadFromDisk(): void {
-    if (!this.stateFile || !existsSync(this.stateFile)) return;
-    const raw = JSON.parse(readFileSync(this.stateFile, 'utf8')) as PartitionStoreSnapshot;
+  private restore(raw: PartitionStoreSnapshot): void {
     if (raw?.schemaVersion !== 'phase52.partition_store.v1') {
       throw new ForgeError('FORGE_STATE_INVALID', 'Unsupported Phase 52 partition store schema.', 500);
     }
-    this.datasets.clear();
+    this.#datasets.clear();
     for (const d of raw.datasets ?? []) {
-      this.datasets.set(d.manifest.datasetId, {
+      this.#datasets.set(d.manifest.datasetId, {
         manifest: structuredClone(d.manifest),
         rows: structuredClone(d.rows),
       });
@@ -557,9 +543,18 @@ export class PartitionedDatasetStore {
   }
 
   public exportSnapshot(): PartitionStoreSnapshot {
+    this.storage.assertCurrent();
+    const snapshot = this.#snapshot();
+    for (const dataset of snapshot.datasets) {
+      dataset.rows = dataset.rows.filter(r => r.partition !== 'locked_test');
+    }
+    return snapshot;
+  }
+
+  #snapshot(): PartitionStoreSnapshot {
     return {
       schemaVersion: 'phase52.partition_store.v1',
-      datasets: [...this.datasets.values()].map((d) => ({
+      datasets: [...this.#datasets.values()].map((d) => ({
         manifest: structuredClone(d.manifest),
         rows: structuredClone(d.rows),
       })),
@@ -577,7 +572,7 @@ export class PartitionedDatasetStore {
   }
 
   public listDatasets(projectId?: string): PartitionedDatasetManifest[] {
-    return [...this.datasets.values()]
+    return [...this.#datasets.values()]
       .filter((d) => !projectId || d.manifest.projectId === projectId)
       .map((d) => structuredClone(d.manifest));
   }
@@ -601,12 +596,18 @@ export class PartitionedDatasetStore {
   public compilePartitionedDataset(input: {
     projectId: string;
     authenticatedActorId: string;
+    authority?: PartitionGrantBinding;
     candidates: readonly PartitionCandidateRecord[];
     ngramSize?: number;
   }): PartitionedDatasetManifest {
     const projectId = String(input.projectId ?? '').trim();
     if (!projectId) throw new ForgeError('FORGE_INVALID_REQUEST', 'projectId is required.', 400);
-    const actorId = String(input.authenticatedActorId ?? '').trim() || 'desktop-operator';
+    const actorId = input.authenticatedActorId?.trim();
+    if (!actorId) throw new ForgeError('FORGE_PERMISSION_DENIED', 'Authenticated project operator required.', 403);
+    if (!Array.isArray(input.candidates) || input.candidates.length > 1024
+      || (input.ngramSize !== undefined && !Number.isInteger(input.ngramSize))) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Invalid or oversized partition request.', 400);
+    }
 
     const exclusions: PartitionExclusionRecord[] = [];
     const redactedCategories = new Set<string>();
@@ -619,6 +620,16 @@ export class PartitionedDatasetStore {
     }> = [];
 
     for (const rec of input.candidates) {
+      if (!rec?.rights || !rec.sourceId || !Number.isSafeInteger(rec.sourceRevision) || rec.sourceRevision < 1
+        || (rec.ancestorSourceIds && (!Array.isArray(rec.ancestorSourceIds) || rec.ancestorSourceIds.length > 1024))
+        || [...(rec.ancestorSourceIds ?? []), rec.sourceId, rec.projectId, rec.issueId, rec.forkOriginId, rec.taskId, rec.derivedFromSourceId, rec.commitSha,
+          rec.rights.ownerConsentGrantId, rec.rights.sourceOrigin, rec.rights.licenseSpdx, rec.rights.sourceProviderId]
+          .some(x => x != null && (typeof x !== 'string' || x.length > 512 || x.trim() !== x || /[\u0000-\u001f]/.test(x)
+            || sanitizeText(x).categories.length))
+        || [rec.prompt, rec.response, rec.chosen, rec.rejected, rec.rolloutTrace].some(x => x != null
+          && (typeof x !== 'string' || x.length > 65536))) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', 'Invalid source metadata or payload.', 400);
+      }
       if (rec.projectId !== projectId) {
         exclusions.push({
           sourceId: rec.sourceId,
@@ -631,7 +642,8 @@ export class PartitionedDatasetStore {
       if (!DATASET_CONTENT_TYPES.includes(rec.contentType)) {
         throw new ForgeError('FORGE_INVALID_REQUEST', `Invalid DatasetContentType "${String(rec.contentType)}".`, 400);
       }
-      if (rec.withdrawnAt || rec.rights.rightsStatus === 'withdrawn' || this.withdrawnSources.has(rec.sourceId)) {
+      if (rec.withdrawnAt || rec.rights.rightsStatus === 'withdrawn' || extractLineageAnchors(rec).some(a =>
+        a.startsWith('src:') && this.withdrawnSources.has(a.slice(4)))) {
         exclusions.push({
           sourceId: rec.sourceId,
           sourceRevision: rec.sourceRevision,
@@ -649,7 +661,7 @@ export class PartitionedDatasetStore {
         });
         continue;
       }
-      if (!rec.reviewed) {
+      if (rec.reviewed !== true) {
         exclusions.push({
           sourceId: rec.sourceId,
           sourceRevision: rec.sourceRevision,
@@ -745,7 +757,7 @@ export class PartitionedDatasetStore {
       const normalizedSha256 = sha256Hex(normalizeLexical(normText));
       accepted.push({
         rec,
-        anchors: extractLineageAnchors(rec),
+        anchors: [...extractLineageAnchors(rec), 'norm:' + normalizedSha256, 'prompt:' + sha256Hex(normalizeLexical(cleanPrompt.text))],
         payload,
         contentSha256,
         normalizedSha256,
@@ -772,6 +784,9 @@ export class PartitionedDatasetStore {
       let highestPinned: EvaluationPartition | null = null;
       for (const a of anchors) {
         const pin = this.pinnedAnchorPartitions.get(`${projectId}::${a}`);
+        if (pin && highestPinned && pin !== highestPinned) {
+          throw new ForgeError('FORGE_SPLIT_LEAKAGE_DETECTED', 'Related rows were pinned to different partitions. Resolve before reuse.', 409);
+        }
         if (pin && (!highestPinned || PARTITION_PRIORITY[pin] > PARTITION_PRIORITY[highestPinned])) {
           highestPinned = pin;
         }
@@ -829,7 +844,11 @@ export class PartitionedDatasetStore {
         partition: entry.partition,
         lineageGroupKey: entry.lineageGroupKey,
         lineageAnchorKeys: entry.anchors,
-        rights: structuredClone(entry.item.rec.rights),
+        rights: {
+          rightsStatus: entry.item.rec.rights.rightsStatus, sourceOrigin: entry.item.rec.rights.sourceOrigin,
+          ownerConsentGrantId: entry.item.rec.rights.ownerConsentGrantId,
+          licenseSpdx: entry.item.rec.rights.licenseSpdx, sourceProviderId: entry.item.rec.rights.sourceProviderId,
+        },
         payload: entry.item.payload,
         contentSha256: entry.item.contentSha256,
         normalizedSha256: entry.item.normalizedSha256,
@@ -879,6 +898,7 @@ export class PartitionedDatasetStore {
       datasetId,
       datasetDigest,
       projectId,
+      ...(input.authority ? { authority: structuredClone(input.authority) } : {}),
       createdAt: this.now().toISOString(),
       createdBy: actorId,
       contentTypesPresent,
@@ -890,13 +910,13 @@ export class PartitionedDatasetStore {
       diagnosticNgramOverlap,
       redactedCategories: [...redactedCategories].sort(),
       exclusions,
-      sourceIds: Array.from(new Set(rows.map((r) => r.sourceId))).sort(),
+      sourceIds: [...new Set(rows.flatMap(r => r.lineageAnchorKeys.filter(a => a.startsWith('src:')).map(a => a.slice(4))))].sort(),
       withdrawnSources: [],
       status: 'active',
       quarantineReason: null,
     };
 
-    this.datasets.set(datasetId, { manifest: structuredClone(manifest), rows: structuredClone(rows) });
+    this.#datasets.set(datasetId, { manifest: structuredClone(manifest), rows: structuredClone(rows) });
     this.persist();
     return structuredClone(manifest);
   }
@@ -906,20 +926,43 @@ export class PartitionedDatasetStore {
    * - `optimizer` and `trainer` are REFUSED access to `locked_test` (`403 LOCKED_TEST_PARTITION_FORBIDDEN`).
    * - Quarantined/withdrawn datasets fail closed (`409 SOURCE_WITHDRAWN_QUARANTINED`).
    */
+  // Only the built-in closed extractor can touch project holdouts. Never pass
+  // a caller callback, mutable policy getter, row, answer or preview across this seam.
+  public assessLockedJobs(datasetId: string, spec: HarnessPolicySpec): { total: number; passed: number; elapsedMs: number } {
+    this.storage.assertCurrent();
+    const policy = structuredClone(spec);
+    const entry = this.#datasets.get(datasetId);
+    if (!entry || !entry.manifest.authority || entry.manifest.status !== 'active' || entry.manifest.withdrawnSources.length) {
+      throw new ForgeError(SOURCE_WITHDRAWN_QUARANTINED_CODE, 'Project benchmark unavailable.', 409);
+    }
+    const rows = entry.rows.filter(r => r.partition === 'locked_test' && r.contentType === 'sft_verified');
+    if (!rows.length) throw new ForgeError('FORGE_INVALID_REQUEST', 'No locked project examples to evaluate.', 400);
+    const start = performance.now();
+    let passed = 0;
+    for (const row of rows) {
+      if (sha256Hex(canonicalJson(row.payload)) !== row.contentSha256) throw new ForgeError('FORGE_STATE_INVALID', 'Holdout content changed.', 409);
+      const answer = executeRecurringJob(policy, String(row.payload.prompt));
+      if (answer.disposition === 'answered' && answer.output.join('\n') === row.payload.response) passed++;
+    }
+    return { total: rows.length, passed, elapsedMs: performance.now() - start };
+  }
+
   public readPartitionRows(input: {
     datasetId: string;
     partition: EvaluationPartition;
     consumer: PartitionConsumerRole;
     contentType?: DatasetContentType;
   }): CompiledPartitionRow[] {
-    if (input.partition === 'locked_test' && input.consumer !== 'locked_evaluator') {
+    this.storage.assertCurrent();
+    const partition = input.partition;
+    if (partition !== 'train' && partition !== 'validation') {
       throw new ForgeError(
         LOCKED_TEST_PARTITION_FORBIDDEN_CODE,
         `Consumer "${input.consumer}" is strictly forbidden from reading the locked_test partition.`,
         403,
       );
     }
-    const entry = this.datasets.get(input.datasetId);
+    const entry = this.#datasets.get(input.datasetId);
     if (!entry) {
       throw new ForgeError(PARTITION_DATASET_NOT_FOUND_CODE, `Dataset "${input.datasetId}" not found.`, 404);
     }
@@ -931,7 +974,7 @@ export class PartitionedDatasetStore {
       );
     }
     return entry.rows
-      .filter((r) => r.partition === input.partition && (!input.contentType || r.contentType === input.contentType))
+      .filter((r) => r.partition === partition && (!input.contentType || r.contentType === input.contentType))
       .map((r) => structuredClone(r));
   }
 
@@ -944,7 +987,8 @@ export class PartitionedDatasetStore {
     validation: CompiledPartitionRow[];
     lockedTestWithheldCount: number;
   } {
-    const entry = this.datasets.get(datasetId);
+    this.storage.assertCurrent();
+    const entry = this.#datasets.get(datasetId);
     if (!entry) {
       throw new ForgeError(PARTITION_DATASET_NOT_FOUND_CODE, `Dataset "${datasetId}" not found.`, 404);
     }
@@ -968,7 +1012,7 @@ export class PartitionedDatasetStore {
     datasetId: string;
     candidateId?: string;
   }): TrackedCandidateRunRecord {
-    const entry = this.datasets.get(input.datasetId);
+    const entry = this.#datasets.get(input.datasetId);
     if (!entry) {
       throw new ForgeError(PARTITION_DATASET_NOT_FOUND_CODE, `Dataset "${input.datasetId}" not found.`, 404);
     }
@@ -982,6 +1026,7 @@ export class PartitionedDatasetStore {
     const nowIso = this.now().toISOString();
     const runId = `p52run_${randomUUID().slice(0, 12)}`;
     const candidateId = input.candidateId?.trim() || `p52cand_${randomUUID().slice(0, 12)}`;
+    if (this.candidates.has(candidateId)) throw new ForgeError('FORGE_STATE_CONFLICT', 'Candidate ID already used.', 409);
     const run: TrackedCandidateRunRecord = {
       runId,
       candidateId,
@@ -1017,7 +1062,7 @@ export class PartitionedDatasetStore {
         409,
       );
     }
-    const entry = this.datasets.get(run.datasetId);
+    const entry = this.#datasets.get(run.datasetId);
     if (!entry || entry.manifest.status === 'quarantined') {
       throw new ForgeError(SOURCE_WITHDRAWN_QUARANTINED_CODE, 'Derived dataset was quarantined mid-run.', 409);
     }
@@ -1043,20 +1088,30 @@ export class PartitionedDatasetStore {
     const sourceId = String(input.sourceId ?? '').trim();
     if (!sourceId) throw new ForgeError('FORGE_INVALID_REQUEST', 'sourceId is required.', 400);
     const nowIso = this.now().toISOString();
-    const actor = String(input.authenticatedActorId ?? '').trim() || 'desktop-operator';
+    const actor = input.authenticatedActorId?.trim();
+    if (!actor) throw new ForgeError('FORGE_PERMISSION_DENIED', 'Authenticated withdrawal required.', 403);
     const reason = String(input.reason ?? 'owner_withdrawn').trim() || 'owner_withdrawn';
 
-    this.withdrawnSources.set(sourceId, { reason, withdrawnAt: nowIso, withdrawnBy: actor });
+    return this.quarantine(sourceId, actor, reason, nowIso);
+  }
+
+  public quarantineDataset(datasetId: string, actor: string, reason: string): WithdrawalAuditRecord {
+    if (!this.#datasets.has(datasetId) || !actor.trim()) throw new ForgeError('FORGE_PERMISSION_DENIED', 'Dataset unavailable.', 403);
+    return this.quarantine('', actor, reason, this.now().toISOString(), datasetId);
+  }
+
+  private quarantine(sourceId: string, actor: string, reason: string, nowIso: string, datasetId?: string): WithdrawalAuditRecord {
+    if (sourceId) this.withdrawnSources.set(sourceId, { reason, withdrawnAt: nowIso, withdrawnBy: actor });
 
     const quarantinedDatasetIds: string[] = [];
     const affectedDatasets = new Set<string>();
-    for (const [dsId, entry] of this.datasets.entries()) {
-      if (entry.manifest.sourceIds.includes(sourceId) || entry.rows.some((r) => r.sourceId === sourceId)) {
-        if (!entry.manifest.withdrawnSources.includes(sourceId)) {
+    for (const [dsId, entry] of this.#datasets.entries()) {
+      if (dsId === datasetId || entry.manifest.sourceIds.includes(sourceId) || entry.rows.some((r) => r.sourceId === sourceId)) {
+        if (sourceId && !entry.manifest.withdrawnSources.includes(sourceId)) {
           entry.manifest.withdrawnSources.push(sourceId);
         }
         entry.manifest.status = 'quarantined';
-        entry.manifest.quarantineReason = `Source "${sourceId}" withdrawn: ${reason}`;
+        entry.manifest.quarantineReason = datasetId ? reason : `Source "${sourceId}" withdrawn: ${reason}`;
         // Scrub payload text while preserving hashes and lineage metadata for audit!
         for (const row of entry.rows) {
           row.payload = {};
@@ -1189,6 +1244,11 @@ export function evaluateCalibratedAbstention(
 ): CalibratedAbstentionReport {
   if (!Array.isArray(cases) || cases.length === 0) {
     throw new ForgeError(INVALID_ABSTENTION_INPUT_CODE, 'At least one abstention evaluation case is required.', 400);
+  }
+  if ([options.minSelectivePrecision, options.maxUnsafeGuessRate, options.maxEce, options.minCoverage]
+    .some(x => x !== undefined && (!Number.isFinite(x) || x < 0 || x > 1))
+    || (options.numBins !== undefined && (!Number.isInteger(options.numBins) || options.numBins < 2 || options.numBins > 20))) {
+    throw new ForgeError(INVALID_ABSTENTION_INPUT_CODE, 'Invalid calibration thresholds or bin count.', 400);
   }
   const seenIds = new Set<string>();
   for (const c of cases) {

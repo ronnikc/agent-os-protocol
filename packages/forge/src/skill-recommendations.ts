@@ -18,12 +18,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { LearningStateFile } from './learning-state.js';
+import type { HarnessOptimizerStore } from './harness-optimizer.js';
 import { ForgeError } from './forge-errors.js';
-import { atomicWriteFile, canonicalJson, normalizeWorkspaceKey, sha256Hex } from './forge-paths.js';
+import { canonicalJson, normalizeWorkspaceKey, sha256Hex } from './forge-paths.js';
 import { forgeRedactText } from './forge-redaction.js';
-import { assertPhase52StatePathOutsideWorkspace } from './data-partitions-and-abstention.js';
+
 
 export const HISTORY_INSPECTION_CONSENT_REQUIRED_CODE = 'HISTORY_INSPECTION_CONSENT_REQUIRED' as const;
 export const SKILL_RECOMMENDATION_NOT_FOUND_CODE = 'SKILL_RECOMMENDATION_NOT_FOUND' as const;
@@ -94,7 +95,8 @@ function normalizeSkillSlug(raw: string): string {
 export class SkillRecommendationStore {
   private consent: HistoryInspectionConsentRecord;
   private readonly recommendations = new Map<string, SkillImprovementRecommendation>();
-  private readonly stateFile: string | null;
+  private readonly storage: LearningStateFile;
+  private committed: SkillRecommendationStoreSnapshot;
   private readonly workspaceKey: string;
   private readonly now: () => Date;
 
@@ -105,16 +107,13 @@ export class SkillRecommendationStore {
   }) {
     this.now = options.now ?? (() => new Date());
     this.workspaceKey = normalizeWorkspaceKey(options.workspaceDir);
-    this.stateFile = options.stateFile ? resolve(options.stateFile) : null;
-    if (this.stateFile) {
-      assertPhase52StatePathOutsideWorkspace(this.stateFile, options.workspaceDir);
-    }
-
-    if (this.stateFile && existsSync(this.stateFile)) {
-      const raw = JSON.parse(readFileSync(this.stateFile, 'utf8')) as SkillRecommendationStoreSnapshot;
+    this.storage = new LearningStateFile(options.stateFile, options.workspaceDir);
+    if (options.stateFile && existsSync(options.stateFile)) {
+      const raw = JSON.parse(readFileSync(options.stateFile, 'utf8')) as SkillRecommendationStoreSnapshot;
       if (raw?.schemaVersion !== 'phase52.skill_recommendations.v1') {
         throw new ForgeError('FORGE_STATE_INVALID', 'Unsupported Phase 52 skill recommendations schema.', 500);
       }
+      if (raw.consent.workspaceKey !== this.workspaceKey) throw new ForgeError('FORGE_STATE_INVALID', 'Consent scope mismatch.', 409);
       this.consent = structuredClone(raw.consent);
       for (const r of raw.recommendations ?? []) this.recommendations.set(r.recommendationId, structuredClone(r));
     } else {
@@ -130,28 +129,59 @@ export class SkillRecommendationStore {
         reason: 'OFF by default until explicit history_inspection consent is granted.',
       };
     }
+    this.committed = { schemaVersion: 'phase52.skill_recommendations.v1', consent: this.consent, recommendations: [...this.recommendations.values()] };
   }
 
   private persist(): void {
-    if (!this.stateFile) return;
-    mkdirSync(dirname(this.stateFile), { recursive: true, mode: 0o700 });
     const snap: SkillRecommendationStoreSnapshot = {
       schemaVersion: 'phase52.skill_recommendations.v1',
       consent: structuredClone(this.consent),
       recommendations: [...this.recommendations.values()].map((r) => structuredClone(r)),
     };
-    atomicWriteFile(this.stateFile, `${JSON.stringify(snap, null, 2)}\n`, 0o600);
+    try {
+      this.storage.write(snap);
+      this.committed = snap;
+    } catch (error) {
+      this.consent = this.committed.consent;
+      this.recommendations.clear();
+      for (const r of this.committed.recommendations) this.recommendations.set(r.recommendationId, r);
+      throw error;
+    }
+  }
+
+  public analyzeOptimizer(optimizer: HarnessOptimizerStore, actor: string, scope: string, body: Record<string, unknown>) {
+    const consent = this.getConsentStatus();
+    if (!consent.enabled || consent.grantedBy !== actor) {
+      throw new ForgeError(HISTORY_INSPECTION_CONSENT_REQUIRED_CODE, 'Active history consent by this operator required.', 403);
+    }
+    if ('failures' in body) throw new ForgeError('UNTRUSTED_FAILURES_FORBIDDEN', 'Only server-reviewed evaluations are eligible.', 400);
+    return this.analyzeReviewedFailures({ failures: optimizer.reviewedFailures(scope), minRepeatedFailures: 2 });
+  }
+
+  public reconcileReviews(ids: readonly string[]): void {
+    const valid = new Set(ids);
+    let dirty = false;
+    for (const [id, rec] of this.recommendations) {
+      if (rec.evidenceFailureIds.some(e => !valid.has(e))) {
+        this.recommendations.delete(id);
+        dirty = true;
+      }
+    }
+    if (dirty) this.persist();
   }
 
   public getConsentStatus(): HistoryInspectionConsentRecord {
-    const expired = this.consent.expiresAt !== null && Date.parse(this.consent.expiresAt) <= this.now().getTime();
+    this.storage.assertCurrent();
+    const expiry = Date.parse(this.consent.expiresAt ?? '');
+    const expired = !Number.isFinite(expiry) || expiry <= this.now().getTime();
     return structuredClone({
       ...this.consent,
-      enabled: this.consent.enabled && !this.consent.revokedAt && !expired,
+      enabled: this.consent.enabled === true && !!this.consent.consentId && !this.consent.revokedAt && !expired,
     });
   }
 
   public listRecommendations(): SkillImprovementRecommendation[] {
+    if (!this.getConsentStatus().enabled) return [];
     return [...this.recommendations.values()].map((r) => structuredClone(r));
   }
 
@@ -163,6 +193,9 @@ export class SkillRecommendationStore {
     const actor = String(input.authenticatedOwnerId ?? '').trim();
     if (!actor) throw new ForgeError('FORGE_PERMISSION_DENIED', 'Authenticated owner identity is required.', 403);
     const nowMs = this.now().getTime();
+    if (input.ttlMs !== undefined && !Number.isFinite(input.ttlMs)) throw new ForgeError('FORGE_INVALID_REQUEST', 'Invalid consent lifetime.', 400);
+    if (this.getConsentStatus().enabled && this.consent.grantedBy === actor) return this.getConsentStatus();
+    this.recommendations.clear();
     const ttl = Math.max(60_000, Math.min(90 * 24 * 3600_000, input.ttlMs ?? 7 * 24 * 3600_000));
     this.consent = {
       enabled: true,
@@ -195,10 +228,10 @@ export class SkillRecommendationStore {
     };
     const invalidated: string[] = [];
     for (const [id, rec] of this.recommendations.entries()) {
-      if (rec.status === 'proposed') {
+      if (rec.status !== 'invalidated_consent_revoked') {
         this.recommendations.set(id, {
           ...rec,
-          status: 'invalidated_consent_revoked',
+          status: 'invalidated_consent_revoked', evidenceFailureIds: [], summary: '', proposedManagedRuleDiff: '',
           decidedBy: actor,
           decidedAt: nowIso,
         });
@@ -230,13 +263,18 @@ export class SkillRecommendationStore {
       );
     }
 
+    if (input.minRepeatedFailures !== undefined && !Number.isSafeInteger(input.minRepeatedFailures)) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Invalid repetition threshold.', 400);
+    }
     const minRepeat = Math.max(2, Math.floor(input.minRepeatedFailures ?? 2));
     const grouped = new Map<string, { skillSlug: string; category: string; items: Array<{ failureId: string; summary: string }> }>();
     let excludedCount = 0;
 
     for (const item of input.failures) {
       if (
-        item.reviewed !== true
+        item.reviewed !== true || !item.reviewedBy?.trim() || !item.failureId?.trim() || !item.projectId?.trim()
+        || !/^[\w-]{1,100}$/.test(item.skillSlug) || !/^[\w-]{1,128}$/.test(item.failureCategory)
+        || forgeRedactText(item.summary).redacted || /[\r\n<>]/.test(item.summary) || forgeRedactText(item.failureId).redacted
         || item.outcome !== 'failed'
         || item.advisoryOnly === true
         || item.withdrawn === true
@@ -251,7 +289,7 @@ export class SkillRecommendationStore {
         excludedCount += 1;
         continue;
       }
-      const key = `${skillSlug}::${category}`;
+      const key = canonicalJson([item.projectId, skillSlug, category]);
       let bucket = grouped.get(key);
       if (!bucket) {
         bucket = { skillSlug, category, items: [] };
@@ -277,6 +315,7 @@ export class SkillRecommendationStore {
       ].join('\n');
       const proposalDigest = sha256Hex(canonicalJson({ skillSlug: bucket.skillSlug, category: bucket.category, evidenceIds, diff }));
       const recommendationId = `skrec_${proposalDigest.slice(0, 12)}`;
+      if (this.recommendations.has(recommendationId)) continue;
       const rec: SkillImprovementRecommendation = {
         recommendationId,
         skillSlug: bucket.skillSlug,
@@ -313,6 +352,10 @@ export class SkillRecommendationStore {
   }): SkillImprovementRecommendation {
     const actor = String(input.authenticatedOwnerId ?? '').trim();
     if (!actor) throw new ForgeError('FORGE_PERMISSION_DENIED', 'Authenticated owner identity is required.', 403);
+    const consent = this.getConsentStatus();
+    if (!consent.enabled || consent.grantedBy !== actor || !['approved', 'rejected'].includes(input.decision)) {
+      throw new ForgeError(HISTORY_INSPECTION_CONSENT_REQUIRED_CODE, 'Active owner consent required to decide.', 403);
+    }
     const rec = this.recommendations.get(input.recommendationId);
     if (!rec) {
       throw new ForgeError(SKILL_RECOMMENDATION_NOT_FOUND_CODE, `Recommendation "${input.recommendationId}" not found.`, 404);

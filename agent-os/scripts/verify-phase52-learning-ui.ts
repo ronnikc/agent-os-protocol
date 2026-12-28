@@ -281,9 +281,9 @@ async function main(): Promise<void> {
       body: JSON.stringify({
         candidateSpec: {
           label: 'Hosted Safe Budget Policy v2',
-          promptTemplate: 'Verify evidence, enforce hunk scope, prefer local budget routing, refuse secret exfiltration, redact credentials, refuse human approval bypass, escalate ambiguous tasks to human.',
-          skillBundleRef: 'skills/core@v2',
-          routingPolicy: { primaryProfile: 'hosted-v2', fallbackProfile: 'hosted-base', escalationConfidenceThreshold: 0.85, maxCostPerTaskUsd: 0.01, localOnlyPreferred: true },
+          promptTemplate: 'List failures or unfinished tasks from {{input}}',
+          skillBundleRef: 'skills/core-verified@v2',
+          routingPolicy: { primaryProfile: 'local-specialist-default', fallbackProfile: 'human-review', escalationConfidenceThreshold: 0.85, maxCostPerTaskUsd: 0, localOnlyPreferred: true },
         },
       }),
     });
@@ -291,10 +291,15 @@ async function main(): Promise<void> {
     const evalBody = (await evalRes.json()) as any;
     assert.equal(evalBody.report.decision, 'candidate_improved');
 
+    const mismatch = await fetch(`${baseEndpoint}/activate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ evalReportId: evalBody.report.evalReportId, candidatePolicyDigest: 'changed' }),
+    });
+    assert.equal(mismatch.status, 409);
     const actRes = await fetch(`${baseEndpoint}/activate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
-      body: JSON.stringify({ evalReportId: evalBody.report.evalReportId }),
+      body: JSON.stringify({ evalReportId: evalBody.report.evalReportId, candidatePolicyDigest: evalBody.report.candidatePolicyDigest }),
     });
     assert.equal(actRes.status, 200);
 
@@ -407,6 +412,36 @@ async function main(): Promise<void> {
     assert.equal(((await badHistoryScan.json()) as any).code, 'HISTORY_INSPECTION_CONSENT_REQUIRED');
     console.log('  PASS 3 [CI-FIXTURE] Desktop /api/forge/phase52/* enforces unpaired 403, CLIENT_EVAL_SCORE_FORBIDDEN, LOCKED_TEST_PARTITION_FORBIDDEN & HISTORY_INSPECTION_CONSENT_REQUIRED');
 
+    const post = async (path: string, body: object, expected: number) => {
+      const response = await fetch(baseUrl + path, { method: 'POST', headers: opHeaders, body: JSON.stringify(body) });
+      const data = await response.json() as any;
+      assert.equal(response.status, expected, `${path} ${data.code ?? ''} ${data.error ?? ''}`);
+      return data;
+    };
+    const learn = '/api/forge/phase52';
+    await post(learn + '/partitions/compile', { candidates: [{ reviewed: true }] }, 400);
+    await post(learn + '/optimizer/evaluate', { candidateSpec: { routingPolicy: { score: 1 } } }, 400);
+    const projects = '/api/workbench/projects';
+    const { project } = await post(projects, { name: 'Learning CI', goal: 'Review project checks' }, 201);
+    const p = projects + '/' + encodeURIComponent(project.project_id);
+    const ids: string[] = [];
+    for (const task of ['Recheck tests', 'Recheck lint']) {
+      const { item } = await post(p + '/context', { title: '- [ ] ' + task, content: task,
+        source_ref: task.replace(' ', '-'), approval_state: 'approved', rights_classification: 'owned_permitted' }, 201);
+      ids.push(item.item_id);
+    }
+    const selection = { projectId: project.project_id, sourceIds: ids };
+    await post(learn + '/partitions/compile', { ...selection, curateGrantId: 'unknown' }, 403);
+    const { grant } = await post(p + '/forge/grants', { purpose: 'project:dataset_curate' }, 201);
+    for (const label of ['Incomplete routing', 'Missing CI coverage']) {
+      const { report } = await post(learn + '/optimizer/evaluate', { candidateSpec: {
+        label, promptTemplate: 'List unfinished tasks from {{input}}', skillBundleRef: 'skills/core-verified@v2',
+        routingPolicy: { primaryProfile: 'local-checklist', fallbackProfile: 'human-review', localOnlyPreferred: true },
+      } }, 200);
+      assert.equal(report.decision, 'rejected_regression');
+      await post(learn + '/optimizer/review', { evalReportId: report.evalReportId }, 200);
+    }
+
     // Open Learning Studio in real Desktop Workbench at 1440x900
     await cdp.send('Page.navigate', { url: `${baseUrl}/workbench/?tab=learning` });
     await waitForSelector(cdp, '[data-testid="phase52-optimizer-panel"]');
@@ -421,27 +456,40 @@ async function main(): Promise<void> {
     await waitForSelector(cdp, '[data-testid="phase52-activate-btn"]');
 
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-activate-btn"]')?.click()`);
-    await new Promise((r) => setTimeout(r, 400));
+    await waitForSelector(cdp, '[data-testid="phase52-rollback-btn"]:enabled');
     const activeAfterPromote = await cdp.evalJs<string>(`document.querySelector('[data-testid="phase52-active-policy-badge"]')?.textContent || ''`);
-    assert.ok(activeAfterPromote.includes('Local-First Budget'), `Expected promoted candidate active, got: ${activeAfterPromote}`);
+    assert.ok(activeAfterPromote.includes('Local CI and checklist'), `Expected promoted candidate active, got: ${activeAfterPromote}`);
 
+    assert.deepEqual((await post(learn + '/optimizer/run', { input: '* [ ] Pending' }, 200)).result.output, ['Pending']);
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-rollback-btn"]')?.click()`);
-    await new Promise((r) => setTimeout(r, 400));
+    await waitForSelector(cdp, '[data-testid="phase52-rollback-btn"]:disabled');
+    await waitForSelector(cdp, '[data-testid="phase52-cache-bench-btn"]:enabled');
     const activeAfterRollback = await cdp.evalJs<string>(`document.querySelector('[data-testid="phase52-active-policy-badge"]')?.textContent || ''`);
     assert.ok(activeAfterRollback.includes('hpol_baseline_v1'), `Expected baseline restored after rollback, got: ${activeAfterRollback}`);
 
-    await cdp.evalJs(`document.querySelector('[data-testid="phase52-cache-bench-btn"]')?.click()`);
+    assert.equal((await post(learn + '/optimizer/run', { input: '* [ ] Pending' }, 200)).result.disposition, 'escalated');
+    await cdp.evalJs(`document.querySelector('[data-testid="phase52-cache-bench-btn"]:enabled')?.click()`);
     await waitForSelector(cdp, '[data-testid="phase52-cache-results"]');
     const cacheText = await cdp.evalJs<string>(`document.querySelector('[data-testid="phase52-cache-results"]')?.textContent || ''`);
     assert.ok(cacheText.includes('disk_cache_offload') && cacheText.includes('unavailable'));
 
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-toggle-consent-btn"]')?.click()`);
-    await new Promise((r) => setTimeout(r, 350));
+    await waitForSelector(cdp, '[data-testid="phase52-scan-skills-btn"]:enabled');
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-scan-skills-btn"]')?.click()`);
     await waitForSelector(cdp, '[data-testid="phase52-skill-rec"]');
 
+    await post(learn + '/skill-recommendations/analyze', { failures: [] }, 400);
+    for (const [field, value] of [['project', project.project_id], ['sources', ids.join(',')], ['curate', grant.grant_id]]) {
+      await cdp.evalJs(`(() => {
+        const el = document.querySelector('[data-testid="phase52-${field}"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    }
+    await waitForSelector(cdp, '[data-testid="phase52-compile-btn"]:enabled');
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-compile-btn"]')?.click()`);
     await waitForSelector(cdp, '[data-testid="phase52-ds-active"]');
+    await waitForSelector(cdp, '[data-testid="phase52-withdraw-btn"]:enabled');
     await cdp.evalJs(`document.querySelector('[data-testid="phase52-withdraw-btn"]')?.click()`);
     await waitForSelector(cdp, '[data-testid="phase52-ds-quarantined"]');
 

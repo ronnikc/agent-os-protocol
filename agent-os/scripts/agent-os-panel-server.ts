@@ -59,6 +59,7 @@ import {
 } from './panel-routes/desktop-workflow-dispatcher.js';
 import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
 import { handleDesktopServicesWalletRoutes } from './panel-routes/desktop-services-wallet-routes.js';
+import { refreshPhase52ProjectAccess } from './panel-routes/phase52-learning-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
@@ -4038,6 +4039,10 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       },
     })
   ) {
+    if (wave2RouteCtx.method !== 'GET' && wave2RouteCtx.path.startsWith('/api/workbench/projects/')) {
+      refreshPhase52ProjectAccess(join(forgeService.stateDir, 'phase52'), activeWorkspaceDir,
+        { projectStore: desktopProjectStore, threadManager: workbenchManager });
+    }
     return;
   }
 
@@ -4065,6 +4070,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       service: forgeService,
+      phase52Projects: { projectStore: desktopProjectStore, threadManager: workbenchManager },
       operator: operatorAuthority,
     })
   ) {

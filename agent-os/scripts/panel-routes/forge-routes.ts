@@ -37,7 +37,7 @@ import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/ada
 import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
 import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
 import { handleForgeImportRoutes } from './forge-import-routes.js';
-import { handlePhase52LearningRoutes } from './phase52-learning-routes.js';
+import { handlePhase52LearningRoutes, type Phase52Projects } from './phase52-learning-routes.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -45,6 +45,7 @@ export const FORGE_HOSTED_DENIED_CODE = 'FORGE_HOSTED_DENIED' as const;
 export const FORGE_WORKSPACE_PINNED_CODE = 'FORGE_WORKSPACE_PINNED' as const;
 
 export interface ForgeRouteDeps {
+  phase52Projects?: Phase52Projects;
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
   getTrustedSignerKeys: () => string[];
@@ -145,6 +146,12 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       await handlePhase52LearningRoutes(ctx, {
         stateDir: join(svc.stateDir, 'phase52'),
         workspaceDir: ws,
+        projects: deps.phase52Projects,
+        assertWorkspace: () => {
+          if (!workspacesEqual(ws, resolve(deps.getActiveWorkspaceDir()))) {
+            throw new ForgeError(FORGE_WORKSPACE_PINNED_CODE, 'Active workspace changed. Refresh Learning Studio.', 409);
+          }
+        },
         readBody,
         operator: deps.operator,
       })
