@@ -17,7 +17,7 @@ Pair one owner-controlled Linux execution node (spare workstation, mini-PC, or V
    - Caller-supplied actor/owner fields in HTTP bodies are ignored; pairing, policy approval, and revocation bind strictly to the authenticated operator session or Hosted RBAC identity.
 2. **Zero Long-Lived Credentials on Remote Nodes (`P10`, `P11`):**
    - Long-lived GitHub tokens, wallet keys/mnemonics, provider API keys, and `.env` secrets are never mounted on or transferred to a paired execution node (`403 REMOTE_NODE_SECRET_FORBIDDEN`).
-   - Every outgoing snapshot + dirty diff requires an explicit human-reviewed `reviewedDiffDigest` and fails closed on secret-shaped content or symlink escapes BEFORE any network transfer (`403 UNREVIEWED_OR_SECRET_DIFF_BLOCKED`).
+   - Every outgoing snapshot + dirty diff requires an explicit human-reviewed `reviewedDiffDigest` over the base fingerprint, verifier and exact overlay and fails closed on secret-shaped content or symlink escapes BEFORE any network transfer (`403 UNREVIEWED_OR_SECRET_DIFF_BLOCKED`).
 3. **Hard `local_only` Boundary (`P10`, `P11`, `P22`):**
    - Remote node execution is always visually and structurally distinct from on-device `local_only` execution.
    - A `local_only` Project or a Project without explicit human-approved remote offload policy fails closed (`403 LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED`) with `0` outbound bytes transferred.
@@ -35,3 +35,7 @@ Pair one owner-controlled Linux execution node (spare workstation, mini-PC, or V
 - **Sprint `51.0.2` (`sprint/51.0.2-incremental-index-and-microsandbox-probe`):** `packages/local-sandbox/src/incremental-repo-indexer.ts` (`P20`), `packages/local-sandbox/src/microsandbox-experiment.ts` (`P12` non-blocking WASM vs OS-sandbox benchmark), and `verify-phase51-index-and-experiment.ts` (4/4).
 - **Sprint `51.0.3` (`sprint/51.0.3-machines-environments-ui-and-routes`):** Desktop & Hosted `machines-environments` routes (strict operator auth + 6-role RBAC), unified strict-CSP **Machines & Environments** UI (`apps/workbench-ui/src/views/MachinesAndEnvironmentsView.tsx` + `apps/lobby-web/panel/hosted-projects-view.js`), `verify-phase51-machines-ui.ts` (incl. `390px` & `1440px` Chrome CDP), and `npm run verify-phase51` wired into `verify-all`.
 - **Sprint `51.0.4`:** Independent review by Astra + remediation PR prior to cutting `v7.4.0`.
+
+## Independent review 51.0.4
+
+Follow [operator setup](operator-setup.md) for the signed worker, pinned Linux container, reviewed file selection, recovery and optional Workstation Bridge reporting. The Desktop outbox is authoritative for execution eligibility. The Hosted registry does not grant access to a local checkout. A real container check runs on Ubuntu. The Windows gate verifies refusal without Linux Docker. Neither gate substitutes for a physical second-machine or production deployment check.

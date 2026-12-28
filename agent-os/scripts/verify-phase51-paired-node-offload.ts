@@ -7,6 +7,10 @@
  * Secret/local_only Refusals, Turnaround Telemetry & 409 WORK_UNIT_FENCED Recovery Gate.
  */
 
+import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
+import type { PanelRouteContext } from './panel-routes/types.js';
+import { handleDesktopMachinesEnvironmentsRoutes } from './panel-routes/machines-environments-routes.js';
 import { generateKeyPairSync } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -18,6 +22,7 @@ import {
   PairedExecutionNodeRegistry,
   PairedNodeError,
   ThreadWorkbenchManager,
+  pairedNodeSha256Hex as hash,
   validateNodeTransportEndpoint, assertPinnedRunnerImage,
   sha256Hex,
 } from '@agent-os-protocol/protocol-core';
@@ -26,7 +31,7 @@ import {
   PairedLinuxNodeSnapshotRunner,
   PairedLinuxNodeWorkerServer,
 } from '@agent-os/local-sandbox';
-import { buildPairedNodeBridgeResultSummary } from '../../packages/relay/src/workstation-bridge-executor.js';
+import { WorkstationBridgeExecutor, buildPairedNodeBridgeResultSummary } from '../../packages/relay/src/workstation-bridge-executor.js';
 
 // Import the actual setup-node executable and its dynamic libraries without a registry
 // pull, arbitrary Dockerfile or mutable tag. Docker and the real container are mandatory on Ubuntu CI.
@@ -92,7 +97,7 @@ async function main(): Promise<void> {
 
   const linux = process.platform === 'linux' && (process.env.GITHUB_ACTIONS === 'true' || existsSync('/usr/bin/docker'));
   const PINNED_IMAGE = linux ? localImage(root) : 'local/agent-os-runner@sha256:' + '1'.repeat(64);
-  const keys = operatorSigningKey(privateStateDir, wsDir);
+  const keys = operatorSigningKey(join(privateStateDir, 'paired-execution', hash(JSON.stringify([realpathSync(wsDir), 'operator-1']))), wsDir);
   const worker = new PairedLinuxNodeWorkerServer({
     operatorPublicKeyPem: keys.publicKeyPem,
     nodeId: 'linux-box-01',
@@ -184,11 +189,27 @@ async function main(): Promise<void> {
       const final = registry.submitSignedOffloadResult(warm.submission, { ...warm, ...baseline });
       assert.equal(final.status, 'completed');
       assert.equal(final.telemetry?.cacheHit, true);
+      assert.ok(warm.bytes < cold.bytes, 'Warm transfer must omit cached base files');
       assert.equal(final.telemetry?.freshness, 'reported');
       const bridge = buildPairedNodeBridgeResultSummary({ ...final.telemetry!, nodeId: paired.nodeId,
         attemptId: second.attemptId, verifierPassed: final.verdict!.passed, summary: final.verdict!.summary });
       assert.match(bridge, /cache=warm/);
       assert.match(bridge, /verdict=PASS/);
+      let shared = '';
+      const relay = {
+        listProposals: async () => ({ status: 200, data: { proposals: [{ proposal_id: 'p-one', target_node_id: 'workstation',
+          target_owner_ref: 'owner', local_approved_by: 'owner', status: 'locally_approved', title: 'Verifier', description: '',
+          verifier_verdict: { passed: true } }] } }),
+        completeProposalLocally: async (_n: string, _id: string, outcome: { result?: string }) => {
+          shared = outcome.result ?? '';
+          return { status: 200, data: {} };
+        },
+      };
+      await assert.rejects(WorkstationBridgeExecutor.deliverPairedResult(relay, 'workstation', 'p-one', 'other', () => final));
+      assert.equal(shared, '');
+      await WorkstationBridgeExecutor.deliverPairedResult(relay, 'workstation', 'p-one', 'owner', () => final);
+      assert.ok(shared.includes('verdict=PASS') && shared.includes(final.reviewedDiffDigest!));
+      assert.ok(!shared.includes(second.leaseToken) && !shared.includes('calc-ok') && !shared.includes('calc.mjs'));
       console.log('  PASS 3 Real offline Linux container, reviewed bytes, cold + warm and local benchmark', final.telemetry);
     } else {
       await assert.rejects(run(first, ticket));
@@ -210,6 +231,9 @@ async function main(): Promise<void> {
       },
       threads,
     );
+    const checkout = join(root, 'assigned');
+    git(wsDir, ['worktree', 'add', '-b', 'paired-test', checkout, headSha]);
+    writeFileSync(join(checkout, 'src/calc.mjs'), input.patches[0]!.content);
     const dispatchedOutbox = projectStore.dispatchWorkUnit(wsDir, proj.project.project_id, threads, {
       actorId: 'operator-1',
       idempotencyKey: 'p51-fence-1',
@@ -227,11 +251,49 @@ async function main(): Promise<void> {
         local_only: false,
         estimated_cost_usd: 0,
       },
+      worktree: { branch: 'paired-test', worktreePath: checkout, repoSha: headSha },
       repoSha: headSha,
     });
     const opId = dispatchedOutbox.outbox.operation_id;
     const oldRev = dispatchedOutbox.outbox.assignment_revision;
     const oldLease = dispatchedOutbox.outbox.lease_token;
+
+    // Exercise the production route with a real project, assignment, isolated checkout and worker.
+    // HTTP/browser authentication and real anonymous requests are covered separately in the CDP gate.
+    async function request(action: string, body: Record<string, unknown>, expected: number) {
+      let code = 0;
+      let data: any;
+      const ctx = {
+        method: 'POST', path: '/api/workbench/machines-environments/' + action,
+        req: { headers: {} }, res: new EventEmitter(), parseBody: async () => body,
+        sendJson: (_: unknown, result: unknown, status = 200) => { data = result; code = status; },
+      } as unknown as PanelRouteContext;
+      assert.equal(await handleDesktopMachinesEnvironmentsRoutes(ctx, {
+        stateDir: privateStateDir, getActiveWorkspaceDir: () => wsDir, projectStore,
+        getOperatorIdentity: () => owner, operator: { isOperatorBrowserRequest: () => true },
+      }), true);
+      assert.equal(code, expected, action + ' ' + data?.code);
+      assert.ok(!JSON.stringify(data).includes(oldLease));
+      return data;
+    }
+    const challenge = (await request('pair-challenge', { transport: 'direct_lan' }, 201)).challenge;
+    await request('pair-complete', { ...proof, challengeId: challenge.challengeId, signatureBase64: worker.signChallenge(challenge) }, 201);
+    const choice = { operationId: opId, projectId: proj.project.project_id, nodeId: paired.nodeId,
+      runnerImage: PINNED_IMAGE, entry, paths: selected, ownerId: 'ignored' };
+    await request('offload-policy', { ...choice, operationId: 'foreign', localOnly: false }, 403);
+    await request('offload-policy', choice, 200);
+    const preview = await request('review', choice, 200);
+    const approved = { ...choice, approval: preview.approval, reviewedDiffDigest: preview.reviewedDiffDigest };
+    writeFileSync(join(checkout, 'src/calc.mjs'), 'different');
+    await request('run', approved, 403);
+    writeFileSync(join(checkout, 'src/calc.mjs'), input.patches[0]!.content);
+    if (linux) {
+      const result = await request('run', approved, 200);
+      assert.equal(result.attempt.passed, true);
+      assert.equal(result.attempt.leaseToken, undefined);
+      assert.deepEqual(result.attempt.lines, ['calc-ok']);
+    }
+
 
     registry.approveProjectOffloadPolicy({
       projectId: proj.project.project_id,

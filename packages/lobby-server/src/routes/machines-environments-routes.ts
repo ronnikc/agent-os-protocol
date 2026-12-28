@@ -7,15 +7,16 @@
  *
  * Security invariants:
  * - Enforces strict 6-role RBAC:
- *   - Unauthenticated / non-member on private lobby -> 401/403.
- *   - Viewer / Contributor / Guest -> redacted read-only summary (zero endpoints/keys, `canManageNodes: false`).
+ *   - Unauthenticated / non-member on any lobby -> 401/403.
+ *   - Active member -> redacted read-only summary (zero endpoints/keys, `canManageNodes: false`).
  *   - Owner / Admin / Manager (`isManager === true`) -> full paired node list, challenge creation & revocation.
  *   - Viewer / Contributor / Approver calling revoke or pairing mutations -> 403 FORBIDDEN.
  */
 
+import { join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import {
-  PairedExecutionNodeRegistry,
+  PairedExecutionNodeRegistry, pairedNodeSha256Hex,
   PairedNodeError,
   type LobbySession,
   type PairedNodeTransport,
@@ -43,7 +44,11 @@ function getLobbyRegistry(
 ): PairedExecutionNodeRegistry {
   let reg = map.get(lobbyId);
   if (!reg) {
-    reg = new PairedExecutionNodeRegistry({ stateFile: null });
+    const root = process.env.AGENT_OS_PAIRED_STATE_DIR;
+    reg = new PairedExecutionNodeRegistry({
+      stateFile: root ? join(root, pairedNodeSha256Hex(lobbyId), 'paired-nodes.json') : null,
+      workspaceDir: process.cwd(),
+    });
     map.set(lobbyId, reg);
   }
   return reg;
@@ -94,7 +99,12 @@ export async function handleHostedMachinesEnvironmentsRoutes(
     ctx.json({ ok: false, code: 'INVALID_NODE_INPUT' }, 400);
     return true;
   }
-  const registry = getLobbyRegistry(ctx.registriesByLobby, lobbyId);
+  let registry: PairedExecutionNodeRegistry;
+  try { registry = getLobbyRegistry(ctx.registriesByLobby, lobbyId); }
+  catch {
+    ctx.json({ ok: false, code: 'MACHINES_STATE_UNAVAILABLE' }, 503);
+    return true;
+  }
 
   // GET /machines-environments
   if (!sub && ctx.req.method === 'GET') {
@@ -126,7 +136,7 @@ export async function handleHostedMachinesEnvironmentsRoutes(
         recentAttempts: canManageNodes ? registry.listAttempts().slice(-20).reverse().map(a => ({
           attemptId: a.attemptId, status: a.status, nodeId: a.nodeId, telemetry: a.telemetry,
         })) : [],
-        persistence: 'server_session',
+        persistence: process.env.AGENT_OS_PAIRED_STATE_DIR ? 'private_state' : 'server_session',
         guardrails: {
           localOnlyCannotOffload: true,
           pinnedRunnerImagesRequired: true,

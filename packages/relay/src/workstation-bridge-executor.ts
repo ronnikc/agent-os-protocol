@@ -25,7 +25,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
+import { redactSensitiveText, type RemoteOffloadAttemptRecord } from '@agent-os-protocol/protocol-core';
 
 /** Max bytes of a reported outcome (the lobby's limit is 32 KB). */
 export const BRIDGE_EXECUTOR_RESULT_MAX = 16 * 1024;
@@ -210,7 +210,7 @@ export class WorkstationBridgeExecutor {
     }
   }
 
-  private gate(p: BridgeExecutorProposal): string | null {
+  private static gate(p: BridgeExecutorProposal): string | null {
     if (!p.local_approved_by || p.local_approved_by !== p.target_owner_ref) return 'not approved by the workstation owner';
     if (p.require_verifier !== false && !p.verifier_verdict?.passed) return 'a passing verifier verdict is required';
     const scan = redactSensitiveText(`${p.title}\n${p.description}\n${(p.target_files ?? []).join('\n')}`);
@@ -218,8 +218,35 @@ export class WorkstationBridgeExecutor {
     return null;
   }
 
+  /** An operator may hand back a locally verified result to ONE already approved
+   * proposal. Never execute lobby-supplied text, send source, or forward a lease. */
+  static async deliverPairedResult(
+    client: BridgeExecutorClient, workstation: string, proposalId: string, ownerRef: string,
+    current: () => RemoteOffloadAttemptRecord,
+  ): Promise<void> {
+    const before = current();
+    const listed = await client.listProposals(workstation);
+    const proposals: BridgeExecutorProposal[] = listed.status === 200 && Array.isArray(listed.data?.proposals)
+      ? listed.data.proposals : [];
+    const proposal = proposals.find(p => p.proposal_id === proposalId && p.target_node_id === workstation);
+    if (!proposal || proposal.status !== 'locally_approved' || !ownerRef || proposal.target_owner_ref !== ownerRef
+        || WorkstationBridgeExecutor.gate(proposal)) throw new Error('No approved owner proposal');
+    const a = current();
+    if (a.attemptId !== before.attemptId || !a.nodeId || a.executionTarget !== 'paired_node' || !a.telemetry
+        || !a.verdict || !a.orphanedWorkspaceCleaned || (a.status !== 'completed' && a.status !== 'failed')
+        || (a.status === 'completed') !== a.verdict.passed || !a.reviewedDiffDigest) throw new Error('No current verified result');
+    const summary = buildPairedNodeBridgeResultSummary({
+      ...a.telemetry, nodeId: a.nodeId, attemptId: a.attemptId, verifierPassed: a.verdict.passed,
+      summary: `review=${a.reviewedDiffDigest} output=${a.verdict.outputDigest} queue=${a.telemetry.queueDelayMs}ms`,
+    });
+    const response = await client.completeProposalLocally(workstation, proposalId, {
+      outcome: a.verdict.passed ? 'completed' : 'failed', result: summary,
+    });
+    if (response.status !== 200) throw new Error('Bridge did not confirm result delivery');
+  }
+
   private async execute(p: BridgeExecutorProposal): Promise<void> {
-    const refusal = this.gate(p);
+    const refusal = WorkstationBridgeExecutor.gate(p);
     this.tracked.set(p.proposal_id, { state: 'started', at: new Date().toISOString() });
     this.save();
     let outcome: 'completed' | 'failed';

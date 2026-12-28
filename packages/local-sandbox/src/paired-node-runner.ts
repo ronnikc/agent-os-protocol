@@ -33,6 +33,8 @@ interface Binding {
 interface Job { binding: Binding; input: ReviewedNodeInput }
 interface Frame {
   ticket?: string;
+  warmKey?: string;
+  profile?: string;
   cleaned?: boolean;
   received?: boolean;
   line?: string;
@@ -54,6 +56,10 @@ export interface PairedNodeWorkerServerOptions {
 
 function proof(node: string, path: string, nonce: string, ticket: string, digest: string) {
   return Buffer.from(JSON.stringify(['agent-os-dispatch/v2', node, 'POST', path, nonce, ticket, digest]));
+}
+
+function profile(images: string[], c: NodeResourceCeilings) {
+  return hash(JSON.stringify([[...images].sort(), c.maxCpuCores, c.maxRamMb, c.maxDiskMb, c.maxWallTimeMs, c.egressPolicy]));
 }
 
 function frameProof(nonce: string, seq: number, frame: Frame) {
@@ -88,7 +94,8 @@ export class PairedLinuxNodeWorkerServer {
   private endpoint = '';
   private server?: Server;
   private active?: AbortController;
-  private warm?: { key: string; snapshotId: string };
+  private activeId?: string;
+  private warm?: { key: string; snapshotId: string; files: ReviewedNodeInput['files'] };
   private readonly tickets = new Map<string, number>();
   private readonly finished = new Set<string>();
 
@@ -154,7 +161,7 @@ export class PairedLinuxNodeWorkerServer {
   private async handle(req: IncomingMessage, res: ServerResponse) {
     const start = performance.now();
     const path = req.url ?? '';
-    if (req.method !== 'POST' || !['/health', '/offload/run', '/cleanup-status'].includes(path)) throw new Error();
+    if (req.method !== 'POST' || !['/health', '/offload/run', '/cleanup-status', '/cancel'].includes(path)) throw new Error();
     const header = (name: string) => String(req.headers['x-aos-' + name] ?? '');
     const nonce = header('nonce'), ticket = header('ticket'), digest = header('digest');
     if (!/^[a-f0-9-]{36}$/.test(nonce) || !verify(null, proof(this.nodeId, path, nonce, ticket, digest),
@@ -182,9 +189,14 @@ export class PairedLinuxNodeWorkerServer {
       if (this.tickets.size >= 128) throw new Error();
       const next = randomUUID();
       this.tickets.set(next, Date.now() + 30_000);
-      emit({ ticket: next });
-    } else if (path === '/cleanup-status') {
-      emit({ cleaned: this.finished.has(bytes.toString()) });
+      emit({ ticket: next, warmKey: this.warm?.key, profile: profile(this.pinnedRunnerImages, this.resourceCeilings) });
+    } else if (path === '/cleanup-status' || path === '/cancel') {
+      const id = bytes.toString();
+      if (path === '/cancel' && this.activeId === id) {
+        this.active?.abort();
+        for (let i = 0; i < 100 && this.activeId === id; i++) await new Promise(ok => setTimeout(ok, 50));
+      }
+      emit({ cleaned: this.finished.has(id) });
     } else {
       if (this.active) { res.writeHead(409); res.end(); return; }
       const controller = this.active = new AbortController();
@@ -193,14 +205,18 @@ export class PairedLinuxNodeWorkerServer {
         const transferMs = Math.round(performance.now() - start);
         const job = JSON.parse(bytes.toString()) as Job;
         const { binding: b, input } = job;
+        if (Array.isArray(input.files) && !input.files.length && this.warm && b.sourceFingerprint === this.warm.key) {
+          input.files = this.warm.files;
+        }
         const description = describeNodeInput(input);
         if (!this.pinnedRunnerImages.includes(input.runnerImage) || b.runnerImage !== input.runnerImage
             || b.sourceFingerprint !== description.sourceFingerprint || b.reviewedDiffDigest !== description.reviewedDiffDigest
             || !/^offload_[a-f0-9-]{12,36}$/.test(b.attemptId) || this.finished.has(b.attemptId)) throw new Error();
+        this.activeId = b.attemptId;
         emit({ received: true });
         const submission = await this.execute(job, transferMs, controller.signal, line => emit({ line }));
         emit({ submission });
-      } finally { this.active = undefined; }
+      } finally { this.active = undefined; this.activeId = undefined; }
     }
     res.end();
   }
@@ -221,7 +237,7 @@ export class PairedLinuxNodeWorkerServer {
         }
         const snap = await this.snapshots.buildRemoteSnapshot({ sourceDir: dir, profileTag: key, allowDirtyWorktree: true });
         if (snap.fileCount !== input.files.length || !snap.secretScanPassed) throw new Error('Incomplete snapshot');
-        this.warm = { key, snapshotId: snap.snapshotId };
+        this.warm = { key, snapshotId: snap.snapshotId, files: input.files };
       } finally { rmSync(dir, { recursive: true, force: true }); }
     }
     const fork = await this.snapshots.forkRemoteSnapshot(this.warm!.snapshotId, {
@@ -254,7 +270,7 @@ export class PairedLinuxNodeWorkerServer {
     const verdict: VerificationVerdict = {
       verdictId: 'verdict_' + randomUUID(), taskId: binding.operationId, verifierId: input.entry, kind: 'command',
       command: 'node ./' + input.entry, required: true, passed: run.exitCode === 0, exitCode: run.exitCode,
-      artifactSha256: hash(run.log), outputDigest: hash(run.log), durationMs: run.executionMs, executedAt: at,
+      artifactSha256: binding.reviewedDiffDigest, outputDigest: hash(run.log), durationMs: run.executionMs, executedAt: at,
       summary: `Paired verifier exited ${run.exitCode}.`,
     };
     const telemetry = {
@@ -274,6 +290,7 @@ export class PairedLinuxNodeWorkerServer {
 // RemoteSnapshotRunner operations stay behind the worker's single reviewed transaction.
 export class PairedLinuxNodeSnapshotRunner {
   private readonly endpoint: string;
+  private warmKey?: string;
   constructor(private readonly node: PairedExecutionNodeRecord, private readonly operatorPrivateKeyPem: string) {
     if (node.status === 'revoked') throw new PairedNodeError('NODE_REVOKED', 'Pairing revoked.', 403);
     this.endpoint = validateNodeTransportEndpoint(node.transport, node.endpoint);
@@ -315,15 +332,21 @@ export class PairedLinuxNodeSnapshotRunner {
 
   async heartbeat(signal = AbortSignal.timeout(5000)) {
     let ticket = '';
-    await this.exchange('/health', '{}', '', signal, frame => { ticket = frame.ticket ?? ''; });
+    await this.exchange('/health', '{}', '', signal, frame => {
+      if (frame.profile !== profile(this.node.pinnedRunnerImages, this.node.resourceCeilings)) {
+        throw new Error('Worker profile changed. Pair again before dispatch.');
+      }
+      ticket = frame.ticket ?? '';
+      this.warmKey = frame.warmKey;
+    });
     if (!ticket) throw new Error('No signed ticket');
     return ticket;
   }
 
-  async confirmedCleanup(attemptId: string) {
+  async confirmedCleanup(attemptId: string, cancel = false) {
     const ticket = await this.heartbeat();
     let clean = false;
-    await this.exchange('/cleanup-status', attemptId, ticket, AbortSignal.timeout(5000), f => { clean = f.cleaned === true; });
+    await this.exchange(cancel ? '/cancel' : '/cleanup-status', attemptId, ticket, AbortSignal.timeout(8000), f => { clean = f.cleaned === true; });
     return clean;
   }
 
@@ -338,7 +361,7 @@ export class PairedLinuxNodeSnapshotRunner {
     }
     const binding = { attemptId, operationId, assignmentRevision, leaseToken, nodeEpoch,
       sourceFingerprint: d.sourceFingerprint, reviewedDiffDigest: d.reviewedDiffDigest, runnerImage: d.runnerImage };
-    const bytes = JSON.stringify({ binding, input });
+    const bytes = JSON.stringify({ binding, input: this.warmKey === d.sourceFingerprint ? { ...input, files: [] } : input });
     let submission: SignedOffloadResultSubmission | undefined;
     let transferMs = 0;
     const cpu = process.cpuUsage();
@@ -354,7 +377,7 @@ export class PairedLinuxNodeSnapshotRunner {
       if (frame.line !== undefined) onLine(frame.line);
       if (frame.submission) submission = frame.submission;
     });
-    if (!submission || submission.attemptId !== attemptId) throw new Error('Missing result or wrong assignment');
+    if (!submission || submission.attemptId !== attemptId || submission.nodeId !== this.node.nodeId) throw new Error('Missing result or wrong assignment');
     const wallMs = Math.round(performance.now() - start);
     const used = process.cpuUsage(cpu);
     return { submission, transferMs, wallMs, bytes: Buffer.byteLength(bytes),
