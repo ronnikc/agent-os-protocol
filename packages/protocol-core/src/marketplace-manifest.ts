@@ -307,7 +307,12 @@ export function verifyMarketplacePackage(
   });
 
   try {
+    if (typeof pubPem !== 'string' || !pubPem.trim().startsWith('-----BEGIN PUBLIC KEY-----')) throw new Error('Expected SPKI.');
     const pub = createPublicKey(pubPem);
+    if (scheme === 'ed25519' ? pub.asymmetricKeyType !== 'ed25519'
+      : pub.asymmetricKeyType !== 'ec' || pub.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+      throw new Error('Signature scheme does not match key.');
+    }
     const sigBytes = Buffer.from(manifest.signature.value, 'base64url');
     const sigOk =
       scheme === 'ed25519'
@@ -454,6 +459,24 @@ export interface InstalledSignedPluginRecord {
  * Discloses publisher trust, static safety report, permission diff against workspace policy,
  * and locks all executable hooks to `enabled: false` (`PLUGIN_HOOKS_APPROVAL_REQUIRED`).
  */
+function hooksHash(hooks: Pick<PluginHookDeclaration, 'id' | 'event' | 'command' | 'description'>[]): string {
+  return createHash('sha256').update(JSON.stringify(hooks.map(({ id, event, command, description }) =>
+    ({ id, event, command, description })))).digest('hex');
+}
+
+function verifyInstalledHooks(record: InstalledSignedPluginRecord): void {
+  if (record.publisherTrust !== 'trusted_pinned_publisher') {
+    throw new PluginInstallError(403, 'PLUGIN_UNTRUSTED_PUBLISHER', 'Pin the publisher before approving executable hooks.');
+  }
+  if (hooksHash(record.hooks) !== record.hooksDigest || new Set(record.hooks.map(h => h.id)).size !== record.hooks.length) {
+    throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Hook definitions have changed.');
+  }
+}
+
+function pluginDigest({ installPreviewDigest: _, ...snapshot }: SignedPluginInstallPreview): string {
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
 export function previewSignedPluginInstall(input: {
   manifest: SignedMarketplaceManifest;
   artifactContent: string;
@@ -467,7 +490,24 @@ export function previewSignedPluginInstall(input: {
   requirePinnedPublisher?: boolean;
   minSafetyScore?: number;
 }): SignedPluginInstallPreview {
-  const pinnedKey = input.trustedPublisherKeys?.[input.manifest.publisherDid];
+  const { manifest, trustedPublisherKeys } = input;
+  const invalid = () => new PluginInstallError(400, 'PLUGIN_POLICY_BLOCKED', 'Malformed plugin, duplicate hook ID or undeclared hook permissions.');
+  if (!manifest || typeof manifest.publisherDid !== 'string' || !manifest.publisherDid.trim() ||
+      typeof manifest.packageId !== 'string' || !manifest.packageId.trim() ||
+      !Array.isArray(manifest.requestedPermissions) || manifest.requestedPermissions.some(p => typeof p !== 'string' || !p.trim()) ||
+      (manifest.hooks !== undefined && !Array.isArray(manifest.hooks))) throw invalid();
+  const ids = new Set<string>();
+  for (const hook of manifest.hooks ?? []) {
+    if (!hook || typeof hook.id !== 'string' || !/^[\w.:-]{1,128}$/.test(hook.id) || ids.has(hook.id) ||
+        !['pre_tool', 'post_tool', 'pre_commit', 'post_review', 'on_session_start'].includes(hook.event) ||
+        typeof hook.command !== 'string' || !hook.command.trim() || /[\0\r\n]/.test(hook.command) ||
+        UNSAFE_PATTERNS.some(({ pattern }) => pattern.test(hook.command)) ||
+        (hook.requiredPermissions !== undefined && (!Array.isArray(hook.requiredPermissions) ||
+          hook.requiredPermissions.some(p => !manifest.requestedPermissions.includes(p))))) throw invalid();
+    ids.add(hook.id);
+  }
+  const pinnedKey = trustedPublisherKeys && Object.prototype.hasOwnProperty.call(trustedPublisherKeys, manifest.publisherDid)
+    ? trustedPublisherKeys[manifest.publisherDid] : undefined;
   const verifyRes = verifyMarketplacePackage(input.manifest, input.artifactContent, {
     expectedPublicKeyPem: pinnedKey,
     minSafetyScore: input.minSafetyScore,
@@ -501,9 +541,7 @@ export function previewSignedPluginInstall(input: {
     blockedCode: 'PLUGIN_HOOKS_APPROVAL_REQUIRED',
   }));
 
-  const hooksDigest = createHash('sha256')
-    .update(JSON.stringify(hooks.map((h) => ({ id: h.id, event: h.event, command: h.command }))))
-    .digest('hex');
+  const hooksDigest = hooksHash(hooks);
 
   let installAllowed = verifyRes.valid && blockedByPolicy.length === 0;
   let installBlockReason: string | undefined;
@@ -516,22 +554,7 @@ export function previewSignedPluginInstall(input: {
     installBlockReason = `PLUGIN_POLICY_BLOCKED: Requested permissions blocked by workspace policy: ${blockedByPolicy.join(', ')}.`;
   }
 
-  const installPreviewDigest = createHash('sha256')
-    .update(
-      JSON.stringify({
-        schema: PLUGIN_INSTALL_PREVIEW_SCHEMA,
-        packageId: input.manifest.packageId,
-        version: input.manifest.version,
-        publisherDid: input.manifest.publisherDid,
-        artifactSha256: input.manifest.artifactSha256,
-        publisherTrust,
-        requestedPermissions: requested,
-        hooksDigest,
-      }),
-    )
-    .digest('hex');
-
-  return {
+  const preview: SignedPluginInstallPreview = {
     schema: PLUGIN_INSTALL_PREVIEW_SCHEMA,
     packageId: input.manifest.packageId,
     kind: input.manifest.kind,
@@ -555,9 +578,11 @@ export function previewSignedPluginInstall(input: {
     separateHookApprovalRequired: hooks.length > 0,
     installAllowed,
     installBlockReason,
-    installPreviewDigest,
+    installPreviewDigest: '',
     hooksDigest,
   };
+  preview.installPreviewDigest = pluginDigest(preview);
+  return preview;
 }
 
 /**
@@ -582,10 +607,10 @@ export function installSignedPluginFromPreview(
       'Valid publisher signature proves provenance only. Executable hooks cannot be enabled during plugin install; approve hooks in a separate step after install.',
     );
   }
-  if (!approval.confirmed) {
+  if (approval.confirmed !== true) {
     throw new PluginInstallError(400, 'PLUGIN_APPROVAL_REQUIRED', 'Explicit operator confirmation is required to install plugin.');
   }
-  if (approval.previewDigest !== preview.installPreviewDigest) {
+  if (approval.previewDigest !== preview.installPreviewDigest || pluginDigest(preview) !== preview.installPreviewDigest) {
     throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin install previewDigest mismatch; regenerate preview.');
   }
   if (!preview.signatureValid) {
@@ -642,9 +667,10 @@ export function approvePluginHooksSeparately(
     approvedBy: string;
   },
 ): InstalledSignedPluginRecord {
-  if (!approval.confirmed) {
+  if (approval.confirmed !== true) {
     throw new PluginInstallError(403, 'PLUGIN_HOOKS_APPROVAL_REQUIRED', 'Separate explicit confirmation is required to enable plugin hooks.');
   }
+  verifyInstalledHooks(installed);
   if (approval.artifactSha256 !== installed.artifactSha256 || approval.hooksDigest !== installed.hooksDigest) {
     throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin artifact or hook definitions changed; re-review hooks before approving.');
   }
@@ -678,6 +704,7 @@ export function assertPluginHookExecutionAllowed(
   installed: InstalledSignedPluginRecord,
   hookId: string,
 ): void {
+  verifyInstalledHooks(installed);
   const hook = installed.hooks.find((h) => h.id === hookId);
   if (!hook) {
     throw new PluginInstallError(404, 'PLUGIN_HOOK_NOT_FOUND', `Hook "${hookId}" not declared on plugin "${installed.packageId}".`);

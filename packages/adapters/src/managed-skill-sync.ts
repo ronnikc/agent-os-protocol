@@ -33,10 +33,11 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
+  rmdirSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
 
@@ -177,36 +178,62 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+function unsafePath(): never {
+  throw new ManagedSkillSyncError(403, 'SYNC_PATH_TRAVERSAL', 'Expected a regular managed file in a trusted directory.');
+}
+
+const invalidSlug = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
+
+function checkComponents(root: string, parts: string[]): string {
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    // lstat also catches dangling links and directory junctions.
+    const st = lstatSync(current, { throwIfNoEntry: false });
+    if (st && (st.isSymbolicLink() || (index === parts.length - 1
+      ? !st.isFile() || st.nlink !== 1
+      : !st.isDirectory()))) unsafePath();
+  }
+  return current;
+}
+
 function assertSafeRelativePath(workspaceDir: string, relPath: string): string {
-  const clean = String(relPath || '').trim().replace(/\\/g, '/');
-  if (!clean || isAbsolute(clean) || clean.includes('\0') || clean.split('/').includes('..')) {
-    throw new ManagedSkillSyncError(403, 'SYNC_PATH_TRAVERSAL', `Unsafe relative path "${relPath}".`);
+  const skill = /^\.agent-os\/synced-skills\/([a-z0-9][a-z0-9_-]{0,63})\/SKILL\.md$/.exec(relPath);
+  if (relPath !== 'AGENTS.md' && (!skill || invalidSlug.test(skill[1]!))) unsafePath();
+  return checkComponents(workspaceDir, relPath.split('/'));
+}
+
+function readManaged(path: string): string {
+  const bytes = readFileSync(path);
+  const content = bytes.toString('utf8');
+  if (!Buffer.from(content).equals(bytes) || content.includes('\0')) {
+    throw new ManagedSkillSyncError(400, 'SYNC_INVALID_INPUT', 'Managed files must be UTF-8 text.');
   }
-  const wsReal = realpathSync(resolve(workspaceDir));
-  const full = resolve(wsReal, clean);
-  if (full !== wsReal && !full.startsWith(`${wsReal}${sep}`)) {
-    throw new ManagedSkillSyncError(403, 'SYNC_PATH_TRAVERSAL', `Path "${relPath}" escapes workspace root.`);
-  }
-  if (existsSync(full) && lstatSync(full).isSymbolicLink()) {
-    throw new ManagedSkillSyncError(403, 'SYNC_PATH_TRAVERSAL', `Refusing symlink target "${relPath}".`);
-  }
-  return full;
+  return content;
 }
 
 function atomicWriteFile(filePath: string, content: string): void {
-  mkdirSync(dirname(filePath), { recursive: true });
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.aos-tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
-  const fd = openSync(tmpPath, 'w', 0o600);
+  const fd = openSync(tmpPath, 'wx', 0o600);
   try {
-    writeSync(fd, content, 0, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    try {
+      writeFileSync(fd, content, 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { unlinkSync(tmpPath); } catch { /* keep original error */ }
+    throw err;
   }
-  renameSync(tmpPath, filePath);
 }
 
 function assertNoSecretsInManagedInput(label: string, text: string): void {
+  if (typeof text !== 'string' || /agent-os:managed:|\x00/i.test(text)) {
+    throw new ManagedSkillSyncError(400, 'SYNC_INVALID_INPUT', 'Invalid managed content or embedded marker.');
+  }
   const check = redactSensitiveText(text);
   if (check.redacted) {
     throw new ManagedSkillSyncError(
@@ -258,6 +285,13 @@ function mergeManagedBlockIntoAgentsFile(
   const startIdx = existingContent.indexOf(START_MARKER);
   const endIdx = existingContent.indexOf(END_MARKER);
 
+  const markerCount = existingContent.match(/<!--\s*agent-os:managed:/gi)?.length ?? 0;
+  if (markerCount !== (startIdx < 0 ? 0 : 2) || (startIdx >= 0 && (
+    !/(?:^|\n)$/.test(existingContent.slice(0, startIdx)) ||
+    !/^(?:\r?\n|$)/.test(existingContent.slice(endIdx + END_MARKER.length))
+  ))) {
+    throw new ManagedSkillSyncError(409, 'SYNC_MALFORMED_MARKERS', 'Ambiguous managed markers.');
+  }
   if ((startIdx !== -1 && endIdx === -1) || (startIdx === -1 && endIdx !== -1) || (startIdx !== -1 && endIdx < startIdx)) {
     throw new ManagedSkillSyncError(
       409,
@@ -276,6 +310,7 @@ function mergeManagedBlockIntoAgentsFile(
   if (startIdx !== -1 && endIdx !== -1) {
     const before = existingContent.slice(0, startIdx);
     const after = existingContent.slice(endIdx + END_MARKER.length);
+    if (existingContent.includes('\r\n')) managedBlock = managedBlock.replace(/\r?\n/g, '\r\n');
     const merged = `${before}${managedBlock}${after}`;
     return {
       merged,
@@ -300,8 +335,8 @@ function mergeManagedBlockIntoAgentsFile(
  * and SHA-256 `previewDigest`. Makes zero filesystem mutations.
  */
 export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPreview {
-  const wsDir = resolve(input.workspaceDir);
-  if (!existsSync(wsDir)) {
+  const wsDir = existsSync(input.workspaceDir) ? realpathSync(input.workspaceDir) : '';
+  if (!wsDir || !lstatSync(wsDir).isDirectory()) {
     throw new ManagedSkillSyncError(400, 'SYNC_INVALID_INPUT', `Workspace directory does not exist: "${wsDir}".`);
   }
   const agentsRelPath = (input.agentsRelPath ?? 'AGENTS.md').trim().replace(/\\/g, '/');
@@ -310,11 +345,13 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
   const guidelines = (input.managedGuidelines ?? []).map((g) => String(g).trim()).filter(Boolean);
   for (const g of guidelines) assertNoSecretsInManagedInput('managedGuidelines', g);
 
+  const slugs = new Set<string>();
   const skills = (input.skills ?? []).map((s) => {
     const slug = String(s.slug || '').trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) {
+    if (slugs.has(slug) || invalidSlug.test(slug) || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) {
       throw new ManagedSkillSyncError(400, 'SYNC_INVALID_INPUT', `Invalid managed skill slug "${s.slug}".`);
     }
+    slugs.add(slug);
     assertNoSecretsInManagedInput(`skill:${slug}:title`, s.title);
     assertNoSecretsInManagedInput(`skill:${slug}:summary`, s.summary);
     assertNoSecretsInManagedInput(`skill:${slug}:body`, s.markdownBody);
@@ -353,7 +390,7 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
 
   // 2. Plan AGENTS.md managed block merge
   const plannedFiles: ManagedSyncPlannedFile[] = [];
-  const existingAgents = existsSync(agentsAbsPath) ? readFileSync(agentsAbsPath, 'utf8') : null;
+  const existingAgents = existsSync(agentsAbsPath) ? readManaged(agentsAbsPath) : null;
   const managedBlock = renderManagedBlock(guidelines, skills);
   const { merged: plannedAgentsContent, handwrittenPreservedBytes } = mergeManagedBlockIntoAgentsFile(existingAgents, managedBlock);
   const existingAgentsSha = existingAgents !== null ? sha256(existingAgents) : null;
@@ -374,7 +411,7 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
   for (const skill of skills) {
     const rel = `.agent-os/synced-skills/${skill.slug}/SKILL.md`;
     const abs = assertSafeRelativePath(wsDir, rel);
-    const existingSkill = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+    const existingSkill = existsSync(abs) ? readManaged(abs) : null;
     const skillBody = [
       `<!-- agent-os:managed:skill slug="${skill.slug}" -->`,
       `# ${skill.title}`,
@@ -387,7 +424,7 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
     const existSha = existingSkill !== null ? sha256(existingSkill) : null;
     const planSha = sha256(skillBody);
 
-    if (existingSkill !== null && !existingSkill.includes('<!-- agent-os:managed:skill')) {
+    if (existingSkill !== null && existingSkill.split(/\r?\n/, 1)[0] !== `<!-- agent-os:managed:skill slug="${skill.slug}" -->`) {
       conflicts.push({
         relativePath: rel,
         severity: 'blocking',
@@ -413,6 +450,9 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
     .update(
       JSON.stringify({
         schema: MANAGED_SYNC_SCHEMA,
+        workspaceDir: wsDir,
+        precedence,
+        conflicts,
         agentsRelPath,
         files: plannedFiles.map((f) => ({
           relativePath: f.relativePath,
@@ -438,8 +478,13 @@ export function previewManagedSkillSync(input: ManagedSyncInput): ManagedSyncPre
 }
 
 function backupManifestPath(wsDir: string, backupId: string, backupRootDir?: string): string {
-  const root = backupRootDir ? resolve(backupRootDir) : join(wsDir, '.agent-os', 'sync-backups');
-  return join(root, backupId, 'manifest.json');
+  // A checkout can contain a forged manifest. Keep rollback authority in
+  // private operator storage, isolated per canonical workspace.
+  const parent = realpathSync(backupRootDir ?? homedir());
+  const path = checkComponents(parent, ['.agent-os-sync', sha256(wsDir), backupId, 'manifest.json']);
+  const rel = relative(wsDir, path);
+  if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)) unsafePath();
+  return path;
 }
 
 /**
@@ -454,7 +499,7 @@ export function applyManagedSkillSync(
     actor?: string;
   },
 ): ManagedSyncApplyResult {
-  if (!input.explicitApproval) {
+  if (input.explicitApproval !== true) {
     throw new ManagedSkillSyncError(403, 'SYNC_APPROVAL_REQUIRED', 'Explicit operator approval is required to apply managed sync.');
   }
   const preview = previewManagedSkillSync(input);
@@ -495,7 +540,7 @@ export function applyManagedSkillSync(
       continue;
     }
     const abs = assertSafeRelativePath(preview.workspaceDir, pf.relativePath);
-    const beforeContent = pf.existedBefore ? readFileSync(abs, 'utf8') : null;
+    const beforeContent = pf.existedBefore ? readManaged(abs) : null;
     manifestEntries.push({
       relativePath: pf.relativePath,
       existedBefore: pf.existedBefore,
@@ -521,11 +566,24 @@ export function applyManagedSkillSync(
   atomicWriteFile(mPath, JSON.stringify(manifest, null, 2));
 
   // Atomically write each changed file
-  for (const pf of preview.plannedFiles) {
-    if (pf.kind === 'unchanged') continue;
-    const abs = assertSafeRelativePath(preview.workspaceDir, pf.relativePath);
-    atomicWriteFile(abs, pf.plannedContent);
-    writtenFiles.push(pf.relativePath);
+  try {
+    for (const pf of preview.plannedFiles) {
+      if (pf.kind === 'unchanged') continue;
+      const abs = assertSafeRelativePath(preview.workspaceDir, pf.relativePath);
+      if ((existsSync(abs) ? sha256(readManaged(abs)) : null) !== pf.existingSha256) {
+        throw new ManagedSkillSyncError(409, 'SYNC_PREVIEW_DRIFT', 'File changed during apply.');
+      }
+      atomicWriteFile(abs, pf.plannedContent);
+      writtenFiles.push(pf.relativePath);
+    }
+  } catch (error) {
+    for (const entry of manifestEntries.slice(0, writtenFiles.length).reverse()) {
+      const path = assertSafeRelativePath(preview.workspaceDir, entry.relativePath);
+      if (!existsSync(path) || sha256(readManaged(path)) !== entry.writtenSha256) continue;
+      if (entry.beforeContent === null) unlinkSync(path);
+      else atomicWriteFile(path, entry.beforeContent);
+    }
+    throw error;
   }
 
   return {
@@ -550,7 +608,7 @@ export function rollbackManagedSkillSync(params: {
   backupId: string;
   backupRootDir?: string;
 }): ManagedSyncRollbackResult {
-  const wsDir = resolve(params.workspaceDir);
+  const wsDir = realpathSync(params.workspaceDir);
   const backupId = String(params.backupId || '').trim();
   if (!/^[a-zA-Z0-9_-]{4,80}$/.test(backupId)) {
     throw new ManagedSkillSyncError(400, 'SYNC_INVALID_INPUT', `Invalid backupId "${backupId}".`);
@@ -560,6 +618,12 @@ export function rollbackManagedSkillSync(params: {
     throw new ManagedSkillSyncError(404, 'SYNC_BACKUP_NOT_FOUND', `Sync backup "${backupId}" not found.`);
   }
   const manifest = JSON.parse(readFileSync(mPath, 'utf8')) as SyncBackupManifest;
+  if (manifest.schema !== MANAGED_SYNC_SCHEMA || manifest.backupId !== backupId ||
+      manifest.workspaceDir !== wsDir || !Array.isArray(manifest.entries) || !manifest.entries.length ||
+      new Set(manifest.entries.map(e => e.relativePath)).size !== manifest.entries.length ||
+      manifest.entries.some(e => e.existedBefore === true
+        ? typeof e.beforeContent !== 'string' || sha256(e.beforeContent) !== e.beforeSha256
+        : e.existedBefore !== false || e.beforeContent !== null || e.beforeSha256 !== null)) unsafePath();
   if (manifest.rolledBackAt) {
     throw new ManagedSkillSyncError(409, 'SYNC_ALREADY_ROLLED_BACK', `Sync backup "${backupId}" was already rolled back at ${manifest.rolledBackAt}.`);
   }
@@ -574,7 +638,7 @@ export function rollbackManagedSkillSync(params: {
         `Managed file "${entry.relativePath}" was deleted or moved since apply; refusing rollback.`,
       );
     }
-    const curSha = sha256(readFileSync(abs, 'utf8'));
+    const curSha = sha256(readManaged(abs));
     if (curSha !== entry.writtenSha256) {
       throw new ManagedSkillSyncError(
         409,
@@ -598,7 +662,7 @@ export function rollbackManagedSkillSync(params: {
       // Best-effort cleanup of empty parent skill dir under `.agent-os/synced-skills/`
       const relNorm = relative(wsDir, dirname(abs)).replace(/\\/g, '/');
       if (relNorm.startsWith('.agent-os/synced-skills/')) {
-        try { rmSync(dirname(abs), { recursive: false }); } catch { /* non-empty */ }
+        try { rmdirSync(dirname(abs)); } catch { /* non-empty */ }
       }
     }
   }

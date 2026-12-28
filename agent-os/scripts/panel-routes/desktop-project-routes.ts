@@ -103,6 +103,12 @@ import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface DesktopProjectRouteDeps {
+  /** Trusted operator policy only. Never populate from a request or checkout. */
+  pluginPolicy?: {
+    trustedPublisherKeys?: Record<string, string>;
+    workspaceAllowedPermissions?: string[];
+    workspaceBlockedPermissions?: string[];
+  };
   projectStore: DesktopProjectStore;
   projectDraftRuntime?: ProjectDraftRuntime;
   threadManager: ThreadWorkbenchManager;
@@ -115,6 +121,15 @@ export interface DesktopProjectRouteDeps {
   /** Phase 48 Sprint 48.0.2: resolves an explicit file-editing Desktop profile by profile_id. */
   resolveWorktreeProfile?: (op: Omit<ProjectOutboxRecord, 'lease_token'>) =>
     { profile: WorktreeEditingProfile; verifiers: readonly TaskVerifierContract[] } | null;
+  /** Optional trusted dispatcher. Only a configured adapter can produce provider advice. */
+  consultation?: {
+    providerId: string;
+    model: string;
+    isLocalOnly: boolean;
+    estimatedCostUsd: number;
+    run: (payload: Pick<ConsultPreview, 'redactedQuestion' | 'redactedExcerpts' | 'redactedDiffExcerpt' | 'maxCostUsd'>) =>
+      Promise<{ advice: string; costUsd: number }>;
+  };
   publisher?: WorkbenchPublicationCoordinator;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
@@ -124,10 +139,10 @@ const fallbackDesktopForgeController = new ProjectForgeController();
 
 /** Server-side cache of computed Phase 49 handoff & consult previews (bounded). */
 const desktopHandoffPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: WorkerHandoffPreview }>();
-const desktopHandoffRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: AuthorizedWorkerHandoffRecord }>();
-const desktopConsultPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; preview: ConsultPreview }>();
+const desktopHandoffRecords = new Map<string, { workspace: string; projectId: string; operationId: string; revision: number; record: AuthorizedWorkerHandoffRecord }>();
+const desktopConsultPreviews = new Map<string, { workspace: string; projectId: string; operationId: string; revision: number; preview: ConsultPreview }>();
 const desktopConsultRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: ConsultRecord }>();
-const desktopPluginPreviews = new Map<string, { workspace: string; projectId: string; preview: SignedPluginInstallPreview }>();
+const desktopPluginPreviews = new Map<string, { workspace: string; projectId: string; expires: number; preview: SignedPluginInstallPreview }>();
 const desktopInstalledPlugins = new Map<string, { workspace: string; projectId: string; record: InstalledSignedPluginRecord }>();
 
 function cachePluginPreview(workspace: string, projectId: string, preview: SignedPluginInstallPreview): void {
@@ -135,7 +150,7 @@ function cachePluginPreview(workspace: string, projectId: string, preview: Signe
     const oldest = desktopPluginPreviews.keys().next().value;
     if (oldest) desktopPluginPreviews.delete(oldest);
   }
-  desktopPluginPreviews.set(preview.installPreviewDigest, { workspace, projectId, preview });
+  desktopPluginPreviews.set(preview.installPreviewDigest, { workspace, projectId, preview, expires: Date.now() + 300_000 });
 }
 
 function cacheHandoffPreview(workspace: string, projectId: string, operationId: string, preview: WorkerHandoffPreview): void {
@@ -146,12 +161,21 @@ function cacheHandoffPreview(workspace: string, projectId: string, operationId: 
   desktopHandoffPreviews.set(preview.previewDigest, { workspace, projectId, operationId, preview });
 }
 
-function cacheConsultPreview(workspace: string, projectId: string, operationId: string, preview: ConsultPreview): void {
+function cacheConsultPreview(workspace: string, projectId: string, operationId: string, revision: number, preview: ConsultPreview): void {
   if (desktopConsultPreviews.size >= 200) {
     const oldest = desktopConsultPreviews.keys().next().value;
     if (oldest) desktopConsultPreviews.delete(oldest);
   }
-  desktopConsultPreviews.set(preview.previewDigest, { workspace, projectId, operationId, preview });
+  desktopConsultPreviews.set(preview.previewDigest, { workspace, projectId, operationId, revision, preview });
+}
+
+function localEditor(deps: DesktopProjectRouteDeps, op: Omit<ProjectOutboxRecord, 'lease_token'>, agent: string) {
+  const profile = deps.resolveWorktreeProfile?.({
+    ...op, worker_handoff: undefined, assignee_agent_id: agent, billing_mode: 'free_local',
+  })?.profile;
+  if (!profile?.routingId || !profile.editCommand || profile.runEdit || profile.kind === 'text_only' ||
+      !profile.localOnlyCapable || profile.estimatedCostUsd !== 0) return null;
+  return profile;
 }
 
 function samePath(a: string, b: string): boolean {
@@ -1047,23 +1071,23 @@ export async function handleDesktopProjectRoutes(
         workUnitId: op.work_unit_id,
         localOnly: op.local_only === true,
         interruptionReason:
-          op.blocked_reason === 'quota_exhausted'
+          ['provider_quota_exhausted', 'quota_exhausted'].includes(op.blocked_reason ?? '')
             ? 'quota_exceeded'
             : op.blocked_reason === 'rate_limited'
               ? 'rate_limited'
-              : op.blocked_reason === 'operator_paused'
+              : ['paused', 'operator_paused'].includes(op.blocked_reason ?? '')
                 ? 'operator_paused'
                 : 'worker_disconnected',
         lastConfirmedEdit: {
           treeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
           summary: op.evidence?.summary || 'No verified edit recorded yet.',
-          observedAt: op.updated_at,
+          observedAt: op.evidence ? op.updated_at : null,
         },
         lastVerifiedTest: {
           provenance: op.evidence?.verification_provenance ?? 'none',
-          passed: typeof op.evidence?.verified_tests_passed === 'boolean' ? op.evidence.verified_tests_passed : null,
+          passed: op.evidence?.verification_provenance === 'aos_verified' ? op.evidence.verified_tests_passed ?? null : null,
           testedTreeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
-          observedAt: op.updated_at,
+          observedAt: op.evidence?.verification_provenance === 'aos_verified' ? op.updated_at : null,
         },
         unconfirmedExternalActions: unconfirmed,
         quotaWindow: {
@@ -1073,53 +1097,17 @@ export async function handleDesktopProjectRoutes(
           observedAt: null,
           source: null,
         },
-        eligibleLocalTargets: [
-          {
-            runtimeId: 'local-ollama',
-            model: 'local-configured',
-            label: 'Local Ollama / LM Studio',
-            supportsNativeResume: false,
-            supportsContextRebuild: true,
-            supportsToolCalling: true,
-            supportsIsolatedWorktree: true,
-            isLocalOnly: true,
-            billingMode: 'free_local',
-          },
-        ],
-        eligibleCloudTargets: op.local_only
-          ? []
-          : [
-              {
-                runtimeId: 'claude-cli',
-                label: 'Claude Code CLI',
-                supportsNativeResume: true,
-                supportsContextRebuild: true,
-                supportsToolCalling: true,
-                supportsIsolatedWorktree: true,
-                isLocalOnly: false,
-                billingMode: 'included_plan',
-              },
-              {
-                runtimeId: 'codex-cli',
-                label: 'Codex CLI',
-                supportsNativeResume: true,
-                supportsContextRebuild: true,
-                supportsToolCalling: true,
-                supportsIsolatedWorktree: true,
-                isLocalOnly: false,
-                billingMode: 'included_plan',
-              },
-              {
-                runtimeId: 'antigravity-agy',
-                label: 'Antigravity (agy/ACP)',
-                supportsNativeResume: true,
-                supportsContextRebuild: true,
-                supportsToolCalling: true,
-                supportsIsolatedWorktree: true,
-                isLocalOnly: false,
-                billingMode: 'included_plan',
-              },
-            ],
+        eligibleLocalTargets: (board.project as { selected_roster_ids: string[] }).selected_roster_ids.flatMap((agentId: string): SessionCapabilityDeclaration[] => {
+          if (agentId === op.reviewer_agent_id || op.requires_human_approval) return [];
+          const editor = localEditor(deps, op, agentId);
+          if (!editor) return [];
+          return [{
+            agentId, runtimeId: 'local-editor', model: editor.modelId, label: editor.label + ' (' + agentId + ')',
+            supportsNativeResume: false, supportsContextRebuild: true, supportsToolCalling: false,
+            supportsIsolatedWorktree: true, isLocalOnly: true, billingMode: 'free_local',
+          }];
+        }),
+        eligibleCloudTargets: [],
       });
       sendJson(res, { ok: true, recovery });
     } catch (err) {
@@ -1138,22 +1126,17 @@ export async function handleDesktopProjectRoutes(
       if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
       const targetRaw = (body.target && typeof body.target === 'object' ? body.target : {}) as Record<string, unknown>;
       const targetAgentId = String(body.target_agent_id ?? body.targetAgentId ?? op.assignee_agent_id).trim();
-      const targetBilling = (
-        targetRaw.billingMode === 'free_local'
-        || targetRaw.billingMode === 'included_plan'
-        || targetRaw.billingMode === 'metered_api'
-          ? targetRaw.billingMode
-          : 'free_local'
-      ) as SessionCapabilityDeclaration['billingMode'];
+      const runtimeId = String(targetRaw.runtimeId ?? targetRaw.runtime_id ?? '').trim();
+      const editor = runtimeId === 'local-editor' ? localEditor(deps, op, targetAgentId) : null;
+      if (runtimeId === 'local-editor' && !editor) {
+        throw new WorkerHandoffError('INVALID_HANDOFF_TARGET', 'No operator-approved editing profile for this worker and scope.', 409);
+      }
+      const local = !!editor || runtimeId === 'local-roster' || runtimeId === 'local-ollama';
       const targetCap: SessionCapabilityDeclaration = {
-        runtimeId: String(targetRaw.runtimeId ?? targetRaw.runtime_id ?? '').trim(),
-        model: typeof targetRaw.model === 'string' && targetRaw.model.trim() ? targetRaw.model.trim() : undefined,
-        supportsNativeResume: targetRaw.supportsNativeResume === true,
-        supportsContextRebuild: targetRaw.supportsContextRebuild !== false,
-        supportsToolCalling: targetRaw.supportsToolCalling !== false,
-        supportsIsolatedWorktree: targetRaw.supportsIsolatedWorktree !== false,
-        isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
-        billingMode: targetBilling,
+        runtimeId,
+        model: editor?.modelId ?? (typeof targetRaw.model === 'string' ? targetRaw.model.trim() : undefined),
+        supportsNativeResume: false, supportsContextRebuild: true, supportsToolCalling: false,
+        supportsIsolatedWorktree: !!editor, isLocalOnly: local, billingMode: local ? 'free_local' : 'metered_api',
       };
       const sourceBilling = (
         op.billing_mode === 'free_local'
@@ -1186,28 +1169,27 @@ export async function handleDesktopProjectRoutes(
       const preview = buildHandoffPreview({
         projectId,
         operationId: op.operation_id,
+        assignmentRevision: op.assignment_revision,
+        attemptId: op.attempt_id,
         workUnitId: op.work_unit_id,
         threadId: op.child_thread_id,
         purpose: body.purpose === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work',
         localOnly: op.local_only === true,
         sourceAgentId: op.assignee_agent_id,
         targetAgentId,
+        editorBinding: editor?.routingId,
         sourceSessionId: op.runtime_session_id ?? null,
         source: sourceCap,
         target: targetCap,
         baseCommitSha: op.repo_sha ?? null,
         lastTestedTreeSha256: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
-        structuredBrief: typeof body.structured_brief === 'string'
-          ? body.structured_brief
-          : typeof body.structuredBrief === 'string'
-            ? body.structuredBrief
-            : (op.instruction ?? ''),
+        structuredBrief: op.instruction ?? '',
         fileExcerpts: rawExcerpts.map((e) => ({
           relativePath: String(e.relativePath ?? e.relative_path ?? ''),
           excerpt: String(e.excerpt ?? ''),
         })),
         acceptanceCheckIds: op.acceptance_checks ?? [],
-        estimatedTargetCostUsd: Number(body.estimated_target_cost_usd ?? body.estimatedTargetCostUsd ?? 0),
+        estimatedTargetCostUsd: local ? 0 : (body.estimated_target_cost_usd ?? body.estimatedTargetCostUsd ?? 0),
         unconfirmedExternalActions: unconfirmed,
         reconciliationResolved: false,
         inheritTokens: body.inherit_tokens === true || body.inheritTokens === true,
@@ -1247,7 +1229,7 @@ export async function handleDesktopProjectRoutes(
           409,
         );
       }
-      if (op.local_only && cached.preview.filesLeavingDevice.length > 0) {
+      if (op.local_only && !cached.preview.targetLocalOnly) {
         throw new WorkerHandoffError(
           'LOCAL_ONLY_CLOUD_EXPORT_BLOCKED',
           'Local-only project refuses cloud handoff.',
@@ -1257,6 +1239,22 @@ export async function handleDesktopProjectRoutes(
       const expectedRev = Number(body.expected_assignment_revision ?? body.expectedAssignmentRevision);
       if (!Number.isSafeInteger(expectedRev)) {
         throw new DesktopProjectError('PROJECT_CONFIRMATION_REQUIRED', 'expected_assignment_revision is required.', 400);
+      }
+      const preview = cached.preview;
+      if (expectedRev !== preview.assignmentRevision || op.assignment_revision !== expectedRev ||
+          op.attempt_id !== preview.attemptId || op.assignee_agent_id !== preview.sourceAgentId ||
+          op.repo_sha !== preview.baseCommitSha || op.local_only !== preview.localOnly ||
+          op.child_thread_id !== preview.threadId || op.billing_mode !== preview.billingDelta.fromBillingMode ||
+          (op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null) !== preview.lastTestedTreeSha256 ||
+          Date.now() - Date.parse(preview.createdAt) > 300_000) {
+        throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'Assignment changed or preview expired. Preview again.', 409);
+      }
+      if (preview.editorBinding) {
+        if (localEditor(deps, op, preview.targetAgentId)?.routingId !== preview.editorBinding) {
+          throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'The approved editor or checks changed.', 409);
+        }
+      } else if (preview.targetRuntimeId !== 'local-roster' || op.worktree_path || preview.targetModel) {
+        throw new WorkerHandoffError('INVALID_HANDOFF_TARGET', 'Preview only. Select a configured editor to continue this operation.', 409);
       }
       const handoff = authorizeWorkerHandoff(cached.preview, {
         confirmed: body.confirmed === true,
@@ -1271,15 +1269,25 @@ export async function handleDesktopProjectRoutes(
         action: 'reassign',
         expectedAssignmentRevision: expectedRev,
         nextAssigneeAgentId: handoff.targetAgentId,
+        approvedHandoff: {
+          id: handoff.handoffId, runtime: handoff.targetRuntimeId, editorBinding: preview.editorBinding,
+          digest: preview.previewDigest, brief: preview.structuredBrief,
+          excerpts: preview.redactedExcerpts.map(({ relativePath, excerpt }) => ({ relativePath, excerpt })),
+          reviewerRuntime: handoff.purpose === 'cross_provider_review' ? handoff.targetRuntimeId : undefined,
+        },
         nextBillingMode: handoff.billingDelta.toBillingMode,
         explicitBillingSwitchApproved: handoff.billingDelta.billingModeChanged,
         reason: `handoff:${handoff.handoffId}:${handoff.purpose}:${handoff.targetRuntimeId}`,
       });
+      desktopHandoffPreviews.delete(digest);
+      if (op.runtime_session_id && deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, op.runtime_session_id);
       cancelActiveWorktreeRun(subId);
+      for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       desktopHandoffRecords.set(handoff.handoffId, {
         workspace: activeWs,
         projectId,
         operationId: subId,
+        revision: updated.assignment_revision,
         record: handoff,
       });
       deps.onEvent?.('project.handoff.committed', {
@@ -1306,6 +1314,18 @@ export async function handleDesktopProjectRoutes(
       if (!entry || !samePath(entry.workspace, activeWs) || entry.projectId !== projectId || entry.operationId !== subId) {
         throw new DesktopProjectError('HANDOFF_NOT_FOUND', `Handoff "${handoffId}" not found.`, 404);
       }
+      if (!entry.record.revokedAt && entry.record.purpose === 'continue_work') {
+        const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
+        const current = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find(o => o.operation_id === subId);
+        if (current?.worker_handoff?.id === handoffId && current.status !== 'completed' && current.status !== 'cancelled') {
+          deps.projectStore.controlOutboxUnit(activeWs, projectId, {
+            threadManager: deps.threadManager, operationId: subId, action: 'cancel',
+            expectedAssignmentRevision: current.assignment_revision, reason: 'operator_revoked_handoff',
+          });
+          cancelActiveWorktreeRun(subId);
+          if (current.runtime_session_id && deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, current.runtime_session_id);
+        }
+      }
       const revoked = revokeWorkerHandoff(entry.record, String(body.reason ?? 'operator_revoked'));
       entry.record = revoked;
       sendJson(res, { ok: true, handoff: revoked });
@@ -1328,22 +1348,21 @@ export async function handleDesktopProjectRoutes(
       const rawExcerpts = Array.isArray(body.file_excerpts ?? body.fileExcerpts)
         ? (body.file_excerpts ?? body.fileExcerpts) as Array<{ relativePath?: string; relative_path?: string; excerpt?: string }>
         : [];
+      const dispatcher = deps.consultation;
+      const configured = dispatcher && dispatcher.providerId === (targetRaw.providerId ?? targetRaw.provider_id)
+        && dispatcher.model === targetRaw.model ? dispatcher : null;
       const preview = buildConsultPreview({
         projectId,
         operationId: op.operation_id,
         workUnitId: op.work_unit_id,
         localOnly: op.local_only === true,
-        sourceProviderId: String(body.source_provider_id ?? body.sourceProviderId ?? op.provider_profile ?? 'local-roster'),
-        sourceModel: typeof (body.source_model ?? body.sourceModel) === 'string'
-          ? String(body.source_model ?? body.sourceModel)
-          : (op.runtime_model ?? null),
+        sourceProviderId: op.provider_profile || 'local-roster',
+        sourceModel: op.runtime_model ?? null,
         target: {
           providerId: String(targetRaw.providerId ?? targetRaw.provider_id ?? '').trim(),
           model: String(targetRaw.model ?? '').trim(),
-          endpointLabel: typeof (targetRaw.endpointLabel ?? targetRaw.endpoint_label) === 'string'
-            ? String(targetRaw.endpointLabel ?? targetRaw.endpoint_label)
-            : undefined,
-          isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+          // Only the built-in local provider may be previewed as on-device.
+          isLocalOnly: configured?.isLocalOnly ?? ((targetRaw.providerId ?? targetRaw.provider_id) === 'local-ollama'),
         },
         question: String(body.question ?? '').trim(),
         diffExcerpt: typeof (body.diff_excerpt ?? body.diffExcerpt) === 'string'
@@ -1353,20 +1372,16 @@ export async function handleDesktopProjectRoutes(
           relativePath: String(e.relativePath ?? e.relative_path ?? ''),
           excerpt: String(e.excerpt ?? ''),
         })),
-        depth: body.depth !== undefined ? Number(body.depth) : 1,
-        parentConsultId: typeof (body.parent_consult_id ?? body.parentConsultId) === 'string'
-          ? String(body.parent_consult_id ?? body.parentConsultId)
-          : null,
-        maxCostUsd: body.max_cost_usd !== undefined || body.maxCostUsd !== undefined
-          ? Number(body.max_cost_usd ?? body.maxCostUsd)
-          : undefined,
-        estimatedCostUsd: Number(body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0),
+        depth: body.depth === undefined ? 1 : (typeof body.depth === 'number' ? body.depth : NaN),
+        parentConsultId: body.parent_consult_id ?? body.parentConsultId ?? null,
+        maxCostUsd: body.max_cost_usd ?? body.maxCostUsd,
+        estimatedCostUsd: configured?.estimatedCostUsd ?? body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0,
         originalAttemptId: op.attempt_id,
         originalDiffDigest: op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null,
         originalReceiptDigests: op.delivery_record_id ? [op.delivery_record_id] : [],
       });
-      cacheConsultPreview(activeWs, projectId, op.operation_id, preview);
-      sendJson(res, { ok: true, preview });
+      cacheConsultPreview(activeWs, projectId, op.operation_id, op.assignment_revision, preview);
+      sendJson(res, { ok: true, preview, dispatchAvailable: !!configured });
     } catch (err) {
       sendProjectErr(ctx, err);
     }
@@ -1391,17 +1406,33 @@ export async function handleDesktopProjectRoutes(
       const board = deps.projectStore.getProjectBoard(activeWs, projectId, deps.threadManager);
       const op = (board.outbox as Omit<ProjectOutboxRecord, 'lease_token'>[]).find((o) => o.operation_id === subId);
       if (!op) throw new DesktopProjectError('OUTBOX_NOT_FOUND', `Outbox "${subId}" not found.`, 404);
-      const record = recordConsultDecision(cached.preview, {
-        approved: body.approved === true,
-        previewDigest: digest,
-        decidedBy: actorId,
-        rawAdviceText: typeof (body.raw_advice_text ?? body.rawAdviceText) === 'string'
-          ? String(body.raw_advice_text ?? body.rawAdviceText)
-          : undefined,
-        actualCostUsd: body.actual_cost_usd !== undefined || body.actualCostUsd !== undefined
-          ? Number(body.actual_cost_usd ?? body.actualCostUsd)
-          : undefined,
-        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      const { preview } = cached;
+      if (op.assignment_revision !== cached.revision || op.attempt_id !== preview.originalAttemptId ||
+          op.local_only !== preview.localOnlyProject || Date.now() - Date.parse(preview.createdAt) > 300_000 ||
+          (op.tested_tree_sha256 ?? op.evidence?.tested_tree_sha256 ?? null) !== preview.originalDiffDigest) {
+        throw new ConsultError(409, 'CONSULT_PREVIEW_DRIFT', 'Assignment changed or preview expired.');
+      }
+      const dispatcher = deps.consultation;
+      let result: { advice: string; costUsd: number } | undefined;
+      if (body.approved === true) {
+        if (!dispatcher || dispatcher.providerId !== preview.destination.providerId ||
+            dispatcher.model !== preview.destination.model || dispatcher.isLocalOnly === preview.destination.isCloudDestination ||
+            dispatcher.estimatedCostUsd !== preview.estimatedCostUsd || op.reconciliation_required ||
+            body.raw_advice_text !== undefined || body.rawAdviceText !== undefined ||
+            body.actual_cost_usd !== undefined || body.actualCostUsd !== undefined) {
+          throw new ConsultError(409, 'CONSULT_INVALID_INPUT', 'A matching trusted provider is required. Client results are not accepted.');
+        }
+        // Consume before dispatch so concurrent requests cannot spend twice.
+        desktopConsultPreviews.delete(digest);
+        result = await dispatcher.run({
+          redactedQuestion: preview.redactedQuestion, redactedDiffExcerpt: preview.redactedDiffExcerpt,
+          redactedExcerpts: structuredClone(preview.redactedExcerpts), maxCostUsd: preview.maxCostUsd,
+        });
+      }
+      desktopConsultPreviews.delete(digest);
+      const record = recordConsultDecision(preview, {
+        approved: body.approved === true, previewDigest: digest, decidedBy: actorId,
+        rawAdviceText: result?.advice, actualCostUsd: result?.costUsd,
       });
       desktopConsultRecords.set(record.consultId, {
         workspace: activeWs,
@@ -1472,7 +1503,8 @@ export async function handleDesktopProjectRoutes(
         : undefined;
       if (sub === 'agents-sync-preview') {
         const preview = previewManagedSkillSync({ workspaceDir: activeWs, managedGuidelines, skills, agentsRelPath });
-        sendJson(res, { ok: true, preview });
+        const plannedFiles = preview.plannedFiles.map(({ plannedContent: _, ...metadata }) => metadata);
+        sendJson(res, { ok: true, preview: { ...preview, plannedFiles } });
         return true;
       }
       const applied = applyManagedSkillSync({
@@ -1502,16 +1534,11 @@ export async function handleDesktopProjectRoutes(
       const preview = previewSignedPluginInstall({
         manifest: body.manifest as SignedMarketplaceManifest,
         artifactContent: String(body.artifact_content ?? body.artifactContent ?? ''),
-        trustedPublisherKeys: body.trusted_publisher_keys && typeof body.trusted_publisher_keys === 'object'
-          ? (body.trusted_publisher_keys as Record<string, string>)
-          : undefined,
-        workspaceAllowedPermissions: Array.isArray(body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions)
-          ? (body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions).map(String)
-          : ['fs:read', 'verifier:run'],
-        workspaceBlockedPermissions: Array.isArray(body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions)
-          ? (body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions).map(String)
-          : [],
-        requirePinnedPublisher: body.require_pinned_publisher === true || body.requirePinnedPublisher === true,
+        trustedPublisherKeys: deps.pluginPolicy?.trustedPublisherKeys ??
+          JSON.parse(process.env.AGENT_OS_PLUGIN_PUBLISHER_PINS || '{}'),
+        workspaceAllowedPermissions: deps.pluginPolicy?.workspaceAllowedPermissions ?? [],
+        workspaceBlockedPermissions: deps.pluginPolicy?.workspaceBlockedPermissions ?? [],
+        requirePinnedPublisher: true,
       });
       cachePluginPreview(activeWs, projectId, preview);
       sendJson(res, { ok: true, preview });
@@ -1528,7 +1555,7 @@ export async function handleDesktopProjectRoutes(
     try {
       const digest = String(body.preview_digest ?? body.previewDigest ?? '').trim();
       const cached = digest ? desktopPluginPreviews.get(digest) : undefined;
-      if (!cached || !samePath(cached.workspace, activeWs) || cached.projectId !== projectId) {
+      if (!cached || Date.now() >= cached.expires || !samePath(cached.workspace, activeWs) || cached.projectId !== projectId) {
         throw new PluginInstallError(409, 'PLUGIN_PREVIEW_DRIFT', 'Plugin install preview not found; run preview first.');
       }
       const installed = installSignedPluginFromPreview(cached.preview, {
@@ -1537,7 +1564,8 @@ export async function handleDesktopProjectRoutes(
         installedBy: actorId,
         enableHooksOnInstall: body.enable_hooks_on_install === true || body.enableHooksOnInstall === true,
       });
-      desktopInstalledPlugins.set(`${projectId}:${installed.packageId}`, {
+      desktopPluginPreviews.delete(digest);
+      desktopInstalledPlugins.set(JSON.stringify([activeWs, projectId, installed.packageId]), {
         workspace: activeWs,
         projectId,
         record: installed,
@@ -1555,7 +1583,7 @@ export async function handleDesktopProjectRoutes(
     if (!body) return true;
     try {
       const pkgId = String(body.package_id ?? body.packageId ?? '').trim();
-      const key = `${projectId}:${pkgId}`;
+      const key = JSON.stringify([activeWs, projectId, pkgId]);
       const entry = desktopInstalledPlugins.get(key);
       if (!entry || !samePath(entry.workspace, activeWs)) {
         throw new DesktopProjectError('PLUGIN_NOT_FOUND', `Installed plugin "${pkgId}" not found.`, 404);
@@ -1593,12 +1621,12 @@ export async function handleDesktopProjectRoutes(
         reason: typeof body.reason === 'string' ? body.reason : undefined,
       });
       if (running?.runtime_session_id && deps.projectDraftRuntime) stopRuns(deps.projectDraftRuntime.stateDir, running.runtime_session_id);
-      if (body.action === 'cancel' || body.action === 'pause' || body.action === 'reassign') {
+      if (body.action === 'cancel' || body.action === 'pause' || body.action === 'reassign' || body.action === 'quota_exhausted') {
         cancelActiveWorktreeRun(subId);
       }
       for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       const prepared = await provisionWorktree(projectId, updated.operation_id);
-      sendJson(res, { ok: true, outbox: prepared ?? updated });
+      sendJson(res, { ok: true, outbox: redactOutboxForBoard(prepared ?? updated) });
     } catch (err) {
       sendProjectErr(ctx, err);
     }

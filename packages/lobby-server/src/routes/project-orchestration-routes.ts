@@ -63,6 +63,12 @@ import {
 } from './project-scope.js';
 
 export interface ProjectOrchestrationRouteDeps {
+  /** Trusted operator policy only. Never populate from a request or checkout. */
+  pluginPolicy?: {
+    trustedPublisherKeys?: Record<string, string>;
+    workspaceAllowedPermissions?: string[];
+    workspaceBlockedPermissions?: string[];
+  };
   path: string;
   url: URL;
   req: IncomingMessage;
@@ -369,37 +375,27 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       workUnitId: existingOp.work_unit_id,
       localOnly: existingOp.local_only === true,
       interruptionReason:
-        existingOp.blocked_reason === 'quota_exhausted'
+        ['provider_quota_exhausted', 'quota_exhausted'].includes(existingOp.blocked_reason ?? '')
           ? 'quota_exceeded'
-          : existingOp.blocked_reason === 'operator_paused'
+          : ['paused', 'operator_paused'].includes(existingOp.blocked_reason ?? '')
             ? 'operator_paused'
             : 'worker_disconnected',
       lastConfirmedEdit: {
         treeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
         summary: existingOp.evidence?.summary || 'No verified edit recorded yet.',
-        observedAt: existingOp.updated_at,
+        observedAt: existingOp.evidence ? existingOp.updated_at : null,
       },
       lastVerifiedTest: {
         provenance: existingOp.evidence?.verification_provenance ?? 'none',
-        passed: typeof existingOp.evidence?.verified_tests_passed === 'boolean' ? existingOp.evidence.verified_tests_passed : null,
+        passed: existingOp.evidence?.verification_provenance === 'aos_verified' ? existingOp.evidence.verified_tests_passed ?? null : null,
         testedTreeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
-        observedAt: existingOp.updated_at,
+        observedAt: existingOp.evidence?.verification_provenance === 'aos_verified' ? existingOp.updated_at : null,
       },
       unconfirmedExternalActions: unconfirmed,
       quotaWindow: { freshness: 'unavailable', resetAt: null, remainingLabel: null, observedAt: null, source: null },
       eligibleLocalTargets: [],
-      eligibleCloudTargets: existingOp.local_only
-        ? []
-        : [{
-            runtimeId: 'hosted-provider',
-            label: 'Hosted Eligible Provider',
-            supportsNativeResume: false,
-            supportsContextRebuild: true,
-            supportsToolCalling: true,
-            supportsIsolatedWorktree: false,
-            isLocalOnly: false,
-            billingMode: 'metered_api',
-          }],
+      // Hosted routes preview only. No provider is eligible by default.
+      eligibleCloudTargets: [],
     });
     json({ ok: true, recovery });
     return true;
@@ -423,18 +419,12 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const targetCap: SessionCapabilityDeclaration = {
         runtimeId: String(targetRaw.runtimeId ?? targetRaw.runtime_id ?? '').trim(),
         model: typeof targetRaw.model === 'string' && targetRaw.model.trim() ? targetRaw.model.trim() : undefined,
-        supportsNativeResume: targetRaw.supportsNativeResume === true,
-        supportsContextRebuild: targetRaw.supportsContextRebuild !== false,
-        supportsToolCalling: targetRaw.supportsToolCalling !== false,
-        supportsIsolatedWorktree: targetRaw.supportsIsolatedWorktree === true,
-        isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
-        billingMode: (
-          targetRaw.billingMode === 'free_local'
-          || targetRaw.billingMode === 'included_plan'
-          || targetRaw.billingMode === 'metered_api'
-            ? targetRaw.billingMode
-            : 'metered_api'
-        ) as SessionCapabilityDeclaration['billingMode'],
+        supportsNativeResume: false,
+        supportsContextRebuild: true,
+        supportsToolCalling: false,
+        supportsIsolatedWorktree: false,
+        isLocalOnly: false,
+        billingMode: 'metered_api',
       };
       const sourceCap: SessionCapabilityDeclaration = {
         runtimeId: existingOp.provider_profile || 'hosted-runner',
@@ -466,6 +456,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const preview = buildHandoffPreview({
         projectId,
         operationId: existingOp.operation_id,
+        assignmentRevision: existingOp.assignment_revision,
+        attemptId: existingOp.attempt_id,
         workUnitId: existingOp.work_unit_id,
         threadId: existingOp.child_thread_id,
         purpose: body.purpose === 'cross_provider_review' ? 'cross_provider_review' : 'continue_work',
@@ -477,7 +469,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         target: targetCap,
         baseCommitSha: existingOp.repo_sha ?? null,
         lastTestedTreeSha256: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
-        structuredBrief: typeof body.structured_brief === 'string' ? body.structured_brief : (existingOp.instruction ?? ''),
+        structuredBrief: existingOp.instruction ?? '',
         fileExcerpts: rawExcerpts.map((e) => ({
           relativePath: String(e.relativePath ?? e.relative_path ?? ''),
           excerpt: String(e.excerpt ?? ''),
@@ -522,17 +514,13 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         operationId: existingOp.operation_id,
         workUnitId: existingOp.work_unit_id,
         localOnly: existingOp.local_only === true,
-        sourceProviderId: String(body.source_provider_id ?? body.sourceProviderId ?? existingOp.provider_profile ?? 'hosted-runner'),
-        sourceModel: typeof (body.source_model ?? body.sourceModel) === 'string'
-          ? String(body.source_model ?? body.sourceModel)
-          : (existingOp.runtime_model ?? null),
+        sourceProviderId: existingOp.provider_profile || 'hosted-runner',
+        sourceModel: existingOp.runtime_model ?? null,
         target: {
           providerId: String(targetRaw.providerId ?? targetRaw.provider_id ?? '').trim(),
           model: String(targetRaw.model ?? '').trim(),
-          endpointLabel: typeof (targetRaw.endpointLabel ?? targetRaw.endpoint_label) === 'string'
-            ? String(targetRaw.endpointLabel ?? targetRaw.endpoint_label)
-            : undefined,
-          isLocalOnly: targetRaw.isLocalOnly === true || targetRaw.is_local_only === true,
+          // Only the built-in local provider may be previewed as on-device.
+          isLocalOnly: (targetRaw.providerId ?? targetRaw.provider_id) === 'local-ollama',
         },
         question: String(body.question ?? '').trim(),
         diffExcerpt: typeof (body.diff_excerpt ?? body.diffExcerpt) === 'string'
@@ -542,14 +530,10 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
           relativePath: String(e.relativePath ?? e.relative_path ?? ''),
           excerpt: String(e.excerpt ?? ''),
         })),
-        depth: body.depth !== undefined ? Number(body.depth) : 1,
-        parentConsultId: typeof (body.parent_consult_id ?? body.parentConsultId) === 'string'
-          ? String(body.parent_consult_id ?? body.parentConsultId)
-          : null,
-        maxCostUsd: body.max_cost_usd !== undefined || body.maxCostUsd !== undefined
-          ? Number(body.max_cost_usd ?? body.maxCostUsd)
-          : undefined,
-        estimatedCostUsd: Number(body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0),
+        depth: body.depth === undefined ? 1 : (typeof body.depth === 'number' ? body.depth : NaN),
+        parentConsultId: body.parent_consult_id ?? body.parentConsultId ?? null,
+        maxCostUsd: body.max_cost_usd ?? body.maxCostUsd,
+        estimatedCostUsd: body.estimated_cost_usd ?? body.estimatedCostUsd ?? 0,
         originalAttemptId: existingOp.attempt_id,
         originalDiffDigest: existingOp.tested_tree_sha256 ?? existingOp.evidence?.tested_tree_sha256 ?? null,
       });
@@ -743,16 +727,11 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const preview = previewSignedPluginInstall({
         manifest: body.manifest as SignedMarketplaceManifest,
         artifactContent: String(body.artifact_content ?? body.artifactContent ?? ''),
-        trustedPublisherKeys: body.trusted_publisher_keys && typeof body.trusted_publisher_keys === 'object'
-          ? (body.trusted_publisher_keys as Record<string, string>)
-          : undefined,
-        workspaceAllowedPermissions: Array.isArray(body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions)
-          ? (body.workspace_allowed_permissions ?? body.workspaceAllowedPermissions).map(String)
-          : ['fs:read', 'verifier:run'],
-        workspaceBlockedPermissions: Array.isArray(body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions)
-          ? (body.workspace_blocked_permissions ?? body.workspaceBlockedPermissions).map(String)
-          : [],
-        requirePinnedPublisher: body.require_pinned_publisher === true || body.requirePinnedPublisher === true,
+        trustedPublisherKeys: deps.pluginPolicy?.trustedPublisherKeys ??
+          JSON.parse(process.env.AGENT_OS_PLUGIN_PUBLISHER_PINS || '{}'),
+        workspaceAllowedPermissions: deps.pluginPolicy?.workspaceAllowedPermissions ?? [],
+        workspaceBlockedPermissions: deps.pluginPolicy?.workspaceBlockedPermissions ?? [],
+        requirePinnedPublisher: true,
       });
       json({ ok: true, preview });
     } catch (err) {

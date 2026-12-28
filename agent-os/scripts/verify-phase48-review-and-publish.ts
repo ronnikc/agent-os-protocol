@@ -932,7 +932,7 @@ async function main() {
       });
       const deps = connect();
       const project = deps.projectStore.createProject({workspaceDir: ws, name: 'Project delivery', goal: 'Repair addition',
-        selectedRosterIds: ['worker-dev', 'reviewer-qa'], bossAgentId: 'reviewer-qa', ownerId: 'reviewer-qa',
+        selectedRosterIds: ['worker-dev', 'worker-first', 'reviewer-qa'], bossAgentId: 'reviewer-qa', ownerId: 'reviewer-qa',
       }, deps.threadManager).project;
       const call = async (path: string, body: Record<string, unknown>, expected = 200) => {
         let status = 0;
@@ -948,13 +948,42 @@ async function main() {
       };
       const dispatch = await call('dispatch', {idempotency_key: 'operator-flow', repo_sha: '0'.repeat(40), node: {
         work_unit_id: 'fix-add', title: 'Repair arithmetic', description: 'Fix the addition test', deliverable_kind: 'code_repo',
-        assignee_agent_id: profile.agent, reviewer_agent_id: 'reviewer-qa', depends_on: [], target_paths: profile.paths,
+        assignee_agent_id: 'worker-first', reviewer_agent_id: 'reviewer-qa', depends_on: [], target_paths: profile.paths,
         acceptance_checks: ['math-test'], billing_mode: 'free_local', local_only: true, estimated_cost_usd: 0,
       }}, 201);
-      const unit = dispatch.outbox;
+      let unit = dispatch.outbox;
       assert.equal(unit.repo_sha, base);
       const prefix = 'outbox/' + unit.operation_id + '/';
+      // Phase 49: interrupt a real failing assignment and authorize the replacement
+      // by scope and digest. The replacement CLI receives the original brief.
+      const original = unit;
+      const initial = { purpose: 'continue_work', target_agent_id: profile.agent, target: {runtimeId:'local-editor'} };
+      const stale = (await call(prefix + 'handoff-preview', initial)).preview;
+      const paused = (await call(prefix + 'control', {
+        action: 'quota_exhausted', expected_assignment_revision: unit.assignment_revision,
+      })).outbox;
+      assert.equal(paused.blocked_reason, 'provider_quota_exhausted');
+      const approval = {confirmed: true, expected_assignment_revision: paused.assignment_revision};
+      await call(prefix + 'handoff-commit', {...approval, preview_digest: stale.previewDigest}, 409);
+      await call(prefix + 'handoff-preview', {...initial, target: {runtimeId: 'codex-cli', isLocalOnly:true}}, 403);
+      const handoff = (await call(prefix + 'handoff-preview', initial)).preview;
+      assert.equal(handoff.totalOutboundBytes, 0);
+      assert.ok(handoff.structuredBrief.includes('Fix the addition test'));
+      assert.equal(handoff.targetModel, profile.model);
+      const edited = {...profile, model: 'different'};
+      writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [edited]}));
+      await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
+      writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}));
+      unit = (await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 201)).outbox;
+      assert.equal(unit.child_thread_id, original.child_thread_id);
+      assert.equal(unit.worktree_path, original.worktree_path);
+      assert.equal(unit.assignee_agent_id, profile.agent);
+      assert.notEqual(unit.attempt_id, original.attempt_id);
+      assert.equal(unit.worker_handoff.digest, handoff.previewDigest);
       const editor = deps.resolveWorktreeProfile(unit)!;
+      const payload = JSON.parse(editor.profile.editCommand!.args.at(-1)!);
+      assert.equal(payload.instruction, handoff.structuredBrief);
+      assert.equal(payload.handoffDigest, handoff.previewDigest);
       assert.ok(editor);
       if (process.platform === 'win32') {
         const wrapper = join(stateDir, 'wrapper.cmd');

@@ -60,6 +60,7 @@ export class WorkerHandoffError extends Error {
 }
 
 export interface SessionCapabilityDeclaration {
+  agentId?: string;
   runtimeId: string;
   model?: string;
   supportsNativeResume: boolean;
@@ -136,18 +137,15 @@ export interface SessionNdjsonEvent {
 }
 
 function sanitizeDetail(detail: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null);
+  const clean = (value: unknown): unknown => Array.isArray(value) ? value.map(clean)
+    : value && typeof value === 'object' ? sanitizeDetail(value as Record<string, unknown>)
+    : typeof value === 'string' ? redactSensitiveText(value).text : value;
   for (const [k, v] of Object.entries(detail)) {
     if (/(token|secret|password|authorization|cookie|private[_-]?key|api[_-]?key)/i.test(k)) {
       out[k] = '[REDACTED]';
-    } else if (typeof v === 'string') {
-      out[k] = redactSensitiveText(v).text;
-    } else if (Array.isArray(v)) {
-      out[k] = v.map((item) => (typeof item === 'string' ? redactSensitiveText(item).text : item));
-    } else if (v && typeof v === 'object') {
-      out[k] = sanitizeDetail(v as Record<string, unknown>);
     } else {
-      out[k] = v;
+      out[k] = clean(v);
     }
   }
   return out;
@@ -219,6 +217,7 @@ export interface RecoveryChoice {
   blockedCode?: WorkerHandoffErrorCode;
   reason: string;
   eligibleTargets?: Array<{
+    agentId?: string;
     runtimeId: string;
     model?: string;
     label: string;
@@ -279,7 +278,7 @@ export function buildQuotaRecoveryState(input: {
   const localTargets = (input.eligibleLocalTargets ?? []).filter((t) => t.isLocalOnly);
   const cloudTargets = input.localOnly ? [] : (input.eligibleCloudTargets ?? []).filter((t) => !t.isLocalOnly);
 
-  const hasReset = typeof input.quotaWindow?.resetAt === 'string' && input.quotaWindow.resetAt.trim().length > 0;
+  const hasReset = typeof input.quotaWindow?.resetAt === 'string' && Number.isFinite(Date.parse(input.quotaWindow.resetAt));
   const quotaFreshness: ValueFreshness = !hasReset && (!input.quotaWindow?.freshness || input.quotaWindow.freshness === 'reported')
     ? 'unavailable'
     : (input.quotaWindow?.freshness ?? 'unavailable');
@@ -307,6 +306,7 @@ export function buildQuotaRecoveryState(input: {
         ? `Continue on an approved local-only runtime (${localTargets.map((t) => t.label || t.runtimeId).join(', ')}) with $0 cloud spend and zero data leaving this device.`
         : 'No eligible local runtime is configured on this machine.',
     eligibleTargets: localTargets.map((t) => ({
+      agentId: t.agentId,
       runtimeId: t.runtimeId,
       model: t.model,
       label: t.label || t.runtimeId,
@@ -402,7 +402,11 @@ export interface BuildHandoffPreviewInput {
   acceptanceCheckIds: string[];
   estimatedTargetCostUsd: number;
   unconfirmedExternalActions?: UnconfirmedExternalAction[];
+  /** External state must be resolved by the store removing pending actions. */
   reconciliationResolved?: boolean;
+  assignmentRevision?: number;
+  attemptId?: string;
+  editorBinding?: string;
   /** Caller flags that MUST remain false — setting any to true fails closed. */
   inheritTokens?: boolean;
   inheritWalletGrants?: boolean;
@@ -414,6 +418,11 @@ export interface BuildHandoffPreviewInput {
 export interface WorkerHandoffPreview {
   schema: typeof WORKER_HANDOFF_SCHEMA_VERSION;
   previewId: string;
+  assignmentRevision: number | null;
+  attemptId: string | null;
+  editorBinding: string | null;
+  targetLocalOnly: boolean;
+  sourceSessionDigest: string | null;
   createdAt: string;
   projectId: string;
   operationId: string;
@@ -453,6 +462,7 @@ export interface WorkerHandoffPreview {
 }
 
 export interface AuthorizedWorkerHandoffRecord {
+  approvedPreview: WorkerHandoffPreview;
   schema: typeof WORKER_HANDOFF_SCHEMA_VERSION;
   handoffId: string;
   previewDigest: string;
@@ -480,8 +490,8 @@ export interface AuthorizedWorkerHandoffRecord {
 }
 
 function normalizeRelativePath(raw: string): string {
-  const clean = raw.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!clean || clean.includes('..') || clean.startsWith('/')) {
+  const clean = raw.replace(/\\/g, '/').trim();
+  if (!clean || /[:\x00-\x1f]/.test(clean) || clean.split('/').some(p => !p || p === '.' || p === '..') || redactSensitiveText(clean).redacted) {
     throw new WorkerHandoffError('INVALID_HANDOFF_TARGET', `Invalid relative handoff path "${raw}".`, 400);
   }
   return clean;
@@ -517,7 +527,7 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
 
   // 3. Enforce external reconciliation before dispatching a second worker.
   const unconfirmed = input.unconfirmedExternalActions ?? [];
-  if (unconfirmed.length > 0 && input.reconciliationResolved !== true) {
+  if (unconfirmed.length > 0) {
     throw new WorkerHandoffError(
       'RECONCILIATION_REQUIRED_BEFORE_HANDOFF',
       `Cannot hand off while ${unconfirmed.length} unconfirmed external action(s) remain unreconciled.`,
@@ -528,10 +538,8 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
   // 4. Cross-provider review routing must use an independent reviewer/provider.
   if (input.purpose === 'cross_provider_review') {
     const sameAgent = input.sourceAgentId.trim() === input.targetAgentId.trim();
-    const sameRuntimeAndModel =
-      input.source.runtimeId === input.target.runtimeId
-      && (input.source.model ?? '') === (input.target.model ?? '');
-    if (sameAgent || sameRuntimeAndModel) {
+    const sameProvider = input.source.runtimeId.trim().toLowerCase() === input.target.runtimeId.trim().toLowerCase();
+    if (sameAgent || sameProvider) {
       throw new WorkerHandoffError(
         'SAME_PROVIDER_REVIEW_REFUSED',
         'Cross-provider review routing requires a distinct reviewer agent and provider/model from the authoring worker.',
@@ -578,49 +586,20 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
   });
 
   const billingModeChanged = input.source.billingMode !== input.target.billingMode;
-  const estCost = Number.isFinite(input.estimatedTargetCostUsd) && input.estimatedTargetCostUsd >= 0
-    ? Number(input.estimatedTargetCostUsd.toFixed(6))
-    : 0;
+  const estCost = input.estimatedTargetCostUsd;
+  if (!Number.isFinite(estCost) || estCost < 0) {
+    throw new WorkerHandoffError('INVALID_HANDOFF_TARGET', 'Expected a finite non-negative cost.', 400);
+  }
   const billingDisclosure = billingModeChanged
     ? `Billing mode changes from ${input.source.billingMode} to ${input.target.billingMode} (estimated target cost: $${estCost.toFixed(4)}). Explicit approval required.`
     : `Billing mode stays ${input.target.billingMode} (estimated target cost: $${estCost.toFixed(4)}).`;
 
-  const bodyForDigest = {
-    schema: WORKER_HANDOFF_SCHEMA_VERSION,
-    projectId: input.projectId,
-    operationId: input.operationId,
-    workUnitId: input.workUnitId,
-    threadId: input.threadId,
-    purpose: input.purpose,
-    localOnly: input.localOnly,
-    sourceAgentId: input.sourceAgentId,
-    targetAgentId: input.targetAgentId,
-    sourceRuntimeId: input.source.runtimeId,
-    targetRuntimeId: input.target.runtimeId,
-    sourceModel: input.source.model ?? null,
-    targetModel: input.target.model ?? null,
-    resumeMode: resumeNegotiation.mode,
-    baseCommitSha: input.baseCommitSha,
-    lastTestedTreeSha256: input.lastTestedTreeSha256,
-    acceptanceCheckIds: [...input.acceptanceCheckIds].sort(),
-    structuredBrief: redactedBrief,
-    filesLeavingDevice,
-    redactedExcerpts,
-    totalOutboundBytes,
-    billingDelta: {
-      fromBillingMode: input.source.billingMode,
-      toBillingMode: input.target.billingMode,
-      billingModeChanged,
-      estimatedTargetCostUsd: estCost,
-    },
-    missingCapabilities,
-  };
-
-  const previewDigest = createHash('sha256')
-    .update(`agent-os-worker-handoff-v1:${canonicalDecisionJson(bodyForDigest)}`, 'utf8')
-    .digest('hex');
-
-  return {
+  const preview: WorkerHandoffPreview = {
+    assignmentRevision: input.assignmentRevision ?? null,
+    attemptId: input.attemptId ?? null,
+    editorBinding: input.editorBinding ?? null,
+    targetLocalOnly: input.target.isLocalOnly,
+    sourceSessionDigest: input.sourceSessionId ? createHash('sha256').update(input.sourceSessionId).digest('hex') : null,
     schema: WORKER_HANDOFF_SCHEMA_VERSION,
     previewId: `hprev_${randomUUID().slice(0, 12)}`,
     createdAt: input.createdAt || new Date().toISOString(),
@@ -658,8 +637,25 @@ export function buildHandoffPreview(input: BuildHandoffPreviewInput): WorkerHand
       inheritedHiddenReasoning: false,
       inheritedUnspentPermissions: [],
     },
-    previewDigest,
+    previewDigest: '',
   };
+  preview.previewDigest = digestHandoff(preview);
+  return preview;
+}
+
+function digestHandoff({ previewDigest: _, ...payload }: WorkerHandoffPreview): string {
+  return createHash('sha256').update('agent-os-worker-handoff-v1:' + canonicalDecisionJson(payload)).digest('hex');
+}
+
+// A serialized receipt is audit evidence and never a bearer capability.
+const availableHandoffs = new WeakMap<AuthorizedWorkerHandoffRecord, string>();
+
+export function consumeWorkerHandoff(record: AuthorizedWorkerHandoffRecord): void {
+  if (!availableHandoffs.has(record) || record.revokedAt ||
+      availableHandoffs.get(record) !== JSON.stringify(record)) {
+    throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'Approval is stale, altered or already used.', 409);
+  }
+  availableHandoffs.delete(record);
 }
 
 export function authorizeWorkerHandoff(
@@ -678,15 +674,16 @@ export function authorizeWorkerHandoff(
       400,
     );
   }
-  if (confirmation.previewDigest !== preview.previewDigest) {
+  if (confirmation.previewDigest !== preview.previewDigest || digestHandoff(preview) !== preview.previewDigest) {
     throw new WorkerHandoffError(
       'HANDOFF_PREVIEW_DRIFT',
       'Handoff preview digest mismatch — re-preview the exact handoff payload before confirming.',
       409,
     );
   }
-  return {
+  const record: AuthorizedWorkerHandoffRecord = {
     schema: WORKER_HANDOFF_SCHEMA_VERSION,
+    approvedPreview: structuredClone(preview),
     handoffId: `hoff_${randomUUID().slice(0, 12)}`,
     previewDigest: preview.previewDigest,
     projectId: preview.projectId,
@@ -711,6 +708,8 @@ export function authorizeWorkerHandoff(
     revokedAt: null,
     revokedReason: null,
   };
+  availableHandoffs.set(record, JSON.stringify(record));
+  return record;
 }
 
 export function revokeWorkerHandoff(
@@ -718,6 +717,7 @@ export function revokeWorkerHandoff(
   reason: string,
   revokedAt?: string,
 ): AuthorizedWorkerHandoffRecord {
+  availableHandoffs.delete(record);
   return {
     ...record,
     revokedAt: record.revokedAt || revokedAt || new Date().toISOString(),
