@@ -6,7 +6,23 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Mon, 28 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Tue, 29 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v7.5.0: Improve Recurring Work Safely — Weight-Free Harness Optimizer, Locked Held-Out Partitions, Calibrated Abstention, GPU Recipe Ledger &amp; Opt-In Skill Proposals</title>
+      <link>https://agent-os-protocol.com/news/v7.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.5.0.html</guid>
+      <pubDate>Tue, 29 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.5.0 ships Phase 52 (&quot;Improve Recurring Work Safely&quot;): a weight-free Harness Optimizer executing real structured jobs against locked held-out suites and authorized Project holdouts (blocking regressions, celebrating keep_baseline as a healthy pass outcome, and providing instant 1-click rollback), orthogonal content-type vs evaluation-partition isolation with transitive union-find grouping and immediate cascading withdrawal quarantine, calibrated abstention/escalation metrics, a per-tuple GPU recipe qualification ledger, a local disposable prefix-cache benchmark with honest unavailable GPU telemetry, and consent-gated skill recommendations from repeated reviewed failures. Prompt and routing tweaks quietly break production teams when evaluated on leaked training sets, judged by caller-supplied scores, or promoted without rollback and rights lineage. v7.5.0 keeps learning strictly opt-in and weight-free by default: locked held-out partitions stay inaccessible to optimization, live Project curation/reuse revocations cascade immediately back to clean baselines, and keeping the baseline when a candidate fails to win is treated as a first-class healthy outcome.</description>
+      <category>v7.5.0</category>
+      <category>Minor Release</category>
+      <category>Phase 52</category>
+      <category>Harness Optimizer</category>
+      <category>Locked Partitions</category>
+      <category>Calibrated Abstention</category>
+      <category>Withdrawal Quarantine</category>
+      <category>GPU Recipe Ledger</category>
+      <category>Skill Recommendations</category>
+    </item>
     <item>
       <title>Agent OS Protocol v7.4.0: Offload Heavy Builds &amp; Tests to One Paired Linux Node, Unified Machines &amp; Environments, Incremental Indexing &amp; P12 Probe</title>
       <link>https://agent-os-protocol.com/news/v7.4.0.html</link>
