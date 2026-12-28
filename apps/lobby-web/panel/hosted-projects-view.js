@@ -257,6 +257,15 @@ export function renderProjectsWorkspace(m) {
           <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="project-machines">Manage paired machines</button>
           <p class="p39-note">Hosted cloud runs stay distinct from paired Linux execution nodes and on-device <code>local_only</code> workspaces. Paired nodes require digest-pinned runner images (<code>@sha256:…</code>), reviewed diff digests, and zero mounted credentials or wallet keys.</p>
         </div>
+        <div class="p39-card" data-phase52-hosted-learning>
+          <div class="p43-thread-badges">
+            ${pill('Harness Optimizer · Weight-Free Policy', 'p39-pill-info')}
+            ${pill('Locked Test: 403 LOCKED_TEST_PARTITION_FORBIDDEN')}
+            ${pill('History Scan: OFF Default (403 Consent Required)', 'p39-pill-ok')}
+            ${pill('Local GPU Training: Desktop Only')}
+          </div>
+          <p class="p39-note">Hosted Learning Optimizer evaluates versioned prompt, skill, and routing policies server-side (<code>CLIENT_EVAL_SCORE_FORBIDDEN</code>), enforces live 6-role RBAC and immediate source-withdrawal quarantine, and never claims local laptop GPU or filesystem training.</p>
+        </div>
         <div class="p47-outbox-grid">${workerCards}</div>
       `;
     } else if (subView === 'children') {

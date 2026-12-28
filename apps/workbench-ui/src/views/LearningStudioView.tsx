@@ -13,6 +13,7 @@ import { Flame } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
 import { ForgeStudio } from './ForgeStudio';
 import { GrpoGymPanel } from './GrpoGymPanel';
+import { Phase52OptimizerPanel } from './Phase52OptimizerPanel';
 
 interface LearningState {
   learningEnabled: boolean;
@@ -144,6 +145,8 @@ export function LearningStudioView({
           </div>
         </div>
       </section>
+
+      <Phase52OptimizerPanel onStatus={onStatus} onError={onError} />
 
       <GrpoGymPanel onStatus={onStatus} onError={onError} />
 
