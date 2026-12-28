@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -21,7 +21,8 @@ import {
   DesktopProjectStore,
   ThreadWorkbenchManager,
   buildDeliveryRecord,
-  runBrowserAssertWithCdp, buildBrowserAssertBeforeAfterProof, connectOperatorQueue,
+  runBrowserTaskVerifier, buildBrowserAssertBeforeAfterProof, connectOperatorQueue,
+  verifyGitHubOidcToken, evaluateActionWriteGrant, executeReconciledCommentUpsert,
   computeDraftPrApprovalTermsDigest,
   computeWorktreeTreeSha256,
   runIndependentWorktreeVerifiers,
@@ -949,7 +950,7 @@ async function main() {
         return data;
       };
       const state = mkdtempSync(join(scratch, 'queue-'));
-      const issue = { number: 41, title: 'Repair arithmetic', body: 'Review the addition regression.',
+      const issue = { number: 41, title: 'Fix the addition test', body: 'Review the addition regression.',
         labels: [{ name: 'ready' }], state: 'open', user: { login: 'maintainer' }, author_association: 'OWNER',
         updated_at: new Date().toISOString() };
       const previousFetch = globalThis.fetch;
@@ -985,181 +986,225 @@ async function main() {
       });
       let previewSource = '';
       try {
-      process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify(queueConfig);
-      const first = await call('phase50-steward', {}, 200, 'GET');
-      assert.equal(first.queue.issues[1].eligible, false);
-      const admission = { issueNumber: 41, revisionDigest: first.queue.issues[0].revisionDigest, confirmed: true };
-      await call('phase50-steward', admission, 409);
-      process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify({ ...queueConfig, mode: 'single_issue_execution' });
-      await call('phase50-steward', { ...admission, revisionDigest: '0'.repeat(64) }, 409);
-      const dispatch = await call('phase50-steward', admission, 201);
-      const replay = await call('phase50-steward', admission);
-      assert.equal(replay.outbox.operation_id, dispatch.outbox.operation_id);
-      let unit = dispatch.outbox;
-      assert.equal(unit.repo_sha, base);
-      const prefix = 'outbox/' + unit.operation_id + '/';
-      // Phase 49: interrupt a real failing assignment and authorize the replacement
-      // by scope and digest. The replacement CLI receives the original brief.
-      const original = unit;
-      const partialPath = join(unit.worktree_path, 'src', 'math.mjs');
-      const partialText = readFileSync(partialPath, 'utf8') + '\n// First worker inspected arithmetic\n';
-      writeFileSync(partialPath, partialText);
-      const initial = { purpose: 'continue_work', target_agent_id: profile.agent, target: {runtimeId:'local-editor'} };
-      const stale = (await call(prefix + 'handoff-preview', initial)).preview;
-      const paused = (await call(prefix + 'control', {
-        action: 'quota_exhausted', expected_assignment_revision: unit.assignment_revision,
-      })).outbox;
-      assert.equal(paused.blocked_reason, 'provider_quota_exhausted');
-      const approval = {confirmed: true, expected_assignment_revision: paused.assignment_revision};
-      await call(prefix + 'handoff-commit', {...approval, preview_digest: stale.previewDigest}, 409);
-      await call(prefix + 'handoff-preview', {...initial, target: {runtimeId: 'codex-cli', isLocalOnly:true}}, 403);
-      const handoff = (await call(prefix + 'handoff-preview', initial)).preview;
-      assert.equal(handoff.totalOutboundBytes, 0);
-      assert.ok(handoff.structuredBrief.includes('Fix the addition test'));
-      assert.equal(handoff.targetModel, profile.model);
-      assert.equal(handoff.redactedExcerpts[0].relativePath, 'src/math.mjs');
-      assert.match(handoff.redactedExcerpts[0].excerpt, /First worker inspected arithmetic/);
-      writeFileSync(partialPath, partialText + '// intervening edit\n');
-      await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
-      writeFileSync(partialPath, partialText);
-      const edited = {...profile, model: 'different'};
-      writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [edited]}));
-      await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
-      writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}));
-      unit = (await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 201)).outbox;
-      assert.equal(unit.child_thread_id, original.child_thread_id);
-      assert.equal(unit.worktree_path, original.worktree_path);
-      assert.equal(unit.assignee_agent_id, profile.agent);
-      assert.notEqual(unit.attempt_id, original.attempt_id);
-      assert.equal(unit.worker_handoff.digest, handoff.previewDigest);
-      const editor = deps.resolveWorktreeProfile(unit)!;
-      const payload = JSON.parse(editor.profile.editCommand!.args.at(-1)!);
-      assert.equal(payload.instruction, handoff.structuredBrief);
-      assert.equal(payload.handoffDigest, handoff.previewDigest);
-      assert.match(payload.excerpts[0].excerpt, /First worker inspected arithmetic/);
-      assert.ok(editor);
-      if (process.platform === 'win32') {
-        const wrapper = join(stateDir, 'wrapper.cmd');
-        writeFileSync(wrapper, '@echo off');
-        const batch = { ...profile, editor: { command: wrapper, args: [] } };
-        writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [batch]}));
-        assert.equal(deps.resolveWorktreeProfile(unit), null);
+        process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify(queueConfig);
+        const first = await call('phase50-steward', {}, 200, 'GET');
+        assert.equal(first.queue.issues[1].eligible, false);
+        const admission = { issueNumber: 41, revisionDigest: first.queue.issues[0].revisionDigest, confirmed: true };
+        await call('phase50-steward', admission, 409);
+        process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify({ ...queueConfig, mode: 'single_issue_execution' });
+        await call('phase50-steward', { ...admission, revisionDigest: '0'.repeat(64) }, 409);
+        const dispatch = await call('phase50-steward', admission, 201);
+        const replay = await call('phase50-steward', admission);
+        assert.equal(replay.outbox.operation_id, dispatch.outbox.operation_id);
+        let unit = dispatch.outbox;
+        assert.equal(unit.repo_sha, base);
+        const prefix = 'outbox/' + unit.operation_id + '/';
+        // Phase 49: interrupt a real failing assignment and authorize the replacement
+        // by scope and digest. The replacement CLI receives the original brief.
+        const original = unit;
+        const partialPath = join(unit.worktree_path, 'src', 'math.mjs');
+        const partialText = readFileSync(partialPath, 'utf8') + '\n// First worker inspected arithmetic\n';
+        writeFileSync(partialPath, partialText);
+        const initial = { purpose: 'continue_work', target_agent_id: profile.agent, target: {runtimeId:'local-editor'} };
+        const stale = (await call(prefix + 'handoff-preview', initial)).preview;
+        const paused = (await call(prefix + 'control', {
+          action: 'quota_exhausted', expected_assignment_revision: unit.assignment_revision,
+        })).outbox;
+        assert.equal(paused.blocked_reason, 'provider_quota_exhausted');
+        const approval = {confirmed: true, expected_assignment_revision: paused.assignment_revision};
+        await call(prefix + 'handoff-commit', {...approval, preview_digest: stale.previewDigest}, 409);
+        await call(prefix + 'handoff-preview', {...initial, target: {runtimeId: 'codex-cli', isLocalOnly:true}}, 403);
+        const handoff = (await call(prefix + 'handoff-preview', initial)).preview;
+        assert.equal(handoff.totalOutboundBytes, 0);
+        assert.ok(handoff.structuredBrief.includes(issue.title));
+        assert.equal(handoff.targetModel, profile.model);
+        assert.equal(handoff.redactedExcerpts[0].relativePath, 'src/math.mjs');
+        assert.match(handoff.redactedExcerpts[0].excerpt, /First worker inspected arithmetic/);
+        writeFileSync(partialPath, partialText + '// intervening edit\n');
+        await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
+        writeFileSync(partialPath, partialText);
+        const edited = {...profile, model: 'different'};
+        writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [edited]}));
+        await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 409);
         writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}));
-      }
-      assert.equal(deps.resolveWorktreeProfile({...unit, target_paths: ['other']}), null);
-      assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
-      await new Promise<void>(done => previewApp.listen(0, '127.0.0.1', done));
-      const origin = 'http://127.0.0.1:' + (previewApp.address() as { port: number }).port;
-      const assertSum = async (dir: string) => {
-        previewSource = readFileSync(join(dir, 'src/math.mjs'), 'utf8');
-        return runBrowserAssertWithCdp({ id: 'visual-sum', targetUrl: origin, allowedOrigins: [origin],
-          assertions: [{ id: 'sum', kind: 'text_contains', selector: '#result', expectedText: '5' }] });
-      };
-      const beforeTreeSha256 = computeWorktreeTreeSha256(unit.worktree_path).treeSha256;
-      const beforeRun = await assertSum(unit.worktree_path);
-      assert.equal(beforeRun.passed, false);
-      const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
-      await call(prefix + 'execute-worktree', {...run, verifiers: []}, 400);
-      const isolation = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'});
-      const available = isolation.enforceable;
-      if (process.env.GITHUB_ACTIONS === 'true' && ['linux', 'win32'].includes(process.platform)) {
-        assert.ok(available, 'The Project integration check requires native confinement on CI.');
-      }
-      if (available) {
-        // Prove that the sandboxed check really executed and found the arithmetic
-        // defect before editing. An OS, loader or permission error is not a red test.
-        const red = await runCliSandbox({
-          workspaceDir: unit.worktree_path, command: process.execPath, args: checkArgs, profile: 'strict',
-          parentPolicy: { ...buildDefaultSandboxPolicy('strict', unit.worktree_path), writablePaths: [] },
-          timeoutMs: 15_000,
+        unit = (await call(prefix + 'handoff-commit', {...approval, preview_digest: handoff.previewDigest}, 201)).outbox;
+        assert.equal(unit.child_thread_id, original.child_thread_id);
+        assert.equal(unit.worktree_path, original.worktree_path);
+        assert.equal(unit.assignee_agent_id, profile.agent);
+        assert.notEqual(unit.attempt_id, original.attempt_id);
+        assert.equal(unit.worker_handoff.digest, handoff.previewDigest);
+        const editor = deps.resolveWorktreeProfile(unit)!;
+        const payload = JSON.parse(editor.profile.editCommand!.args.at(-1)!);
+        assert.equal(payload.instruction, handoff.structuredBrief);
+        assert.equal(payload.handoffDigest, handoff.previewDigest);
+        assert.match(payload.excerpts[0].excerpt, /First worker inspected arithmetic/);
+        assert.ok(editor);
+        if (process.platform === 'win32') {
+          const wrapper = join(stateDir, 'wrapper.cmd');
+          writeFileSync(wrapper, '@echo off');
+          const batch = { ...profile, editor: { command: wrapper, args: [] } };
+          writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [batch]}));
+          assert.equal(deps.resolveWorktreeProfile(unit), null);
+          writeFileSync(join(stateDir, 'project-editors.json'), JSON.stringify({version: 1, profiles: [profile]}));
+        }
+        assert.equal(deps.resolveWorktreeProfile({...unit, target_paths: ['other']}), null);
+        assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
+        await new Promise<void>(done => previewApp.listen(0, '127.0.0.1', done));
+        const origin = 'http://127.0.0.1:' + (previewApp.address() as { port: number }).port;
+        const assertSum = async (dir: string) => {
+          previewSource = readFileSync(join(dir, 'src/math.mjs'), 'utf8');
+          return runBrowserTaskVerifier({ id: 'visual-sum', kind: 'browser-assert', required: true, description: 'Check rendered answer' }, {
+            worktreeDir: dir, specs: [{ id: 'visual-sum', targetUrl: origin, allowedOrigins: [origin],
+              assertions: [{ id: 'sum', kind: 'text_contains', selector: '#result', expectedText: '5' }] }],
+          });
+        };
+        const { tree: beforeTreeSha256, run: beforeRun } = await assertSum(unit.worktree_path);
+        assert.equal(beforeRun.passed, false);
+        const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
+        await call(prefix + 'execute-worktree', {...run, verifiers: []}, 400);
+        const isolation = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'});
+        const available = isolation.enforceable;
+        if (process.env.GITHUB_ACTIONS === 'true' && ['linux', 'win32'].includes(process.platform)) {
+          assert.ok(available, 'The Project integration check requires native confinement on CI.');
+        }
+        if (available) {
+          // Prove that the sandboxed check really executed and found the arithmetic
+          // defect before editing. An OS, loader or permission error is not a red test.
+          const red = await runCliSandbox({
+            workspaceDir: unit.worktree_path, command: process.execPath, args: checkArgs, profile: 'strict',
+            parentPolicy: { ...buildDefaultSandboxPolicy('strict', unit.worktree_path), writablePaths: [] },
+            timeoutMs: 15_000,
+          });
+          assert.equal(red.exitCode, 1);
+          assert.match(red.stderr, /ERR_ASSERTION|AssertionError/, red.stderr.slice(0, 800));
+          console.log('        Sandboxed arithmetic check reproduced the initial assertion failure with ' + red.driver);
+          const result = await call(prefix + 'execute-worktree', run);
+          assert.equal(result.verification.passed, true, JSON.stringify(result.verification.verdicts));
+        } else {
+          // Exercise the actual provider and restart path even on builders with no OS sandbox.
+          // This trusted in-process edit is separate from the native CLI acceptance gate.
+          console.log('        Native CLI unavailable on this host. Exercising publication with a verified fixture edit.');
+          await startProjectWorktreeExecution({
+            workspaceDir: ws, projectId: project.project_id, operationId: unit.operation_id, expectedRevision: unit.assignment_revision,
+            store: deps.projectStore, manager: deps.threadManager, getWorkspace: () => ws, verifiers: editor.verifiers,
+            profile: { ...editor.profile, editCommand: undefined, runEdit: async ({assertScopedPath}) => {
+              const path = assertScopedPath('src/math.mjs');
+              writeFileSync(path, readFileSync(path, 'utf8').replace('a - b', 'a + b'));
+              return {summary: 'Fixture repair'};
+            } },
+          });
+        }
+        const snap = await inspectWorktreeForSelection({ worktreePath: unit.worktree_path });
+        const plan = await deps.publisher.createSelectionPlan({
+          threadId: unit.child_thread_id, worktreePath: unit.worktree_path, expectedHead: base,
+          action: 'stage-for-pr', hunkIds: snap.files.find(f => f.path === 'src/math.mjs')!.hunks.map(h => h.hunkId),
         });
-        assert.equal(red.exitCode, 1);
-        assert.match(red.stderr, /ERR_ASSERTION|AssertionError/, red.stderr.slice(0, 800));
-        console.log('        Sandboxed arithmetic check reproduced the initial assertion failure with ' + red.driver);
-        const result = await call(prefix + 'execute-worktree', run);
-        assert.equal(result.verification.passed, true, JSON.stringify(result.verification.verdicts));
-      } else {
-        // Exercise the actual provider and restart path even on builders with no OS sandbox.
-        // This trusted in-process edit is separate from the native CLI acceptance gate.
-        console.log('        Native CLI unavailable on this host. Exercising publication with a verified fixture edit.');
-        await startProjectWorktreeExecution({
-          workspaceDir: ws, projectId: project.project_id, operationId: unit.operation_id, expectedRevision: unit.assignment_revision,
-          store: deps.projectStore, manager: deps.threadManager, getWorkspace: () => ws, verifiers: editor.verifiers,
-          profile: { ...editor.profile, editCommand: undefined, runEdit: async ({assertScopedPath}) => {
-            const path = assertScopedPath('src/math.mjs');
-            writeFileSync(path, readFileSync(path, 'utf8').replace('a - b', 'a + b'));
-            return {summary: 'Fixture repair'};
-          } },
+        if (plan.action !== 'stage-for-pr') throw Error('Expected staged tree');
+        const selected = {plan_id: plan.planId, expected_assignment_revision: unit.assignment_revision + 1};
+        const {reviewed_selection_digest, retestRequired} = await call(prefix + 'preview-selection', selected);
+        assert.equal(retestRequired, available);
+        const review = {...selected, reviewed_selection_digest};
+        await call(prefix + 'review-selection', {...review, reviewed_selection_digest:'0'.repeat(64)}, 409);
+        await call(prefix + 'retest-selection', review, 409);
+        await call(prefix + 'review-selection', review, available ? 409 : 200);
+        if (available) {
+          await call(prefix + 'preview-draft-pr', selected, 409);
+          const retested = await call(prefix + 'retest-selection', {...review, confirm_review: true});
+          assert.equal(retested.verification.testedTreeSha256, reviewed_selection_digest);
+          assert.equal(retested.verification.verdicts[0].exitCode, 0);
+          assert.equal((await call(prefix + 'preview-selection', selected)).retestRequired, false);
+          console.log('        Native Project edit and trimmed selection retest passed with ' + isolation.driver);
+        }
+        const selectedTree = mkdtempSync(join(scratch, 'queue-reviewed-'));
+        await materializeGitTreeToDirectory(unit.worktree_path, plan.treeOid, selectedTree);
+        const { tree: afterTreeSha256, run: afterRun } = await assertSum(selectedTree);
+        const proof = buildBrowserAssertBeforeAfterProof({ beforeRun, afterRun, beforeTreeSha256,
+          afterTreeSha256, taskId: unit.operation_id });
+        assert.equal(proof.verdict.artifactSha256, reviewed_selection_digest);
+        assert.ok(proof.regressionProven);
+        const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
+          base_branch:'main', commit_message:'fix: restore addition'});
+        const receipt = signDecisionReceiptEd25519({
+          version: 1, request_id: 'draft_pr_' + unit.operation_id, lobby_id: project.lobby_id,
+          decision: 'approved', agent_id: unit.assignee_agent_id, terms_digest: preview.termsDigest,
+          decided_by:'owner-human', decided_at:new Date().toISOString(),
+        }, {signerId:'owner-human-key', privateKey:trustedKeys.privateKey});
+        const publish = {...selected, decision_receipt: receipt, confirmed: true};
+        await call(prefix + 'publish-draft-pr', {...publish, head_sha:base}, 409);
+        await call(prefix + 'publish-draft-pr', {...publish, decision_receipt:null}, 403);
+        git(ws, ['remote', 'set-url', '--push', 'origin', join(scratch, 'unapproved.git')]);
+        await call(prefix + 'publish-draft-pr', publish, 409);
+        assert.equal(attempts, 0);
+        git(ws, ['config', '--unset', 'remote.origin.pushurl']);
+        // A short-lived provider outage must retain the receipt for a deliberate retry.
+        provider.supports = () => false;
+        await call(prefix + 'publish-draft-pr', publish, 409);
+        assert.equal(attempts, 0);
+        provider.supports = () => true;
+        const lost = await call(prefix + 'publish-draft-pr', { ...selected, confirmed: true }, 500);
+        assert.match(lost.error, /Simulated response loss/);
+        assert.equal(attempts, 1);
+        const restarted = connect();
+        assert.equal(await reconcileDesktopDrafts(restarted), 1);
+        assert.equal(await reconcileDesktopDrafts(connect()), 0);
+        const record = restarted.projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id);
+        assert.ok(record && verifyDeliveryRecordIntegrity(record).valid);
+        assert.ok(JSON.stringify(record).includes(pr.prUrl));
+        assert.equal(readFileSync(join(ws, 'src/notes.txt'), 'utf8'), 'private change\n');
+        assert.equal(git(ws, ['rev-parse','HEAD']), base);
+        assert.equal(attempts, 1);
+        const linked = connectOperatorQueue({ workspace: ws, projectId: project.project_id })!.engine.listAssignments();
+        assert.equal(linked.length, 1);
+        assert.equal(linked[0]!.prNumber, pr.prNumber);
+        assert.equal(linked[0]!.deliveryRecordDigest, createHash('sha256').update(JSON.stringify(record)).digest('hex'));
+        // Reconcile the status for this recovered PR under a separate short-lived grant.
+        const recovered = linked[0]!;
+        const keys = generateKeyPairSync('ed25519');
+        const ref = 'refs/pull/42/merge';
+        const workflowRef = queueConfig.repository + '/.github/workflows/observe.yml@' + ref;
+        const now = Math.floor(Date.now() / 1000);
+        const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+        const unsigned = encode({ alg: 'EdDSA', kid: 'test' }) + '.' + encode({
+          iss: origin, sub: 'test', aud: 'fixture', repository: queueConfig.repository, ref,
+          sha: base, workflow_ref: workflowRef, event_name: 'pull_request', iat: now, exp: now + 120,
         });
-      }
-      const snap = await inspectWorktreeForSelection({ worktreePath: unit.worktree_path });
-      const plan = await deps.publisher.createSelectionPlan({
-        threadId: unit.child_thread_id, worktreePath: unit.worktree_path, expectedHead: base,
-        action: 'stage-for-pr', hunkIds: snap.files.find(f => f.path === 'src/math.mjs')!.hunks.map(h => h.hunkId),
-      });
-      if (plan.action !== 'stage-for-pr') throw Error('Expected staged tree');
-      const selected = {plan_id: plan.planId, expected_assignment_revision: unit.assignment_revision + 1};
-      const {reviewed_selection_digest, retestRequired} = await call(prefix + 'preview-selection', selected);
-      assert.equal(retestRequired, available);
-      const review = {...selected, reviewed_selection_digest};
-      await call(prefix + 'review-selection', {...review, reviewed_selection_digest:'0'.repeat(64)}, 409);
-      await call(prefix + 'retest-selection', review, 409);
-      await call(prefix + 'review-selection', review, available ? 409 : 200);
-      if (available) {
-        await call(prefix + 'preview-draft-pr', selected, 409);
-        const retested = await call(prefix + 'retest-selection', {...review, confirm_review: true});
-        assert.equal(retested.verification.testedTreeSha256, reviewed_selection_digest);
-        assert.equal(retested.verification.verdicts[0].exitCode, 0);
-        assert.equal((await call(prefix + 'preview-selection', selected)).retestRequired, false);
-        console.log('        Native Project edit and trimmed selection retest passed with ' + isolation.driver);
-      }
-      const selectedTree = mkdtempSync(join(scratch, 'queue-reviewed-'));
-      await materializeGitTreeToDirectory(unit.worktree_path, plan.treeOid, selectedTree);
-      const afterRun = await assertSum(selectedTree);
-      const proof = buildBrowserAssertBeforeAfterProof({ beforeRun, afterRun, beforeTreeSha256,
-        afterTreeSha256: computeWorktreeTreeSha256(selectedTree).treeSha256, taskId: unit.operation_id });
-      assert.equal(proof.verdict.artifactSha256, reviewed_selection_digest);
-      assert.ok(proof.regressionProven);
-      const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
-        base_branch:'main', commit_message:'fix: restore addition'});
-      const receipt = signDecisionReceiptEd25519({
-        version: 1, request_id: 'draft_pr_' + unit.operation_id, lobby_id: project.lobby_id,
-        decision: 'approved', agent_id: unit.assignee_agent_id, terms_digest: preview.termsDigest,
-        decided_by:'owner-human', decided_at:new Date().toISOString(),
-      }, {signerId:'owner-human-key', privateKey:trustedKeys.privateKey});
-      const publish = {...selected, decision_receipt: receipt, confirmed: true};
-      await call(prefix + 'publish-draft-pr', {...publish, head_sha:base}, 409);
-      await call(prefix + 'publish-draft-pr', {...publish, decision_receipt:null}, 403);
-      git(ws, ['remote', 'set-url', '--push', 'origin', join(scratch, 'unapproved.git')]);
-      await call(prefix + 'publish-draft-pr', publish, 409);
-      assert.equal(attempts, 0);
-      git(ws, ['config', '--unset', 'remote.origin.pushurl']);
-      // A short-lived provider outage must retain the receipt for a deliberate retry.
-      provider.supports = () => false;
-      await call(prefix + 'publish-draft-pr', publish, 409);
-      assert.equal(attempts, 0);
-      provider.supports = () => true;
-      const lost = await call(prefix + 'publish-draft-pr', { ...selected, confirmed: true }, 500);
-      assert.match(lost.error, /Simulated response loss/);
-      assert.equal(attempts, 1);
-      const restarted = connect();
-      assert.equal(await reconcileDesktopDrafts(restarted), 1);
-      assert.equal(await reconcileDesktopDrafts(connect()), 0);
-      const record = restarted.projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id);
-      assert.ok(record && verifyDeliveryRecordIntegrity(record).valid);
-      assert.ok(JSON.stringify(record).includes(pr.prUrl));
-      assert.equal(readFileSync(join(ws, 'src/notes.txt'), 'utf8'), 'private change\n');
-      assert.equal(git(ws, ['rev-parse','HEAD']), base);
-      assert.equal(attempts, 1);
-      const linked = connectOperatorQueue({ workspace: ws, projectId: project.project_id })!.engine.listAssignments();
-      assert.equal(linked.length, 1);
-      assert.equal(linked[0]!.prNumber, pr.prNumber);
-      assert.equal(linked[0]!.deliveryRecordDigest, createHash('sha256').update(JSON.stringify(record)).digest('hex'));
-      console.log('        Phase 50 observation, admission, failing and passing browser + unit checks and one reconciled draft passed');
-      const altered = JSON.parse(readFileSync(serverFile, 'utf8'));
-      altered.deliveryRecords[record.delivery_record_id].changes.pr_number = 43;
-      writeFileSync(serverFile, JSON.stringify(altered));
-      assert.equal(connect().projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id), null);
+        const oidc = await verifyGitHubOidcToken({
+          token: unsigned + '.' + sign(null, Buffer.from(unsigned), keys.privateKey).toString('base64url'),
+          expectedAudience: 'fixture', expectedRepository: queueConfig.repository,
+          expectedIssuer: origin, allowLoopbackIssuerForTesting: true,
+          jwks: { keys: [{ ...keys.publicKey.export({ format: 'jwk' }), kid: 'test' }] },
+        });
+        const decision = evaluateActionWriteGrant({ oidc, requestedOperation: 'upsert_reconciled_comment', isFork: false,
+          operatorWriteGrant: { granted: true, grantId: 'fixture-only', allowedOperations: ['upsert_reconciled_comment'],
+            allowedRepository: queueConfig.repository, workflowRef, jobSha: base, prNumber: pr.prNumber,
+            headSha: recovered.prHeadSha!, commentAuthor: 'queue[bot]', expiresAtIso: new Date((now + 90) * 1000).toISOString() } });
+        const comments: Array<{ id: number; body: string; user: { login: string } }> = [];
+        const status = () => executeReconciledCommentUpsert({
+          apiBaseUrl: origin, repository: queueConfig.repository, subjectKind: 'pr', number: pr.prNumber,
+          headSha: recovered.prHeadSha, readinessStatus: 'draft', summaryLines: [record.delivery_record_id, proof.proofDigest],
+          writeToken: 'mock-write-token', isFork: false, writeGrantDecision: decision,
+          fetchImpl: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const repo = { full_name: queueConfig.repository };
+            if (path.endsWith('/pulls/42')) return Response.json({
+              number: pr.prNumber, state: 'open', head: { repo, sha: recovered.prHeadSha }, base: { repo },
+            });
+            assert.ok(path.endsWith('/issues/42/comments'));
+            if (init?.method === 'GET') return Response.json(comments);
+            assert.equal(init?.method, 'POST');
+            const item = { id: 11, user: { login: 'queue[bot]' }, body: JSON.parse(String(init.body)).body };
+            comments.push(item);
+            return Response.json(item, { status: 201 });
+          },
+        });
+        assert.equal((await status()).plan?.action, 'create');
+        assert.equal((await status()).plan?.action, 'noop');
+        assert.equal(comments.length, 1);
+        console.log('        Phase 50 observation, admission, failing and passing browser + unit checks and one reconciled draft passed');
+        const altered = JSON.parse(readFileSync(serverFile, 'utf8'));
+        altered.deliveryRecords[record.delivery_record_id].changes.pr_number = 43;
+        writeFileSync(serverFile, JSON.stringify(altered));
+        assert.equal(connect().projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id), null);
       } finally {
         globalThis.fetch = previousFetch;
         if (previousConfig === undefined) delete process.env.AGENT_OS_GITHUB_QUEUE;

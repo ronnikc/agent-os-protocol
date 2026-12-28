@@ -10,6 +10,8 @@
 
 ---
 
+See [operator setup and verification](operator-setup.md) for the queue configuration, authorization boundaries and test commands.
+
 ## 1. Objective & Release-Earning Exit Criteria
 
 Phase 50 (`v7.3.0`) lets an operator connect **one GitHub repository** starting in read-only **Observation Mode** (showing which open issues qualify under explicit operator-owned policy, why others are excluded, and current PR check freshness), and then opt into **bounded single-issue execution** (`maxConcurrentIssues: 1`) stopping strictly at an authorized draft PR (`readiness ≠ merge authority`) backed by visual browser assertions, defensive CI/SARIF remediation routing, human-reviewed executable review lessons, and initial mechanized formal models of the policy kernel:
