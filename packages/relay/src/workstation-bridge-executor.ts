@@ -283,3 +283,25 @@ export class WorkstationBridgeExecutor {
     this.log('warn', `the lobby refused the outcome for ${p.proposal_id} (HTTP ${res.status} ${res.data?.code ?? ''}); will retry.`);
   }
 }
+
+/**
+ * Formats a secret-redacted, bounded Hosted Relay summary for a Phase 51 paired-node offload run.
+ */
+export function buildPairedNodeBridgeResultSummary(input: {
+  nodeId: string;
+  attemptId: string;
+  verifierPassed: boolean;
+  cacheHit: boolean;
+  totalWallMs: number;
+  snapshotTransferMs: number;
+  executionMs: number;
+  teardownMs: number;
+  summary: string;
+}): string {
+  const raw = [
+    `[paired-node:${input.nodeId}] attempt=${input.attemptId} verdict=${input.verifierPassed ? 'PASS' : 'FAIL'}`,
+    `turnaround=${input.totalWallMs}ms (transfer=${input.snapshotTransferMs}ms, cache=${input.cacheHit ? 'warm' : 'cold'}, exec=${input.executionMs}ms, teardown=${input.teardownMs}ms)`,
+    input.summary,
+  ].join('\n');
+  return capUtf8(redactSensitiveText(raw).text, BRIDGE_EXECUTOR_RESULT_MAX);
+}
