@@ -52,7 +52,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
 
   return {
     repo: getFlag('--repo', process.env.GITHUB_REPOSITORY ?? ''),
-    prNumber: Number.parseInt(getFlag('--pr', '0'), 10) || 0,
+    prNumber: Number(getFlag('--pr', '0')) || 0,
     headSha: getFlag('--sha', process.env.GITHUB_SHA ?? ''),
     audience: getFlag('--audience', 'agent-os-protocol'),
     mode,
@@ -76,7 +76,8 @@ function writeGitHubOutput(key: string, value: string): void {
 function isAllowedApiBaseUrl(urlStr: string, allowLoopback: boolean): boolean {
   try {
     const parsed = new URL(urlStr);
-    if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.github.com') return true;
+    if (urlStr !== parsed.origin) return false;
+    if (urlStr === 'https://api.github.com') return !allowLoopback;
     if (
       allowLoopback &&
       parsed.protocol === 'http:' &&
@@ -99,7 +100,9 @@ async function resolveOidcJwt(audience: string, allowLoopback: boolean): Promise
   if (!reqUrl || !reqToken) return null;
   try {
     const parsed = new URL(reqUrl);
-    const isHttps = parsed.protocol === 'https:';
+    if (parsed.username || parsed.password || parsed.hash || parsed.searchParams.has('audience')) return null;
+    const isHttps = !allowLoopback && parsed.protocol === 'https:' && !parsed.port &&
+      parsed.hostname.endsWith('.actions.githubusercontent.com');
     const isLoopback =
       allowLoopback &&
       parsed.protocol === 'http:' &&
@@ -110,7 +113,7 @@ async function resolveOidcJwt(audience: string, allowLoopback: boolean): Promise
   }
   const sep = reqUrl.includes('?') ? '&' : '?';
   const resp = await fetch(`${reqUrl}${sep}audience=${encodeURIComponent(audience)}`, {
-    method: 'GET',
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: {
       Authorization: `Bearer ${reqToken}`,
       Accept: 'application/json',
@@ -123,7 +126,8 @@ async function resolveOidcJwt(audience: string, allowLoopback: boolean): Promise
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.repo || args.prNumber <= 0) {
+  if (!/^[\w-]+\/[\w.-]+$/.test(args.repo) || !Number.isSafeInteger(args.prNumber) || args.prNumber <= 0 ||
+      !/^[a-f0-9]{40}$/.test(args.headSha) || args.mode === 'open_draft_pr') {
     console.error('Usage: agent-os github-action --repo <owner/repo> --pr <number> [--sha <40-hex>] [--mode read_only_observe|upsert_reconciled_comment] [--is-fork true|false] [--write-grant-id <id>]');
     process.exit(2);
   }
@@ -132,6 +136,12 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (args.allowLoopbackIssuer && (
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(args.issuer) || args.apiBaseUrl !== args.issuer ||
+      process.env.ACTIONS_ID_TOKEN_REQUEST_URL !== `${args.issuer}/oidc/token` ||
+      process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN !== 'mock-request-bearer' ||
+      process.env.AGENT_OS_GITHUB_WRITE_TOKEN !== 'mock-write-token' || process.env.AGENT_OS_GITHUB_READ_TOKEN ||
+      process.env.AGENT_OS_OIDC_TOKEN)) throw new Error('Only isolated fixtures may use loopback');
   const jwt = await resolveOidcJwt(args.audience, args.allowLoopbackIssuer);
   if (!jwt) {
     const out = {
@@ -157,24 +167,20 @@ async function main(): Promise<void> {
   });
 
   // Operator write grant must be explicitly provisioned via operator env + grant ID — NEVER inferred from OIDC!
-  const allowedGrantIds = (process.env.AGENT_OS_APPROVED_WRITE_GRANT_IDS ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
   const writeToken = (process.env.AGENT_OS_GITHUB_WRITE_TOKEN ?? '').trim();
-  const grantMatched = Boolean(args.writeGrantId && allowedGrantIds.includes(args.writeGrantId) && writeToken);
-
+  const grant = JSON.parse(process.env.AGENT_OS_COMMENT_GRANT ?? 'null') as {
+    grantId: string; allowedRepository: string; workflowRef: string; jobSha: string;
+    prNumber: number; headSha: string; expiresAtIso: string; commentAuthor: string;
+  } | null;
+  const grantMatched = grant && writeToken && args.writeGrantId && grant.grantId === args.writeGrantId &&
+    grant.allowedRepository === args.repo && grant.prNumber === args.prNumber && grant.headSha === args.headSha &&
+    grant.jobSha === process.env.GITHUB_SHA && grant.workflowRef === process.env.GITHUB_WORKFLOW_REF;
   const decision = evaluateActionWriteGrant({
     oidc,
     requestedOperation: args.mode,
     isFork: args.isFork,
-    operatorWriteGrant: grantMatched
-      ? {
-          granted: true,
-          grantId: args.writeGrantId,
-          allowedRepository: args.repo,
-          allowedOperations: ['upsert_reconciled_comment'],
-        }
+    operatorWriteGrant: grant && grantMatched
+      ? { ...grant, granted: true, allowedOperations: ['upsert_reconciled_comment'] }
       : null,
   });
 
@@ -183,7 +189,7 @@ async function main(): Promise<void> {
 
   if (!decision.allowed) {
     writeGitHubOutput('comment_action', 'skipped_read_only');
-    console.log(JSON.stringify({ ok: false, oidc, decision }, null, 2));
+    console.log(JSON.stringify({ ok: false, code: decision.code }));
     process.exit(1);
   }
 
@@ -197,19 +203,21 @@ async function main(): Promise<void> {
       readinessStatus: args.readinessStatus,
       summaryLines: [args.summary],
       writeToken,
+      readToken: process.env.AGENT_OS_GITHUB_READ_TOKEN,
       isFork: args.isFork,
       writeGrantDecision: decision,
     });
+    if (!upsert.ok) writeGitHubOutput('effective_mode', 'read_only');
     writeGitHubOutput('comment_action', upsert.plan?.action ?? 'skipped_read_only');
-    console.log(JSON.stringify({ ok: upsert.ok, oidc, decision, upsert }, null, 2));
+    console.log(JSON.stringify({ ok: upsert.ok, code: upsert.code, upsert: { plan: { action: upsert.plan?.action } } }));
     process.exit(upsert.ok ? 0 : 1);
   }
 
   writeGitHubOutput('comment_action', 'skipped_read_only');
-  console.log(JSON.stringify({ ok: true, oidc, decision }, null, 2));
+  console.log(JSON.stringify({ ok: true, decision }, null, 2));
 }
 
-main().catch((err) => {
-  console.error(err);
+main().catch(() => {
+  console.error('GitHub job identity or comment reconciliation failed.');
   process.exit(1);
 });

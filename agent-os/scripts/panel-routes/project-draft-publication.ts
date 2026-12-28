@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  assertPathWithinWorktreeScope, computeDraftPrApprovalTermsDigest, computeWorktreeTreeSha256,
+  connectOperatorQueue, assertPathWithinWorktreeScope, computeDraftPrApprovalTermsDigest, computeWorktreeTreeSha256,
   DesktopProjectError, hasAuthoritativeTestVerification, type DecisionReceipt,
   type ProjectOutboxRecord,
 } from '@agent-os-protocol/protocol-core';
@@ -48,6 +49,21 @@ function finish(deps: DesktopProjectRouteDeps, ws: string, unit: Unit, op: Publi
     publishOpId: op.operationId, receiptDigest: op.receiptDigest, prNumber: op.prNumber, prUrl: op.prUrl,
     baseSha: unit.repo_sha, prHeadSha: op.commitSha, selectedFiles: files,
   });
+  if (unit.work_unit_id.startsWith('ghq-')) {
+    const queue = connectOperatorQueue({ workspace: ws, projectId: unit.project_id });
+    const a = queue?.engine.listAssignments().find(item => item.assignmentId === unit.work_unit_id);
+    if (!queue || !a || op.prUrl !== `https://github.com/${queue.repository}/pull/${op.prNumber}` ||
+        !queue.engine.recordDraftPrPublication({
+          issueNumber: a.issueNumber, prNumber: op.prNumber, headSha: op.commitSha, prTitle: op.prTitle,
+          prBody: [`Exact-tree PR published from Agent OS Workbench (${op.planId}).`, '',
+            '- treeOid: `' + op.treeOid + '`', '- termsDigest: `' + op.termsDigest + '`',
+            '- receiptDigest: `' + op.receiptDigest + '`'].join('\n'),
+          baseBranch: op.baseBranch, isFork: false, headRepoFullName: queue.repository, baseRepoFullName: queue.repository,
+          deliveryRecordDigest: createHash('sha256').update(JSON.stringify(deliveryRecord)).digest('hex'),
+        }).ok) {
+      throw new DesktopProjectError('PROJECT_PR_UNCONFIRMED', 'Reconcile the existing draft with the queue.', 409);
+    }
+  }
   return { ok: true, deliveryRecord };
 }
 
@@ -106,6 +122,15 @@ export async function projectPublication(
     throw new DesktopProjectError('REVISION_MISMATCH', 'Refresh the assignment against the selected base.', 409);
   }
   const targetRepo = await publisher.projectDestination(plan, destination, baseBranch);
+  if (op.work_unit_id.startsWith('ghq-')) {
+    try {
+      const queue = connectOperatorQueue({ workspace: ws, projectId: op.project_id });
+      if (!queue) throw new Error('Disconnected');
+      await queue.requireCurrent(op.work_unit_id, targetRepo, baseBranch);
+    } catch {
+      throw new DesktopProjectError('REVISION_MISMATCH', 'Queue scope, issue or publication target changed.', 409);
+    }
+  }
   const binding = {
     projectId: op.project_id, operationId: op.operation_id, assignmentRevision: op.assignment_revision,
     reviewedSelectionDigest: digest, targetRepo, targetBaseBranch: baseBranch,

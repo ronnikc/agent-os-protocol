@@ -115,7 +115,6 @@ export async function runScanCli(argv: string[]): Promise<number> {
   if (assuranceIntakePath) {
     const workspaceDir = resolve(getArgValue(argv, '--workspace') ?? process.cwd());
     const commitSha = (getArgValue(argv, '--commit') ?? '0'.repeat(40)).trim();
-    const ownerApproved = argv.includes('--owner-approved');
     const requestedAction = getArgValue(argv, '--requested-action');
     try {
       const sarif = JSON.parse(readFileSync(resolve(assuranceIntakePath), 'utf8')) as SarifLog;
@@ -123,7 +122,6 @@ export async function runScanCli(argv: string[]): Promise<number> {
         workspaceDir,
         commitSha,
         sarifLogs: [sarif],
-        ownerAuthorizationGranted: ownerApproved,
         ...(requestedAction ? { requestedAction: requestedAction as never } : {}),
       });
       console.log(JSON.stringify(report, null, 2));

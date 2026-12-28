@@ -108,7 +108,7 @@ function buildScrubbedVerifierEnv(baseEnv: NodeJS.ProcessEnv = process.env): Rec
   const clean: Record<string, string> = {};
   for (const [k, v] of Object.entries(baseEnv)) {
     if (typeof v !== 'string') continue;
-    if (SECRET_ENV_KEY_RE.test(k)) continue;
+    if (SECRET_ENV_KEY_RE.test(k) || /^(AGENT_OS_(?:ASSURANCE_GRANT|GITHUB_QUEUE|COMMENT_GRANT)|NODE_OPTIONS|NODE_PATH)$/i.test(k)) continue;
     clean[k] = v;
   }
   return clean;
@@ -647,6 +647,16 @@ export interface IndependentWorktreeVerificationResult {
  * secret env vars, pinning every emitted `VerificationVerdict` to the exact canonical
  * `testedTreeSha256` and tagging `provenance: 'aos_verified'`.
  */
+// Only locally executed verdicts can authorize assurance closure. A deserialized
+// worker result, even with the same provenance label, carries no such authority.
+const independentExecutions = new WeakMap<VerificationVerdict, { root: string; contract: string; result: string }>();
+
+export function matchesIndependentVerification(v: VerificationVerdict, root: string, contractDigest: string): boolean {
+  const issued = independentExecutions.get(v);
+  return !!issued && issued.root === root && issued.contract === contractDigest &&
+    issued.result === JSON.stringify(v) && computeWorktreeTreeSha256(root).treeSha256 === v.artifactSha256;
+}
+
 export function runIndependentWorktreeVerifiers(params: {
   taskId: string;
   worktreeDir: string;
@@ -676,6 +686,12 @@ export function runIndependentWorktreeVerifiers(params: {
     for (const verdict of verdicts) verdict.passed = false;
   }
   const hasRequiredPassed = params.verifiers.some(v => v.required === true) && failedVerifierIds.length === 0;
+  if (hasRequiredPassed) {
+    verdicts.forEach((v, i) => independentExecutions.set(v, {
+      root: realpathSync(params.worktreeDir), result: JSON.stringify(v),
+      contract: createHash('sha256').update(JSON.stringify(params.verifiers[i])).digest('hex'),
+    }));
+  }
   return {
     passed: hasRequiredPassed,
     testedTreeSha256: treeSha256,

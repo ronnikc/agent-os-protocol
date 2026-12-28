@@ -10,6 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +21,7 @@ import {
   DesktopProjectStore,
   ThreadWorkbenchManager,
   buildDeliveryRecord,
+  runBrowserAssertWithCdp, buildBrowserAssertBeforeAfterProof, connectOperatorQueue,
   computeDraftPrApprovalTermsDigest,
   computeWorktreeTreeSha256,
   runIndependentWorktreeVerifiers,
@@ -934,23 +936,65 @@ async function main() {
       const project = deps.projectStore.createProject({workspaceDir: ws, name: 'Project delivery', goal: 'Repair addition',
         selectedRosterIds: ['worker-dev', 'worker-first', 'reviewer-qa'], bossAgentId: 'reviewer-qa', ownerId: 'reviewer-qa',
       }, deps.threadManager).project;
-      const call = async (path: string, body: Record<string, unknown>, expected = 200) => {
+      const call = async (path: string, body: Record<string, unknown>, expected = 200, method = 'POST') => {
         let status = 0;
         let data: any;
         const handled = await handleDesktopProjectRoutes({
           path: '/api/workbench/projects/' + project.project_id + '/' + path,
-          req: {headers: {}}, res: {}, method: 'POST', parseBody: async () => body,
+          req: {headers: {}}, res: {}, method, parseBody: async () => body,
           sendJson(_r: unknown, value: unknown, code = 200) { status = code; data = value; },
         } as unknown as Parameters<typeof handleDesktopProjectRoutes>[0], deps);
         assert.ok(handled);
         assert.equal(status, expected, path + ' ' + JSON.stringify(data)?.slice(0, 350));
         return data;
       };
-      const dispatch = await call('dispatch', {idempotency_key: 'operator-flow', repo_sha: '0'.repeat(40), node: {
-        work_unit_id: 'fix-add', title: 'Repair arithmetic', description: 'Fix the addition test', deliverable_kind: 'code_repo',
-        assignee_agent_id: 'worker-first', reviewer_agent_id: 'reviewer-qa', depends_on: [], target_paths: profile.paths,
-        acceptance_checks: ['math-test'], billing_mode: 'free_local', local_only: true, estimated_cost_usd: 0,
-      }}, 201);
+      const state = mkdtempSync(join(scratch, 'queue-'));
+      const issue = { number: 41, title: 'Repair arithmetic', body: 'Review the addition regression.',
+        labels: [{ name: 'ready' }], state: 'open', user: { login: 'maintainer' }, author_association: 'OWNER',
+        updated_at: new Date().toISOString() };
+      const previousFetch = globalThis.fetch;
+      const previousConfig = process.env.AGENT_OS_GITHUB_QUEUE;
+      const queueConfig = { repository: 'example/disposable-repo', workspace: realpathSync(ws),
+        projectId: project.project_id, stateDir: realpathSync(state), worker: 'worker-first', reviewer: 'reviewer-qa',
+        paths: profile.paths, acceptanceChecks: ['math-test'], checkAppId: 15368, requiredCheckNames: ['verify (windows-latest)'],
+        allowedBaseBranches: ['main'], requiredLabels: ['ready'], excludedLabels: ['manual-only'],
+        allowedAuthorAssociations: ['OWNER'], maxBudgetUsd: 0 };
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname === '127.0.0.1') return previousFetch(input, init);
+        assert.equal(url.origin, 'https://api.github.com');
+        assert.equal(init?.method, 'GET');
+        assert.equal(init?.redirect, 'error');
+        if (url.pathname === '/repos/example/disposable-repo/issues/41') return Response.json(issue);
+        if (url.pathname === '/repos/example/disposable-repo/issues') return Response.json([issue,
+          { ...issue, number: 45, labels: [{ name: 'manual-only' }] }]);
+        if (url.pathname === '/repos/example/disposable-repo/pulls') return Response.json([]);
+        throw new Error('Unexpected GitHub operation.');
+      };
+      const previewApp = createServer((req, res) => {
+        if (req.url === '/render.mjs') {
+          res.writeHead(200, { 'Content-Type': 'text/javascript' });
+          res.end(`import {add} from '/math.mjs'; document.querySelector('#result').textContent=String(add(2,3));`);
+        } else if (req.url === '/math.mjs') {
+          res.writeHead(200, { 'Content-Type': 'text/javascript' });
+          res.end(previewSource);
+        } else {
+          res.writeHead(200, { 'Content-Type': 'text/html' });
+          res.end('<body><output id="result"></output><script type="module" src="/render.mjs"></script></body>');
+        }
+      });
+      let previewSource = '';
+      try {
+      process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify(queueConfig);
+      const first = await call('phase50-steward', {}, 200, 'GET');
+      assert.equal(first.queue.issues[1].eligible, false);
+      const admission = { issueNumber: 41, revisionDigest: first.queue.issues[0].revisionDigest, confirmed: true };
+      await call('phase50-steward', admission, 409);
+      process.env.AGENT_OS_GITHUB_QUEUE = JSON.stringify({ ...queueConfig, mode: 'single_issue_execution' });
+      await call('phase50-steward', { ...admission, revisionDigest: '0'.repeat(64) }, 409);
+      const dispatch = await call('phase50-steward', admission, 201);
+      const replay = await call('phase50-steward', admission);
+      assert.equal(replay.outbox.operation_id, dispatch.outbox.operation_id);
       let unit = dispatch.outbox;
       assert.equal(unit.repo_sha, base);
       const prefix = 'outbox/' + unit.operation_id + '/';
@@ -1004,6 +1048,16 @@ async function main() {
       }
       assert.equal(deps.resolveWorktreeProfile({...unit, target_paths: ['other']}), null);
       assert.equal(deps.resolveWorktreeProfile({...unit, acceptance_checks: ['other']}), null);
+      await new Promise<void>(done => previewApp.listen(0, '127.0.0.1', done));
+      const origin = 'http://127.0.0.1:' + (previewApp.address() as { port: number }).port;
+      const assertSum = async (dir: string) => {
+        previewSource = readFileSync(join(dir, 'src/math.mjs'), 'utf8');
+        return runBrowserAssertWithCdp({ id: 'visual-sum', targetUrl: origin, allowedOrigins: [origin],
+          assertions: [{ id: 'sum', kind: 'text_contains', selector: '#result', expectedText: '5' }] });
+      };
+      const beforeTreeSha256 = computeWorktreeTreeSha256(unit.worktree_path).treeSha256;
+      const beforeRun = await assertSum(unit.worktree_path);
+      assert.equal(beforeRun.passed, false);
       const run = {expected_assignment_revision: unit.assignment_revision, confirmed: true, profile_id: editor.profile.profileId};
       await call(prefix + 'execute-worktree', {...run, verifiers: []}, 400);
       const isolation = explainSandboxExecution({workspaceDir: unit.worktree_path, profile: 'strict'});
@@ -1059,6 +1113,13 @@ async function main() {
         assert.equal((await call(prefix + 'preview-selection', selected)).retestRequired, false);
         console.log('        Native Project edit and trimmed selection retest passed with ' + isolation.driver);
       }
+      const selectedTree = mkdtempSync(join(scratch, 'queue-reviewed-'));
+      await materializeGitTreeToDirectory(unit.worktree_path, plan.treeOid, selectedTree);
+      const afterRun = await assertSum(selectedTree);
+      const proof = buildBrowserAssertBeforeAfterProof({ beforeRun, afterRun, beforeTreeSha256,
+        afterTreeSha256: computeWorktreeTreeSha256(selectedTree).treeSha256, taskId: unit.operation_id });
+      assert.equal(proof.verdict.artifactSha256, reviewed_selection_digest);
+      assert.ok(proof.regressionProven);
       const preview = await call(prefix + 'preview-draft-pr', {...selected, destination:'origin',
         base_branch:'main', commit_message:'fix: restore addition'});
       const receipt = signDecisionReceiptEd25519({
@@ -1090,10 +1151,21 @@ async function main() {
       assert.equal(readFileSync(join(ws, 'src/notes.txt'), 'utf8'), 'private change\n');
       assert.equal(git(ws, ['rev-parse','HEAD']), base);
       assert.equal(attempts, 1);
+      const linked = connectOperatorQueue({ workspace: ws, projectId: project.project_id })!.engine.listAssignments();
+      assert.equal(linked.length, 1);
+      assert.equal(linked[0]!.prNumber, pr.prNumber);
+      assert.equal(linked[0]!.deliveryRecordDigest, createHash('sha256').update(JSON.stringify(record)).digest('hex'));
+      console.log('        Phase 50 observation, admission, failing and passing browser + unit checks and one reconciled draft passed');
       const altered = JSON.parse(readFileSync(serverFile, 'utf8'));
       altered.deliveryRecords[record.delivery_record_id].changes.pr_number = 43;
       writeFileSync(serverFile, JSON.stringify(altered));
       assert.equal(connect().projectStore.getDeliveryRecord(ws, project.project_id, unit.operation_id), null);
+      } finally {
+        globalThis.fetch = previousFetch;
+        if (previousConfig === undefined) delete process.env.AGENT_OS_GITHUB_QUEUE;
+        else process.env.AGENT_OS_GITHUB_QUEUE = previousConfig;
+        previewApp.close();
+      }
     });
   } finally {
     try {

@@ -238,7 +238,14 @@ export function renderProjectsWorkspace(m) {
             ${pill('Untrusted Forks: Read-Only', 'p39-pill-ok')}
             ${pill('Defensive Assurance Only (SECURITY.md Required)')}
           </div>
-          <p class="p39-note">OIDC job identity never implies repository write grants; close and merge remain human proposals only.</p>
+          <p class="p39-note">Comment writes require a separate grant. Closing and merging require a human decision.</p>
+          ${board?.githubQueue?.unavailable ? '<p>Queue unavailable. Refresh to retry.</p>' : board?.githubQueue ? `
+            <strong>${esc(board.githubQueue.repository)}</strong>
+            ${board.githubQueue.truncated ? '<p>First page only. Open GitHub for the full queue.</p>' : ''}
+            ${board.githubQueue.issues.map(i => `<p>#${esc(i.issueNumber)} ${esc(i.title)} · ${i.eligible ? 'Eligible' : esc(i.exclusionReasons.join(' '))}</p>`).join('')}
+            ${board.githubQueue.pulls.map(p => `<p>PR #${esc(p.number)} · ${esc(p.sha.slice(0, 8))} · ${esc(p.freshness)} at ${esc(p.observed)} · ${p.ready ? 'Ready for human review' : esc(p.reason || 'Blocked')}</p>`).join('')}
+          ` : ''}
+          ${(board?.reviewLessons || []).map(l => `<p>${esc(l.title)} · ${esc(l.status)} · Expires ${esc(l.expiresAt)}</p>`).join('')}
         </div>
         <div class="p47-outbox-grid">${workerCards}</div>
       `;

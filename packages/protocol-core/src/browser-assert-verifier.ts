@@ -21,7 +21,9 @@
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
+import { BlockList } from 'node:net';
+import { existsSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { VerificationVerdict } from './task-verifiers.js';
@@ -59,7 +61,7 @@ export interface BrowserAssertSpec {
   allowedOrigins: readonly string[];
   viewport?: { width: number; height: number; mobile?: boolean };
   assertions: readonly BrowserDomAssertion[];
-  /** Optional custom disposable profile path (MUST reside strictly inside os.tmpdir()). */
+  /** Legacy option. Caller-supplied profile paths are always refused. */
   profileDir?: string;
   /** Optional destination path for redacted PNG screenshot (writes PNG + returns SHA-256). */
   screenshotOutPath?: string;
@@ -76,6 +78,7 @@ export interface BrowserAssertionCheckOutcome {
 
 export interface BrowserAssertRunResult {
   specId: string;
+  specDigest: string;
   targetUrl: string;
   origin: string;
   passed: boolean;
@@ -177,7 +180,7 @@ export function validateBrowserAssertUrl(
   for (const raw of allowedOrigins ?? []) {
     try {
       const o = new URL(raw).origin;
-      normalizedAllowed.add(o);
+      if (raw === o || raw === o + '/') normalizedAllowed.add(o);
     } catch {
       // Ignore malformed allowlist entries (fail closed)
     }
@@ -189,6 +192,10 @@ export function validateBrowserAssertUrl(
     );
   }
 
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' &&
+      (parsed.protocol !== 'https:' || !/^[a-z0-9.-]+$/.test(host) || !host.includes('.'))) {
+    throw new BrowserAssertError('BROWSER_SSRF_BLOCKED', 'Non-loopback previews require an explicit HTTPS host.');
+  }
   return { url: parsed, origin: parsed.origin };
 }
 
@@ -263,6 +270,28 @@ function killBrowserTree(proc: ChildProcess | null | undefined): void {
  * session (Ubuntu 24.04 AppArmor safe flags + process-group teardown + DOM secret redaction
  * before capturing PNG screenshots).
  */
+// Resolve once before launch. Chrome only bypasses the rejecting proxy for
+// the pinned preview origin, including requests from frames and workers.
+async function previewNetwork(url: URL): Promise<string[]> {
+  const host = url.hostname;
+  const rules = ['MAP * ~NOTFOUND'];
+  if (host === 'localhost') rules.unshift('MAP localhost 127.0.0.1');
+  else if (host !== '127.0.0.1' && host !== '[::1]') {
+    const { address } = await lookup(host, { family: 4 });
+    const restricted = new BlockList();
+    for (const [network, bits] of [
+      ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+      ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16],
+      ['198.18.0.0', 15], ['224.0.0.0', 3],
+    ] as const) restricted.addSubnet(network, bits);
+    if (restricted.check(address)) throw new BrowserAssertError('BROWSER_SSRF_BLOCKED', 'Refusing private network.');
+    rules.unshift(`MAP ${host} ${address}`);
+  }
+  return ['--proxy-server=http://127.0.0.1:0', '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--proxy-bypass-list=<-loopback>;${url.protocol}//${host}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`,
+    `--host-resolver-rules=${rules.join(', ')}`];
+}
+
 export async function runBrowserAssertWithCdp(
   spec: BrowserAssertSpec,
 ): Promise<BrowserAssertRunResult> {
@@ -273,15 +302,25 @@ export async function runBrowserAssertWithCdp(
   }
 
   const { url, origin } = validateBrowserAssertUrl(spec.targetUrl, spec.allowedOrigins);
-  const ownedTempProfile = !spec.profileDir;
-  const profileDir = spec.profileDir
-    ? assertDisposableBrowserProfileDir(spec.profileDir)
-    : mkdtempSync(join(tmpdir(), 'aos-browser-assert-'));
-  mkdirSync(profileDir, { recursive: true });
-
+  if (spec.profileDir !== undefined) {
+    throw new BrowserAssertError('PRIVATE_PROFILE_REUSE_FORBIDDEN', 'Browser profiles must be created by the verifier.');
+  }
+  spec = structuredClone(spec);
+  const ids = new Set<string>();
+  for (const a of spec.assertions) {
+    if (!a.id || ids.has(a.id) || !['selector_exists', 'text_contains', 'text_not_contains',
+        'max_horizontal_overflow_px', 'zero_console_errors'].includes(a.kind) ||
+        (a.kind === 'selector_exists' && !a.selector) ||
+        (a.kind.startsWith('text_') && !a.expectedText)) {
+      throw new BrowserAssertError('BROWSER_ASSERT_SPEC_INVALID', 'Invalid or duplicate browser assertion.');
+    }
+    ids.add(a.id);
+  }
+  const network = await previewNetwork(url);
+  const profileDir = mkdtempSync(join(tmpdir(), 'aos-browser-assert-'));
   const browserBin = findHeadlessBrowserExecutable();
   if (!browserBin) {
-    if (ownedTempProfile) rmSync(profileDir, { recursive: true, force: true });
+    rmSync(profileDir, { recursive: true, force: true });
     throw new BrowserAssertError('BROWSER_BINARY_UNAVAILABLE', 'No Chrome/Chromium/Edge binary found for browser-assert.');
   }
 
@@ -302,8 +341,7 @@ export async function runBrowserAssertWithCdp(
       browserBin,
       [
         '--headless=new',
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
+        ...network,
         '--disable-dev-shm-usage',
         '--disable-gpu',
         '--no-first-run',
@@ -316,6 +354,8 @@ export async function runBrowserAssertWithCdp(
         'about:blank',
       ],
       {
+        env: Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+          /^(PATH|HOME|SYSTEMROOT|WINDIR|LOCALAPPDATA|APPDATA|USERPROFILE|TEMP|TMP|LANG|DISPLAY|LD_LIBRARY_PATH)$/i.test(k))),
         stdio: ['ignore', 'ignore', 'pipe'],
         detached: process.platform !== 'win32',
         windowsHide: true,
@@ -324,6 +364,7 @@ export async function runBrowserAssertWithCdp(
     proc.stderr?.on('data', (chunk: Buffer) => {
       if (stderr.length < 4000) stderr += chunk.toString('utf8');
     });
+    proc.once('error', () => { exitCode = 1; });
     proc.once('exit', (code) => {
       exitCode = code;
     });
@@ -383,6 +424,7 @@ export async function runBrowserAssertWithCdp(
     const consoleErrors: string[] = [];
     const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
 
+    let denied = false;
     ws.addEventListener('message', (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as {
@@ -397,6 +439,18 @@ export async function runBrowserAssertWithCdp(
           pending.delete(msg.id);
           if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
           else p.resolve(msg.result ?? {});
+        } else if (msg.method === 'Fetch.requestPaused') {
+          const request = msg.params?.request as { url: string; method: string };
+          let authorized = false;
+          try {
+            validateBrowserAssertUrl(request.url, [origin]);
+            authorized = ['GET', 'HEAD'].includes(request.method);
+          } catch { /* deny before any connection */ }
+          if (!authorized) denied = true;
+          const requestId = msg.params?.requestId;
+          void cdp(authorized ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+            authorized ? { requestId } : { requestId, errorReason: 'BlockedByClient' })
+            .catch(() => { denied = true; });
         } else if (msg.method === 'Runtime.exceptionThrown') {
           const details = msg.params?.exceptionDetails as { text?: string } | undefined;
           consoleErrors.push(`exception: ${details?.text ?? 'uncaught exception'}`);
@@ -436,6 +490,8 @@ export async function runBrowserAssertWithCdp(
       });
 
     await cdp('Page.enable');
+    await cdp('Network.setBypassServiceWorker', { bypass: true });
+    await cdp('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
     await cdp('Runtime.enable');
     await cdp('Log.enable');
     await cdp('Emulation.setDeviceMetricsOverride', {
@@ -446,7 +502,11 @@ export async function runBrowserAssertWithCdp(
     });
 
     // Navigate and wait for document readyState === 'complete'
-    await cdp('Page.navigate', { url: url.href });
+    const nav = await cdp('Page.navigate', { url: url.href });
+    if (denied || nav.errorText || !nav.frameId) {
+      throw new BrowserAssertError('BROWSER_ORIGIN_DENIED', 'Preview navigation blocked or failed.');
+    }
+    let loaded = false;
     const navDeadline = Date.now() + timeoutMs;
     while (Date.now() < navDeadline) {
       const ready = await cdp('Runtime.evaluate', {
@@ -454,20 +514,26 @@ export async function runBrowserAssertWithCdp(
         returnByValue: true,
       });
       const val = (ready.result as { value?: unknown } | undefined)?.value;
-      if (val === true) break;
+      if (val === true) { loaded = true; break; }
       await new Promise((r) => setTimeout(r, 80));
     }
 
+    if (denied || !loaded) throw new BrowserAssertError('BROWSER_ORIGIN_DENIED', 'Blocked resource or incomplete page.');
+    const { executionContextId: contextId } = await cdp('Page.createIsolatedWorld', {
+      frameId: nav.frameId, worldName: 'verification',
+    });
+    if (!contextId) throw new Error('Could not isolate preview assertions');
     // Verify post-navigation final origin did not redirect outside allowedOrigins!
     const finalOriginEval = await cdp('Runtime.evaluate', {
       expression: 'location.origin',
       returnByValue: true,
     });
     const finalOrigin = String((finalOriginEval.result as { value?: unknown } | undefined)?.value ?? '');
-    validateBrowserAssertUrl(`${finalOrigin}/`, spec.allowedOrigins);
+    validateBrowserAssertUrl(`${finalOrigin}/`, [origin]);
 
     // Measure horizontal overflow and evaluate DOM assertions BEFORE redacting visual screenshot
     const evalPayload = await cdp('Runtime.evaluate', {
+      contextId,
       expression: `(() => {
         const specs = ${JSON.stringify(spec.assertions)};
         const overflow = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
@@ -485,7 +551,7 @@ export async function runBrowserAssertWithCdp(
           if (a.kind === 'text_not_contains') {
             const scope = a.selector ? document.querySelector(a.selector) : document.body;
             const txt = scope ? (scope.textContent || '') : '';
-            const ok = Boolean(a.expectedText) && !txt.includes(a.expectedText);
+            const ok = Boolean(scope && a.expectedText) && !txt.includes(a.expectedText);
             return { id: a.id, kind: a.kind, passed: ok, detail: ok ? 'Forbidden text absent' : 'Forbidden text still present' };
           }
           if (a.kind === 'max_horizontal_overflow_px') {
@@ -509,25 +575,28 @@ export async function runBrowserAssertWithCdp(
           id: r.id,
           kind: r.kind,
           passed: ok,
-          detail: ok ? '0 console/exception errors' : `${consoleErrors.length} error(s): ${consoleErrors[0]}`,
+          detail: ok ? '0 console/exception errors' : `${consoleErrors.length} error(s)`,
         };
       }
       return r;
     });
 
     // Redact sensitive inputs, [data-aos-redact] nodes, and token-shaped text BEFORE capturing screenshot!
+    if (assertionResults.length !== spec.assertions.length) throw new Error('Incomplete browser assertions');
     const redactEval = await cdp('Runtime.evaluate', {
+      contextId,
       expression: `(() => {
         let redactedNodes = 0;
         let redactedTokens = 0;
-        document.querySelectorAll('input[type="password"], [data-aos-redact]').forEach((el) => {
+        document.querySelectorAll('input, textarea, select, [contenteditable], iframe, canvas, video, [data-aos-redact]').forEach((el) => {
           redactedNodes += 1;
           if ('value' in el && typeof el.value === 'string') el.value = '[REDACTED]';
           if (el.tagName !== 'INPUT') el.textContent = '[REDACTED]';
           el.setAttribute('data-aos-redacted', 'true');
+          el.style.setProperty('visibility', 'hidden', 'important');
         });
         const patterns = [
-          /\\b(?:sk-ant-|sk-live-|sk_live_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{10,}\\b/g,
+          /\\b(?:sk-|sk-ant-|sk-live-|sk_live_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{10,}\\b/g,
           /\\bBearer\\s+[A-Za-z0-9._~+/-]{12,}=*\\b/gi
         ];
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -544,26 +613,32 @@ export async function runBrowserAssertWithCdp(
       })()`,
       returnByValue: true,
     });
-    const redactStats = (redactEval.result as { value?: { redactedNodes: number; redactedTokens: number } } | undefined)?.value ?? {
-      redactedNodes: 0,
-      redactedTokens: 0,
-    };
-
+    const redactStats = (redactEval.result as { value?: { redactedNodes: number; redactedTokens: number } } | undefined)?.value;
+    if (!redactStats || denied) throw new Error('Preview redaction or origin check failed');
+    await cdp('Emulation.setScriptExecutionDisabled', { value: true });
     const shotRes = await cdp('Page.captureScreenshot', { format: 'png' });
     const pngBase64 = typeof shotRes.data === 'string' ? shotRes.data : '';
     const pngBuf = pngBase64 ? Buffer.from(pngBase64, 'base64') : Buffer.alloc(0);
-    const screenshotSha256 = pngBuf.length > 0 ? sha256Hex(pngBuf) : null;
+    if (denied || pngBuf.length < 8 || pngBuf.readUInt32BE(0) !== 0x89504e47) {
+      throw new BrowserAssertError('BROWSER_ORIGIN_DENIED', 'Missing safe screenshot evidence.');
+    }
+    const screenshotSha256 = sha256Hex(pngBuf);
 
     let savedPath: string | null = null;
     if (spec.screenshotOutPath && pngBuf.length > 0) {
       savedPath = resolve(spec.screenshotOutPath);
-      mkdirSync(dirname(savedPath), { recursive: true });
-      writeFileSync(savedPath, pngBuf);
+      const parent = realpathSync(dirname(savedPath));
+      const rel = relative(realpathSync(tmpdir()), parent);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel) || !savedPath.endsWith('.png')) {
+        throw new BrowserAssertError('BROWSER_ASSERT_SPEC_INVALID', 'Use a private temp directory for PNG evidence.');
+      }
+      writeFileSync(savedPath, pngBuf, { flag: 'wx', mode: 0o600 });
     }
 
     const passed = assertionResults.length > 0 && assertionResults.every((r) => r.passed);
     return {
       specId: spec.id,
+      specDigest: sha256Hex(JSON.stringify([spec.id, url.href, spec.assertions, vp])),
       targetUrl: url.href,
       origin,
       passed,
@@ -574,7 +649,7 @@ export async function runBrowserAssertWithCdp(
       screenshotSha256,
       screenshotBytes: pngBuf.length,
       screenshotPath: savedPath,
-      consoleErrors,
+      consoleErrors: consoleErrors.map(() => 'Browser error (details withheld)'),
       horizontalOverflowPx,
       assertionResults,
       executedAt,
@@ -587,7 +662,7 @@ export async function runBrowserAssertWithCdp(
       /* ignore */
     }
     killBrowserTree(proc);
-    if (ownedTempProfile) {
+    {
       for (let attempt = 0; attempt < 4; attempt += 1) {
         try {
           rmSync(profileDir, { recursive: true, force: true });
@@ -611,15 +686,16 @@ export function buildBrowserAssertBeforeAfterProof(params: {
   beforeRun: BrowserAssertRunResult;
   afterRun: BrowserAssertRunResult;
 }): BrowserAssertBeforeAfterProof {
-  if (params.beforeRun.specId !== params.afterRun.specId) {
+  if (!params.beforeRun.specDigest || params.beforeRun.specDigest !== params.afterRun.specDigest ||
+      params.beforeRun.specId !== params.afterRun.specId || params.beforeRun.targetUrl !== params.afterRun.targetUrl) {
     throw new BrowserAssertError(
       'BEFORE_AFTER_PAIR_INVALID',
       `Before/after runs must share identical specId ("${params.beforeRun.specId}" !== "${params.afterRun.specId}").`,
     );
   }
   const treeChanged =
-    Boolean(params.beforeTreeSha256) &&
-    Boolean(params.afterTreeSha256) &&
+    /^[a-f0-9]{64}$/.test(params.beforeTreeSha256) &&
+    /^[a-f0-9]{64}$/.test(params.afterTreeSha256) &&
     params.beforeTreeSha256 !== params.afterTreeSha256;
   const regressionProven =
     treeChanged &&
@@ -638,6 +714,7 @@ export function buildBrowserAssertBeforeAfterProof(params: {
       specId: params.afterRun.specId,
       beforeTreeSha256: params.beforeTreeSha256,
       afterTreeSha256: params.afterTreeSha256,
+      specDigest: params.afterRun.specDigest,
       beforePassed: params.beforeRun.passed,
       afterPassed: params.afterRun.passed,
       beforeScreenshotSha256: params.beforeRun.screenshotSha256,

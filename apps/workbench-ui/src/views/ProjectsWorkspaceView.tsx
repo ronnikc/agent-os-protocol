@@ -758,6 +758,13 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
 }
 
 interface Phase50StewardSnapshot {
+  queue?: {
+    repository: string; truncated: boolean;
+    issues: Array<{ issueNumber: number; title: string; eligible: boolean; executionAllowed: boolean;
+      revisionDigest: string; exclusionReasons: string[] }>;
+    pulls: Array<{ number: number; sha: string; freshness: string; ready: boolean; reason: string; observed: string }>;
+    assignments: Array<{ issueNumber: number; state: string }>;
+  } | null;
   queuePolicy: {
     mode: string;
     maxConcurrentIssues: number;
@@ -784,6 +791,9 @@ interface Phase50StewardSnapshot {
     status: string;
     expiresAt: string;
     targetPaths: string[];
+    canApprove: boolean;
+    verifierContract: { command?: string; args?: string[] };
+    provenance: { prNumber: number; commitSha: string; proposerId: string };
     approvedBy: string | null;
     mutatesSystemPrompt: boolean;
   }>;
@@ -805,6 +815,7 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
       );
       setData(res);
     } catch (err) {
+      setData(null);
       setError(extractErrorMessage(err));
     } finally {
       setLoading(false);
@@ -814,7 +825,21 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
   const handleToggle = () => {
     const next = !open;
     setOpen(next);
-    if (next && !data) void loadSnapshot();
+    if (next) void loadSnapshot();
+  };
+
+  const admitIssue = async (issueNumber: number, revisionDigest: string) => {
+    if (!window.confirm(`Assign ${data?.queue?.repository} #${issueNumber} to an isolated local worktree? Publication requires separate review and approval.`)) return;
+    setLoading(true);
+    setError('');
+    try {
+      await fetchJson(`/api/workbench/projects/${encodeURIComponent(projectId)}/phase50-steward`, {
+        method: 'POST', body: JSON.stringify({ issueNumber, revisionDigest, confirmed: true }),
+      });
+      setStatusMsg(`Assigned #${issueNumber}. Refresh tasks to review the worktree.`);
+      await loadSnapshot();
+    } catch (err) { setError(extractErrorMessage(err)); }
+    finally { setLoading(false); }
   };
 
   const handleApproveLesson = async (lessonId: string) => {
@@ -824,7 +849,7 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
     try {
       await fetchJson(
         `/api/workbench/projects/${encodeURIComponent(projectId)}/review-lessons/${encodeURIComponent(lessonId)}/approve`,
-        { method: 'POST', body: JSON.stringify({ reviewer_id: 'owner-human' }) },
+        { method: 'POST', body: JSON.stringify({}) },
       );
       setStatusMsg(`Approved executable review lesson ${lessonId}.`);
       await loadSnapshot();
@@ -888,6 +913,19 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
                 </span>
                 <span className="wb-badge">Formal models: {data.formalKernel.models.length} bounded FSMs</span>
               </div>
+              <button className="wb-btn" type="button" disabled={loading} onClick={() => void loadSnapshot()}>Refresh queue</button>
+              {data.queue ? <div className="space-y-1 break-words">
+                <strong>{data.queue.repository}</strong>
+                {data.queue.truncated && <p>Showing the first page only. Open GitHub for the full queue.</p>}
+                {data.queue.issues.map(i => <div key={i.issueNumber}>
+                  #{i.issueNumber} {i.title} · {i.eligible ? 'Eligible' : i.exclusionReasons.join(' ')}
+                  {i.executionAllowed && !data.queue?.assignments.some(a => a.issueNumber === i.issueNumber) &&
+                    <button className="wb-btn" type="button" disabled={loading}
+                      onClick={() => void admitIssue(i.issueNumber, i.revisionDigest)}>Assign issue</button>}
+                </div>)}
+                {data.queue.assignments.map(a => <p key={a.issueNumber}>#{a.issueNumber} · {a.state}</p>)}
+                {data.queue.pulls.map(p => <p key={p.number}>PR #{p.number} · {p.sha.slice(0, 8)} · {p.freshness} at {p.observed} · {p.ready ? 'Ready for human review' : p.reason || 'Blocked'}</p>)}
+              </div> : <p className="wb-muted">No GitHub repository connected to this project.</p>}
               <p className="wb-muted">{data.assurance.securityPolicy.reason}</p>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong>Executable Review Lessons ({data.reviewLessons.length})</strong>
@@ -910,10 +948,16 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
                       <div className="space-y-0.5 min-w-0">
                         <div className="font-semibold break-words">{lesson.title}</div>
                         <div className="text-[11px] wb-muted">
-                          Owner: {lesson.owner} · Status: {lesson.status} · Paths: {lesson.targetPaths.join(', ')} · Zero prompt bloat
+                          Owner: {lesson.owner} · Status: {lesson.status} · Paths: {lesson.targetPaths.join(', ')}
                         </div>
                       </div>
-                      {lesson.status === 'proposed' && (
+                      <div className="text-xs w-full break-all">
+                        PR #{lesson.provenance.prNumber} · {lesson.provenance.commitSha} · Proposed by {lesson.provenance.proposerId}
+                        <div>Expires {lesson.expiresAt}</div>
+                        <code>{JSON.stringify([lesson.verifierContract.command, ...(lesson.verifierContract.args ?? [])])}</code>
+                        {lesson.status === 'proposed' && !lesson.canApprove && <p>Requires a different reviewer.</p>}
+                      </div>
+                      {lesson.canApprove && (
                         <button
                           type="button"
                           className="wb-btn wb-btn-accent text-xs"

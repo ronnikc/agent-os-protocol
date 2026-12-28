@@ -19,7 +19,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -162,6 +163,18 @@ async function main(): Promise<void> {
 
   // 2. Bounded Single-Issue Execution, Webhook/Poll Deduplication & Terminal Action Refusal
   const execEngine = new GitHubQueueAutopilotEngine(makePolicy('single_issue_execution'));
+  const state = mkdtempSync(join(tmpdir(), 'operator-queue-'));
+  try {
+    const policy = makePolicy('single_issue_execution');
+    const a = new GitHubQueueAutopilotEngine(policy, state);
+    const b = new GitHubQueueAutopilotEngine(policy, state);
+    assert.equal(a.ingestIssueEvent(makeIssue()).ok, true);
+    assert.throws(() => b.ingestIssueEvent(makeIssue({ issueNumber: 44 })), /EEXIST/);
+    const restored = new GitHubQueueAutopilotEngine(policy, state);
+    const replay = restored.ingestIssueEvent(makeIssue());
+    assert.ok(replay.ok && replay.deduplicated);
+    assert.equal(restored.ingestIssueEvent(makeIssue({ issueNumber: 44 })).ok, false);
+  } finally { rmSync(state, { recursive: true, force: true }); }
   const firstIngest = execEngine.ingestIssueEvent(makeIssue());
   assert.equal(firstIngest.ok, true);
   assert.equal(firstIngest.deduplicated, false);
@@ -196,7 +209,7 @@ async function main(): Promise<void> {
   });
   const prPub2 = execEngine.recordDraftPrPublication({
     issueNumber: 42,
-    prNumber: 102,
+    prNumber: 101,
     headSha: SHA_CURR,
     prTitle: 'fix: pagination boundary (#42)',
     prBody: 'Addresses #42 with isolated unit test.',
@@ -206,6 +219,11 @@ async function main(): Promise<void> {
     baseRepoFullName: 'ronnikc/disposable-demo',
     deliveryRecordDigest: 'a'.repeat(64),
   });
+  assert.equal(execEngine.recordDraftPrPublication({
+    issueNumber: 42, prNumber: 102, headSha: SHA_CURR, prTitle: makePr().title, prBody: makePr().body,
+    baseBranch: 'main', isFork: false, headRepoFullName: makePr().repository,
+    baseRepoFullName: makePr().repository, deliveryRecordDigest: 'a'.repeat(64),
+  }).ok, false);
   assert.equal(prPub1.ok, true);
   assert.equal(prPub1.created, true);
   assert.equal(prPub2.ok, true);
@@ -285,6 +303,13 @@ async function main(): Promise<void> {
       verdict: 'passed',
     },
   ];
+  assert.equal(execEngine.ingestIssueEvent(makeIssue({ issueNumber: 44 })).ok, false);
+  const reconcile = (stamp: string, observations = allGreen) =>
+    execEngine.reconcileAssignmentState({ issueNumber: 42, pr: makePr(), observations, nowMs: Date.parse(stamp) });
+  const recovered = reconcile('2026-12-28T06:10:00Z');
+  assert.ok(recovered.ok && !recovered.blocked && recovered.assignment.state === 'completed_draft_pr_awaiting_human');
+  const expired = reconcile('2026-12-28T07:10:00Z');
+  assert.ok(expired.ok && expired.blocked && !expired.prObservation.readyForHumanReview);
   // (a) PR head SHA changed
   const headStale = execEngine.reconcileAssignmentState({
     issueNumber: 42,
@@ -297,6 +322,8 @@ async function main(): Promise<void> {
   assert.equal(headStale.assignment.state, 'stale_reverification_required');
   assert.match(headStale.assignment.staleReason ?? '', /PR head SHA changed/);
 
+  const replayGreen = reconcile('2026-12-28T06:10:00Z');
+  assert.ok(replayGreen.ok && replayGreen.stale && replayGreen.blocked);
   // (b) PR body changed, (c) target base branch changed, (d) required check list changed, (e) issue scope changed
   const engB = new GitHubQueueAutopilotEngine(makePolicy('single_issue_execution'));
   engB.ingestIssueEvent(makeIssue());
@@ -351,6 +378,7 @@ async function main(): Promise<void> {
   const edPubJwk = { ...edKeys.publicKey.export({ format: 'jwk' }), kid: 'ed-k1', alg: 'EdDSA', use: 'sig' };
   const jwksEd: JwksDocument = { keys: [edPubJwk] };
   const nowSec = Math.floor(Date.now() / 1000);
+  const workflowRef = 'ronnikc/disposable-demo/.github/workflows/steward.yml@refs/pull/101/merge';
   const validJwt = signTestJwt(
     { alg: 'EdDSA', kid: 'ed-k1', typ: 'JWT' },
     {
@@ -360,6 +388,7 @@ async function main(): Promise<void> {
       repository: 'ronnikc/disposable-demo',
       sha: SHA_CURR,
       event_name: 'pull_request',
+      iat: nowSec, workflow_ref: workflowRef,
       exp: nowSec + 300,
       nbf: nowSec - 10,
     },
@@ -442,6 +471,7 @@ async function main(): Promise<void> {
   const rsaKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const rsaPubJwk = { ...rsaKeys.publicKey.export({ format: 'jwk' }), kid: 'rsa-k1', alg: 'RS256', use: 'sig' };
   const comments: Array<{ id: number; body: string }> = [];
+  let liveRepo = 'external/disposable-demo';
   let nextCommentId = 9001;
   let serverOrigin = '';
 
@@ -464,6 +494,7 @@ async function main(): Promise<void> {
           repository: 'ronnikc/disposable-demo',
           sha: SHA_CURR,
           event_name: 'pull_request',
+          iat: now, ref: 'refs/pull/101/merge', workflow_ref: workflowRef,
           job_workflow_ref: 'ronnikc/disposable-demo/.github/workflows/steward.yml@refs/heads/main',
           exp: now + 300,
           nbf: now - 5,
@@ -475,9 +506,19 @@ async function main(): Promise<void> {
       res.end(JSON.stringify({ value: token }));
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/repos/ronnikc/disposable-demo/pulls/101') {
+      res.end(JSON.stringify({ number: 101, state: 'open', head: { sha: SHA_CURR, repo: { full_name: liveRepo } },
+        base: { repo: { full_name: 'ronnikc/disposable-demo' } } }));
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/repos/ronnikc/disposable-demo/issues/101/comments') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(comments));
+      const page = Number(url.searchParams.get('page'));
+      const other = Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1, body: plan1.body, user: { login: 'unrelated' },
+      }));
+      res.end(JSON.stringify(page === 1 ? other : comments.map((c) => ({ ...c, user: { login: 'steward[bot]' } }))));
+
       return;
     }
     if (req.method === 'POST' && url.pathname === '/repos/ronnikc/disposable-demo/issues/101/comments') {
@@ -517,7 +558,12 @@ async function main(): Promise<void> {
       ...process.env,
       ACTIONS_ID_TOKEN_REQUEST_URL: `${serverOrigin}/oidc/token`,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'mock-request-bearer',
-      AGENT_OS_APPROVED_WRITE_GRANT_IDS: 'grant-phase50-ok',
+      GITHUB_WORKFLOW_REF: workflowRef, GITHUB_SHA: SHA_CURR, GITHUB_OUTPUT: '',
+      AGENT_OS_COMMENT_GRANT: JSON.stringify({
+        grantId: 'grant-phase50-ok', allowedRepository: 'ronnikc/disposable-demo',
+        workflowRef, jobSha: SHA_CURR, prNumber: 101, headSha: SHA_CURR,
+        expiresAtIso: new Date(Date.now() + 300_000).toISOString(), commentAuthor: 'steward[bot]',
+      }),
       AGENT_OS_GITHUB_WRITE_TOKEN: 'mock-write-token',
     };
 
@@ -558,6 +604,15 @@ async function main(): Promise<void> {
     assert.equal(comments.length, 0);
 
     // (b) Authorized non-fork creates exactly ONE reconciled marker comment, then updates in place!
+    // A false fork assertion cannot override GitHub's PR metadata. Exercise the pinned Action entrypoint directly.
+    const direct = ['--experimental-transform-types', '--import', './actions/agent-os-action/resolve-source.mjs',
+      './agent-os/scripts/oidc-action-cli.ts', '--repo', 'ronnikc/disposable-demo', '--pr', '101',
+      '--sha', SHA_CURR, '--mode', 'upsert_reconciled_comment', '--is-fork', 'false',
+      '--write-grant-id', 'grant-phase50-ok', '--issuer', serverOrigin, '--api-base-url', serverOrigin, '--allow-loopback-issuer'];
+    await assert.rejects(execFileAsync(process.execPath, direct, { env: baseEnv, cwd: REPO_ROOT }),
+      (e: { stdout?: string }) => String(e.stdout).includes('FORK_OR_STALE_PR_READ_ONLY'));
+    assert.equal(comments.length, 0);
+    liveRepo = 'ronnikc/disposable-demo';
     const { stdout: run1Out } = await execFileAsync(
       process.execPath,
       [
@@ -631,7 +686,9 @@ async function main(): Promise<void> {
     const actionYaml = readFileSync(join(REPO_ROOT, 'actions/agent-os-action/action.yml'), 'utf8');
     assert.ok(actionYaml.includes("default: 'read_only_observe'"));
     assert.ok(actionYaml.includes("default: 'true'"), 'is-fork must default to true (fail-closed)');
-    assert.ok(actionYaml.includes('github-action'));
+    assert.ok(actionYaml.includes('resolve-source.mjs'));
+    assert.ok(!actionYaml.includes('./bin/agent-os.mjs'));
+    assert.ok(actionYaml.includes('github.event.pull_request.head.repo.full_name == github.repository'));
   } finally {
     await new Promise<void>((r) => mockServer.close(() => r()));
   }

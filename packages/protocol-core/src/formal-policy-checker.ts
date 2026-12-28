@@ -67,7 +67,21 @@ interface ReceiptState {
   replayRejected: boolean;
 }
 
+// Each explorer implements one specific published model. Refuse descriptors
+// that would attribute a different version, bound or invariant to that run.
+function requireDescriptor(d: FormalModelDescriptor, model: FormalModelDescriptor['modelId'],
+  bounds: Record<string, number>, invariants: string[]) {
+  if (d.modelVersion !== '1.0.0' || d.modelId !== model || !d.assumptions?.length ||
+      Object.keys(d.bounds).length !== Object.keys(bounds).length ||
+      Object.entries(bounds).some(([k, v]) => d.bounds[k] !== v) ||
+      JSON.stringify(d.invariants) !== JSON.stringify(invariants)) {
+    throw new Error('Unsupported formal model descriptor for ' + model);
+  }
+}
+
 export function checkSingleUseReceiptModel(descriptor: FormalModelDescriptor): FormalCheckResult {
+  requireDescriptor(descriptor, 'single-use-receipt', { maxDepth: 6, receiptCount: 1 },
+    ['INV-RECEIPT-SINGLE-USE', 'INV-EXPIRED-OR-REVOKED-NEVER-ACCEPTED']);
   const initial: ReceiptState = { status: 'issued', acceptedCount: 0, replayRejected: false };
   const visited = new Set<string>();
   const queue: Array<{ state: ReceiptState; trace: string[] }> = [{ state: initial, trace: [] }];
@@ -121,6 +135,10 @@ export function checkSingleUseReceiptModel(descriptor: FormalModelDescriptor): F
       } else {
         next = state.status === 'issued' ? { ...state, status: 'revoked' } : { ...state };
       }
+      if ((state.status === 'expired' || state.status === 'revoked') && next.acceptedCount !== state.acceptedCount) {
+        counterexamples.push({ invariant: 'INV-EXPIRED-OR-REVOKED-NEVER-ACCEPTED',
+          state: { ...next }, trace: [...trace, action] });
+      }
       const k = keyOf(next);
       if (!visited.has(k)) {
         visited.add(k);
@@ -146,6 +164,8 @@ export function checkSingleUseReceiptModel(descriptor: FormalModelDescriptor): F
 // ── Model 2: 3-Tier Monotonic Authority Intersection (`Org ∩ Workspace ∩ Thread`) ──
 
 export function checkAuthorityIntersectionModel(descriptor: FormalModelDescriptor): FormalCheckResult {
+  requireDescriptor(descriptor, 'authority-intersection', { tiers: 3, capabilityLevels: 4, spendValues: 3, localOnlyValues: 2 },
+    ['INV-MONOTONIC-CAP', 'INV-MONOTONIC-SPEND', 'INV-STICKY-LOCAL-ONLY']);
   const capIndices = [0, 1, 2, 3];
   const spendCaps = [0, 10, 50];
   const localFlags = [false, true];
@@ -227,6 +247,8 @@ interface BudgetState {
 }
 
 export function checkBudgetReservationModel(descriptor: FormalModelDescriptor): FormalCheckResult {
+  requireDescriptor(descriptor, 'budget-reservation', { workers: 2, capUnits: 4, unitReservation: 3, maxDepth: 8 },
+    ['INV-NO-OVER-RESERVATION', 'INV-MUTUAL-EXCLUSION-LAST-DOLLAR', 'INV-NO-DOUBLE-SETTLE', 'INV-UNKNOWN-OUTCOME-BLOCKS-RETRY']);
   const capUnits = Number(descriptor.bounds.capUnits ?? 4);
   const unitCost = Number(descriptor.bounds.unitReservation ?? 3); // 2 workers requesting 3 of 4 -> at most 1 succeeds!
   const initial: BudgetState = {
@@ -302,7 +324,7 @@ export function checkBudgetReservationModel(descriptor: FormalModelDescriptor): 
     if (state.w1 === 'reserved' && state.w2 === 'reserved' && state.w1Cost + state.w2Cost > state.capUnits) {
       counterexamples.push({ invariant: 'INV-MUTUAL-EXCLUSION-LAST-DOLLAR', state: { ...state }, trace });
     }
-    if (state.settledUnits > state.capUnits) {
+    if (state.settledUnits !== (Number(state.w1 === 'settled') + Number(state.w2 === 'settled')) * unitCost) {
       counterexamples.push({ invariant: 'INV-NO-DOUBLE-SETTLE', state: { ...state }, trace });
     }
 
@@ -312,6 +334,10 @@ export function checkBudgetReservationModel(descriptor: FormalModelDescriptor): 
       for (const op of ops) {
         transitionsExplored += 1;
         const next = stepWorker(state, who, op);
+        if (state[who] === 'unknown_outcome' && op !== 'reconcile_settled' && op !== 'reconcile_unused' &&
+            (next || state.reservedUnits < unitCost)) {
+          counterexamples.push({ invariant: 'INV-UNKNOWN-OUTCOME-BLOCKS-RETRY', state: { ...state }, trace: [...trace, who + ':' + op] });
+        }
         if (!next) continue;
         const k = keyOf(next);
         if (!visited.has(k)) {
@@ -396,12 +422,8 @@ export function replayFormalTracesAgainstRuntime(): FormalTraceReplayResult[] {
     for (let oi = 0; oi < caps.length; oi += 1) {
       for (let wi = 0; wi < caps.length; wi += 1) {
         for (let ti = 0; ti < caps.length; ti += 1) {
-          const orgSpend = spends[oi % spends.length]!;
-          const wsSpend = spends[wi % spends.length]!;
-          const thSpend = spends[ti % spends.length]!;
-          const orgLocal = locals[oi % 2]!;
-          const wsLocal = locals[wi % 2]!;
-          const thLocal = locals[ti % 2]!;
+          for (const orgSpend of spends) for (const wsSpend of spends) for (const thSpend of spends)
+          for (const orgLocal of locals) for (const wsLocal of locals) for (const thLocal of locals) {
           tracesReplayed += 1;
           const eff = resolveMonotonicPolicyHierarchy({
             organization: { maxCapability: caps[oi], maxSpendUsd: orgSpend, localOnly: orgLocal },
@@ -413,6 +435,7 @@ export function replayFormalTracesAgainstRuntime(): FormalTraceReplayResult[] {
           const expectedLocal = orgLocal || wsLocal || thLocal;
           if (eff.maxCapability !== expectedCap || eff.maxSpendUsd !== expectedSpend || eff.localOnly !== expectedLocal) {
             mismatches.push(`Mismatch at (${oi},${wi},${ti}): got ${JSON.stringify(eff)}`);
+          }
           }
         }
       }

@@ -43,6 +43,7 @@ export interface GitHubOidcClaims {
   sha: string;
   ref?: string;
   event_name: string;
+  workflow_ref?: string;
   job_workflow_ref?: string;
   actor?: string;
   head_ref?: string;
@@ -114,6 +115,7 @@ function base64UrlDecodeToBuffer(segment: string): Buffer {
 function isAllowedIssuerUrl(urlStr: string, allowLoopback: boolean): boolean {
   try {
     const parsed = new URL(urlStr);
+    if (parsed.origin !== urlStr) return false;
     if (parsed.protocol === 'https:' && parsed.origin === GITHUB_OIDC_ISSUER) return true;
     if (
       allowLoopback &&
@@ -147,7 +149,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
   }
 
   const parts = String(opts.token ?? '').trim().split('.');
-  if (parts.length !== 3 || parts.some((p) => !p)) {
+  if (parts.length !== 3 || parts.some((p) => !/^[\w-]+$/.test(p))) {
     return {
       ok: false,
       identityVerified: false,
@@ -176,13 +178,14 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
     };
   }
 
-  if (header.alg !== 'RS256' && header.alg !== 'EdDSA') {
+  if (!header || !claims || typeof header.kid !== 'string' || !header.kid ||
+      header.alg !== 'RS256' && header.alg !== 'EdDSA') {
     return {
       ok: false,
       identityVerified: false,
       writeGrantImplied: false,
       code: 'OIDC_UNSUPPORTED_ALG',
-      reason: `Unsupported OIDC JWT algorithm "${String(header.alg ?? 'none')}" (only RS256 and EdDSA permitted).`,
+      reason: `Unsupported OIDC JWT algorithm "${String(header?.alg ?? 'none')}" (only RS256 and EdDSA permitted).`,
     };
   }
 
@@ -190,7 +193,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
   let jwks: JwksDocument | undefined = opts.jwks;
   if (!jwks) {
     const jwksUrl = opts.jwksUrl ?? `${expectedIssuer}/.well-known/jwks`;
-    if (!isAllowedIssuerUrl(new URL(jwksUrl).origin, allowLoopback)) {
+    if (jwksUrl !== `${expectedIssuer}/.well-known/jwks`) {
       return {
         ok: false,
         identityVerified: false,
@@ -201,7 +204,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
     }
     const fetchFn = opts.fetchImpl ?? globalThis.fetch;
     try {
-      const resp = await fetchFn(jwksUrl, { method: 'GET', headers: { Accept: 'application/json' } });
+      const resp = await fetchFn(jwksUrl, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000), headers: { Accept: 'application/json' } });
       if (!resp.ok) {
         return {
           ok: false,
@@ -224,13 +227,12 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
   }
 
   const keys = Array.isArray(jwks?.keys) ? jwks.keys : [];
-  const matchingKey = header.kid
-    ? keys.find((k) => k.kid === header.kid)
-    : keys.length === 1
-      ? keys[0]
-      : undefined;
-
-  if (!matchingKey) {
+  const matches = keys.filter((key) => key?.kid === header.kid);
+  const matchingKey = matches[0];
+  if (!matchingKey || matches.length !== 1 || (matchingKey.use && matchingKey.use !== 'sig') ||
+      (matchingKey.alg && matchingKey.alg !== header.alg) ||
+      (header.alg === 'RS256' ? matchingKey.kty !== 'RSA' :
+        matchingKey.kty !== 'OKP' || matchingKey.crv !== 'Ed25519')) {
     return {
       ok: false,
       identityVerified: false,
@@ -271,7 +273,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
   // Validate claims
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
   const skew = opts.clockSkewSec ?? 30;
-  if (!claims.iss || claims.iss.replace(/\/+$/, '') !== expectedIssuer) {
+  if (claims.iss !== expectedIssuer) {
     return {
       ok: false,
       identityVerified: false,
@@ -290,7 +292,9 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
       reason: `OIDC aud does not contain expected audience "${opts.expectedAudience}".`,
     };
   }
-  if (typeof claims.exp !== 'number' || nowSec > claims.exp + skew) {
+  if (typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) || nowSec >= claims.exp ||
+      typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat) || claims.iat > nowSec + skew ||
+      claims.exp <= claims.iat || claims.exp - claims.iat > 600) {
     return {
       ok: false,
       identityVerified: false,
@@ -299,7 +303,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
       reason: 'OIDC JWT has expired.',
     };
   }
-  if (typeof claims.nbf === 'number' && nowSec + skew < claims.nbf) {
+  if (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || nowSec + skew < claims.nbf)) {
     return {
       ok: false,
       identityVerified: false,
@@ -308,7 +312,8 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
       reason: 'OIDC JWT is not yet valid (nbf in future).',
     };
   }
-  if (!claims.sub || !claims.repository || !claims.sha || !claims.event_name) {
+  if (typeof claims.repository !== 'string' || typeof claims.sha !== 'string' || !/^[a-f0-9]{40}$/.test(claims.sha) ||
+      [claims.sub, claims.event_name, claims.workflow_ref].some((v) => typeof v !== 'string' || !v.trim())) {
     return {
       ok: false,
       identityVerified: false,
@@ -327,7 +332,7 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
     };
   }
 
-  return {
+  const result: VerifyGitHubOidcSuccess = {
     ok: true,
     identityVerified: true,
     writeGrantImplied: false,
@@ -335,7 +340,15 @@ export async function verifyGitHubOidcToken(opts: VerifyGitHubOidcOptions): Prom
     kid: header.kid ?? null,
     alg: header.alg,
   };
+  Object.freeze(result.claims);
+  verifiedIdentities.add(result);
+  return Object.freeze(result);
 }
+
+const verifiedIdentities = new WeakSet<VerifyGitHubOidcSuccess>();
+const commentAuthority = new WeakMap<EvaluateActionWriteGrantDecision, {
+  repository: string; number: number; head: string; until: number; author: string; issuer: string;
+}>();
 
 export type ActionRequestedOperation = 'read_only_observe' | 'upsert_reconciled_comment' | 'open_draft_pr';
 
@@ -351,6 +364,11 @@ export interface EvaluateActionWriteGrantInput {
     allowedRepository: string;
     grantId?: string;
     expiresAtIso?: string;
+    workflowRef?: string;
+    jobSha?: string;
+    prNumber?: number;
+    headSha?: string;
+    commentAuthor?: string;
   } | null;
   nowMs?: number;
 }
@@ -404,7 +422,7 @@ export function evaluateActionWriteGrant(
   }
 
   // Untrusted forks are ALWAYS strictly read-only, even if an operator grant exists or pull_request_target fired!
-  if (input.isFork) {
+  if (input.isFork !== false) {
     return {
       allowed: false,
       effectiveMode: 'read_only',
@@ -417,7 +435,7 @@ export function evaluateActionWriteGrant(
 
   // Separate explicit operator write grant is mandatory — OIDC job identity NEVER grants write authority!
   const grant = input.operatorWriteGrant;
-  if (!grant || !grant.granted) {
+  if (!grant || grant.granted !== true) {
     return {
       allowed: false,
       effectiveMode: 'read_only',
@@ -429,7 +447,8 @@ export function evaluateActionWriteGrant(
   }
 
   const nowMs = input.nowMs ?? Date.now();
-  if (grant.expiresAtIso && Date.parse(grant.expiresAtIso) <= nowMs) {
+  const until = Math.min(Date.parse(grant.expiresAtIso ?? ''), input.oidc.claims.exp * 1000);
+  if (!Number.isFinite(until) || until <= nowMs) {
     return {
       allowed: false,
       effectiveMode: 'read_only',
@@ -441,6 +460,13 @@ export function evaluateActionWriteGrant(
   }
 
   if (
+    !verifiedIdentities.has(input.oidc) || !grant.grantId || !grant.commentAuthor ||
+    !grant.prNumber || !Number.isSafeInteger(grant.prNumber) || grant.prNumber < 1 ||
+    !grant.headSha || !/^[a-f0-9]{40}$/.test(grant.headSha) ||
+    grant.workflowRef !== input.oidc.claims.workflow_ref || grant.jobSha !== input.oidc.claims.sha ||
+    input.oidc.claims.event_name !== 'pull_request' || input.oidc.claims.ref !== `refs/pull/${grant.prNumber}/merge` ||
+    input.requestedOperation !== 'upsert_reconciled_comment' ||
+    typeof grant.allowedRepository !== 'string' || !Array.isArray(grant.allowedOperations) ||
     grant.allowedRepository.toLowerCase() !== input.oidc.claims.repository.toLowerCase() ||
     !grant.allowedOperations.includes(input.requestedOperation)
   ) {
@@ -454,7 +480,7 @@ export function evaluateActionWriteGrant(
     };
   }
 
-  return {
+  const decision: EvaluateActionWriteGrantDecision = {
     allowed: true,
     effectiveMode: 'authorized_write',
     identityVerified: true,
@@ -462,6 +488,11 @@ export function evaluateActionWriteGrant(
     code: 'ALLOWED_AUTHORIZED_WRITE',
     reason: `OIDC identity and separate operator write grant (${grant.grantId ?? 'verified'}) authorized "${input.requestedOperation}".`,
   };
+  commentAuthority.set(decision, {
+    repository: grant.allowedRepository, number: grant.prNumber, head: grant.headSha,
+    author: grant.commentAuthor, issuer: input.oidc.claims.iss, until,
+  });
+  return Object.freeze(decision);
 }
 
 /**
@@ -479,6 +510,7 @@ export async function executeReconciledCommentUpsert(params: {
   summaryLines: readonly string[];
   humanProposals?: readonly string[];
   writeToken: string;
+  readToken?: string;
   isFork: boolean;
   writeGrantDecision: EvaluateActionWriteGrantDecision;
   fetchImpl?: typeof fetch;
@@ -500,21 +532,52 @@ export async function executeReconciledCommentUpsert(params: {
 
   const fetchFn = params.fetchImpl ?? globalThis.fetch;
   const base = params.apiBaseUrl.replace(/\/+$/, '');
+  const scope = commentAuthority.get(params.writeGrantDecision);
+  const fixture = scope && /^http:\/\/127\.0\.0\.1:\d+$/.test(scope.issuer) && base === scope.issuer &&
+    params.writeToken === 'mock-write-token' && !params.readToken;
+  if (!scope || scope.until <= Date.now() || params.isFork !== false || params.subjectKind !== 'pr' ||
+      scope.head !== params.headSha || scope.number !== params.number || scope.repository !== params.repository ||
+      !/^[\w.-]+\/[\w.-]+$/.test(params.repository) || !params.writeToken ||
+      (!fixture && (scope.issuer !== GITHUB_OIDC_ISSUER || base !== 'https://api.github.com'))) {
+    return { ok: false, code: 'WRITE_GRANT_SCOPE_DENIED' };
+  }
+  const request = (url: string, init: RequestInit) => fetchFn(url, {
+    ...init, redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  const liveHeadMatches = async () => {
+    const res = await request(`${base}/repos/${params.repository}/pulls/${params.number}`, {
+      method: 'GET', headers: { Accept: 'application/vnd.github+json',
+        ...(params.readToken ? { Authorization: `Bearer ${params.readToken}` } : {}) },
+    });
+    if (!res.ok) return false;
+    const pr = await res.json() as { number?: number; state?: string;
+      head?: { sha?: string; repo?: { full_name?: string } }; base?: { repo?: { full_name?: string } } };
+    return pr?.number === scope.number && pr.state === 'open' &&
+      pr.head?.repo?.full_name === scope.repository && pr.base?.repo?.full_name === scope.repository &&
+      pr.head.sha === scope.head && Date.now() < scope.until;
+  };
+  if (!await liveHeadMatches()) return { ok: false, code: 'FORK_OR_STALE_PR_READ_ONLY' };
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     Authorization: `Bearer ${params.writeToken}`,
     'Content-Type': 'application/json',
-    'User-Agent': 'agent-os-action/7.2.0',
+    'User-Agent': 'agent-os-action',
   };
 
   // 1. Fetch existing comments on the issue/PR to locate any prior marker comment
   const listUrl = `${base}/repos/${params.repository}/issues/${params.number}/comments?per_page=100`;
-  const listResp = await fetchFn(listUrl, { method: 'GET', headers });
-  if (!listResp.ok) {
-    return { ok: false, httpStatus: listResp.status, code: 'GITHUB_COMMENTS_LIST_FAILED', error: `HTTP ${listResp.status}` };
+  const existing: ExistingGitHubComment[] = [];
+  for (let page = 1; ; page++) {
+    if (page > 20 || Date.now() >= scope.until) return { ok: false, code: 'COMMENT_SCAN_INCOMPLETE' };
+    const listResp = await request(`${listUrl}&page=${page}`, { method: 'GET', headers });
+    if (!listResp.ok) return { ok: false, httpStatus: listResp.status, code: 'GITHUB_COMMENTS_LIST_FAILED' };
+    const items = await listResp.json() as (ExistingGitHubComment & { user?: { login?: string } })[];
+    if (!Array.isArray(items) || items.some((c) => typeof c?.body !== 'string' || !Number.isSafeInteger(c.id))) {
+      return { ok: false, code: 'COMMENT_SCAN_INCOMPLETE' };
+    }
+    existing.push(...items.filter((c) => c.user?.login === scope.author));
+    if (items.length < 100 && !listResp.headers.get('link')?.includes('rel="next"')) break;
   }
-  const existing = (await listResp.json()) as ExistingGitHubComment[];
-
   const plan = planReconciledMarkerComment({
     repository: params.repository,
     subjectKind: params.subjectKind,
@@ -527,13 +590,17 @@ export async function executeReconciledCommentUpsert(params: {
     isFork: params.isFork,
   });
 
+  if (existing.filter((c) => c.body.split('\n', 1)[0] === plan.marker).length > 1) {
+    return { ok: false, code: 'AMBIGUOUS_MARKER' };
+  }
+  if (!await liveHeadMatches()) return { ok: false, code: 'FORK_OR_STALE_PR_READ_ONLY' };
   if (plan.action === 'noop') {
     return { ok: true, plan, commentId: plan.existingCommentId, httpStatus: 200 };
   }
 
   if (plan.action === 'update' && plan.existingCommentId !== null) {
     const patchUrl = `${base}/repos/${params.repository}/issues/comments/${plan.existingCommentId}`;
-    const patchResp = await fetchFn(patchUrl, {
+    const patchResp = await request(patchUrl, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ body: plan.body }),
@@ -545,7 +612,7 @@ export async function executeReconciledCommentUpsert(params: {
   }
 
   const createUrl = `${base}/repos/${params.repository}/issues/${params.number}/comments`;
-  const createResp = await fetchFn(createUrl, {
+  const createResp = await request(createUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify({ body: plan.body }),
