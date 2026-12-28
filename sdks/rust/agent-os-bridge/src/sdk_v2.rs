@@ -217,7 +217,10 @@ pub fn parse_iso8601_utc_secs(raw: &str) -> Option<i64> {
     let core = s
         .strip_suffix('Z')
         .or_else(|| s.strip_suffix("+00:00"))?;
-    let main_part = core.split('.').next()?;
+    let (main_part, fraction) = core.split_once('.').unwrap_or((core, "0"));
+    if main_part.len() != 19 || fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let mut parts = main_part.split('T');
     let date_part = parts.next()?;
     let time_part = parts.next()?;
@@ -229,17 +232,27 @@ pub fn parse_iso8601_utc_secs(raw: &str) -> Option<i64> {
     if d.len() != 3 || t.len() != 3 {
         return None;
     }
+    if d[0].len() != 4 || d[1..].iter().chain(t.iter()).any(|part| part.len() != 2)
+        || !d.iter().chain(t.iter()).all(|part| part.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
     let year: i64 = d[0].parse().ok()?;
     let month: u32 = d[1].parse().ok()?;
     let day: u32 = d[2].parse().ok()?;
     let hour: i64 = t[0].parse().ok()?;
     let min: i64 = t[1].parse().ok()?;
     let sec: i64 = t[2].parse().ok()?;
+    let max_day = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
     if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=max_day).contains(&day)
         || !(0..=23).contains(&hour)
         || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
+        || !(0..=59).contains(&sec)
     {
         return None;
     }
@@ -357,6 +370,23 @@ pub fn verify_delivery_record_cross_org(
     let record = record_val.as_object().unwrap();
     if record.get("schema_version").and_then(Value::as_str) != Some(DELIVERY_RECORD_SCHEMA_VERSION) {
         return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Unsupported record.schema_version.");
+    }
+
+    if let Some(m) = env_obj.get("redaction_manifest").filter(|v| !v.is_null()) {
+        let present = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+        let digest = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).is_some_and(|s| is_hex_len(s, 64));
+        let valid = m["redaction_schema"] == "agent-os/delivery-redaction-manifest/v1"
+            && present(m, "recipient_scope") && present(m, "exported_by") && present(m, "exported_at")
+            && digest(m, "source_record_sha256")
+            && m.get("omissions").and_then(Value::as_array).is_some_and(|items| {
+                !items.is_empty() && items.iter().all(|item| {
+                    present(item, "field_path") && present(item, "reason") && digest(item, "omitted_sha256")
+                        && item.get("is_required_evidence").is_some_and(Value::is_boolean)
+                })
+            });
+        if !valid {
+            return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Invalid redaction manifest.");
+        }
     }
 
     // 1. INTEGRITY
@@ -611,7 +641,9 @@ pub fn verify_delivery_record_cross_org(
 
     // 3. FRESHNESS
     let mut freshness = "fresh".to_string();
-    let now_secs = parse_iso8601_utc_secs(&opts.now_iso).unwrap_or(0);
+    let Some(now_secs) = parse_iso8601_utc_secs(&opts.now_iso) else {
+        return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Invalid verification timestamp.");
+    };
     let max_age = if opts.max_check_age_secs > 0 {
         opts.max_check_age_secs
     } else {
@@ -621,10 +653,11 @@ pub fn verify_delivery_record_cross_org(
     if let Some(exp_str) = record
         .get("agreement")
         .and_then(|a| a.get("expires_at"))
-        .and_then(Value::as_str)
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_str().unwrap_or(""))
     {
         match parse_iso8601_utc_secs(exp_str) {
-            Some(exp_secs) if exp_secs >= now_secs => {}
+            Some(exp_secs) if exp_secs > now_secs => {}
             _ => {
                 freshness = "stale".to_string();
                 push_unique(&mut reason_codes, "DELIVERY_EXPIRED");

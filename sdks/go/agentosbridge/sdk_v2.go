@@ -236,7 +236,7 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 	var doc map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(rawJSON)))
 	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil || doc == nil {
+	if err := dec.Decode(&doc); err != nil || doc == nil || !json.Valid(rawJSON) {
 		return failInvalid("DELIVERY_INVALID_ENVELOPE", "Delivery envelope must be a valid JSON object.")
 	}
 	if s, _ := doc["envelope_schema"].(string); s != DeliveryRecordEnvelopeSchema {
@@ -248,6 +248,27 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 	}
 	if sv, _ := record["schema_version"].(string); sv != DeliveryRecordSchemaVersion {
 		return failInvalid("DELIVERY_INVALID_ENVELOPE", "Unsupported record.schema_version.")
+	}
+
+	if manifest := doc["redaction_manifest"]; manifest != nil {
+		m, _ := manifest.(map[string]any)
+		get := func(obj map[string]any, key string) string {
+			s, _ := obj[key].(string)
+			return strings.TrimSpace(s)
+		}
+		items, _ := m["omissions"].([]any)
+		valid := m["redaction_schema"] == "agent-os/delivery-redaction-manifest/v1" &&
+			get(m, "recipient_scope") != "" && get(m, "exported_by") != "" && get(m, "exported_at") != "" &&
+			sdkV2Hex64Re.MatchString(get(m, "source_record_sha256")) && len(items) > 0
+		for _, item := range items {
+			o, _ := item.(map[string]any)
+			_, flag := o["is_required_evidence"].(bool)
+			valid = valid && flag && get(o, "field_path") != "" && get(o, "reason") != "" &&
+				sdkV2Hex64Re.MatchString(get(o, "omitted_sha256"))
+		}
+		if !valid {
+			return failInvalid("DELIVERY_INVALID_ENVELOPE", "Invalid redaction manifest.")
+		}
 	}
 
 	// 1. INTEGRITY
@@ -491,9 +512,9 @@ func VerifyDeliveryRecordCrossOrgJSON(rawJSON []byte, opts CrossOrgDeliveryVerif
 	if maxAge <= 0 {
 		maxAge = DeliveryDefaultMaxCheckAgeSeconds
 	}
-	if expRaw, ok := agreement["expires_at"].(string); ok && strings.TrimSpace(expRaw) != "" {
+	if expRaw, _ := agreement["expires_at"].(string); agreement["expires_at"] != nil {
 		expT, err := time.Parse(time.RFC3339, strings.TrimSpace(expRaw))
-		if err != nil || expT.Before(nowTime) {
+		if err != nil || !expT.After(nowTime) {
 			freshness = "stale"
 			appendUniqueString(&reasons, "DELIVERY_EXPIRED")
 			errs = append(errs, "Delivery agreement expired.")

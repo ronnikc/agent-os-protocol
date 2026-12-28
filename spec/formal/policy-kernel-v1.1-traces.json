@@ -2,7 +2,7 @@
   "schemaVersion": "agent-os/formal-kernel-traces/v1.1",
   "modelVersion": "1.1.0",
   "modelProofDoesNotReplaceRuntimeChecks": true,
-  "description": "Published canonical witness and adversarial traces exported from the 3 bounded Policy Kernel formal models for multi-store (TS, SQLite WAL, PostgreSQL 16+) and multi-language (TS, Python, Go, Rust) runtime replay.",
+  "description": "Runtime scenarios for the three bounded policy models. See policy-kernel-v1.md for the readers and stores that exercise each scenario.",
   "budgetTraces": [
     {
       "id": "BT-01-last-dollar-mutual-exclusion",

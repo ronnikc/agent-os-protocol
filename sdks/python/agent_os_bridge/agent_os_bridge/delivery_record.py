@@ -18,6 +18,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -102,7 +103,7 @@ def normalize_ed25519_public_key_hex(raw_key: str) -> str | None:
     try:
         b64 = trimmed.replace("-", "+").replace("_", "/")
         pad = "" if len(b64) % 4 == 0 else "=" * (4 - (len(b64) % 4))
-        raw = base64.b64decode(b64 + pad)
+        raw = base64.b64decode(b64 + pad, validate=True)
         if len(raw) == 32:
             return raw.hex().lower()
         if len(raw) == 44 and raw[:12] == _ED25519_SPKI_PREFIX:
@@ -115,6 +116,8 @@ def normalize_ed25519_public_key_hex(raw_key: str) -> str | None:
 def _parse_timestamp_seconds(raw: Any) -> float | None:
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         val = float(raw)
+        if not math.isfinite(val):
+            return None
         # Accept epoch milliseconds (> 1e11) or epoch seconds
         return val / 1000.0 if val > 1e11 else val
     if isinstance(raw, str) and raw.strip():
@@ -200,6 +203,9 @@ def verify_delivery_record_cross_org(
             "made_network_calls": False,
         }
 
+    if (type(max_check_age_seconds) not in (float, int) or not math.isfinite(max_check_age_seconds)
+            or max_check_age_seconds < 0 or (now is not None and _parse_timestamp_seconds(now) is None)):
+        return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Invalid verification time or age limit.")
     if not isinstance(envelope, Mapping):
         return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Delivery envelope must be a JSON object.")
     if envelope.get("envelope_schema") != DELIVERY_RECORD_ENVELOPE_SCHEMA:
@@ -221,6 +227,23 @@ def verify_delivery_record_cross_org(
         else []
     )
     omissions = [o for o in raw_omissions if isinstance(o, Mapping)]
+
+    if redaction_manifest is not None:
+        if (not isinstance(redaction_manifest, Mapping)
+                or redaction_manifest.get("redaction_schema") != "agent-os/delivery-redaction-manifest/v1"
+                or not all(isinstance(redaction_manifest.get(k), str) and redaction_manifest[k].strip()
+                           for k in ("exported_by", "recipient_scope", "exported_at"))
+                or not _HEX64_RE.fullmatch(str(redaction_manifest.get("source_record_sha256") or ""))
+                or not omissions or len(omissions) != len(raw_omissions)
+                or any(not isinstance(o.get("is_required_evidence"), bool)
+                       or not _HEX64_RE.fullmatch(str(o.get("omitted_sha256") or ""))
+                       or not all(isinstance(o.get(k), str) and o[k].strip() for k in ("field_path", "reason"))
+                       for o in omissions)):
+            return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Invalid redaction manifest.")
+    for key in ("checks", "open_items"):
+        entries = record.get(key, [])
+        if not isinstance(entries, list) or not all(isinstance(item, Mapping) for item in entries):
+            return fail_invalid("DELIVERY_INVALID_ENVELOPE", "Malformed delivery evidence.")
 
     # 1. INTEGRITY
     integrity = "verified"
@@ -386,7 +409,7 @@ def verify_delivery_record_cross_org(
     expires_at = agreement.get("expires_at")
     if expires_at is not None:
         exp_sec = _parse_timestamp_seconds(expires_at)
-        if exp_sec is None or exp_sec < now_sec:
+        if exp_sec is None or exp_sec <= now_sec:
             freshness = "stale"
             add_code("DELIVERY_EXPIRED")
             errors.append(f"Delivery agreement expired at {expires_at}.")
@@ -490,7 +513,14 @@ def _read_regular_file_strictly(path_str: str, label: str) -> str:
         raise ValueError(f"INVALID_FILE_TYPE: {label} {path_str!r} is not a regular file.")
     if st.st_nlink != 1:
         raise ValueError(f"HARDLINK_INPUT_FORBIDDEN: Refusing hardlinked {label} {path_str!r} (nlink={st.st_nlink}).")
-    return p.read_text(encoding="utf-8")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(p, flags)
+    with os.fdopen(fd, "rb") as stream:
+        actual = os.fstat(fd)
+        if (not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1 or not os.path.samestat(st, actual)
+                or actual.st_size > 16 * 1024 * 1024):
+            raise ValueError("INPUT_CHANGED_OR_TOO_LARGE")
+        return stream.read().decode("utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

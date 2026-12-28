@@ -503,6 +503,18 @@ export function verifyDeliveryRecordCrossOrg(
   envelope: unknown,
   options: CrossOrgDeliveryVerificationOptions,
 ): CrossOrgDeliveryVerificationResult {
+  try {
+    return checkDeliveryEnvelope(envelope, options);
+  } catch {
+    // Malformed nested fields also return the structured invalid-envelope result.
+    return checkDeliveryEnvelope(null, options);
+  }
+}
+
+function checkDeliveryEnvelope(
+  envelope: unknown,
+  options: CrossOrgDeliveryVerificationOptions,
+): CrossOrgDeliveryVerificationResult {
   const reasonCodes = new Set<string>();
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -540,7 +552,6 @@ export function verifyDeliveryRecordCrossOrg(
     return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Delivery envelope must be a JSON object.');
   }
 
-  try {
   const env = envelope as Partial<SignedDeliveryRecordEnvelope>;
   if (env.envelope_schema !== DELIVERY_RECORD_ENVELOPE_SCHEMA) {
     return failInvalid(
@@ -562,7 +573,7 @@ export function verifyDeliveryRecordCrossOrg(
 
   // ── 1. INTEGRITY VERDICT ───────────────────────────────────────────────────
   if (env.redaction_manifest != null && (env.redaction_manifest.redaction_schema !== DELIVERY_REDACTION_MANIFEST_SCHEMA ||
-      !env.redaction_manifest.recipient_scope?.trim() || !env.redaction_manifest.exported_by?.trim() ||
+      !env.redaction_manifest.exported_at?.trim() || !env.redaction_manifest.recipient_scope?.trim() || !env.redaction_manifest.exported_by?.trim() ||
       !/^[a-f0-9]{64}$/i.test(env.redaction_manifest.source_record_sha256) || !omissions.length ||
       omissions.some(o => !o.field_path?.trim() || !o.reason?.trim() || typeof o.is_required_evidence !== 'boolean' ||
         !/^[a-f0-9]{64}$/i.test(o.omitted_sha256)))) {
@@ -599,7 +610,8 @@ export function verifyDeliveryRecordCrossOrg(
     errors.push('envelope_digest does not match canonical envelope bytes.');
   }
 
-  if (!env.signer || env.signer.scheme !== 'ed25519' || !env.signer.public_key || !env.signature) {
+  if (!env.signer || env.signer.scheme !== 'ed25519' || typeof env.signer.public_key !== 'string' ||
+      typeof env.signature !== 'string' || !env.signature) {
     integrity = 'invalid';
     reasonCodes.add('DELIVERY_SIGNATURE_INVALID');
     errors.push('Envelope signer metadata or Ed25519 signature is missing.');
@@ -745,15 +757,19 @@ export function verifyDeliveryRecordCrossOrg(
 
   // ── 3. FRESHNESS VERDICT ───────────────────────────────────────────────────
   let freshness: DeliveryFreshnessVerdict = 'fresh';
+  if ((options.now !== undefined && parseTimestampMs(options.now) === null) ||
+      (options.maxCheckAgeSeconds !== undefined && (!Number.isFinite(options.maxCheckAgeSeconds) || options.maxCheckAgeSeconds < 0))) {
+    return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Invalid verification time or age limit.');
+  }
   const nowMs = parseTimestampMs(options.now) ?? Date.now();
   const maxAgeSec =
     typeof options.maxCheckAgeSeconds === 'number' && Number.isFinite(options.maxCheckAgeSeconds) && options.maxCheckAgeSeconds >= 0
       ? options.maxCheckAgeSeconds
       : DELIVERY_DEFAULT_MAX_CHECK_AGE_SECONDS;
 
-  if (record.agreement?.expires_at) {
+  if (record.agreement?.expires_at != null) {
     const expMs = parseTimestampMs(record.agreement.expires_at);
-    if (expMs === null || expMs < nowMs) {
+    if (expMs === null || expMs <= nowMs) {
       freshness = 'stale';
       reasonCodes.add('DELIVERY_EXPIRED');
       errors.push(`Delivery agreement expired at ${String(record.agreement.expires_at)}.`);
@@ -856,7 +872,4 @@ export function verifyDeliveryRecordCrossOrg(
     executed_bundled_code: false,
     made_network_calls: false,
   };
-  } catch {
-    return failInvalid('DELIVERY_INVALID_ENVELOPE', 'Malformed delivery record or verification options.');
-  }
 }
