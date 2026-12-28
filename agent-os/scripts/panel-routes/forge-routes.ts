@@ -30,13 +30,14 @@
  * revoking a grant without withdrawing data) stays open to any local caller.
  */
 
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
 import { LocalModelGuardError, ManagedModelServerError } from '@agent-os/providers';
 import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/adapters';
 import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
 import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
 import { handleForgeImportRoutes } from './forge-import-routes.js';
+import { handlePhase52LearningRoutes } from './phase52-learning-routes.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -138,6 +139,18 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
   try {
     // ----- imported candidates (notebook round trip): forge-import-routes.ts ------------------
     if (await handleForgeImportRoutes(ctx, { service: svc, workspaceDir: ws, readBody, operator: deps.operator })) return true;
+
+    // ----- Phase 52: Harness Optimizer, Partitions, GPU Recipes, Cache Offload & Skill Recs ---
+    if (
+      await handlePhase52LearningRoutes(ctx, {
+        stateDir: join(svc.stateDir, 'phase52'),
+        workspaceDir: ws,
+        readBody,
+        operator: deps.operator,
+      })
+    ) {
+      return true;
+    }
 
     // ----- hardware ---------------------------------------------------------------------------
     if (path === '/api/forge/hardware' && method === 'GET') {

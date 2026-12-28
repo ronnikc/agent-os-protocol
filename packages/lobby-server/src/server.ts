@@ -133,6 +133,10 @@ import { handleProjectOrchestrationRoutes } from './routes/project-orchestration
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
+import {
+  handleHostedPhase52LearningRoutes,
+  type HostedPhase52LobbyState,
+} from './routes/phase52-learning-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -867,6 +871,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedEventHistoryEtagCache = new Map<string, PrEtagCacheEntry>();
   const hostedEventHistoryRateLimits = new Map<string, number[]>();
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
+  const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -6512,6 +6517,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           readBody,
           json,
           registriesByLobby: hostedMachinesRegistriesByLobby,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 52 / Sprint 52.0.3 — Hosted Learning & Harness Optimizer Governance (live 6-role RBAC)
+    if (path.includes('/learning-optimizer')) {
+      if (
+        await handleHostedPhase52LearningRoutes({
+          path,
+          req,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          stateByLobby: hostedPhase52StateByLobby,
         })
       ) {
         return;
