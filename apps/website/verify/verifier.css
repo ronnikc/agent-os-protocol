@@ -242,3 +242,21 @@
 .p41-hidden {
   display: none !important;
 }
+
+.p41-delivery-section {
+  margin: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p41-delivery-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.p41-delivery-meta p {
+  margin: 0;
+}

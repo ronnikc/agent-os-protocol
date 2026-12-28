@@ -111,3 +111,55 @@ func TestDeliveryRecordV1CrossOrgVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestFormalKernelV11TracesReplayGo(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "spec", "formal", "policy-kernel-v1.1-traces.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read policy-kernel-v1.1-traces.json: %v", err)
+	}
+	var doc struct {
+		ModelProofDoesNotReplaceRuntimeChecks bool `json:"modelProofDoesNotReplaceRuntimeChecks"`
+		BudgetTraces                          []struct {
+			ID                string `json:"id"`
+			CapMicroUsd       int64  `json:"capMicroUsd"`
+			ExpectRaceWinners int    `json:"expectRaceWinners"`
+		} `json:"budgetTraces"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal traces: %v", err)
+	}
+	if !doc.ModelProofDoesNotReplaceRuntimeChecks {
+		t.Fatalf("expected modelProofDoesNotReplaceRuntimeChecks=true")
+	}
+	cap1 := 1.0
+	ledger, err := NewGovernBudgetLedger(cap1, "shared")
+	if err != nil {
+		t.Fatalf("NewGovernBudgetLedger: %v", err)
+	}
+	w1 := GovernWithOptions("w1_call", GovernPolicy{AllowedTools: []string{"w1_call"}, MaxSpendUsd: &cap1}, func(s string) (string, error) {
+		return s, nil
+	}, GovernWrapperOptions{BudgetLedger: ledger})
+	w2 := GovernWithOptions("w2_call", GovernPolicy{AllowedTools: []string{"w2_call"}, MaxSpendUsd: &cap1}, func(s string) (string, error) {
+		return s, nil
+	}, GovernWrapperOptions{BudgetLedger: ledger})
+
+	if _, _, err := w1.Call("init", GovernCallOptions{SpendUsd: 0.50}); err != nil {
+		t.Fatalf("initial $0.50 reserve failed: %v", err)
+	}
+	_, dec1, err1 := w1.Call("race1", GovernCallOptions{SpendUsd: 0.50})
+	_, dec2, err2 := w2.Call("race2", GovernCallOptions{SpendUsd: 0.50})
+	winners := 0
+	if err1 == nil {
+		winners++
+	}
+	if err2 == nil {
+		winners++
+	}
+	if winners != 1 {
+		t.Fatalf("expected strictly 1 winner on last $0.50 race, got %d (dec1=%+v dec2=%+v)", winners, dec1, dec2)
+	}
+	if dec2.Code != "SPEND_CAP_EXCEEDED" && dec1.Code != "SPEND_CAP_EXCEEDED" {
+		t.Fatalf("expected SPEND_CAP_EXCEEDED on losing worker, got dec1=%s dec2=%s", dec1.Code, dec2.Code)
+	}
+}

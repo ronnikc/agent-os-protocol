@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "agent-os/formal-kernel-traces/v1.1",
+  "modelVersion": "1.1.0",
+  "modelProofDoesNotReplaceRuntimeChecks": true,
+  "description": "Published canonical witness and adversarial traces exported from the 3 bounded Policy Kernel formal models for multi-store (TS, SQLite WAL, PostgreSQL 16+) and multi-language (TS, Python, Go, Rust) runtime replay.",
+  "budgetTraces": [
+    {
+      "id": "BT-01-last-dollar-mutual-exclusion",
+      "description": "Two workers racing for $0.50 each after $0.50 is already reserved against a $1.00 cap: strictly one succeeds (201) and the second fails atomically (429 budget_exceeded).",
+      "capMicroUsd": 1000000,
+      "steps": [
+        { "worker": "w0", "op": "reserve", "operationId": "op-bt01-init", "microUsd": 500000, "expectOk": true, "expectCode": "201" },
+        { "worker": "w1", "op": "race_reserve", "operationId": "op-bt01-w1", "microUsd": 500000 },
+        { "worker": "w2", "op": "race_reserve", "operationId": "op-bt01-w2", "microUsd": 500000 }
+      ],
+      "expectRaceWinners": 1,
+      "expectRaceBudgetExceeded": 1,
+      "expectFinalCommittedMicroUsd": 1000000
+    },
+    {
+      "id": "BT-02-unknown-outcome-blocks-retry-until-reconciled",
+      "description": "Interrupted reservation entering unknown_outcome holds reserved funds and blocks retry (409 RECONCILIATION_REQUIRED) until reconciled.",
+      "capMicroUsd": 1000000,
+      "steps": [
+        { "worker": "w1", "op": "reserve", "operationId": "op-bt02-1", "microUsd": 750000, "expectOk": true, "expectCode": "201" },
+        { "worker": "w1", "op": "mark_unknown", "operationId": "op-bt02-1", "expectOk": true },
+        { "worker": "w1", "op": "reserve", "operationId": "op-bt02-1", "microUsd": 750000, "expectOk": false, "expectCode": "RECONCILIATION_REQUIRED" },
+        { "worker": "w2", "op": "reserve", "operationId": "op-bt02-2", "microUsd": 500000, "expectOk": false, "expectCode": "budget_exceeded" },
+        { "worker": "w1", "op": "reconcile_released", "operationId": "op-bt02-1", "expectOk": true },
+        { "worker": "w2", "op": "reserve", "operationId": "op-bt02-2", "microUsd": 500000, "expectOk": true, "expectCode": "201" }
+      ],
+      "expectFinalCommittedMicroUsd": 500000
+    },
+    {
+      "id": "BT-03-single-settlement-prevents-double-settle",
+      "description": "Settling a reservation succeeds once and rejects duplicate settlement with ALREADY_SETTLED.",
+      "capMicroUsd": 1000000,
+      "steps": [
+        { "worker": "w1", "op": "reserve", "operationId": "op-bt03-1", "microUsd": 400000, "expectOk": true, "expectCode": "201" },
+        { "worker": "w1", "op": "settle", "operationId": "op-bt03-1", "expectOk": true },
+        { "worker": "w1", "op": "settle", "operationId": "op-bt03-1", "expectOk": false, "expectCode": "ALREADY_SETTLED" }
+      ],
+      "expectFinalCommittedMicroUsd": 400000
+    }
+  ],
+  "authorityTraces": [
+    {
+      "id": "AT-01-child-cannot-widen-spend-or-capability",
+      "org": { "maxCapability": "supervised", "maxSpendUsd": 10, "localOnly": false },
+      "workspace": { "maxCapability": "full-access", "maxSpendUsd": 50, "localOnly": false },
+      "threadAgent": { "maxCapability": "policy-auto", "maxSpendUsd": 25, "localOnly": false },
+      "expected": { "maxCapability": "supervised", "maxSpendUsd": 10, "localOnly": false }
+    },
+    {
+      "id": "AT-02-local-only-sticky-across-tiers",
+      "org": { "maxCapability": "policy-auto", "maxSpendUsd": 50, "localOnly": true },
+      "workspace": { "maxCapability": "policy-auto", "maxSpendUsd": 10, "localOnly": false },
+      "threadAgent": { "maxCapability": "read-only", "maxSpendUsd": 0, "localOnly": false },
+      "expected": { "maxCapability": "read-only", "maxSpendUsd": 0, "localOnly": true }
+    },
+    {
+      "id": "AT-03-absent-org-spend-defaults-browse-only-zero",
+      "org": { "maxCapability": "supervised", "localOnly": false },
+      "workspace": { "maxCapability": "supervised", "maxSpendUsd": 50, "localOnly": false },
+      "threadAgent": { "maxCapability": "supervised", "maxSpendUsd": 10, "localOnly": false },
+      "expected": { "maxCapability": "supervised", "maxSpendUsd": 0, "localOnly": false }
+    }
+  ],
+  "receiptTraces": [
+    {
+      "id": "RT-01-concurrent-single-use-receipt-race",
+      "description": "Two concurrent workers racing to consume the exact same Ed25519 DecisionReceipt payload_digest yield strictly 1 accept (200) and 1 RECEIPT_REPLAYED (409).",
+      "expectWinners": 1,
+      "expectReplayed": 1
+    }
+  ]
+}

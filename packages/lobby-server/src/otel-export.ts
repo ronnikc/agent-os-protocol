@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { redactSensitiveText, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import type { TaskRunTrace } from './hosted/run-trace.js';
 import type { AutomationExecutionRecord } from './automations.js';
+import type { TenantResidencyPolicy } from './postgres-governance-plane.js';
 
 export interface OtlpAnyValue {
   stringValue?: string;
@@ -319,5 +320,98 @@ export function exportOpenTelemetryTraces(input: OtelExportInput = {}): OtlpTrac
       serviceName,
       serviceVersion,
     },
+  };
+}
+
+export type ResidencyCheckedOtlpExportResult =
+  | {
+      ok: true;
+      status: 200;
+      collectorRegion: string;
+      collectorHost: string;
+      promptsRedacted: boolean;
+      payload: OtlpTraceExportPayload;
+    }
+  | {
+      ok: false;
+      status: 403;
+      code: 'RESIDENCY_VIOLATION';
+      error: string;
+    };
+
+/**
+ * Phase 53 (P15) — End-to-end residency-checked & prompt-redacted OTLP trace exporter.
+ * Fails closed (`403 RESIDENCY_VIOLATION`) if the target OTLP collector region or hostname
+ * violates the tenant's authoritative residency policy, and scrubs prompt payloads when
+ * `requirePromptRedactionInTraces` is enabled.
+ */
+export function exportResidencyCheckedOtlpTraces(input: {
+  exportInput: OtelExportInput;
+  residencyPolicy: TenantResidencyPolicy;
+  collectorUrl: string;
+  collectorRegion: string;
+}): ResidencyCheckedOtlpExportResult {
+  const region = String(input.collectorRegion ?? '').trim().toLowerCase();
+  const allowedRegions = input.residencyPolicy.allowedRegions.map((r) => r.trim().toLowerCase());
+  if (!region || !allowedRegions.includes(region)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'RESIDENCY_VIOLATION',
+      error: `OTLP collector region "${region}" violates tenant "${input.residencyPolicy.tenantId}" allowed regions (${allowedRegions.join(', ')}).`,
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(input.collectorUrl.trim());
+  } catch {
+    return {
+      ok: false,
+      status: 403,
+      code: 'RESIDENCY_VIOLATION',
+      error: `Invalid OTLP collector URL "${input.collectorUrl}".`,
+    };
+  }
+  const host = parsedUrl.hostname.toLowerCase();
+  const allowedHosts = input.residencyPolicy.allowedCollectorHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (allowedHosts.length > 0 && !allowedHosts.includes(host)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'RESIDENCY_VIOLATION',
+      error: `OTLP collector host "${host}" is not in tenant "${input.residencyPolicy.tenantId}" allowlist (${allowedHosts.join(', ')}).`,
+    };
+  }
+
+  const payload = exportOpenTelemetryTraces(input.exportInput);
+  const promptsRedacted = Boolean(input.residencyPolicy.requirePromptRedactionInTraces);
+
+  for (const rs of payload.resourceSpans) {
+    rs.resource.attributes.push(
+      strAttr('agent_os.residency.tenant_id', input.residencyPolicy.tenantId),
+      strAttr('agent_os.residency.region', region),
+      boolAttr('agent_os.residency.prompts_redacted', promptsRedacted),
+    );
+    if (promptsRedacted) {
+      for (const ss of rs.scopeSpans) {
+        for (const span of ss.spans) {
+          for (const attr of span.attributes) {
+            if (/(prompt|body|content)/i.test(attr.key) && attr.value.stringValue !== undefined) {
+              attr.value.stringValue = '[PROMPT_REDACTED_BY_RESIDENCY_POLICY]';
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    collectorRegion: region,
+    collectorHost: host,
+    promptsRedacted,
+    payload,
   };
 }

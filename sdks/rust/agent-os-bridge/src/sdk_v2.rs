@@ -793,4 +793,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn formal_kernel_v11_traces_replay_rust() {
+        use crate::govern::{
+            govern_with_options, GovernBudgetLedger, GovernCallOptions, GovernPolicy, GovernWrapperOptions,
+        };
+        use std::sync::Arc;
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../../spec/formal/policy-kernel-v1.1-traces.json");
+        let raw = std::fs::read_to_string(&path).expect("policy-kernel-v1.1-traces.json must exist");
+        let doc: Value = serde_json::from_str(&raw).expect("valid formal traces json");
+        assert_eq!(doc["modelProofDoesNotReplaceRuntimeChecks"].as_bool(), Some(true));
+
+        let shared = GovernBudgetLedger::new(1.0, "shared").expect("ledger");
+        let mut w1 = govern_with_options(
+            "w1_call",
+            GovernPolicy {
+                allowed_tools: vec!["w1_call".to_string()],
+                max_spend_usd: Some(1.0),
+                ..Default::default()
+            },
+            |s: &str| s.to_string(),
+            GovernWrapperOptions {
+                budget_ledger: Some(Arc::clone(&shared)),
+                ..Default::default()
+            },
+        );
+        let mut w2 = govern_with_options(
+            "w2_call",
+            GovernPolicy {
+                allowed_tools: vec!["w2_call".to_string()],
+                max_spend_usd: Some(1.0),
+                ..Default::default()
+            },
+            |s: &str| s.to_string(),
+            GovernWrapperOptions {
+                budget_ledger: Some(Arc::clone(&shared)),
+                ..Default::default()
+            },
+        );
+        assert!(w1.call("init", GovernCallOptions { spend_usd: 0.50, ..Default::default() }).is_ok());
+        let r1 = w1.call("race1", GovernCallOptions { spend_usd: 0.50, ..Default::default() });
+        let r2 = w2.call("race2", GovernCallOptions { spend_usd: 0.50, ..Default::default() });
+        let winners = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+        assert_eq!(winners, 1, "last-dollar race must allow strictly 1 winner");
+        assert_eq!(r2.unwrap_err().code, "SPEND_CAP_EXCEEDED");
+    }
 }

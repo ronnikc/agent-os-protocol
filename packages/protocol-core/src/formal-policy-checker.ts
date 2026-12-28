@@ -66,11 +66,11 @@ interface ReceiptState {
   replayRejected: boolean;
 }
 
-// Each explorer implements one specific published model. Refuse descriptors
-// that would attribute a different version, bound or invariant to that run.
+// Each explorer implements specific published models (`1.0.0` Phase 50 and `1.1.0` Phase 53).
+// Refuse descriptors that would attribute an unsupported version, bound or invariant to that run.
 function requireDescriptor(d: FormalModelDescriptor, model: FormalModelDescriptor['modelId'],
-  bounds: Record<string, number>, invariants: string[]) {
-  if (d.modelVersion !== '1.0.0' || d.modelId !== model || !d.assumptions?.length ||
+  bounds: Record<string, number>, invariants: string[], allowedVersions: readonly string[] = ['1.0.0', '1.1.0']) {
+  if (!allowedVersions.includes(d.modelVersion) || d.modelId !== model || !d.assumptions?.length ||
       Object.keys(d.bounds).length !== Object.keys(bounds).length ||
       Object.entries(bounds).some(([k, v]) => d.bounds[k] !== v) ||
       JSON.stringify(d.invariants) !== JSON.stringify(invariants)) {
