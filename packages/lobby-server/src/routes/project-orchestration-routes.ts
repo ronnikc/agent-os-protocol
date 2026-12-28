@@ -25,6 +25,7 @@ import {
   buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
+  operatorPluginPublisherPins,
   previewSignedPluginInstall,
   computeProjectApprovalTermsDigest,
   describeHostedCodeUnitExecutors,
@@ -727,8 +728,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       const preview = previewSignedPluginInstall({
         manifest: body.manifest as SignedMarketplaceManifest,
         artifactContent: String(body.artifact_content ?? body.artifactContent ?? ''),
-        trustedPublisherKeys: deps.pluginPolicy?.trustedPublisherKeys ??
-          JSON.parse(process.env.AGENT_OS_PLUGIN_PUBLISHER_PINS || '{}'),
+        trustedPublisherKeys: deps.pluginPolicy?.trustedPublisherKeys ?? operatorPluginPublisherPins,
         workspaceAllowedPermissions: deps.pluginPolicy?.workspaceAllowedPermissions ?? [],
         workspaceBlockedPermissions: deps.pluginPolicy?.workspaceBlockedPermissions ?? [],
         requirePinnedPublisher: true,

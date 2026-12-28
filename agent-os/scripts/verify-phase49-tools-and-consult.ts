@@ -561,7 +561,7 @@ async function main() {
           method: req.method || 'GET',
           path: url.pathname,
           url,
-          sendJson: (r, d, s = 200) => sendJson(r, d, s),
+          sendJson: (r: ServerResponse, d: unknown, s = 200) => sendJson(r, d, s),
           parseBody: () => parseBody(req),
         } as unknown as PanelRouteContext;
         const handled = await handleDesktopProjectRoutes(ctx, {
@@ -594,7 +594,7 @@ async function main() {
       // Hosted server setup
       const hostedStore = new SqliteLobbyStore(join(scratch, 'hosted-s2.sqlite'));
       const ownerDid = 'did:ccd:testnet:4OwnerP49S2111111111111111111111111111111111';
-      const guestDid = 'did:ccd:testnet:4GuestP49S2111111111111111111111111111111111';
+      const viewerDid = 'did:ccd:testnet:4ViewerP49S2111111111111111111111111111111111';
       const lobbyId = 'lobby-p49-s2';
       const nowIso = new Date().toISOString();
       await hostedStore.createLobby({
@@ -610,7 +610,7 @@ async function main() {
         visibility: 'private',
       });
       await hostedStore.addMember({ id: 'm_own', lobby_id: lobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
-      await hostedStore.addMember({ id: 'm_gst', lobby_id: lobbyId, identity_ref: guestDid, role: 'guest', status: 'active' });
+      await hostedStore.addMember({ id: 'm_gst', lobby_id: lobbyId, identity_ref: viewerDid, role: 'viewer', status: 'active' });
       for (const agentId of ['backend', 'security']) {
         await hostedStore.addAgent(lobbyId, {
           agent_id: agentId,
@@ -628,7 +628,7 @@ async function main() {
       const hosted = await startLobbyServer({ port: 0, store: hostedStore });
       const hBase = `http://127.0.0.1:${hosted.port}`;
       const ownerToken = issueSessionToken(ownerDid, lobbyId);
-      const guestToken = issueSessionToken(guestDid, lobbyId);
+      const viewerToken = issueSessionToken(viewerDid, lobbyId);
 
       try {
         // Desktop unpaired refused
@@ -745,13 +745,13 @@ async function main() {
         assert.equal(hDispRes.status, 201);
         const hOpId = ((await hDispRes.json()) as { outbox: { operation_id: string } }).outbox.operation_id;
 
-        // Guest denied 403
-        const hGuest = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/outbox/${hOpId}/consult-preview`, {
+        // Viewer denied 403
+        const hViewer = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/outbox/${hOpId}/consult-preview`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${viewerToken}` },
           body: JSON.stringify({ question: 'Leak?', target: { providerId: 'local-ollama', model: 'qwen', isLocalOnly: true } }),
         });
-        assert.equal(hGuest.status, 403);
+        assert.equal(hViewer.status, 403);
 
         // Owner cloud consult on local_only unit refused 403
         const hCloud = await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${hProjId}/outbox/${hOpId}/consult-preview`, {

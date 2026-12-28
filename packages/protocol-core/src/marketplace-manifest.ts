@@ -361,6 +361,19 @@ export function verifyMarketplacePackage(
 
 // ── Phase 49 / Sprint 49.0.3 (`P03`) — Signed Plugin Install Preview & Disabled-by-Default Hooks ──
 
+// Snapshot operator-supplied pins during server module initialization, before dev
+// workspace configuration is loaded. Invalid configuration confers no trust.
+export const operatorPluginPublisherPins: Readonly<Record<string, string>> = (() => {
+  try {
+    const pins: unknown = JSON.parse(process.env.AGENT_OS_PLUGIN_PUBLISHER_PINS || '{}');
+    if (pins && typeof pins === 'object' && !Array.isArray(pins) &&
+        Object.values(pins).every(key => typeof key === 'string' && key.startsWith('-----BEGIN PUBLIC KEY-----'))) {
+      return Object.freeze(pins as Record<string, string>);
+    }
+  } catch { /* Empty policy until operator corrects the environment. */ }
+  return Object.freeze({});
+})();
+
 export const PLUGIN_INSTALL_PREVIEW_SCHEMA = 'agent-os/plugin-install-preview/v1' as const;
 
 export type PluginInstallErrorCode =
