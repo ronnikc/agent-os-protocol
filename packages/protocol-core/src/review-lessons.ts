@@ -68,6 +68,7 @@ export interface ExecutableReviewLesson {
   targetPaths: string[];
   verifierContract: TaskVerifierContract;
   verifierFingerprint: string;
+  scriptSha256: string;
   status: ReviewLessonStatus;
   mutatesSystemPrompt: false;
   createdAt: string;
@@ -83,6 +84,7 @@ export interface ProposeReviewLessonInput {
   provenance: ReviewLessonProvenance;
   targetPaths: readonly string[];
   verifierDescriptor: Partial<TaskVerifierContract>;
+  scriptSha256: string;
   expiresAt: string;
   nowIso?: string;
 }
@@ -191,6 +193,13 @@ export class ReviewLessonRegistry {
       ...structuredClone(linted.normalized),
       approved: false,
     };
+    const args = verifierContract.args;
+    if (!/^[a-f0-9]{64}$/.test(input.scriptSha256) || !verifierContract.required ||
+        ![process.execPath, 'node'].includes(verifierContract.command ?? '') ||
+        args?.length !== 1 || !args[0] || args[0].startsWith('-') || !/\.[cm]?js$/.test(args[0]) ||
+        normalizeTargetPaths(args)[0] !== args[0]) {
+      throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Review requires a pinned Node regression file.');
+    }
     const verifierFingerprint = computeVerifierFingerprint(verifierContract);
     const lessonId = `rl-${randomUUID()}`;
 
@@ -208,6 +217,7 @@ export class ReviewLessonRegistry {
       targetPaths,
       verifierContract,
       verifierFingerprint,
+      scriptSha256: input.scriptSha256,
       status: 'proposed',
       mutatesSystemPrompt: false,
       createdAt: nowIso,
@@ -266,8 +276,6 @@ export class ReviewLessonRegistry {
     taskId: string;
     workspaceDir: string;
     changedPaths?: readonly string[];
-    /** Digest pinned by the operator when reviewing the regression script. */
-    approvedScriptSha256?: string;
     nowIso?: string;
   }): VerificationVerdict {
     const lesson = this.lessons.get(params.lessonId);
@@ -298,8 +306,8 @@ export class ReviewLessonRegistry {
     const root = realpathSync(params.workspaceDir);
     const name = normalizeTargetPaths([script])[0]!;
     const file = join(root, name);
-    if (!params.approvedScriptSha256 || relative(root, realpathSync(file)).replace(/\\/g, '/') !== name ||
-        !lstatSync(file).isFile() || createHash('sha256').update(readFileSync(file)).digest('hex') !== params.approvedScriptSha256) {
+    if (relative(root, realpathSync(file)).replace(/\\/g, '/') !== name ||
+        !lstatSync(file).isFile() || createHash('sha256').update(readFileSync(file)).digest('hex') !== lesson.scriptSha256) {
       throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Regression script does not match the operator pin.');
     }
     return runTaskVerifier({ ...contract, command: process.execPath, args: [file] }, {
@@ -332,7 +340,7 @@ export class ReviewLessonRegistry {
     const groups = new Map<string, ExecutableReviewLesson[]>();
     for (const lesson of this.lessons.values()) {
       if (lesson.status !== 'approved' && lesson.status !== 'proposed') continue;
-      const key = `${JSON.stringify(lesson.targetPaths)}::${lesson.verifierFingerprint}`;
+      const key = `${JSON.stringify(lesson.targetPaths)}::${lesson.verifierFingerprint}::${lesson.scriptSha256}`;
       const list = groups.get(key) ?? [];
       list.push(lesson);
       groups.set(key, list);

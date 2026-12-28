@@ -87,7 +87,15 @@ async function main(): Promise<void> {
     assert.ok(browserBin, 'Headless Chrome/Chromium/Edge binary must be available to verify P13 browser-assert');
 
     let fixedMode = false;
+    let deniedRequests = 0;
+    const outside = createServer((_req, res) => { deniedRequests++; res.end('outside'); });
+    await new Promise<void>(done => outside.listen(0, '127.0.0.1', done));
+    const other = `http://127.0.0.1:${(outside.address() as AddressInfo).port}`;
     const uiServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.url === '/redirect') { res.writeHead(302, { location: other }); res.end(); return; }
+      if (req.url === '/subresource') {
+        res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(`<img src="${other}/image">`); return;
+      }
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': "default-src 'self'; script-src 'none'; style-src 'unsafe-inline'",
@@ -173,11 +181,17 @@ async function main(): Promise<void> {
       assert.equal(proof.regressionProven, true);
       assert.equal(proof.verdict.passed, true);
       assert.equal(proof.verdict.kind, 'browser-assert');
+      for (const path of ['/redirect', '/subresource']) {
+        await assert.rejects(runBrowserAssertWithCdp({ ...baseSpec, targetUrl: uiOrigin + path }),
+          (e: unknown) => e instanceof BrowserAssertError && e.code === 'BROWSER_ORIGIN_DENIED');
+      }
+      assert.equal(deniedRequests, 0, 'Forbidden redirect and subresource must not reach another origin');
       assert.equal(proof.verdict.artifactSha256, sha256('tree-after'));
       console.log(
         `  PASS 2 [CANDIDATE-BROWSER] Real headless Chrome CDP failing->passing proof (redactedNodes=${afterRun.redactedDomNodes}, redactedTokens=${afterRun.redactedTextTokens}, png=${afterRun.screenshotSha256.slice(0, 12)})`,
       );
     } finally {
+      outside.close();
       await new Promise<void>((r) => uiServer.close(() => r()));
     }
 

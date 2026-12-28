@@ -45,6 +45,7 @@ import {
   replayFormalTracesAgainstRuntime,
   type FormalModelDescriptor,
 } from '@agent-os-protocol/protocol-core';
+import { HostedControls } from '../../packages/lobby-server/src/hosted/hosted-controls.js';
 import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
@@ -122,6 +123,7 @@ async function main(): Promise<void> {
         lessonSummary: 'Ensure deploy workflow fails closed when SSH_KNOWN_HOSTS is absent or unpinned.',
       },
       targetPaths: ['.github/workflows/deploy.yml'],
+      scriptSha256: sha256(readFileSync(join(ws, 'check-boundary.mjs'), 'utf8')),
       verifierDescriptor: {
         id: 'verify-boundary-lesson',
         description: 'Run check-boundary.mjs regression check',
@@ -155,9 +157,12 @@ async function main(): Promise<void> {
     approved.verifierContract.args![0] = 'wrong.mjs';
     assert.equal(reg.listLessons()[0]!.provenance.proposerId, 'astra-review-bot');
     const execution = { lessonId: approved.lessonId, taskId: 't-1', workspaceDir: ws, nowIso,
-      changedPaths: ['.github/workflows/deploy.yml'], approvedScriptSha256: sha256(readFileSync(join(ws, 'check-boundary.mjs'), 'utf8')) };
+      changedPaths: ['.github/workflows/deploy.yml'] };
     assert.throws(() => reg.executeApprovedLesson({ ...execution, changedPaths: ['other.ts'] }));
-    assert.throws(() => reg.executeApprovedLesson({ ...execution, approvedScriptSha256: sha256('different') }));
+    const reviewedSource = readFileSync(join(ws, 'check-boundary.mjs'));
+    writeFileSync(join(ws, 'check-boundary.mjs'), 'throw new Error("unapproved change")');
+    assert.throws(() => reg.executeApprovedLesson(execution), /operator pin/);
+    writeFileSync(join(ws, 'check-boundary.mjs'), reviewedSource);
     const verdict = reg.executeApprovedLesson(execution);
     assert.equal(verdict.passed, true);
 
@@ -173,6 +178,7 @@ async function main(): Promise<void> {
         lessonSummary: 'Duplicate check on identical target & verifier.',
       },
       targetPaths: ['.github/workflows/deploy.yml'],
+      scriptSha256: sha256(readFileSync(join(ws, 'check-boundary.mjs'), 'utf8')),
       verifierDescriptor: {
         id: 'verify-boundary-lesson-dup',
         description: 'Duplicate check',
@@ -193,11 +199,12 @@ async function main(): Promise<void> {
         lessonSummary: 'Temporary guard expiring next week.',
       },
       targetPaths: ['scripts/migrate.ts'],
+      scriptSha256: sha256(readFileSync(join(ws, 'check-boundary.mjs'), 'utf8')),
       verifierDescriptor: {
         id: 'verify-temp-migration',
         description: 'Temporary check',
         command: process.execPath,
-        args: ['-e', 'process.exit(0)'],
+        args: ['check-boundary.mjs'],
       },
       expiresAt: '2026-12-30T00:00:00Z',
       nowIso,
@@ -270,6 +277,27 @@ async function main(): Promise<void> {
     await lobbyStore.addMember({ id: 'm1', lobby_id: lobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
     await lobbyStore.addMember({ id: 'm2', lobby_id: lobbyId, identity_ref: viewerDid, role: 'contributor', status: 'active' });
     await lobbyStore.addMember({ id: 'm3', lobby_id: lobbyId, identity_ref: reviewerDid, role: 'contributor', status: 'active' });
+    // Cross-check the bounded ledger model against the actual transactional
+    // reservation store, including an interrupted run and a second controller.
+    const controls = new HostedControls(lobbyStore);
+    controls.setPolicy(lobbyId, ownerDid, { workspaceEnabled: false, periodHours: 1, modelPerRun: 4,
+      modelPerPeriod: 4, computePerRun: 0, computePerPeriod: 0, concurrency: 2, deadlineMs: 30_000 });
+    const outstanding = await controls.runModel(lobbyId, 'first', async id => {
+      const index = controls.reserveModel(lobbyId, id, 3);
+      await controls.runModel(lobbyId, 'second', async other => {
+        assert.throws(() => controls.reserveModel(lobbyId, other, 3), /budget exhausted/);
+      });
+      controls.reconcileModel(lobbyId, id, index, undefined);
+      return { id, index };
+    });
+    const resumedControls = new HostedControls(lobbyStore);
+    await resumedControls.runModel(lobbyId, 'after-interruption', async id => {
+      assert.throws(() => resumedControls.reserveModel(lobbyId, id, 3), /budget exhausted/);
+    });
+    resumedControls.reconcileModel(lobbyId, outstanding.id, outstanding.index, 3);
+    resumedControls.reconcileModel(lobbyId, outstanding.id, outstanding.index, 0);
+    const settled = lobbyStore.readHostedState(lobbyId).runs.find(r => r.id === outstanding.id);
+    assert.deepEqual(settled?.usage, [{ reserved: 3, actual: 3 }]);
     const srv = await startLobbyServer({ store: lobbyStore, port: 0 });
     const hBase = `http://127.0.0.1:${srv.port}`;
     const ownerToken = issueSessionToken(ownerDid, lobbyId);
@@ -303,7 +331,8 @@ async function main(): Promise<void> {
             proposer_id: 'review-bot',
             lesson_summary: 'Verify fork PR read-only guard.',
             target_paths: ['src/queue.ts'],
-            verifier_descriptor: { id: 'hosted-fork-guard', description: 'Check fork guard', command: 'node', args: ['-v'] },
+            script_sha256: sha256('hosted-regression'),
+            verifier_descriptor: { id: 'hosted-fork-guard', description: 'Check fork guard', command: 'node', args: ['checks/regression.mjs'] },
           }),
         },
       );
@@ -509,7 +538,8 @@ async function main(): Promise<void> {
               proposer_id: 'review-bot',
               lesson_summary: 'Keep Windows CI check strict.',
               target_paths: ['packages/protocol-core/src/github-queue-autopilot.ts'],
-              verifier_descriptor: { id: 'win-check-guard', description: 'Check Windows guard', command: 'node', args: ['-v'] }
+              script_sha256: '${sha256('desktop-regression')}',
+              verifier_descriptor: { id: 'win-check-guard', description: 'Check Windows guard', command: 'node', args: ['checks/regression.mjs'] }
             })
           });
           return r.status;

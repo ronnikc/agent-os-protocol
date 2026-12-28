@@ -123,7 +123,16 @@ export function connectOperatorQueue(scope: { projectId: string; workspace?: str
     const [rawIssues, prs] = await Promise.all([
       read<Issue[]>('issues?state=open&per_page=100'), read<Pull[]>('pulls?state=open&per_page=20'),
     ]);
-    const issues = rawIssues.filter(i => !i.pull_request).map(i => ({ ...engine.observeIssue(snapshot(i)), title: i.title }));
+    const snapshots = rawIssues.filter(i => !i.pull_request).map(snapshot);
+    for (const a of engine.listAssignments()) {
+      if (a.state === 'stale_reverification_required') continue;
+      const i = snapshots.find(row => row.issueNumber === a.issueNumber) ??
+        snapshot(await read<Issue>(`issues/${a.issueNumber}`));
+      if (i.issueNumber !== a.issueNumber) throw new Error('Issue identity changed.');
+      const decision = engine.observeIssue(i);
+      if (!decision.eligible || decision.revisionDigest !== a.issueRevisionDigest) engine.ingestIssueEvent(i);
+    }
+    const issues = snapshots.map(i => ({ ...engine.observeIssue(i), title: i.title }));
     const pulls = await Promise.all(prs.map(pull));
     return { repository, mode, issues, pulls, truncated: rawIssues.length === 100 || prs.length === 20,
       assignments: engine.listAssignments().map(({ issueNumber, state, prNumber }) => ({ issueNumber, state, prNumber })) };

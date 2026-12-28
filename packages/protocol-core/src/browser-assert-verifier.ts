@@ -21,6 +21,8 @@
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { lookup } from 'node:dns/promises';
 import { BlockList } from 'node:net';
 import { existsSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -270,13 +272,13 @@ function killBrowserTree(proc: ChildProcess | null | undefined): void {
  * session (Ubuntu 24.04 AppArmor safe flags + process-group teardown + DOM secret redaction
  * before capturing PNG screenshots).
  */
-// Resolve once before launch. Chrome only bypasses the rejecting proxy for
-// the pinned preview origin, including requests from frames and workers.
-async function previewNetwork(url: URL): Promise<string[]> {
+// Keep Chrome off the network. Serve only approved read requests via CDP,
+ // with a single DNS resolution and no ambient cookies, proxies or credentials.
+async function previewAddress(url: URL): Promise<string> {
   const host = url.hostname;
-  const rules = ['MAP * ~NOTFOUND'];
-  if (host === 'localhost') rules.unshift('MAP localhost 127.0.0.1');
-  else if (host !== '127.0.0.1' && host !== '[::1]') {
+  if (host === 'localhost' || host === '127.0.0.1') return '127.0.0.1';
+  if (host === '[::1]') return '::1';
+  {
     const { address } = await lookup(host, { family: 4 });
     const restricted = new BlockList();
     for (const [network, bits] of [
@@ -285,12 +287,39 @@ async function previewNetwork(url: URL): Promise<string[]> {
       ['198.18.0.0', 15], ['224.0.0.0', 3],
     ] as const) restricted.addSubnet(network, bits);
     if (restricted.check(address)) throw new BrowserAssertError('BROWSER_SSRF_BLOCKED', 'Refusing private network.');
-    rules.unshift(`MAP ${host} ${address}`);
+    return address;
   }
-  return ['--proxy-server=http://127.0.0.1:0', '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-    `--proxy-bypass-list=<-loopback>;${url.protocol}//${host}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`,
-    `--host-resolver-rules=${rules.join(', ')}`];
 }
+
+async function previewResponse(url: URL, address: string, method: string, timeout: number) {
+  const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  const incoming = await new Promise<import('node:http').IncomingMessage>((resolveResponse, reject) => {
+    const request = send({
+      hostname: address, port: url.port || (url.protocol === 'https:' ? 443 : 80),
+      ...(url.protocol === 'https:' ? { servername: url.hostname } : {}),
+      path: url.pathname + url.search, method, headers: { Host: url.host, 'Accept-Encoding': 'identity' },
+      signal: AbortSignal.timeout(timeout), agent: false,
+    }, resolveResponse);
+    request.once('error', reject);
+    request.end();
+  });
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of incoming) {
+    bytes += chunk.length;
+    if (bytes > 8 * 1024 * 1024) throw new Error('Preview resource too large');
+    chunks.push(Buffer.from(chunk));
+  }
+  const responseHeaders = [];
+  for (const name of ['content-type', 'content-security-policy', 'content-encoding', 'location',
+      'x-content-type-options', 'access-control-allow-origin', 'cross-origin-resource-policy']) {
+    const value = incoming.headers[name];
+    if (typeof value === 'string') responseHeaders.push({ name, value });
+  }
+  return { responseCode: incoming.statusCode ?? 502, responseHeaders, body: Buffer.concat(chunks).toString('base64') };
+}
+
+const browserProofs = new WeakMap<BrowserAssertRunResult, string>();
 
 export async function runBrowserAssertWithCdp(
   spec: BrowserAssertSpec,
@@ -316,7 +345,7 @@ export async function runBrowserAssertWithCdp(
     }
     ids.add(a.id);
   }
-  const network = await previewNetwork(url);
+  const address = await previewAddress(url);
   const profileDir = mkdtempSync(join(tmpdir(), 'aos-browser-assert-'));
   const browserBin = findHeadlessBrowserExecutable();
   if (!browserBin) {
@@ -341,7 +370,8 @@ export async function runBrowserAssertWithCdp(
       browserBin,
       [
         '--headless=new',
-        ...network,
+        '--proxy-server=http://127.0.0.1:1', '--proxy-bypass-list=<-loopback>', '--disable-quic',
+        '--host-resolver-rules=MAP * ~NOTFOUND', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         '--disable-dev-shm-usage',
         '--disable-gpu',
         '--no-first-run',
@@ -448,9 +478,11 @@ export async function runBrowserAssertWithCdp(
           } catch { /* deny before any connection */ }
           if (!authorized) denied = true;
           const requestId = msg.params?.requestId;
-          void cdp(authorized ? 'Fetch.continueRequest' : 'Fetch.failRequest',
-            authorized ? { requestId } : { requestId, errorReason: 'BlockedByClient' })
-            .catch(() => { denied = true; });
+          const refuse = () => cdp('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+          if (!authorized) void refuse();
+          else void previewResponse(new URL(request.url), address, request.method, timeoutMs)
+            .then(response => cdp('Fetch.fulfillRequest', { requestId, ...response }))
+            .catch(() => { denied = true; return refuse(); });
         } else if (msg.method === 'Runtime.exceptionThrown') {
           const details = msg.params?.exceptionDetails as { text?: string } | undefined;
           consoleErrors.push(`exception: ${details?.text ?? 'uncaught exception'}`);
@@ -504,7 +536,7 @@ export async function runBrowserAssertWithCdp(
     // Navigate and wait for document readyState === 'complete'
     const nav = await cdp('Page.navigate', { url: url.href });
     if (denied || nav.errorText || !nav.frameId) {
-      throw new BrowserAssertError('BROWSER_ORIGIN_DENIED', 'Preview navigation blocked or failed.');
+      throw new BrowserAssertError('BROWSER_ORIGIN_DENIED', `Preview navigation blocked or failed (${nav.errorText ?? 'request refused'}).`);
     }
     let loaded = false;
     const navDeadline = Date.now() + timeoutMs;
@@ -525,6 +557,7 @@ export async function runBrowserAssertWithCdp(
     if (!contextId) throw new Error('Could not isolate preview assertions');
     // Verify post-navigation final origin did not redirect outside allowedOrigins!
     const finalOriginEval = await cdp('Runtime.evaluate', {
+      contextId,
       expression: 'location.origin',
       returnByValue: true,
     });
@@ -632,11 +665,12 @@ export async function runBrowserAssertWithCdp(
       if (!rel || rel.startsWith('..') || isAbsolute(rel) || !savedPath.endsWith('.png')) {
         throw new BrowserAssertError('BROWSER_ASSERT_SPEC_INVALID', 'Use a private temp directory for PNG evidence.');
       }
+      savedPath = join(parent, savedPath.slice(dirname(savedPath).length + 1));
       writeFileSync(savedPath, pngBuf, { flag: 'wx', mode: 0o600 });
     }
 
     const passed = assertionResults.length > 0 && assertionResults.every((r) => r.passed);
-    return {
+    const result: BrowserAssertRunResult = {
       specId: spec.id,
       specDigest: sha256Hex(JSON.stringify([spec.id, url.href, spec.assertions, vp])),
       targetUrl: url.href,
@@ -655,6 +689,8 @@ export async function runBrowserAssertWithCdp(
       executedAt,
       durationMs: Date.now() - start,
     };
+    browserProofs.set(result, sha256Hex(JSON.stringify(result)));
+    return result;
   } finally {
     try {
       ws?.close();
@@ -692,6 +728,9 @@ export function buildBrowserAssertBeforeAfterProof(params: {
       'BEFORE_AFTER_PAIR_INVALID',
       `Before/after runs must share identical specId ("${params.beforeRun.specId}" !== "${params.afterRun.specId}").`,
     );
+  }
+  if ([params.beforeRun, params.afterRun].some(run => browserProofs.get(run) !== sha256Hex(JSON.stringify(run)))) {
+    throw new BrowserAssertError('BEFORE_AFTER_PAIR_INVALID', 'Expected original browser evidence from the verifier.');
   }
   const treeChanged =
     /^[a-f0-9]{64}$/.test(params.beforeTreeSha256) &&

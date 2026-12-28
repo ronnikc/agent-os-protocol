@@ -792,6 +792,7 @@ interface Phase50StewardSnapshot {
     expiresAt: string;
     targetPaths: string[];
     canApprove: boolean;
+    scriptSha256: string;
     verifierContract: { command?: string; args?: string[] };
     provenance: { prNumber: number; commitSha: string; proposerId: string };
     approvedBy: string | null;
@@ -954,6 +955,7 @@ function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
                       <div className="text-xs w-full break-all">
                         PR #{lesson.provenance.prNumber} · {lesson.provenance.commitSha} · Proposed by {lesson.provenance.proposerId}
                         <div>Expires {lesson.expiresAt}</div>
+                        <div>Script SHA-256 {lesson.scriptSha256}</div>
                         <code>{JSON.stringify([lesson.verifierContract.command, ...(lesson.verifierContract.args ?? [])])}</code>
                         {lesson.status === 'proposed' && !lesson.canApprove && <p>Requires a different reviewer.</p>}
                       </div>
@@ -2011,7 +2013,7 @@ export function ProjectsWorkspaceView({
                 <div className="text-xs opacity-80">
                   Completion Gate: {board.completionReadiness.ready ? 'Ready to complete' : board.completionReadiness.reason}
                 </div>
-                <GitHubQueueAssurancePane projectId={activeProject.project_id} />
+                <GitHubQueueAssurancePane key={activeProject.project_id} projectId={activeProject.project_id} />
                 {board.outbox.length === 0 ? (
                   <p className="text-xs opacity-70">No work units dispatched yet.</p>
                 ) : (
