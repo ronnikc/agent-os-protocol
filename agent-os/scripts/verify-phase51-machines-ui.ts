@@ -117,6 +117,15 @@ async function main(): Promise<void> {
   await lobbyStore.addMember({ id: 'm1', lobby_id: lobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
   await lobbyStore.addMember({ id: 'm2', lobby_id: lobbyId, identity_ref: viewerDid, role: 'contributor', status: 'active' });
 
+  const limited = [
+    { id: 'guest', role: 'viewer', status: 'active' },
+    { id: 'invited', role: 'operator', status: 'invited' },
+    { id: 'revoked', role: 'contributor', status: 'revoked' },
+  ] as const;
+  for (const item of limited) {
+    await lobbyStore.addMember({ id: item.id, lobby_id: lobbyId,
+      identity_ref: viewerDid + item.id, role: item.role, status: item.status } as Parameters<typeof lobbyStore.addMember>[0]);
+  }
   const lobbySrv = await startLobbyServer({ store: lobbyStore, port: 0 });
   let panelProc: ChildProcess | null = null;
   let chromeProc: ChildProcess | null = null;
@@ -129,6 +138,15 @@ async function main(): Promise<void> {
     // Unauthenticated on private lobby -> 401
     const anonGet = await fetch(`${lobbyBase}/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/machines-environments`);
     assert.equal(anonGet.status, 401);
+    for (const item of limited) {
+      const token = issueSessionToken(viewerDid + item.id, lobbyId);
+      for (const suffix of ['', '/pair-challenge']) {
+        const result = await fetch(`${lobbyBase}/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/machines-environments${suffix}`, {
+          method: suffix ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token },
+        });
+        assert.ok([401, 403].includes(result.status), item.id + ' must be refused');
+      }
+    }
 
     // Owner starts pairing challenge and completes pairing
     const chRes = await fetch(`${lobbyBase}/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/machines-environments/pair-challenge`, {
@@ -165,6 +183,7 @@ async function main(): Promise<void> {
     assert.equal(viewerBody.canManageNodes, false);
     assert.equal(viewerBody.pairedNodes[0].redacted, true);
     assert.equal(viewerBody.pairedNodes[0].endpoint, undefined);
+    assert.ok(!/publicKeyPem|keyFingerprintSha256|leaseToken|ownerId|pinnedRunnerImages":/.test(JSON.stringify(viewerBody)));
 
     // Viewer attempting to revoke -> 403 FORBIDDEN
     const viewerRevoke = await fetch(

@@ -1182,7 +1182,8 @@ export async function openHostedMachines(root, m, request, current) {
     dialog.replaceChildren();
     add('h3', 'Machines & Environments');
     button('Close', () => dialog.close());
-    add('p', 'Lobby pairings last for this server session. The workstation owner controls source review and execution on Desktop.');
+    add('p', data.persistence === 'private_state' ? 'Pairings are saved in private server storage.' : 'Pairings last for this server session.');
+    add('p', 'The workstation owner controls source review and execution on Desktop.');
     dialog.append(status);
     status.textContent = '';
     for (const n of data.pairedNodes) {

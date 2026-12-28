@@ -1050,7 +1050,7 @@ export class PairedExecutionNodeRegistry {
       }
       const policy = this.policies.get(prev.projectId);
       if (!policy?.remoteOffloadApproved || policy.localOnly || policy.approvedNodeId !== nextNode.nodeId
-          || policy.approvedRunnerImage !== resolvedRunnerImage || policy.approvedEpoch !== nextNode.nodeEpoch
+          || prev.runnerImage !== resolvedRunnerImage || policy.approvedRunnerImage !== resolvedRunnerImage || policy.approvedEpoch !== nextNode.nodeEpoch
           || policy.approvedKey !== nextNode.keyFingerprintSha256 || this.computeHeartbeatFreshness(nextNode) !== 'reported') {
         throw new PairedNodeError('REMOTE_OFFLOAD_POLICY_REQUIRED', 'Fresh destination approval required.', 403);
       }
@@ -1136,6 +1136,11 @@ export class PairedExecutionNodeRegistry {
     }
 
     // Verify Ed25519 signature first (prevents spoofed results)
+    if (attempt.status !== 'dispatched' || node.status === 'revoked' || node.nodeEpoch !== attempt.nodeEpoch) {
+      throw new PairedNodeError('WORK_UNIT_FENCED', 'This assignment has ended.', 409, {
+        cleanupRequired: !attempt.orphanedWorkspaceCleaned,
+      });
+    }
     const verdictDigest = pairedNodeSha256Hex(JSON.stringify(submission.verdict));
     const telemetryDigest = pairedNodeSha256Hex(JSON.stringify(submission.telemetry));
     const signedPayload = Buffer.from(
@@ -1169,7 +1174,6 @@ export class PairedExecutionNodeRegistry {
       attempt.reviewedDiffDigest !== submission.reviewedDiffDigest ||
       attempt.sourceFingerprint !== submission.sourceFingerprint ||
       attempt.runnerImage !== submission.runnerImage ||
-      attempt.status !== 'dispatched' ||
       hasNewerAttempt ||
       attempt.operationId !== submission.operationId ||
       attempt.assignmentRevision !== submission.assignmentRevision ||
@@ -1200,9 +1204,9 @@ export class PairedExecutionNodeRegistry {
       t.totalWallMs = observed.wallMs;
     }
     const v = submission.verdict;
-    if (!v || v.taskId !== attempt.operationId || v.verifierId !== attempt.verifierId || v.kind !== 'command'
+    if (!v || v.taskId !== attempt.operationId || v.command !== 'node ./' + attempt.verifierId || v.verifierId !== attempt.verifierId || v.kind !== 'command'
         || v.required !== true || v.passed !== (v.exitCode === 0) || !Number.isInteger(v.exitCode)
-        || !/^[a-f0-9]{64}$/.test(v.artifactSha256) || v.outputDigest !== v.artifactSha256
+        || v.artifactSha256 !== attempt.reviewedDiffDigest || !/^[a-f0-9]{64}$/.test(v.outputDigest ?? '')
         || !t || typeof t.cacheHit !== 'boolean'
         || ![t.snapshotTransferMs, t.queueDelayMs, t.executionMs, t.teardownMs, t.totalWallMs, v.durationMs]
           .every(n => Number.isFinite(n) && n >= 0) || v.durationMs !== t.executionMs

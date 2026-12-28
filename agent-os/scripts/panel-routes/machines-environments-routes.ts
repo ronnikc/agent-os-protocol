@@ -14,7 +14,7 @@
  * - Remote result callbacks verify Ed25519 signatures and fail closed with `409 WORK_UNIT_FENCED`.
  */
 
-import { realpathSync } from 'node:fs';
+import { realpathSync, readFileSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -22,7 +22,7 @@ import {
   PairedExecutionNodeRegistry,
   PairedNodeError,
   type PairedNodeTransport,
-  pairedNodeSha256Hex as hash,
+  pairedNodeSha256Hex as hash, assertStatePathOutsideWorkspace, validateNodeTransportEndpoint,
   type RemoteOffloadAttemptRecord,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -33,6 +33,8 @@ import {
   type IncrementalIndexUpdateStats,
   type MicroSandboxExperimentReport,
 } from '@agent-os/local-sandbox';
+import { WorkstationBridgeClient } from '../../../packages/lobby-client/src/workstation-bridge-client.js';
+import { WorkstationBridgeExecutor } from '../../../packages/relay/src/workstation-bridge-executor.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
@@ -118,7 +120,7 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
   const operations = () => deps.projectStore?.pairedOperations(activeWs, actorId) ?? [];
   function eligible(project: unknown, operation: unknown) {
     const op = operations().find(o => o.project_id === project && o.operation_id === operation);
-    if (!op || activeWs !== deps.getActiveWorkspaceDir()) {
+    if (!op || activeWs !== deps.getActiveWorkspaceDir() || (deps.getOperatorIdentity?.() || 'desktop-operator') !== actorId) {
       throw new PairedNodeError('LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED',
         'An active non-local assignment owned by this operator is required.', 403, { outboundBytes: 0 });
     }
@@ -305,10 +307,52 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
 
   // POST /api/workbench/machines-environments/nodes/:nodeId/submit-result (Ed25519-verified callback; enforces 409 WORK_UNIT_FENCED)
   const action = path.split('/').at(-1)!;
-  if (method === 'POST' && ['review', 'run', 'baseline', 'recover', 'heartbeat'].includes(action)
+  if (method === 'POST' && ['review', 'run', 'baseline', 'recover', 'heartbeat', 'share', 'stop'].includes(action)
       && path === '/api/workbench/machines-environments/' + action) {
     try {
       const b = (await parseBody(req)) as Record<string, unknown>;
+      if (action === 'share') {
+        const proposalId = String(b.proposalId ?? '');
+        if (!/^[a-zA-Z0-9_-]{3,128}$/.test(proposalId)) throw new PairedNodeError('INVALID_NODE_INPUT', 'Select an approved proposal.', 400);
+        const current = () => {
+          const a = registry.getAttempt(String(b.attemptId));
+          if (!a?.nodeId || !a.verdict || a.status === 'fenced') throw new PairedNodeError('WORK_UNIT_FENCED', 'No verified run.', 409);
+          const live = eligible(a.projectId, a.operationId);
+          const policy = registry.getProjectOffloadPolicy(a.projectId);
+          const n = registry.getNode(a.nodeId);
+          if (live.assignment_revision !== a.assignmentRevision || hash(live.lease_token) !== a.leaseToken
+              || !policy?.remoteOffloadApproved || policy.approvedBy !== actorId || policy.approvedNodeId !== a.nodeId
+              || policy.approvedRunnerImage !== a.runnerImage || n?.status !== 'paired' || n.nodeEpoch !== a.nodeEpoch
+              || n.transport !== 'hosted_relay' || n.ownerId !== actorId) {
+            throw new PairedNodeError('WORK_UNIT_FENCED', 'Relay approval or assignment changed.', 409);
+          }
+          return a;
+        };
+        current();
+        const config = join(stateDir, 'bridge.json');
+        assertStatePathOutsideWorkspace(config, activeWs);
+        const c = JSON.parse(readFileSync(config, 'utf8')) as Record<string, string>;
+        const baseUrl = validateNodeTransportEndpoint('hosted_relay', c.baseUrl);
+        if (!baseUrl.startsWith('https://') || !c.bearerToken || !c.lobbyId || !c.workstationId || !c.ownerRef) throw new Error();
+        const client = new WorkstationBridgeClient({ baseUrl, lobbyId: c.lobbyId, bearerToken: c.bearerToken,
+          fetchFn: (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(10_000) }) });
+        await WorkstationBridgeExecutor.deliverPairedResult(client, c.workstationId, proposalId, c.ownerRef, current);
+        sendJson(res, { ok: true }, 200, req);
+        return true;
+      }
+      if (action === 'stop') {
+        const a = registry.getAttempt(String(b.attemptId));
+        if (!a?.nodeId || a.status !== 'dispatched') throw new PairedNodeError('WORK_UNIT_FENCED', 'Inactive assignment.', 409);
+        registry.fenceAttempt(a.attemptId, 'operator_cancelled');
+        running.get(a.attemptId)?.abort();
+        const node = registry.getNode(a.nodeId);
+        if (node && node.nodeEpoch === a.nodeEpoch && node.status !== 'revoked') {
+          const client = new PairedLinuxNodeSnapshotRunner(node, operatorSigningKey(stateDir, activeWs).privateKeyPem);
+          if (await client.confirmedCleanup(a.attemptId, true).catch(() => false)) registry.markOrphanWorkspaceCleaned(a.attemptId);
+        }
+        sendJson(res, { ok: true }, 200, req);
+        return true;
+      }
       if (action === 'recover') {
         const a = registry.getAttempt(String(b.attemptId));
         if (!a || a.executionTarget !== 'paired_node' || !['fenced', 'failed'].includes(a.status)) {
@@ -408,7 +452,7 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
         sendJson(res, { ok: true, attempt: present(complete) }, 200, req);
       } catch {
         registry.fenceAttempt(attempt.attemptId, 'disconnect_or_invalid_result');
-        if (await runner.confirmedCleanup(attempt.attemptId).catch(() => false)) registry.markOrphanWorkspaceCleaned(attempt.attemptId);
+        if (await runner.confirmedCleanup(attempt.attemptId, true).catch(() => false)) registry.markOrphanWorkspaceCleaned(attempt.attemptId);
         throw new PairedNodeError('WORK_UNIT_FENCED', 'Result unavailable or stale. Check cleanup and recover the assignment.', 409);
       } finally {
         clearInterval(monitor);

@@ -171,6 +171,23 @@ export function MachinesAndEnvironmentsView() {
     return () => window.clearInterval(timer);
   }, [busy, loadSnapshot, snapshot]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden || busy) return;
+      void (async () => {
+        const data = await fetchJson<MachinesEnvironmentsSnapshot>('/api/workbench/machines-environments');
+        const ids = new Set(data.projectOffloadPolicies.filter(p => p.remoteOffloadApproved).map(p => p.approvedNodeId));
+        for (const nodeId of ids) {
+          await fetchJson('/api/workbench/machines-environments/heartbeat', {
+            method: 'POST', body: JSON.stringify({ nodeId }),
+          }).catch(() => {});
+        }
+        if (ids.size) await loadSnapshot();
+      })().catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [busy, loadSnapshot]);
+
   async function perform(action: string, specific?: Record<string, unknown>) {
     setError(null);
     setStatusMsg(null);
@@ -191,6 +208,7 @@ export function MachinesAndEnvironmentsView() {
       }
     } catch (err) {
       setReview(null);
+      await loadSnapshot();
       setError(extractErrorMessage(err));
       return;
     } finally { if (action === 'run' || action === 'baseline') setBusy(false); }
@@ -499,12 +517,19 @@ export function MachinesAndEnvironmentsView() {
                   {att.orphanedWorkspaceCleaned && <span className="wb-badge">workspace cleaned</span>}
                 </div>
                 {att.lines.length > 0 && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">{att.lines.join('\n')}</pre>}
+                {att.executionTarget === 'paired_node' && att.status === 'dispatched' &&
+                  <button className="wb-btn" type="button" onClick={() => void perform('stop', { attemptId: att.attemptId })}>Stop and fence</button>}
                 {att.outputDigest && <p className="break-all">Verified {att.passed ? 'PASS' : 'FAIL'} · Output {att.outputDigest}</p>}
                 {att.executionTarget === 'paired_node' && ['failed', 'fenced'].includes(att.status) &&
                   <button type="button" className="wb-btn" onClick={() => void perform('recover', { attemptId: att.attemptId })}>Return to Desktop with a fresh lease</button>}
+                {att.outputDigest && snapshot.pairedNodes.some(n => n.nodeId === att.nodeId && n.status === 'paired'
+                  && n.transport === 'hosted_relay') && <button type="button" className="wb-btn" onClick={() => {
+                    const proposalId = window.prompt('Approved Workstation Bridge proposal ID. Send verdict, digests, timing and machine IDs only.');
+                    if (proposalId?.trim()) void perform('share', { attemptId: att.attemptId, proposalId: proposalId.trim() });
+                  }}>Share verified summary with Hosted</button>}
                 {att.telemetry && (
                   <p className="wb-muted break-words">
-                    Total {att.telemetry.totalWallMs}ms (transfer {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Local baseline {att.telemetry.localBaselineWallMs ?? 'unavailable'} · Estimated process savings{' '}
+                    Total {att.telemetry.totalWallMs}ms (transfer {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Local baseline {att.telemetry.localBaselineWallMs == null ? 'unavailable' : att.telemetry.localBaselineWallMs + 'ms'} · Estimated process savings{' '}
                     {att.telemetry.freshness === 'reported'
                       ? `CPU ${att.telemetry.laptopCpuSavedPct ?? 'unavailable'}% · RAM ${att.telemetry.laptopRamSavedMb ?? 'unavailable'} MB`
                       : 'unavailable (no local baseline)'}
