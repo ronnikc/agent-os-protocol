@@ -151,7 +151,14 @@ async function main(): Promise<void> {
     const approved = reg.approveLesson({ lessonId: proposed.lessonId, reviewerId: 'ronnikc', nowIso });
     assert.equal(approved.status, 'approved');
     assert.equal(approved.verifierContract.approved, true);
-    const verdict = reg.executeApprovedLesson({ lessonId: approved.lessonId, taskId: 't-1', workspaceDir: ws, nowIso });
+    proposed.provenance.proposerId = 'forged';
+    approved.verifierContract.args![0] = 'wrong.mjs';
+    assert.equal(reg.listLessons()[0]!.provenance.proposerId, 'astra-review-bot');
+    const execution = { lessonId: approved.lessonId, taskId: 't-1', workspaceDir: ws, nowIso,
+      changedPaths: ['.github/workflows/deploy.yml'], approvedScriptSha256: sha256(readFileSync(join(ws, 'check-boundary.mjs'), 'utf8')) };
+    assert.throws(() => reg.executeApprovedLesson({ ...execution, changedPaths: ['other.ts'] }));
+    assert.throws(() => reg.executeApprovedLesson({ ...execution, approvedScriptSha256: sha256('different') }));
+    const verdict = reg.executeApprovedLesson(execution);
     assert.equal(verdict.passed, true);
 
     // Redundant & expired pruning
@@ -216,6 +223,8 @@ async function main(): Promise<void> {
     const mAuth = JSON.parse(readFileSync(join(REPO_ROOT, 'spec/formal/authority-intersection-model.json'), 'utf8')) as FormalModelDescriptor;
     const mBudget = JSON.parse(readFileSync(join(REPO_ROOT, 'spec/formal/budget-reservation-model.json'), 'utf8')) as FormalModelDescriptor;
 
+    assert.throws(() => checkBudgetReservationModel({ ...mBudget, bounds: { ...mBudget.bounds, maxDepth: 20 } }));
+    assert.throws(() => checkSingleUseReceiptModel({ ...mReceipt, invariants: ['unimplemented'] }));
     const r1 = checkSingleUseReceiptModel(mReceipt);
     const r2 = checkAuthorityIntersectionModel(mAuth);
     const r3 = checkBudgetReservationModel(mBudget);
@@ -229,6 +238,7 @@ async function main(): Promise<void> {
 
     const replayResults = replayFormalTracesAgainstRuntime();
     assert.equal(replayResults.length, 3);
+    assert.equal(replayResults.find(r => r.modelId === 'authority-intersection')?.tracesReplayed, 13824);
     for (const rep of replayResults) {
       assert.equal(rep.passed, true, `Trace replay ${rep.modelId} failed: ${rep.mismatches.join('; ')}`);
       assert.ok(rep.tracesReplayed > 0);
@@ -242,6 +252,7 @@ async function main(): Promise<void> {
     const lobbyStore = new SqliteLobbyStore(dbPath);
     const lobbyId = 'lobby-p50-s3';
     const ownerDid = 'did:ccd:testnet:4OwnerP50111111111111111111111111111111111111';
+    const reviewerDid = 'did:ccd:testnet:4ReviewerP501111111111111111111111111111111';
     const viewerDid = 'did:ccd:testnet:4ViewerP5011111111111111111111111111111111111';
     const lobbyNow = new Date().toISOString();
     await lobbyStore.createLobby({
@@ -258,6 +269,7 @@ async function main(): Promise<void> {
     });
     await lobbyStore.addMember({ id: 'm1', lobby_id: lobbyId, identity_ref: ownerDid, role: 'owner', status: 'active' });
     await lobbyStore.addMember({ id: 'm2', lobby_id: lobbyId, identity_ref: viewerDid, role: 'contributor', status: 'active' });
+    await lobbyStore.addMember({ id: 'm3', lobby_id: lobbyId, identity_ref: reviewerDid, role: 'contributor', status: 'active' });
     const srv = await startLobbyServer({ store: lobbyStore, port: 0 });
     const hBase = `http://127.0.0.1:${srv.port}`;
     const ownerToken = issueSessionToken(ownerDid, lobbyId);
@@ -270,7 +282,7 @@ async function main(): Promise<void> {
           name: 'GitHub Queue Demo',
           goal: 'Observe single GitHub repository safely',
           visibility: 'public_redacted',
-          members: [{ principalId: viewerDid, role: 'viewer' }],
+          members: [{ principalId: viewerDid, role: 'viewer' }, { principalId: reviewerDid, role: 'project_manager' }],
         }),
       });
       assert.equal(createProj.status, 201);
@@ -326,7 +338,14 @@ async function main(): Promise<void> {
           body: JSON.stringify({ reviewer_id: 'owner-1' }),
         },
       );
-      assert.equal(ownerApprove.status, 200);
+      assert.equal(ownerApprove.status, 403, 'Caller-supplied identities cannot authorize self-approval');
+      const independentApproval = await fetch(
+        `${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${project.project_id}/review-lessons/${lesson.lessonId}/approve`,
+        { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${issueSessionToken(reviewerDid, lobbyId)}` },
+          body: JSON.stringify({ reviewer_id: 'impersonation' }) },
+      );
+      assert.equal(independentApproval.status, 200);
+      assert.equal((await independentApproval.json() as { lesson: { approvedBy: string } }).lesson.approvedBy, reviewerDid);
       console.log('  PASS 3 [CI-FIXTURE] Hosted Phase 50 steward & review-lessons routes enforce 6-role RBAC (Viewer 403 on approve)');
     } finally {
       await srv.close();
@@ -530,22 +549,12 @@ async function main(): Promise<void> {
         }
         assert.ok(stewardVisible, `GitHubQueueAssurancePane did not render at ${vp.width}px`);
 
-        // Approve lesson on first viewport (390px) and confirm approved status + prune works
-        if (vp.width === 390) {
-          await cdp('Runtime.evaluate', {
-            expression: `document.querySelector('[data-testid="desktop-approve-lesson-btn"]')?.click()`,
-          });
-          let approvedInUi = false;
-          for (let i = 0; i < 40; i += 1) {
-            const r = await cdp('Runtime.evaluate', {
-              expression: `document.querySelector('[data-testid="desktop-phase50-steward-body"]')?.innerText.includes('Status: approved')`,
-              returnByValue: true,
-            });
-            if (r?.result?.value === true) { approvedInUi = true; break; }
-            await new Promise((r) => setTimeout(r, 120));
-          }
-          assert.ok(approvedInUi, 'Approve Lesson button did not flip lesson status to approved in UI');
-        }
+        const approval = await cdp('Runtime.evaluate', {
+          expression: `!document.querySelector('[data-testid="desktop-approve-lesson-btn"]') &&
+            document.querySelector('[data-testid="desktop-phase50-steward-body"]')?.innerText.includes('Requires a different reviewer.')`,
+          returnByValue: true,
+        });
+        assert.equal(approval?.result?.value, true, 'An operator must not approve their own proposal');
 
         const overflowEval = await cdp('Runtime.evaluate', {
           expression: `Math.max(0, document.documentElement.scrollWidth - window.innerWidth)`,
@@ -557,7 +566,7 @@ async function main(): Promise<void> {
 
       assert.equal(cdpErrors.length, 0, `Unexpected CDP console/CSP errors: ${cdpErrors.join('; ')}`);
       wsClient.close();
-      console.log('  PASS 4 [CANDIDATE-BROWSER] Real headless Chrome CDP at 390px & 1440px (0 CSP/console errors, 0 overflow, interactive approve PASS)');
+      console.log('  PASS 4 [CANDIDATE-BROWSER] Real headless Chrome CDP at 390px & 1440px (0 CSP/console errors, 0 overflow, self-approval withheld)');
     } finally {
       killProcTree(chromeProc);
       killProcTree(panelProc);

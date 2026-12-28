@@ -22,8 +22,9 @@
  *    system-prompt SHA-256 remains unchanged before and after lesson adoption.
  */
 
-import { createHash } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync, readFileSync, lstatSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import {
   runTaskVerifier,
   validateSkillVerifierDescriptor,
@@ -106,7 +107,7 @@ function normalizeTargetPaths(paths: readonly string[]): string[] {
   const normalized: string[] = [];
   for (const raw of paths) {
     const p = String(raw ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!p || isAbsolute(raw) || p.includes('..') || p.includes('\0') || p.toLowerCase().split('/').includes('.git')) {
+    if (!p || /^[\\/]/.test(raw) || p.includes(':') || p.split('/').some((v) => !v || v === '.') || isAbsolute(raw) || p.includes('..') || p.includes('\0') || p.toLowerCase().split('/').includes('.git')) {
       throw new ReviewLessonError('REVIEW_LESSON_INVALID', `Unsafe or non-relative targetPath "${raw}".`);
     }
     normalized.push(p);
@@ -117,6 +118,7 @@ function normalizeTargetPaths(paths: readonly string[]): string[] {
 function computeVerifierFingerprint(contract: TaskVerifierContract): string {
   return sha256Hex(
     JSON.stringify({
+      kind: contract.kind, required: contract.required, timeoutMs: contract.timeoutMs,
       command: contract.command ?? '',
       args: contract.args ?? [],
       targetPath: contract.targetPath ?? '',
@@ -165,7 +167,7 @@ export class ReviewLessonRegistry {
     }
 
     const expiresMs = Date.parse(input.expiresAt);
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs || expiresMs - nowMs > MAX_LESSON_TTL_MS) {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(expiresMs) || expiresMs <= nowMs || expiresMs - nowMs > MAX_LESSON_TTL_MS) {
       throw new ReviewLessonError(
         'REVIEW_LESSON_INVALID',
         'Review lesson expiresAt must be in the future and bounded to <= 180 days.',
@@ -186,11 +188,11 @@ export class ReviewLessonRegistry {
     }
 
     const verifierContract: TaskVerifierContract = {
-      ...linted.normalized,
+      ...structuredClone(linted.normalized),
       approved: false,
     };
     const verifierFingerprint = computeVerifierFingerprint(verifierContract);
-    const lessonId = `rl-${sha256Hex(`${prov.commitSha}:${prov.reviewId}:${verifierFingerprint}:${nowIso}`).slice(0, 12)}`;
+    const lessonId = `rl-${randomUUID()}`;
 
     const lesson: ExecutableReviewLesson = {
       lessonId,
@@ -216,7 +218,7 @@ export class ReviewLessonRegistry {
     };
 
     this.lessons.set(lessonId, lesson);
-    return { ...lesson, verifierContract: { ...lesson.verifierContract }, targetPaths: [...lesson.targetPaths] };
+    return structuredClone(lesson);
   }
 
   /**
@@ -232,6 +234,9 @@ export class ReviewLessonRegistry {
     if (!lesson) {
       throw new ReviewLessonError('REVIEW_LESSON_NOT_FOUND', `Review lesson "${params.lessonId}" not found.`);
     }
+    if (lesson.status !== 'proposed') {
+      throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Only a pending lesson may be approved.');
+    }
     const reviewer = String(params.reviewerId ?? '').trim();
     if (!reviewer || reviewer.toLowerCase() === lesson.provenance.proposerId.toLowerCase()) {
       throw new ReviewLessonError(
@@ -240,7 +245,7 @@ export class ReviewLessonRegistry {
       );
     }
     const nowIso = params.nowIso ?? new Date().toISOString();
-    if (Date.parse(lesson.expiresAt) <= Date.parse(nowIso)) {
+    if (!Number.isFinite(Date.parse(nowIso)) || Date.parse(lesson.expiresAt) <= Date.parse(nowIso)) {
       lesson.status = 'expired';
       lesson.prunedReason = 'Lesson expired before human approval.';
       throw new ReviewLessonError('REVIEW_LESSON_EXPIRED', `Review lesson "${lesson.lessonId}" has expired.`);
@@ -250,7 +255,7 @@ export class ReviewLessonRegistry {
     lesson.approvedBy = reviewer;
     lesson.approvedAt = nowIso;
     lesson.verifierContract = { ...lesson.verifierContract, approved: true };
-    return { ...lesson, verifierContract: { ...lesson.verifierContract }, targetPaths: [...lesson.targetPaths] };
+    return structuredClone(lesson);
   }
 
   /**
@@ -260,6 +265,9 @@ export class ReviewLessonRegistry {
     lessonId: string;
     taskId: string;
     workspaceDir: string;
+    changedPaths?: readonly string[];
+    /** Digest pinned by the operator when reviewing the regression script. */
+    approvedScriptSha256?: string;
     nowIso?: string;
   }): VerificationVerdict {
     const lesson = this.lessons.get(params.lessonId);
@@ -273,13 +281,29 @@ export class ReviewLessonRegistry {
       );
     }
     const nowMs = Date.parse(params.nowIso ?? new Date().toISOString());
-    if (Date.parse(lesson.expiresAt) <= nowMs) {
+    if (!Number.isFinite(nowMs) || Date.parse(lesson.expiresAt) <= nowMs) {
       lesson.status = 'expired';
       lesson.verifierContract = { ...lesson.verifierContract, approved: false };
       lesson.prunedReason = 'Expired prior to execution.';
       throw new ReviewLessonError('REVIEW_LESSON_EXPIRED', `Review lesson "${lesson.lessonId}" expired at ${lesson.expiresAt}.`);
     }
-    return runTaskVerifier(lesson.verifierContract, {
+    const contract = lesson.verifierContract;
+    const [script] = contract.args ?? [];
+    if (!params.changedPaths?.some((p) => lesson.targetPaths.includes(p)) ||
+        computeVerifierFingerprint(contract) !== lesson.verifierFingerprint ||
+        (contract.command !== process.execPath && contract.command !== 'node') ||
+        !script || script.startsWith('-') || contract.args?.length !== 1 || !/\.[cm]?js$/.test(script)) {
+      throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Expected a scoped, reviewed Node regression script.');
+    }
+    const root = realpathSync(params.workspaceDir);
+    const name = normalizeTargetPaths([script])[0]!;
+    const file = join(root, name);
+    if (!params.approvedScriptSha256 || relative(root, realpathSync(file)).replace(/\\/g, '/') !== name ||
+        !lstatSync(file).isFile() || createHash('sha256').update(readFileSync(file)).digest('hex') !== params.approvedScriptSha256) {
+      throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Regression script does not match the operator pin.');
+    }
+    return runTaskVerifier({ ...contract, command: process.execPath, args: [file] }, {
+      env: { SYSTEMROOT: process.env.SYSTEMROOT, PATH: process.env.PATH },
       taskId: params.taskId,
       workspaceDir: params.workspaceDir,
     });
@@ -291,6 +315,7 @@ export class ReviewLessonRegistry {
    */
   pruneLessons(nowIso = new Date().toISOString()): PruneReviewLessonsResult {
     const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(nowMs)) throw new ReviewLessonError('REVIEW_LESSON_INVALID', 'Invalid prune clock.');
     const expiredIds: string[] = [];
     const redundantIds: string[] = [];
 
@@ -307,7 +332,7 @@ export class ReviewLessonRegistry {
     const groups = new Map<string, ExecutableReviewLesson[]>();
     for (const lesson of this.lessons.values()) {
       if (lesson.status !== 'approved' && lesson.status !== 'proposed') continue;
-      const key = `${lesson.targetPaths.join('|')}::${lesson.verifierFingerprint}`;
+      const key = `${JSON.stringify(lesson.targetPaths)}::${lesson.verifierFingerprint}`;
       const list = groups.get(key) ?? [];
       list.push(lesson);
       groups.set(key, list);
@@ -334,10 +359,6 @@ export class ReviewLessonRegistry {
   }
 
   listLessons(): ExecutableReviewLesson[] {
-    return [...this.lessons.values()].map((l) => ({
-      ...l,
-      verifierContract: { ...l.verifierContract },
-      targetPaths: [...l.targetPaths],
-    }));
+    return structuredClone([...this.lessons.values()]);
   }
 }

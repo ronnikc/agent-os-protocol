@@ -27,6 +27,9 @@
  *    in place (zero spam) and surfacing close/merge strictly as human proposals.
  */
 
+import { existsSync, linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import {
   reconcileEventHistory,
@@ -178,6 +181,8 @@ export function computeIssueRevisionDigest(issue: GitHubQueueIssueSnapshot): str
     JSON.stringify({
       repository: issue.repository.toLowerCase(),
       issueNumber: issue.issueNumber,
+      authorLogin: issue.authorLogin,
+      authorAssociation: issue.authorAssociation,
       title: issue.title,
       body: issue.body,
       state: issue.state,
@@ -199,7 +204,7 @@ export function computePrBodyDigest(title: string, body: string): string {
 export function isUntrustedForkPullRequest(
   pr: Pick<GitHubQueuePullRequestSnapshot, 'isFork' | 'headRepoFullName' | 'baseRepoFullName'>,
 ): boolean {
-  if (pr.isFork) return true;
+  if (pr.isFork !== false) return true;
   const head = String(pr.headRepoFullName ?? '').trim().toLowerCase();
   const base = String(pr.baseRepoFullName ?? '').trim().toLowerCase();
   if (!head || !base) return true;
@@ -251,7 +256,7 @@ export function planReconciledMarkerComment(params: {
 
   const body = lines.join('\n');
   const bodyDigest = sha256Hex(body);
-  const matching = params.existingComments.find((c) => c.body.includes(marker)) ?? null;
+  const matching = params.existingComments.find((c) => c.body.split('\n', 1)[0] === marker) ?? null;
   if (!matching) {
     return {
       marker,
@@ -293,7 +298,11 @@ export class GitHubQueueAutopilotEngine {
   private readonly assignmentsByIssue = new Map<number, QueueAssignmentRecord>();
   private readonly draftPrsByIssue = new Map<number, { prNumber: number; headSha: string; dedupKey: string }>();
 
-  constructor(policy: OperatorGitHubQueuePolicy) {
+  private generation = 0;
+  private readonly stateDir?: string;
+  private conflicted = false;
+
+  constructor(policy: OperatorGitHubQueuePolicy, privateStateDir?: string) {
     if (policy.policySource !== 'operator_config') {
       throw new Error(
         'POLICY_UNTRUSTED_REPO_SOURCE: Queue autopilot policy must be loaded from operator-owned config outside the repo checkout.',
@@ -303,15 +312,53 @@ export class GitHubQueueAutopilotEngine {
       throw new Error(`Invalid repository identifier: "${policy.repository}"`);
     }
     this.policy = {
-      ...policy,
+      ...structuredClone(policy),
       repository: policy.repository.trim(),
       maxConcurrentIssues: 1,
       stopBoundary: 'draft_pr',
     };
+    this.stateDir = privateStateDir;
+    // Immutable, numbered snapshots. linkSync atomically claims the next generation,
+    // including on Windows. A losing process cannot dispatch a second assignment.
+    if (privateStateDir) {
+      while (existsSync(join(privateStateDir, `queue-${this.generation + 1}.json`))) this.generation++;
+      if (this.generation > 0) {
+        const saved = JSON.parse(readFileSync(join(privateStateDir, `queue-${this.generation}.json`), 'utf8')) as {
+          repository: string; assignments: QueueAssignmentRecord[];
+        };
+        if (saved.repository !== policy.repository) throw new Error('REPOSITORY_MISMATCH');
+        for (const a of saved.assignments) {
+          this.assignmentsByIssue.set(a.issueNumber, a);
+          this.assignmentsByDedupKey.set(a.dedupKey, a);
+          if (a.prNumber && a.prHeadSha) this.draftPrsByIssue.set(a.issueNumber, {
+            prNumber: a.prNumber, headSha: a.prHeadSha, dedupKey: a.dedupKey,
+          });
+          if (computeRequiredCheckSetDigest(policy.requiredCheckNames) !== a.requiredCheckSetDigest ||
+              !policy.allowedBaseBranches.includes(a.baseBranch)) {
+            a.state = 'stale_reverification_required';
+            a.staleReason = 'Operator policy changed';
+          }
+        }
+      }
+    }
+  }
+
+  private checkpoint(): void {
+    if (!this.stateDir) return;
+    if (this.conflicted) throw new Error('QUEUE_RELOAD_REQUIRED');
+    const temp = join(this.stateDir, `.queue-${randomUUID()}`);
+    this.conflicted = true;
+    writeFileSync(temp, JSON.stringify({ repository: this.policy.repository, assignments: this.listAssignments() }),
+      { mode: 0o600, flag: 'wx', flush: true });
+    try {
+      linkSync(temp, join(this.stateDir, `queue-${this.generation + 1}.json`));
+      this.generation++;
+      this.conflicted = false;
+    } finally { unlinkSync(temp); }
   }
 
   getPolicy(): OperatorGitHubQueuePolicy {
-    return { ...this.policy };
+    return structuredClone(this.policy);
   }
 
   /**
@@ -324,6 +371,11 @@ export class GitHubQueueAutopilotEngine {
 
     if (issue.repository.toLowerCase() !== this.policy.repository.toLowerCase()) {
       exclusionReasons.push(`Repository "${issue.repository}" does not match configured single repository "${this.policy.repository}".`);
+    }
+    if (!Number.isSafeInteger(issue.issueNumber) || issue.issueNumber < 1) exclusionReasons.push('Invalid issue number.');
+    if (!this.policy.requiredCheckNames.length || !this.policy.allowedAuthorAssociations.length ||
+        !Number.isFinite(this.policy.maxBudgetUsd) || this.policy.maxBudgetUsd < 0) {
+      exclusionReasons.push('Incomplete operator policy.');
     }
     if (issue.state !== 'open') {
       exclusionReasons.push(`Issue state is "${issue.state}" (only open issues qualify).`);
@@ -405,6 +457,21 @@ export class GitHubQueueAutopilotEngine {
       );
     }
 
+    const now = params.nowMs ?? Date.now();
+    const staleCheck = this.policy.requiredCheckNames.some((name) => {
+      const records = params.observations.filter((r) => r.subject_kind === 'pr' && r.subject_id === subjectId &&
+        r.commit_sha === params.pr.headSha && r.check_name === name && r.revision_role === 'current_head');
+      const newest = Math.max(...records.map((r) => Date.parse(r.observed_at)));
+      return !Number.isFinite(newest) || newest > now + 30_000 || now - newest > 900_000 ||
+        records.some((r) => Date.parse(r.observed_at) === newest && r.verdict !== 'passed');
+    });
+    if (!blockingCode && (readOnlyFork || params.pr.state !== 'open' || !VALID_SHA_RE.test(params.pr.headSha) ||
+          params.pr.repository !== this.policy.repository || params.pr.baseRepoFullName !== this.policy.repository ||
+          !this.policy.allowedBaseBranches.includes(params.pr.baseBranch) || !this.policy.requiredCheckNames.length ||
+          reconciled.freshness !== 'live' || staleCheck)) {
+      blockingCode = readOnlyFork ? 'FORK_PR_READ_ONLY' : 'READINESS_STALE_REVISION_CHANGED';
+      blockingReasons.push('Readiness requires fresh checks and an open, in-scope pull request.');
+    }
     const readyForHumanReview =
       reconciled.status === 'ready' &&
       missingRequiredChecks.length === 0 &&
@@ -449,6 +516,12 @@ export class GitHubQueueAutopilotEngine {
       };
     }
     if (!eligibility.eligible) {
+      const active = this.assignmentsByIssue.get(issue.issueNumber);
+      if (active && active.state !== 'stale_reverification_required') {
+        active.state = 'stale_reverification_required';
+        active.staleReason = 'Issue no longer eligible';
+        this.checkpoint();
+      }
       return {
         ok: false,
         code: 'ISSUE_NOT_ELIGIBLE',
@@ -472,15 +545,15 @@ export class GitHubQueueAutopilotEngine {
     if (existingForIssue) {
       existingForIssue.state = 'stale_reverification_required';
       existingForIssue.staleReason = `Issue #${issue.issueNumber} scope/body changed (${existingForIssue.issueRevisionDigest.slice(0, 8)} -> ${eligibility.revisionDigest.slice(0, 8)}); dependent readiness invalidated until re-verified.`;
-      existingForIssue.issueRevisionDigest = eligibility.revisionDigest;
+      // Keep the digest and dedup key of the admitted scope. A new event cannot re-authorize it.
       existingForIssue.updatedAt = nowIso;
-      this.assignmentsByDedupKey.set(dedupKey, existingForIssue);
+      this.checkpoint();
       return { ok: true, deduplicated: false, invalidatedStale: true, assignment: { ...existingForIssue } };
     }
 
     // Enforce bounded single-issue concurrency (`maxConcurrentIssues = 1`)
     const activeOther = [...this.assignmentsByIssue.values()].find(
-      (a) => a.issueNumber !== issue.issueNumber && (a.state === 'assigned' || a.state === 'draft_pr_opened'),
+      (a) => a.issueNumber !== issue.issueNumber && a.state !== 'completed_draft_pr_awaiting_human',
     );
     if (activeOther) {
       return {
@@ -510,6 +583,7 @@ export class GitHubQueueAutopilotEngine {
     };
     this.assignmentsByDedupKey.set(dedupKey, assignment);
     this.assignmentsByIssue.set(issue.issueNumber, assignment);
+    this.checkpoint();
     return { ok: true, deduplicated: false, invalidatedStale: false, assignment: { ...assignment } };
   }
 
@@ -538,6 +612,10 @@ export class GitHubQueueAutopilotEngine {
         reason: 'Untrusted fork PRs are strictly read-only and cannot receive draft PR write grants.',
       };
     }
+    if (this.policy.mode !== 'single_issue_execution' || params.baseRepoFullName !== this.policy.repository ||
+        !Number.isSafeInteger(params.prNumber) || params.prNumber < 1 || !/^[a-f0-9]{64}$/.test(params.deliveryRecordDigest)) {
+      return { ok: false, code: 'ISSUE_NOT_ELIGIBLE', reason: 'Draft scope or Delivery Record is invalid.' };
+    }
     if (!VALID_SHA_RE.test(params.headSha)) {
       return { ok: false, code: 'INVALID_HEAD_SHA', reason: `Invalid 40-hex commit SHA: "${params.headSha}".` };
     }
@@ -545,7 +623,7 @@ export class GitHubQueueAutopilotEngine {
     if (!assignment) {
       return { ok: false, code: 'ISSUE_NOT_ELIGIBLE', reason: `No active assignment found for issue #${params.issueNumber}.` };
     }
-    if (assignment.state === 'stale_reverification_required') {
+    if (assignment.baseBranch !== params.baseBranch || assignment.state === 'stale_reverification_required') {
       return {
         ok: false,
         code: 'READINESS_STALE_REVISION_CHANGED',
@@ -554,6 +632,11 @@ export class GitHubQueueAutopilotEngine {
     }
     const existingPr = this.draftPrsByIssue.get(params.issueNumber);
     if (existingPr) {
+      if (existingPr.prNumber !== params.prNumber || existingPr.headSha !== params.headSha.toLowerCase() ||
+          assignment.prBodyDigest !== computePrBodyDigest(params.prTitle, params.prBody) ||
+          assignment.deliveryRecordDigest !== params.deliveryRecordDigest) {
+        return { ok: false, code: 'READINESS_STALE_REVISION_CHANGED', reason: 'Conflicting draft publication.' };
+      }
       // Idempotency guarantee: never open a second draft PR for the same issue!
       assignment.duplicateEventsSuppressed += 1;
       assignment.updatedAt = nowIso;
@@ -572,6 +655,7 @@ export class GitHubQueueAutopilotEngine {
     assignment.deliveryRecordDigest = params.deliveryRecordDigest;
     assignment.state = 'draft_pr_opened';
     assignment.updatedAt = nowIso;
+    this.checkpoint();
     return { ok: true, created: true, assignment: { ...assignment } };
   }
 
@@ -596,6 +680,10 @@ export class GitHubQueueAutopilotEngine {
 
     const prObs = this.observePullRequest({ pr: params.pr, observations: params.observations, nowMs: params.nowMs });
     const changes: string[] = [];
+    if (assignment.prNumber !== params.pr.prNumber || params.pr.repository !== this.policy.repository ||
+        params.pr.baseRepoFullName !== this.policy.repository || params.pr.state !== 'open' || prObs.readOnlyFork) {
+      changes.push('PR identity or state changed');
+    }
 
     if (assignment.prHeadSha && assignment.prHeadSha.toLowerCase() !== params.pr.headSha.toLowerCase()) {
       changes.push(`PR head SHA changed (${assignment.prHeadSha.slice(0, 8)} -> ${params.pr.headSha.slice(0, 8)})`);
@@ -618,20 +706,26 @@ export class GitHubQueueAutopilotEngine {
       assignment.state = 'stale_reverification_required';
       assignment.staleReason = `Dependent readiness invalidated: ${changes.join('; ')}.`;
       assignment.updatedAt = nowIso;
+      this.checkpoint();
       return { ok: true, stale: true, blocked: true, assignment: { ...assignment }, prObservation: prObs };
     }
 
-    if (prObs.blockingCode === 'BLOCKED_REQUIRED_CHECK_FAILED') {
+    if (assignment.state === 'stale_reverification_required') {
+      return { ok: true, stale: true, blocked: true, assignment: { ...assignment }, prObservation: prObs };
+    }
+    if (!prObs.readyForHumanReview) {
       assignment.state = 'blocked_required_check_failed';
       assignment.staleReason = prObs.blockingReasons.join(' ');
       assignment.updatedAt = nowIso;
+      this.checkpoint();
       return { ok: true, stale: false, blocked: true, assignment: { ...assignment }, prObservation: prObs };
     }
 
-    if (prObs.readyForHumanReview && assignment.state === 'draft_pr_opened') {
+    if (assignment.state !== 'completed_draft_pr_awaiting_human') {
       assignment.state = 'completed_draft_pr_awaiting_human';
       assignment.staleReason = null;
       assignment.updatedAt = nowIso;
+      this.checkpoint();
     }
 
     return {

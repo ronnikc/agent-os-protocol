@@ -1,28 +1,44 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright (c) 2026 R Digital -->
 
-# Agent OS PR Steward & OIDC Queue Action (`actions/agent-os-action`)
+# GitHub PR steward
 
-Official short-lived OIDC GitHub Action for Agent OS Protocol (`v7.3.0`, Phase 50 `P09`).
-
-## Security Model
-
-1. **Identity Is Separate From Write Authority:** Authenticates the running workflow via GitHub's short-lived OIDC JWT (`id-token: write` to request the token from `ACTIONS_ID_TOKEN_REQUEST_URL`) and validates `iss`, `aud`, `exp`, `nbf`, `sub`, `repository`, and `sha`. Verified OIDC identity **never** grants write permission on its own — writing a reconciled comment requires an explicit separate operator write grant (`write-grant-id`) plus a non-fork PR.
-2. **Untrusted Forks Stay Strictly Read-Only:** Any PR where `head.repo.full_name !== base.repo.full_name` or `is-fork != 'false'` is locked to `read_only_observe` with zero write grants and zero secret usage (`FORK_PR_READ_ONLY`).
-3. **One Reconciled Marker-Backed Comment:** Updates a single HTML-marker-pinned comment (`<!-- agent-os:pr-steward:v1 ... -->`) in place rather than spamming threads. Close and merge actions are emitted strictly as human proposals — never executed automatically.
-
-## Example Usage (Read-Only Observation Default)
+Use a clean job with Node 22.19+ or 24 and a full commit pin for this Action. Do not check out the pull request, run project code in the job or use `pull_request_target`. Keep write credentials and the grant in an operator-controlled protected environment with approval and trusted workflow restrictions. Use a dedicated bot account with comment access only. A composite action cannot remove credentials or permissions already issued to the caller. Skip the entire privileged job for forks.
 
 ```yaml
-permissions:
-  contents: read
-  id-token: write
-
-steps:
-  - uses: actions/checkout@v7
-  - uses: ./actions/agent-os-action
-    with:
-      pr-number: ${{ github.event.pull_request.number }}
-      is-fork: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-      mode: read_only_observe
+on: pull_request
+permissions: {}
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    concurrency: steward-${{ github.repository }}-${{ github.event.pull_request.number }}
+    steps:
+      - uses: ronnikc/agent-os-protocol/actions/agent-os-action@REPLACE_WITH_REVIEWED_40_HEX_SHA
+        with:
+          pr-number: ${{ github.event.pull_request.number }}
+          is-fork: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
 ```
+
+The default verifies job identity and makes no repository writes. The current PR head and the GitHub job SHA can differ. For one authorized comment upsert, set `mode` to `upsert_reconciled_comment` and supply `write-grant-id`. Set the step environment from protected configuration. Keep the concurrency group above across all jobs for this bot and PR.
+
+- `AGENT_OS_GITHUB_READ_TOKEN` can read PR metadata for a private repository. Public PR metadata needs no token.
+- `AGENT_OS_GITHUB_WRITE_TOKEN` belongs to the dedicated comment author.
+- `AGENT_OS_COMMENT_GRANT` contains operator-approved JSON with all fields below. Use the exact signed workflow reference and fresh revision values. A bare grant ID has no authority.
+
+```json
+{
+  "grantId": "approved-review-101",
+  "allowedRepository": "example/disposable",
+  "prNumber": 101,
+  "headSha": "<40-hex PR head>",
+  "jobSha": "<40-hex GITHUB_SHA>",
+  "workflowRef": "example/disposable/.github/workflows/steward.yml@refs/pull/101/merge",
+  "commentAuthor": "steward[bot]",
+  "expiresAtIso": "<short UTC expiry>"
+}
+```
+
+The Action verifies the signed identity, checks the open PR and its origin, then scans comment pages for the author and exact first-line marker. Re-run after an interrupted write to reconcile an existing comment. Incomplete listings or duplicate bot markers require human reconciliation. Draft publication remains a separate signed Desktop operation. This job never merges or closes a PR.

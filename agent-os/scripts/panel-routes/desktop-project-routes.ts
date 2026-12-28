@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  connectOperatorQueue,
   ConsultError,
   DesktopProjectError,
   DesktopProjectStore,
@@ -799,16 +800,37 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
-  if (projectId && sub === 'dispatch' && !subId && method === 'POST') {
+  if (projectId && (sub === 'dispatch' || sub === 'phase50-steward') && !subId && method === 'POST') {
     if (!requirePairedOperator('workbench.projects.dispatch')) return true;
     const body = await readJsonBody();
     if (!body) return true;
-    const node = body.node as ProjectPlanNode | undefined;
+    let request = body;
+    if (sub === 'phase50-steward') {
+      try {
+        const queue = connectOperatorQueue({ workspace: activeWs, projectId });
+        if (!queue || body.confirmed !== true || !Number.isSafeInteger(body.issueNumber) ||
+            typeof body.revisionDigest !== 'string' ||
+            Object.keys(body).some(k => !['issueNumber', 'revisionDigest', 'confirmed'].includes(k))) {
+          throw new Error('Invalid queue admission');
+        }
+        request = await queue.admit(body.issueNumber, body.revisionDigest);
+        if (activeWs !== deps.getActiveWorkspaceDir()) throw new Error('Workspace changed');
+      } catch {
+        sendJson(res, { ok: false, code: 'QUEUE_ADMISSION_REFUSED',
+          error: 'Refresh the queue and check policy, issue revision and active assignments.' }, 409);
+        return true;
+      }
+    }
+    const node = request.node as ProjectPlanNode | undefined;
     if (!node || typeof node !== 'object') {
       sendJson(res, { ok: false, error: 'node is required.', code: 'INVALID_REQUEST' }, 400);
       return true;
     }
-    const idempotencyKey = String(body.idempotency_key ?? body.idempotencyKey ?? '');
+    const idempotencyKey = String(request.idempotency_key ?? request.idempotencyKey ?? '');
+    if (sub === 'dispatch' && (String(node.work_unit_id).trim().startsWith('ghq-') || idempotencyKey.trim().startsWith('queue-'))) {
+      sendJson(res, { ok: false, error: 'Use queue admission for GitHub assignments.', code: 'INVALID_REQUEST' }, 400);
+      return true;
+    }
     // M1.4: Validate ALL project/roster/archive/idempotency preconditions BEFORE creating any git worktree!
     let pre: { canCreateWorktree: boolean; replayed: boolean };
     try {
@@ -919,6 +941,15 @@ export async function handleDesktopProjectRoutes(
       if (op.worker_handoff?.worktreeDigest && (!op.worktree_path ||
           computeWorktreeTreeSha256(op.worktree_path).treeSha256 !== op.worker_handoff.worktreeDigest)) {
         throw new WorkerHandoffError('HANDOFF_PREVIEW_DRIFT', 'Re-preview the handoff after a worktree change.', 409);
+      }
+      if (op.work_unit_id.startsWith('ghq-')) {
+        try {
+          const queue = connectOperatorQueue({ workspace: activeWs, projectId });
+          if (!queue) throw new Error('Disconnected');
+          await queue.requireCurrent(op.work_unit_id);
+        } catch {
+          throw new DesktopProjectError('REVISION_MISMATCH', 'Queue assignment or issue changed. Refresh before editing.', 409);
+        }
       }
       const { profile: resolvedProfile, verifiers } = binding;
       const result = await startProjectWorktreeExecution({
@@ -2348,10 +2379,19 @@ export async function handleDesktopProjectRoutes(
     const securityPolicy = inspectRepositorySecurityPolicy(activeWs);
     const codeowners = parseCodeownersRules(activeWs);
     const registry = getDesktopReviewLessonRegistry(activeWs, projectId);
+    let queue = null;
+    try {
+      queue = await connectOperatorQueue({ workspace: activeWs, projectId })?.observe() ?? null;
+      if (activeWs !== deps.getActiveWorkspaceDir()) throw new Error('Workspace changed');
+    } catch {
+      sendJson(res, { ok: false, error: 'Unable to refresh the configured GitHub queue.' }, 503);
+      return true;
+    }
     sendJson(res, {
       ok: true,
+      queue,
       queuePolicy: {
-        mode: 'observation',
+        mode: queue?.mode ?? 'observation',
         maxConcurrentIssues: 1,
         stopBoundary: 'draft_pr',
         policySource: 'operator_config',
@@ -2370,7 +2410,10 @@ export async function handleDesktopProjectRoutes(
         models: ['single-use-receipt', 'authority-intersection', 'budget-reservation'],
         modelProofDoesNotReplaceRuntimeChecks: true,
       },
-      reviewLessons: registry.listLessons(),
+      reviewLessons: registry.listLessons().map((lesson) => ({
+        ...lesson, canApprove: lesson.status === 'proposed' &&
+          lesson.provenance.proposerId.toLowerCase() !== actorId.toLowerCase(),
+      })),
     });
     return true;
   }
@@ -2394,7 +2437,7 @@ export async function handleDesktopProjectRoutes(
             prNumber: Number(body.pr_number ?? 0),
             reviewId: String(body.review_id ?? ''),
             commitSha: String(body.commit_sha ?? ''),
-            proposerId: String(body.proposer_id ?? 'review-assistant'),
+            proposerId: actorId,
             lessonSummary: String(body.lesson_summary ?? ''),
           },
           targetPaths: Array.isArray(body.target_paths) ? body.target_paths.map(String) : [],
@@ -2422,7 +2465,7 @@ export async function handleDesktopProjectRoutes(
       const body = await readJsonBody();
       if (!body) return true;
       try {
-        const reviewerId = String(body.reviewer_id ?? actorId).trim() || actorId;
+        const reviewerId = actorId;
         const lesson = registry.approveLesson({ lessonId: subId, reviewerId });
         sendJson(res, { ok: true, lesson });
       } catch (err) {

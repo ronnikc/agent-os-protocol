@@ -24,7 +24,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -139,6 +139,10 @@ async function main(): Promise<void> {
         ],
       };
 
+      await assert.rejects(runBrowserAssertWithCdp({ ...baseSpec, profileDir: scratch }),
+        (e: unknown) => e instanceof BrowserAssertError && e.code === 'PRIVATE_PROFILE_REUSE_FORBIDDEN');
+      await assert.rejects(runBrowserAssertWithCdp({ ...baseSpec, assertions: [{ id: 'invalid', kind: 'invalid' as never }] }),
+        (e: unknown) => e instanceof BrowserAssertError && e.code === 'BROWSER_ASSERT_SPEC_INVALID');
       const beforeRun = await runBrowserAssertWithCdp({ ...baseSpec, screenshotOutPath: beforePng });
       assert.equal(beforeRun.passed, false, 'Pre-fix assertion MUST fail to prove bug reproduction');
       assert.equal(beforeRun.disposableProfileUsed, true);
@@ -155,6 +159,10 @@ async function main(): Promise<void> {
       assert.ok(afterRun.screenshotSha256 && existsSync(afterPng));
       assert.notEqual(beforeRun.screenshotSha256, afterRun.screenshotSha256, 'Redacted before/after screenshots must differ');
 
+      assert.throws(() => buildBrowserAssertBeforeAfterProof({
+        taskId: 'unrelated', beforeTreeSha256: sha256('before'), afterTreeSha256: sha256('after'),
+        beforeRun, afterRun: { ...afterRun, specDigest: sha256('changed assertion') },
+      }), /specId/);
       const proof = buildBrowserAssertBeforeAfterProof({
         taskId: 'task-p50-ui-fix',
         beforeTreeSha256: sha256('tree-before'),
@@ -251,6 +259,19 @@ async function main(): Promise<void> {
     assert.equal(noOwnerAuth.refusalCode, 'OWNER_AUTHORIZATION_REQUIRED');
 
     // Authorized intake routes cleanly to @security-team
+    assert.equal(ingestDefensiveAssuranceInputs({
+      workspaceDir: wsAuthorized, commitSha: 'b'.repeat(40), sarifLogs: [sarif], ownerAuthorizationGranted: true,
+    }).remediationAllowed, false, 'A caller flag cannot approve an intake');
+    assert.throws(() => assertDefensiveAssuranceActionAllowed('unknown'));
+    const check = { id: 'sec-redirect-regression', kind: 'command' as const, description: 'Run redirect regression check',
+      command: process.execPath, args: ['regression.mjs'], required: true };
+    process.env.AGENT_OS_ASSURANCE_GRANT = JSON.stringify({
+      workspace: realpathSync(wsAuthorized), commitSha: 'b'.repeat(40),
+      policyDigest: sha256(readFileSync(join(wsAuthorized, 'SECURITY.md'), 'utf8')),
+      ownersDigest: sha256(JSON.stringify([{ pattern: 'src/auth.ts', owners: ['@security-team'] }])),
+      expiresAt: new Date(Date.now() + 300_000).toISOString(), owner: '@security-team', paths: ['src/auth.ts'],
+      regressionContractDigest: sha256(JSON.stringify(check)),
+    });
     const okReport = ingestDefensiveAssuranceInputs({
       workspaceDir: wsAuthorized,
       commitSha: 'b'.repeat(40),
@@ -265,16 +286,7 @@ async function main(): Promise<void> {
     const independent = runIndependentWorktreeVerifiers({
       taskId: 'task-sec-remediation',
       worktreeDir: wsAuthorized,
-      verifiers: [
-        {
-          id: 'sec-redirect-regression',
-          kind: 'command',
-          description: 'Run redirect regression check',
-          command: process.execPath,
-          args: ['regression.mjs'],
-          required: true,
-        },
-      ],
+      verifiers: [check],
     });
     assert.equal(independent.passed, true);
     const workerReportedRefused = verifyAssuranceRemediation({
@@ -287,6 +299,11 @@ async function main(): Promise<void> {
     assert.equal(workerReportedRefused.ok, false);
     assert.equal(workerReportedRefused.code, 'REMEDIATION_REGRESSION_REQUIRED');
 
+    assert.equal(verifyAssuranceRemediation({
+      report: okReport, findingId: okReport.findings[0]!.findingId,
+      testedTreeSha256: independent.testedTreeSha256, provenance: 'aos_verified',
+      verdict: { ...independent.verdicts[0]! },
+    }).ok, false, 'Serialized worker verdicts cannot close a finding');
     const closedOk = verifyAssuranceRemediation({
       report: okReport,
       findingId: okReport.findings[0]!.findingId,
@@ -313,7 +330,6 @@ async function main(): Promise<void> {
         wsAuthorized,
         '--commit',
         'b'.repeat(40),
-        '--owner-approved',
       ],
       { encoding: 'utf8', stdio: 'pipe', windowsHide: true },
     );

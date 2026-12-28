@@ -18,6 +18,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import {
+  connectOperatorQueue,
   ConsultError,
   PluginInstallError,
   ReviewLessonError,
@@ -167,8 +168,16 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     }
     const effectiveBoss = rootThread ? resolveProjectEffectiveBoss(rootThread, scope.project) : null;
 
+    let githubQueue = null;
+    if (scope.isProjectManager) {
+      try { githubQueue = await connectOperatorQueue({ lobbyId, projectId })?.observe() ?? null; }
+      catch { githubQueue = { unavailable: true }; }
+    }
     json({
       project: scope.project,
+      githubQueue,
+      reviewLessons: scope.isProjectManager ? getHostedReviewLessonRegistry(lobbyId, projectId).listLessons()
+        .map(({ lessonId, title, status, expiresAt }) => ({ lessonId, title, status, expiresAt })) : [],
       permissions: projectPermissions(scope),
       effective_boss: effectiveBoss,
       reviewable_operation_ids: reviewable,
@@ -760,8 +769,14 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
     if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
     const reg = getHostedReviewLessonRegistry(lobbyId, projectId);
+    let queue = null;
+    if (scope.isProjectManager && !scope.redacted) {
+      try { queue = await connectOperatorQueue({ lobbyId, projectId })?.observe() ?? null; }
+      catch { json({ error: 'GitHub queue unavailable.' }, 503); return true; }
+    }
     json({
       ok: true,
+      queue,
       queuePolicy: {
         mode: 'observation',
         maxConcurrentIssues: 1,
@@ -776,7 +791,10 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         offensiveActionsForbidden: true,
         securityMdRequired: true,
       },
-      reviewLessons: reg.listLessons(),
+      reviewLessons: scope.redacted ? [] : reg.listLessons().map((lesson) =>
+        scope.isProjectManager ? lesson : {
+          lessonId: lesson.lessonId, status: lesson.status, title: lesson.title, expiresAt: lesson.expiresAt,
+        }),
     });
     return true;
   }
@@ -794,7 +812,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
             prNumber: Number(body.pr_number ?? 0),
             reviewId: String(body.review_id ?? ''),
             commitSha: String(body.commit_sha ?? ''),
-            proposerId: String(body.proposer_id ?? scope.actor.identity ?? 'review-assistant'),
+            proposerId: scope.actor.identity ?? '',
             lessonSummary: String(body.lesson_summary ?? ''),
           },
           targetPaths: Array.isArray(body.target_paths) ? body.target_paths.map(String) : [],
@@ -816,9 +834,9 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     if (itemId && subAction === 'approve' && req.method === 'POST') {
       const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
       if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
-      const body = await readBody(req);
+      await readBody(req);
       try {
-        const reviewerId = String(body.reviewer_id ?? scope.actor.identity ?? 'owner').trim();
+        const reviewerId = scope.actor.identity ?? '';
         const lesson = getHostedReviewLessonRegistry(lobbyId, projectId).approveLesson({
           lessonId: itemId,
           reviewerId,

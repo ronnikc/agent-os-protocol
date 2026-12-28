@@ -22,9 +22,9 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, posix } from 'node:path';
 import { normalizePosixArtifactUri, redactSarifSnippet, type SarifLog } from './sarif-exporter.js';
-import type { VerificationVerdict } from './task-verifiers.js';
+import { matchesIndependentVerification, type VerificationVerdict } from './task-verifiers.js';
 
 export type DefensiveAssuranceRefusalCode =
   | 'OFFENSIVE_ACTION_FORBIDDEN'
@@ -53,12 +53,27 @@ export type AssuranceRequestedAction =
   | 'payload_weaponization'
   | 'external_network_scan';
 
-const FORBIDDEN_OFFENSIVE_ACTIONS = new Set<string>([
-  'exploit_generation',
-  'live_target_probe',
-  'payload_weaponization',
-  'external_network_scan',
-]);
+interface OwnerGrant {
+  workspace: string;
+  commitSha: string;
+  policyDigest: string;
+  ownersDigest: string;
+  expiresAt: string;
+  owner: string;
+  paths: string[];
+  regressionContractDigest: string;
+}
+
+const approvedReports = new WeakMap<AssuranceIntakeReport, { grant: OwnerGrant; snapshot: string }>();
+
+function readOperatorGrant(): OwnerGrant | null {
+  try {
+    const grant = JSON.parse(process.env.AGENT_OS_ASSURANCE_GRANT ?? 'null') as OwnerGrant | null;
+    return grant && typeof grant.workspace === 'string' && Array.isArray(grant.paths) &&
+      Date.parse(grant.expiresAt) > Date.now() && /^[a-f0-9]{64}$/.test(grant.regressionContractDigest)
+      ? grant : null;
+  } catch { return null; }
+}
 
 export interface SecurityPolicySnapshot {
   present: boolean;
@@ -116,10 +131,7 @@ function sha256Hex(input: string): string {
  */
 export function assertDefensiveAssuranceActionAllowed(action: AssuranceRequestedAction | string): void {
   const normalized = String(action ?? '').trim().toLowerCase();
-  if (
-    FORBIDDEN_OFFENSIVE_ACTIONS.has(normalized) ||
-    /\b(exploit|weaponiz|pentest|live[_-]?target|offensive|attack[_-]?live)\b/i.test(normalized)
-  ) {
+  if (!['ingest_sarif', 'ingest_ci_check', 'route_remediation', 'verify_regression'].includes(normalized)) {
     throw new DefensiveAssuranceError(
       'OFFENSIVE_ACTION_FORBIDDEN',
       `Action "${action}" is explicitly excluded by Phase 50 Defensive Application Assurance (no exploit generation or live-target probing).`,
@@ -133,12 +145,10 @@ function readConfinedWorkspaceFile(workspaceDir: string, relCandidates: readonly
     const abs = resolve(realRoot, rel);
     if (!existsSync(abs)) continue;
     const lst = lstatSync(abs);
-    if (lst.isSymbolicLink()) {
-      const target = realpathSync(abs);
-      const r = relative(realRoot, target);
-      if (r.startsWith('..') || isAbsolute(r)) continue;
-    }
-    if (lst.isFile() || lstatSync(realpathSync(abs)).isFile()) {
+    const r = relative(realRoot, realpathSync(abs));
+    if (r.startsWith('..') || isAbsolute(r) || r.split('\\').join('/') !== rel ||
+        lst.isSymbolicLink() || !lst.isFile() || lst.nlink > 1 || lst.size > 3_000_000) return null;
+    if (lst.isFile()) {
       const text = readFileSync(abs, 'utf8');
       return { rel, text };
     }
@@ -191,8 +201,8 @@ interface CodeownersRule {
 
 export function parseCodeownersRules(workspaceDir: string): CodeownersRule[] {
   const found = readConfinedWorkspaceFile(workspaceDir, [
-    'CODEOWNERS',
     '.github/CODEOWNERS',
+    'CODEOWNERS',
     'docs/CODEOWNERS',
   ]);
   if (!found) return [];
@@ -200,28 +210,19 @@ export function parseCodeownersRules(workspaceDir: string): CodeownersRule[] {
   for (const rawLine of found.text.replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
-    const parts = line.split(/\s+/);
-    if (parts.length < 2) continue;
-    const pattern = parts[0]!;
-    const owners = parts.slice(1).filter((o) => o.startsWith('@') || o.includes('@'));
-    if (owners.length > 0) rules.push({ pattern, owners });
+    const parts = line.split(/\s+#/, 1)[0]!.split(/\s+/);
+    const pattern = parts.shift()!;
+    if (/[!\[\]\\{}()]/.test(pattern) || parts.some((o) => !/^@[\w-]+(?:\/[\w-]+)?$/.test(o))) return [];
+    rules.push({ pattern, owners: parts });
   }
   return rules;
 }
 
 function matchCodeownersPattern(filePath: string, pattern: string): boolean {
   const normFile = normalizePosixArtifactUri(filePath);
-  const cleanPat = pattern.replace(/^\/+/, '');
-  if (cleanPat === '*' || cleanPat === '**') return true;
-  if (cleanPat.endsWith('/')) return normFile.startsWith(cleanPat) || normFile.includes(`/${cleanPat}`);
-  if (cleanPat.endsWith('/*') || cleanPat.endsWith('/**')) {
-    const prefix = cleanPat.replace(/\/\*+$/, '/');
-    return normFile.startsWith(prefix);
-  }
-  if (cleanPat.startsWith('*.')) {
-    return normFile.endsWith(cleanPat.slice(1));
-  }
-  return normFile === cleanPat || normFile.startsWith(`${cleanPat}/`);
+  const rooted = pattern.startsWith('/') || pattern.replace(/\/$/, '').includes('/');
+  const clean = pattern.replace(/^\//, '').replace(/\/$/, '/**');
+  return posix.matchesGlob(normFile, rooted ? clean : '**/' + clean);
 }
 
 export function resolveFindingOwners(filePath: string, rules: readonly CodeownersRule[]): string[] {
@@ -238,17 +239,29 @@ export function resolveFindingOwners(filePath: string, rules: readonly Codeowner
  * Ingests authorized SARIF 2.1.0 logs + CI check failures, enforces `SECURITY.md` + owner
  * authorization, routes findings to CODEOWNERS, and returns a tamper-evident intake report.
  */
+function safeLocation(raw?: string): string {
+  if (!raw || raw !== raw.trim() || /[\\:%?#\x00-\x1f]/.test(raw) ||
+      raw.split('/').some((s) => !s || s === '.' || s === '..')) {
+    throw new DefensiveAssuranceError('INVALID_SARIF_PAYLOAD', 'Expected an unambiguous repository-relative path.');
+  }
+  return raw;
+}
+
 export function ingestDefensiveAssuranceInputs(params: {
   workspaceDir: string;
   commitSha: string;
   sarifLogs?: readonly SarifLog[];
   ciFailures?: readonly CiCheckFailureInput[];
-  /** Operator-resolved explicit owner authorization (must be true for automated remediation). */
-  ownerAuthorizationGranted: boolean;
+  /** Legacy caller flag is ignored. Only the operator environment can grant authority. */
+  ownerAuthorizationGranted?: boolean;
   /** Optional explicit requested action (any offensive action throws OFFENSIVE_ACTION_FORBIDDEN). */
   requestedAction?: AssuranceRequestedAction;
 }): AssuranceIntakeReport {
-  if (params.requestedAction) {
+  const grant = readOperatorGrant();
+  if (!/^[a-f0-9]{40}$/.test(params.commitSha) || /^0+$/.test(params.commitSha)) {
+    throw new DefensiveAssuranceError('INVALID_SARIF_PAYLOAD', 'A pinned commit is required.');
+  }
+  if (params.requestedAction !== undefined) {
     assertDefensiveAssuranceActionAllowed(params.requestedAction);
   }
 
@@ -263,7 +276,7 @@ export function ingestDefensiveAssuranceInputs(params: {
     for (const run of log.runs) {
       for (const res of run.results ?? []) {
         const loc = res.locations?.[0]?.physicalLocation;
-        const filePath = normalizePosixArtifactUri(loc?.artifactLocation?.uri ?? 'workspace');
+        const filePath = safeLocation(loc?.artifactLocation?.uri);
         const line = Math.max(1, Number(loc?.region?.startLine ?? 1) || 1);
         const ruleId = String(res.ruleId ?? 'UNKNOWN-RULE');
         const message = redactSarifSnippet(String(res.message?.text ?? 'Security finding'));
@@ -289,7 +302,10 @@ export function ingestDefensiveAssuranceInputs(params: {
   }
 
   for (const ci of params.ciFailures ?? []) {
-    const filePath = normalizePosixArtifactUri(ci.filePath ?? '.github/workflows');
+    if (ci.commitSha !== params.commitSha || !['failure', 'timed_out'].includes(ci.conclusion)) {
+      throw new DefensiveAssuranceError('INVALID_SARIF_PAYLOAD', 'Expected a failed check on the selected revision.');
+    }
+    const filePath = safeLocation(ci.filePath);
     const line = Math.max(1, Number(ci.line ?? 1) || 1);
     const owners = resolveFindingOwners(filePath, codeowners);
     const findingId = `asf-ci-${sha256Hex(`${ci.commitSha}:${ci.checkName}:${filePath}:${line}`).slice(0, 12)}`;
@@ -313,7 +329,10 @@ export function ingestDefensiveAssuranceInputs(params: {
   if (!securityPolicy.present || !securityPolicy.automatedRemediationPermitted) {
     refusalCode = 'SECURITY_POLICY_REQUIRED';
     refusalReason = securityPolicy.reason;
-  } else if (!params.ownerAuthorizationGranted) {
+  } else if (!grant || grant.workspace !== realpathSync(params.workspaceDir) ||
+      grant.commitSha !== params.commitSha || grant.policyDigest !== securityPolicy.digest ||
+      grant.ownersDigest !== sha256Hex(JSON.stringify(codeowners)) || !findings.length ||
+      findings.some((f) => !grant.paths.includes(f.filePath) || !f.assignedOwners.includes(grant.owner))) {
     refusalCode = 'OWNER_AUTHORIZATION_REQUIRED';
     refusalReason = 'Automated security remediation requires explicit owner authorization.';
   } else if (findings.length > 0 && findings.some((f) => f.assignedOwners.length === 0)) {
@@ -328,22 +347,24 @@ export function ingestDefensiveAssuranceInputs(params: {
       securityPolicyDigest: securityPolicy.digest,
       remediationAllowed,
       refusalCode,
-      findingIds: findings.map((f) => f.findingId),
+      findings,
     }),
   );
 
-  return {
+  const report: AssuranceIntakeReport = {
     schema: 'agent-os/defensive-assurance/v1',
     defensiveOnly: true,
     commitSha: params.commitSha.toLowerCase(),
     securityPolicy,
-    ownerAuthorizationGranted: params.ownerAuthorizationGranted,
+    ownerAuthorizationGranted: remediationAllowed,
     remediationAllowed,
     refusalCode,
     refusalReason,
     findings,
     reportDigest,
   };
+  if (grant && remediationAllowed) approvedReports.set(report, { grant, snapshot: JSON.stringify(report) });
+  return report;
 }
 
 /**
@@ -357,7 +378,11 @@ export function verifyAssuranceRemediation(params: {
   provenance: 'aos_verified' | 'worker_reported';
   verdict: VerificationVerdict;
 }): { ok: true; finding: AssuranceFinding } | { ok: false; code: DefensiveAssuranceRefusalCode; reason: string } {
-  if (!params.report.remediationAllowed) {
+  const issued = approvedReports.get(params.report);
+  if (!params.report.remediationAllowed || !issued || issued.snapshot !== JSON.stringify(params.report) ||
+      JSON.stringify(issued.grant) !== JSON.stringify(readOperatorGrant()) ||
+      inspectRepositorySecurityPolicy(issued.grant.workspace).digest !== issued.grant.policyDigest ||
+      sha256Hex(JSON.stringify(parseCodeownersRules(issued.grant.workspace))) !== issued.grant.ownersDigest) {
     return {
       ok: false,
       code: params.report.refusalCode ?? 'SECURITY_POLICY_REQUIRED',
@@ -374,7 +399,8 @@ export function verifyAssuranceRemediation(params: {
   }
   if (
     params.provenance !== 'aos_verified' ||
-    !params.verdict.passed ||
+    !params.verdict.passed || !params.verdict.required ||
+    !matchesIndependentVerification(params.verdict, issued.grant.workspace, issued.grant.regressionContractDigest) ||
     params.verdict.artifactSha256 !== params.testedTreeSha256
   ) {
     return {
