@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.4.0',
+    slug: 'v7.4.0',
+    date: '2026-12-28',
+    phase: 'Phase 51 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.4.0: Offload Heavy Builds & Tests to One Paired Linux Node, Unified Machines & Environments, Incremental Indexing & P12 Probe',
+    summary:
+      'v7.4.0 ships Phase 51 ("Offload Heavy Builds & Tests to One Paired Node"): one unified Machines & Environments surface combining Direct LAN, Private WireGuard Mesh, and opt-in Hosted Relay Ed25519 pairing, mutual-authenticated preloaded digest-pinned Linux Docker execution (UID 65534, --network=none, zero host fallback), explicitly reviewed 256-file UTF-8 warm transfers with 409 WORK_UNIT_FENCED revocation recovery, file-aligned incremental repo indexing, and a time-boxed non-blocking WASM micro-sandbox experiment.',
+    whyItMatters:
+      'Heavy builds, test suites, and browser checks bog down an engineer\'s laptop — yet naive remote execution copies long-lived GitHub tokens, wallet keys, and unreviewed secrets onto external boxes. v7.4.0 pairs one owner-controlled Linux execution node with mutual Ed25519 authentication, preloaded digest-pinned --network=none containers, explicit file-level review before any byte leaves the laptop, and atomic 409 WORK_UNIT_FENCED revocation recovery.',
+    highlights: [
+      {
+        title: 'Mutual Ed25519 Paired Linux Execution Node & Digest-Pinned Container Isolation (#860, #863)',
+        body: 'Ships npm run paired-node-worker (docs/phase-51/operator-setup.md) authenticating both Desktop and Linux worker peers with Ed25519 keys stored outside checkouts and single-use signed action tickets. Executes verifiers strictly inside preloaded, digest-pinned Linux Docker containers (repo@sha256:<64hex>, UID 65534, read-only disposable fork, bounded CPU/RAM/disk/wall-time ceilings, --network=none) with zero host-process fallback and zero mounted repo credentials or wallet keys.',
+      },
+      {
+        title: 'Warm Reviewed Transfers, local_only Guardrails & 409 WORK_UNIT_FENCED Recovery (#860, #863)',
+        body: 'Derives project, worktree, revision, lease, and local_only eligibility directly from Desktop\'s live outbox. Transfers only an explicitly reviewed selection of tracked UTF-8 files (refusing symlinks, binaries, untracked files, local_only projects, and secret-bearing diffs with 0 outbound bytes), skips cached base bytes on warm runs, verifies streamed output digests, cancels containers on disconnect, rejects stale/revoked late results (409 WORK_UNIT_FENCED), and partitions turnaround + optional Linux cgroup v2 workload estimates honestly (unavailable when baseline absent).',
+      },
+      {
+        title: 'Unified Machines & Environments Surface Across Desktop & Hosted Panel (#862, #863)',
+        body: 'Unifies machine pairing (Direct LAN, Private WireGuard Mesh, and opt-in Hosted Relay), pinned runner environments, sharing/access policies, streaming logs, cancellation, revocation, and fresh-lease Desktop recovery into one strict-CSP surface while hiding lease tokens from browsers and enforcing live per-request 6-role RBAC on Hosted lobbies (with optional out-of-checkout AGENT_OS_PAIRED_STATE_DIR and verified opt-in Workstation Bridge summaries).',
+      },
+      {
+        title: 'File-Aligned Incremental Repo Indexing — P20 (#861, #863)',
+        body: 'Scopes persisted SHA-256 content-addressed indexes to real workspaces outside checkouts, skips escaping symlinks and secret-bearing files, avoids rewriting unchanged index files, and benchmarks cold vs warm time-to-first-useful-answer on disposable repository source copies (measuring actual peak RSS and disk I/O with explicit noUniversalFlatVramClaim: true).',
+      },
+      {
+        title: 'Time-Boxed Non-Blocking Micro-Sandbox Experiment — P12 (#861, #863)',
+        body: 'Profiles a zero-import WebAssembly budget-cap verifier against repeated checks inside one confined child process (recording its actual OS sandbox driver and separating startup vs warm p50/p95 latency) while honestly disclosing pure_compute_only_not_general_os_parity — keeping OS/container confinement authoritative for general verification.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'CI acceptance & physical multi-machine boundary',
+        text: 'Automated Phase 51 CI passes 40/40 checks across PRs #859–#863 (including real Linux Docker container execution on Ubuntu CI: 620 ms warm vs 614 ms local baseline on the loopback fixture, 7.70 ms cold / 3.15 ms warm source-copy indexing, Windows fail-closed refusal without Linux Docker, Hosted RBAC, and 390px/1440px Chrome CDP with 0px overflow and 0 CSP errors). Physical LAN/WireGuard multi-machine setups, live Hosted Bridge proposals, post-tag deployed probes, and deferred physical AMD laptop checks (O1–O8) remain honestly Pending in docs/phase-51/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase51 && npm run verify-phase50 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.4.0', 'Minor Release', 'Phase 51', 'Paired Execution Node', 'Machines & Environments', 'WireGuard Mesh', 'Warm Test Box', 'Incremental Indexing'],
+  },
+  {
     version: '7.3.0',
     slug: 'v7.3.0',
     date: '2026-12-28',

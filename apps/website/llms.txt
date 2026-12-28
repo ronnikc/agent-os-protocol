@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v7.3.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v7.4.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals, Canonical Catalog & Launchers
@@ -13,7 +13,7 @@
 - Desktop App Downloads (Windows, macOS, Linux + Verified SHA-256 Checksums): https://agent-os-protocol.com/download/
 - Searchable Resources, SDKs & Public Directory: https://agent-os-protocol.com/resources/
 - Trust, Concordium & 9-Dimension Proof Ledger: https://agent-os-protocol.com/trust/
-- v7.3.0 Proof Pack (GitHub Queue Delegation, Pinned OIDC Action, browser-assert, Defensive SARIF Assurance, Executable Review Lessons, Formal Policy Kernel, Quota Recovery, Offline PR #827 Replay, Delivery Record v1, Projects Witness & Honest Boundaries): https://agent-os-protocol.com/proof-pack/
+- v7.4.0 Proof Pack (Paired Linux Execution Nodes, Unified Machines & Environments, Warm Reviewed Offload, Incremental Repo Indexing, P12 Micro-Sandbox Experiment, GitHub Queue Delegation, Formal Policy Kernel, Offline PR #827 Replay, Delivery Record v1 & Honest Boundaries): https://agent-os-protocol.com/proof-pack/
 - Concordium Mainnet Age-Range Proof Pilot (Read-Only, Zero PII, 0 CCD): https://agent-os-protocol.com/mainnet-proof/
 - Agent Wallet Isolation Architecture Guide (Owner / Payer / Sponsor / Buyer): https://agent-os-protocol.com/wallet/
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
@@ -46,7 +46,7 @@
 - `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
 ## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
-### npm (`@agent-os-protocol/*` @ `7.3.0`)
+### npm (`@agent-os-protocol/*` @ `7.4.0`)
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)
@@ -66,6 +66,7 @@
 
 ## Core CLI Commands (`agent-os`)
 - `agent-os quickstart` — 30-second guided governance, policy & receipt quickstart
+- `npm run paired-node-worker -- <private-worker-dir>` — Run a dedicated mutual-Ed25519 paired Linux execution node executing reviewed UTF-8 verifiers inside preloaded digest-pinned UID `65534` `--network=none` Docker containers (zero host fallback, zero mounted repo/wallet credentials, `docs/phase-51/operator-setup.md`)
 - `agent-os github-action` — Pinned short-lived OIDC GitHub Action CLI (`actions/agent-os-action/`) separating OIDC job identity from write grants (`OIDC_IDENTITY_NOT_WRITE_GRANT`), enforcing fork read-only posture, live PR head/origin verification, and single marker comment reconciliation
 - `agent-os scan --assurance-intake <sarif>` — Defensive CI/SARIF 2.1.0 security assurance honoring `SECURITY.md`, `CODEOWNERS`, `OFFENSIVE_ACTION_FORBIDDEN`, `aos_verified` regression closure, and expiring digest-pinned operator env `AGENT_OS_ASSURANCE_GRANT`
 - `agent-os status [--json]` — Inspect the canonical Unified Decision Surface (pending decisions, stalled runs, reconciliation flags, spend/quota freshness) matching Desktop Home, Hosted Panel, and Tauri System Tray
@@ -107,3 +108,4 @@
 10. Revision-pinned event history binds every CI check, review, and deploy record to its exact `commit_sha` / `tree_sha256`; AOS test verification (`aos_verified`) stays separated from `worker_reported` claims; trimming hunks invalidates prior passes (`409 SELECTION_RETEST_REQUIRED`); Draft PR publication never confers merge authority (`readiness != merge authority`); and production deploys fail closed against out-of-band pinned `SSH_KNOWN_HOSTS`.
 11. Cross-provider worker handoffs inherit zero ambient authority (0 prior tokens, wallet grants, hidden reasoning, or unspent permissions), block cloud export on `local_only` Projects (`403 LOCAL_ONLY_CLOUD_EXPORT_BLOCKED`), and fence stale workers (`409 WORK_UNIT_FENCED`); second-opinion consultations are strictly single-hop (`409 CONSULT_RECURSION_FORBIDDEN`) and excluded from verified `project:<id>` facts and Forge training (`advisory_consult_excluded`); and signed plugin bundles prove provenance only while keeping executable hooks blocked (`403 PLUGIN_HOOKS_APPROVAL_REQUIRED`) until separately approved.
 12. GitHub queue connections (`AGENT_OS_GITHUB_QUEUE`) live strictly outside checkouts, default to read-only `observation` mode, bound opted-in execution to `<= 1` active issue with revision re-reads before admission/editing/publication, and stop strictly at human-approved Draft PRs; `actions/agent-os-action` executes only from `$ACTION_PATH` with fork read-only posture and `OIDC_IDENTITY_NOT_WRITE_GRANT`; `browser-assert` blocks cross-origin subresources/redirects via CDP `Fetch.enable` inside fresh disposable profiles; defensive SARIF assurance refuses missing/opted-out `SECURITY.md`, blocks offensive probing (`OFFENSIVE_ACTION_FORBIDDEN`), and requires expiring digest-pinned `AGENT_OS_ASSURANCE_GRANT`; and executable review lessons require separate authenticated human approval (`SELF_APPROVAL_FORBIDDEN`) plus `script_sha256` verification.
+13. Paired Linux execution nodes (`npm run paired-node-worker`) require mutual Ed25519 peer authentication, single-use signed action tickets, HTTPS or authenticated loopback tunnels, and preloaded digest-pinned UID `65534` `--network=none` read-only Linux containers (zero host fallback, zero mounted credentials/wallet keys); `local_only` projects and unreviewed/secret-bearing diffs fail closed with `0` outbound bytes; browser responses never expose `leaseToken`s; late/revoked/reassigned results fail closed with `409 WORK_UNIT_FENCED` and trigger orphan cleanup; and the non-blocking `P12` WASM probe discloses `pure_compute_only_not_general_os_parity`.
