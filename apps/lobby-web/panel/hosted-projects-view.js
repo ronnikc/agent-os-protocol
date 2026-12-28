@@ -231,6 +231,15 @@ export function renderProjectsWorkspace(m) {
           </div>
           <span class="p43-thread-meta">${readiness.ready ? 'Completion gate: Ready' : `Completion gate: ${readiness.blocking_work_units.length} unit(s), ${readiness.blocking_requests.length} req(s) blocking`}</span>
         </div>
+        <div class="p39-card" data-phase50-hosted-steward>
+          <div class="p43-thread-badges">
+            ${pill('GitHub Queue: Observation Mode Default', 'p39-pill-info')}
+            ${pill('Max 1 Active Issue · Draft PR Stop')}
+            ${pill('Untrusted Forks: Read-Only', 'p39-pill-ok')}
+            ${pill('Defensive Assurance Only (SECURITY.md Required)')}
+          </div>
+          <p class="p39-note">OIDC job identity never implies repository write grants; close and merge remain human proposals only.</p>
+        </div>
         <div class="p47-outbox-grid">${workerCards}</div>
       `;
     } else if (subView === 'children') {

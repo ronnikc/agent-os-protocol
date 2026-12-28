@@ -757,6 +757,185 @@ function PluginInstallPreviewPane({ projectId }: { projectId: string }) {
   );
 }
 
+interface Phase50StewardSnapshot {
+  queuePolicy: {
+    mode: string;
+    maxConcurrentIssues: number;
+    stopBoundary: string;
+    forkPosture: string;
+    oidcWriteGrantSeparate: boolean;
+    autoMergeOrClosePermitted: boolean;
+  };
+  assurance: {
+    defensiveOnly: boolean;
+    securityPolicy: { present: boolean; path: string | null; automatedRemediationPermitted: boolean; reason: string };
+    codeownersRulesCount: number;
+    offensiveActionsForbidden: boolean;
+  };
+  formalKernel: {
+    specPath: string;
+    models: string[];
+    modelProofDoesNotReplaceRuntimeChecks: boolean;
+  };
+  reviewLessons: Array<{
+    lessonId: string;
+    title: string;
+    owner: string;
+    status: string;
+    expiresAt: string;
+    targetPaths: string[];
+    approvedBy: string | null;
+    mutatesSystemPrompt: boolean;
+  }>;
+}
+
+function GitHubQueueAssurancePane({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [data, setData] = useState<Phase50StewardSnapshot | null>(null);
+
+  const loadSnapshot = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetchJson<Phase50StewardSnapshot & { ok: boolean }>(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/phase50-steward`,
+      );
+      setData(res);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  const handleToggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && !data) void loadSnapshot();
+  };
+
+  const handleApproveLesson = async (lessonId: string) => {
+    setLoading(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      await fetchJson(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/review-lessons/${encodeURIComponent(lessonId)}/approve`,
+        { method: 'POST', body: JSON.stringify({ reviewer_id: 'owner-human' }) },
+      );
+      setStatusMsg(`Approved executable review lesson ${lessonId}.`);
+      await loadSnapshot();
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePruneLessons = async () => {
+    setLoading(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      const res = await fetchJson<{ expiredIds: string[]; redundantIds: string[]; activeApprovedCount: number }>(
+        `/api/workbench/projects/${encodeURIComponent(projectId)}/review-lessons/prune`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      setStatusMsg(`Pruned ${res.expiredIds.length} expired & ${res.redundantIds.length} redundant lesson(s).`);
+      await loadSnapshot();
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="wb-panel border rounded-xl p-3 space-y-2 text-xs" data-testid="desktop-phase50-steward-pane">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <strong>GitHub Queue Observation, Assurance &amp; Review Lessons</strong>
+          <span className="wb-badge">Observation Mode · max 1 issue · draft PR stop</span>
+        </div>
+        <button
+          type="button"
+          className="wb-btn text-xs"
+          data-testid="desktop-phase50-steward-toggle"
+          onClick={handleToggle}
+        >
+          {open ? 'Hide Queue & Assurance' : 'Inspect Queue & Assurance'}
+        </button>
+      </div>
+      {open && (
+        <div
+          className="space-y-2.5 pt-1 border-t border-[var(--wb-border)]"
+          data-testid="desktop-phase50-steward-body"
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        >
+          {error && <p role="alert" className="text-red-400">{error}</p>}
+          {statusMsg && <p role="status" className="text-emerald-400">{statusMsg}</p>}
+          {data && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                <span className="wb-badge">Mode: {data.queuePolicy.mode}</span>
+                <span className="wb-badge">Forks: {data.queuePolicy.forkPosture}</span>
+                <span className="wb-badge">OIDC identity != write grant</span>
+                <span className="wb-badge">
+                  SECURITY.md: {data.assurance.securityPolicy.present ? (data.assurance.securityPolicy.automatedRemediationPermitted ? 'Present (defensive only)' : 'Opted out') : 'Missing (fail-closed)'}
+                </span>
+                <span className="wb-badge">Formal models: {data.formalKernel.models.length} bounded FSMs</span>
+              </div>
+              <p className="wb-muted">{data.assurance.securityPolicy.reason}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong>Executable Review Lessons ({data.reviewLessons.length})</strong>
+                <button
+                  type="button"
+                  className="wb-btn text-xs"
+                  data-testid="desktop-prune-lessons-btn"
+                  disabled={loading}
+                  onClick={() => void handlePruneLessons()}
+                >
+                  Prune Expired / Redundant
+                </button>
+              </div>
+              {data.reviewLessons.length === 0 ? (
+                <p className="wb-muted">No review lessons proposed yet. Lessons require human approval, carry bounded expiry, and never bloat permanent system prompts.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {data.reviewLessons.map((lesson) => (
+                    <div key={lesson.lessonId} className="wb-panel border rounded p-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-semibold break-words">{lesson.title}</div>
+                        <div className="text-[11px] wb-muted">
+                          Owner: {lesson.owner} · Status: {lesson.status} · Paths: {lesson.targetPaths.join(', ')} · Zero prompt bloat
+                        </div>
+                      </div>
+                      {lesson.status === 'proposed' && (
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-accent text-xs"
+                          data-testid="desktop-approve-lesson-btn"
+                          disabled={loading}
+                          onClick={() => void handleApproveLesson(lesson.lessonId)}
+                        >
+                          Approve Lesson
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DeliveryRecordView({ endpoint, id }: { endpoint: string; id: string }) {
   const [record, setRecord] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1788,6 +1967,7 @@ export function ProjectsWorkspaceView({
                 <div className="text-xs opacity-80">
                   Completion Gate: {board.completionReadiness.ready ? 'Ready to complete' : board.completionReadiness.reason}
                 </div>
+                <GitHubQueueAssurancePane projectId={activeProject.project_id} />
                 {board.outbox.length === 0 ? (
                   <p className="text-xs opacity-70">No work units dispatched yet.</p>
                 ) : (

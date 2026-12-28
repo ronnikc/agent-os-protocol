@@ -95,3 +95,5 @@ export * from './github-queue-autopilot.js';
 export * from './oidc-github-action.js';
 export * from './browser-assert-verifier.js';
 export * from './defensive-assurance.js';
+export * from './review-lessons.js';
+export * from './formal-policy-checker.js';

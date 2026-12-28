@@ -23,6 +23,8 @@ import {
   PluginInstallError,
   ProjectContextError,
   ProjectContextSearchIndex,
+  ReviewLessonError,
+  ReviewLessonRegistry,
   ToolManifestHygieneError,
   WorkerHandoffError,
   approvePluginHooksSeparately,
@@ -30,8 +32,10 @@ import {
   buildConsultPreview,
   buildHandoffPreview,
   buildQuotaRecoveryState,
+  inspectRepositorySecurityPolicy,
   installSignedPluginFromPreview,
   operatorPluginPublisherPins,
+  parseCodeownersRules,
   previewSignedPluginInstall,
   recordConsultDecision,
   revokeWorkerHandoff,
@@ -146,6 +150,17 @@ const desktopConsultPreviews = new Map<string, { workspace: string; projectId: s
 const desktopConsultRecords = new Map<string, { workspace: string; projectId: string; operationId: string; record: ConsultRecord }>();
 const desktopPluginPreviews = new Map<string, { workspace: string; projectId: string; expires: number; preview: SignedPluginInstallPreview }>();
 const desktopInstalledPlugins = new Map<string, { workspace: string; projectId: string; record: InstalledSignedPluginRecord }>();
+const desktopReviewLessonRegistries = new Map<string, ReviewLessonRegistry>();
+
+function getDesktopReviewLessonRegistry(workspace: string, projectId: string): ReviewLessonRegistry {
+  const key = `${resolve(workspace)}::${projectId}`;
+  let reg = desktopReviewLessonRegistries.get(key);
+  if (!reg) {
+    reg = new ReviewLessonRegistry();
+    desktopReviewLessonRegistries.set(key, reg);
+  }
+  return reg;
+}
 
 function cachePluginPreview(workspace: string, projectId: string, preview: SignedPluginInstallPreview): void {
   if (desktopPluginPreviews.size >= 200) {
@@ -281,7 +296,7 @@ export async function handleDesktopProjectRoutes(
 ): Promise<boolean> {
   const { method, path, req, res, sendJson, parseBody } = ctx;
   const match = path.match(
-    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge|tool-manifest|agents-sync-preview|agents-sync-apply|agents-sync-rollback|plugin-preview|plugin-install|plugin-hooks-approve)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
+    /^\/api\/workbench\/projects(?:\/([^/]+)(?:\/(lifecycle|members|threads|attach-thread|export|board|plan|dispatch|outbox|requests|context|forge|tool-manifest|agents-sync-preview|agents-sync-apply|agents-sync-rollback|plugin-preview|plugin-install|plugin-hooks-approve|phase50-steward|review-lessons)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?)?$/,
   );
   if (!match) return false;
 
@@ -2316,6 +2331,106 @@ export async function handleDesktopProjectRoutes(
         });
         sendJson(res, { ok: true, ...rb });
       } catch (err) {
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+  }
+
+  // ── Phase 50 (Sprint 50.0.3): GitHub Queue Observation, Defensive Assurance & Executable Review Lessons ──
+  if (sub === 'phase50-steward' && !subId && method === 'GET') {
+    if (!requirePairedOperatorRead('workbench.projects.phase50.read')) return true;
+    const project = deps.projectStore.getProject(activeWs, projectId);
+    if (!project) {
+      sendJson(res, { ok: false, error: 'Project not found.', code: 'PROJECT_NOT_FOUND' }, 404);
+      return true;
+    }
+    const securityPolicy = inspectRepositorySecurityPolicy(activeWs);
+    const codeowners = parseCodeownersRules(activeWs);
+    const registry = getDesktopReviewLessonRegistry(activeWs, projectId);
+    sendJson(res, {
+      ok: true,
+      queuePolicy: {
+        mode: 'observation',
+        maxConcurrentIssues: 1,
+        stopBoundary: 'draft_pr',
+        policySource: 'operator_config',
+        forkPosture: 'read_only',
+        oidcWriteGrantSeparate: true,
+        autoMergeOrClosePermitted: false,
+      },
+      assurance: {
+        defensiveOnly: true,
+        securityPolicy,
+        codeownersRulesCount: codeowners.length,
+        offensiveActionsForbidden: true,
+      },
+      formalKernel: {
+        specPath: 'spec/formal/policy-kernel-v1.md',
+        models: ['single-use-receipt', 'authority-intersection', 'budget-reservation'],
+        modelProofDoesNotReplaceRuntimeChecks: true,
+      },
+      reviewLessons: registry.listLessons(),
+    });
+    return true;
+  }
+
+  if (sub === 'review-lessons') {
+    if (!requirePairedOperator('workbench.projects.review_lessons')) return true;
+    const project = deps.projectStore.getProject(activeWs, projectId);
+    if (!project) {
+      sendJson(res, { ok: false, error: 'Project not found.', code: 'PROJECT_NOT_FOUND' }, 404);
+      return true;
+    }
+    const registry = getDesktopReviewLessonRegistry(activeWs, projectId);
+    if (!subId && method === 'POST') {
+      const body = await readJsonBody();
+      if (!body) return true;
+      try {
+        const lesson = registry.proposeLesson({
+          title: String(body.title ?? ''),
+          owner: String(body.owner ?? ''),
+          provenance: {
+            prNumber: Number(body.pr_number ?? 0),
+            reviewId: String(body.review_id ?? ''),
+            commitSha: String(body.commit_sha ?? ''),
+            proposerId: String(body.proposer_id ?? 'review-assistant'),
+            lessonSummary: String(body.lesson_summary ?? ''),
+          },
+          targetPaths: Array.isArray(body.target_paths) ? body.target_paths.map(String) : [],
+          verifierDescriptor: (body.verifier_descriptor && typeof body.verifier_descriptor === 'object'
+            ? body.verifier_descriptor
+            : {}) as Partial<TaskVerifierContract>,
+          expiresAt: String(body.expires_at ?? new Date(Date.now() + 30 * 86_400_000).toISOString()),
+        });
+        sendJson(res, { ok: true, lesson }, 201);
+      } catch (err) {
+        if (err instanceof ReviewLessonError) {
+          sendJson(res, { ok: false, code: err.code, error: err.message }, 400);
+          return true;
+        }
+        sendProjectErr(ctx, err);
+      }
+      return true;
+    }
+    if (subId === 'prune' && !subAction && method === 'POST') {
+      const result = registry.pruneLessons();
+      sendJson(res, { ok: true, ...result, reviewLessons: registry.listLessons() });
+      return true;
+    }
+    if (subId && subAction === 'approve' && method === 'POST') {
+      const body = await readJsonBody();
+      if (!body) return true;
+      try {
+        const reviewerId = String(body.reviewer_id ?? actorId).trim() || actorId;
+        const lesson = registry.approveLesson({ lessonId: subId, reviewerId });
+        sendJson(res, { ok: true, lesson });
+      } catch (err) {
+        if (err instanceof ReviewLessonError) {
+          const st = err.code === 'REVIEW_LESSON_NOT_FOUND' ? 404 : err.code === 'SELF_APPROVAL_FORBIDDEN' ? 403 : 400;
+          sendJson(res, { ok: false, code: err.code, error: err.message }, st);
+          return true;
+        }
         sendProjectErr(ctx, err);
       }
       return true;

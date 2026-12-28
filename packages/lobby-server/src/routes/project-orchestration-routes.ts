@@ -20,6 +20,8 @@ import type { IncomingMessage } from 'node:http';
 import {
   ConsultError,
   PluginInstallError,
+  ReviewLessonError,
+  ReviewLessonRegistry,
   WorkerHandoffError,
   assertNoSecretMaterial,
   buildConsultPreview,
@@ -40,8 +42,21 @@ import {
   type ProjectPlanNode,
   type SessionCapabilityDeclaration,
   type SignedMarketplaceManifest,
+  type TaskVerifierContract,
   type UnconfirmedExternalAction,
 } from '@agent-os-protocol/protocol-core';
+const hostedReviewLessonRegistries = new Map<string, ReviewLessonRegistry>();
+
+function getHostedReviewLessonRegistry(lobbyId: string, projectId: string): ReviewLessonRegistry {
+  const key = `${lobbyId}::${projectId}`;
+  let reg = hostedReviewLessonRegistries.get(key);
+  if (!reg) {
+    reg = new ReviewLessonRegistry();
+    hostedReviewLessonRegistries.set(key, reg);
+  }
+  return reg;
+}
+
 import { ProjectStoreError, type LobbyStore } from '../store.js';
 import {
   startHostedProjectDraft,
@@ -103,7 +118,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests|plugin-preview)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests|plugin-preview|phase50-steward|review-lessons)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview|approve))?)?$/,
   );
   if (!match) return false;
 
@@ -738,6 +753,87 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       sendOrchErr(err, json);
     }
     return true;
+  }
+
+  // ── Phase 50 (Sprint 50.0.3): Hosted GitHub Queue Observation & Review Lessons (6-role RBAC) ──
+  if (section === 'phase50-steward' && !itemId && req.method === 'GET') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'read' });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const reg = getHostedReviewLessonRegistry(lobbyId, projectId);
+    json({
+      ok: true,
+      queuePolicy: {
+        mode: 'observation',
+        maxConcurrentIssues: 1,
+        stopBoundary: 'draft_pr',
+        policySource: 'operator_config',
+        forkPosture: 'read_only',
+        oidcWriteGrantSeparate: true,
+        autoMergeOrClosePermitted: false,
+      },
+      assurance: {
+        defensiveOnly: true,
+        offensiveActionsForbidden: true,
+        securityMdRequired: true,
+      },
+      reviewLessons: reg.listLessons(),
+    });
+    return true;
+  }
+
+  if (section === 'review-lessons') {
+    if (!itemId && req.method === 'POST') {
+      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
+      if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+      const body = await readBody(req);
+      try {
+        const lesson = getHostedReviewLessonRegistry(lobbyId, projectId).proposeLesson({
+          title: String(body.title ?? ''),
+          owner: String(body.owner ?? ''),
+          provenance: {
+            prNumber: Number(body.pr_number ?? 0),
+            reviewId: String(body.review_id ?? ''),
+            commitSha: String(body.commit_sha ?? ''),
+            proposerId: String(body.proposer_id ?? scope.actor.identity ?? 'review-assistant'),
+            lessonSummary: String(body.lesson_summary ?? ''),
+          },
+          targetPaths: Array.isArray(body.target_paths) ? body.target_paths.map(String) : [],
+          verifierDescriptor: (body.verifier_descriptor && typeof body.verifier_descriptor === 'object'
+            ? body.verifier_descriptor
+            : {}) as Partial<TaskVerifierContract>,
+          expiresAt: String(body.expires_at ?? new Date(Date.now() + 30 * 86_400_000).toISOString()),
+        });
+        json({ ok: true, lesson }, 201);
+      } catch (err) {
+        if (err instanceof ReviewLessonError) {
+          json({ ok: false, code: err.code, error: err.message }, 400);
+          return true;
+        }
+        sendOrchErr(err, json);
+      }
+      return true;
+    }
+    if (itemId && subAction === 'approve' && req.method === 'POST') {
+      const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'manage' });
+      if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+      const body = await readBody(req);
+      try {
+        const reviewerId = String(body.reviewer_id ?? scope.actor.identity ?? 'owner').trim();
+        const lesson = getHostedReviewLessonRegistry(lobbyId, projectId).approveLesson({
+          lessonId: itemId,
+          reviewerId,
+        });
+        json({ ok: true, lesson });
+      } catch (err) {
+        if (err instanceof ReviewLessonError) {
+          const st = err.code === 'REVIEW_LESSON_NOT_FOUND' ? 404 : err.code === 'SELF_APPROVAL_FORBIDDEN' ? 403 : 400;
+          json({ ok: false, code: err.code, error: err.message }, st);
+          return true;
+        }
+        sendOrchErr(err, json);
+      }
+      return true;
+    }
   }
 
   // ── POST /reconcile ──

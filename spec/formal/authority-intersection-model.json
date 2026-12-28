@@ -1,0 +1,19 @@
+{
+  "modelId": "authority-intersection",
+  "modelVersion": "1.0.0",
+  "bounds": {
+    "tiers": 3,
+    "capabilityLevels": 4,
+    "spendValues": 3,
+    "localOnlyValues": 2
+  },
+  "assumptions": [
+    "Every tier uses the canonical 4-level CAPABILITY_LADDER (read-only < supervised < policy-auto < full-access).",
+    "Missing Organization spend cap defaults fail-closed to Browse-Only $0."
+  ],
+  "invariants": [
+    "INV-MONOTONIC-CAP",
+    "INV-MONOTONIC-SPEND",
+    "INV-STICKY-LOCAL-ONLY"
+  ]
+}
