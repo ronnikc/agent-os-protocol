@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -124,6 +124,22 @@ async function main(): Promise<void> {
     console.log(
       `  PASS 3 [NATIVE-CANDIDATE] Benchmark measured: coldTTFA=${bench.coldTtfaMs}ms, warmTTFA=${bench.warmTtfaMs}ms, peakRSS=${bench.peakRssMb}MB, writeBytes=${bench.warmUpdate.diskWriteBytes}B`,
     );
+
+    // Repeat with repository sources. Only edit disposable copies.
+    const sample = join(root, 'production-sample');
+    mkdirSync(sample);
+    const source = join(process.cwd(), 'packages', 'local-sandbox', 'src');
+    for (const name of ['paired-node-runner.ts', 'paired-node-container.ts', 'reviewed-node-input.ts', 'snapshot-workspace.ts']) {
+      copyFileSync(join(source, name), join(sample, name));
+    }
+    const production = benchmarkIncrementalRepoIndex({
+      workspaceDir: sample, indexFile: join(indexDir, 'production.json'), probeQuery: 'PairedLinuxNodeSnapshotRunner',
+      mutateOnce: () => appendFileSync(join(sample, 'paired-node-runner.ts'), '\n// New line on a reviewed copy.\n'),
+    });
+    assert.ok(production.coldHitCount > 0 && production.warmHitCount > 0);
+    assert.equal(production.warmUpdate.changedFilesReindexed, 1);
+    assert.ok(production.warmUpdate.unchangedFilesReused >= 1);
+    console.log('  Source sample TTFA (cold / warm ms)', production.coldTtfaMs, production.warmTtfaMs);
 
     // ── CASE 4: Time-boxed non-blocking P12 WASM micro-sandbox vs OS child process experiment ──
     const exp = await runMicroSandboxExperiment({ wasmIterations: 40, osIterations: 12 });

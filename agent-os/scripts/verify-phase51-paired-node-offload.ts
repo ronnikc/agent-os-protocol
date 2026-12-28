@@ -190,6 +190,10 @@ async function main(): Promise<void> {
       assert.equal(final.status, 'completed');
       assert.equal(final.telemetry?.cacheHit, true);
       assert.ok(warm.bytes < cold.bytes, 'Warm transfer must omit cached base files');
+      for (const t of [completed.telemetry!, final.telemetry!]) {
+        assert.equal(t.snapshotTransferMs + t.queueDelayMs + t.executionMs + t.teardownMs, t.totalWallMs);
+      }
+      assert.equal(final.verdict!.outputDigest, hash('calc-ok\n'));
       assert.equal(final.telemetry?.freshness, 'reported');
       const bridge = buildPairedNodeBridgeResultSummary({ ...final.telemetry!, nodeId: paired.nodeId,
         attemptId: second.attemptId, verifierPassed: final.verdict!.passed, summary: final.verdict!.summary });
@@ -210,6 +214,18 @@ async function main(): Promise<void> {
       await WorkstationBridgeExecutor.deliverPairedResult(relay, 'workstation', 'p-one', 'owner', () => final);
       assert.ok(shared.includes('verdict=PASS') && shared.includes(final.reviewedDiffDigest!));
       assert.ok(!shared.includes(second.leaseToken) && !shared.includes('calc-ok') && !shared.includes('calc.mjs'));
+      const cancelled = registry.prepareAndDispatchOffload({ ...dispatch, operationId: 'op-stop', leaseToken: 'lease-C' });
+      const controller = new AbortController();
+      let active = false;
+      const stop = runner.executeOffload(cancelled, input, await runner.heartbeat(), () => {}, () => {
+        active = true;
+        controller.abort();
+      }, controller.signal);
+      await assert.rejects(stop);
+      assert.ok(active);
+      registry.fenceAttempt(cancelled.attemptId, 'operator_cancelled');
+      assert.ok(await runner.confirmedCleanup(cancelled.attemptId, true));
+      registry.markOrphanWorkspaceCleaned(cancelled.attemptId);
       console.log('  PASS 3 Real offline Linux container, reviewed bytes, cold + warm and local benchmark', final.telemetry);
     } else {
       await assert.rejects(run(first, ticket));

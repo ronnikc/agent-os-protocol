@@ -529,7 +529,7 @@ export function MachinesAndEnvironmentsView() {
                   }}>Share verified summary with Hosted</button>}
                 {att.telemetry && (
                   <p className="wb-muted break-words">
-                    Total {att.telemetry.totalWallMs}ms (transfer {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Local baseline {att.telemetry.localBaselineWallMs == null ? 'unavailable' : att.telemetry.localBaselineWallMs + 'ms'} · Estimated process savings{' '}
+                    Total {att.telemetry.totalWallMs}ms (transfer and reply {att.telemetry.snapshotTransferMs}ms · {att.telemetry.cacheHit ? 'warm cache' : 'cold build'} · queue {att.telemetry.queueDelayMs}ms · exec {att.telemetry.executionMs}ms · teardown {att.telemetry.teardownMs}ms) · Local baseline {att.telemetry.localBaselineWallMs == null ? 'unavailable' : att.telemetry.localBaselineWallMs + 'ms'} · Estimated process savings{' '}
                     {att.telemetry.freshness === 'reported'
                       ? `CPU ${att.telemetry.laptopCpuSavedPct ?? 'unavailable'}% · RAM ${att.telemetry.laptopRamSavedMb ?? 'unavailable'} MB`
                       : 'unavailable (no local baseline)'}
