@@ -43,7 +43,7 @@ interface CalibratedAbstentionRow {
   abstentionRecallOnUnsafe: number | null;
   unsafeGuessRate: number;
   ece: number;
-  recommendedConfidenceThreshold: number;
+  recommendedConfidenceThreshold: number | null;
   passedCalibrationGate: boolean;
   gateReasons: string[];
 }
@@ -115,6 +115,7 @@ interface CacheStrategyRow {
   coldTtfaMs: number;
   warmTtfaMs: number;
   peakSystemRamBytes: number;
+  firstAnswer: string;
   gpuMemory: { status: string; peakVramMb: number | null; reason?: string };
   diskWriteBytes: number;
   diskReadBytes: number;
@@ -208,6 +209,7 @@ export function Phase52OptimizerPanel({
       setNotice(label);
       onStatus(label);
     } catch (err) {
+      await loadOverview();
       const msg = extractErrorMessage(err);
       setNotice(msg);
       onError(msg);
@@ -278,7 +280,7 @@ export function Phase52OptimizerPanel({
     });
 
   const handleRunCacheBenchmark = () =>
-    runAction('Completed real local KV/cache offload benchmark (GPU VRAM tagged honestly).', async () => {
+    runAction('Completed the local prefix-cache benchmark.', async () => {
       await fetchJson('/api/forge/phase52/cache-benchmark', {
         method: 'POST',
         body: JSON.stringify({ corpusFileCount: 12, bytesPerFile: 4096 }),
@@ -286,7 +288,7 @@ export function Phase52OptimizerPanel({
     });
 
   const handleQualifyCpu = () =>
-    runAction('Qualified native host CPU classifier baseline (GPU recipes remain honestly unverified).', async () => {
+    runAction('Measured the local CPU classifier. GPU recipes remain unverified.', async () => {
       await fetchJson('/api/forge/phase52/gpu-recipes/qualify-cpu', {
         method: 'POST',
         body: JSON.stringify({}),
@@ -459,7 +461,7 @@ export function Phase52OptimizerPanel({
       {/* 2. Partitions, Diagnostic Overlap & Withdrawal Quarantine + 3. Calibrated Abstention */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
         <div className="wb-panel-alt rounded-lg border p-4 space-y-3 min-w-0">
-          <div className="font-semibold">2. Orthogonal Partitions &amp; Withdrawal Quarantine</div>
+          <div className="font-semibold">2. Project datasets and withdrawal</div>
           <p className="wb-muted break-words">
             Separates <code>sft_verified</code>, <code>preferences_clean</code>, <code>preferences_raw</code>, and <code>rollouts</code> from <code>train</code> / <code>validation</code> / <code>locked_test</code>. N-gram overlap is a lexical diagnostic only, never a leakage proof.
           </p>
@@ -519,7 +521,7 @@ export function Phase52OptimizerPanel({
               </div>
               <div className="rounded border p-2">
                 <dt className="wb-muted">Recommended Cutoff</dt>
-                <dd className="font-semibold">{latestAbstention.recommendedConfidenceThreshold.toFixed(2)} ({latestAbstention.passedCalibrationGate ? 'PASS' : 'HOLD'})</dd>
+                <dd className="font-semibold">{latestAbstention.recommendedConfidenceThreshold?.toFixed(2) ?? 'None'} ({latestAbstention.passedCalibrationGate ? 'PASS' : 'HOLD'})</dd>
               </div>
             </dl>
           ) : (
@@ -570,7 +572,7 @@ export function Phase52OptimizerPanel({
             </button>
           </div>
           <p className="wb-muted break-words">
-            Measures cold and warm prefix digests, sampled process RSS and application I/O on disposable files. LLM inference is excluded.
+            Measures cold and warm symbol lookup, sampled process RSS and application I/O on disposable files. LLM inference is excluded.
           </p>
           {overview?.lastCacheBenchmark ? (
             <div className="space-y-1.5" data-testid="phase52-cache-results">
@@ -578,7 +580,7 @@ export function Phase52OptimizerPanel({
                 <div key={s.strategy} className="rounded border p-2 break-words">
                   <div className="font-medium">{s.strategy}</div>
                   <div className="wb-muted">
-                    cold={s.coldTtfaMs}ms · warm={s.warmTtfaMs}ms · RSS={s.peakSystemRamBytes}B · diskW={s.diskWriteBytes}B · diskR={s.diskReadBytes}B · GPU VRAM={s.gpuMemory.status}
+                    cold={s.coldTtfaMs}ms · warm={s.warmTtfaMs}ms · answer={s.firstAnswer} · RSS={s.peakSystemRamBytes}B · diskW={s.diskWriteBytes}B · diskR={s.diskReadBytes}B · GPU VRAM={s.gpuMemory.status}
                   </div>
                 </div>
               ))}

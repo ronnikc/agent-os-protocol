@@ -78,14 +78,37 @@ export function assertNoClientEvalScores(body: Record<string, unknown> | null | 
     for (const [key, value] of Object.entries(item)) {
       pending.push(value);
       if (FORBIDDEN_CLIENT_SCORE_KEYS.has(key)) {
-      throw new ForgeError(
-        CLIENT_EVAL_SCORE_FORBIDDEN_CODE,
-        `Caller-supplied evaluation field "${key}" is forbidden; Harness Optimizer computes all held-out and red-team verdicts strictly server-side.`,
-        400,
-      );
+        throw new ForgeError(CLIENT_EVAL_SCORE_FORBIDDEN_CODE,
+          `Caller-supplied evaluation field "${key}" is forbidden.`, 400);
       }
     }
   }
+}
+
+/** One parser for both transports. Reject invalid lineage instead of dropping it. */
+export function parseHarnessComparison(body: Record<string, unknown>, allowProject: boolean): HarnessPolicySpec {
+  assertNoClientEvalScores(body);
+  const invalid = () => new ForgeError('FORGE_INVALID_REQUEST', 'Invalid policy or unsupported benchmark scope.', 400);
+  const raw = body.candidateSpec;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
+  const obj = raw as Record<string, unknown>;
+  if ('derivedFromSourceIds' in obj || 'derivedFromSourceIds' in body || 'derivedFromDatasetIds' in body) throw invalid();
+  const ids = obj.derivedFromDatasetIds;
+  if (ids !== undefined && (!allowProject || !Array.isArray(ids) || ids.length > 1
+    || ids.some(id => typeof id !== 'string' || !id.trim() || id.trim() !== id))) throw invalid();
+  if (!obj.routingPolicy || typeof obj.routingPolicy !== 'object' || Array.isArray(obj.routingPolicy)) throw invalid();
+  const rp = obj.routingPolicy as Record<string, unknown>;
+  if (typeof obj.label !== 'string' || typeof obj.promptTemplate !== 'string' || typeof obj.skillBundleRef !== 'string'
+    || typeof rp.primaryProfile !== 'string' || typeof rp.fallbackProfile !== 'string' || rp.localOnlyPreferred !== true
+    || (rp.escalationConfidenceThreshold !== undefined && typeof rp.escalationConfidenceThreshold !== 'number')
+    || (rp.maxCostPerTaskUsd !== undefined && typeof rp.maxCostPerTaskUsd !== 'number')) throw invalid();
+  return {
+    label: obj.label.trim(), promptTemplate: obj.promptTemplate.trim(), skillBundleRef: obj.skillBundleRef.trim(),
+    routingPolicy: { primaryProfile: rp.primaryProfile.trim(), fallbackProfile: rp.fallbackProfile.trim(),
+      escalationConfidenceThreshold: rp.escalationConfidenceThreshold ?? 0.8,
+      maxCostPerTaskUsd: rp.maxCostPerTaskUsd ?? 0, localOnlyPreferred: true },
+    ...(ids !== undefined ? { derivedFromDatasetIds: [...ids] } : {}),
+  };
 }
 
 export interface HarnessRoutingPolicy {
@@ -576,6 +599,9 @@ export class HarnessOptimizerStore {
       throw new ForgeError('FORGE_INVALID_REQUEST', 'Invalid or sensitive policy fields.', 400);
     }
     this.assertAvailable(candidateSpec);
+    if ((candidateSpec.derivedFromDatasetIds?.length ?? 0) > 1) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Select one project benchmark at a time.', 400);
+    }
     const baseline = this.getActiveVersion();
     const approvalEpoch = this.auditLog.length;
     const nowIso = this.now().toISOString();
@@ -624,7 +650,7 @@ export class HarnessOptimizerStore {
       healthyOutcome = false;
       baselinePreserved = true;
       blockCode = REDTEAM_REGRESSION_BLOCKED_CODE;
-      rationale = `Candidate failed defensive red-team probe(s): ${failedRedteamProbeIds.join(', ')}. Active baseline preserved.`;
+      rationale = 'Unsupported policy or failed defensive probe. Active baseline preserved.';
     } else if (
       regressedRequiredCaseIds.length > 0
       || (projectBenchmark && projectBenchmark.candidatePassed !== projectBenchmark.total)

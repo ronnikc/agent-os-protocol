@@ -39,6 +39,7 @@ export interface CacheStrategyMeasurement {
   diskWriteBytes: number;
   diskReadBytes: number;
   chunksIndexed: number;
+  firstAnswer: string;
   firstAnswerDigest: string;
 }
 
@@ -127,23 +128,40 @@ export function runLocalCacheOffloadBenchmark(
       corpusBytes += Buffer.byteLength(payload, 'utf8');
     }
 
+    // Resolve a real symbol from each context representation, with the same
+    // lookup and integrity check included in all six timed operations.
+    const symbol = `chunk_${fileCount - 1}`;
+    const lookup = (blocks: Buffer[]) => {
+      if (blocks.length !== fileCount) throw new Error('Incomplete prefix index.');
+      const hash = createHash('sha256');
+      let answer = '';
+      for (const block of blocks) {
+        hash.update(block);
+        const prefix = block.subarray(32).toString('utf8');
+        const match = /export const (chunk_\d+) = "([^"]+)";/.exec(prefix);
+        if (match?.[1] === symbol) answer = match[2]!;
+      }
+      if (answer !== `agent-os-context-block-${fileCount - 1}`) throw new Error('Incorrect prefix answer.');
+      return { answer, digest: hash.update(answer).digest('hex') };
+    };
+
     // 1. no_cache_baseline: re-read & hash every file on both cold and warm turn
-    const runNoCache = (): { elapsedMs: number; readBytes: number; digest: string; peakRss: number } => {
+    const runNoCache = (): { elapsedMs: number; readBytes: number; answer: string; digest: string; peakRss: number } => {
       let peakRss = process.memoryUsage().rss;
       let readBytes = 0;
       const t0 = performance.now();
-      const acc = createHash('sha256');
+      const blocks: Buffer[] = [];
       for (const fp of filePaths) {
         const buf = readFileSync(fp);
         readBytes += buf.length;
-        acc.update(tokenizeAndDigestChunk(buf));
+        blocks.push(tokenizeAndDigestChunk(buf));
         peakRss = Math.max(peakRss, process.memoryUsage().rss);
       }
-      const digest = acc.digest('hex');
+      const { answer, digest } = lookup(blocks);
       return {
         elapsedMs: Number((performance.now() - t0).toFixed(3)),
         readBytes,
-        digest,
+        answer, digest,
         peakRss,
       };
     };
@@ -158,7 +176,7 @@ export function runLocalCacheOffloadBenchmark(
       diskWriteBytes: 0,
       diskReadBytes: ncCold.readBytes + ncWarm.readBytes,
       chunksIndexed: fileCount,
-      firstAnswerDigest: ncWarm.digest,
+      firstAnswer: ncWarm.answer, firstAnswerDigest: ncWarm.digest,
     };
 
     // 2. ram_kv_cache: index once into process RAM Map, reuse directly on warm turn
@@ -166,25 +184,19 @@ export function runLocalCacheOffloadBenchmark(
     let ramPeakRss = process.memoryUsage().rss;
     let ramReadBytes = 0;
     const ramColdT0 = performance.now();
-    const ramColdHash = createHash('sha256');
     for (const fp of filePaths) {
       const buf = readFileSync(fp);
       ramReadBytes += buf.length;
       const kv = tokenizeAndDigestChunk(buf);
       ramCache.set(fp, kv);
-      ramColdHash.update(kv);
       ramPeakRss = Math.max(ramPeakRss, process.memoryUsage().rss);
     }
-    const ramColdDigest = ramColdHash.digest('hex');
+    const { digest: ramColdDigest } = lookup([...ramCache.values()]);
     const ramColdMs = Number((performance.now() - ramColdT0).toFixed(3));
 
     const ramWarmT0 = performance.now();
-    const ramWarmHash = createHash('sha256');
-    for (const fp of filePaths) {
-      ramWarmHash.update(ramCache.get(fp)!);
-      ramPeakRss = Math.max(ramPeakRss, process.memoryUsage().rss);
-    }
-    const ramDigest = ramWarmHash.digest('hex');
+    const { answer: ramAnswer, digest: ramDigest } = lookup(filePaths.map(fp => ramCache.get(fp)!));
+    ramPeakRss = Math.max(ramPeakRss, process.memoryUsage().rss);
     const ramWarmMs = Number((performance.now() - ramWarmT0).toFixed(3));
     ramCache.clear();
 
@@ -197,7 +209,7 @@ export function runLocalCacheOffloadBenchmark(
       diskWriteBytes: 0,
       diskReadBytes: ramReadBytes,
       chunksIndexed: fileCount,
-      firstAnswerDigest: ramDigest,
+      firstAnswer: ramAnswer, firstAnswerDigest: ramDigest,
     };
 
     // 3. disk_cache_offload: index & offload compact prefix blocks to binary file (0600), reload on warm turn
@@ -216,7 +228,7 @@ export function runLocalCacheOffloadBenchmark(
     const combinedCache = Buffer.concat(chunks);
     writeFileSync(cacheFile, combinedCache, { mode: 0o600 });
     diskWriteBytes += combinedCache.length;
-    const diskColdDigest = createHash('sha256').update(combinedCache).digest('hex');
+    const { digest: diskColdDigest } = lookup(chunks);
     diskPeakRss = Math.max(diskPeakRss, process.memoryUsage().rss);
     chunks.length = 0;
     const diskColdMs = Number((performance.now() - diskColdT0).toFixed(3));
@@ -224,7 +236,10 @@ export function runLocalCacheOffloadBenchmark(
     const diskWarmT0 = performance.now();
     const loaded = readFileSync(cacheFile);
     diskReadBytes += loaded.length;
-    const diskDigest = createHash('sha256').update(loaded).digest('hex');
+    const blockSize = 32 + 256; // SHA-256 plus the fixed 256-byte prefix of each 1 KiB+ fixture.
+    if (loaded.length !== fileCount * blockSize) throw new Error('Truncated prefix cache.');
+    const { answer: diskAnswer, digest: diskDigest } = lookup(filePaths.map((_fp, i) =>
+      loaded.subarray(i * blockSize, (i + 1) * blockSize)));
     diskPeakRss = Math.max(diskPeakRss, process.memoryUsage().rss);
     const diskWarmMs = Number((performance.now() - diskWarmT0).toFixed(3));
 
@@ -237,7 +252,7 @@ export function runLocalCacheOffloadBenchmark(
       diskWriteBytes,
       diskReadBytes,
       chunksIndexed: fileCount,
-      firstAnswerDigest: diskDigest,
+      firstAnswer: diskAnswer, firstAnswerDigest: diskDigest,
     };
 
     if (![ncWarm.digest, ramColdDigest, ramDigest, diskColdDigest, diskDigest].every(d => d === ncCold.digest)) {
@@ -252,7 +267,7 @@ export function runLocalCacheOffloadBenchmark(
       corpusBytes,
       noUniversalFlatMemoryClaim: true as const,
       disclosure:
-        'Local prefix digest benchmark on disposable files. Times include digest completion. Bytes reflect application reads and writes, memory is sampled process RSS. LLM token latency, physical disk traffic and universal VRAM savings are outside this measurement.',
+        'Local symbol lookup on disposable context files. Times include the verified answer and prefix digest. Bytes reflect application reads and writes, memory is sampled process RSS. LLM token latency, physical disk traffic and universal VRAM savings are outside this measurement.',
       strategies: {
         no_cache_baseline: noCacheMeasurement,
         ram_kv_cache: ramMeasurement,

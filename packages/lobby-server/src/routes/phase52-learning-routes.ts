@@ -29,9 +29,8 @@ import {
   HarnessOptimizerStore,
   PartitionedDatasetStore,
   SkillRecommendationStore,
-  assertNoClientEvalScores,
+  parseHarnessComparison,
   sha256Hex,
-  type HarnessPolicySpec,
 } from '@agent-os/forge';
 import type { LobbyStore } from '../store.js';
 import { resolveLiveLobbyActor } from './project-scope.js';
@@ -82,37 +81,6 @@ function getLobbyPhase52State(
     map.set(lobbyId, entry);
   }
   return entry;
-}
-
-function parseHostedCandidateSpec(raw: unknown): HarnessPolicySpec {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'candidateSpec object is required.', 400);
-  }
-  const obj = raw as Record<string, unknown>;
-  if ('derivedFromDatasetIds' in obj || 'derivedFromSourceIds' in obj) {
-    throw new ForgeError('FORGE_PERMISSION_DENIED', 'Hosted comparisons use the built-in benchmark only.', 403);
-  }
-  const rp = (obj.routingPolicy && typeof obj.routingPolicy === 'object' ? obj.routingPolicy : {}) as Record<string, unknown>;
-  const threshold = Number(rp.escalationConfidenceThreshold ?? 0.8);
-  const maxCost = Number(rp.maxCostPerTaskUsd ?? 0.05);
-  if (!Number.isFinite(threshold) || threshold < 0.5 || threshold > 0.99) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'escalationConfidenceThreshold must be in [0.5, 0.99].', 400);
-  }
-  if (!Number.isFinite(maxCost) || maxCost < 0 || maxCost > 100) {
-    throw new ForgeError('FORGE_INVALID_REQUEST', 'maxCostPerTaskUsd must be a finite non-negative number.', 400);
-  }
-  return {
-    label: String(obj.label ?? '').trim(),
-    promptTemplate: String(obj.promptTemplate ?? '').trim(),
-    skillBundleRef: String(obj.skillBundleRef ?? '').trim(),
-    routingPolicy: {
-      primaryProfile: String(rp.primaryProfile ?? 'hosted-policy-default').trim(),
-      fallbackProfile: String(rp.fallbackProfile ?? 'operator-approved-secondary').trim(),
-      escalationConfidenceThreshold: threshold,
-      maxCostPerTaskUsd: maxCost,
-      localOnlyPreferred: rp.localOnlyPreferred === true,
-    },
-  };
 }
 
 export async function handleHostedPhase52LearningRoutes(
@@ -272,7 +240,8 @@ export async function handleHostedPhase52LearningRoutes(
       return true;
     }
 
-    if (['consent', 'analyze', 'decide'].includes(sub ?? '') && live.memberRole !== 'owner') {
+    if (['consent', 'analyze', 'decide'].includes(sub ?? '') && (live.memberRole !== 'owner'
+      || (await ctx.store.getMember(lobbyId, live.identity))?.role !== 'owner')) {
       throw new ForgeError('FORGE_PERMISSION_DENIED', 'Only a live lobby owner may inspect reviewed history.', 403);
     }
     if (sub === 'run') {
@@ -292,13 +261,9 @@ export async function handleHostedPhase52LearningRoutes(
       return true;
     }
     if (sub === 'evaluate') {
-      assertNoClientEvalScores(body);
-      if (body?.candidateSpec && typeof body.candidateSpec === 'object' && !Array.isArray(body.candidateSpec)) {
-        assertNoClientEvalScores(body.candidateSpec as Record<string, unknown>);
-      }
       const report = await st.optimizer.evaluateCandidate({
         authenticatedActorId: live.identity,
-        candidateSpec: parseHostedCandidateSpec(body?.candidateSpec),
+        candidateSpec: parseHarnessComparison(body, false),
       });
       ctx.json({ ok: true, report }, 200);
       return true;
@@ -319,6 +284,9 @@ export async function handleHostedPhase52LearningRoutes(
     }
 
     if (sub === 'rollback') {
+      if (typeof body.targetVersionId !== 'string' || !body.targetVersionId.trim()) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', 'Confirm a rollback target.', 400);
+      }
       const result = st.optimizer.rollbackPolicy({
         targetVersionId: typeof body?.targetVersionId === 'string' && body.targetVersionId.trim() ? body.targetVersionId.trim() : null,
         authenticatedOperatorId: live.identity,
