@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.5.0',
+    slug: 'v7.5.0',
+    date: '2026-12-29',
+    phase: 'Phase 52 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.5.0: Improve Recurring Work Safely — Weight-Free Harness Optimizer, Locked Held-Out Partitions, Calibrated Abstention, GPU Recipe Ledger & Opt-In Skill Proposals',
+    summary:
+      'v7.5.0 ships Phase 52 ("Improve Recurring Work Safely"): a weight-free Harness Optimizer executing real structured jobs against locked held-out suites and authorized Project holdouts (blocking regressions, celebrating keep_baseline as a healthy pass outcome, and providing instant 1-click rollback), orthogonal content-type vs evaluation-partition isolation with transitive union-find grouping and immediate cascading withdrawal quarantine, calibrated abstention/escalation metrics, a per-tuple GPU recipe qualification ledger, a local disposable prefix-cache benchmark with honest unavailable GPU telemetry, and consent-gated skill recommendations from repeated reviewed failures.',
+    whyItMatters:
+      'Prompt and routing tweaks quietly break production teams when evaluated on leaked training sets, judged by caller-supplied scores, or promoted without rollback and rights lineage. v7.5.0 keeps learning strictly opt-in and weight-free by default: locked held-out partitions stay inaccessible to optimization, live Project curation/reuse revocations cascade immediately back to clean baselines, and keeping the baseline when a candidate fails to win is treated as a first-class healthy outcome.',
+    highlights: [
+      {
+        title: 'Weight-Free Harness Optimizer Executing Real Local Structured Jobs (#868, #870)',
+        body: 'Ships packages/forge/src/{harness-optimizer,recurring-job}.ts comparing versioned prompt templates, skill bundles, and routing policies server-side across real structured CI-failure and Markdown-checklist jobs plus optional authorized Project holdouts. Rejects client-supplied scores (400 CLIENT_EVAL_SCORE_FORBIDDEN), blocks quality, safety, or abstention regressions (EVAL_REGRESSION_BLOCKED / REDTEAM_REGRESSION_BLOCKED), treats keep_baseline as a healthy pass outcome, binds human activation to exact report/policy digests and activation history, runs the exact promoted policy on the active job endpoint, and supports 1-click rollback strictly to previously verified versions.',
+      },
+      {
+        title: 'Orthogonal Data Partitions, Project-Rights Reconciliation & Withdrawal Quarantine — P19 (#867, #870)',
+        body: 'Separates dataset content purpose (sft_verified, preferences_clean, preferences_raw, rollouts) from evaluation partition (train, validation, locked_test), transitively groups related issues, forks, and derived examples via union-find before splitting, strips raw locked_test rows from public snapshots and optimization/training consumers (403 LOCKED_TEST_PARTITION_FORBIDDEN), and emits word n-gram overlap strictly as a lexical diagnostic (diagnosticOnly: true, notALeakageProof: true). Resolves live Project context ACLs and project:dataset_curate / project:provider_output_reuse grants, scrubbing payloads and cascading quarantine to derived datasets, comparisons, reviews, and active policies immediately on withdrawal or revocation.',
+      },
+      {
+        title: 'Calibrated Abstention & Escalation Metrics — P19 (#867, #870)',
+        body: 'Computes selective precision, abstention recall on errors and unsafe tasks, unsafe guess rate, 10-bin Expected Calibration Error (ECE), and recommended confidence cutoffs strictly server-side so local specialists escalate ambiguous or unsupported inputs to human operators rather than guessing unsafely.',
+      },
+      {
+        title: 'Per-Tuple GPU Recipe Qualification Ledger & Disposable Local Prefix-Cache Benchmark — P18, P20 (#868, #870)',
+        body: 'Extends hardware-matrix.ts across multi_turn_grpo, qlora, moe, and native host cpu_sft_classifier requiring exact (device, os, driver, runtime, modelId, memoryGb, memoryTopology, backend, recipe, dependencyLockDigest) tuple matches with zero cross-device or cross-recipe extrapolation. Keeps physical AMD Radeon 8060S (64 GB unified RAM counted once), NVIDIA CUDA, and Apple MLX rows honestly unverified until measured on real hardware, and ships local-cache-offload-benchmark.ts checking cold/warm prefix digest parity, elapsed time, RSS, application I/O bytes, and honest unavailable GPU telemetry (noUniversalFlatMemoryClaim: true).',
+      },
+      {
+        title: 'Opt-In Skill Improvement Recommendations & Responsive Learning Studio UI — P02 (#868, #869, #870)',
+        body: 'Starts strictly OFF (403 HISTORY_INSPECTION_CONSENT_REQUIRED), accepts explicit reviews of server-recorded failures only (refusing submitted failure lists), redacts sensitive text, emits proposed-only AOS-managed block diffs (autoApplied: false, mutatesHandwrittenInstructions: false), and invalidates pending proposals upon consent revocation — surfaced in strict-CSP Phase52OptimizerPanel.tsx (Desktop) and live 6-role RBAC Hosted Panel controls verified at 390px and 1440px Chrome CDP.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest scope & deferred physical hardware qualification',
+        text: 'Automated Phase 52 CI passes 40/40 checks across PRs #866–#870 (14 Phase 52 groups on both Ubuntu and Windows plus 390px and 1440px headless Chrome CDP with 0px overflow and 0 CSP/console errors). Measurements cover the built-in structured CPU extractor, optional matching Project examples, and disposable prefix-cache lookups only — making zero claims about external LLM performance, GPU training, hardware OOM recovery, or model KV-cache latency. Physical Radeon 8060S / CUDA / MLX qualification (O6), post-tag deployed probes, and deferred laptop checks (O1–O8) remain honestly Pending/unverified in docs/phase-52/evidence-register.csv. Policy approval never authorizes project export, model training, release, tag, or deployment.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase52 && npm run verify-phase51 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.5.0', 'Minor Release', 'Phase 52', 'Harness Optimizer', 'Locked Partitions', 'Calibrated Abstention', 'Withdrawal Quarantine', 'GPU Recipe Ledger', 'Skill Recommendations'],
+  },
+  {
     version: '7.4.0',
     slug: 'v7.4.0',
     date: '2026-12-28',
