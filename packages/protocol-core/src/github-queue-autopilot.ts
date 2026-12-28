@@ -459,7 +459,7 @@ export class GitHubQueueAutopilotEngine {
 
     const now = params.nowMs ?? Date.now();
     const staleCheck = this.policy.requiredCheckNames.some((name) => {
-      const records = params.observations.filter((r) => r.subject_kind === 'pr' && r.subject_id === subjectId &&
+      const records = params.observations.filter((r) => r.source_kind === 'github_api' && r.required && r.subject_kind === 'pr' && r.subject_id === subjectId &&
         r.commit_sha === params.pr.headSha && r.check_name === name && r.revision_role === 'current_head');
       const newest = Math.max(...records.map((r) => Date.parse(r.observed_at)));
       return !Number.isFinite(newest) || newest > now + 30_000 || now - newest > 900_000 ||
@@ -702,6 +702,9 @@ export class GitHubQueueAutopilotEngine {
       }
     }
 
+    if (assignment.state === 'stale_reverification_required') {
+      return { ok: true, stale: true, blocked: true, assignment: { ...assignment }, prObservation: prObs };
+    }
     if (changes.length > 0) {
       assignment.state = 'stale_reverification_required';
       assignment.staleReason = `Dependent readiness invalidated: ${changes.join('; ')}.`;
@@ -710,12 +713,13 @@ export class GitHubQueueAutopilotEngine {
       return { ok: true, stale: true, blocked: true, assignment: { ...assignment }, prObservation: prObs };
     }
 
-    if (assignment.state === 'stale_reverification_required') {
-      return { ok: true, stale: true, blocked: true, assignment: { ...assignment }, prObservation: prObs };
-    }
     if (!prObs.readyForHumanReview) {
+      const reason = prObs.blockingReasons.join(' ');
+      if (assignment.state === 'blocked_required_check_failed' && assignment.staleReason === reason) {
+        return { ok: true, stale: false, blocked: true, assignment: { ...assignment }, prObservation: prObs };
+      }
       assignment.state = 'blocked_required_check_failed';
-      assignment.staleReason = prObs.blockingReasons.join(' ');
+      assignment.staleReason = reason;
       assignment.updatedAt = nowIso;
       this.checkpoint();
       return { ok: true, stale: false, blocked: true, assignment: { ...assignment }, prObservation: prObs };

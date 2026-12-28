@@ -2441,6 +2441,7 @@ export async function handleDesktopProjectRoutes(
             lessonSummary: String(body.lesson_summary ?? ''),
           },
           targetPaths: Array.isArray(body.target_paths) ? body.target_paths.map(String) : [],
+          scriptSha256: String(body.script_sha256 ?? ''),
           verifierDescriptor: (body.verifier_descriptor && typeof body.verifier_descriptor === 'object'
             ? body.verifier_descriptor
             : {}) as Partial<TaskVerifierContract>,
