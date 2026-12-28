@@ -19,13 +19,13 @@
     "@agent-os/identity-derived": "*",
     "@agent-os/memory": "*",
     "@agent-os/providers": "*",
-    "@daytona/sdk": "2.16.0",
+    "@daytona/sdk": "2.19.0",
     "@upstash/box": "0.8.3",
-    "@vercel/sandbox": "5.4.0",
-    "@x402/concordium": "2.34.0",
-    "@x402/core": "2.34.0",
+    "@vercel/sandbox": "5.4.1",
+    "@x402/concordium": "2.35.0",
+    "@x402/core": "2.35.0",
     "e2b": "2.68.0",
-    "modal": "0.12.0",
+    "modal": "0.12.1",
     "ws": "^8.23.2"
   }
 }
