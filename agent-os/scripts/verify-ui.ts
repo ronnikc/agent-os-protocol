@@ -121,6 +121,12 @@ async function main(): Promise<void> {
     ];
     const tour = [...website.matchAll(/id="tour-tab-([^"]+)"[^>]*data-img="([^"]+)"/g)];
     assert.deepEqual(tour.map((match) => match[1]), expectedTabs);
+    assert.ok(website.includes('src="images/phase55-comparison.svg"'), 'Supplier proof card must accompany the visual tour');
+    assert.ok(existsSync(R('apps/website/images/phase55-comparison.svg')));
+    for (const page of [website, read('apps/website/catalog/index.html')]) {
+      assert.ok(page.includes('href="/proof-pack/#v8-examples"'), 'Public examples must be reachable from the tour and catalog');
+    }
+    assert.ok(read('apps/website/proof-pack/index.html').includes('id="v8-examples"'));
     for (const [, , image] of tour) {
       const cleanPath = image.split('?')[0]!;
       assert.ok(existsSync(R(join('apps/website', cleanPath))), `Missing tour screenshot: ${image}`);
