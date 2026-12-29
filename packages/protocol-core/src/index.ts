@@ -104,3 +104,4 @@ export * from './multi-machine-queue.js';
 export * from './tool-discovery-gate.js';
 export * from './inline-image-markup.js';
 export * from './interactive-speed-budget.js';
+export * from './supplier-comparison-proof.js';
