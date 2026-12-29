@@ -29,10 +29,10 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
+  renameSync, rmSync, rmdirSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const MULTI_MACHINE_QUEUE_SCHEMA_VERSION = 'agent-os/multi-machine-queue/v1' as const;
 
@@ -259,56 +259,39 @@ function constantTimeTokenEquals(a: string, b: string): boolean {
 }
 
 function assertSafePrivateStatePath(stateFilePath: string, workspaceDir?: string): string {
+  const unsafe = (message: string): never => { throw new MultiMachineQueueError('STATE_PATH_UNSAFE', message, 403); };
+  if (!isAbsolute(stateFilePath)) unsafe('Queue state requires an absolute path.');
   const resolved = resolve(stateFilePath);
-  if (!isAbsolute(resolved)) {
-    throw new MultiMachineQueueError('STATE_PATH_UNSAFE', 'State file path must be absolute.', 400);
+  const contains = (root: string, target: string) => {
+    const rel = relative(root, target);
+    return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+  };
+  if (workspaceDir && contains(resolve(workspaceDir), resolved)) unsafe('Queue state inside checkout.');
+  const file = lstatSync(resolved, { throwIfNoEntry: false });
+  if (file && (!file.isFile() || file.nlink !== 1 || (process.platform !== 'win32' && (file.mode & 0o077) !== 0))) {
+    unsafe('Expected a private, single-link regular queue file.');
   }
-  if (workspaceDir) {
-    const resolvedWs = resolve(workspaceDir);
-    const rel = relative(resolvedWs, resolved);
-    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
-      throw new MultiMachineQueueError(
-        'STATE_PATH_UNSAFE',
-        'Multi-machine queue state must be stored outside the repository checkout.',
-        403,
-      );
-    }
-  }
-  if (existsSync(resolved)) {
-    const st = lstatSync(resolved);
-    if (st.isSymbolicLink() || st.nlink > 1) {
-      throw new MultiMachineQueueError(
-        'STATE_PATH_UNSAFE',
-        'Refusing symlink or hardlinked queue state file.',
-        403,
-      );
-    }
-  }
-  const parent = dirname(resolved);
-  if (existsSync(parent)) {
-    const pSt = lstatSync(parent);
-    if (pSt.isSymbolicLink()) {
-      throw new MultiMachineQueueError(
-        'STATE_PATH_UNSAFE',
-        'Refusing symlink parent directory for queue state file.',
-        403,
-      );
-    }
-    if (workspaceDir) {
-      const realParent = realpathSync(parent);
-      const realWs = existsSync(workspaceDir) ? realpathSync(workspaceDir) : resolve(workspaceDir);
-      const relReal = relative(realWs, realParent);
-      if (relReal === '' || (!relReal.startsWith('..') && !isAbsolute(relReal))) {
-        throw new MultiMachineQueueError(
-          'STATE_PATH_UNSAFE',
-          'Resolved state directory lies inside the workspace checkout.',
-          403,
-        );
+  for (let p = dirname(resolved); ; p = dirname(p)) {
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    if (st) {
+      // macOS supplies /tmp and /var as system aliases. Check their real destinations too.
+      const systemAlias = process.platform === 'darwin' && (p === '/var' || p === '/tmp');
+      if (!st.isDirectory() && !systemAlias) unsafe('Non-directory or symlink in queue path.');
+      const real = realpathSync(p);
+      if (existsSync(join(real, '.git'))) unsafe('Queue state inside a Git checkout.');
+      if (workspaceDir && existsSync(workspaceDir) && contains(realpathSync(workspaceDir), real)) {
+        unsafe('Resolved queue path inside workspace.');
+      }
+      if (p === dirname(resolved) && process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+        unsafe('Queue state directory must be private.');
       }
     }
+    if (p === dirname(p)) break;
   }
   return resolved;
 }
+
+type QueueAuthority = (item: Readonly<PublicQueueItem>, node: Readonly<CoordinatorMachineNode>) => boolean;
 
 export class MultiMachineCoordinatorQueue {
   private readonly nodes = new Map<string, CoordinatorMachineNode>();
@@ -318,7 +301,11 @@ export class MultiMachineCoordinatorQueue {
   private readonly stateFilePath: string | null;
   private readonly workspaceDir?: string;
 
-  constructor(options: { stateFilePath?: string; workspaceDir?: string } = {}) {
+  private committed: string | null = null;
+  private readonly authorize?: QueueAuthority;
+
+  constructor(options: { stateFilePath?: string; workspaceDir?: string; authorize?: QueueAuthority } = {}) {
+    this.authorize = options.authorize;
     this.workspaceDir = options.workspaceDir;
     this.stateFilePath = options.stateFilePath
       ? assertSafePrivateStatePath(options.stateFilePath, options.workspaceDir)
@@ -331,11 +318,47 @@ export class MultiMachineCoordinatorQueue {
   private loadFromDisk(): void {
     if (!this.stateFilePath) return;
     assertSafePrivateStatePath(this.stateFilePath, this.workspaceDir);
-    const raw = JSON.parse(readFileSync(this.stateFilePath, 'utf8')) as PersistedQueueState;
+    this.committed = readFileSync(this.stateFilePath, 'utf8');
+    this.restore(this.committed);
+  }
+
+  private restore(bytes: string | null): void {
+    const raw: PersistedQueueState = bytes === null
+      ? { schemaVersion: MULTI_MACHINE_QUEUE_SCHEMA_VERSION, nextSeq: 1, nodes: [], items: [], fencedAttempts: [] }
+      : JSON.parse(bytes);
     if (!raw || raw.schemaVersion !== MULTI_MACHINE_QUEUE_SCHEMA_VERSION) {
       throw new MultiMachineQueueError('STATE_PATH_UNSAFE', 'Corrupt or incompatible queue state file.', 400);
     }
-    this.nextSeq = Number.isSafeInteger(raw.nextSeq) && raw.nextSeq >= 1 ? raw.nextSeq : 1;
+    const ids = new Set<string>();
+    const units = new Set<string>();
+    const validLease = (a: ActiveAttemptRecord | FencedAttemptRecord) =>
+      ids.has(a.nodeId) && typeof a.attemptId === 'string' && Number.isSafeInteger(a.assignmentEpoch)
+      && typeof a.leaseToken === 'string' && /^[a-f0-9]{48}$/.test(a.leaseToken);
+    const corrupt = (): never => { throw new MultiMachineQueueError('STATE_PATH_UNSAFE', 'Invalid private queue state.', 409); };
+    if (!Number.isSafeInteger(raw.nextSeq) || raw.nextSeq < 1 || !Array.isArray(raw.nodes)
+      || !Array.isArray(raw.items) || !Array.isArray(raw.fencedAttempts)) corrupt();
+    for (const n of raw.nodes) {
+      if (ids.has(n.nodeId) || !SAFE_ID_RE.test(n.nodeId) || !VALID_TRANSPORTS.has(n.transport)
+        || !['offline','revoked','paired'].includes(n.status) || (n.revokedAt && n.status !== 'revoked')
+        || !Number.isSafeInteger(n.maxConcurrentUnits) || n.maxConcurrentUnits < 1 || n.maxConcurrentUnits > 32
+        || !Array.isArray(n.supportedTaskKinds) || !n.supportedTaskKinds.every(k => VALID_TASK_KINDS.has(k))
+        || (n.transport !== 'local_desktop' && (n.peerAuthenticated !== true || !SHA256_RE.test(n.publicKeyFingerprintSha256 || '')))) corrupt();
+      ids.add(n.nodeId);
+    }
+    for (const it of raw.items) {
+      const a = it.activeAttempt;
+      if (units.has(it.unitId) || !SAFE_ID_RE.test(it.unitId) || typeof it.localOnly !== 'boolean'
+        || !Array.isArray(it.approvedNodeIds) || !it.approvedNodeIds.length
+        || it.approvedNodeIds.some(id => !ids.has(id) || (it.localOnly && raw.nodes.find(n => n.nodeId === id)?.transport !== 'local_desktop'))
+        || !Number.isSafeInteger(it.createdSeq) || it.createdSeq >= raw.nextSeq
+        || !['queued','dispatched','completed','cancelled','failed'].includes(it.status)
+        || (it.status === 'dispatched') !== Boolean(a)
+        || (a && (!validLease(a) || a.assignmentEpoch !== it.assignmentEpoch || !it.approvedNodeIds.includes(a.nodeId)
+          || raw.nodes.find(n => n.nodeId === a.nodeId)?.status !== 'paired'))) corrupt();
+      units.add(it.unitId);
+    }
+    if (raw.fencedAttempts.some(a => !validLease(a) || !units.has(a.unitId))) corrupt();
+    this.nextSeq = raw.nextSeq;
     this.nodes.clear();
     for (const n of raw.nodes ?? []) this.nodes.set(n.nodeId, structuredClone(n));
     this.items.clear();
@@ -346,19 +369,37 @@ export class MultiMachineCoordinatorQueue {
 
   private persist(): void {
     if (!this.stateFilePath) return;
-    assertSafePrivateStatePath(this.stateFilePath, this.workspaceDir);
-    const dir = dirname(this.stateFilePath);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const payload: PersistedQueueState = {
-      schemaVersion: MULTI_MACHINE_QUEUE_SCHEMA_VERSION,
-      nextSeq: this.nextSeq,
-      nodes: [...this.nodes.values()],
-      items: [...this.items.values()],
-      fencedAttempts: [...this.fencedAttempts],
-    };
-    const tmp = `${this.stateFilePath}.${randomBytes(6).toString('hex')}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, this.stateFilePath);
+    const file = this.stateFilePath;
+    const tmp = file + '.' + randomBytes(12).toString('hex') + '.tmp';
+    const lock = file + '.lock';
+    let locked = false;
+    let staged = false;
+    try {
+      assertSafePrivateStatePath(file, this.workspaceDir);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      assertSafePrivateStatePath(file, this.workspaceDir);
+      mkdirSync(lock, { mode: 0o700 });
+      locked = true;
+      const latest = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      if (latest !== this.committed) {
+        throw new MultiMachineQueueError('STATE_PATH_UNSAFE', 'Queue changed. Reload before retrying.', 409);
+      }
+      const payload: PersistedQueueState = {
+        schemaVersion: MULTI_MACHINE_QUEUE_SCHEMA_VERSION, nextSeq: this.nextSeq,
+        nodes: [...this.nodes.values()], items: [...this.items.values()], fencedAttempts: [...this.fencedAttempts],
+      };
+      const bytes = JSON.stringify(payload);
+      writeFileSync(tmp, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true });
+      staged = true;
+      renameSync(tmp, file);
+      this.committed = bytes;
+    } catch (error) {
+      this.restore(this.committed);
+      throw error;
+    } finally {
+      if (staged && existsSync(tmp)) rmSync(tmp, { force: true });
+      if (locked) rmdirSync(lock);
+    }
   }
 
   registerNode(input: RegisterCoordinatorNodeInput): CoordinatorMachineNode {
@@ -380,7 +421,7 @@ export class MultiMachineCoordinatorQueue {
 
     const isRemote = input.transport !== 'local_desktop';
     const fp = input.publicKeyFingerprintSha256 ? String(input.publicKeyFingerprintSha256).trim().toLowerCase() : null;
-    if (isRemote && (!input.peerAuthenticated || !fp || !SHA256_RE.test(fp))) {
+    if (isRemote && (input.peerAuthenticated !== true || !fp || !SHA256_RE.test(fp))) {
       throw new MultiMachineQueueError(
         'UNAUTHENTICATED_PEER_REFUSED',
         `Remote/mesh node "${nodeId}" (${input.transport}) requires explicit mutual Ed25519 peer authentication and a 64-hex publicKeyFingerprintSha256.`,
@@ -397,6 +438,12 @@ export class MultiMachineCoordinatorQueue {
       );
     }
 
+    if (existing && (existing.transport !== input.transport || existing.publicKeyFingerprintSha256 !== fp)) {
+      throw new MultiMachineQueueError('UNAUTHENTICATED_PEER_REFUSED', 'A node identity cannot change transport or key.', 403);
+    }
+    if (existing && this.countActiveUnits(nodeId)) {
+      throw new MultiMachineQueueError('WORK_UNIT_FENCED', 'Fence all active leases before re-enrollment.', 409);
+    }
     const record: CoordinatorMachineNode = {
       nodeId,
       displayName,
@@ -462,6 +509,12 @@ export class MultiMachineCoordinatorQueue {
     }
 
     // Hard local_only check at enqueue time so zero remote dispatch is ever attempted
+    if (typeof input.localOnly !== 'boolean' || approvedNodeIds.some(id => !this.nodes.has(id))) {
+      throw new MultiMachineQueueError('NODE_NOT_APPROVED_FOR_PROJECT', 'Require explicit locality and enrolled nodes.', 403);
+    }
+    if (approvedNodeIds.some(id => this.nodes.get(id)?.status === 'revoked')) {
+      throw new MultiMachineQueueError('NODE_REVOKED', 'A revoked node cannot receive work.', 403);
+    }
     if (input.localOnly) {
       for (const nid of approvedNodeIds) {
         const node = this.nodes.get(nid);
@@ -498,6 +551,10 @@ export class MultiMachineCoordinatorQueue {
       resultDigestSha256: null,
       reprioritizeHistory: [],
     };
+    if (this.authorize && approvedNodeIds.some(id => !this.authorize!(this.toPublicItem(item), structuredClone(this.nodes.get(id)!)))) {
+      this.nextSeq--;
+      throw new MultiMachineQueueError('NODE_NOT_APPROVED_FOR_PROJECT', 'Project assignment or approval is not current.', 403, { outboundBytes: 0 });
+    }
     this.items.set(unitId, item);
     this.persist();
     return this.toPublicItem(item);
@@ -567,6 +624,7 @@ export class MultiMachineCoordinatorQueue {
       if (item.localOnly && node.transport !== 'local_desktop') continue;
       if (node.transport !== 'local_desktop' && !node.peerAuthenticated) continue;
       if (!node.supportedTaskKinds.includes(item.taskKind)) continue;
+      if (this.authorize && !this.authorize(this.toPublicItem(item), structuredClone(node))) continue;
       const active = this.countActiveUnits(node.nodeId);
       if (active >= node.maxConcurrentUnits) continue;
       candidates.push({
@@ -590,7 +648,11 @@ export class MultiMachineCoordinatorQueue {
    * strictly in `(priority DESC, createdSeq ASC)` order. Returns issued attempts
    * (including server-side `leaseToken` for the dispatching worker transport).
    */
-  dispatchAvailable(now = new Date().toISOString()): Array<{
+  dispatchAvailable(now = new Date().toISOString()) {
+    return this.dispatch(now, false);
+  }
+
+  private dispatch(now: string, rebalancing: boolean): Array<{
     unitId: string;
     nodeId: string;
     attemptId: string;
@@ -648,7 +710,7 @@ export class MultiMachineCoordinatorQueue {
       });
     }
 
-    if (dispatched.length > 0) this.persist();
+    if (rebalancing || dispatched.length > 0) this.persist();
     return dispatched;
   }
 
@@ -682,6 +744,12 @@ export class MultiMachineCoordinatorQueue {
       throw new MultiMachineQueueError('INVALID_QUEUE_INPUT', 'Failover/revocation reason is required.', 400);
     }
     const now = input.now ?? new Date().toISOString();
+    if (node.status === 'revoked' || node.revokedAt) {
+      throw new MultiMachineQueueError('NODE_REVOKED', 'Revocation is terminal.', 403);
+    }
+    if (!['offline', 'revoked'].includes(input.nextStatus)) {
+      throw new MultiMachineQueueError('INVALID_QUEUE_INPUT', 'Invalid node disposition.', 400);
+    }
     node.status = input.nextStatus;
     node.nodeEpoch += 1;
     if (input.nextStatus === 'revoked') {
@@ -713,8 +781,7 @@ export class MultiMachineCoordinatorQueue {
       }
     }
 
-    const rebalancedDispatches = this.dispatchAvailable(now);
-    this.persist();
+    const rebalancedDispatches = this.dispatch(now, true);
     return {
       fencedAttempts: newlyFenced.map((f) => this.toPublicFenced(f)),
       requeuedUnitIds,
@@ -760,6 +827,8 @@ export class MultiMachineCoordinatorQueue {
     if (
       item.status !== 'dispatched' ||
       !active ||
+      !['completed', 'failed'].includes(input.outcome) ||
+      (this.authorize && !this.authorize(this.toPublicItem(item), structuredClone(node))) ||
       active.nodeId !== input.nodeId ||
       active.attemptId !== input.attemptId ||
       active.assignmentEpoch !== input.assignmentEpoch ||
@@ -827,7 +896,7 @@ export class MultiMachineCoordinatorQueue {
       .sort((a, b) => b.priority - a.priority || a.createdSeq - b.createdSeq)
       .map((it) => this.toPublicItem(it));
     const fencedAttempts = this.fencedAttempts.map((f) => this.toPublicFenced(f));
-    return {
+    const snapshot: PublicCoordinatorQueueSnapshot = {
       schemaVersion: MULTI_MACHINE_QUEUE_SCHEMA_VERSION,
       evaluatedAt: now,
       nodes,
@@ -842,5 +911,9 @@ export class MultiMachineCoordinatorQueue {
         fencedAttemptCount: fencedAttempts.length,
       },
     };
+    if (/"leaseToken"\s*:/.test(JSON.stringify(snapshot))) {
+      throw new MultiMachineQueueError('STATE_PATH_UNSAFE', 'Unexpected private queue fields.', 409);
+    }
+    return snapshot;
   }
 }

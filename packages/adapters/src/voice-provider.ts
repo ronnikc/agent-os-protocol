@@ -154,13 +154,16 @@ export function validateLocalVoiceEndpoint(
     return { ok: false, code: 'INVALID_VOICE_URL', error: 'Voice endpoint URL must use http:// or https://.' };
   }
   const host = parsed.hostname.toLowerCase();
-  if (!LOOPBACK_HOSTS.has(host) && !host.startsWith('127.')) {
+  // URL canonicalizes numeric IPv4 octets. A DNS name beginning with "127." is not loopback.
+  if (parsed.username || parsed.password || parsed.hash ||
+      (!LOOPBACK_HOSTS.has(host) && !/^127(?:\.\d{1,3}){3}$/.test(host))) {
     return {
       ok: false,
       code: 'LOCAL_VOICE_LOOPBACK_ONLY',
       error: `Local Whisper/Piper voice endpoint "${parsed.origin}" is blocked (SSRF/privacy guard: 127.0.0.1/localhost only).`,
     };
   }
+  if (host === 'localhost') parsed.hostname = '127.0.0.1';
   return { ok: true, url: parsed };
 }
 
@@ -429,6 +432,7 @@ export function createVoiceProviderAdapter(config: VoiceProviderConfig): VoicePr
         }
         try {
           const res = await fetchFn(check.url.toString(), {
+            redirect: 'error', signal: AbortSignal.timeout(30_000),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ audio_base64: audioBase64, mime_type: mimeType }),
@@ -475,6 +479,7 @@ export function createVoiceProviderAdapter(config: VoiceProviderConfig): VoicePr
         };
       }
       const res = await fetchFn(config.cloudSttUrl, {
+        redirect: 'error', signal: AbortSignal.timeout(30_000),
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -525,6 +530,7 @@ export function createVoiceProviderAdapter(config: VoiceProviderConfig): VoicePr
         }
         try {
           const res = await fetchFn(check.url.toString(), {
+            redirect: 'error', signal: AbortSignal.timeout(30_000),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: cleanText }),
@@ -548,6 +554,7 @@ export function createVoiceProviderAdapter(config: VoiceProviderConfig): VoicePr
         return { ok: false, provider: 'cloud-byok', offline: false, code: 'CLOUD_AUDIO_OPT_IN_REQUIRED', error: 'Cloud BYOK TTS requires opt-in, HTTPS URL, and API key.' };
       }
       const res = await fetchFn(config.cloudTtsUrl, {
+        redirect: 'error', signal: AbortSignal.timeout(30_000),
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

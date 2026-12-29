@@ -18,13 +18,15 @@ import type { IncomingMessage } from 'node:http';
 import {
   InlineMarkupError,
   MultiMachineCoordinatorQueue,
-  buildCanonicalDecisionSummary,
+  normalizeLobbyThread,
   validateInlineImageMarkup,
   type LobbySession,
-  type ProviderQuotaInput,
+  type CanonicalDecisionSummary,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
-import { resolveLiveLobbyActor } from './project-scope.js';
+import { handleObservabilityRoutes } from './observability-routes.js';
+import { canActorAccessRoom } from './room-access.js';
+import { resolveAndAuthorizeProjectScope, resolveLiveLobbyActor } from './project-scope.js';
 
 export type HostedPhase54QueueMap = Map<string, MultiMachineCoordinatorQueue>;
 
@@ -71,17 +73,17 @@ export async function handleHostedPhase54FlowRoutes(
     return true;
   }
 
-  const actor = await resolveLiveLobbyActor(
-    {
-      store: ctx.store,
-      scopedLobby: lobby,
-      isVerifiedPlatformAdminReq: ctx.isVerifiedPlatformAdminReq,
-      verifiedAdminIdentity: ctx.verifiedAdminIdentity,
-      sessionIdentity: ctx.sessionIdentity,
-      isLobbyManager: ctx.isLobbyManager,
-    },
-    lobby,
-  );
+  const scope = {
+    store: ctx.store, scopedLobby: lobby,
+    isVerifiedPlatformAdminReq: ctx.isVerifiedPlatformAdminReq,
+    verifiedAdminIdentity: ctx.verifiedAdminIdentity, sessionIdentity: ctx.sessionIdentity,
+    isLobbyManager: ctx.isLobbyManager,
+  };
+  const actor = await resolveLiveLobbyActor(scope, lobby);
+  if (actor.role === 'revoked' || actor.role === 'expired') {
+    ctx.json({ ok: false, code: 'FORBIDDEN' }, 403);
+    return true;
+  }
 
   // 1. GET /mobile-quota-summary (P26 — Mobile 390px & Companion canonical quota/usage parity)
   if (quotaMatch) {
@@ -99,93 +101,19 @@ export async function handleHostedPhase54FlowRoutes(
       return true;
     }
 
-    const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
-    const pendingApprovals = (await ctx.store.listLobbyRequests(lobbyId)).filter((r) => r.status === 'pending');
-    const showDetailed = actor.isMember || actor.isManager;
-
-    const providerQuotas: ProviderQuotaInput[] = showDetailed
-      ? [
-          {
-            provider_id: 'hosted-gateway',
-            label: 'Hosted Model Policy',
-            limit_status: {
-              value: 'Browse-Only $0 default (explicit spend approval required)',
-              freshness: 'reported',
-              source: 'hosted-lobby-policy',
-              observed_at: now,
-            },
-            remaining: {
-              value: null,
-              freshness: 'unavailable',
-              source: 'provider-header-absent',
-              observed_at: null,
-              note: 'Provider remaining quota header not reported on this lobby.',
-            },
-            reset_at: {
-              value: null,
-              freshness: 'unavailable',
-              source: 'provider-header-absent',
-              observed_at: null,
-              note: 'Reset window omitted when provider exposes no reset header.',
-            },
-          },
-        ]
-      : [];
-
-    const summary = buildCanonicalDecisionSummary({
-      surface: 'hosted',
-      nowMs,
-      pendingDecisions: showDetailed
-        ? pendingApprovals.slice(0, 10).map((ap) => ({
-            decision_id: ap.request_id,
-            kind: 'approval',
-            title: ap.title || 'Pending Approval',
-            summary: ap.description || 'Human approval required',
-            request_id: ap.request_id,
-            target_view: 'approvals',
-            action_label: 'Review approval',
-            action_path: `/panel/?lobby=${encodeURIComponent(lobbyId)}#approvals`,
-            requested_at: ap.created_at || now,
-          }))
-        : [],
-      activeRuns: [],
-      confirmedSpendUsd: {
-        value: showDetailed ? 0 : null,
-        freshness: showDetailed ? 'reported' : 'unavailable',
-        source: showDetailed ? 'hosted-ledger' : 'redacted-guest',
-        observed_at: showDetailed ? now : null,
+    // Project the canonical, scoped summary. Never return request text or unrelated
+    // task data merely because the mobile view needs spend totals.
+    return handleObservabilityRoutes({
+      req: ctx.req, scopedLobby: lobby, store: ctx.store, scopeCtx: scope,
+      path: '/api/v1/agent-lobby/lobbies/' + encodeURIComponent(lobbyId) + '/decision-summary',
+      json(data, status) {
+        const { summary } = data as { summary?: CanonicalDecisionSummary };
+        if (!summary) return ctx.json(data, status);
+        ctx.json({ ok: true, lobbyId, mobileParitySchema: 'agent-os/mobile-quota-parity/v1',
+          redactedForGuest: !actor.isMember && !actor.isManager,
+          summary: { spend_and_quota: summary.spend_and_quota, safety_controls: summary.safety_controls } }, 200);
       },
-      reservedSpendUsd: {
-        value: showDetailed ? 0 : null,
-        freshness: showDetailed ? 'reported' : 'unavailable',
-        source: showDetailed ? 'hosted-ledger' : 'redacted-guest',
-        observed_at: showDetailed ? now : null,
-      },
-      providerQuotas,
-      gpuThermal: {
-        value: null,
-        freshness: 'unavailable',
-        source: 'hosted-server',
-        observed_at: null,
-        note: 'Hosted server has no local laptop GPU thermal sensor.',
-      },
-      backgroundPaused: false,
-      walletMode: 'browse_only_zero',
-      walletAutomaticSpendUsd: 0,
     });
-
-    ctx.json(
-      {
-        ok: true,
-        lobbyId,
-        mobileParitySchema: 'agent-os/mobile-quota-parity/v1',
-        redactedForGuest: !showDetailed,
-        summary,
-      },
-      200,
-    );
-    return true;
   }
 
   // 2. GET /coordinator-queue (P22 — Multi-machine queue summary; never exposes leaseToken)
@@ -235,8 +163,27 @@ export async function handleHostedPhase54FlowRoutes(
       return true;
     }
     const threadId = decodeURIComponent(markupMatch[2]!);
+    const room = await ctx.store.getRoom(lobbyId, threadId);
+    if (!room || room.lobby_id !== lobbyId || !canActorAccessRoom(room, actor)) {
+      ctx.json({ ok: false, code: 'THREAD_SCOPE_DENIED' }, 403);
+      return true;
+    }
+    const thread = normalizeLobbyThread(room, lobby.visibility);
+    if (thread.thread_id !== threadId || thread.status === 'archived' || lobby.status !== 'active') {
+      ctx.json({ ok: false, code: 'THREAD_READ_ONLY' }, 409);
+      return true;
+    }
+    if (thread.project_id) {
+      const auth = await resolveAndAuthorizeProjectScope(scope, {
+        lobbyId, projectId: thread.project_id, threadId, action: 'write',
+      });
+      if (!auth.ok || auth.redacted || auth.project.status !== 'active') {
+        ctx.json({ ok: false, code: 'PROJECT_WRITE_DENIED' }, 403);
+        return true;
+      }
+    }
     try {
-      const body = await ctx.readBody(ctx.req, 10 * 1024 * 1024);
+      const body = await ctx.readBody(ctx.req, 12 * 1024 * 1024);
       const artifact = validateInlineImageMarkup({
         threadId,
         sourceArtifactId: String(body.sourceArtifactId || ''),
@@ -253,7 +200,7 @@ export async function handleHostedPhase54FlowRoutes(
       if (err instanceof InlineMarkupError) {
         ctx.json({ ok: false, code: err.code, error: err.message }, err.status);
       } else {
-        ctx.json({ ok: false, code: 'INVALID_MARKUP_INPUT', error: String(err) }, 400);
+        ctx.json({ ok: false, code: 'INVALID_MARKUP_INPUT', error: 'Invalid markup.' }, 400);
       }
     }
     return true;

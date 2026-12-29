@@ -50,6 +50,27 @@ async function main(): Promise<void> {
   const localAsrUrl = `http://127.0.0.1:${addr.port}/inference`;
 
   try {
+    await assert.rejects(transcribeLocalFirstDictation({
+      config: { backend: 'local-whisper-http', localServerUrl: 'https://127.example.invalid/asr',
+        fetchFn: async () => { throw new Error('must not connect'); } }, audioBytes: new Uint8Array([1]),
+    }), { code: 'LOCAL_ONLY_ASR_CLOUD_BLOCKED' });
+    await assert.rejects(transcribeLocalFirstDictation({
+      config: { backend: 'browser-web-speech' }, browserTranscript: 'example',
+    }), { code: 'LOCAL_ONLY_ASR_CLOUD_BLOCKED' });
+    let redirectMode: RequestRedirect | undefined;
+    await assert.rejects(transcribeLocalFirstDictation({
+      config: { backend: 'local-whisper-http', localServerUrl: localAsrUrl,
+        fetchFn: async (_, init) => { redirectMode = init?.redirect; return new Response(null, { status: 307 }); } },
+      audioBytes: new Uint8Array([1]),
+    }), { code: 'LOCAL_ASR_UNAVAILABLE' });
+    assert.equal(redirectMode, 'error');
+    const policy = new QuickDictateWidgetController();
+    assert.throws(() => policy.configure({ enabled: true, globalHotkeyEnabled: 'false' as unknown as boolean }),
+      { code: 'INVALID_DICTATION_INPUT' });
+    policy.configure({ enabled: true, visible: true, globalHotkeyEnabled: true, operatorConfirmedHotkey: true });
+    assert.equal(policy.configure({ enabled: false }).globalHotkeyEnabled, false);
+    assert.equal(policy.getState().visible, false);
+
     // 1a. Local loopback ASR with cleanup enabled -> 0 bytes off-device, measured host latency, editable draft
     const res1 = await transcribeLocalFirstDictation({
       config: {

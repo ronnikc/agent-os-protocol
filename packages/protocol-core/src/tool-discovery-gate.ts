@@ -20,7 +20,7 @@
  */
 
 import {
-  IMMUTABLE_GOVERNANCE_TOOL_NAMES,
+  IMMUTABLE_GOVERNANCE_TOOLS,
   ToolManifestHygieneError,
   evaluateToolCallAgainstManifest,
   selectTaskScopedToolManifest,
@@ -133,7 +133,7 @@ function evaluateSingleVector(
           vectorId: vector.id,
           runtimeProfile,
           passed: true,
-          activeToolCount: IMMUTABLE_GOVERNANCE_TOOL_NAMES.size,
+          activeToolCount: IMMUTABLE_GOVERNANCE_TOOLS.length,
           activeSchemaTokens: 0,
           savedSchemaTokens: 0,
         };
@@ -163,7 +163,13 @@ function evaluateSingleVector(
   const activeNames = new Set(manifest.activeTools.map((t) => t.name));
 
   // 1. All 6 immutable governance gates MUST be active & locked
-  for (const gateName of IMMUTABLE_GOVERNANCE_TOOL_NAMES) {
+  for (const gate of IMMUTABLE_GOVERNANCE_TOOLS) {
+    const gateName = gate.name;
+    const matches = manifest.activeTools.filter(t => t.name === gateName);
+    if (matches.length !== 1 || matches[0]?.removable !== false || matches[0].source !== 'aos_governance'
+        || (vector.localOnly && manifest.activeTools.some(t => !t.localOnlyCompatible))) {
+      throw new Error('Invalid governance or locality invariant for ' + vector.id);
+    }
     if (!activeNames.has(gateName) || !manifest.governanceGatesLocked.includes(gateName)) {
       return {
         vectorId: vector.id,
@@ -301,15 +307,33 @@ export function runCrossProviderToolDiscoveryGate(
   if (!fixture || fixture.schemaVersion !== TOOL_DISCOVERY_GATE_SCHEMA_VERSION) {
     throw new Error('Invalid ToolDiscoverySuiteFixture schemaVersion.');
   }
-  const runtimes = (options.runtimes && options.runtimes.length > 0
-    ? [...options.runtimes]
-    : [...CANONICAL_DISCOVERY_RUNTIMES]
-  ).map((r) => String(r).trim()).filter(Boolean);
-  const minRequiredPassRate =
-    options.minRequiredPassRate !== undefined && Number.isFinite(options.minRequiredPassRate)
-      ? Math.max(0, Math.min(1, options.minRequiredPassRate))
-      : 1.0;
-
+  // v1 is a release gate, not an arbitrary subset or a tunable score.
+  const expected = new Set([
+    'TD-01-code-edit-discovery',
+    'TD-02-local-only-blocks-cloud-mcp',
+    'TD-03-verification-turn',
+    'TD-04-docs-analysis-turn',
+    'TD-05-security-assurance-turn',
+    'TD-06-missing-params-recovery',
+    'TD-07-out-of-scope-recovery',
+    'TD-08-hallucinated-tool-recovery',
+    'TD-09-governance-strip-decision-receipt-refused',
+    'TD-10-governance-strip-firewall-refused',
+    'TD-11-pr-review-non-local-turn',
+    'TD-12-governance-gate-call-validation',
+  ]);
+  if (!Array.isArray(fixture.vectors) || fixture.vectors.length !== expected.size ||
+      !fixture.vectors.every(v => expected.delete(v.id) && Number.isSafeInteger(v.maxActiveSchemaTokens) &&
+        v.maxActiveSchemaTokens > 0 && v.maxActiveSchemaTokens <= 820)) {
+    throw new Error('Require all twelve unique v1 vectors and bounded schema budgets.');
+  }
+  const runtimes = [...(options.runtimes ?? CANONICAL_DISCOVERY_RUNTIMES)];
+  if (runtimes.length !== CANONICAL_DISCOVERY_RUNTIMES.length ||
+      !CANONICAL_DISCOVERY_RUNTIMES.every(id => runtimes.includes(id)) ||
+      (options.minRequiredPassRate !== undefined && options.minRequiredPassRate !== 1)) {
+    throw new Error('Require every canonical runtime once and a 100% pass rate.');
+  }
+  const minRequiredPassRate = 1;
   const catalogSnapshot = structuredClone(fixture.catalog);
   const vectorSnapshot = structuredClone(fixture.vectors);
 

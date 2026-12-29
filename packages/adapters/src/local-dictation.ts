@@ -67,6 +67,7 @@ export interface LocalDictationConfig {
   /** Optional non-blocking local text cleanup toggle (default false). */
   cleanupEnabled?: boolean;
   /** Injectable fetch for local loopback tests. */
+  multipart?: boolean;
   fetchFn?: typeof fetch;
 }
 
@@ -189,7 +190,7 @@ export function assertDictationBackendAllowed(config: LocalDictationConfig): {
     } catch {
       throw new LocalDictationError('INVALID_DICTATION_INPUT', 'Invalid cloud ASR endpoint URL.', 400);
     }
-    if (parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) {
       throw new LocalDictationError(
         'LOCAL_ONLY_ASR_CLOUD_BLOCKED',
         'Cloud BYOK ASR endpoint must use https://.',
@@ -201,6 +202,11 @@ export function assertDictationBackendAllowed(config: LocalDictationConfig): {
   }
 
   if (config.backend === 'browser-web-speech') {
+    // A supplied transcript is text only. Web Speech recognition itself can use a remote service.
+    if (localOnly || config.optInCloudAudio !== true) {
+      throw new LocalDictationError('LOCAL_ONLY_ASR_CLOUD_BLOCKED',
+        'Browser recognition cannot guarantee on-device processing.', 403, { bytesSentOffDevice: 0 });
+    }
     return { targetUrl: null, offDevice: false };
   }
 
@@ -270,25 +276,52 @@ export async function transcribeLocalFirstDictation(input: {
       headers.Authorization = `Bearer ${cfg.cloudApiKey}`;
       bytesSentOffDevice = audio.byteLength;
     }
+    let body: BodyInit = Buffer.from(audio);
+    if (!offDevice && input.config.multipart) {
+      const data = new FormData();
+      data.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/wav' }), 'dictation.wav');
+      data.append('response_format', 'json');
+      delete headers['Content-Type'];
+      body = data;
+    }
     let res: Response;
     try {
       res = await fetchFn(targetUrl!, {
         method: 'POST',
         headers,
-        body: Buffer.from(audio),
+        body,
+        redirect: 'error', signal: AbortSignal.timeout(30_000), credentials: 'omit',
       });
-    } catch (err) {
+    } catch {
       throw new LocalDictationError(
         'LOCAL_ASR_UNAVAILABLE',
-        `Local ASR server unreachable at ${targetUrl}: ${err instanceof Error ? err.message : String(err)}`,
+        'ASR request failed or was redirected. Check the configured endpoint.',
         503,
       );
     }
     if (!res.ok) {
       throw new LocalDictationError('LOCAL_ASR_UNAVAILABLE', `ASR server returned HTTP ${res.status}.`, 502);
     }
-    const data = (await res.json()) as { text?: unknown; transcript?: unknown };
-    rawTranscript = String(data?.text ?? data?.transcript ?? '').trim();
+    const reader = res.body?.getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    if (reader) while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 256 * 1024) {
+        await reader.cancel();
+        throw new LocalDictationError('INVALID_DICTATION_INPUT', 'ASR response too large.', 502);
+      }
+      parts.push(part.value);
+    }
+    try {
+      const data = JSON.parse(Buffer.concat(parts).toString('utf8'));
+      const text = data?.text ?? data?.transcript;
+      if (typeof text === 'string' && text.length <= 16_000) rawTranscript = text.trim();
+    } catch {
+      throw new LocalDictationError('INVALID_DICTATION_INPUT', 'Invalid ASR response.', 502);
+    }
     if (!rawTranscript) {
       throw new LocalDictationError('INVALID_DICTATION_INPUT', 'ASR server returned an empty transcript.', 502);
     }
@@ -348,6 +381,11 @@ export class QuickDictateWidgetController {
     hotkeyCombo?: string | null;
     operatorConfirmedHotkey?: boolean;
   }): QuickDictateWidgetState {
+    for (const [key, value] of Object.entries(update)) {
+      if (key !== 'hotkeyCombo' && value !== undefined && typeof value !== 'boolean') {
+        throw new LocalDictationError('INVALID_DICTATION_INPUT', 'Widget flags must be booleans.', 400);
+      }
+    }
     if (update.globalHotkeyEnabled === true && update.operatorConfirmedHotkey !== true) {
       throw new LocalDictationError(
         'HOTKEY_OPT_IN_REQUIRED',
@@ -365,6 +403,11 @@ export class QuickDictateWidgetController {
       next.hotkeyCombo = next.globalHotkeyEnabled
         ? String(update.hotkeyCombo || 'Alt+Shift+D').trim().slice(0, 40)
         : null;
+    }
+    if (!next.enabled) {
+      next.visible = false;
+      next.globalHotkeyEnabled = false;
+      next.hotkeyCombo = null;
     }
     this.state = next;
     return this.getState();

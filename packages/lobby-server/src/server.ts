@@ -6555,6 +6555,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       path.endsWith('/coordinator-queue') ||
       path.endsWith('/markup-validate')
     ) {
+      res.setHeader('Cache-Control', 'private, no-store');
       if (
         await handleHostedPhase54FlowRoutes({
           path,

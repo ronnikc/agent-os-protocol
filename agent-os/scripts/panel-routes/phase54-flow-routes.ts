@@ -15,18 +15,19 @@
  *   secret/prompt-injection scrubbing.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   InlineMarkupError,
-  MultiMachineCoordinatorQueue,
+  MultiMachineCoordinatorQueue, PairedExecutionNodeRegistry, pairedNodeSha256Hex as hash,
+  type DesktopProjectStore, type PublicQueueItem, type CoordinatorMachineNode,
   MultiMachineQueueError,
   runCrossProviderToolDiscoveryGate,
   validateInlineImageMarkup,
   type ToolDiscoverySuiteFixture,
 } from '@agent-os-protocol/protocol-core';
 import {
-  LocalDictationError,
+  LocalDictationError, transcribeLocalFirstDictation,
   QuickDictateWidgetController,
   assertDictationBackendAllowed,
   buildSafeVoiceDraftWithOptionalCleanup,
@@ -36,24 +37,55 @@ import type { PanelRouteContext } from './types.js';
 
 export interface DesktopPhase54FlowDeps {
   stateDir: string;
+  projectStore?: DesktopProjectStore;
   getActiveWorkspaceDir: () => string;
   operator?: OperatorRequestCheck;
   getOperatorIdentity?: () => string;
 }
 
-const queuesByStateDir = new Map<string, MultiMachineCoordinatorQueue>();
 const quickDictateByStateDir = new Map<string, QuickDictateWidgetController>();
 
-function getQueue(stateDir: string, workspaceDir: string): MultiMachineCoordinatorQueue {
-  let q = queuesByStateDir.get(stateDir);
-  if (!q) {
-    q = new MultiMachineCoordinatorQueue({
-      stateFilePath: join(stateDir, 'phase54-coordinator-queue.json'),
-      workspaceDir,
-    });
-    queuesByStateDir.set(stateDir, q);
+// Use the same workspace/operator partition, peer identity and project policy as Machines.
+// A queue assignment is a reservation, never a substitute for reviewed-diff dispatch.
+function scopedQueue(deps: DesktopPhase54FlowDeps, workspaceDir: string, owner: string) {
+  const ws = realpathSync(workspaceDir);
+  const dir = join(deps.stateDir, 'paired-execution', hash(JSON.stringify([ws, owner])));
+  const registry = new PairedExecutionNodeRegistry({ workspaceDir: ws, stateFile: join(dir, 'nodes.json') });
+  const live = (nodeId: string) => {
+    const n = registry.getNode(nodeId);
+    return n && n.ownerId === owner && n.status === 'paired' && n.heartbeatFreshness === 'reported' ? n : null;
+  };
+  const projectFor = (projectId: string) => {
+    const p = deps.projectStore?.getProject(workspaceDir, projectId);
+    return p && p.owner_id === owner && p.status === 'active' ? p : null;
+  };
+  const authorize = (item: PublicQueueItem, node: CoordinatorMachineNode): boolean => {
+    const p = projectFor(item.projectId);
+    if (!p || item.coordinatorThreadId !== p.root_thread_id || item.tenantId !== p.lobby_id) return false;
+    if (node.transport === 'local_desktop') return node.nodeId === 'local_desktop';
+    const n = live(node.nodeId);
+    const policy = registry.getProjectOffloadPolicy(item.projectId);
+    return Boolean(!item.localOnly && n && n.transport === node.transport && n.keyFingerprintSha256 === node.publicKeyFingerprintSha256
+      && policy?.remoteOffloadApproved && !policy.localOnly && policy.approvedBy === owner && policy.workspaceDir === ws
+      && policy.approvedEpoch === n.nodeEpoch && policy.approvedKey === n.keyFingerprintSha256
+      && policy.approvedNodeId === n.nodeId && policy.approvedRunnerImage
+      && deps.projectStore?.pairedOperations(workspaceDir, owner).some(op =>
+        op.project_id === p.project_id && op.operation_id === item.unitId && !op.reconciliation_required));
+  };
+  const queue = new MultiMachineCoordinatorQueue({ stateFilePath: join(dir, 'coordinator.json'), workspaceDir: ws, authorize });
+  // Re-read peer and project state even when no mutation came through this route.
+  const snapshot = queue.getPublicSnapshot();
+  for (const node of snapshot.nodes) {
+    if (node.status === 'revoked') continue;
+    const remote = node.transport !== 'local_desktop';
+    const revoked = remote && registry.getNode(node.nodeId)?.status === 'revoked';
+    const invalid = snapshot.items.some(it => it.activeAttempt?.nodeId === node.nodeId && !authorize(it, node));
+    if (revoked || (node.status === 'paired' && ((remote && !live(node.nodeId)) || invalid))) {
+      queue.fenceAndRebalanceNode({ nodeId: node.nodeId, nextStatus: revoked ? 'revoked' : 'offline',
+        reason: 'Pairing, heartbeat or active assignment no longer current' });
+    }
   }
-  return q;
+  return { queue, live, projectFor, registry };
 }
 
 function getQuickDictate(stateDir: string): QuickDictateWidgetController {
@@ -67,7 +99,6 @@ function getQuickDictate(stateDir: string): QuickDictateWidgetController {
 
 function loadToolDiscoveryFixture(): ToolDiscoverySuiteFixture {
   const candidates = [
-    resolve(process.cwd(), 'spec', 'conformance', 'tool-discovery-v1.json'),
     resolve(import.meta.dirname, '..', '..', '..', 'spec', 'conformance', 'tool-discovery-v1.json'),
   ];
   for (const p of candidates) {
@@ -90,7 +121,7 @@ function sendRouteError(ctx: PanelRouteContext, err: unknown): void {
   }
   ctx.sendJson(
     ctx.res,
-    { ok: false, code: 'PHASE54_ROUTE_ERROR', error: err instanceof Error ? err.message : String(err) },
+    { ok: false, code: 'PHASE54_ROUTE_ERROR', error: 'Request refused. Check input, operator scope and private state.' },
     400,
     ctx.req,
   );
@@ -110,25 +141,38 @@ export async function handleDesktopPhase54FlowRoutes(
   const operatorId = deps.getOperatorIdentity?.() || 'desktop-operator';
   const workspaceDir = deps.getActiveWorkspaceDir();
 
+  const workspaceKey = hash(JSON.stringify([deps.stateDir, workspaceDir, operatorId]));
+  const queueContext = () => {
+    if (workspaceDir !== deps.getActiveWorkspaceDir() || operatorId !== (deps.getOperatorIdentity?.() || 'desktop-operator')) {
+      throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Workspace or operator changed.', 403);
+    }
+    return scopedQueue(deps, workspaceDir, operatorId);
+  };
   try {
     if (path === '/api/workbench/phase54/queue' && method === 'GET') {
-      const queue = getQueue(deps.stateDir, workspaceDir);
+      const { queue } = queueContext();
       sendJson(res, { ok: true, queue: queue.getPublicSnapshot() }, 200, req);
       return true;
     }
 
     if (path === '/api/workbench/phase54/queue/nodes' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const queue = getQueue(deps.stateDir, workspaceDir);
+      const { queue, live } = queueContext();
+      const nodeId = String(body.nodeId || '').trim();
+      const local = nodeId === 'local_desktop' && body.transport === 'local_desktop';
+      const paired = local ? null : live(nodeId);
+      if (!local && (!paired || paired.transport !== body.transport || nodeId === 'local_desktop')) {
+        throw new MultiMachineQueueError('UNAUTHENTICATED_PEER_REFUSED', 'Pair this node and verify its heartbeat in Machines first.', 403);
+      }
       const node = queue.registerNode({
-        nodeId: String(body.nodeId || ''),
-        displayName: String(body.displayName || ''),
-        transport: body.transport,
-        peerAuthenticated: Boolean(body.peerAuthenticated),
-        publicKeyFingerprintSha256: body.publicKeyFingerprintSha256 ?? null,
+        nodeId,
+        displayName: paired?.displayName ?? 'This desktop',
+        transport: paired?.transport ?? 'local_desktop',
+        peerAuthenticated: true,
+        publicKeyFingerprintSha256: paired?.keyFingerprintSha256 ?? null,
+        lastHeartbeatAt: paired?.lastHeartbeatAt,
         supportedTaskKinds: Array.isArray(body.supportedTaskKinds) ? body.supportedTaskKinds : [],
         maxConcurrentUnits: Number(body.maxConcurrentUnits ?? 1),
-        utilization: body.utilization,
       });
       sendJson(res, { ok: true, node }, 201, req);
       return true;
@@ -136,12 +180,14 @@ export async function handleDesktopPhase54FlowRoutes(
 
     if (path === '/api/workbench/phase54/queue/enqueue' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const queue = getQueue(deps.stateDir, workspaceDir);
+      const { queue, projectFor } = queueContext();
+      const project = projectFor(String(body.projectId || ''));
+      if (!project) throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Active owned project required.', 403);
       const item = queue.enqueueItem({
         unitId: String(body.unitId || ''),
-        tenantId: String(body.tenantId || 'desktop-local'),
+        tenantId: project.lobby_id,
         projectId: String(body.projectId || ''),
-        coordinatorThreadId: String(body.coordinatorThreadId || ''),
+        coordinatorThreadId: project.root_thread_id,
         title: String(body.title || ''),
         taskKind: body.taskKind,
         priority: Number(body.priority ?? 50),
@@ -165,10 +211,12 @@ export async function handleDesktopPhase54FlowRoutes(
 
     if (path === '/api/workbench/phase54/queue/reprioritize' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const queue = getQueue(deps.stateDir, workspaceDir);
+      const { queue, projectFor } = queueContext();
+      const project = projectFor(String(body.projectId || ''));
+      if (!project) throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Active owned project required.', 403);
       const item = queue.reprioritizeItem({
         unitId: String(body.unitId || ''),
-        tenantId: String(body.tenantId || 'desktop-local'),
+        tenantId: project.lobby_id,
         projectId: String(body.projectId || ''),
         operatorId,
         newPriority: Number(body.newPriority),
@@ -180,7 +228,7 @@ export async function handleDesktopPhase54FlowRoutes(
 
     if (path === '/api/workbench/phase54/queue/failover' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const queue = getQueue(deps.stateDir, workspaceDir);
+      const { queue } = queueContext();
       const outcome = queue.fenceAndRebalanceNode({
         nodeId: String(body.nodeId || ''),
         nextStatus: body.nextStatus === 'revoked' ? 'revoked' : 'offline',
@@ -209,14 +257,14 @@ export async function handleDesktopPhase54FlowRoutes(
     }
 
     if (path === '/api/workbench/phase54/dictation' && method === 'GET') {
-      const ctrl = getQuickDictate(deps.stateDir);
-      sendJson(res, { ok: true, widget: ctrl.getState() }, 200, req);
+      const ctrl = getQuickDictate(workspaceKey);
+      sendJson(res, { ok: true, widget: ctrl.getState(), localAsrConfigured: !!process.env.AGENT_OS_LOCAL_WHISPER_URL?.trim() }, 200, req);
       return true;
     }
 
     if (path === '/api/workbench/phase54/dictation/config' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const ctrl = getQuickDictate(deps.stateDir);
+      const ctrl = getQuickDictate(workspaceKey);
       const widget = ctrl.configure({
         enabled: body.enabled,
         visible: body.visible,
@@ -230,20 +278,40 @@ export async function handleDesktopPhase54FlowRoutes(
       return true;
     }
 
+    if (path === '/api/workbench/phase54/dictation/transcribe' && method === 'POST') {
+      const url = process.env.AGENT_OS_LOCAL_WHISPER_URL?.trim();
+      if (!url) throw new LocalDictationError('LOCAL_ASR_UNAVAILABLE', 'Configure AGENT_OS_LOCAL_WHISPER_URL for loopback speech recognition.', 503);
+      const body = await parseBody(req);
+      if (typeof body.audio !== 'string' || body.audio.length > 2_000_000 || body.audio.length % 4 ||
+          !/^[a-zA-Z0-9+/]+={0,2}$/.test(body.audio)) {
+        throw new LocalDictationError('INVALID_DICTATION_INPUT', 'Expected a short WAV recording.', 400);
+      }
+      const audioBytes = Buffer.from(body.audio, 'base64');
+      if (audioBytes.toString('ascii', 0, 4) !== 'RIFF' || audioBytes.toString('ascii', 8, 12) !== 'WAVE') {
+        throw new LocalDictationError('INVALID_DICTATION_INPUT', 'Expected WAV audio.', 400);
+      }
+      const result = await transcribeLocalFirstDictation({
+        config: { backend: 'local-whisper-http', localOnlyAsr: true, localServerUrl: url,
+          multipart: process.env.AGENT_OS_LOCAL_WHISPER_FORMAT !== 'raw', cleanupEnabled: body.cleanupEnabled === true },
+        audioBytes, mimeType: 'audio/wav',
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, result, 200, req);
+      return true;
+    }
+
     if (path === '/api/workbench/phase54/dictation/draft' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const ctrl = getQuickDictate(deps.stateDir);
+      const ctrl = getQuickDictate(workspaceKey);
       const st = ctrl.getState();
-      const backend = body.backend ?? 'browser-web-speech';
-      const localOnlyAsr = body.localOnlyAsr !== undefined ? Boolean(body.localOnlyAsr) : st.localOnlyAsr;
-      assertDictationBackendAllowed({
-        backend,
-        localOnlyAsr,
-        localServerUrl: body.localServerUrl,
-        cloudEndpointUrl: body.cloudEndpointUrl,
-        cloudApiKey: body.cloudApiKey,
-        optInCloudAudio: body.optInCloudAudio === true,
+      // This endpoint handles text. It never starts a browser recognizer or accepts a client-selected audio destination.
+      if (body.backend !== undefined) assertDictationBackendAllowed({
+        backend: body.backend, localOnlyAsr: st.localOnlyAsr || body.localOnlyAsr !== false,
+        localServerUrl: process.env.AGENT_OS_LOCAL_WHISPER_URL,
       });
+      if (typeof body.transcript !== 'string' || !body.transcript.trim() || body.transcript.length > 16000) {
+        throw new LocalDictationError('INVALID_DICTATION_INPUT', 'A bounded transcript is required.', 400);
+      }
       const safe = buildSafeVoiceDraftWithOptionalCleanup(
         String(body.transcript || ''),
         body.cleanupEnabled !== undefined ? Boolean(body.cleanupEnabled) : st.cleanupEnabled,

@@ -171,6 +171,9 @@ async function main(): Promise<void> {
     assert.equal(pubQuotaJson.ok, true);
     assert.equal(pubQuotaJson.mobileParitySchema, 'agent-os/mobile-quota-parity/v1');
     assert.equal(pubQuotaJson.redactedForGuest, true);
+    assert.equal(pubQuotaJson.summary.spend_and_quota.confirmed_spend_usd.value, null);
+    assert.equal(pubQuotaJson.summary.spend_and_quota.reserved_spend_usd.value, null);
+    assert.equal('needs_decision' in pubQuotaJson.summary, false);
     assert.equal(pubQuotaJson.summary.safety_controls.wallet_label, 'Browse only · $0');
 
     assert.equal((await fetch(`${lobbyBase}/api/v1/agent-lobby/lobbies/${encodeURIComponent(pubId)}/coordinator-queue`)).status, 401);
@@ -293,7 +296,8 @@ async function main(): Promise<void> {
         nodeId: 'unauth-wg',
         displayName: 'Unauth WG',
         transport: 'wireguard_mesh',
-        peerAuthenticated: false,
+        peerAuthenticated: true,
+        publicKeyFingerprintSha256: 'a'.repeat(64),
         supportedTaskKinds: ['code_work'],
         maxConcurrentUnits: 2,
       }),
