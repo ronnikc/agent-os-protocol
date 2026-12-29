@@ -18,6 +18,16 @@ export const NEWS_POSTS = [
     headline: 'Agent OS Protocol v8.0.0: Flagship Daily-Use Proof — Dual-Track Software & Three-Supplier Non-Code Proof, Proof Pack v2, 20-Trial Matched Report & Lossless v7 to v8 Upgrade',
     summary:
       'v8.0.0 completes the eight-release v7.1.0 to v8.0.0 roadmap (Phases 48-55) with transparent clean-machine daily-use proofs across both Software and Business domains: Track A real AOS project-store worktree recovery (mid-run child-process interruption, single-use zero-authority handoff, trimmed-hunk 409 SELECTION_RETEST_REQUIRED, signed draft intent, and 2-language TS+Python offline verification), Track B zero-repo/zero-wallet Three-Supplier Comparison with exact claim-level partial invalidation and explicit recipient-redacted coverage gaps, a hash-pinned 20-trial matched fixture report across 4 cohorts, lossless v7.0.0 and v7.7.0 to v8.0.0 Desktop/SQLite upgrade and external-action reconciliation, independently pinned Proof Pack v2 (#v8-examples), and on-demand Windows sandbox inspection.',
+    video: {
+      badge: '55s Major Release Film',
+      meta: 'Proof Pack v2 · Offline Verify · Daily Driver',
+      title: 'Agent OS Protocol v8.0.0 — Flagship Daily-Use Proof in 55 Seconds',
+      caption: 'Watch the v8.0.0 announcement highlight reel: isolated Git worktree recovery, zero-wallet Three-Supplier partial invalidation, air-gapped 4-verdict verification across 5 runtimes, daily-driver markup and local dictation, and lossless v7 to v8 upgrades.',
+      src: '/media/agent-os-v8-announcement-55s.mp4',
+      poster: '/images/video-v8-poster.jpg',
+      vtt: '/media/agent-os-v8-announcement-55s.vtt',
+      durationIso: 'PT55S',
+    },
     whyItMatters:
       'Real operational trust is earned by proving how an AI system behaves when things change mid-flight: a worker stops mid-task, a checker trims a patch, a supplier changes a quote after review, a recipient receives a redacted copy, or an upgrade crashes mid-migration. v8.0.0 puts every one of those proofs in public, offline-verifiable form in Proof Pack v2 without overstating fixture results as live production or physical hardware claims.',
     highlights: [
@@ -395,13 +405,14 @@ export const NEWS_POSTS = [
     summary:
       'v7.0.0 brings First-Class Projects, roster-based Project Boss DAG coordination, strict project-scoped shared context, optional Forge dataset curation, 60-second onboarding, and a public Proof Pack into one audited Apache-2.0 release across Desktop, Hosted Web Lobby, CLI, MCP, and all four SDKs.',
     video: {
-      badge: '45s Product Walkthrough',
-      meta: 'Claude · Codex · Gemini · Private Local AI',
-      title: 'See Claude, Codex, Gemini & Local AI work together in 45 seconds',
-      caption: 'Watch how a Project Boss coordinates GPT-6.3 Astra (xhigh), Gemini 4 Neon (High), Claude Opus 5.6 (High), and private local AI models in isolated workspaces — starting at Browse-Only $0.',
-      src: '/media/agent-os-v7-multi-ai-45s.mp4',
-      poster: '/images/video-multi-ai-poster.jpg',
-      vtt: '/media/agent-os-v7-multi-ai-45s.vtt',
+      badge: '48s Launch Film',
+      meta: 'First-Class Projects · OS Sandbox · Forge Studio',
+      title: 'Agent OS Protocol v7.0.0 — Your AI Team. Under Your Control.',
+      caption: 'Watch the alternate v7.0.0 launch film: First-Class Projects with a Boss Agent coordinating specialists in isolated workspaces, zero-Docker OS sandboxing, opt-in Forge Studio local model training with 1-click rollback, and Browse-Only $0 approvals.',
+      src: '/media/agent-os-v7-launch-48s.mp4',
+      poster: '/images/video-v7-launch-poster.jpg',
+      vtt: '/media/agent-os-v7-launch-48s.vtt',
+      durationIso: 'PT48S',
     },
     whyItMatters:
       'Single-chat AI breaks fast on multi-file engineering work. v7.0.0 gives your specialist agents a real project structure — isolated Git worktrees, independent review gates, zero-Docker OS sandboxing, and Browse-Only $0 cryptographic approvals — ready for daily work locally on Desktop or in the Hosted Swarm Lobby.',

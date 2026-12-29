@@ -232,11 +232,41 @@ function renderFooter() {
   </footer>`;
 }
 
+function isMajorRelease(post) {
+  return post.category === 'major' || /^\d+\.0\.0$/.test(String(post.version || '').trim());
+}
+
+function renderInlineVideoFigure(post, isAboveFold) {
+  if (!post.video) return '';
+  const lazyAttr = isAboveFold ? '' : '\n            loading="lazy"';
+  const preloadVal = isAboveFold ? 'metadata' : 'none';
+  return `        <div class="p41-news-major-media">
+          <div class="p41-news-video-head">
+            <span class="p41-tag mint">${escHtml(post.video.badge || 'Release Video')}</span>
+            <span class="p41-tag">${escHtml(post.video.meta || '1080p · Captions')}</span>
+          </div>
+          <video
+            class="p41-release-video-player"
+            controls
+            playsinline${lazyAttr}
+            preload="${preloadVal}"
+            width="1920"
+            height="1080"
+            poster="${escHtml(post.video.poster)}"
+            aria-label="${escHtml(post.video.title)}"
+          >
+            <source src="${escHtml(post.video.src)}" type="video/mp4">
+            ${post.video.vtt ? `<track kind="captions" srclang="en" label="English" src="${escHtml(post.video.vtt)}">` : ''}
+          </video>
+        </div>`;
+}
+
 function renderNewsIndex(posts) {
   const featured = posts[0];
   const rest = posts.slice(1);
   const counts = {
     all: posts.length,
+    majors: posts.filter((p) => isMajorRelease(p)).length,
     releases: posts.filter((p) => ['major', 'minor', 'patch', 'milestones'].includes(p.category)).length,
     governance: posts.filter((p) => p.category === 'governance').length,
     desktop: posts.filter((p) => p.category === 'desktop').length,
@@ -252,24 +282,53 @@ function renderNewsIndex(posts) {
   const featuredSearchText = escHtml(
     `${featured.version} ${featured.phase} ${featured.headline} ${featured.summary} ${featured.tags.join(' ')}`.toLowerCase(),
   );
+  const featuredIsMajor = isMajorRelease(featured);
 
   const cardsHtml = rest
     .map((p) => {
       const searchText = escHtml(
         `${p.version} ${p.phase} ${p.headline} ${p.summary} ${p.tags.join(' ')}`.toLowerCase(),
       );
-      return `        <article class="p41-card p41-news-card" data-category="${escHtml(p.category)}" data-search="${searchText}" data-tags="${encodeTagsAttr(p.tags)}">
+      const major = isMajorRelease(p);
+      if (major) {
+        const videoMarkup = renderInlineVideoFigure(p, false);
+        const majorClasses = p.video
+          ? 'p41-card p41-news-card p41-news-card-major p41-news-card-has-video'
+          : 'p41-card p41-news-card p41-news-card-major';
+        return `        <article class="${majorClasses}" data-category="${escHtml(p.category)}" data-major="true" data-search="${searchText}" data-tags="${encodeTagsAttr(p.tags)}">
+          <div class="p41-news-major-layout">
+            <div class="p41-news-major-copy">
+              <div class="p41-meta-row">
+                <span class="p41-tag mint">Major Release · v${escHtml(p.version)}</span>
+                <time class="p41-tag" datetime="${escHtml(p.date)}">${escHtml(formatHumanDate(p.date))}</time>
+                <span class="p41-tag">${estimateReadMinutes(p)} min read</span>
+              </div>
+              <h3 class="p38-h2"><a href="/news/${escHtml(p.slug)}.html">${escHtml(p.headline)}</a></h3>
+              <p>${escHtml(truncateMeta(p.summary, p.video ? 260 : 340))}</p>
+              <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(p.version)} tags">
+                ${p.tags.slice(0, 5).map(renderFilterTagBtn).join('')}
+              </div>
+              <div class="p41-news-card-cta">
+                <a class="p41-btn-primary" href="/news/${escHtml(p.slug)}.html">Read v${escHtml(p.version)} release notes →</a>
+                ${p.version === '7.0.0' || p.version === '8.0.0' ? `<a class="p41-btn-secondary" href="${p.version === '8.0.0' ? '/proof-pack/#v8-examples' : '/proof-pack/'}">Proof Pack</a>` : ''}
+              </div>
+            </div>
+${videoMarkup}
+          </div>
+        </article>`;
+      }
+      return `        <article class="p41-card p41-news-card p41-news-card-minor" data-category="${escHtml(p.category)}" data-major="false" data-search="${searchText}" data-tags="${encodeTagsAttr(p.tags)}">
           <div class="p41-meta-row">
             <span class="p41-tag mint">v${escHtml(p.version)}</span>
             <time class="p41-tag" datetime="${escHtml(p.date)}">${escHtml(formatHumanDate(p.date))}</time>
           </div>
           <h3 class="p38-h3"><a href="/news/${escHtml(p.slug)}.html">${escHtml(p.headline)}</a></h3>
-          <p>${escHtml(truncateMeta(p.summary, 240))}</p>
-          <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(p.version)} tags">
-            ${p.tags.slice(0, 4).map(renderFilterTagBtn).join('')}
-          </div>
-          <div class="p41-news-card-cta">
-            <a class="p41-btn-secondary" href="/news/${escHtml(p.slug)}.html">Read release notes →</a>
+          <p>${escHtml(truncateMeta(p.summary, 132))}</p>
+          <div class="p41-news-minor-foot">
+            <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(p.version)} tags">
+              ${p.tags.slice(0, 2).map(renderFilterTagBtn).join('')}
+            </div>
+            <a class="p41-news-minor-link" href="/news/${escHtml(p.slug)}.html">Read notes&nbsp;<span aria-hidden="true">→</span><span class="sr-only"> for v${escHtml(p.version)}</span></a>
           </div>
         </article>`;
     })
@@ -283,7 +342,7 @@ function renderNewsIndex(posts) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>News &amp; Releases | Agent OS Protocol</title>
   <meta name="description" content="${escHtml(indexDesc)}">
   <link rel="canonical" href="${SITE_ORIGIN}/news/">
@@ -352,27 +411,34 @@ ${renderHeader(true)}
       </div>
     </section>
 
-    <section id="news-featured-card" class="p41-card p41-release-featured p41-section-gap" aria-labelledby="featured-release-title" data-category="${escHtml(featured.category)}" data-search="${featuredSearchText}" data-tags="${encodeTagsAttr(featured.tags)}">
-      <div class="p41-meta-row">
-        <span class="p41-tag mint">Latest · v${escHtml(featured.version)}</span>
-        <time class="p41-tag" datetime="${escHtml(featured.date)}">${escHtml(formatHumanDate(featured.date))}</time>
-        <span class="p41-tag">${estimateReadMinutes(featured)} min read</span>
-      </div>
-      <h2 id="featured-release-title" class="p38-h2"><a href="/news/${escHtml(featured.slug)}.html">${escHtml(featured.headline)}</a></h2>
-      <p>${escHtml(featured.summary)}</p>
-      <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(featured.version)} tags">
-        ${featured.tags.map(renderFilterTagBtn).join('')}
-      </div>
-      <div class="p41-cta-row">
-        <a class="p41-btn-primary" href="/news/${escHtml(featured.slug)}.html">Read full v${escHtml(featured.version)} announcement →</a>
+    <section id="news-featured-card" class="p41-card p41-release-featured${featured.video ? ' p41-news-card-has-video' : ''} p41-section-gap" aria-labelledby="featured-release-title" data-category="${escHtml(featured.category)}" data-major="${featuredIsMajor ? 'true' : 'false'}" data-search="${featuredSearchText}" data-tags="${encodeTagsAttr(featured.tags)}">
+      <div class="p41-news-major-layout">
+        <div class="p41-news-major-copy">
+          <div class="p41-meta-row">
+            <span class="p41-tag mint">Latest · ${featuredIsMajor ? 'Major Release · ' : ''}v${escHtml(featured.version)}</span>
+            <time class="p41-tag" datetime="${escHtml(featured.date)}">${escHtml(formatHumanDate(featured.date))}</time>
+            <span class="p41-tag">${estimateReadMinutes(featured)} min read</span>
+          </div>
+          <h2 id="featured-release-title" class="p38-h2"><a href="/news/${escHtml(featured.slug)}.html">${escHtml(featured.headline)}</a></h2>
+          <p>${escHtml(truncateMeta(featured.summary, featured.video ? 300 : 520))}</p>
+          <div class="p41-meta-row" role="group" aria-label="Filter by v${escHtml(featured.version)} tags">
+            ${featured.tags.slice(0, 6).map(renderFilterTagBtn).join('')}
+          </div>
+          <div class="p41-cta-row">
+            <a class="p41-btn-primary" href="/news/${escHtml(featured.slug)}.html">Read full v${escHtml(featured.version)} announcement →</a>
+            ${featured.version === '8.0.0' ? '<a class="p41-btn-secondary" href="/proof-pack/#v8-examples">Proof Pack v2</a>' : ''}
+          </div>
+        </div>
+${renderInlineVideoFigure(featured, true)}
       </div>
     </section>
 
     <section aria-labelledby="news-archive-title">
-      <h2 id="news-archive-title" class="p38-h2">Archive Releases (v1.0.0 – v${escHtml(featured.version)})</h2>
+      <h2 id="news-archive-title" class="p38-h2">Release Timeline (v1.0.0 – v${escHtml(featured.version)})</h2>
       <div class="p41-filter-bar">
         <div class="p41-tablist" role="group" aria-label="Filter release categories">
           <button type="button" class="p41-tab p41-news-filter-btn" data-category="all" aria-pressed="true" aria-selected="true">All (${counts.all})</button>
+          <button type="button" class="p41-tab p41-news-filter-btn" data-category="major" aria-pressed="false" aria-selected="false">Major Releases (${counts.majors})</button>
           <button type="button" class="p41-tab p41-news-filter-btn" data-category="releases" aria-pressed="false" aria-selected="false">Major &amp; Minor (${counts.releases})</button>
           <button type="button" class="p41-tab p41-news-filter-btn" data-category="governance" aria-pressed="false" aria-selected="false">Governance &amp; Security (${counts.governance})</button>
           <button type="button" class="p41-tab p41-news-filter-btn" data-category="desktop" aria-pressed="false" aria-selected="false">Desktop &amp; Local AI (${counts.desktop})</button>
@@ -452,6 +518,19 @@ function renderPostPage(post, idx, allPosts) {
         url: 'https://r-digital.tech/',
       },
       keywords: post.tags.join(', '),
+      ...(post.video
+        ? {
+            video: {
+              '@type': 'VideoObject',
+              name: post.video.title,
+              description: post.video.caption,
+              thumbnailUrl: `${SITE_ORIGIN}${post.video.poster}`,
+              contentUrl: `${SITE_ORIGIN}${post.video.src}`,
+              uploadDate: isoTimestamp,
+              ...(post.video.durationIso ? { duration: post.video.durationIso } : {}),
+            },
+          }
+        : {}),
     },
     null,
     2,
@@ -480,7 +559,7 @@ function renderPostPage(post, idx, allPosts) {
         class="p41-release-video-player"
         controls
         playsinline
-        preload="none"
+        preload="metadata"
         width="1920"
         height="1080"
         poster="${escHtml(post.video.poster)}"
@@ -577,6 +656,7 @@ ${renderHeader(false)}
         <a href="/download/" class="p41-btn-primary">${idx === 0 ? `Download v${escHtml(post.version)} Desktop →` : 'Download Latest Desktop →'}</a>
         <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
         <a href="${ghReleaseUrl}" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        ${post.version === '8.0.0' ? '<a href="/proof-pack/#v8-examples" class="p41-btn-secondary">Proof Pack v2</a>' : ''}
         ${post.version === '7.0.0' ? '<a href="/proof-pack/" class="p41-btn-secondary">Public Proof Pack</a>' : ''}
       </div>
       <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
