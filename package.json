@@ -201,6 +201,7 @@
     "verify-phase53-postgres-governance": "tsx agent-os/scripts/verify-phase53-postgres-governance.ts",
     "verify-phase53-formal-and-verify-ui": "tsx agent-os/scripts/verify-phase53-formal-and-verify-ui.ts",
     "verify-phase53": "npm run verify-phase53-delivery-verifier && npm run verify-phase53-sdk-mcp-voice && npm run verify-phase53-postgres-governance && npm run verify-phase53-formal-and-verify-ui",
+    "verify-phase54-queue-and-discovery": "tsx agent-os/scripts/verify-phase54-queue-and-discovery.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",

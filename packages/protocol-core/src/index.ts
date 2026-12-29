@@ -100,3 +100,5 @@ export * from './review-lessons.js';
 export * from './formal-policy-checker.js';
 export * from './github-queue-connection.js';
 export * from './paired-execution-node.js';
+export * from './multi-machine-queue.js';
+export * from './tool-discovery-gate.js';
