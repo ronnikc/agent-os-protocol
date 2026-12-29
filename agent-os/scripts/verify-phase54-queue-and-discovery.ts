@@ -255,8 +255,27 @@ async function main(): Promise<void> {
 
     console.log('  PASS 1 [CI-FIXTURE] MultiMachineCoordinatorQueue (P22): auth refusal, local_only 0-byte block, priority rebalance, 409 WORK_UNIT_FENCED & persistence verified');
 
+    assert.throws(() => reloaded.fenceAndRebalanceNode({
+      nodeId: droppedNodeId, nextStatus: 'offline', reason: 'late disconnect',
+    }), { code: 'NODE_REVOKED' });
+    assert.throws(() => reloaded.registerNode({
+      nodeId: 'node-laptop', displayName: 'Rebound', transport: 'direct_lan', peerAuthenticated: true,
+      publicKeyFingerprintSha256: sha256('different'), maxConcurrentUnits: 1, supportedTaskKinds: ['code_work'],
+    }), { code: 'UNAUTHENTICATED_PEER_REFUSED' });
+    assert.throws(() => new MultiMachineCoordinatorQueue({ stateFilePath: 'relative-state.json' }), { code: 'STATE_PATH_UNSAFE' });
+    const stale = new MultiMachineCoordinatorQueue({ stateFilePath: stateFile, workspaceDir: fakeWorkspace });
+    const workstation = { nodeId: 'new-desktop', displayName: 'Second', transport: 'local_desktop',
+      peerAuthenticated: true, maxConcurrentUnits: 1, supportedTaskKinds: ['code_work'] } as const;
+    reloaded.registerNode(workstation);
+    assert.throws(() => stale.registerNode({ ...workstation, nodeId: 'stale' }), { code: 'STATE_PATH_UNSAFE' });
+    assert.ok(!stale.getPublicSnapshot().nodes.some(n => n.nodeId === 'stale'), 'Failed writes roll back');
+    assert.ok(new MultiMachineCoordinatorQueue({ stateFilePath: stateFile }).getPublicSnapshot().nodes.some(n => n.nodeId === workstation.nodeId));
+
     // 7. Cross-Provider Tool Discovery Conformance Gate (P23) across all 5 canonical runtimes
     const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ToolDiscoverySuiteFixture;
+    assert.throws(() => runCrossProviderToolDiscoveryGate({ ...fixture, vectors: fixture.vectors.slice(1) }));
+    assert.throws(() => runCrossProviderToolDiscoveryGate(fixture, { runtimes: ['codex-cli'] }));
+    assert.throws(() => runCrossProviderToolDiscoveryGate(fixture, { minRequiredPassRate: 0 }));
     const report = runCrossProviderToolDiscoveryGate(fixture);
     assert.equal(report.overallPassed, true, `Tool discovery gate failed: ${JSON.stringify(report.runtimes.filter((r) => r.passRate < 1))}`);
     assert.equal(report.runtimes.length, CANONICAL_DISCOVERY_RUNTIMES.length);

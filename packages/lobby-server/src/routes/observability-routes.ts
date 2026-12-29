@@ -139,7 +139,8 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
   // Phase 48 / Sprint 48.0.4 — Canonical Decision Summary (`GET /api/v1/agent-lobby/lobbies/:lobbyId/decision-summary`)
   const decisionSummaryMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/decision-summary$/);
   if (decisionSummaryMatch) {
-    const lobbyId = decisionSummaryMatch[1];
+    const lobbyId = decodeURIComponent(decisionSummaryMatch[1]!);
+    if (scopedLobby?.lobby_id !== lobbyId) { json({ error: 'lobby not found' }, 404); return true; }
     if (!scopedLobby) { json({ error: 'lobby not found' }, 404); return true; }
     const actor = fullScopeCtx ? await resolveLiveLobbyActor(fullScopeCtx, scopedLobby) : null;
     const isMemberOrMgr = Boolean(actor && (actor.isManager || actor.isMember));
@@ -167,7 +168,9 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
       const allRequests = await store.listLobbyRequests(lobbyId);
       for (const reqItem of allRequests) {
         if (reqItem.status !== 'pending' && reqItem.status !== 'quorum_pending') continue;
-        if (reqItem.project_id && !fullAccessProjectIds.has(reqItem.project_id)) continue;
+        if (reqItem.project_id && (!fullAccessProjectIds.has(reqItem.project_id) || !fullScopeCtx ||
+            !(await resolveAndAuthorizeProjectScope(fullScopeCtx, { lobbyId, projectId: reqItem.project_id,
+              requestId: reqItem.request_id, action: 'read' })).ok)) continue;
         const kind: PendingDecisionItem['kind'] =
           reqItem.category === 'scope_change'
             ? 'scope'
@@ -205,6 +208,12 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
     for (const projectId of fullAccessProjectIds) {
       const outboxList = await store.listProjectOutbox(lobbyId, projectId);
       for (const op of outboxList) {
+        if (op.child_thread_id && fullScopeCtx && !actor?.isManager) {
+          const access = await resolveAndAuthorizeProjectScope(fullScopeCtx, {
+            lobbyId, projectId, threadId: op.child_thread_id, action: 'read',
+          });
+          if (!access.ok || access.redacted) continue;
+        }
         const obs = Date.parse(op.updated_at || op.created_at);
         if (Number.isFinite(obs) && (latestProjectSpendMs === null || obs > latestProjectSpendMs)) {
           latestProjectSpendMs = obs;

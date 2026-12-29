@@ -760,6 +760,7 @@ export async function handleWorkbenchRoutes(
     || path === '/api/workbench/projects'
     || path.startsWith('/api/workbench/projects/')
     || path === '/api/workbench/decision-summary'
+    || path.startsWith('/api/workbench/phase54/')
     || path.startsWith('/api/workbench/event-history/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
@@ -882,6 +883,7 @@ export async function handleWorkbenchRoutes(
       if (
         await handleDesktopPhase54FlowRoutes(ctx, {
           stateDir: phase54StateDir,
+          projectStore: deps.projectStore,
           getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
           operator: deps.operator,
           getOperatorIdentity: deps.getOperatorIdentity,
