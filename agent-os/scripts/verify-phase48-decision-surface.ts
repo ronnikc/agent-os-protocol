@@ -325,8 +325,17 @@ async function main(): Promise<void> {
         } as any,
       );
       await hostedStore.createProjectOutboxAtomic({ ...seededOutbox, lobby_id: hostedLobbyId });
+      // Use a fully scoped request as production does. A project ID alone must not confer
+      // visibility when the hosted request has no authoritative lobby binding.
+      await hostedStore.createLobbyRequest({
+        request_id: 'req_parity_unscoped', agent_id: 'cto-architect', agent_display_name: 'CTO Architect',
+        category: 'pr_review', status: 'pending', title: 'Unscoped request must remain hidden',
+        description: 'Missing lobby context', project_id: projectId,
+        created_at: pendingRequestIso, updated_at: pendingRequestIso,
+      });
       await hostedStore.createLobbyRequest({
         request_id: 'req_parity_1',
+        context: { lobby_id: hostedLobbyId, room_id: created.project.root_thread_id },
         agent_id: 'cto-architect',
         agent_display_name: 'CTO Architect',
         category: 'pr_review',
@@ -351,6 +360,9 @@ async function main(): Promise<void> {
         );
         assert.equal(hostedRes.status, 200);
         const hostedBody = (await hostedRes.json()) as { ok: boolean; summary: CanonicalDecisionSummary; tray: TrayDecisionPayload };
+
+        assert.deepEqual(hostedBody.summary.needs_decision.items.map(item => item.request_id), ['req_parity_1'],
+          'Only the request bound to this lobby, project and permitted room may be shown');
 
         // RBAC fail-closed check: anonymous visitor sees ZERO private project decisions, active runs, or reconciliation items!
         const visitorRes = await fetch(

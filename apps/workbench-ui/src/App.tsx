@@ -343,7 +343,11 @@ function WorkbenchApp() {
     setStatusNote('Loading unified desktop capabilities and workspace snapshot…');
     try {
       const [snap, prefs] = await Promise.all([
-        loadWorkbenchSnapshot(controller.signal),
+        loadWorkbenchSnapshot(controller.signal, page => {
+          if (controller.signal.aborted || activeAbortRef.current !== controller) return;
+          // Only hydrate the initial empty list here. The complete snapshot owns refreshes and pagination.
+          setThreads(previous => previous.length ? previous : page.items);
+        }),
         loadWorkbenchPreferences(controller.signal).catch(() => null),
       ]);
       controller.signal.throwIfAborted();
