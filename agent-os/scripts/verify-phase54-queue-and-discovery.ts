@@ -272,10 +272,34 @@ async function main(): Promise<void> {
     assert.ok(new MultiMachineCoordinatorQueue({ stateFilePath: stateFile }).getPublicSnapshot().nodes.some(n => n.nodeId === workstation.nodeId));
 
     // 7. Cross-Provider Tool Discovery Conformance Gate (P23) across all 5 canonical runtimes
+    const slots = new MultiMachineCoordinatorQueue();
+    slots.registerNode(workstation);
+    const reservation = { tenantId: 'tenant-1', projectId: 'proj-fleet', coordinatorThreadId: 'root-1',
+      taskKind: 'code_work', title: 'Reservation', priority: 50, localOnly: true,
+      approvedNodeIds: [workstation.nodeId] } as const;
+    slots.enqueueItem({ ...reservation, unitId: 'first', assignment: { operationId: 'op1', revision: 1, policyAt: null } });
+    assert.throws(() => slots.enqueueItem({ ...reservation, unitId: 'duplicate',
+      assignment: { operationId: 'op1', revision: 1, policyAt: null } }), { code: 'INVALID_QUEUE_INPUT' });
+    slots.enqueueItem({ ...reservation, unitId: 'second' });
+    const first = slots.dispatchAvailable()[0]!;
+    const current = slots.getPublicSnapshot().items.find(i => i.unitId === 'first')!;
+    assert.throws(() => slots.cancelReservation({ ...current, assignmentEpoch: 0 }), { code: 'WORK_UNIT_FENCED' });
+    slots.cancelReservation(current);
+    const result = () => ({ outcome: 'completed' as const, resultDigestSha256: sha256('verified') });
+    assert.equal(slots.reconcileReservation(first.attemptId, result), false);
+    const second = slots.getPublicSnapshot().items.find(i => i.unitId === 'second')!.activeAttempt!;
+    assert.equal(slots.reconcileReservation(second.attemptId, () => undefined), false);
+    assert.equal(slots.reconcileReservation(second.attemptId, result), true);
+    assert.equal(slots.reconcileReservation(second.attemptId, result), false);
+    assert.equal(JSON.stringify(slots.getPublicSnapshot()).includes('leaseToken'), false);
+
     const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ToolDiscoverySuiteFixture;
     assert.throws(() => runCrossProviderToolDiscoveryGate({ ...fixture, vectors: fixture.vectors.slice(1) }));
     assert.throws(() => runCrossProviderToolDiscoveryGate(fixture, { runtimes: ['codex-cli'] }));
     assert.throws(() => runCrossProviderToolDiscoveryGate(fixture, { minRequiredPassRate: 0 }));
+    const weakened = structuredClone(fixture);
+    weakened.vectors[0]!.maxActiveSchemaTokens = 1;
+    assert.throws(() => runCrossProviderToolDiscoveryGate(weakened));
     const report = runCrossProviderToolDiscoveryGate(fixture);
     assert.equal(report.overallPassed, true, `Tool discovery gate failed: ${JSON.stringify(report.runtimes.filter((r) => r.passRate < 1))}`);
     assert.equal(report.runtimes.length, CANONICAL_DISCOVERY_RUNTIMES.length);

@@ -462,6 +462,8 @@ export function MachinesAndEnvironmentsView() {
         )}
       </div>
 
+      {snapshot && <CoordinatorQueuePanel machines={snapshot} />}
+
       <section className="wb-panel-alt rounded-lg border p-3 space-y-2 text-xs" data-testid="p51-dispatch">
         <strong>Project access and reviewed execution</strong>
         <p>Only active, owner-controlled assignments eligible for remote verification appear here. Source stays on this device until you approve a run.</p>
@@ -581,4 +583,113 @@ export function MachinesAndEnvironmentsView() {
       </div>
     </section>
   );
+}
+
+
+interface CoordinatorState {
+  assignments: Array<{ projectId: string; operationId: string; revision: number; workUnitId: string; canOffload: boolean }>;
+  queue: {
+    nodes: Array<{ nodeId: string; displayName: string; activeUnits: number; maxConcurrentUnits: number; status: string }>;
+    items: Array<{ unitId: string; projectId: string; coordinatorThreadId: string; assignmentEpoch: number;
+      status: string; title: string; priority: number; activeAttempt: { nodeId: string } | null }>;
+  };
+}
+
+function CoordinatorQueuePanel({ machines }: { machines: MachinesEnvironmentsSnapshot }) {
+  const [state, setState] = useState<CoordinatorState | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [target, setTarget] = useState('local_desktop');
+  const [fallback, setFallback] = useState(false);
+  const [priority, setPriority] = useState(50);
+  const [slots, setSlots] = useState(1);
+  const [kind, setKind] = useState('code_work');
+  const assignment = state?.assignments.find(a => a.operationId + ':' + a.revision === selected);
+  const policy = machines.projectOffloadPolicies.find(p => p.projectId === assignment?.projectId
+    && p.remoteOffloadApproved && !p.localOnly && assignment?.canOffload);
+  const choices = [{ nodeId: 'local_desktop', displayName: 'This desktop', transport: 'local_desktop' },
+    ...machines.pairedNodes.filter(n => n.status === 'paired' && n.heartbeatFreshness === 'reported')];
+  const eligible = state?.queue.nodes.filter(n => n.status === 'paired'
+    && (n.nodeId === 'local_desktop' || n.nodeId === policy?.approvedNodeId)) ?? [];
+  const remote = target !== 'local_desktop';
+  const canFallback = remote && eligible.some(n => n.nodeId === 'local_desktop');
+
+  async function update(action = '', body?: object) {
+    const url = '/api/workbench/phase54/queue';
+    setBusy(true);
+    setError('');
+    try {
+      if (action) await fetchJson(url + '/' + action, { method: 'POST', body: JSON.stringify(body) });
+      setState(await fetchJson<CoordinatorState>(url));
+    } catch (err) {
+      setError(extractErrorMessage(err));
+      setState(null);
+      setSelected('');
+      setTarget('local_desktop');
+    } finally { setBusy(false); }
+  }
+
+  return <section className="wb-panel-alt rounded-lg border p-3 text-xs space-y-2" data-testid="p54-coordinator">
+    <div className="flex flex-wrap items-center gap-2">
+      <strong>Coordinator queue</strong>
+      <button type="button" className="wb-btn" disabled={busy} onClick={() => void update()}>
+        {state ? 'Refresh queue' : 'Open queue'}
+      </button>
+    </div>
+    {error && <p role="alert" className="break-words">{error}</p>}
+    {state && <fieldset className="min-w-0 space-y-2" disabled={busy}>
+      <p>Reserve capacity for an active assignment. Remote execution still needs your review and approval below.
+        Refresh to reconcile signed results and peer availability.</p>
+      <div className="flex flex-wrap gap-2 items-center">
+        <label>Slots <input type="number" className="wb-input w-16" min={1} max={32} value={slots}
+          onChange={e => setSlots(Number(e.target.value))} /></label>
+        {choices.map(n => <button key={n.nodeId} className="wb-btn" type="button"
+          disabled={!!state.queue.nodes.find(v => v.nodeId === n.nodeId && v.status === 'revoked')}
+          onClick={() => void update('nodes', { nodeId: n.nodeId, transport: n.transport, maxConcurrentUnits: slots,
+            supportedTaskKinds: ['code_work', 'verification', 'batch_render', 'non_code'] })}>
+          Set slots on {n.displayName}
+        </button>)}
+      </div>
+      {state.queue.nodes.map(n => <div key={n.nodeId} className="flex items-center gap-2 flex-wrap break-all">
+        <strong>{n.displayName}</strong> {n.status} · {n.activeUnits}/{n.maxConcurrentUnits} reserved
+        {n.status === 'paired' && <button type="button" className="wb-btn"
+          onClick={() => void update('failover', { nodeId: n.nodeId, nextStatus: 'offline' })}>Take offline and rebalance</button>}
+      </div>)}
+      <select aria-label="Queue assignment" className="wb-input w-full" value={selected}
+        onChange={e => { setSelected(e.target.value); setTarget('local_desktop'); setFallback(false); }}>
+        <option value="">{state.assignments.length ? 'Choose a project assignment' : 'No active assignments'}</option>
+        {state.assignments.map(a => <option key={a.operationId} value={a.operationId + ':' + a.revision}>
+          {machines.projects.find(p => p.projectId === a.projectId)?.name ?? a.projectId} · {a.workUnitId} · revision {a.revision}
+        </option>)}
+      </select>
+      <div className="flex flex-wrap gap-2 items-center">
+        <select aria-label="Reserve on" className="wb-input max-w-full" value={target}
+          onChange={e => { setTarget(e.target.value); setFallback(false); }}>
+          {!eligible.some(n => n.nodeId === target) && <option value={target}>Choose an enrolled machine</option>}
+          {eligible.map(n => <option key={n.nodeId} value={n.nodeId}>{n.displayName}</option>)}
+        </select>
+        {canFallback && <label><input type="checkbox" checked={fallback} onChange={e => setFallback(e.target.checked)} /> Include this desktop in load balancing</label>}
+        <select aria-label="Task kind" className="wb-input" value={kind} onChange={e => setKind(e.target.value)}>
+          <option value="code_work">Code</option><option value="verification">Verification</option>
+          <option value="batch_render">Batch render</option><option value="non_code">Non-code</option>
+        </select>
+        <label>Priority <input type="number" className="wb-input w-16" min={0} max={100} value={priority}
+          onChange={e => setPriority(Number(e.target.value))} /></label>
+        <button type="button" className="wb-btn wb-btn-accent" disabled={!assignment || !eligible.some(n => n.nodeId === target)}
+          onClick={() => assignment && void update('enqueue', { projectId: assignment.projectId,
+            unitId: assignment.operationId, revision: assignment.revision, taskKind: kind, priority,
+            localOnly: !remote, approvedNodeIds: canFallback && fallback ? [target, 'local_desktop'] : [target] })}>Reserve</button>
+      </div>
+      {state.queue.items.map(i => <div key={i.unitId} className="flex flex-wrap items-center gap-2 break-all border-t pt-2">
+        <strong>{i.title}</strong> {i.coordinatorThreadId} · {i.priority} · {i.activeAttempt ? 'Reserved on ' + i.activeAttempt.nodeId : i.status}
+        {i.status === 'queued' && <button type="button" className="wb-btn" onClick={() => void update('reprioritize',
+          { unitId: i.unitId, projectId: i.projectId, newPriority: priority })}>Set priority to {priority}</button>}
+        {(i.status === 'queued' || i.status === 'dispatched') && <button type="button" className="wb-btn"
+          onClick={() => void update('cancel', { projectId: i.projectId, unitId: i.unitId, assignmentEpoch: i.assignmentEpoch })}>
+          Cancel reservation
+        </button>}
+      </div>)}
+    </fieldset>}
+  </section>;
 }

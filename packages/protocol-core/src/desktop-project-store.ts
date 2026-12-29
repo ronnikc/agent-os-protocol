@@ -562,6 +562,18 @@ export class DesktopProjectStore {
     });
   }
 
+  /** Coordinator scope, including local work and terminal evidence. Server internal only. */
+  coordinatorOperations(workspaceDir: string, ownerId: string): ProjectOutboxRecord[] {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobby = canonicalWorkspaceLobbyId(workspaceDir);
+      return [...this.outbox.values()].filter(op => {
+        const p = this.projects.get(op.project_id);
+        return op.lobby_id === lobby && p?.lobby_id === lobby && p.owner_id === ownerId && p.status === 'active';
+      }).map(op => structuredClone(op));
+    });
+  }
+
   /** Internal server view only. Never serialize project leases to a browser or relay. */
   pairedOperations(workspaceDir: string, ownerId: string): ProjectOutboxRecord[] {
     return this.withLock(() => {

@@ -60,7 +60,7 @@ async function main(): Promise<void> {
     }), { code: 'LOCAL_ONLY_ASR_CLOUD_BLOCKED' });
     let redirectMode: RequestRedirect | undefined;
     await assert.rejects(transcribeLocalFirstDictation({
-      config: { backend: 'local-whisper-http', localServerUrl: localAsrUrl,
+      config: { localOnlyAsr: true, backend: 'local-whisper-http', localServerUrl: localAsrUrl,
         fetchFn: async (_, init) => { redirectMode = init?.redirect; return new Response(null, { status: 307 }); } },
       audioBytes: new Uint8Array([1]),
     }), { code: 'LOCAL_ASR_UNAVAILABLE' });

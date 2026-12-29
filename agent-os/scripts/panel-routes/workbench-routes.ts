@@ -2927,7 +2927,13 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         sendJson(res, { ok: false, code: 'INVALID_TURN_PAGE', error: 'Use limit 1–100 and a valid turn cursor.' }, 400, req);
         return true;
       }
-      sendJson(res, { ok: true, threadId, ...page(list, end, Number(limit)) }, 200, req);
+      const selected = page(list, end, Number(limit));
+      if (selected.turns.some(t => t.inlineMarkup || t.inputSource === 'voice')) {
+        const paired = deps.operator?.hasOperatorSession?.(req)
+          && ['', 'same-origin', 'none'].includes(String(req.headers['sec-fetch-site'] ?? ''));
+        if (!paired && refuseWithoutOperator(ctx, deps.operator, 'Reading marked or dictated notes')) return true;
+      }
+      sendJson(res, { ok: true, threadId, ...selected }, 200, req);
       return true;
     }
     if (thread?.archived) {

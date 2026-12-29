@@ -19,6 +19,7 @@
  *    and zero silent scope expansion.
  */
 
+import { createHash } from 'node:crypto';
 import {
   IMMUTABLE_GOVERNANCE_TOOLS,
   ToolManifestHygieneError,
@@ -326,6 +327,11 @@ export function runCrossProviderToolDiscoveryGate(
       !fixture.vectors.every(v => expected.delete(v.id) && Number.isSafeInteger(v.maxActiveSchemaTokens) &&
         v.maxActiveSchemaTokens > 0 && v.maxActiveSchemaTokens <= 820)) {
     throw new Error('Require all twelve unique v1 vectors and bounded schema budgets.');
+  }
+  // Pin expectations and the catalog as well as vector labels. Ignore CRLF and JSON indentation.
+  if (createHash('sha256').update(JSON.stringify(fixture)).digest('hex') !==
+      '67b40f950f3d5ad722dafe04675fc0cae0edabae2f74d9c6929ef396d94a81b1') {
+    throw new Error('The v1 discovery catalog or vector expectations changed.');
   }
   const runtimes = [...(options.runtimes ?? CANONICAL_DISCOVERY_RUNTIMES)];
   if (runtimes.length !== CANONICAL_DISCOVERY_RUNTIMES.length ||

@@ -15,6 +15,7 @@
  *   secret/prompt-injection scrubbing.
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -59,33 +60,91 @@ function scopedQueue(deps: DesktopPhase54FlowDeps, workspaceDir: string, owner: 
     const p = deps.projectStore?.getProject(workspaceDir, projectId);
     return p && p.owner_id === owner && p.status === 'active' ? p : null;
   };
-  const authorize = (item: PublicQueueItem, node: CoordinatorMachineNode): boolean => {
-    const p = projectFor(item.projectId);
-    if (!p || item.coordinatorThreadId !== p.root_thread_id || item.tenantId !== p.lobby_id) return false;
-    if (node.transport === 'local_desktop') return node.nodeId === 'local_desktop';
+  const operations = deps.projectStore?.coordinatorOperations(workspaceDir, owner) ?? [];
+  const assignments = operations.filter(op => op.status === 'active' && op.disposition === 'active'
+    && !op.blocked_by_request_id && !op.blocked_reason && !op.reconciliation_required && !op.runtime_session_id
+    && (!op.requires_worktree || !!op.worktree_path));
+  const remoteEligible = new Set(deps.projectStore?.pairedOperations(workspaceDir, owner).map(o => o.operation_id));
+  const findCurrent = (item: PublicQueueItem) => operations.find(op => op.project_id === item.projectId
+    && op.operation_id === item.assignment?.operationId && op.assignment_revision === item.assignment?.revision);
+  function approved(projectId: string, node: CoordinatorMachineNode, policyAt: string | null) {
     const n = live(node.nodeId);
-    const policy = registry.getProjectOffloadPolicy(item.projectId);
-    return Boolean(!item.localOnly && n && n.transport === node.transport && n.keyFingerprintSha256 === node.publicKeyFingerprintSha256
+    const policy = registry.getProjectOffloadPolicy(projectId);
+    return Boolean(n && n.transport === node.transport && n.keyFingerprintSha256 === node.publicKeyFingerprintSha256
       && policy?.remoteOffloadApproved && !policy.localOnly && policy.approvedBy === owner && policy.workspaceDir === ws
       && policy.approvedEpoch === n.nodeEpoch && policy.approvedKey === n.keyFingerprintSha256
-      && policy.approvedNodeId === n.nodeId && policy.approvedRunnerImage
-      && deps.projectStore?.pairedOperations(workspaceDir, owner).some(op =>
-        op.project_id === p.project_id && op.operation_id === item.unitId && !op.reconciliation_required));
+      && policy.approvedAt && policy.approvedAt === policyAt
+      && policy.approvedNodeId === n.nodeId && policy.approvedRunnerImage);
+  }
+  const authorize = (item: PublicQueueItem, node: CoordinatorMachineNode): boolean => {
+    const p = projectFor(item.projectId);
+    const op = findCurrent(item);
+    if (!p || !op || item.coordinatorThreadId !== p.root_thread_id || item.tenantId !== p.lobby_id) return false;
+    if (node.transport === 'local_desktop') return node.nodeId === 'local_desktop' &&
+      (assignments.includes(op) || Boolean(item.activeAttempt && ['completed', 'failed'].includes(op.status)));
+    return Boolean(!item.localOnly && !op.local_only && assignments.includes(op) && remoteEligible.has(op.operation_id)
+      && approved(item.projectId, node, item.assignment?.policyAt ?? null));
   };
   const queue = new MultiMachineCoordinatorQueue({ stateFilePath: join(dir, 'coordinator.json'), workspaceDir: ws, authorize });
-  // Re-read peer and project state even when no mutation came through this route.
+  // Settle only against current project evidence or the signed, verified Machines ledger.
+  // Neither browser-supplied digests nor a previous lease can retire a reservation.
   const snapshot = queue.getPublicSnapshot();
-  for (const node of snapshot.nodes) {
-    if (node.status === 'revoked') continue;
-    const remote = node.transport !== 'local_desktop';
-    const revoked = remote && registry.getNode(node.nodeId)?.status === 'revoked';
-    const invalid = snapshot.items.some(it => it.activeAttempt?.nodeId === node.nodeId && !authorize(it, node));
-    if (revoked || (node.status === 'paired' && ((remote && !live(node.nodeId)) || invalid))) {
-      queue.fenceAndRebalanceNode({ nodeId: node.nodeId, nextStatus: revoked ? 'revoked' : 'offline',
-        reason: 'Pairing, heartbeat or active assignment no longer current' });
+  for (const item of snapshot.items) {
+    if (item.status !== 'dispatched' && item.status !== 'queued') continue;
+    const op = findCurrent(item);
+    const attempt = item.activeAttempt;
+    const node = snapshot.nodes.find(n => n.nodeId === attempt?.nodeId);
+    if (op && attempt && node && authorize(item, node)) {
+      const settled = queue.reconcileReservation(attempt.attemptId, () => {
+        if (node.transport === 'local_desktop') {
+          const digest = op.evidence?.output_digest;
+          if ((op.status === 'completed' || op.status === 'failed') && digest && /^[a-f0-9]{64}$/i.test(digest)
+            && op.evidence!.reported_at >= attempt.dispatchedAt) return { outcome: op.status, resultDigestSha256: digest };
+          return;
+        }
+        const signed = registry.listAttempts({ projectId: op.project_id, nodeId: node.nodeId }).find(a =>
+          a.operationId === op.operation_id && a.executionTarget === 'paired_node' && a.workUnitId === op.work_unit_id
+          && a.assignmentRevision === op.assignment_revision && a.leaseToken === hash(op.lease_token)
+          && a.dispatchedAt >= attempt.dispatchedAt && a.nodeEpoch === live(node.nodeId)?.nodeEpoch
+          && a.runnerImage === registry.getProjectOffloadPolicy(op.project_id)?.approvedRunnerImage);
+        if (signed?.verdict?.outputDigest && (signed.status === 'completed' || signed.status === 'failed')) {
+          return { outcome: signed.status, resultDigestSha256: signed.verdict.outputDigest };
+        }
+      });
+      if (settled) continue;
+    }
+    if (!op || !assignments.includes(op) || !projectFor(item.projectId)
+        || (node && !authorize(item, node) && live(node.nodeId))
+        || (!item.localOnly && registry.getProjectOffloadPolicy(item.projectId)?.approvedAt !== item.assignment?.policyAt)) {
+      const current = queue.getPublicSnapshot().items.find(i => i.unitId === item.unitId)!;
+      queue.cancelReservation(current);
     }
   }
-  return { queue, live, projectFor, registry };
+  for (const node of snapshot.nodes) {
+    if (node.status === 'revoked' || node.transport === 'local_desktop') continue;
+    const revoked = registry.getNode(node.nodeId)?.status === 'revoked';
+    if (revoked || (node.status === 'paired' && !live(node.nodeId))) {
+      queue.fenceAndRebalanceNode({ nodeId: node.nodeId, nextStatus: revoked ? 'revoked' : 'offline',
+        reason: 'Peer or heartbeat no longer current' });
+    }
+  }
+  queue.dispatchAvailable();
+  return { queue, live, projectFor, registry, assignments, remoteEligible, approved };
+}
+
+// Existing unqueued runs stay independent. Queued runs must keep the exact reservation until settlement.
+export function reservationForRun(deps: DesktopPhase54FlowDeps, workspace: string, owner: string,
+    projectId: string, operationId: string, nodeId: string): string | null {
+  const dir = join(deps.stateDir, 'paired-execution', hash(JSON.stringify([realpathSync(workspace), owner])));
+  if (!existsSync(join(dir, 'coordinator.json'))) return null;
+  const { queue } = scopedQueue(deps, workspace, owner);
+  const item = queue.getPublicSnapshot().items.find(i => i.assignment?.operationId === operationId
+    && i.projectId === projectId && (i.status === 'queued' || i.status === 'dispatched'));
+  if (!item) return null;
+  if (!item.activeAttempt || item.activeAttempt.nodeId !== nodeId) {
+    throw new MultiMachineQueueError('WORK_UNIT_FENCED', 'This operation has no slot on the selected node.', 409);
+  }
+  return item.activeAttempt.attemptId;
 }
 
 function getQuickDictate(stateDir: string): QuickDictateWidgetController {
@@ -134,7 +193,9 @@ export async function handleDesktopPhase54FlowRoutes(
   const { method, path, req, res, sendJson, parseBody } = ctx;
   if (!path.startsWith('/api/workbench/phase54/')) return false;
 
-  if (refuseWithoutOperator(ctx, deps.operator, 'Phase 54 daily-driver flow operations')) {
+  const pairedRead = method === 'GET' && deps.operator?.hasOperatorSession?.(req)
+    && ['', 'same-origin', 'none'].includes(String(req.headers['sec-fetch-site'] ?? ''));
+  if (!pairedRead && refuseWithoutOperator(ctx, deps.operator, 'Phase 54 daily-driver flow operations')) {
     return true;
   }
 
@@ -150,8 +211,11 @@ export async function handleDesktopPhase54FlowRoutes(
   };
   try {
     if (path === '/api/workbench/phase54/queue' && method === 'GET') {
-      const { queue } = queueContext();
-      sendJson(res, { ok: true, queue: queue.getPublicSnapshot() }, 200, req);
+      const { queue, assignments, remoteEligible } = queueContext();
+      sendJson(res, { ok: true, queue: queue.getPublicSnapshot(), assignments: assignments.map(o => ({
+        projectId: o.project_id, operationId: o.operation_id, workUnitId: o.work_unit_id, revision: o.assignment_revision,
+        canOffload: remoteEligible.has(o.operation_id),
+      })) }, 200, req);
       return true;
     }
 
@@ -174,25 +238,41 @@ export async function handleDesktopPhase54FlowRoutes(
         supportedTaskKinds: Array.isArray(body.supportedTaskKinds) ? body.supportedTaskKinds : [],
         maxConcurrentUnits: Number(body.maxConcurrentUnits ?? 1),
       });
+      queue.dispatchAvailable();
       sendJson(res, { ok: true, node }, 201, req);
       return true;
     }
 
     if (path === '/api/workbench/phase54/queue/enqueue' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
-      const { queue, projectFor } = queueContext();
+      const { queue, projectFor, registry, assignments, approved, remoteEligible } = queueContext();
       const project = projectFor(String(body.projectId || ''));
-      if (!project) throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Active owned project required.', 403);
+      const op = assignments.find(o => o.operation_id === body.unitId && o.project_id === project?.project_id
+        && o.assignment_revision === body.revision);
+      if (!project || !op) throw new MultiMachineQueueError('WORK_UNIT_FENCED', 'Current owned assignment required.', 409);
+      if (registry.listAttempts({ projectId: op.project_id }).some(a => a.operationId === op.operation_id &&
+          (a.status === 'dispatched' || a.status === 'completed'))) {
+        throw new MultiMachineQueueError('WORK_UNIT_FENCED', 'Operation already running or verified.', 409);
+      }
+      const nodes = queue.getPublicSnapshot().nodes;
+      const approvedNodeIds: string[] = Array.isArray(body.approvedNodeIds) ? body.approvedNodeIds : [];
+      const localOnly = body.localOnly !== false;
+      const policyAt = localOnly ? null : registry.getProjectOffloadPolicy(op.project_id)?.approvedAt ?? null;
+      for (const id of approvedNodeIds) {
+        if (id === 'local_desktop') continue;
+        if (localOnly || op.local_only || !remoteEligible.has(op.operation_id)) {
+          throw new MultiMachineQueueError('LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED', 'Remote scheduling denied.', 403, { outboundBytes: 0 });
+        }
+        const node = nodes.find(n => n.nodeId === id && n.status === 'paired');
+        if (!node || !approved(op.project_id, node, policyAt)) {
+          throw new MultiMachineQueueError('NODE_NOT_APPROVED_FOR_PROJECT', 'Approve the live node and runner in Machines first.', 403);
+        }
+      }
       const item = queue.enqueueItem({
-        unitId: String(body.unitId || ''),
-        tenantId: project.lobby_id,
-        projectId: String(body.projectId || ''),
-        coordinatorThreadId: project.root_thread_id,
-        title: String(body.title || ''),
-        taskKind: body.taskKind,
-        priority: Number(body.priority ?? 50),
-        localOnly: body.localOnly !== false,
-        approvedNodeIds: Array.isArray(body.approvedNodeIds) ? body.approvedNodeIds : [],
+        unitId: 'slot_' + randomUUID(), tenantId: project.lobby_id, projectId: op.project_id,
+        assignment: { operationId: op.operation_id, revision: op.assignment_revision, policyAt },
+        coordinatorThreadId: project.root_thread_id, title: op.work_unit_id, taskKind: body.taskKind,
+        priority: Number(body.priority ?? 50), localOnly, approvedNodeIds,
       });
       const dispatched = queue.dispatchAvailable();
       sendJson(
@@ -206,6 +286,17 @@ export async function handleDesktopPhase54FlowRoutes(
         201,
         req,
       );
+      return true;
+    }
+
+    if (path === '/api/workbench/phase54/queue/cancel' && method === 'POST') {
+      const body = (await parseBody(req)) as Record<string, any>;
+      const { queue, projectFor } = queueContext();
+      const project = projectFor(String(body.projectId || ''));
+      if (!project) throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Active owned project required.', 403);
+      queue.cancelReservation({ unitId: body.unitId, tenantId: project.lobby_id, projectId: project.project_id,
+        assignmentEpoch: body.assignmentEpoch });
+      sendJson(res, { ok: true, queue: queue.getPublicSnapshot() }, 200, req);
       return true;
     }
 

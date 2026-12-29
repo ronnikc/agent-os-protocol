@@ -120,6 +120,8 @@ export interface FencedAttemptRecord {
 }
 
 export interface CoordinatorQueueItem {
+  /** Server-derived project assignment. Never includes a project or runner lease. */
+  assignment?: { operationId: string; revision: number; policyAt: string | null };
   unitId: string;
   tenantId: string;
   projectId: string;
@@ -347,6 +349,8 @@ export class MultiMachineCoordinatorQueue {
     }
     for (const it of raw.items) {
       const a = it.activeAttempt;
+      if (it.assignment && (!SAFE_ID_RE.test(it.assignment.operationId) || !Number.isSafeInteger(it.assignment.revision)
+          || it.assignment.revision < 1 || !(it.assignment.policyAt === null || typeof it.assignment.policyAt === 'string'))) corrupt();
       if (units.has(it.unitId) || !SAFE_ID_RE.test(it.unitId) || typeof it.localOnly !== 'boolean'
         || !Array.isArray(it.approvedNodeIds) || !it.approvedNodeIds.length
         || it.approvedNodeIds.some(id => !ids.has(id) || (it.localOnly && raw.nodes.find(n => n.nodeId === id)?.transport !== 'local_desktop'))
@@ -438,6 +442,9 @@ export class MultiMachineCoordinatorQueue {
       );
     }
 
+    if (existing && this.countActiveUnits(nodeId) > input.maxConcurrentUnits) {
+      throw new MultiMachineQueueError('INVALID_QUEUE_INPUT', 'Release active reservations before reducing capacity.', 409);
+    }
     if (existing && (existing.transport !== input.transport || existing.publicKeyFingerprintSha256 !== fp)) {
       throw new MultiMachineQueueError('UNAUTHENTICATED_PEER_REFUSED', 'A node identity cannot change transport or key.', 403);
     }
@@ -470,6 +477,7 @@ export class MultiMachineCoordinatorQueue {
   }
 
   enqueueItem(input: {
+    assignment?: CoordinatorQueueItem['assignment'];
     unitId: string;
     tenantId: string;
     projectId: string;
@@ -530,7 +538,15 @@ export class MultiMachineCoordinatorQueue {
     }
 
     const now = input.now ?? new Date().toISOString();
+    if (input.assignment && (!SAFE_ID_RE.test(input.assignment.operationId)
+        || !Number.isSafeInteger(input.assignment.revision) || input.assignment.revision < 1
+        || [...this.items.values()].some(i => i.assignment?.operationId === input.assignment!.operationId
+          && i.projectId === projectId && (i.status === 'queued' || i.status === 'dispatched')))) {
+      throw new MultiMachineQueueError('INVALID_QUEUE_INPUT', 'Invalid or already reserved project assignment.', 409);
+    }
     const item: CoordinatorQueueItem = {
+      ...(input.assignment ? { assignment: { operationId: input.assignment.operationId, revision: input.assignment.revision,
+        policyAt: input.assignment.policyAt } } : {}),
       unitId,
       tenantId,
       projectId,
@@ -558,6 +574,38 @@ export class MultiMachineCoordinatorQueue {
     this.items.set(unitId, item);
     this.persist();
     return this.toPublicItem(item);
+  }
+
+  /** Release a reservation without implying that the work ran or passed verification. */
+  cancelReservation(input: { unitId: string; projectId: string; tenantId: string; assignmentEpoch: number }): void {
+    const item = this.items.get(input.unitId);
+    if (!item || item.tenantId !== input.tenantId || item.projectId !== input.projectId) {
+      throw new MultiMachineQueueError('TENANT_SCOPE_MISMATCH', 'Reservation outside project scope.', 403);
+    }
+    if (item.assignmentEpoch !== input.assignmentEpoch || (item.status !== 'queued' && item.status !== 'dispatched')) {
+      throw new MultiMachineQueueError('WORK_UNIT_FENCED', 'Reservation changed. Refresh before cancelling.', 409);
+    }
+    const now = new Date().toISOString();
+    const a = item.activeAttempt;
+    if (a) this.fencedAttempts.push({ ...a, unitId: item.unitId, fencedAt: now,
+      reason: 'Reservation cancelled or changed', orphanCleanupRequired: true });
+    item.activeAttempt = null;
+    item.assignmentEpoch++;
+    item.status = 'cancelled';
+    item.updatedAt = now;
+    this.dispatch(now, true);
+  }
+
+  /** A trusted local verifier resolves an existing reservation. There is no HTTP result setter. */
+  reconcileReservation(attemptId: string, verify: (item: PublicQueueItem) =>
+    { outcome: 'completed' | 'failed'; resultDigestSha256: string } | undefined): boolean {
+    const item = [...this.items.values()].find(i => i.activeAttempt?.attemptId === attemptId);
+    const active = item?.activeAttempt;
+    if (!item || !active) return false;
+    const result = verify(this.toPublicItem(item));
+    if (!result) return false;
+    this.submitAttemptResult({ ...result, ...active, unitId: item.unitId, tenantId: item.tenantId, projectId: item.projectId });
+    return true;
   }
 
   reprioritizeItem(input: {
