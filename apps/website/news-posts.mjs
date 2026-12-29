@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.7.0',
+    slug: 'v7.7.0',
+    date: '2026-12-29',
+    phase: 'Phase 54 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.7.0: Daily-Driver Flow, Multi-Machine Queues, Inline Visual Markup, Fast Local Dictation & Mobile Speed',
+    summary:
+      'v7.7.0 ships Phase 54 ("Daily-Driver Flow, Multi-Machine Queues, Inline Visual Markup, Fast Local Dictation & Mobile Speed"): a paired multi-machine Coordinator priority queue with atomic failover fencing, a hash-pinned 5-runtime x 12-vector cross-provider tool discovery gate (60/60 passing), a shared real-screenshot inline canvas markup editor across Desktop and Hosted with scoped attachment access, fast local-first loopback WAV dictation with an optional hideable Quick-Dictate Desktop/tray widget preserving VOICE_CANNOT_SIGN, 390px Mobile Hosted Panel & Companion quota parity, and host-measured interactive speed budgets.',
+    whyItMatters:
+      'Governance only holds up in daily use when everyday interactions feel fast, private, and friction-free: pointing at a UI defect directly on a screenshot, dictating a quick prompt locally without uploading audio to the cloud, checking quota and pending decisions cleanly on a 390px phone screen, and queueing heavy tasks across paired machines without stale workers overwriting results or leaking lease tokens.',
+    highlights: [
+      {
+        title: 'Paired Multi-Machine Coordinator Priority Queue & Atomic Failover Fencing — P22 (#880, #881, #884)',
+        body: 'Ships packages/protocol-core/src/multi-machine-queue.ts and Desktop/Hosted queue routes (MachinesAndEnvironmentsView.tsx, phase54-flow-routes.ts) bound strictly to paired operator, workspace, live node identity, project policy, revision, and pinned runner authority (refusing caller-asserted trust with 403 UNAUTHENTICATED_PEER_REFUSED and 403 NODE_REVOKED). Supports slot reservations across local_desktop, direct_lan, wireguard_mesh, remote_gpu_node, and hosted_relay, live operator reprioritization, cancellation, atomic failover fencing (409 WORK_UNIT_FENCED) and rebalancing, out-of-checkout private atomic persistence with stale-state rollback, 0-byte 403 LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED enforcement, hidden leaseTokens, and explicit unavailable reporting for unattached hosted queues.',
+      },
+      {
+        title: 'Hash-Pinned 5-Runtime x 12-Vector Cross-Provider Tool Discovery Gate — P23 (#881, #884)',
+        body: 'Ships packages/protocol-core/src/tool-discovery-gate.ts and hash-pinned spec/conformance/tool-discovery-v1.json verifying all 5 canonical runtime profiles (codex-cli, claude-cli, antigravity-agy, local-ollama, local-llama-cpp) against all 12 golden vectors (60/60 passing) while rejecting altered expectations, missing profiles, lowered pass thresholds, or any attempt to remove the 6 immutable governance gates.',
+      },
+      {
+        title: 'Shared Real-Screenshot Inline Canvas Markup Editor & Scoped Attachment Privacy — P24 (#882, #884)',
+        body: 'Ships packages/protocol-core/src/inline-image-markup.ts, shared editor apps/lobby-web/panel/inline-image-editor.js, Desktop InlineImageMarkupModal.tsx, and Hosted openHostedInlineMarkupDialog with real screenshot upload/paste, drag-to-draw arrows/boxes, callouts, crop, undo, secret/prompt-injection callout scrubbing, bounded PNG/dimension/checksum/thread-binding validation, strict SVG refusal (415 UNSUPPORTED_MARKUP_IMAGE_TYPE), cancel-preserves-draft, and saved PNG preview/reopen round trips. Rechecks live project and room access on upload, ingestion, and read while keeping private pixels out of public timelines, observer notifications, and external chat relays.',
+      },
+      {
+        title: 'Fast Local-First Loopback WAV Dictation & Optional Hideable Quick-Dictate Widget — P25 (#882, #884)',
+        body: 'Ships packages/adapters/src/local-dictation.ts, Desktop QuickDictateWidget.tsx, and a hideable Tauri tray toggle (tray.rs) starting strictly OFF/hidden (403 HOTKEY_OPT_IN_REQUIRED). Records short WAV drafts through a server-configured loopback ASR endpoint, refuses lookalike hosts, HTTP redirects, cloud endpoints (403 LOCAL_ONLY_ASR_CLOUD_BLOCKED, 0 off-device bytes), and browser speech in local-only mode, stops capture immediately on cancel, and enforces immutable VOICE_CANNOT_SIGN across both raw and cleaned transcripts.',
+      },
+      {
+        title: 'Mobile 390px Quota Parity, Decoupled Thread Loading & Host-Measured Speed Budgets — P26, P27 (#883, #884)',
+        body: 'Projects Hosted 390px Mobile Panel (hosted-role-shell.js) and Mobile Companion (companion.html) quota parity from the scoped decision-summary.ts surface, preserving unavailable metrics and freshness tags, excluding unbound approvals and decision text from guest views, and separating Companion approval credentials from Hosted access. Loads Desktop threads independently of slow workspace requests and verifies interactive speed budgets (interactive-speed-budget.ts, noUniversalSpeedClaim: true) via Chromium CDP at 1440x900 and 390x844 (0 CSP/console errors, 0px overflow; CI host measurements: Desktop switch 50ms, 25-turn batch paint 37-58ms, inline editor open 67ms, Mobile quota warm 60-63ms, Mobile switch 66-67ms).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest scope & physical hardware separation',
+        text: 'All 13/13 CI checks passed on final reviewed revision PR #884 (12ae174c, merged cleanly as ab437a15) across Ubuntu, Windows, Rust, Go, Python, PostgreSQL 16 governance, Chromium (1440x900 and 390x844), and 4 security audits. Source image digests and metadata are client declarations; callout scrubbing cannot inspect arbitrary image pixels; and queue slot reservations never grant permission to transfer unreviewed diffs. Physical microphone/local ASR model latency, independent paired LAN/WireGuard devices, credentialed provider calls, paired mobile hardware, post-deployment probes, and deferred physical AMD laptop checks (O1-O8) remain honestly Pending in docs/phase-54/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase54 && npm run verify-phase53 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.7.0', 'Minor Release', 'Phase 54', 'Multi-Machine Queue', 'Tool Discovery Gate', 'Inline Screenshot Markup', 'Local Dictation', 'Quick-Dictate', 'Mobile 390px Parity', 'Interactive Speed'],
+  },
+  {
     version: '7.6.0',
     slug: 'v7.6.0',
     date: '2026-12-29',

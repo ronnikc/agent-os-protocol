@@ -8,6 +8,23 @@
     <language>en-us</language>
     <lastBuildDate>Tue, 29 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v7.7.0: Daily-Driver Flow, Multi-Machine Queues, Inline Visual Markup, Fast Local Dictation &amp; Mobile Speed</title>
+      <link>https://agent-os-protocol.com/news/v7.7.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.7.0.html</guid>
+      <pubDate>Tue, 29 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.7.0 ships Phase 54 (&quot;Daily-Driver Flow, Multi-Machine Queues, Inline Visual Markup, Fast Local Dictation &amp; Mobile Speed&quot;): a paired multi-machine Coordinator priority queue with atomic failover fencing, a hash-pinned 5-runtime x 12-vector cross-provider tool discovery gate (60/60 passing), a shared real-screenshot inline canvas markup editor across Desktop and Hosted with scoped attachment access, fast local-first loopback WAV dictation with an optional hideable Quick-Dictate Desktop/tray widget preserving VOICE_CANNOT_SIGN, 390px Mobile Hosted Panel &amp; Companion quota parity, and host-measured interactive speed budgets. Governance only holds up in daily use when everyday interactions feel fast, private, and friction-free: pointing at a UI defect directly on a screenshot, dictating a quick prompt locally without uploading audio to the cloud, checking quota and pending decisions cleanly on a 390px phone screen, and queueing heavy tasks across paired machines without stale workers overwriting results or leaking lease tokens.</description>
+      <category>v7.7.0</category>
+      <category>Minor Release</category>
+      <category>Phase 54</category>
+      <category>Multi-Machine Queue</category>
+      <category>Tool Discovery Gate</category>
+      <category>Inline Screenshot Markup</category>
+      <category>Local Dictation</category>
+      <category>Quick-Dictate</category>
+      <category>Mobile 390px Parity</category>
+      <category>Interactive Speed</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v7.6.0: Cross-Organization Verification, SDK v2 &amp; Multi-Worker Governance — Delivery Record v1.0, 4-Language Conformance, Live PostgreSQL 16+ Plane &amp; Formal v1.1 Replay</title>
       <link>https://agent-os-protocol.com/news/v7.6.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.6.0.html</guid>
