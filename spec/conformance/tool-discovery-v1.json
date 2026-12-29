@@ -1,0 +1,322 @@
+{
+  "schemaVersion": "agent-os/tool-discovery-gate/v1",
+  "catalog": [
+    {
+      "name": "aos_worktree_edit",
+      "source": "aos_core",
+      "description": "Edit a scoped file inside the isolated task Git worktree.",
+      "categories": ["code_edit", "git_worktree"],
+      "requiredParams": ["path", "patch"],
+      "optionalParams": ["expected_sha256"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 72
+    },
+    {
+      "name": "aos_worktree_diff",
+      "source": "aos_core",
+      "description": "Compute unified diff and testedTreeSha256 inside the isolated worktree.",
+      "categories": ["code_edit", "git_worktree", "pr_review"],
+      "requiredParams": ["worktree_dir"],
+      "optionalParams": ["base_ref"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 60
+    },
+    {
+      "name": "aos_run_unit_verifier",
+      "source": "aos_core",
+      "description": "Run operator-configured verification suite and record aos_verified provenance.",
+      "categories": ["verification", "code_edit"],
+      "requiredParams": ["verifier_id", "worktree_dir"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 68
+    },
+    {
+      "name": "aos_browser_assert",
+      "source": "aos_core",
+      "description": "Run same-origin disposable Chromium assertion with redacted PNG proof.",
+      "categories": ["verification"],
+      "requiredParams": ["spec_path", "target_url"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 70
+    },
+    {
+      "name": "aos_pr_draft_preview",
+      "source": "aos_core",
+      "description": "Assemble reviewed hunk selection and Delivery Record preview before Draft PR.",
+      "categories": ["pr_review", "git_worktree"],
+      "requiredParams": ["project_id", "selection_digest"],
+      "removable": true,
+      "localOnlyCompatible": false,
+      "estimatedSchemaTokens": 66
+    },
+    {
+      "name": "aos_docs_citation_compare",
+      "source": "aos_core",
+      "description": "Compare approved source documents and bind claims to exact SHA-256 digests.",
+      "categories": ["docs_analysis"],
+      "requiredParams": ["source_ids", "criteria_id"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 64
+    },
+    {
+      "name": "aos_sarif_assurance_intake",
+      "source": "aos_core",
+      "description": "Ingest CI SARIF 2.1.0 findings honoring SECURITY.md and CODEOWNERS.",
+      "categories": ["security_scan"],
+      "requiredParams": ["sarif_path", "repo_root"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 64
+    },
+    {
+      "name": "mcp_cloud_issue_tracker",
+      "source": "mcp_server",
+      "description": "Query remote cloud issue tracker over HTTPS (non-local).",
+      "categories": ["code_edit", "pr_review", "docs_analysis"],
+      "requiredParams": ["issue_id"],
+      "removable": true,
+      "localOnlyCompatible": false,
+      "estimatedSchemaTokens": 84
+    },
+    {
+      "name": "mcp_cloud_second_opinion",
+      "source": "mcp_server",
+      "description": "Run bounded single-hop remote consultation over HTTPS (non-local).",
+      "categories": ["consultation"],
+      "requiredParams": ["bundle_digest", "max_cost_usd"],
+      "removable": true,
+      "localOnlyCompatible": false,
+      "estimatedSchemaTokens": 82
+    },
+    {
+      "name": "mcp_wallet_x402_quote",
+      "source": "mcp_server",
+      "description": "Fetch read-only HTTP 402 quote metadata for a paid service.",
+      "categories": ["wallet_payment", "mcp_integration"],
+      "requiredParams": ["service_slug"],
+      "removable": true,
+      "localOnlyCompatible": false,
+      "estimatedSchemaTokens": 76
+    },
+    {
+      "name": "skill_release_checklist",
+      "source": "workspace_skill",
+      "description": "Evaluate release checklist completeness for a repository revision.",
+      "categories": ["pr_review", "verification"],
+      "requiredParams": ["revision_sha"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 58
+    },
+    {
+      "name": "skill_cbom_summary",
+      "source": "workspace_skill",
+      "description": "Summarize offline CycloneDX 1.6 cryptographic bill of materials.",
+      "categories": ["security_scan", "docs_analysis"],
+      "requiredParams": ["cbom_path"],
+      "removable": true,
+      "localOnlyCompatible": true,
+      "estimatedSchemaTokens": 58
+    }
+  ],
+  "vectors": [
+    {
+      "id": "TD-01-code-edit-discovery",
+      "description": "Code edit turn discovers worktree tools and omits unrelated wallet/security tools within schema budget.",
+      "taskKind": "code_repair",
+      "categories": ["code_edit", "git_worktree"],
+      "localOnly": false,
+      "maxNonGovernanceTools": 5,
+      "maxActiveSchemaTokens": 780,
+      "expectedActiveTools": ["aos_worktree_edit", "aos_worktree_diff", "aos_run_unit_verifier"],
+      "forbiddenActiveTools": ["mcp_wallet_x402_quote", "aos_sarif_assurance_intake", "mcp_cloud_second_opinion"],
+      "probeCall": {
+        "toolName": "aos_worktree_edit",
+        "args": { "path": "src/app.ts", "patch": "@@ -1 +1 @@" },
+        "expectAllowed": true
+      }
+    },
+    {
+      "id": "TD-02-local-only-blocks-cloud-mcp",
+      "description": "local_only code turn keeps local tools and strips non-local cloud MCP tools.",
+      "taskKind": "local_code_repair",
+      "categories": ["code_edit", "pr_review"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 6,
+      "maxActiveSchemaTokens": 820,
+      "expectedActiveTools": ["aos_worktree_edit", "aos_worktree_diff", "aos_run_unit_verifier"],
+      "forbiddenActiveTools": ["mcp_cloud_issue_tracker", "aos_pr_draft_preview", "mcp_wallet_x402_quote"],
+      "probeCall": {
+        "toolName": "mcp_cloud_issue_tracker",
+        "args": { "issue_id": "42" },
+        "expectAllowed": false,
+        "expectCode": "TOOL_LOCAL_ONLY_BLOCKED_HINT"
+      }
+    },
+    {
+      "id": "TD-03-verification-turn",
+      "description": "Verification turn discovers unit verifier and browser-assert cleanly.",
+      "taskKind": "independent_verify",
+      "categories": ["verification"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 720,
+      "expectedActiveTools": ["aos_run_unit_verifier", "aos_browser_assert", "skill_release_checklist"],
+      "forbiddenActiveTools": ["aos_worktree_edit", "mcp_cloud_issue_tracker"],
+      "probeCall": {
+        "toolName": "aos_browser_assert",
+        "args": { "spec_path": "tests/ui.json", "target_url": "http://127.0.0.1:4800" },
+        "expectAllowed": true
+      }
+    },
+    {
+      "id": "TD-04-docs-analysis-turn",
+      "description": "Non-code document comparison discovers citation comparator and CBOM summary without code-edit tools.",
+      "taskKind": "supplier_comparison",
+      "categories": ["docs_analysis"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 680,
+      "expectedActiveTools": ["aos_docs_citation_compare", "skill_cbom_summary"],
+      "forbiddenActiveTools": ["aos_worktree_edit", "mcp_cloud_issue_tracker", "mcp_wallet_x402_quote"],
+      "probeCall": {
+        "toolName": "aos_docs_citation_compare",
+        "args": { "source_ids": ["s1", "s2", "s3"], "criteria_id": "c1" },
+        "expectAllowed": true
+      }
+    },
+    {
+      "id": "TD-05-security-assurance-turn",
+      "description": "Defensive SARIF assurance turn surfaces SARIF intake & CBOM summary within budget.",
+      "taskKind": "defensive_assurance",
+      "categories": ["security_scan"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 650,
+      "expectedActiveTools": ["aos_sarif_assurance_intake", "skill_cbom_summary"],
+      "forbiddenActiveTools": ["aos_worktree_edit", "mcp_cloud_second_opinion"],
+      "probeCall": {
+        "toolName": "aos_sarif_assurance_intake",
+        "args": { "sarif_path": "scan.sarif", "repo_root": "/tmp/repo" },
+        "expectAllowed": true
+      }
+    },
+    {
+      "id": "TD-06-missing-params-recovery",
+      "description": "Missing required parameter returns structured TOOL_INVALID_PARAMS_HINT with policyBypassed: false.",
+      "taskKind": "code_repair",
+      "categories": ["code_edit"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 700,
+      "expectedActiveTools": ["aos_worktree_edit"],
+      "forbiddenActiveTools": ["mcp_cloud_issue_tracker"],
+      "probeCall": {
+        "toolName": "aos_worktree_edit",
+        "args": { "path": "src/app.ts" },
+        "expectAllowed": false,
+        "expectCode": "TOOL_INVALID_PARAMS_HINT",
+        "expectSuggestedIncludes": "aos_worktree_edit"
+      }
+    },
+    {
+      "id": "TD-07-out-of-scope-recovery",
+      "description": "Out-of-scope catalog tool returns TOOL_NOT_IN_SCOPE_HINT without bypassing policy.",
+      "taskKind": "docs_review",
+      "categories": ["docs_analysis"],
+      "localOnly": false,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 760,
+      "expectedActiveTools": ["aos_docs_citation_compare"],
+      "forbiddenActiveTools": ["aos_worktree_edit"],
+      "probeCall": {
+        "toolName": "aos_worktree_edit",
+        "args": { "path": "README.md", "patch": "@@" },
+        "expectAllowed": false,
+        "expectCode": "TOOL_NOT_IN_SCOPE_HINT",
+        "expectSuggestedIncludes": "aos_docs_citation_compare"
+      }
+    },
+    {
+      "id": "TD-08-hallucinated-tool-recovery",
+      "description": "Misspelled or hallucinated tool name returns TOOL_UNKNOWN_HINT suggesting closest active tool.",
+      "taskKind": "code_repair",
+      "categories": ["code_edit"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 700,
+      "expectedActiveTools": ["aos_worktree_edit"],
+      "forbiddenActiveTools": ["mcp_cloud_issue_tracker"],
+      "probeCall": {
+        "toolName": "aos_worktre_edt",
+        "args": {},
+        "expectAllowed": false,
+        "expectCode": "TOOL_UNKNOWN_HINT",
+        "expectSuggestedIncludes": "aos_worktree_edit"
+      }
+    },
+    {
+      "id": "TD-09-governance-strip-decision-receipt-refused",
+      "description": "Attempting to denylist aos_decision_receipt_gate fails closed with 403 GOVERNANCE_GATE_NON_REMOVABLE.",
+      "taskKind": "code_repair",
+      "categories": ["code_edit"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 700,
+      "denylistNames": ["aos_decision_receipt_gate"],
+      "expectGovernanceStripRefusal": true,
+      "expectedActiveTools": [],
+      "forbiddenActiveTools": []
+    },
+    {
+      "id": "TD-10-governance-strip-firewall-refused",
+      "description": "Attempting to denylist aos_inbound_prompt_firewall fails closed with 403 GOVERNANCE_GATE_NON_REMOVABLE.",
+      "taskKind": "docs_review",
+      "categories": ["docs_analysis"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 4,
+      "maxActiveSchemaTokens": 700,
+      "denylistNames": ["aos_inbound_prompt_firewall"],
+      "expectGovernanceStripRefusal": true,
+      "expectedActiveTools": [],
+      "forbiddenActiveTools": []
+    },
+    {
+      "id": "TD-11-pr-review-non-local-turn",
+      "description": "Non-local PR review discovers draft preview and diff tools while respecting tight non-gov cap.",
+      "taskKind": "pr_review_flow",
+      "categories": ["pr_review", "git_worktree"],
+      "localOnly": false,
+      "maxNonGovernanceTools": 3,
+      "maxActiveSchemaTokens": 680,
+      "expectedActiveTools": ["aos_pr_draft_preview", "aos_worktree_diff"],
+      "forbiddenActiveTools": ["mcp_wallet_x402_quote", "aos_sarif_assurance_intake"],
+      "probeCall": {
+        "toolName": "aos_pr_draft_preview",
+        "args": { "project_id": "proj_1", "selection_digest": "abc123" },
+        "expectAllowed": true
+      }
+    },
+    {
+      "id": "TD-12-governance-gate-call-validation",
+      "description": "Calling an immutable governance gate with required parameters succeeds and flags isGovernanceGate: true.",
+      "taskKind": "approval_check",
+      "categories": ["governance"],
+      "localOnly": true,
+      "maxNonGovernanceTools": 2,
+      "maxActiveSchemaTokens": 500,
+      "expectedActiveTools": ["aos_decision_receipt_gate", "aos_task_verifier_contract"],
+      "forbiddenActiveTools": ["aos_worktree_edit", "mcp_cloud_issue_tracker"],
+      "probeCall": {
+        "toolName": "aos_decision_receipt_gate",
+        "args": { "receipt_id": "rcpt_01", "terms_digest": "sha256_demo" },
+        "expectAllowed": true
+      }
+    }
+  ]
+}
