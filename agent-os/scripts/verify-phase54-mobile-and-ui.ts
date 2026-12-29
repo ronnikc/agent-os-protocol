@@ -373,11 +373,15 @@ async function main(): Promise<void> {
       const q = selector => document.querySelector(selector);
       const test = id => q('[data-testid="' + id + '"]');
       const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const until = async (fn, name) => {
-        const end = performance.now() + 6000;
+      const until = async (fn, name, timeoutMs = 6000) => {
+        const end = performance.now() + timeoutMs;
         while (!fn()) {
           if (performance.now() >= end) throw new Error('Did not render ' + name + ': ' +
-            (q('dialog [role=status], [data-composer-err], [role=alert]')?.textContent || '').slice(0,160));
+            (q('dialog [role=status], [data-composer-err], [role=alert]')?.textContent || '').slice(0,160) +
+            ' options=' + document.querySelectorAll('[data-testid^=thread-item-]').length +
+            ' threadRequests=' + performance.getEntriesByType('resource').filter(e => e.name.includes('/workbench/threads?'))
+              .map(e => [e.responseStatus,Math.round(e.duration)]).join(';') +
+            ' visible=' + document.visibilityState);
           await new Promise(requestAnimationFrame);
         }
       };
@@ -408,13 +412,23 @@ async function main(): Promise<void> {
         break;
       }
     }
-    const desktopThreadSwitchColdMs = performance.now() - t0Desk;
+    const desktopComposerMs = performance.now() - t0Desk;
     assert.equal(threadInputReady, true, 'Desktop Workbench ThreadWorkspaceView prompt input did not mount at /workbench/?tab=threads');
 
-    const desktopThreadSwitchWarmMs = await session.evalJson<number>(`(async () => {
+    await session.evalJson(`(async () => {
       ${browserHelpers}
       const target = 'thread-item-' + ${JSON.stringify(tid)};
       await until(() => test(target) && test('thread-item-shared'), 'two threads');
+      // Include initial capabilities and agent loading in the measured cold start.
+      // The warm switch starts on the settled desktop and keeps the existing 500ms gate.
+      await until(() => q('button[aria-label="Refresh workspace snapshot"]:not(:disabled)'), 'workspace startup', 12000);
+      await paint();
+    })()`);
+    const desktopThreadSwitchColdMs = performance.now() - t0Desk;
+    console.log('Desktop first composer and thread list (ms)', desktopComposerMs, desktopThreadSwitchColdMs);
+    const desktopThreadSwitchWarmMs = await session.evalJson<number>(`(async () => {
+      ${browserHelpers}
+      const target = 'thread-item-' + ${JSON.stringify(tid)};
       test('thread-item-shared').click();
       await until(() => test('thread-item-shared').getAttribute('aria-selected') === 'true', 'shared workspace');
       await paint();

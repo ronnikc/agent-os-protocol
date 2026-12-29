@@ -737,7 +737,10 @@ export async function listWorkbenchThreadsPage(opts: {
   return parseThreadsPage(raw, page, pageSize);
 }
 
-export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
+export async function loadWorkbenchSnapshot(
+  signal?: AbortSignal,
+  onThreadsReady?: (page: WorkbenchThreadsPage) => void,
+): Promise<{
   capabilities: WorkbenchCapabilities;
   agents: AgentSummary[];
   tasks: TaskSummary[];
@@ -749,13 +752,19 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   threadsHasMore: boolean;
   workspace: WorkspaceInfo | null;
 }> {
+  // Thread navigation should not wait on the agent roster, git probe or lobby startup.
+  // Handle failure immediately, even if capabilities later abort the snapshot.
+  const threads = listWorkbenchThreadsPage({ signal }).then(page => {
+    if (!signal?.aborted) onThreadsReady?.(page);
+    return page;
+  }).catch(() => null);
   const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', { signal });
 
   const [agentsRes, tasksRes, lobbyRes, threadsRes, workspaceRes] = await Promise.allSettled([
     fetchJson<unknown>('/api/agents?summary=1', { signal }),
     fetchJson<unknown>('/api/tasks', { signal }),
     fetchJson<LobbyStatusSummary>('/api/lobby/status', { signal }),
-    fetchJson<unknown>('/api/workbench/threads?page=1&page_size=200', { signal }),
+    threads,
     fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal }),
   ]);
 
@@ -779,8 +788,8 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
 
   const lobby = lobbyRes.status === 'fulfilled' ? lobbyRes.value : null;
   const parsedThreads =
-    threadsRes.status === 'fulfilled'
-      ? parseThreadsPage(threadsRes.value, 1, 200)
+    threadsRes.status === 'fulfilled' && threadsRes.value
+      ? threadsRes.value
       : { items: [], total: 0, page: 1, pageSize: 200, hasMore: false };
   const workspace = workspaceRes.status === 'fulfilled' ? workspaceRes.value : null;
 
