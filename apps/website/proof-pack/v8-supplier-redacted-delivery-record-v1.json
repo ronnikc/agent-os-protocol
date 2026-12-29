@@ -9,7 +9,7 @@
       "task_id": "task-v8-three-supplier-proof",
       "operation_id": "op-v8-supplier-01",
       "assignment_revision": 2,
-      "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+      "input_digest": "c1d0b355f085ce340d1d3b58e5f4472b18dd0b30dbcebbfa60b4e3df5170b420",
       "acceptance_checks": [
         "source-linked:supplier-alpha",
         "source-linked:supplier-beta",
@@ -30,31 +30,25 @@
       "worker": {
         "account_id": "acct-analyst-worker",
         "agent_id": "agent-procurement-analyst",
-        "model_id": "local/llama-3.3-70b",
+        "model_id": "deterministic-local-comparator",
         "display_name": "Procurement Analyst",
-        "runtime_profile": "local-ollama"
+        "runtime_profile": "local-fixture"
       },
       "reviewer": {
         "account_id": "acct-procurement-reviewer",
         "agent_id": "agent-compliance-reviewer",
-        "model_id": "claude-sonnet-4-6",
+        "model_id": "scripted-review-fixture",
         "display_name": "Independent Procurement Reviewer"
       },
       "execution_location": "desktop_local",
-      "decision_receipt_digests": [
-        "d0e3d52033e1746d315083399e129054a0e6acff10aa72b1a70550d5b69748c8"
-      ]
+      "decision_receipt_digests": []
     },
     "changes": {
-      "base_sha": "doc-input-984dccb4bb3d2bb9",
+      "base_sha": "doc-input-c1d0b355f085ce34",
       "pr_head_sha": null,
-      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "selected_files": [
-        "sample-quote-alpha-r1.txt",
-        "sample-quote-beta-r2.txt",
-        "sample-quote-gamma-r1.txt"
-      ],
+      "tested_tree_sha256": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "reviewed_selection_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "selected_files": [],
       "pr_number": null,
       "pr_url": null,
       "pr_draft": false,
@@ -69,7 +63,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "91955701def4df23544ccfc550ac014c7798b4dca4c09638dbcfe1abeaaed34e"
+        "evidence_digest": "72f341a640f64cc9b8ce232e775a35a2faf5c6cf6afb10e84b8e28103a0c38df"
       },
       {
         "check_id": "source-linked:supplier-beta",
@@ -79,7 +73,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "8245fc99c9e66be2677ebf232b4f616a8681383e7839efcaaa8fc715c350d26a"
+        "evidence_digest": "e9e7d9c49c8e1ab941a2f59d7ca4530a3e362f553cbeceeee198153a1cf07ffc"
       },
       {
         "check_id": "supplier-comparison-claims-verified",
@@ -89,7 +83,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3"
+        "evidence_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221"
       }
     ],
     "cost_breakdown": {
@@ -114,33 +108,39 @@
       },
       {
         "kind": "redaction_omission",
-        "summary": "Recipient-scoped export for external-procurement-auditor withheld 1 item(s): checks[source-linked:supplier-gamma]."
+        "summary": "Recipient-scoped export for external-procurement-auditor withheld 2 item(s): changes.selected_files, checks[source-linked:supplier-gamma]."
       }
     ],
     "linked_audit_bundle_sha256": null,
     "linked_attestation_digest": null,
-    "record_sha256": "e9c86cf1b42e2073c284807cc2d76cbd885c6d8d2a1cb98300b3340ff8d1ee05"
+    "record_sha256": "78d0b705da7cefc5947a1e524842204d39da18d77b3dd618da339c66dd29a120"
   },
   "redaction_manifest": {
     "redaction_schema": "agent-os/delivery-redaction-manifest/v1",
-    "source_record_sha256": "264da305354fa36876ce1f8cb638d5a9971de9620beea3b96aaa5d81262c1bc6",
+    "source_record_sha256": "0889e5bd2e4b745b109b96e24d4b5fa23b68df5e5a33ed42a6f2c9893a6a8404",
     "recipient_scope": "external-procurement-auditor",
     "exported_by": "owner-example",
     "exported_at": "2026-12-29T09:00:00.000Z",
     "omissions": [
       {
+        "field_path": "changes.selected_files",
+        "omitted_sha256": "967411f594514114268a9ea1da382f524e561dc0bca104557c86bf373383e0ef",
+        "reason": "Withheld supplier filenames",
+        "is_required_evidence": false
+      },
+      {
         "field_path": "checks[source-linked:supplier-gamma]",
-        "omitted_sha256": "9622e24facf75686b41fe9ca17c21c738183383778f11c0549001027a62e6f5d",
+        "omitted_sha256": "46c418c2cb6fc08386ef67561415692cad249269e0c46cdf6ee6c96162746222",
         "reason": "External NDA redaction demo: Supplier Gamma quote check withheld to prove explicit coverage omission.",
         "is_required_evidence": true
       }
     ]
   },
   "reproduction_spec": {
-    "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+    "input_digest": "c1d0b355f085ce340d1d3b58e5f4472b18dd0b30dbcebbfa60b4e3df5170b420",
     "artifact_digests": {
-      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3"
+      "tested_tree_sha256": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "reviewed_selection_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221"
     },
     "reproducible_checks": [
       "source-linked:supplier-alpha",
@@ -151,9 +151,9 @@
   },
   "signer": {
     "scheme": "ed25519",
-    "id": "example-proof-pack-v2-witness-ed25519",
-    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMjLBeVYFqPIhwci6wUjwQ13SQMhlybhCiljF+A1gRGs=\n-----END PUBLIC KEY-----"
+    "id": "phase55-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnOdyaeqxDSsnqwNxJj8kb1DlvcyeLQuLq6unmzB7Xjk=\n-----END PUBLIC KEY-----"
   },
-  "envelope_digest": "2f942d109f38e5d7f8e4c89d00af11176ed9a0059f652bb1dbd6fc9d75efd7fa",
-  "signature": "f98feaa4be4d63baae611f71a484a9ab6a14262335ccacb953460b6d823e718d22d8c79dc553d2e9863f18c1d613df41b8f4d8b3111feff8a4751d23c6592803"
+  "envelope_digest": "2bd85bc1870c77688a7806901ec43a9aee15615aaf2b31dd76aefcc3e4d75344",
+  "signature": "d58e9506805a64341201b1d038cdaf03fce90bea7d251d66b6ecdd4b8b4cf7bbd42b79aebd2b6530690576d0d316e218e7e6df9edd43d4e4f0fdbaab29635609"
 }

@@ -45,6 +45,14 @@ async function main(): Promise<void> {
   const fixturePath = join(ROOT, 'spec', 'conformance', 'v8-matched-trials-20.json');
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as V8MatchedTrialsFixture;
   const report = evaluateV8MatchedTrialsSuite(fixture);
+  assert.deepEqual(report.trials, fixture.trials);
+  for (const side of [report.overall.v700Baseline, report.overall.v800Candidate]) {
+    assert.equal(side.acceptedWithinLimitsWithoutReconstruction, 0);
+    assert.equal(side.acceptedWithinLimitsWithoutReconstructionRate, 0);
+  }
+  assert.throws(() => evaluateV8MatchedTrialsSuite(Object.assign(structuredClone(fixture), {
+    trials: [], toJSON: () => fixture,
+  })), MatchedTrialsError);
 
   assert.equal(report.totalMatchedTrials, 20);
   assert.equal(report.cohorts.length, 4);

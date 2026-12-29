@@ -22,12 +22,12 @@ export const V8_MATCHED_TRIALS_SCHEMA_VERSION = 'agent-os/v8-matched-trials/v1' 
 export const PINNED_V8_MATCHED_TRIALS_SHA256 =
   'ca8f9c645c44b2fa38d22ddd822962522825a35d95313c1f890212f232911445' as const;
 
-export const CANONICAL_TRIAL_COHORTS = [
+export const CANONICAL_TRIAL_COHORTS = Object.freeze([
   'code_local_zero_usd',
   'code_metered',
   'document_local_zero_usd',
   'document_metered',
-] as const;
+] as const);
 
 export type MatchedTrialCohort = (typeof CANONICAL_TRIAL_COHORTS)[number];
 export type MatchedTrialOutcome = 'accepted' | 'failed' | 'paused' | 'withdrawn' | 'expired' | 'unknown';
@@ -76,6 +76,8 @@ export interface OutcomeCounts {
 
 export interface SideSummary {
   totalJobs: number;
+  acceptedWithinLimitsWithoutReconstruction: number;
+  acceptedWithinLimitsWithoutReconstructionRate: number;
   outcomes: OutcomeCounts;
   acceptanceRate: number;
   totalIncurredCostUsd: number;
@@ -103,6 +105,8 @@ export interface V8MatchedTrialsReport {
   noLiveProviderOrOwnerHardwareSubstitution: true;
   noFinalTestSetTuning: true;
   totalMatchedTrials: number;
+  trials: MatchedTrialEntry[];
+  metricBasis: 'fixture_outcome_and_limits_only';
   overall: {
     v700Baseline: SideSummary;
     v800Candidate: SideSummary;
@@ -170,7 +174,13 @@ function validateMetrics(m: MatchedTrialRunMetrics, label: string): void {
   }
 }
 
-function summarizeRuns(runs: readonly MatchedTrialRunMetrics[]): SideSummary {
+function summarizeRuns(entries: readonly MatchedTrialEntry[], side: 'v700Baseline' | 'v800Candidate'): SideSummary {
+  const runs = entries.map(t => t[side]);
+  const primary = entries.filter(t => {
+    const r = t[side];
+    return r.outcome === 'accepted' && r.elapsedSec <= t.timeLimitSec &&
+      r.incurredCostUsd <= t.costLimitUsd && r.contextReconstructionSec === 0;
+  }).length;
   const outcomes: OutcomeCounts = {
     accepted: 0,
     failed: 0,
@@ -196,6 +206,8 @@ function summarizeRuns(runs: readonly MatchedTrialRunMetrics[]): SideSummary {
 
   return {
     totalJobs,
+    acceptedWithinLimitsWithoutReconstruction: primary,
+    acceptedWithinLimitsWithoutReconstructionRate: totalJobs ? round4(primary / totalJobs) : 0,
     outcomes,
     acceptanceRate: totalJobs > 0 ? round4(acceptedCount / totalJobs) : 0,
     totalIncurredCostUsd: round4(totalIncurredCostUsd),
@@ -214,7 +226,12 @@ function summarizeRuns(runs: readonly MatchedTrialRunMetrics[]): SideSummary {
  * Enforces anti-tampering hash pinning, 4-cohort separation, visible non-accepted outcomes,
  * halved unplanned rescue median, and preserved required human governance decisions.
  */
-export function evaluateV8MatchedTrialsSuite(fixture: V8MatchedTrialsFixture): V8MatchedTrialsReport {
+export function evaluateV8MatchedTrialsSuite(input: V8MatchedTrialsFixture): V8MatchedTrialsReport {
+  // Hash and evaluate one snapshot. Getters and custom serialization cannot
+  // substitute different results after the pin has been checked.
+  let fixture: V8MatchedTrialsFixture;
+  try { fixture = structuredClone(input); }
+  catch { throw new MatchedTrialsError('INVALID_TRIAL_FIXTURE', 'Expected a plain JSON fixture.'); }
   if (
     !fixture ||
     fixture.schemaVersion !== V8_MATCHED_TRIALS_SCHEMA_VERSION ||
@@ -258,10 +275,15 @@ export function evaluateV8MatchedTrialsSuite(fixture: V8MatchedTrialsFixture): V
     if (trial.cohort.endsWith('_zero_usd') && (trial.v700Baseline.incurredCostUsd !== 0 || trial.v800Candidate.incurredCostUsd !== 0)) {
       throw new MatchedTrialsError('INVALID_TRIAL_FIXTURE', `Local $0 cohort trial "${trial.trialId}" must report $0 incurred cost.`);
     }
-    if (trial.v800Candidate.outcome === 'accepted' && trial.v800Candidate.requiredHumanGovernanceDecisions < 1) {
+    if (!Number.isSafeInteger(trial.timeLimitSec) || trial.timeLimitSec <= 0 ||
+        !Number.isFinite(trial.costLimitUsd) || trial.costLimitUsd < 0) {
+      throw new MatchedTrialsError('INVALID_TRIAL_FIXTURE', 'Each trial requires agreed time and cost limits.');
+    }
+    if (trial.v800Candidate.outcome === 'accepted' && trial.v800Candidate.requiredHumanGovernanceDecisions <
+        Math.max(2, trial.v700Baseline.requiredHumanGovernanceDecisions)) {
       throw new MatchedTrialsError(
         'GOVERNANCE_DECISIONS_HIDDEN',
-        `Accepted trial "${trial.trialId}" must preserve >= 1 required human governance decision.`,
+        `Accepted trial "${trial.trialId}" lost a required governance decision.`,
       );
     }
     byCohort.get(trial.cohort)!.push(trial);
@@ -273,15 +295,15 @@ export function evaluateV8MatchedTrialsSuite(fixture: V8MatchedTrialsFixture): V
     }
   }
 
-  const overallV700 = summarizeRuns(snapshot.map((t) => t.v700Baseline));
-  const overallV800 = summarizeRuns(snapshot.map((t) => t.v800Candidate));
+  const overallV700 = summarizeRuns(snapshot, 'v700Baseline');
+  const overallV800 = summarizeRuns(snapshot, 'v800Candidate');
   const cohorts: CohortComparisonSummary[] = CANONICAL_TRIAL_COHORTS.map((cohort) => {
     const entries = byCohort.get(cohort)!;
     return {
       cohort,
       trialCount: entries.length,
-      v700Baseline: summarizeRuns(entries.map((t) => t.v700Baseline)),
-      v800Candidate: summarizeRuns(entries.map((t) => t.v800Candidate)),
+      v700Baseline: summarizeRuns(entries, 'v700Baseline'),
+      v800Candidate: summarizeRuns(entries, 'v800Candidate'),
     };
   });
 
@@ -308,7 +330,7 @@ export function evaluateV8MatchedTrialsSuite(fixture: V8MatchedTrialsFixture): V
     overallV700.medianRequiredGovernanceDecisionsAccepted !== null &&
     overallV800.medianRequiredGovernanceDecisionsAccepted !== null &&
     overallV800.minRequiredGovernanceDecisionsAccepted !== null &&
-    overallV800.minRequiredGovernanceDecisionsAccepted >= 1 &&
+    overallV800.minRequiredGovernanceDecisionsAccepted >= 2 &&
     overallV800.medianRequiredGovernanceDecisionsAccepted >= overallV700.medianRequiredGovernanceDecisionsAccepted;
   const acceptanceRateImprovedOrEqual = overallV800.acceptanceRate >= overallV700.acceptanceRate;
 
@@ -327,6 +349,8 @@ export function evaluateV8MatchedTrialsSuite(fixture: V8MatchedTrialsFixture): V
     noLiveProviderOrOwnerHardwareSubstitution: true,
     noFinalTestSetTuning: true,
     totalMatchedTrials: snapshot.length,
+    trials: snapshot,
+    metricBasis: 'fixture_outcome_and_limits_only',
     overall: {
       v700Baseline: overallV700,
       v800Candidate: overallV800,

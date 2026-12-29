@@ -2,81 +2,78 @@
   "envelope_schema": "agent-os/delivery-record-envelope/v1",
   "record": {
     "schema_version": "1.0",
-    "delivery_record_id": "deliv-v8-proof-pack-software-dogfood-01",
+    "delivery_record_id": "deliv-dop_0d127f0f-3fa",
     "created_at": "2026-12-29T09:00:00.000Z",
     "agreement": {
-      "project_id": "proj-aos-dogfood-v8",
-      "task_id": "task-fix-quota-unavailable-label",
-      "operation_id": "op-v8-proof-soft-01",
-      "assignment_revision": 2,
-      "input_digest": "73463334381f89aad0f8f7191420922ca4e18af4c80664dd3ec617dd5ecd9909",
+      "project_id": "proj_8f49bce0dba64634",
+      "task_id": "dtask_8bda34a4-764",
+      "operation_id": "dop_0d127f0f-3fa",
+      "assignment_revision": 3,
+      "input_digest": "c1456b14ec5ff4331a4b9cbb0ddb345b68ba1782dd5b1a611a068bc455619596",
       "acceptance_checks": [
-        "unit-quota-format-test",
-        "separate-reviewer-signoff"
+        "quota-label",
+        "reviewed-selection"
       ],
       "allowed_scope": [
         "isolated_worktree_edit",
-        "aos_verified_test",
-        "draft_pr_only"
+        "draft_pr_intent_only"
       ],
-      "owner_id": "owner-example",
+      "owner_id": "fixture-owner",
       "budget_ceiling_usd": 0,
       "expires_at": null
     },
     "actors": {
-      "attempt_id": "att-v8-soft-handoff-w2",
+      "attempt_id": "datt_1b6809d0",
       "worker": {
-        "account_id": "acct-worker-2",
-        "agent_id": "agent-backend-architect",
-        "model_id": "local/qwen3-coder-32b",
-        "display_name": "Backend Architect (Handoff Worker 2)",
-        "runtime_profile": "local-ollama"
+        "account_id": "fixture-editor",
+        "agent_id": "fixture-editor",
+        "model_id": "node-fixture",
+        "display_name": "Local deterministic editor"
       },
       "reviewer": {
-        "account_id": "acct-reviewer-independent",
-        "agent_id": "agent-code-reviewer",
-        "model_id": "claude-sonnet-4-6",
-        "display_name": "Independent Reviewer",
-        "runtime_profile": "claude-cli"
+        "account_id": "fixture-checker",
+        "agent_id": "fixture-checker",
+        "model_id": "node-fixture",
+        "display_name": "Separate deterministic checker"
       },
       "execution_location": "desktop_local",
       "decision_receipt_digests": [
-        "3bd8184580508fa97fb15b3225e079962832f03203e3afc30f8e388040b3f18d"
+        "0bd97256e907381d40c1663ce26695374acc107578646df6e6813c5134b62d11"
       ]
     },
     "changes": {
-      "base_sha": "76442abf06d1d5fa0fa04aed8588257f48112a2b",
-      "pr_head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-      "tested_tree_sha256": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
-      "reviewed_selection_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
+      "base_sha": "6b3671eaeaacc22efc863b907d3988d8ff65f029",
+      "pr_head_sha": null,
+      "tested_tree_sha256": "03fea7958bd35d1861706401981d25348b005ae3772ce628aaf57d9cbc417aa2",
+      "reviewed_selection_digest": "03fea7958bd35d1861706401981d25348b005ae3772ce628aaf57d9cbc417aa2",
       "selected_files": [
         "quota-format.mjs"
       ],
-      "pr_number": 899,
-      "pr_url": "https://github.com/ronnikc/agent-os-protocol/pull/899",
-      "pr_draft": true,
+      "pr_number": null,
+      "pr_url": null,
+      "pr_draft": false,
       "merged_sha": null
     },
     "checks": [
       {
-        "check_id": "unit-quota-format-test",
-        "name": "Independent AOS Unit Test (quota-format.test.mjs)",
+        "check_id": "quota-label",
+        "name": "Missing and numeric quotas",
         "provenance": "aos_verified",
-        "runner_id": "aos-local-sandbox-runner",
-        "attempt_id": "att-v8-soft-handoff-w2",
+        "runner_id": "aos-local-verifier",
+        "attempt_id": "datt_1b6809d0",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "afa0773137412556d7b03c644ad37698c34a1bc4f23494aee89856d439f9db9b"
+        "evidence_digest": "a099473c2ce1ba939e115ad79410b308c044b4ae9cb081c86283f65357b94c30"
       },
       {
-        "check_id": "separate-reviewer-signoff",
-        "name": "Independent Maker/Checker Diff Review",
+        "check_id": "reviewed-selection",
+        "name": "Exact selection retest",
         "provenance": "aos_verified",
-        "runner_id": "aos-review-gate",
-        "attempt_id": "att-v8-soft-handoff-w2",
+        "runner_id": "aos-local-verifier",
+        "attempt_id": "datt_1b6809d0",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a"
+        "evidence_digest": "03fea7958bd35d1861706401981d25348b005ae3772ce628aaf57d9cbc417aa2"
       }
     ],
     "cost_breakdown": {
@@ -89,40 +86,39 @@
           "category": "compute",
           "amount_usd": 0,
           "freshness": "reported",
-          "unit_label": "local_zero_usd (Browse only · $0)"
+          "unit_label": "local fixture"
         }
       ]
     },
     "open_items": [
       {
         "kind": "merge_authority",
-        "summary": "Draft PR ready; merging requires separate human approval (readiness != merge authority).",
+        "summary": "Local fixture stopped at draft intent. No remote PR, deployment or live model.",
         "required_authority": "human_repo_maintainer"
       }
     ],
     "linked_audit_bundle_sha256": null,
     "linked_attestation_digest": null,
-    "record_sha256": "772c33bdc2ce686a11eb7fa373cbabb6225c72fc531564d2d251dff53b4d1b2f"
+    "record_sha256": "a8f8231d2bedabbce2466227de90326dcd2b81517bea3f2d6e9fda058ac13ac5"
   },
   "redaction_manifest": null,
   "reproduction_spec": {
-    "input_digest": "73463334381f89aad0f8f7191420922ca4e18af4c80664dd3ec617dd5ecd9909",
+    "input_digest": "c1456b14ec5ff4331a4b9cbb0ddb345b68ba1782dd5b1a611a068bc455619596",
     "artifact_digests": {
-      "tested_tree_sha256": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
-      "reviewed_selection_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
-      "pr_head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+      "tested_tree_sha256": "03fea7958bd35d1861706401981d25348b005ae3772ce628aaf57d9cbc417aa2",
+      "reviewed_selection_digest": "03fea7958bd35d1861706401981d25348b005ae3772ce628aaf57d9cbc417aa2"
     },
     "reproducible_checks": [
-      "unit-quota-format-test",
-      "separate-reviewer-signoff"
+      "quota-label",
+      "reviewed-selection"
     ],
-    "instructions": "Run `npm run verify-phase55-noncode-and-dogfood` on a clean checkout to reproduce Track A offline."
+    "instructions": "Run npm run verify-phase55-noncode-and-dogfood to replay the local checks. Run IDs and signing keys are fresh."
   },
   "signer": {
     "scheme": "ed25519",
-    "id": "example-proof-pack-v2-witness-ed25519",
-    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMjLBeVYFqPIhwci6wUjwQ13SQMhlybhCiljF+A1gRGs=\n-----END PUBLIC KEY-----"
+    "id": "phase55-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnOdyaeqxDSsnqwNxJj8kb1DlvcyeLQuLq6unmzB7Xjk=\n-----END PUBLIC KEY-----"
   },
-  "envelope_digest": "4d1e9954fdca1fbd7d5f3b1dabbdb258f55333dbffc6b2b3fff9741c220aef75",
-  "signature": "d58c6f096c542ae9850cd139ebdfc3949a72b60f153ff00cb97a9a22acc33d0d34507b1761044754c5f19f424b927a05566326d926e92c0456c9da826fc57c05"
+  "envelope_digest": "5ef50e3623062875c2c19f3d5567c06914c8603cee8fbc04373fc844411a1c3f",
+  "signature": "f638fc1eb25726b207e54cd0e74a0be39223e934ed4d9291e994ca2c244c2980058dcb089ea32fb0e5209fb08e6fa828a390a29d27c2b318f7514a52ceb5e300"
 }

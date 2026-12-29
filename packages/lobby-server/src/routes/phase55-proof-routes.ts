@@ -14,16 +14,12 @@
  */
 
 import type { IncomingMessage } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import {
-  buildSupplierComparisonPublicTemplate,
+  getV8ProofCatalog,
   evaluateThreeSupplierComparison,
-  evaluateV8MatchedTrialsSuite,
   SupplierComparisonError,
   type ApprovedSupplierSourceInput,
   type LobbySession,
-  type V8MatchedTrialsFixture,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { resolveLiveLobbyActor } from './project-scope.js';
@@ -41,16 +37,6 @@ export interface HostedPhase55RouteContext {
   json: (data: unknown, status?: number) => void;
 }
 
-const REPO_ROOT = resolve(process.cwd());
-const PROOF_PACK_V2_FILES = [
-  'v8-proof-pack-witness-key.pub.pem',
-  'v8-software-delivery-record-v1.json',
-  'v8-supplier-comparison-delivery-record-v1.json',
-  'v8-supplier-redacted-delivery-record-v1.json',
-  'v8-supplier-comparison-template-v1.json',
-  'v8-matched-trials-report-v1.json',
-] as const;
-
 export async function handleHostedPhase55ProofRoutes(
   ctx: HostedPhase55RouteContext,
 ): Promise<boolean> {
@@ -58,8 +44,14 @@ export async function handleHostedPhase55ProofRoutes(
   const evalMatch = ctx.path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/supplier-comparison\/evaluate$/);
   if (!proofMatch && !evalMatch) return false;
 
-  const lobbyId = decodeURIComponent((proofMatch ?? evalMatch)![1]!);
-  const lobby = ctx.scopedLobby?.lobby_id === lobbyId ? ctx.scopedLobby : await ctx.store.getLobby(lobbyId);
+  let lobbyId: string;
+  try { lobbyId = decodeURIComponent((proofMatch ?? evalMatch)![1]!); }
+  catch { ctx.json({ ok: false, code: 'INVALID_LOBBY_ID' }, 400); return true; }
+  if (!lobbyId || /[\\/\p{Cc}]/u.test(lobbyId) || (ctx.scopedLobby && ctx.scopedLobby.lobby_id !== lobbyId)) {
+    ctx.json({ ok: false, code: 'INVALID_LOBBY_ID' }, 400);
+    return true;
+  }
+  const lobby = await ctx.store.getLobby(lobbyId);
   if (!lobby) {
     ctx.json({ ok: false, code: 'LOBBY_NOT_FOUND', error: `Lobby "${lobbyId}" not found.` }, 404);
     return true;
@@ -92,24 +84,7 @@ export async function handleHostedPhase55ProofRoutes(
         return true;
       }
     }
-    const trialsPath = join(REPO_ROOT, 'spec', 'conformance', 'v8-matched-trials-20.json');
-    const fixture = JSON.parse(readFileSync(trialsPath, 'utf8')) as V8MatchedTrialsFixture;
-    const matchedTrials = evaluateV8MatchedTrialsSuite(fixture);
-    const publicTemplate = buildSupplierComparisonPublicTemplate({ revision: '8.0.0' });
-    const proofDir = join(REPO_ROOT, 'apps', 'website', 'proof-pack');
-    ctx.json({
-      ok: true,
-      schemaVersion: 'agent-os/proof-pack-v2/v1',
-      lobbyId,
-      visibility: lobby.visibility,
-      matchedTrials,
-      publicTemplate,
-      witnessFiles: PROOF_PACK_V2_FILES.map((name) => ({
-        name,
-        href: `/proof-pack/${name}`,
-        present: existsSync(join(proofDir, name)),
-      })),
-    });
+    ctx.json({ ok: true, lobbyId, visibility: lobby.visibility, ...getV8ProofCatalog() });
     return true;
   }
 
@@ -124,8 +99,20 @@ export async function handleHostedPhase55ProofRoutes(
     }
     try {
       const body = await ctx.readBody(ctx.req, 262_144);
-      const projectId = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : `lobby:${lobbyId}`;
-      const taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : 'task-hosted-supplier-comparison';
+      // Authorization may have changed while an upload was in flight.
+      const live = await ctx.store.getLobby(lobbyId);
+      const current = live && await resolveLiveLobbyActor({ ...ctx, scopedLobby: live }, live);
+      const member = await ctx.store.getMember(lobbyId, actor.identity);
+      if (!live || live.status !== 'active' || !current || current.identity !== actor.identity ||
+          !current.isMember || (member && (member.status !== 'active' ||
+          (member.expires_at && !(Date.parse(member.expires_at) > Date.now())) ||
+          !['owner','admin','operator','approver','boss','contributor','agent'].includes(member.role))) ||
+          (!member && !current.isManager) || body.projectId !== undefined || body.taskId !== undefined || body.ownerId !== undefined) {
+        ctx.json({ ok: false, code: 'FORBIDDEN', error: 'Active membership and server-assigned lobby scope required.' }, 403);
+        return true;
+      }
+      const projectId = `lobby:${lobbyId}`;
+      const taskId = 'task-hosted-supplier-comparison';
       const rawSources = Array.isArray(body.sources) ? (body.sources as ApprovedSupplierSourceInput[]) : [];
       const boundSources: ApprovedSupplierSourceInput[] = rawSources.map((s) => ({
         ...s,
@@ -150,7 +137,7 @@ export async function handleHostedPhase55ProofRoutes(
         ctx.json({ ok: false, code: err.code, error: err.message }, err.httpStatus);
       } else {
         ctx.json(
-          { ok: false, code: 'INVALID_SUPPLIER_SOURCE', error: err instanceof Error ? err.message : String(err) },
+          { ok: false, code: 'INVALID_SUPPLIER_SOURCE', error: 'Invalid supplier comparison input.' },
           400,
         );
       }

@@ -106,4 +106,5 @@ export * from './inline-image-markup.js';
 export * from './interactive-speed-budget.js';
 export * from './supplier-comparison-proof.js';
 export * from './v8-matched-trials.js';
+export * from './v8-proof-catalog.js';
 export * from './v8-upgrade-reconciliation.js';

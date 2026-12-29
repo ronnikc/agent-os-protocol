@@ -9,6 +9,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash, createPublicKey } from 'node:crypto';
+import { issueSessionToken } from '../../packages/lobby-server/dist/auth/identityProof.js';
+import { getV8ProofCatalog, evaluateV8MatchedTrialsSuite, V8_SAMPLE_SPKI_SHA256 } from '../../packages/protocol-core/src/index.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -199,6 +202,18 @@ async function main(): Promise<void> {
     assert.ok(existsSync(p), `Missing Proof Pack v2 artifact: ${p}`);
   }
   const keyPem = readFileSync(keyPath, 'utf8');
+  const catalog = getV8ProofCatalog();
+  assert.equal(catalog.witnessFiles.length, 6);
+  for (const sample of catalog.witnessFiles) assert.ok(sample.present, 'Missing or modified ' + sample.name);
+  const spki = createPublicKey(keyPem).export({ type: 'spki', format: 'der' });
+  assert.equal(createHash('sha256').update(spki).digest('hex'), V8_SAMPLE_SPKI_SHA256);
+  assert.deepEqual(JSON.parse(readFileSync(tplPath, 'utf8')), catalog.publicTemplate);
+  const fixture = JSON.parse(readFileSync(join(ROOT, 'spec', 'conformance', 'v8-matched-trials-20.json'), 'utf8'));
+  assert.deepEqual(JSON.parse(readFileSync(trialsPath, 'utf8')), evaluateV8MatchedTrialsSuite(fixture));
+  assert.deepEqual(catalog.matchedTrials, evaluateV8MatchedTrialsSuite(fixture));
+  assert.equal(JSON.parse(readFileSync(softPath, 'utf8')).record.changes.pr_url, null);
+  assert.deepEqual(JSON.parse(readFileSync(redPath, 'utf8')).record.changes.selected_files, []);
+
   assert.ok(keyPem.includes('BEGIN PUBLIC KEY') && !keyPem.includes('PRIVATE KEY'), 'Witness key file must be SPKI public key only');
 
   for (const [label, filePath, expectedExitZero, expectedCoverage] of [
@@ -383,10 +398,37 @@ async function main(): Promise<void> {
 
     // Desktop Three-Supplier evaluation: valid + fail-closed unapproved (403)
     const sampleSources = [
-      { supplierId: 'sup-a', supplierName: 'A', documentFilename: 'a.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 10, quantity: 10, shippingUsd: 5, leadTimeDays: 5, warrantyMonths: 12, rawDocumentText: 'Quote A' },
-      { supplierId: 'sup-b', supplierName: 'B', documentFilename: 'b.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 9, quantity: 10, shippingUsd: 5, leadTimeDays: 7, warrantyMonths: 12, rawDocumentText: 'Quote B' },
-      { supplierId: 'sup-c', supplierName: 'C', documentFilename: 'c.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 11, quantity: 10, shippingUsd: 2, leadTimeDays: 3, warrantyMonths: 24, rawDocumentText: 'Quote C' },
+      { supplierId: 'sup-a', supplierName: 'A', documentFilename: 'a.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 10, quantity: 10, shippingUsd: 5, leadTimeDays: 5, warrantyMonths: 12, rawDocumentText: 'A Quote r1: 10 units @ $10 + $5 shipping, 5 days, 12m warranty.' },
+      { supplierId: 'sup-b', supplierName: 'B', documentFilename: 'b.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 9, quantity: 10, shippingUsd: 5, leadTimeDays: 7, warrantyMonths: 12, rawDocumentText: 'B Quote r1: 10 units @ $9 + $5 shipping, 7 days, 12m warranty.' },
+      { supplierId: 'sup-c', supplierName: 'C', documentFilename: 'c.txt', documentRevision: 'r1', approved: true, approvedBy: 'ignored', unitPriceUsd: 11, quantity: 10, shippingUsd: 2, leadTimeDays: 3, warrantyMonths: 24, rawDocumentText: 'C Quote r1: 10 units @ $11 + $2 shipping, 3 days, 24m warranty.' },
     ];
+    const hostedEndpoint = lobbyBase + '/api/v1/agent-lobby/lobbies/' + encodeURIComponent(pubId) + '/supplier-comparison/evaluate';
+    const identity = 'phase55-member';
+    const memberId = 'phase55-member-id';
+    await store.addMember({ id: memberId, lobby_id: pubId, role: 'operator', status: 'active', identity_ref: identity });
+    const auth = { Authorization: 'Bearer ' + issueSessionToken(identity, pubId), 'Content-Type': 'application/json' };
+    const hostedCompare = (fields = {}) => fetch(hostedEndpoint, {
+      method: 'POST', headers: auth, body: JSON.stringify({ sources: sampleSources, ...fields }),
+    });
+    const allowed = await hostedCompare();
+    assert.equal(allowed.status, 200);
+    const result = (await allowed.json() as any).comparison;
+    assert.equal(result.projectId, 'lobby:' + pubId);
+    assert.equal(result.ownerId, identity);
+    assert.ok(result.sources.every((s: any) => s.approvedBy === identity && !('rawDocumentText' in s)));
+    assert.equal((await hostedCompare({ projectId: 'foreign-project' })).status, 403);
+    for (const role of ['observer', 'viewer'] as const) {
+      await store.updateMember(pubId, memberId, { role });
+      assert.equal((await hostedCompare()).status, 403);
+    }
+    await store.updateMember(pubId, memberId, { role: 'operator', expires_at: '2024-01-01T00:00:00.000Z' });
+    assert.equal((await hostedCompare()).status, 403);
+    await store.updateMember(pubId, memberId, { status: 'revoked', expires_at: undefined });
+    assert.equal((await hostedCompare()).status, 403);
+    const scopeViolation = await fetch(baseUrl + '/api/workbench/phase55/supplier-comparison/evaluate', {
+      method: 'POST', headers: opHeaders, body: JSON.stringify({ sources: sampleSources, taskId: 'foreign-task' }),
+    });
+    assert.equal(scopeViolation.status, 403);
     const evalOk = await fetch(`${baseUrl}/api/workbench/phase55/supplier-comparison/evaluate`, {
       method: 'POST',
       headers: opHeaders,
@@ -438,7 +480,7 @@ async function main(): Promise<void> {
       );
       assert.equal(verifyOverflow, 0, `${vp.name} /verify/ overflow=${verifyOverflow}px`);
 
-      if (vp.name === 'desktop-1440') {
+      {
         const softEnv = JSON.parse(readFileSync(softPath, 'utf8'));
         const supEnv = JSON.parse(readFileSync(supPath, 'utf8'));
         const redEnv = JSON.parse(readFileSync(redPath, 'utf8'));

@@ -9,7 +9,7 @@
       "task_id": "task-v8-three-supplier-proof",
       "operation_id": "op-v8-supplier-01",
       "assignment_revision": 2,
-      "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+      "input_digest": "c1d0b355f085ce340d1d3b58e5f4472b18dd0b30dbcebbfa60b4e3df5170b420",
       "acceptance_checks": [
         "source-linked:supplier-alpha",
         "source-linked:supplier-beta",
@@ -30,26 +30,24 @@
       "worker": {
         "account_id": "acct-analyst-worker",
         "agent_id": "agent-procurement-analyst",
-        "model_id": "local/llama-3.3-70b",
+        "model_id": "deterministic-local-comparator",
         "display_name": "Procurement Analyst",
-        "runtime_profile": "local-ollama"
+        "runtime_profile": "local-fixture"
       },
       "reviewer": {
         "account_id": "acct-procurement-reviewer",
         "agent_id": "agent-compliance-reviewer",
-        "model_id": "claude-sonnet-4-6",
+        "model_id": "scripted-review-fixture",
         "display_name": "Independent Procurement Reviewer"
       },
       "execution_location": "desktop_local",
-      "decision_receipt_digests": [
-        "d0e3d52033e1746d315083399e129054a0e6acff10aa72b1a70550d5b69748c8"
-      ]
+      "decision_receipt_digests": []
     },
     "changes": {
-      "base_sha": "doc-input-984dccb4bb3d2bb9",
+      "base_sha": "doc-input-c1d0b355f085ce34",
       "pr_head_sha": null,
-      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "tested_tree_sha256": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "reviewed_selection_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
       "selected_files": [
         "sample-quote-alpha-r1.txt",
         "sample-quote-beta-r2.txt",
@@ -69,7 +67,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "91955701def4df23544ccfc550ac014c7798b4dca4c09638dbcfe1abeaaed34e"
+        "evidence_digest": "72f341a640f64cc9b8ce232e775a35a2faf5c6cf6afb10e84b8e28103a0c38df"
       },
       {
         "check_id": "source-linked:supplier-beta",
@@ -79,7 +77,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "8245fc99c9e66be2677ebf232b4f616a8681383e7839efcaaa8fc715c350d26a"
+        "evidence_digest": "e9e7d9c49c8e1ab941a2f59d7ca4530a3e362f553cbeceeee198153a1cf07ffc"
       },
       {
         "check_id": "source-linked:supplier-gamma",
@@ -89,7 +87,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "47bb65734a1935d04045f45b94e8d190ab6f4244b75de294889de2c5e3696905"
+        "evidence_digest": "0623a3c082f908bb96ad1e92e0f07d800fc5e1e9196301f9abbcf7313246557f"
       },
       {
         "check_id": "supplier-comparison-claims-verified",
@@ -99,7 +97,7 @@
         "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
         "observed_at": "2026-12-29T09:00:00.000Z",
         "verdict": "passed",
-        "evidence_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3"
+        "evidence_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221"
       }
     ],
     "cost_breakdown": {
@@ -125,18 +123,18 @@
     ],
     "linked_audit_bundle_sha256": null,
     "linked_attestation_digest": null,
-    "record_sha256": "264da305354fa36876ce1f8cb638d5a9971de9620beea3b96aaa5d81262c1bc6"
+    "record_sha256": "0889e5bd2e4b745b109b96e24d4b5fa23b68df5e5a33ed42a6f2c9893a6a8404"
   },
   "redaction_manifest": null,
   "reproduction_spec": {
-    "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+    "input_digest": "c1d0b355f085ce340d1d3b58e5f4472b18dd0b30dbcebbfa60b4e3df5170b420",
     "artifact_digests": {
-      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "deliverable_markdown": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
-      "source:supplier-alpha": "91955701def4df23544ccfc550ac014c7798b4dca4c09638dbcfe1abeaaed34e",
-      "source:supplier-beta": "8245fc99c9e66be2677ebf232b4f616a8681383e7839efcaaa8fc715c350d26a",
-      "source:supplier-gamma": "47bb65734a1935d04045f45b94e8d190ab6f4244b75de294889de2c5e3696905"
+      "tested_tree_sha256": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "reviewed_selection_digest": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "deliverable_markdown": "2da86ab17e4098a1df7f2a63518c7da9df86771a4374ef3cb023660f443f2221",
+      "source:supplier-alpha": "72f341a640f64cc9b8ce232e775a35a2faf5c6cf6afb10e84b8e28103a0c38df",
+      "source:supplier-beta": "e9e7d9c49c8e1ab941a2f59d7ca4530a3e362f553cbeceeee198153a1cf07ffc",
+      "source:supplier-gamma": "0623a3c082f908bb96ad1e92e0f07d800fc5e1e9196301f9abbcf7313246557f"
     },
     "reproducible_checks": [
       "source-linked:supplier-alpha",
@@ -148,9 +146,9 @@
   },
   "signer": {
     "scheme": "ed25519",
-    "id": "example-proof-pack-v2-witness-ed25519",
-    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMjLBeVYFqPIhwci6wUjwQ13SQMhlybhCiljF+A1gRGs=\n-----END PUBLIC KEY-----"
+    "id": "phase55-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnOdyaeqxDSsnqwNxJj8kb1DlvcyeLQuLq6unmzB7Xjk=\n-----END PUBLIC KEY-----"
   },
-  "envelope_digest": "e28d7c7be3a36dd3c4c3f6fca6950108912e2f022c6a162cb5669d6a31341ba6",
-  "signature": "cdfdd5894b8202fd90b96926f28aedc1e05de2e5e4bf49540837d747e6b835a509ff3ec192b2e04d52b1593f70346fe610c5346c04d2dd31813dbe94240aae07"
+  "envelope_digest": "5ec7c1460415d7b8b50b369bf5a7f4a55ecdfa394b3ea161641282b9b1d6d227",
+  "signature": "f3589a74b30443a135e3b5939565d4811b894a6507ec31f4ee57fff8b0f6252d3583fc6fa79e484ca8f38dfb043a117854fd89d49965de086e162eddc6c3700b"
 }
