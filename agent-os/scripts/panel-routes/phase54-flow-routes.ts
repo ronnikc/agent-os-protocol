@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  InlineMarkupError,
+  sanitizeInlineCallout, InlineMarkupError,
   MultiMachineCoordinatorQueue, PairedExecutionNodeRegistry, pairedNodeSha256Hex as hash,
   type DesktopProjectStore, type PublicQueueItem, type CoordinatorMachineNode,
   MultiMachineQueueError,
@@ -322,6 +322,10 @@ export async function handleDesktopPhase54FlowRoutes(
 
     if (path === '/api/workbench/phase54/markup/validate' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, any>;
+      if (typeof body.callout === 'string') {
+        sendJson(res, { ok: true, text: sanitizeInlineCallout(body.callout) }, 200, req);
+        return true;
+      }
       const validated = validateInlineImageMarkup({
         threadId: String(body.threadId || ''),
         sourceArtifactId: String(body.sourceArtifactId || ''),

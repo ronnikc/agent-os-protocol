@@ -41,7 +41,7 @@ import {
 import { ACTIVE_WORKSPACE_ID, PERMISSION_MODES, threadOptionLabel } from '../workbench-state';
 import { PtyAndCompanionPane } from '../components/PtyAndCompanionPane';
 import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
-import { InlineImageMarkupModal } from '../components/InlineImageMarkupModal';
+import { InlineImageMarkupModal, type MarkedScreenshot } from '../components/InlineImageMarkupModal';
 import { QuickDictateWidget } from '../components/QuickDictateWidget';
 
 interface ThreadTurn {
@@ -49,6 +49,8 @@ interface ThreadTurn {
   threadId: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  inlineMarkup?: MarkedScreenshot;
+  inputSource?: 'voice';
   provider?: string;
   model?: string;
   createdAt: string;
@@ -61,6 +63,7 @@ export interface ThreadWorkspaceViewProps {
   threadsHasMore?: boolean;
   loadingMoreThreads?: boolean;
   onLoadMoreThreads?: () => Promise<void>;
+  trayDictation?: { visible: boolean } | null;
   activeThreadId: string;
   activeThread: WorkbenchThreadSummary | null;
   creatingThread: boolean;
@@ -97,7 +100,7 @@ export function ThreadWorkspaceView({
   threadsHasMore = false,
   loadingMoreThreads = false,
   onLoadMoreThreads,
-  activeThreadId,
+  activeThreadId, trayDictation,
   activeThread,
   creatingThread,
   newThreadTitle,
@@ -120,8 +123,22 @@ export function ThreadWorkspaceView({
   onNavigateWorkTab,
 }: ThreadWorkspaceViewProps) {
   const [composerOpen, setComposerOpen] = useState(threads.length === 0);
-  const [markupOpen, setMarkupOpen] = useState(false);
+  const [editor, setEditor] = useState<{ threadId: string; source?: string } | null>(null);
+  const [screens, setScreens] = useState<Record<string, MarkedScreenshot | undefined>>({});
+  const screenshot = screens[activeThreadId];
+  const annotate = (source?: string) => {
+    setDetailTab('conversation');
+    setEditor({ threadId: activeThreadId, source });
+  };
+  useEffect(() => { setEditor(null); }, [activeThreadId]);
   const [quickDictateVisible, setQuickDictateVisible] = useState(false);
+  useEffect(() => {
+    if (trayDictation) {
+      setQuickDictateVisible(trayDictation.visible);
+      if (trayDictation.visible) setDetailTab('conversation');
+    }
+  }, [trayDictation]);
+  const [voiceDrafts, setVoiceDrafts] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [detailTab, setDetailTab] = useState<'conversation' | 'terminal' | 'diff'>('conversation');
   const [turns, setTurns] = useState<ThreadTurn[]>([]);
@@ -523,12 +540,14 @@ export function ThreadWorkspaceView({
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: text }),
+          body: JSON.stringify({ prompt: text, inlineMarkup: screenshot, ...(voiceDrafts[activeThreadId] ? { inputSource: 'voice' } : {}) }),
         },
       );
       if (requestId !== turnRequest.current) return;
       if (Array.isArray(res.turns)) setTurns(res.turns);
       setNextBefore(res.nextBefore ?? null);
+      setScreens(prev => ({...prev, [activeThreadId]: undefined}));
+      setVoiceDrafts(prev => ({...prev, [activeThreadId]: false}));
       setPromptInput('');
       onStatus(`Saved note in thread "${activeThread?.title ?? 'Shared workspace'}".`);
     } catch (err) {
@@ -1295,7 +1314,15 @@ export function ThreadWorkspaceView({
                           {new Date(turn.createdAt).toLocaleTimeString()}
                         </span>
                       </div>
+                      {turn.inputSource === 'voice' && <span className="wb-badge">Voice draft · no signing authority</span>}
                       <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{turn.content}</p>
+                      {turn.inlineMarkup?.threadId === activeThreadId && (
+                        <button type="button" className="wb-btn" data-testid="saved-markup" disabled={sendingTurn}
+                          onClick={() => annotate(turn.inlineMarkup?.annotatedPngBase64)}>
+                          <img className="max-h-60 max-w-full" alt="Annotated screenshot" src={'data:image/png;base64,' + turn.inlineMarkup.annotatedPngBase64} />
+                          Annotate this image
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
@@ -1307,11 +1334,12 @@ export function ThreadWorkspaceView({
                 </div>
               ) : (
                 <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
-                  <QuickDictateWidget
-                    visible={quickDictateVisible}
+                  <QuickDictateWidget key={activeThreadId}
+                    visible={quickDictateVisible && !sendingTurn}
                     onHide={() => setQuickDictateVisible(false)}
                     onInsertDraft={(draftText, downgradedWarning) => {
-                      setPromptInput(promptInput.trim() ? `${promptInput.trim()}\n${draftText}` : draftText);
+                      setVoiceDrafts(prev => ({...prev, [activeThreadId]: true}));
+                      setPromptInput(promptInput ? promptInput + '\n' + draftText : draftText);
                       onStatus(downgradedWarning || 'Inserted local dictation draft (VOICE_CANNOT_SIGN).');
                     }}
                     onCancelPreservingDraft={() => {
@@ -1321,17 +1349,20 @@ export function ThreadWorkspaceView({
                   />
                   <InlineImageMarkupModal
                     threadId={activeThreadId}
-                    open={markupOpen}
-                    onCancel={() => {
-                      setMarkupOpen(false);
-                      onStatus('Cancelled inline image markup; existing composer draft preserved.');
-                    }}
-                    onSubmitAnnotated={({ summary, operations }) => {
-                      setMarkupOpen(false);
-                      setPromptInput(promptInput.trim() ? `${promptInput.trim()}\n${summary}` : summary);
-                      onStatus(`Attached annotated screenshot (${operations.length} markup op(s)) directly to composer.`);
+                    open={editor?.threadId === activeThreadId}
+                    source={editor?.source}
+                    onCancel={() => { setEditor(null); onStatus('Cancelled. Draft preserved.'); }}
+                    onSubmitAnnotated={item => {
+                      setEditor(null);
+                      setScreens(prev => ({...prev, [activeThreadId]: item}));
+                      if (!screenshot) setPromptInput((promptInput ? promptInput + '\n' : '') + '[Annotated Screenshot]');
+                      onStatus('PNG attached. Review before saving.');
                     }}
                   />
+                  {screenshot && <div data-testid="markup-preview" className="flex gap-2">
+                    <img className="max-h-36 max-w-full" alt="Pending annotated screenshot" src={'data:image/png;base64,' + screenshot.annotatedPngBase64} />
+                    <button type="button" disabled={sendingTurn} onClick={() => setScreens(prev => ({...prev, [activeThreadId]:undefined}))}>Remove PNG</button>
+                  </div>}
                   <textarea
                     disabled={sendingTurn}
                     value={promptInput}
@@ -1352,7 +1383,7 @@ export function ThreadWorkspaceView({
                       <button
                         type="button"
                         className="wb-btn min-h-[36px]"
-                        onClick={() => setMarkupOpen((v) => !v)}
+                        disabled={sendingTurn} onClick={() => annotate(screenshot?.annotatedPngBase64)}
                         data-testid="thread-open-markup-btn"
                       >
                         Annotate Screenshot
@@ -1408,6 +1439,14 @@ export function ThreadWorkspaceView({
 
           {/* Detail Tab 3: Exact-Tree Diff & Receipt-Gated Publish */}
           {detailTab === 'diff' && (
+            <>
+            <div className="flex flex-wrap gap-2" data-testid="review-markup-actions">
+              <button type="button" className="wb-btn" disabled={sendingTurn} onClick={() => annotate()}>Annotate a review screenshot</button>
+              {turns.filter(t => t.inlineMarkup?.threadId === activeThreadId).map(t =>
+                <button type="button" className="wb-btn" key={t.id} onClick={() => annotate(t.inlineMarkup?.annotatedPngBase64)}>
+                  <img className="max-h-16" src={'data:image/png;base64,'+ t.inlineMarkup?.annotatedPngBase64} alt="Annotate thread image" />
+                </button>)}
+            </div>
             <WorktreeReviewPane
               threadId={activeThreadId}
               thread={activeThread}
@@ -1416,6 +1455,7 @@ export function ThreadWorkspaceView({
               onThreadUpdated={onThreadUpdated}
               onRecoverableCount={onRecoverableCount}
             />
+            </>
           )}
         </section>
       </div>

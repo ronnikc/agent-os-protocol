@@ -94,6 +94,7 @@
       <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
         Mirrors canonical Desktop &amp; Tray spend, provider quota, and reset-window freshness tags (<code>reported</code> / <code>estimated</code> / <code>stale</code> / <code>unavailable</code>).
       </p>
+      <label><input type="checkbox" id="companion-show-quota"> Show usage from my signed-in Hosted Panel for this lobby</label>
       <div class="digest-box" id="companion-quota-summary">Browse only · $0 · Confirmed: unavailable · Reserved: unavailable · Reset window: unavailable</div>
     </section>
 
@@ -138,11 +139,52 @@
         const disconnect = document.getElementById('companion-disconnect');
         const threadGrantEl = document.getElementById('companion-thread-grant-status');
         const quotaEl = document.getElementById('companion-quota-summary');
+        const quotaToggle = document.getElementById('companion-show-quota');
+        const emptyQuota = quotaEl.textContent;
+        let quotaRevision = 0;
+        const forgetQuota = () => { quotaRevision++; quotaEl.textContent = emptyQuota; };
+        const hostedToken = () => {
+          try {
+            const panel = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null');
+            return panel?.lobbyId === lobbyId && typeof panel.token === 'string' ? panel.token : '';
+          } catch { return ''; }
+        };
+        // An approval pairing is never exchanged for a broader membership token.
+        const loadQuota = async () => {
+          const revision = ++quotaRevision;
+          const token = hostedToken();
+          if (closed || !quotaToggle.checked || !token) {
+            forgetQuota();
+            if (!closed && quotaToggle.checked) quotaEl.textContent = 'Sign in to this lobby in the Hosted Panel to view usage.';
+            return;
+          }
+          try {
+            const res = await fetch('/api/v1/agent-lobby/lobbies/' + encodeURIComponent(lobbyId) + '/mobile-quota-summary', {
+              headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000),
+            });
+            if (!res.ok) throw new Error('Quota unavailable');
+            const data = await res.json();
+            if (closed || revision !== quotaRevision || hostedToken() !== token || !quotaToggle.checked) return;
+            if (data.lobbyId !== lobbyId || data.redactedForGuest) return forgetQuota();
+            const sq = data.summary.spend_and_quota;
+            const metric = (m, money = false) => m?.value == null ? 'unavailable' :
+              (money ? '$' + Number(m.value).toFixed(2) : m.value) + ' (' + m.freshness + ' · ' + m.source +
+              (Number.isFinite(m.age_ms) ? ' · ' + Math.round(m.age_ms / 1000) + 's ago' : '') + ')';
+            const rows = sq.provider_quotas.map(p => p.label + ': ' + metric(p.limit_status) +
+              ' · remaining ' + metric(p.remaining) + ' · reset ' + metric(p.reset_at));
+            quotaEl.textContent = [data.summary.safety_controls.wallet_label, 'Confirmed ' + metric(sq.confirmed_spend_usd,true),
+              'Reserved ' + metric(sq.reserved_spend_usd,true), ...(rows.length ? rows : ['Quota and reset unavailable'])].join(' | ');
+          } catch { if (revision === quotaRevision) forgetQuota(); }
+        };
+        quotaToggle.addEventListener('change', loadQuota);
+        window.addEventListener('storage', event => { if (!event.key || event.key === 'agentos.hosted.session') forgetQuota(); });
+        window.addEventListener('pagehide', forgetQuota);
         let closed = false;
         let pollTimer = null;
         let expiryTimer = null;
         const clear = () => {
           closed = true;
+          forgetQuota(); quotaToggle.checked = false; quotaToggle.disabled = true;
           if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; }
           if (expiryTimer !== null) { clearTimeout(expiryTimer); expiryTimer = null; }
           disconnect.disabled = true;
@@ -197,25 +239,12 @@
           statusEl.textContent = 'Paired for inspection. Complete signed decisions in the authorized signing client.' + expiry;
           btnPasskey.dataset.cosignEndpoint = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/cosign';
         }
-        try {
-          const qRes = await fetch('/api/v1/agent-lobby/lobbies/' + encodeURIComponent(lobbyId) + '/mobile-quota-summary');
-          if (!closed && qRes.ok && quotaEl) {
-            const qData = await qRes.json();
-            const sq = qData?.summary?.spend_and_quota;
-            const cVal = sq?.confirmed_spend_usd?.value;
-            const rVal = sq?.reserved_spend_usd?.value;
-            const cTxt = cVal !== null && cVal !== undefined ? '$' + Number(cVal).toFixed(2) + ' (' + sq.confirmed_spend_usd.freshness + ')' : 'unavailable';
-            const rTxt = rVal !== null && rVal !== undefined ? '$' + Number(rVal).toFixed(2) + ' (' + sq.reserved_spend_usd.freshness + ')' : 'unavailable';
-            const p0 = Array.isArray(sq?.provider_quotas) ? sq.provider_quotas[0] : null;
-            const resetTxt = p0?.reset_at?.value || p0?.reset_at?.freshness || 'unavailable';
-            quotaEl.textContent = (qData?.summary?.safety_controls?.wallet_label || 'Browse only · $0') + ' · Confirmed: ' + cTxt + ' · Reserved: ' + rTxt + ' · Reset: ' + resetTxt;
-          }
-        } catch {}
+          await loadQuota();
         };
         const poll = async () => {
           if (closed) return;
           try { await refresh(); }
-          catch { if (!closed && previewEl) previewEl.textContent = 'Offline. Retrying…'; }
+          catch { forgetQuota(); if (!closed && previewEl) previewEl.textContent = 'Offline. Retrying…'; }
           if (!closed) pollTimer = setTimeout(poll, 10000);
         };
         await poll();

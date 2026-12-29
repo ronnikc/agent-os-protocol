@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import {
-  DEFAULT_ROOM_ID,
+  checkedThreadMarkup, DEFAULT_ROOM_ID,
   LOBBY_MESSAGE_TYPES,
   isAgentEligibleForThread,
   isLobbyMessageType,
@@ -888,6 +888,14 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         }
       }
 
+      let markup: LobbyMessage['inline_markup'];
+      if (body.inlineMarkup !== undefined) {
+        try { markup = checkedThreadMarkup(thread.thread_id, body.inlineMarkup); }
+        catch {
+          json({ code: 'INVALID_MARKUP_INPUT', error: 'Invalid or changed thread markup.' }, 400);
+          return true;
+        }
+      }
       const validated = deps.validateLobbyMessageContent(typeof body.content === 'string' ? body.content : '');
       if (!validated.ok) {
         json({ error: validated.error }, 400);
@@ -946,6 +954,7 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         to_agent_id: rawTarget,
         message_type: body.message_type || 'chat',
         content: validated.content,
+        ...(markup && { inline_markup: markup }),
         created_at: now,
         delivered: false,
         room_id: thread.thread_id,

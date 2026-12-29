@@ -16,7 +16,7 @@
 
 import type { IncomingMessage } from 'node:http';
 import {
-  InlineMarkupError,
+  sanitizeInlineCallout, InlineMarkupError,
   MultiMachineCoordinatorQueue,
   normalizeLobbyThread,
   validateInlineImageMarkup,
@@ -184,6 +184,10 @@ export async function handleHostedPhase54FlowRoutes(
     }
     try {
       const body = await ctx.readBody(ctx.req, 12 * 1024 * 1024);
+      if (typeof body.callout === 'string') {
+        ctx.json({ ok: true, text: sanitizeInlineCallout(body.callout) }, 200);
+        return true;
+      }
       const artifact = validateInlineImageMarkup({
         threadId,
         sourceArtifactId: String(body.sourceArtifactId || ''),

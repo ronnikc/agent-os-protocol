@@ -31,7 +31,7 @@ import {
   DELIVERY_TRACKS,
   DeliveryWorkflowError,
   DeliveryWorkflowStore,
-  DesktopProjectStore,
+  checkedThreadMarkup, DesktopProjectStore,
   EventHistoryStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
@@ -2890,6 +2890,8 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       id: string;
       threadId: string;
       role: 'user' | 'assistant' | 'system';
+      inlineMarkup?: ReturnType<typeof checkedThreadMarkup>;
+      inputSource?: 'voice';
       content: string;
       provider?: string;
       model?: string;
@@ -2933,7 +2935,14 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
       return true;
     }
     try {
-      const body = await readStrictBody(ctx, ['prompt', 'content']);
+      const body = await readStrictBody(ctx, ['prompt', 'content', 'inlineMarkup', 'inputSource']);
+      if ((body.inlineMarkup || body.inputSource) && refuseWithoutOperator(ctx, deps.operator, 'Saving a marked or dictated note')) return true;
+      let inlineMarkup;
+      if (body.inlineMarkup !== undefined) {
+        try { inlineMarkup = checkedThreadMarkup(threadId, body.inlineMarkup); }
+        catch { invalid('Invalid or changed thread markup.'); }
+      }
+      if (body.inputSource !== undefined && body.inputSource !== 'voice') invalid('Invalid note source.');
       const text = String(body.prompt ?? body.content ?? '').trim();
       if (!text) invalid('prompt is required.');
       if (text.length > 16_000) invalid('prompt exceeds 16,000 characters.');
@@ -2949,6 +2958,8 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         id: `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         threadId,
         role: 'user',
+        ...(inlineMarkup ? { inlineMarkup } : {}),
+        ...(body.inputSource === 'voice' ? { inputSource: 'voice' as const } : {}),
         content: text,
         createdAt: now,
       };

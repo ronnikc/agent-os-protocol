@@ -664,6 +664,19 @@ function canChange(member) {
   return member.id && !['owner', 'admin'].includes(member.role) && ['active', 'revoked'].includes(member.status);
 }
 
+function mobileQuotaText(summary, guest) {
+  const sq = summary?.spend_and_quota;
+  const metric = (v, money = false) => {
+    if (v?.value == null) return 'unavailable';
+    const age = Number.isFinite(v.age_ms) ? Math.round(v.age_ms / 1000) + 's ago' : 'age unknown';
+    return (money ? '$' + Number(v.value).toFixed(2) : v.value) + ' (' + v.freshness + ' · ' + v.source + ' · ' + age + ')';
+  };
+  const rows = (sq?.provider_quotas ?? []).map(p => (p.label || p.provider_id) + ' · ' + metric(p.limit_status)
+    + ' · remaining ' + metric(p.remaining) + ' · reset ' + metric(p.reset_at));
+  return ['Confirmed ' + metric(sq?.confirmed_spend_usd, true), 'Reserved ' + metric(sq?.reserved_spend_usd, true),
+    ...(rows.length ? rows : [guest ? 'Guest view · provider details unavailable' : 'Provider quota and reset unavailable'])].join(' | ');
+}
+
 function renderSection(m) {
   const { tab, route, link, permissions: grants, agents = [], tasks = [], rows = [], room } = m;
   const empty = (text) => `<p class="p39-empty">${text}</p>`;
@@ -799,22 +812,7 @@ function renderSection(m) {
                 <div class="p39-hosted-banner p54-mobile-quota-bar" data-testid="hosted-mobile-quota-parity">
                   <div>
                     <strong>Provider Usage &amp; Quota Parity</strong>
-                    <p class="p54-mobile-quota-text">
-                      ${
-                        Array.isArray(m.decisionSummary.spend_and_quota?.provider_quotas) &&
-                        m.decisionSummary.spend_and_quota.provider_quotas.length > 0
-                          ? m.decisionSummary.spend_and_quota.provider_quotas
-                              .map(
-                                (pq) =>
-                                  `${esc(pq.label || pq.provider_id)}: ${esc(pq.limit_status?.value || 'unavailable')} (${esc(pq.limit_status?.freshness || 'unavailable')}) · reset ${esc(pq.reset_at?.value || pq.reset_at?.freshness || 'unavailable')}`,
-                              )
-                              .join(' · ')
-                          : 'Provider quota details redacted for guest browse-only view (freshness: unavailable).'
-                      }
-                    </p>
-                  </div>
-                  <div class="p39-hosted-actions">
-                    ${badge(`Reserved: ${m.decisionSummary.spend_and_quota?.reserved_spend_usd?.value !== null && m.decisionSummary.spend_and_quota?.reserved_spend_usd?.value !== undefined ? '$' + Number(m.decisionSummary.spend_and_quota.reserved_spend_usd.value).toFixed(2) : 'unavailable'} (${m.decisionSummary.spend_and_quota?.reserved_spend_usd?.freshness || 'unavailable'})`)}
+                    <p class="p54-mobile-quota-text">${esc(mobileQuotaText(m.mobileQuotaParity?.summary || m.decisionSummary, m.mobileQuotaParity?.redactedForGuest))}</p>
                   </div>
                 </div>
               </section>`
@@ -1472,6 +1470,7 @@ export async function initHostedRolePanelShell(readSession) {
   document.documentElement.classList.remove('hosted-starting');
   document.title = 'Hosted Panel | Agent OS Protocol';
 
+  const markedImages = new WeakMap();
   const drafts = new Map();
   let draftOwner;
   let pending;
@@ -1568,7 +1567,12 @@ export async function initHostedRolePanelShell(readSession) {
         if (errEl) errEl.textContent = 'Enter a message before sending.';
         return;
       }
+      const inlineMarkup = markedImages.get(threadForm);
       const file = fileInput?.files?.[0];
+      if (file && inlineMarkup) {
+        if (errEl) errEl.textContent = 'Send the PNG and the shared file separately.';
+        return;
+      }
       if (file && (!file.size || file.size > 512 * 1024)) {
         if (errEl) errEl.textContent = 'Choose a non-empty file up to 512 KB.';
         return;
@@ -1607,6 +1611,7 @@ export async function initHostedRolePanelShell(readSession) {
             content,
             to_agent_id: toAgentId,
             message_type: 'chat',
+            inlineMarkup,
             idempotency_key: idemKey,
           },
           'POST',
@@ -2365,22 +2370,38 @@ export async function initHostedRolePanelShell(readSession) {
       return;
     }
     if (model && action === 'hosted-annotate-screenshot') {
-      const tid = btn.getAttribute('data-thread-id') || activeThreadIdState || '';
-      openHostedInlineMarkupDialog(
-        root,
-        tid,
-        ({ summary }) => {
-          const ta = root.querySelector('form[data-thread-composer] textarea[name="content"]');
-          if (ta) {
-            ta.value = ta.value.trim() ? `${ta.value.trim()}\n${summary}` : summary;
-            ta.focus();
-          }
-          setFlash('Attached annotated screenshot directly to thread composer.');
+      const prior = model;
+      const tid = btn.dataset.threadId;
+      const form = root.querySelector('form[data-thread-composer]');
+      if (!form || !tid || form.dataset.threadId !== tid || activeThreadIdState !== tid) return;
+      const ta = form.querySelector('textarea[name="content"]');
+      const slot = form.querySelector('[data-pending-markup]');
+      const file = form.querySelector('[data-thread-file-input]');
+      const fromMessage = prior.threadMessages?.find(m => m.message_id === btn.dataset.sourceMessage);
+      const source = fromMessage?.inline_markup?.annotatedPngBase64 || markedImages.get(form)?.annotatedPngBase64 || file?.files?.[0];
+      const current = () => form.isConnected && prior === model && readSession()?.token === prior.session?.token;
+      void openHostedInlineMarkupDialog({
+        root: form.parentElement, threadId: tid, source,
+        validate: (payload, signal) => {
+          if (!current()) throw new Error('Session changed.');
+          return request(prior.base + 'threads/' + encodeURIComponent(tid) + '/markup-validate', prior.session, signal, payload, 'POST');
         },
-        () => {
-          setFlash('Cancelled inline markup; existing message draft preserved.');
+        attach: item => {
+          if (!current() || !ta || !slot) return;
+          if (!markedImages.has(form)) ta.value += (ta.value ? '\n' : '') + '[Annotated Screenshot]';
+          markedImages.set(form, item);
+          if (file && file.files?.[0] === source) file.value = '';
+          const preview = document.createElement('img');
+          preview.alt = 'Pending annotated screenshot'; preview.className = 'p54-shot';
+          preview.src = 'data:image/png;base64,' + item.annotatedPngBase64;
+          const remove = document.createElement('button');
+          remove.type = 'button'; remove.textContent = 'Remove PNG'; remove.className = 'p39-btn-secondary';
+          remove.addEventListener('click', () => { markedImages.delete(form); slot.replaceChildren(); });
+          slot.replaceChildren(preview, remove);
+          ta.focus();
         },
-      );
+        cancel: () => { if (current()) ta?.focus(); },
+      }).catch(() => { if (current()) form.querySelector('[data-composer-err]').textContent = 'Unable to open the screenshot editor.'; });
       return;
     }
     if (model && action === 'project-learning') {
