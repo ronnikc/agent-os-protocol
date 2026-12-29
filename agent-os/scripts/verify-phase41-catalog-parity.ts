@@ -167,7 +167,7 @@ async function main(): Promise<void> {
   assert.ok(homeHtml.includes('31 teams'), 'Homepage hero must display canonical 31 teams total');
   assert.ok(homeHtml.includes('Clone and deploy'), 'Homepage hero must surface Clone and deploy');
   assert.ok(homeHtml.includes('Browse only · $0'), 'Homepage must display Browse only · $0');
-  assert.ok(homeHtml.includes('Illustrative sample team'), 'Homepage 4-agent showcase must be explicitly labeled illustrative');
+  assert.equal(homeHtml.includes('Nordic Shopper'), false, 'Homepage must not display the retired Nordic Shopper packaging-quote sample');
 
   const featuresHtml = readFileSync(join(WEBSITE, 'features', 'index.html'), 'utf8');
   for (const sectionId of ['problem', 'solution', 'showcase', 'run-workflows', 'docs-detail', 'architecture', 'trust-layer', 'supported-apps', 'modes', 'workflows']) {
