@@ -465,6 +465,11 @@ async function main(): Promise<void> {
         overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         links: Array.from(document.querySelectorAll('a[href^="/proof-pack/v8-"]')).map(a => a.getAttribute('href')),
       }))()`);
+      assert.equal(await session.evalJson<boolean>(`(async () => {
+        const graphic = document.querySelector('#v8-examples img');
+        await graphic.decode();
+        return graphic.naturalWidth === 1280 && graphic.getBoundingClientRect().width > 0;
+      })()`), true);
       assert.equal(ppInfo.overflow, 0, `${vp.name} /proof-pack/ overflow=${ppInfo.overflow}px`);
       assert.equal(ppInfo.links.length, 6, `${vp.name} /proof-pack/ must expose all 6 Proof Pack v2 witness links`);
       for (const href of ppInfo.links) {

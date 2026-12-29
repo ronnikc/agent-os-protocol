@@ -112,6 +112,10 @@ export interface V8MatchedTrialsReport {
     v800Candidate: SideSummary;
   };
   cohorts: CohortComparisonSummary[];
+  breakdowns: Record<'code' | 'document' | 'local' | 'metered', {
+    v700Baseline: SideSummary;
+    v800Candidate: SideSummary;
+  }>;
   gates: {
     all20MatchedTrialsCountedOnce: boolean;
     nonAcceptedOutcomesPreservedVisible: boolean;
@@ -307,6 +311,17 @@ export function evaluateV8MatchedTrialsSuite(input: V8MatchedTrialsFixture): V8M
     };
   });
 
+  const group = (rows: MatchedTrialEntry[]) => ({
+    v700Baseline: summarizeRuns(rows, 'v700Baseline'),
+    v800Candidate: summarizeRuns(rows, 'v800Candidate'),
+  });
+  // These are two independent partitions of the same jobs. Do not sum across axes.
+  const breakdowns = {
+    code: group(snapshot.filter(t => t.cohort.startsWith('code_'))),
+    document: group(snapshot.filter(t => t.cohort.startsWith('document_'))),
+    local: group(snapshot.filter(t => t.cohort.endsWith('_zero_usd'))),
+    metered: group(snapshot.filter(t => t.cohort.endsWith('_metered'))),
+  };
   const allNonAcceptedV700 =
     overallV700.outcomes.failed +
     overallV700.outcomes.paused +
@@ -356,6 +371,7 @@ export function evaluateV8MatchedTrialsSuite(input: V8MatchedTrialsFixture): V8M
       v800Candidate: overallV800,
     },
     cohorts,
+    breakdowns,
     gates: {
       all20MatchedTrialsCountedOnce,
       nonAcceptedOutcomesPreservedVisible,

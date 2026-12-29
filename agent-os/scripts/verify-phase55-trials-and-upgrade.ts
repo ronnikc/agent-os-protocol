@@ -25,6 +25,8 @@ import {
   evaluateV8MatchedTrialsSuite,
   MatchedTrialsError,
   reconcileRestoredExternalActions,
+  reconcileV8ProjectStore,
+  restoreV8ProjectBackup,
   seedLegacyHostedSqliteDb,
   DesktopProjectStore,
   type ProjectOutboxRecord,
@@ -56,6 +58,16 @@ async function main(): Promise<void> {
 
   assert.equal(report.totalMatchedTrials, 20);
   assert.equal(report.cohorts.length, 4);
+  for (const side of ['v700Baseline', 'v800Candidate'] as const) {
+    for (const [one, two] of [['code', 'document'], ['local', 'metered']] as const) {
+      const left = report.breakdowns[one][side], right = report.breakdowns[two][side];
+      assert.equal(left.totalJobs, 10);
+      assert.equal(right.totalJobs, 10);
+      assert.equal(left.outcomes.accepted + right.outcomes.accepted, report.overall[side].outcomes.accepted);
+      assert.equal(Number((left.totalIncurredCostUsd + right.totalIncurredCostUsd).toFixed(4)), report.overall[side].totalIncurredCostUsd);
+    }
+  }
+  assert.equal(report.breakdowns.local.v800Candidate.totalIncurredCostUsd, 0);
   assert.equal(report.evidenceClass, 'deterministic_ci_fixture');
   assert.equal(report.noLiveProviderOrOwnerHardwareSubstitution, true);
   assert.equal(report.noFinalTestSetTuning, true);
@@ -262,6 +274,7 @@ async function main(): Promise<void> {
       const work = {
         operation_id: 'op1', attempt_id: 'a1', status: 'active', idempotency_key: 'key', lobby_id: lobby,
         project_id: 'p1', task_id: 't1', work_unit_id: 'u1', assignment_revision: 1, lease_token: 'before',
+        local_only: true, billing_mode: 'free_local', estimated_cost_usd: 0,
         updated_at: new Date().toISOString(), evidence: { verified_tests_passed: true },
       } as unknown as ProjectOutboxRecord;
       const nativePath = join(tmpDir, 'projects-' + srcVer + '.json');
@@ -288,8 +301,10 @@ async function main(): Promise<void> {
       const realPath = join(tmpDir, 'real-' + srcVer + '.sqlite');
       const original = new SqliteLobbyStore(realPath);
       try { await original.createProjectOutboxAtomic(work); } finally { original.close(); }
+      let realBackup: { backupPath: string; backupSha256: string } | undefined;
       for (const crash of [true, false]) {
         const result = upgradeHostedSqliteToV8(realPath, { sourceVersion: srcVer, injectMidMigrationFailure: crash });
+        if (crash) realBackup = result;
         assert.equal(result.rolledBack, crash);
         assert.deepEqual(result.reconciliationRequiredAttemptIds, ['a1']);
         const reopened = new SqliteLobbyStore(realPath);
@@ -305,6 +320,25 @@ async function main(): Promise<void> {
         } finally { reopened.close(); }
       }
 
+      for (const kind of ['desktop', 'hosted'] as const) {
+        const path = join(tmpDir, 'restore-' + kind + '-' + srcVer);
+        const snap = kind === 'desktop' ? interrupted : realBackup!;
+        const restore = (hash: string) => restoreV8ProjectBackup(kind, srcVer, snap.backupPath, hash, path);
+        assert.throws(() => restore('a'.repeat(64)), { code: 'BACKUP_INTEGRITY_MISMATCH' });
+        assert.deepEqual(restore(snap.backupSha256).reconciliationRequiredAttemptIds, ['a1']);
+        assert.throws(() => restore(snap.backupSha256), V8UpgradeError);
+        const observed = {
+          lobbyId: lobby, projectId: 'p1', operationId: 'op1', attemptId: 'a1', expectedAssignmentRevision: 2,
+          idempotencyKey: 'key', publication: 'none', cost: 'no_charge_or_reservation',
+          evidenceSha256: createHash('sha256').update('fixture: no PR, no charge, no open reservation').digest('hex'),
+        } as const;
+        for (const change of [{ publication: 'found' }, { cost: 'settled' }, { cost: 'reserved' },
+          { publication: 'unknown' }, { lobbyId: 'different' }, { attemptId: 'stale' }] as const) {
+          assert.throws(() => reconcileV8ProjectStore(kind, path, { ...observed, ...change }), V8UpgradeError);
+        }
+        assert.deepEqual(reconcileV8ProjectStore(kind, path, observed), { status: 'blocked', revision: 3 });
+        assert.throws(() => reconcileV8ProjectStore(kind, path, observed), V8UpgradeError);
+      }
       const dbPath = join(tmpDir, `hosted-${srcVer}.sqlite`);
       seedLegacyHostedSqliteDb(dbPath, srcVer, deskV700Seed.outboxAttempts);
 

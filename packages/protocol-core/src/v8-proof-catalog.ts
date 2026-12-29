@@ -10,11 +10,11 @@ import { evaluateV8MatchedTrialsSuite, type V8MatchedTrialsFixture } from './v8-
 // These pins are part of the reviewed program, independent of downloaded records.
 // Normalize CRLF for Windows checkouts. Only public, bounded text samples belong here.
 const samples: Readonly<Record<string, string>> = {
-  "v8-matched-trials-report-v1.json": "6b7e89b4c8dab06e189f7738e6ca39444d087bf9ba3a78c34f3c8a110b8ea51f",
+  "v8-matched-trials-report-v1.json": "0f17f302dc22d35aa66ffacd6a0de1d2ad3396028f0cd5c798b3d8a07ed53f48",
   "v8-proof-pack-witness-key.pub.pem": "7e940f5ede31d573f60bdd0f057fa141c0ef6a6e91ae3c77a62812d6732791ea",
   "v8-software-delivery-record-v1.json": "c3ce66693bbc014f8d74437375ef47107a3cad427c9f5a13562a6e738c9d0364",
   "v8-supplier-comparison-delivery-record-v1.json": "aeca992f66ee9f0f13f37bb0ab8b0eae27abbf905c99e5eb3c4e66b5120783f5",
-  "v8-supplier-comparison-template-v1.json": "316c71f77d5dc3e40bb1d9d34e7ccc373b4dd56aaf471674bb726c697ea36178",
+  "v8-supplier-comparison-template-v1.json": "c6140b2bf6b0d9c558cb3b34dafc751f103e52f21f1f3fa172d75cf547668161",
   "v8-supplier-redacted-delivery-record-v1.json": "34a5427568875db32eb23a187d2f7de370a57425c2a7c072fcbd800acf2cbd1c"
 };
 

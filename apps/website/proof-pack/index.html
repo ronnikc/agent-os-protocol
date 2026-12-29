@@ -141,16 +141,46 @@
     <section class="p41-page-hero">
       <div class="p41-meta-row">
         <span class="p41-tag mint">Minor Release: v7.7.0</span>
-        <span class="p41-tag">Phase 47–54 Verified Evidence (#880–#884)</span>
+        <span class="p41-tag">v8.0.0 candidate examples</span>
         <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
       </div>
-      <h1 class="p38-h1">Public Proof Pack: Multi-Machine Queues, Inline Markup, Local Dictation &amp; PR #827 Replay</h1>
+      <h1 class="p38-h1">Public Proof Pack</h1>
       <p>Every capability below is backed by reproducible repository verification suites and labeled by its exact evidence class. Desktop downloads on <code>/download/</code> update strictly from verified post-publication <code>SHA256SUMS.txt</code> artifacts.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped Verifier</a>
+        <a class="p41-btn-secondary" href="#v8-examples">Compare supplier records</a>
         <a class="p41-btn-secondary" href="#pp-pr827-replay">See an Example (Offline PR #827 Replay)</a>
         <a class="p41-btn-secondary" href="/trust/">9-Dimension Trust Ledger</a>
         <a class="p41-btn-secondary" href="/download/">Verified Desktop Downloads</a>
+      </div>
+    </section>
+
+    <section class="p41-card p41-section-gap" id="v8-examples" aria-labelledby="v8-title">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Proof Pack v2</span>
+        <span class="p41-tag">v8.0.0 candidate</span>
+        <span class="p41-tag">Public samples</span>
+      </div>
+      <h2 class="p38-h2" id="v8-title">A supplier changes its quote. What still holds?</h2>
+      <p class="p38-muted">Baltic raises its total from $4,360 to $4,960 and needs seven more days. Nordic now costs least at $4,430. Alpine delivers fastest in 11 days. Review Baltic and the two rankings. The other quote checks still stand.</p>
+      <a href="/images/phase55-comparison.svg" aria-label="View the supplier comparison at full size">
+        <img src="/images/phase55-comparison.svg" width="100%" alt="At 100 units, Baltic rose from $4,360 to $4,960. Nordic is now cheapest at $4,430 and Alpine is fastest at 11 days. Three of five claims require review.">
+      </a>
+      <h3 class="p38-h3">Check what the recipient can see</h3>
+      <p class="p38-muted">Compare the two records in the <a href="/verify/">offline verifier</a> with the example public key. Both signatures should verify. Only the redacted copy should report <code>incomplete_omissions</code>. You can try the three sample quotes without a repository, wallet or paid service.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="/proof-pack/v8-supplier-comparison-delivery-record-v1.json">Full supplier record</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v8-supplier-redacted-delivery-record-v1.json">Redacted record</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v8-supplier-comparison-template-v1.json">Try the template</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v8-proof-pack-witness-key.pub.pem">Example public key</a>
+      </div>
+      <p class="p38-muted">Use this key only for the examples. Check its fingerprint against the reviewed source. Older examples may show stale freshness. Obtain the signer’s key independently for a real delivery.</p>
+      <h3 class="p38-h3">What the software exercise shows</h3>
+      <p class="p38-muted">A local worker stops mid-task. A second worker takes over. After a separate checker trims the patch, Agent OS requires a fresh test before signing off on the draft intent. The exercise uses scripted roles with no live provider, remote PR or deployment.</p>
+      <p class="p38-muted">In 20 fixed test cases, acceptance rose from 13 to 16 and median rescue interventions fell from 4 to 1. Every accepted case still needed context reconstruction. These figures describe the test data only.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-secondary" href="/proof-pack/v8-software-delivery-record-v1.json">Software record</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v8-matched-trials-report-v1.json">All 20 matched trials</a>
       </div>
     </section>
 
@@ -190,21 +220,6 @@
 01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
 01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
 01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
-      <div class="p41-section-gap">
-        <h3 class="p38-h3">Try the v8.0.0 candidate with Proof Pack v2</h3>
-        <p class="p38-muted">Open a sample Delivery Record in the <a href="/verify/">offline verifier</a> and supply the example public key. Compare the full supplier record with the redacted copy. Both signatures should verify. Only the redacted copy should report <code>incomplete_omissions</code>.</p>
-        <p class="p38-muted">The software exercise interrupts a local worker and retests an edited selection before a signed draft request. It uses scripted roles with no live provider, remote PR or deployment. The supplier exercise uses three public quotes and requires no wallet.</p>
-        <p class="p38-muted">The 20 matched examples are fixed CI inputs. Acceptance rose from 13 to 16 and median rescue interventions fell from 4 to 1. Neither side recorded an accepted job within budget and time with zero context reconstruction. These figures cannot establish live performance.</p>
-        <p class="p38-muted">This key is for these examples only. Compare its SPKI SHA-256 with the copy in the reviewed source before use. For real deliveries, obtain the trusted signer independently.</p>
-        <div class="p41-cta-row">
-          <a class="p41-btn-secondary" href="/proof-pack/v8-software-delivery-record-v1.json">Track A: Software Delivery Record (JSON)</a>
-          <a class="p41-btn-secondary" href="/proof-pack/v8-supplier-comparison-delivery-record-v1.json">Track B: 3-Supplier Delivery Record (JSON)</a>
-          <a class="p41-btn-secondary" href="/proof-pack/v8-supplier-redacted-delivery-record-v1.json">Track B: Redacted Coverage-Gap Record (JSON)</a>
-          <a class="p41-btn-secondary" href="/proof-pack/v8-supplier-comparison-template-v1.json">Public Job Template (Zero-Wallet JSON)</a>
-          <a class="p41-btn-secondary" href="/proof-pack/v8-matched-trials-report-v1.json">20-Trial Matched Report (JSON)</a>
-          <a class="p41-btn-secondary" href="/proof-pack/v8-proof-pack-witness-key.pub.pem">Example verification key (SPKI PEM)</a>
-        </div>
-      </div>
       <div class="p41-section-gap">
         <h3 class="p38-h3">Phase 54 (v7.7.0) Paired Multi-Machine Queues, Hash-Pinned 60/60 Tool Discovery, Inline Screenshot Markup, Fast Local Dictation &amp; Mobile 390px Speed</h3>
         <p class="p38-muted">Verified 13/13 checks on final reviewed revision PR <code>#884</code> (plus 48/48 checks across parent PRs <code>#880</code>–<code>#883</code>: Ubuntu &amp; Windows full suites, Rust Tauri tray tests, Go &amp; Python SDKs, PostgreSQL 16 governance, Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow &amp; <code>0</code> CSP/console errors, and 4 security audits): binds multi-machine coordinator queue reservations (<code>multi-machine-queue.ts</code>, <code>MachinesAndEnvironmentsView.tsx</code>) strictly to paired operator, workspace, live node identity, project policy, revision, and pinned runner authority (<code>403 UNAUTHENTICATED_PEER_REFUSED</code>, <code>403 NODE_REVOKED</code>, <code>0</code>-byte <code>403 LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED</code>, live reprioritization, atomic failover fencing <code>409 WORK_UNIT_FENCED</code>, out-of-checkout private persistence with rollback, hidden <code>leaseToken</code>s, and explicit <code>unavailable</code> unattached hosted queues); verifies all 5 canonical runtime profiles × 12 hash-pinned vectors (<code>60/60</code> in <code>tool-discovery-gate.ts</code> locking all 6 non-removable governance gates); ships shared real-screenshot inline canvas markup (<code>inline-image-editor.js</code>, <code>InlineImageMarkupModal.tsx</code>, <code>hosted-threads-view.js</code>) with drag-to-draw, crop, undo, callout scrubbing, bounded PNG/checksum/thread validation, strict SVG <code>415</code> refusal, save/reopen round trips, and scoped attachment privacy keeping pixels out of public timelines and external relays; delivers loopback WAV local-first dictation &amp; hideable Quick-Dictate Desktop/tray widget (<code>local-dictation.ts</code>, <code>tray.rs</code>, defaulting OFF/hidden <code>403 HOTKEY_OPT_IN_REQUIRED</code>, refusing cloud/lookalikes/redirects <code>403 LOCAL_ONLY_ASR_CLOUD_BLOCKED</code>, immutable <code>VOICE_CANNOT_SIGN</code>); and proves <code>390px</code> Mobile Panel &amp; Companion quota parity plus host-measured interactive speed budgets (<code>interactive-speed-budget.ts</code>, <code>noUniversalSpeedClaim: true</code>; CI host timings: Desktop switch <code>50 ms</code>, 25-turn batch paint <code>37–58 ms</code>, editor open <code>67 ms</code>, Mobile quota warm <code>60–63 ms</code>, Mobile switch <code>66–67 ms</code> vs 300–500 ms gates). Physical microphone/ASR latency, paired LAN/WireGuard hardware, live provider calls, paired mobile devices, and deferred <code>O1</code>–<code>O8</code> remain honestly <code>Pending</code>. Command: <code>npm run verify-phase54</code>.</p>

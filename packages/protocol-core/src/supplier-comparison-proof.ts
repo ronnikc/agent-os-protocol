@@ -202,6 +202,9 @@ export interface PublicJobTemplateExport {
     shippingUsd: number;
     leadTimeDays: number;
     warrantyMonths: number;
+    documentRevision: string;
+    approved: false;
+    rawDocumentText: string;
     sampleExcerpt: string;
   }>;
   expectedCostRange: {
@@ -229,7 +232,7 @@ function sha256Hex(value: string): string {
 
 function assertNoSecretsInText(text: string, label: string): void {
   for (const pat of SECRET_DOCUMENT_PATTERNS) {
-    if (pat.test(text)) {
+    if (pat.test(text.normalize('NFKC'))) {
       throw new SupplierComparisonError(
         'SECRET_IN_SOURCE_DOCUMENT_BLOCKED',
         `${label} contains a sensitive secret/key pattern and cannot be ingested or exported.`,
@@ -462,17 +465,15 @@ function buildClaimsAndDeliverable(
         };
       }
       if (!impacted) return structuredClone(prev);
-      if (impacted) {
-        return {
-          claimId,
-          summary,
-          linkedSourceIds: [...linkedIds],
-          linkedSourceDigests,
-          status: 're_review_required',
-          invalidatedBySourceIds: [...new Set([...prev.invalidatedBySourceIds, changedSourceId])],
-          verifiedAtRevision: prev.verifiedAtRevision,
-        };
-      }
+      return {
+        claimId,
+        summary,
+        linkedSourceIds: [...linkedIds],
+        linkedSourceDigests,
+        status: 're_review_required',
+        invalidatedBySourceIds: [...new Set([...prev.invalidatedBySourceIds, changedSourceId])],
+        verifiedAtRevision: prev.verifiedAtRevision,
+      };
     }
 
     return {
@@ -557,7 +558,7 @@ export function evaluateThreeSupplierComparison(
     throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', 'projectId, taskId, and ownerId are required.', 400);
   }
   const worker = validateActor(input.worker, 'worker');
-  const verifiedSources = input.sources.map((src) => verifySingleSupplierSource(src));
+  const verifiedSources = input.sources.map((src) => verifySingleSupplierSource(structuredClone(src)));
   metadata(input.projectId, input.taskId, input.ownerId);
   for (const opt of [input.comparisonId, input.operationId]) if (opt !== undefined) metadata(opt);
   distinct(verifiedSources);
@@ -614,7 +615,7 @@ export function applySupplierSourceUpdate(
   updatedSourceSha256: string;
 } {
   if (!activeStates.has(current) || current.reviewStatus === 'pending_initial_review') stale();
-  const verifiedUpdated = verifySingleSupplierSource(updatedSourceInput);
+  const verifiedUpdated = verifySingleSupplierSource(structuredClone(updatedSourceInput));
   if (verifiedUpdated.approvedBy !== current.ownerId) rejectSource();
   const idx = current.sources.findIndex((s) => s.supplierId === verifiedUpdated.supplierId);
   if (idx === -1) {
@@ -692,7 +693,8 @@ export function reviewSupplierComparison(
     );
   }
 
-  const ackSet = new Set((input.acknowledgedClaimIds ?? []).map((id) => String(id).trim()).filter(Boolean));
+  if (!Array.isArray(input.acknowledgedClaimIds) || input.acknowledgedClaimIds.some(id => typeof id !== 'string')) stale();
+  const ackSet = new Set(input.acknowledgedClaimIds);
   const requiredClaimIds =
     current.reviewStatus === 'partial_re_review_required'
       ? current.claims.filter((c) => c.status === 're_review_required').map((c) => c.claimId)
@@ -892,6 +894,10 @@ export function exportRedactedSupplierDeliveryRecord(
     trustedSourcePublicKeys?: readonly string[];
   },
 ): SignedDeliveryRecordEnvelope {
+  metadata(input.withheldSupplierId, input.reason, input.recipientScope, input.exportedBy);
+  if (sourceEnvelope.record.agreement.owner_id !== input.exportedBy) {
+    throw new SupplierComparisonError('UNAPPROVED_SOURCE_REFUSED', 'The operator must authorize the redaction.', 403);
+  }
   const supplierId = String(input.withheldSupplierId ?? '').trim();
   if (!supplierId) {
     throw new SupplierComparisonError('UNKNOWN_SUPPLIER_ID', 'withheldSupplierId is required.', 400);
@@ -937,6 +943,11 @@ export function buildSupplierComparisonPublicTemplate(options?: {
       { name: 'supplierId', label: 'Supplier ID', type: 'string', required: true, description: 'Unique supplier identifier.' },
       { name: 'supplierName', label: 'Supplier Name', type: 'string', required: true },
       { name: 'documentFilename', label: 'Quote Document Filename', type: 'string', required: true },
+      { name: 'documentRevision', label: 'Quote Revision', type: 'string', required: true },
+      { name: 'rawDocumentText', label: 'Quote text', type: 'string', required: true,
+        description: 'Follow the exact sample format, including name, revision and USD values. Use equal quantities.' },
+      { name: 'approved', label: 'Approved by current operator', type: 'boolean', required: true,
+        description: 'Review each source before setting true. The server supplies the operator identity.' },
       { name: 'unitPriceUsd', label: 'Unit Price (USD)', type: 'number', required: true, unit: 'USD', min: 0 },
       { name: 'quantity', label: 'Quantity', type: 'integer', required: true, min: 1 },
       { name: 'shippingUsd', label: 'Shipping (USD)', type: 'number', required: true, unit: 'USD', min: 0 },
@@ -959,6 +970,9 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 180,
         leadTimeDays: 14,
         warrantyMonths: 24,
+        documentRevision: 'rev-1',
+        approved: false as const,
+        rawDocumentText: 'Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty.',
         sampleExcerpt: 'Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty.',
       },
       {
@@ -970,6 +984,9 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 260,
         leadTimeDays: 9,
         warrantyMonths: 18,
+        documentRevision: 'rev-1',
+        approved: false as const,
+        rawDocumentText: 'Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty.',
         sampleExcerpt: 'Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty.',
       },
       {
@@ -981,6 +998,9 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 95,
         leadTimeDays: 11,
         warrantyMonths: 36,
+        documentRevision: 'rev-1',
+        approved: false as const,
+        rawDocumentText: 'Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty.',
         sampleExcerpt: 'Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty.',
       },
     ],
