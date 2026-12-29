@@ -22,8 +22,12 @@ function initNewsFilter() {
   let activeCat = 'all';
   let activeTag = '';
 
-  function matchesCategory(cardCat, selectedCat) {
+  function matchesCategory(el, selectedCat) {
     if (selectedCat === 'all') return true;
+    const cardCat = (el && el.dataset ? el.dataset.category : '') || '';
+    if (selectedCat === 'major') {
+      return (el && el.dataset && el.dataset.major === 'true') || cardCat === 'major';
+    }
     if (selectedCat === 'releases') {
       return cardCat === 'major' || cardCat === 'minor' || cardCat === 'patch' || cardCat === 'milestones';
     }
@@ -99,7 +103,7 @@ function initNewsFilter() {
 
     let featuredVisible = false;
     if (featuredCard) {
-      const fCatOk = matchesCategory(featuredCard.dataset.category || '', activeCat);
+      const fCatOk = matchesCategory(featuredCard, activeCat);
       const fTextOk = !q || (featuredCard.dataset.search || '').includes(q);
       const fTagOk = matchesTag(featuredCard, tagLower);
       featuredVisible = !isFiltering || (fCatOk && fTextOk && fTagOk);
@@ -108,7 +112,7 @@ function initNewsFilter() {
 
     let archiveShown = 0;
     cards.forEach((card) => {
-      const catOk = matchesCategory(card.dataset.category || '', activeCat);
+      const catOk = matchesCategory(card, activeCat);
       const textOk = !q || (card.dataset.search || '').includes(q);
       const tagOk = matchesTag(card, tagLower);
       const visible = catOk && textOk && tagOk;
