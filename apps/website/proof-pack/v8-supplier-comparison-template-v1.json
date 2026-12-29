@@ -1,0 +1,144 @@
+{
+  "schemaVersion": "agent-os/public-job-template/v1",
+  "jobDefinitionSchemaVersion": "1.0",
+  "jobDefinitionId": "supplier-quote-comparison",
+  "verifierVersion": "1.0.0",
+  "templateId": "public-template-three-supplier-comparison-v1",
+  "revision": "8.0.0",
+  "title": "Three-Supplier Quote Comparison (Source-Linked, Zero-Wallet)",
+  "description": "Compare three approved local or uploaded supplier quotes with SHA-256 claim-to-source linkage, partial invalidation when a single supplier quote changes, and offline-verifiable Delivery Record v1.0 output.",
+  "inputSchema": [
+    {
+      "name": "supplierId",
+      "label": "Supplier ID",
+      "type": "string",
+      "required": true,
+      "description": "Unique supplier identifier."
+    },
+    {
+      "name": "supplierName",
+      "label": "Supplier Name",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "documentFilename",
+      "label": "Quote Document Filename",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "unitPriceUsd",
+      "label": "Unit Price (USD)",
+      "type": "number",
+      "required": true,
+      "unit": "USD",
+      "min": 0
+    },
+    {
+      "name": "quantity",
+      "label": "Quantity",
+      "type": "integer",
+      "required": true,
+      "min": 1
+    },
+    {
+      "name": "shippingUsd",
+      "label": "Shipping (USD)",
+      "type": "number",
+      "required": true,
+      "unit": "USD",
+      "min": 0
+    },
+    {
+      "name": "leadTimeDays",
+      "label": "Lead Time (Days)",
+      "type": "integer",
+      "required": true,
+      "unit": "days",
+      "min": 1
+    },
+    {
+      "name": "warrantyMonths",
+      "label": "Warranty (Months)",
+      "type": "integer",
+      "required": true,
+      "unit": "months",
+      "min": 0
+    }
+  ],
+  "acceptanceChecks": [
+    {
+      "id": "source-linked:supplier-alpha",
+      "label": "Supplier Alpha quote SHA-256 verified",
+      "required": true
+    },
+    {
+      "id": "source-linked:supplier-beta",
+      "label": "Supplier Beta quote SHA-256 verified",
+      "required": true
+    },
+    {
+      "id": "source-linked:supplier-gamma",
+      "label": "Supplier Gamma quote SHA-256 verified",
+      "required": true
+    },
+    {
+      "id": "supplier-comparison-claims-verified",
+      "label": "All 5 source-linked claims verified by independent reviewer",
+      "required": true
+    }
+  ],
+  "publicSampleInputs": [
+    {
+      "supplierId": "supplier-alpha",
+      "supplierName": "Nordic Components Sample Co.",
+      "documentFilename": "sample-quote-alpha.txt",
+      "unitPriceUsd": 42.5,
+      "quantity": 100,
+      "shippingUsd": 180,
+      "leadTimeDays": 14,
+      "warrantyMonths": 24,
+      "sampleExcerpt": "Public sample quote: 100 units @ $42.50 USD, freight $180, 14-day lead time, 24-month warranty."
+    },
+    {
+      "supplierId": "supplier-beta",
+      "supplierName": "Baltic Industrial Sample Ltd.",
+      "documentFilename": "sample-quote-beta.txt",
+      "unitPriceUsd": 41,
+      "quantity": 100,
+      "shippingUsd": 260,
+      "leadTimeDays": 9,
+      "warrantyMonths": 18,
+      "sampleExcerpt": "Public sample quote: 100 units @ $41.00 USD, freight $260, 9-day lead time, 18-month warranty."
+    },
+    {
+      "supplierId": "supplier-gamma",
+      "supplierName": "Alpine Precision Sample GmbH",
+      "documentFilename": "sample-quote-gamma.txt",
+      "unitPriceUsd": 44,
+      "quantity": 100,
+      "shippingUsd": 95,
+      "leadTimeDays": 11,
+      "warrantyMonths": 36,
+      "sampleExcerpt": "Public sample quote: 100 units @ $44.00 USD, freight $95, 11-day lead time, 36-month warranty."
+    }
+  ],
+  "expectedCostRange": {
+    "localZeroUsdSupported": true,
+    "localCostUsd": 0,
+    "estimatedMeteredUsdMin": 0.01,
+    "estimatedMeteredUsdMax": 0.12,
+    "note": "Free ($0) on local deterministic/local-model runs; metered cloud estimate reflects 3 short text quotes (~2k-6k tokens)."
+  },
+  "boundaries": {
+    "requiresRepo": false,
+    "requiresWallet": false,
+    "requiresPaidService": false,
+    "requiresTrainingConsent": false,
+    "privateWorkKeptPrivate": true,
+    "commercialOrderingIsolatedToServicesAndMarketplace": true,
+    "freeEvaluationWithOwnModel": true
+  },
+  "templateSha256": "0983a54e44b4ce430ddd25d94cd4c14c6577a91c2f5014d27b1aa830dbb313a4"
+}

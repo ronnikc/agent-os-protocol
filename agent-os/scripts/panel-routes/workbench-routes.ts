@@ -113,6 +113,7 @@ import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
 import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
+import { handleDesktopPhase55ProofRoutes } from './phase55-proof-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -761,6 +762,7 @@ export async function handleWorkbenchRoutes(
     || path.startsWith('/api/workbench/projects/')
     || path === '/api/workbench/decision-summary'
     || path.startsWith('/api/workbench/phase54/')
+    || path.startsWith('/api/workbench/phase55/')
     || path.startsWith('/api/workbench/event-history/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
@@ -891,6 +893,18 @@ export async function handleWorkbenchRoutes(
       ) {
         return true;
       }
+    }
+  }
+
+  // ── Phase 55 / Sprint 55.0.3 — Proof Pack v2 & Three-Supplier Comparison Routes (`/api/workbench/phase55/*`) ──
+  if (path.startsWith('/api/workbench/phase55/')) {
+    if (
+      await handleDesktopPhase55ProofRoutes(ctx, {
+        operator: deps.operator,
+        getOperatorIdentity: deps.getOperatorIdentity,
+      })
+    ) {
+      return true;
     }
   }
 

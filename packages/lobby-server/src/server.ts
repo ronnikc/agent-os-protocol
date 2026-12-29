@@ -141,6 +141,7 @@ import {
   createHostedPhase54QueueMap,
   handleHostedPhase54FlowRoutes,
 } from './routes/phase54-flow-routes.js';
+import { handleHostedPhase55ProofRoutes } from './routes/phase55-proof-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -6578,6 +6579,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           readBody,
           json,
           queuesByLobby: hostedPhase54QueuesByLobby,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 55 / Sprint 55.0.3 — Hosted Proof Pack v2 & Three-Supplier Comparison (Live 6-Role RBAC)
+    if (
+      path.endsWith('/proof-pack-v2') ||
+      path.endsWith('/supplier-comparison/evaluate')
+    ) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (
+        await handleHostedPhase55ProofRoutes({
+          path,
+          req,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
         })
       ) {
         return;
