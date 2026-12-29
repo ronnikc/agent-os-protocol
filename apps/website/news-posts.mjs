@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '7.6.0',
+    slug: 'v7.6.0',
+    date: '2026-12-29',
+    phase: 'Phase 53 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v7.6.0: Cross-Organization Verification, SDK v2 & Multi-Worker Governance — Delivery Record v1.0, 4-Language Conformance, Live PostgreSQL 16+ Plane & Formal v1.1 Replay',
+    summary:
+      'v7.6.0 ships Phase 53 ("Cross-Organization Verification, SDK v2 & Multi-Worker Governance"): the normative Delivery Record v1.0 specification and strictly offline 4-verdict verifier (integrity, coverage, freshness, reproduction) across TypeScript, zero-dependency pure-stdlib Python, Go, Rust, and air-gapped browser /verify/ (with operator-authorized recipient redaction exports), unified 4-language SDK v2 handoff/delivery contracts, a pinned-schema governed typed MCP client, guarded voice ergonomics preserving VOICE_CANNOT_SIGN, a transactional two-worker PostgreSQL 16+ governance plane alongside SQLite WAL with durable outbox recovery and redacted OTLP export, and completed v1.1.0 formal policy-kernel models replayed across all six implementations.',
+    whyItMatters:
+      'Handing AI-assisted work to another team or auditor breaks down when verification requires access to the sender\'s account, trusts self-supplied keys, or collapses integrity, missing checks, staleness, and reproducibility into one misleading green badge. v7.6.0 lets any external recipient verify a Delivery Record offline in multiple languages with zero code execution and zero network calls, while proving that concurrent Hosted workers on live PostgreSQL 16+ cannot double-spend the last budget dollar or replay a single-use receipt.',
+    highlights: [
+      {
+        title: 'Normative Delivery Record v1.0, Offline 4-Verdict Verifier & Recipient Redaction (#873, #874, #877)',
+        body: 'Publishes spec/v1/delivery-record-v1.md, 18 golden conformance fixtures (spec/conformance/delivery-record-v1.json), packages/protocol-core/src/delivery-record-verifier.ts, standalone CLI agent-os verify-delivery (refusing symlinks and hardlinks), and an independent zero-dependency pure-stdlib Python verifier (delivery_record.py). Emits four separate verdicts (integrity, coverage, freshness, reproduction) binding reproduction to signed instructions, input, artifact digests, and exact passing checks, trusting only pinned public keys, forbidding silent omissions (SILENT_OMISSION_FORBIDDEN), and verifying source bundles before operator-authorized recipient redaction exports.',
+      },
+      {
+        title: 'Unified 4-Language SDK v2 Handoff & Delivery Contracts — P21 (#875, #877)',
+        body: 'Verifies 10 shared handoff/result vectors (sdk-v2-handoff-result-v1.json) plus all 18 Delivery Record fixtures identically across TypeScript (packages/governance-bridge), Python (agent-os-bridge), Go (sdks/go/agentosbridge), and Rust (sdks/rust/agent-os-bridge) — rejecting invalid handoff types and enforcing pinned-key envelope verification across every language.',
+      },
+      {
+        title: 'Pinned-Schema Governed Typed MCP Client & Guarded Voice Ergonomics — P07, P21 (#875, #877)',
+        body: 'Ships packages/governance-bridge/src/typed-mcp-client.ts pinning tool schemas and classifications (MCP_SCHEMA_DRIFT_DETECTED, MCP_TYPED_INPUT_INVALID), isolating mutable caller manifests/policies (structuredClone, Object.hasOwn, prototype-pollution guards), validating single-use DecisionReceipt scope and terms via McpGovernanceProxy.verifyTypedApproval() before reserving, preserving Browse-Only $0 defaults, and retaining reservations on unknown upstream outcomes. Hardens voice-provider.ts with NFKC normalization, case-insensitive/multi-value header provenance, anchored read-only navigate_view allowlisting, and immutable VOICE_CANNOT_SIGN.',
+      },
+      {
+        title: 'Transactional Multi-Worker PostgreSQL 16+ Governance Plane & Redacted OTLP — P15 (#876, #877)',
+        body: 'Ships packages/lobby-server/src/postgres-governance-plane.ts enforcing identical GovernancePlane invariants across PostgreSQL 16+ (pg_advisory_xact_lock + SELECT ... FOR UPDATE) and SQLite WAL (BEGIN IMMEDIATE): tenant scoping, preserved spend/holds on cap updates, fail-closed 403 model_unpriced, atomic two-worker last-dollar 429 budget_exceeded fencing, 403 RESIDENCY_VIOLATION rechecked at claim time, atomic durable outbox tickets with per-tenant recovery (409 RECONCILIATION_REQUIRED), single-use 409 RECEIPT_REPLAYED, and forced-rollback proof in live postgres:16-alpine CI (postgres-governance) — plus pinned-HTTPS redacted OTLP trace export.',
+      },
+      {
+        title: 'Completed v1.1.0 Formal Policy-Kernel Replay & Air-Gapped /verify/ 4-Verdict UI — P16 (#876, #877)',
+        body: 'Publishes spec/formal/v1.1/ descriptors (leaving v1.0 files unchanged), exhaustively checks 7 receipt, 13,824 authority, and 7 budget states with zero counterexamples, and replays all three published budget traces against TypeScript, SQLite WAL, PostgreSQL 16+, Python, Go, and Rust ledgers (modelProofDoesNotReplaceRuntimeChecks: true). Upgrades air-gapped strict-CSP /verify/ (connect-src none) with SPKI PEM/hex/base64url pinning, 4 separate verdict cards, omission manifests, live-lookup reminders, and local one-time non-exportable recipient copy signing verified via Chrome CDP at 390px and 1440px.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest scope & operator trust boundaries',
+        text: 'All 13/13 CI checks passed on final reviewed revision PR #877 (including Linux & Windows full suites, live PostgreSQL 16.16 contention and forced rollback, Go & Rust Ubuntu/Windows conformance + budget trace replay, macOS port check, Chromium 390px/1440px /verify/ recipient export with 0px overflow and 0 CSP/console errors, and 4 security audits). Tenant authentication, regional residency configuration, and out-of-band public-key trust remain operator decisions. Live provider checks, post-tag deployed probes, and deferred physical AMD laptop checks (O1–O8) remain honestly Pending in docs/phase-53/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase53 && npm run verify-phase52 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v7.6.0', 'Minor Release', 'Phase 53', 'Delivery Record v1.0', 'Cross-Org Verification', 'SDK v2', 'Typed MCP Client', 'PostgreSQL 16', 'Formal Policy Kernel', 'Offline Verifier'],
+  },
+  {
     version: '7.5.0',
     slug: 'v7.5.0',
     date: '2026-12-29',

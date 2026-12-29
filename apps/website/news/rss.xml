@@ -8,6 +8,23 @@
     <language>en-us</language>
     <lastBuildDate>Tue, 29 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v7.6.0: Cross-Organization Verification, SDK v2 &amp; Multi-Worker Governance — Delivery Record v1.0, 4-Language Conformance, Live PostgreSQL 16+ Plane &amp; Formal v1.1 Replay</title>
+      <link>https://agent-os-protocol.com/news/v7.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.6.0.html</guid>
+      <pubDate>Tue, 29 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v7.6.0 ships Phase 53 (&quot;Cross-Organization Verification, SDK v2 &amp; Multi-Worker Governance&quot;): the normative Delivery Record v1.0 specification and strictly offline 4-verdict verifier (integrity, coverage, freshness, reproduction) across TypeScript, zero-dependency pure-stdlib Python, Go, Rust, and air-gapped browser /verify/ (with operator-authorized recipient redaction exports), unified 4-language SDK v2 handoff/delivery contracts, a pinned-schema governed typed MCP client, guarded voice ergonomics preserving VOICE_CANNOT_SIGN, a transactional two-worker PostgreSQL 16+ governance plane alongside SQLite WAL with durable outbox recovery and redacted OTLP export, and completed v1.1.0 formal policy-kernel models replayed across all six implementations. Handing AI-assisted work to another team or auditor breaks down when verification requires access to the sender&apos;s account, trusts self-supplied keys, or collapses integrity, missing checks, staleness, and reproducibility into one misleading green badge. v7.6.0 lets any external recipient verify a Delivery Record offline in multiple languages with zero code execution and zero network calls, while proving that concurrent Hosted workers on live PostgreSQL 16+ cannot double-spend the last budget dollar or replay a single-use receipt.</description>
+      <category>v7.6.0</category>
+      <category>Minor Release</category>
+      <category>Phase 53</category>
+      <category>Delivery Record v1.0</category>
+      <category>Cross-Org Verification</category>
+      <category>SDK v2</category>
+      <category>Typed MCP Client</category>
+      <category>PostgreSQL 16</category>
+      <category>Formal Policy Kernel</category>
+      <category>Offline Verifier</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v7.5.0: Improve Recurring Work Safely — Weight-Free Harness Optimizer, Locked Held-Out Partitions, Calibrated Abstention, GPU Recipe Ledger &amp; Opt-In Skill Proposals</title>
       <link>https://agent-os-protocol.com/news/v7.5.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v7.5.0.html</guid>
