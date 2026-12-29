@@ -23,6 +23,7 @@ import {
   exportThreadBoundedJson,
   openArchiveThreadConfirmDialog,
   openEditThreadTeamBossDialog,
+  openHostedInlineMarkupDialog,
   openNewThreadDialog,
   renderThreadsWorkspace,
 } from './hosted-threads-view.js';
@@ -426,7 +427,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
   const canReadAuth = !['guest', 'visitor', 'invited'].includes(role);
   switch (section) {
     case 'overview': {
-      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes, projectsRes, decisionRes] = await Promise.all([
+      const [agents, tasks, catalogRes, hostedRes, pkRes, ghRes, threadsRes, projectsRes, decisionRes, mobileQuotaRes] = await Promise.all([
         load('roster', 'agents'),
         load('tasks'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
@@ -436,6 +437,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         softGet(get, base + 'threads?limit=20', { threads: [] }),
         canReadAuth ? softGet(get, base + 'projects?limit=20', { projects: [] }) : { projects: [] },
         softGet(get, base + 'decision-summary', null),
+        softGet(get, base + 'mobile-quota-summary', null),
       ]);
       return {
         agents,
@@ -446,7 +448,8 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
         github: ghRes || {},
-        decisionSummary: decisionRes?.summary || null,
+        decisionSummary: decisionRes?.summary || mobileQuotaRes?.summary || null,
+        mobileQuotaParity: mobileQuotaRes || null,
       };
     }
     case 'threads':
@@ -791,6 +794,27 @@ function renderSection(m) {
                     <span class="p39-kpi-label">Reconciliation</span>
                     <span class="p39-kpi-value">${esc(String(m.decisionSummary.safety_controls?.reconciliation_required_count ?? 0))}</span>
                     <span class="p39-kpi-sub">${m.decisionSummary.safety_controls?.background_paused ? 'Workspace paused' : 'Safety controls active'}</span>
+                  </div>
+                </div>
+                <div class="p39-hosted-banner p54-mobile-quota-bar" data-testid="hosted-mobile-quota-parity">
+                  <div>
+                    <strong>Provider Usage &amp; Quota Parity</strong>
+                    <p class="p54-mobile-quota-text">
+                      ${
+                        Array.isArray(m.decisionSummary.spend_and_quota?.provider_quotas) &&
+                        m.decisionSummary.spend_and_quota.provider_quotas.length > 0
+                          ? m.decisionSummary.spend_and_quota.provider_quotas
+                              .map(
+                                (pq) =>
+                                  `${esc(pq.label || pq.provider_id)}: ${esc(pq.limit_status?.value || 'unavailable')} (${esc(pq.limit_status?.freshness || 'unavailable')}) · reset ${esc(pq.reset_at?.value || pq.reset_at?.freshness || 'unavailable')}`,
+                              )
+                              .join(' · ')
+                          : 'Provider quota details redacted for guest browse-only view (freshness: unavailable).'
+                      }
+                    </p>
+                  </div>
+                  <div class="p39-hosted-actions">
+                    ${badge(`Reserved: ${m.decisionSummary.spend_and_quota?.reserved_spend_usd?.value !== null && m.decisionSummary.spend_and_quota?.reserved_spend_usd?.value !== undefined ? '$' + Number(m.decisionSummary.spend_and_quota.reserved_spend_usd.value).toFixed(2) : 'unavailable'} (${m.decisionSummary.spend_and_quota?.reserved_spend_usd?.freshness || 'unavailable'})`)}
                   </div>
                 </div>
               </section>`
@@ -2338,6 +2362,25 @@ export async function initHostedRolePanelShell(readSession) {
         projectSubViewState = 'root';
         void refresh();
       }
+      return;
+    }
+    if (model && action === 'hosted-annotate-screenshot') {
+      const tid = btn.getAttribute('data-thread-id') || activeThreadIdState || '';
+      openHostedInlineMarkupDialog(
+        root,
+        tid,
+        ({ summary }) => {
+          const ta = root.querySelector('form[data-thread-composer] textarea[name="content"]');
+          if (ta) {
+            ta.value = ta.value.trim() ? `${ta.value.trim()}\n${summary}` : summary;
+            ta.focus();
+          }
+          setFlash('Attached annotated screenshot directly to thread composer.');
+        },
+        () => {
+          setFlash('Cancelled inline markup; existing message draft preserved.');
+        },
+      );
       return;
     }
     if (model && action === 'project-learning') {

@@ -1476,3 +1476,25 @@ body.p39-role-panel {
 .p39-hosted-shell .p47-projects-layout .p39-btn-sm {
   min-height: 44px;
 }
+
+.p39-hosted-shell .p54-markup-canvas {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  display: block;
+  background: #0d1526;
+}
+
+.p39-hosted-shell .p54-mobile-quota-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.p39-hosted-shell .p54-mobile-quota-text {
+  margin: 4px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

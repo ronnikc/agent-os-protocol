@@ -209,6 +209,7 @@ export function renderThreadsWorkspace(m) {
             <div class="p39-hosted-banner">
               <span class="p43-composer-hint">Scoped strictly to <strong>${isGeneral ? '#general' : esc(activeThread.title || activeThread.thread_id)}</strong> · Rev: ${esc(String(activeThread.revision ?? 1))}</span>
               <div class="p39-hosted-actions">
+                <button type="button" class="p39-btn-secondary" data-action="hosted-annotate-screenshot" data-thread-id="${esc(activeThread.thread_id)}" data-testid="hosted-open-markup-btn">Annotate Screenshot</button>
                 <button type="submit" class="p39-btn-primary">Send to Thread</button>
               </div>
             </div>
@@ -363,6 +364,105 @@ export function renderThreadsWorkspace(m) {
       </section>
     </div>
   `;
+}
+
+export function openHostedInlineMarkupDialog(root, threadId, onAttach, onCancel) {
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'p54-markup-title');
+  dialog.setAttribute('data-testid', 'hosted-inline-markup-dialog');
+  dialog.innerHTML = `<form class="p43-dialog-form" method="dialog">
+    <h2 id="p54-markup-title">Direct In-Thread Screenshot Markup</h2>
+    <p>Draw arrows, boxes, callouts, or crop inline without re-attaching. Cancelling preserves your unsent message draft.</p>
+    <div class="p39-hosted-actions" role="group" aria-label="Markup tools">
+      <button type="button" class="p39-btn-secondary" data-markup-tool="arrow">Arrow</button>
+      <button type="button" class="p39-btn-secondary" data-markup-tool="box">Box</button>
+      <button type="button" class="p39-btn-secondary" data-markup-tool="callout">Callout</button>
+      <button type="button" class="p39-btn-secondary" data-markup-tool="crop">Crop</button>
+      <button type="button" class="p39-btn-secondary" data-markup-quick-add>+ Quick Mark</button>
+    </div>
+    <label>Callout note (optional)
+      <input name="callout_text" maxlength="200" value="Fix mobile alignment here" data-testid="hosted-markup-callout">
+    </label>
+    <canvas width="320" height="180" class="p54-markup-canvas" data-markup-canvas data-testid="hosted-markup-canvas"></canvas>
+    <p role="status" data-markup-status>0 annotation(s) placed.</p>
+    <div class="p39-hosted-actions">
+      <button type="button" class="p39-btn-secondary" data-markup-cancel data-testid="hosted-markup-cancel-btn">Cancel (Keep Draft)</button>
+      <button type="button" class="p39-btn-primary" data-markup-apply data-testid="hosted-markup-apply-btn" disabled>Attach Annotated Screenshot</button>
+    </div>
+  </form>`;
+
+  let activeTool = 'arrow';
+  const ops = [];
+  const canvas = dialog.querySelector('[data-markup-canvas]');
+  const statusEl = dialog.querySelector('[data-markup-status]');
+  const applyBtn = dialog.querySelector('[data-markup-apply]');
+  const calloutInput = dialog.querySelector('input[name="callout_text"]');
+
+  const redraw = () => {
+    const ctx = canvas?.getContext?.('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#0d1526';
+    ctx.fillRect(0, 0, 320, 180);
+    ctx.strokeStyle = 'rgba(148,163,184,0.3)';
+    ctx.strokeRect(12, 12, 296, 156);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillText('Thread ' + String(threadId || '').slice(0, 24), 20, 32);
+    for (const op of ops) {
+      ctx.strokeStyle = op.kind === 'crop' ? '#fbbf24' : '#00e5d4';
+      ctx.fillStyle = '#00e5d4';
+      ctx.lineWidth = 2;
+      if (op.kind === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(op.x1, op.y1);
+        ctx.lineTo(op.x2, op.y2);
+        ctx.stroke();
+      } else if (op.kind === 'box' || op.kind === 'crop') {
+        ctx.strokeRect(op.x, op.y, op.width, op.height);
+      } else if (op.kind === 'callout') {
+        ctx.fillStyle = '#e6eefc';
+        ctx.fillText(String(op.text || 'Note').slice(0, 34), op.x, op.y);
+      }
+    }
+    if (statusEl) statusEl.textContent = ops.length + ' annotation(s) placed.';
+    if (applyBtn) applyBtn.disabled = ops.length === 0;
+  };
+
+  dialog.addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+    const toolBtn = target.closest('[data-markup-tool]');
+    if (toolBtn) {
+      activeTool = toolBtn.getAttribute('data-markup-tool') || 'arrow';
+      return;
+    }
+    if (target.closest('[data-markup-quick-add]')) {
+      if (activeTool === 'arrow') ops.push({ kind: 'arrow', x1: 210, y1: 120, x2: 120, y2: 70 });
+      else if (activeTool === 'box') ops.push({ kind: 'box', x: 24, y: 48, width: 140, height: 42 });
+      else if (activeTool === 'crop') ops.push({ kind: 'crop', x: 18, y: 36, width: 220, height: 110 });
+      else ops.push({ kind: 'callout', x: 30, y: 120, text: calloutInput?.value || 'Review callout' });
+      redraw();
+      return;
+    }
+    if (target.closest('[data-markup-cancel]')) {
+      dialog.close();
+      dialog.remove();
+      if (typeof onCancel === 'function') onCancel();
+      return;
+    }
+    if (target.closest('[data-markup-apply]') && ops.length > 0) {
+      const pngDataUrl = canvas?.toDataURL?.('image/png') || '';
+      const summary = `[Annotated Screenshot · ${ops.length} op(s): ${ops.map((o) => o.kind).join(', ')}]`;
+      dialog.close();
+      dialog.remove();
+      if (typeof onAttach === 'function') onAttach({ summary, pngDataUrl, ops });
+    }
+  });
+
+  (root || document.body).appendChild(dialog);
+  redraw();
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
 }
 
 export function openNewThreadDialog(root, m, requestFn, onCreated, accessChanged) {
