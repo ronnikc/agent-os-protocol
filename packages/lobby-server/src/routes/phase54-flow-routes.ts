@@ -48,15 +48,6 @@ export interface HostedPhase54RouteContext {
   queuesByLobby: Map<string, MultiMachineCoordinatorQueue>;
 }
 
-function getLobbyQueue(map: Map<string, MultiMachineCoordinatorQueue>, lobbyId: string): MultiMachineCoordinatorQueue {
-  let q = map.get(lobbyId);
-  if (!q) {
-    q = new MultiMachineCoordinatorQueue();
-    map.set(lobbyId, q);
-  }
-  return q;
-}
-
 export async function handleHostedPhase54FlowRoutes(
   ctx: HostedPhase54RouteContext,
 ): Promise<boolean> {
@@ -130,7 +121,11 @@ export async function handleHostedPhase54FlowRoutes(
       ctx.json({ ok: false, code: 'FORBIDDEN', error: 'Lobby membership required.' }, 403);
       return true;
     }
-    const queue = getLobbyQueue(ctx.queuesByLobby, lobbyId);
+    const queue = ctx.queuesByLobby.get(lobbyId);
+    if (!queue) {
+      ctx.json({ ok: true, lobbyId, canManageQueue: false, freshness: 'unavailable', summary: null }, 200);
+      return true;
+    }
     const snap = queue.getPublicSnapshot();
     if (!actor.isManager) {
       ctx.json(

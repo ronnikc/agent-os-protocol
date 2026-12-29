@@ -53,6 +53,7 @@ export function openInlineEditor({ root, threadId, source, validate, attach, can
   }
   function draw(preview) {
     if (!image) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0);
     const scale = Math.max(1, canvas.width / 600);
     for (const op of preview ? [...marks, preview] : marks) {

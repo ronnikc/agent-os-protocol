@@ -307,6 +307,24 @@ async function main(): Promise<void> {
     assert.equal(badNode.status, 403);
     assert.equal(((await badNode.json()) as any).code, 'UNAUTHENTICATED_PEER_REFUSED');
 
+    const localNode = await fetch(baseUrl + '/api/workbench/phase54/queue/nodes', {
+      method: 'POST', headers: opHeaders, body: JSON.stringify({ nodeId: 'local_desktop', transport: 'local_desktop',
+        supportedTaskKinds: ['code_work'], maxConcurrentUnits: 1 }),
+    });
+    assert.equal(localNode.status, 201, await localNode.text());
+    const queueRead = await fetch(baseUrl + '/api/workbench/phase54/queue', {
+      headers: { 'Sec-Fetch-Site': 'same-origin', 'X-Agent-OS-Operator-Session': sessionToken },
+    });
+    assert.equal(queueRead.status, 200);
+    const snapshot = await queueRead.json() as any;
+    assert.equal(snapshot.queue.nodes[0].availableSlots, 1);
+    assert.ok(!JSON.stringify(snapshot).match(/lease_?token/i));
+    const foreign = await fetch(baseUrl + '/api/workbench/phase54/queue/enqueue', {
+      method: 'POST', headers: opHeaders, body: JSON.stringify({ projectId: 'unowned', unitId: 'invented', revision: 1,
+        taskKind: 'code_work', approvedNodeIds: ['local_desktop'] }),
+    });
+    assert.equal(foreign.status, 409);
+
     const discRes = await fetch(`${baseUrl}/api/workbench/phase54/tool-discovery`, { headers: opHeaders });
     assert.equal(discRes.status, 200);
     const discJson = (await discRes.json()) as any;

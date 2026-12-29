@@ -18,7 +18,7 @@ import { realpathSync, readFileSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
-  DesktopProjectStore,
+  DesktopProjectStore, MultiMachineQueueError,
   PairedExecutionNodeRegistry,
   PairedNodeError,
   type PairedNodeTransport,
@@ -36,6 +36,7 @@ import {
 import { WorkstationBridgeClient } from '../../../packages/lobby-client/src/workstation-bridge-client.js';
 import { WorkstationBridgeExecutor } from '../../../packages/relay/src/workstation-bridge-executor.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+import { reservationForRun } from './phase54-flow-routes.js';
 import type { PanelRouteContext } from './types.js';
 
 export interface DesktopMachinesEnvironmentsDeps {
@@ -66,7 +67,7 @@ let cachedMicroSandboxSummary: Pick<
 > | null = null;
 
 function sendPairedErr(ctx: PanelRouteContext, err: unknown): void {
-  if (err instanceof PairedNodeError) {
+  if (err instanceof MultiMachineQueueError || err instanceof PairedNodeError) {
     ctx.sendJson(
       ctx.res,
       { ok: false, error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) },
@@ -425,12 +426,14 @@ export async function handleDesktopMachinesEnvironmentsRoutes(
         return true;
       }
       const ticket = await heartbeat();
+      const reservation = () => reservationForRun(deps, activeWs, actorId, op.project_id, op.operation_id, node.nodeId);
+      const reservedAttempt = reservation();
       const attempt = registry.prepareAndDispatchOffload({ ...review, localOnly: op.local_only,
         workspaceDir: activeWs, projectId: op.project_id, operationId: op.operation_id, workUnitId: op.work_unit_id,
         assignmentRevision: op.assignment_revision, leaseToken: hash(op.lease_token), nodeId: node.nodeId });
       const current = () => {
         const live = eligible(op.project_id, op.operation_id);
-        if (live.lease_token !== op.lease_token || live.assignment_revision !== op.assignment_revision
+        if (reservation() !== reservedAttempt || live.lease_token !== op.lease_token || live.assignment_revision !== op.assignment_revision
             || live.worktree_path !== op.worktree_path || live.repo_sha !== op.repo_sha
             || registry.getProjectOffloadPolicy(op.project_id)?.approvedAt !== policy.approvedAt
             || registry.getAttempt(attempt.attemptId)?.status !== 'dispatched') {
