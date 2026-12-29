@@ -205,6 +205,7 @@
     "verify-phase54-dictation-and-markup": "tsx agent-os/scripts/verify-phase54-dictation-and-markup.ts",
     "verify-phase54-mobile-and-ui": "tsx agent-os/scripts/verify-phase54-mobile-and-ui.ts",
     "verify-phase54": "npm run verify-phase54-queue-and-discovery && npm run verify-phase54-dictation-and-markup && npm run verify-phase54-mobile-and-ui",
+    "verify-phase55-noncode-and-dogfood": "tsx agent-os/scripts/verify-phase55-noncode-and-dogfood.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
