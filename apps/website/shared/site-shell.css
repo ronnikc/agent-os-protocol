@@ -30,7 +30,7 @@
 }
 
 .p41-header-inner {
-  max-width: 1240px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 10px 16px;
   min-height: 68px;
@@ -80,11 +80,11 @@
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 10px;
   color: var(--ice, #c8d9ed);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
   border: 1px solid transparent;
@@ -1114,23 +1114,24 @@ main code {
   color: var(--ice, #c8d9ed);
 }
 
-/* Dominant Major Release Milestone Cards inside /news/ timeline */
+/* Dominant Major Release Milestone Sections inside /news/ timeline (v7.0.0, v6.0.0 .. v1.0.0, v9.0.0+) */
 .p41-news-card-major {
   grid-column: 1 / -1;
   container-type: inline-size;
-  border-color: rgba(76, 228, 205, 0.36);
+  border: 1px solid rgba(76, 228, 205, 0.42);
+  border-left: 4px solid var(--mint, #4ce4cd);
   background:
-    radial-gradient(680px 220px at 0% 0%, rgba(76, 228, 205, 0.09), transparent 64%),
-    radial-gradient(540px 220px at 100% 100%, rgba(155, 92, 255, 0.07), transparent 64%),
+    radial-gradient(740px 240px at 0% 0%, rgba(76, 228, 205, 0.12), transparent 64%),
+    radial-gradient(580px 240px at 100% 100%, rgba(155, 92, 255, 0.09), transparent 64%),
     var(--paper, #101e31);
-  padding: 26px 28px;
+  padding: 28px 32px;
   gap: 20px;
-  margin: 8px 0;
-  box-shadow: 0 16px 40px rgba(4, 10, 22, 0.32);
+  margin: 18px 0 6px;
+  box-shadow: 0 20px 48px rgba(4, 10, 22, 0.40);
 }
 
 .p41-news-card-major .p38-h2 {
-  font-size: clamp(20px, 2.2vw, 25px);
+  font-size: clamp(21px, 2.3vw, 27px);
   line-height: 1.24;
   margin: 0;
 }
