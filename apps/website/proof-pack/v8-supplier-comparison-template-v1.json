@@ -99,7 +99,7 @@
       "shippingUsd": 180,
       "leadTimeDays": 14,
       "warrantyMonths": 24,
-      "sampleExcerpt": "Public sample quote: 100 units @ $42.50 USD, freight $180, 14-day lead time, 24-month warranty."
+      "sampleExcerpt": "Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty."
     },
     {
       "supplierId": "supplier-beta",
@@ -110,7 +110,7 @@
       "shippingUsd": 260,
       "leadTimeDays": 9,
       "warrantyMonths": 18,
-      "sampleExcerpt": "Public sample quote: 100 units @ $41.00 USD, freight $260, 9-day lead time, 18-month warranty."
+      "sampleExcerpt": "Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty."
     },
     {
       "supplierId": "supplier-gamma",
@@ -121,7 +121,7 @@
       "shippingUsd": 95,
       "leadTimeDays": 11,
       "warrantyMonths": 36,
-      "sampleExcerpt": "Public sample quote: 100 units @ $44.00 USD, freight $95, 11-day lead time, 36-month warranty."
+      "sampleExcerpt": "Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty."
     }
   ],
   "expectedCostRange": {
@@ -140,5 +140,5 @@
     "commercialOrderingIsolatedToServicesAndMarketplace": true,
     "freeEvaluationWithOwnModel": true
   },
-  "templateSha256": "0983a54e44b4ce430ddd25d94cd4c14c6577a91c2f5014d27b1aa830dbb313a4"
+  "templateSha256": "bb14ff9e0deb5257054d6ed4583c40102b5bd5cbf95512c4c8b923ae3a5c914d"
 }

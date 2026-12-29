@@ -48,6 +48,8 @@ export const SUPPLIER_COMPARISON_SCHEMA_VERSION = 'agent-os/three-supplier-compa
 export const PUBLIC_JOB_TEMPLATE_SCHEMA_VERSION = 'agent-os/public-job-template/v1' as const;
 
 const SECRET_DOCUMENT_PATTERNS: readonly RegExp[] = [
+  /(?:^|[^a-z\d])(?:github_pat_|gh[pousr]_|sk-(?:ant-)?|xox[baprs]-|AIza|AKIA)[a-z\d_-]{12,}/i,
+  /(?:password|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]/i,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/,
@@ -119,7 +121,7 @@ export interface VerifiedSupplierSource {
   rawByteLength: number;
 }
 
-export type SupplierClaimStatus = 'verified' | 'preserved_verified' | 're_review_required';
+export type SupplierClaimStatus = 'pending' | 'verified' | 'preserved_verified' | 're_review_required';
 
 export interface SourceLinkedSupplierClaim {
   claimId: string;
@@ -237,6 +239,73 @@ function assertNoSecretsInText(text: string, label: string): void {
   }
 }
 
+// The caller must authenticate the actors. Client JSON is never a review grant.
+// Issue immutable, single-lineage snapshots and retire them on each transition.
+const activeStates = new WeakSet<ThreeSupplierComparisonState>();
+
+function issue(state: ThreeSupplierComparisonState, prior?: ThreeSupplierComparisonState) {
+  function freeze(value: unknown): void {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+  }
+  freeze(state);
+  if (prior && !activeStates.delete(prior)) stale();
+  activeStates.add(state);
+  return state;
+}
+
+function stale(): never {
+  throw new SupplierComparisonError('STALE_SOURCE_REVIEW_REQUIRED', 'Use the current server-issued comparison and complete its review.', 409);
+}
+
+function rejectSource(): never {
+  throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', 'Use a valid approved quote with matching supplier, revision, price, quantity, freight, delivery and warranty.', 400);
+}
+
+function normalized(value: string): string {
+  return value.normalize('NFKC').trim().toLowerCase();
+}
+
+function metadata(...values: string[]) {
+  for (const value of values) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 256 ||
+        /[\p{Cc}\p{Cf}<>]/u.test(value)) rejectSource();
+    assertNoSecretsInText(value, 'Comparison metadata');
+  }
+}
+
+function distinct(sources: VerifiedSupplierSource[]) {
+  for (const key of ['supplierId','supplierName','documentFilename','sourceSha256'] as const) {
+    if (new Set(sources.map(s => normalized(s[key]))).size !== sources.length) {
+      throw new SupplierComparisonError('DUPLICATE_SUPPLIER_ID', 'Use three distinct suppliers and source documents.', 400);
+    }
+  }
+  if (new Set(sources.map(s => s.quantity)).size !== 1) rejectSource();
+}
+
+function cents(amount: number) {
+  const n = Math.round(amount * 100);
+  if (!Number.isSafeInteger(n) || n / 100 !== amount || amount < 0) rejectSource();
+  return n;
+}
+
+// Only this bounded text format is machine checked. Never attest unrelated
+// uploaded bytes merely because their digest matches a caller-provided hash.
+function verifyQuote(raw: ApprovedSupplierSourceInput) {
+  const total = cents(raw.unitPriceUsd) * raw.quantity + cents(raw.shippingUsd);
+  if (!Number.isSafeInteger(total) || total > 1e14) rejectSource();
+  const prefix = raw.supplierName + ' Quote ' + raw.documentRevision + ': ';
+  const text = raw.rawDocumentText.trim();
+  if (!text.startsWith(prefix)) rejectSource();
+  const fields = /^(\d+) units @ \$(\d+(?:\.\d{1,2})?) \+ \$(\d+(?:\.\d{1,2})?) (?:freight|shipping)(?: = \$(\d+(?:\.\d{1,2})?))?, (\d+) days, (\d+)m warranty\.$/.exec(text.slice(prefix.length));
+  if (!fields || Number(fields[1]) !== raw.quantity || Number(fields[2]) !== raw.unitPriceUsd ||
+      Number(fields[3]) !== raw.shippingUsd || (fields[4] !== undefined && cents(Number(fields[4])) !== total) ||
+      Number(fields[5]) !== raw.leadTimeDays || Number(fields[6]) !== raw.warrantyMonths) rejectSource();
+  return total / 100;
+}
+
 function validateActor(actor: DeliveryActorIdentity, label: string): DeliveryActorIdentity {
   if (
     !actor ||
@@ -248,6 +317,8 @@ function validateActor(actor: DeliveryActorIdentity, label: string): DeliveryAct
   ) {
     throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', `${label} identity requires account_id, agent_id, model_id, and display_name.`, 400);
   }
+  metadata(actor.account_id, actor.agent_id, actor.model_id, actor.display_name);
+  if (actor.runtime_profile !== undefined) metadata(actor.runtime_profile);
   return {
     account_id: String(actor.account_id).trim(),
     agent_id: String(actor.agent_id).trim(),
@@ -257,14 +328,15 @@ function validateActor(actor: DeliveryActorIdentity, label: string): DeliveryAct
   };
 }
 
-function roundUsd(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
 function verifySingleSupplierSource(raw: ApprovedSupplierSourceInput): VerifiedSupplierSource {
   if (!raw || typeof raw !== 'object') {
     throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', 'Supplier source must be an object.', 400);
   }
+  metadata(raw.supplierId, raw.supplierName, raw.documentFilename, raw.documentRevision);
+  if (typeof raw.rawDocumentText !== 'string' || raw.rawDocumentText.length > 65536 ||
+      !/^[\p{L}\p{N} .,'&()\-]+$/u.test(raw.supplierName) ||
+      !/^[a-z\d][a-z\d ._-]{0,127}$/i.test(raw.documentFilename) || raw.documentFilename.includes('..') ||
+      !/^[a-z\d][a-z\d._-]{0,63}$/i.test(raw.documentRevision)) rejectSource();
   const supplierId = String(raw.supplierId ?? '').trim();
   const supplierName = String(raw.supplierName ?? '').trim();
   const documentFilename = String(raw.documentFilename ?? '').trim();
@@ -273,7 +345,7 @@ function verifySingleSupplierSource(raw: ApprovedSupplierSourceInput): VerifiedS
   const rawDocumentText = String(raw.rawDocumentText ?? '');
 
   if (!supplierId || !/^[a-z0-9][a-z0-9_-]{1,63}$/i.test(supplierId)) {
-    throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', `Invalid supplierId "${supplierId}".`, 400);
+    throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', 'Invalid supplier ID.', 400);
   }
   if (!supplierName || !documentFilename || !documentRevision || !rawDocumentText.trim()) {
     throw new SupplierComparisonError('INVALID_SUPPLIER_SOURCE', `Supplier "${supplierId}" requires non-empty name, filename, revision, and rawDocumentText.`, 400);
@@ -306,13 +378,14 @@ function verifySingleSupplierSource(raw: ApprovedSupplierSourceInput): VerifiedS
 
   assertNoSecretsInText(rawDocumentText, `Supplier source "${supplierId}"`);
 
+  metadata(raw.approvedBy);
   const computedDigest = sha256Hex(rawDocumentText);
   if (raw.claimedSourceSha256 !== undefined) {
     const claimed = String(raw.claimedSourceSha256).trim().toLowerCase();
     if (claimed !== computedDigest) {
       throw new SupplierComparisonError(
         'SOURCE_DIGEST_MISMATCH',
-        `Supplier "${supplierId}" claimed SHA-256 ${claimed} does not match computed ${computedDigest}.`,
+        'Supplier document digest mismatch.',
         400,
       );
     }
@@ -325,10 +398,10 @@ function verifySingleSupplierSource(raw: ApprovedSupplierSourceInput): VerifiedS
     documentRevision,
     approved: true,
     approvedBy,
-    unitPriceUsd: roundUsd(raw.unitPriceUsd),
+    unitPriceUsd: raw.unitPriceUsd,
     quantity: raw.quantity,
-    shippingUsd: roundUsd(raw.shippingUsd),
-    landedTotalUsd: roundUsd(raw.unitPriceUsd * raw.quantity + raw.shippingUsd),
+    shippingUsd: raw.shippingUsd,
+    landedTotalUsd: verifyQuote(raw),
     leadTimeDays: raw.leadTimeDays,
     warrantyMonths: raw.warrantyMonths,
     sourceSha256: computedDigest,
@@ -354,13 +427,13 @@ function buildClaimsAndDeliverable(
     (a, b) =>
       a.landedTotalUsd - b.landedTotalUsd ||
       a.leadTimeDays - b.leadTimeDays ||
-      a.supplierId.localeCompare(b.supplierId),
+      (a.supplierId < b.supplierId ? -1 : a.supplierId > b.supplierId ? 1 : 0),
   );
   const sortedBySpeed = [...sources].sort(
     (a, b) =>
       a.leadTimeDays - b.leadTimeDays ||
       a.landedTotalUsd - b.landedTotalUsd ||
-      a.supplierId.localeCompare(b.supplierId),
+      (a.supplierId < b.supplierId ? -1 : a.supplierId > b.supplierId ? 1 : 0),
   );
 
   const lowest = sortedByLanded[0]!;
@@ -388,6 +461,7 @@ function buildClaimsAndDeliverable(
           invalidatedBySourceIds: [],
         };
       }
+      if (!impacted) return structuredClone(prev);
       if (impacted) {
         return {
           claimId,
@@ -395,7 +469,7 @@ function buildClaimsAndDeliverable(
           linkedSourceIds: [...linkedIds],
           linkedSourceDigests,
           status: 're_review_required',
-          invalidatedBySourceIds: [changedSourceId],
+          invalidatedBySourceIds: [...new Set([...prev.invalidatedBySourceIds, changedSourceId])],
           verifiedAtRevision: prev.verifiedAtRevision,
         };
       }
@@ -406,9 +480,9 @@ function buildClaimsAndDeliverable(
       summary,
       linkedSourceIds: [...linkedIds],
       linkedSourceDigests,
-      status: 'verified',
+      status: 'pending',
       invalidatedBySourceIds: [],
-      verifiedAtRevision: revision,
+      verifiedAtRevision: 0,
     };
   };
 
@@ -445,20 +519,12 @@ function buildClaimsAndDeliverable(
     '',
     '## Source-Linked Conclusions',
     ...claims.map(
-      (c) => `- [${c.claimId}] (${c.status}) ${c.summary} [sources: ${c.linkedSourceIds.join(', ')}]`,
+      (c) => `- [${c.claimId}] ${c.summary} [sources: ${c.linkedSourceIds.join(', ')}]`,
     ),
   ];
   const deliverableMarkdown = lines.join('\n') + '\n';
   const deliverableSha256 = sha256Hex(deliverableMarkdown);
-  const inputDigest = sha256Hex(
-    canonicalDeliveryJson(
-      sources.map((s) => ({
-        supplierId: s.supplierId,
-        documentRevision: s.documentRevision,
-        sourceSha256: s.sourceSha256,
-      })),
-    ),
-  );
+  const inputDigest = sha256Hex(canonicalDeliveryJson(sources));
 
   return {
     claims,
@@ -492,15 +558,15 @@ export function evaluateThreeSupplierComparison(
   }
   const worker = validateActor(input.worker, 'worker');
   const verifiedSources = input.sources.map((src) => verifySingleSupplierSource(src));
-  const idSet = new Set(verifiedSources.map((s) => s.supplierId));
-  if (idSet.size !== 3) {
-    throw new SupplierComparisonError('DUPLICATE_SUPPLIER_ID', 'All 3 supplierId values must be unique.', 400);
-  }
+  metadata(input.projectId, input.taskId, input.ownerId);
+  for (const opt of [input.comparisonId, input.operationId]) if (opt !== undefined) metadata(opt);
+  distinct(verifiedSources);
+  if (verifiedSources.some(src => src.approvedBy !== ownerId)) rejectSource();
 
   const now = input.now ?? new Date().toISOString();
   const computed = buildClaimsAndDeliverable(verifiedSources, 1);
 
-  return {
+  return issue({
     schemaVersion: SUPPLIER_COMPARISON_SCHEMA_VERSION,
     comparisonId: input.comparisonId?.trim() || `supcmp-${sha256Hex(`${projectId}:${taskId}:${computed.inputDigest}`).slice(0, 12)}`,
     projectId,
@@ -528,7 +594,7 @@ export function evaluateThreeSupplierComparison(
     reviewStatus: 'pending_initial_review',
     reviewedAt: null,
     reviewedRevision: null,
-  };
+  });
 }
 
 /**
@@ -547,7 +613,9 @@ export function applySupplierSourceUpdate(
   previousSourceSha256: string;
   updatedSourceSha256: string;
 } {
+  if (!activeStates.has(current) || current.reviewStatus === 'pending_initial_review') stale();
   const verifiedUpdated = verifySingleSupplierSource(updatedSourceInput);
+  if (verifiedUpdated.approvedBy !== current.ownerId) rejectSource();
   const idx = current.sources.findIndex((s) => s.supplierId === verifiedUpdated.supplierId);
   if (idx === -1) {
     throw new SupplierComparisonError(
@@ -566,6 +634,7 @@ export function applySupplierSourceUpdate(
   }
 
   const nextSources = current.sources.map((s, i) => (i === idx ? verifiedUpdated : structuredClone(s)));
+  distinct(nextSources);
   const nextRevision = current.revision + 1;
   const computed = buildClaimsAndDeliverable(nextSources, nextRevision, current.claims, verifiedUpdated.supplierId);
 
@@ -583,11 +652,11 @@ export function applySupplierSourceUpdate(
     deliverableMarkdown: computed.deliverableMarkdown,
     deliverableSha256: computed.deliverableSha256,
     inputDigest: computed.inputDigest,
-    reviewStatus: 'partial_re_review_required',
+    reviewStatus: 'partial_re_review_required', reviewer: null, reviewedAt: null, reviewedRevision: null,
   };
 
   return {
-    state: nextState,
+    state: issue(nextState, current),
     invalidatedClaimIds,
     preservedClaimIds,
     previousSourceSha256: previous.sourceSha256,
@@ -603,10 +672,11 @@ export function reviewSupplierComparison(
   current: ThreeSupplierComparisonState,
   input: ReviewSupplierComparisonInput,
 ): ThreeSupplierComparisonState {
+  if (!activeStates.has(current) || current.reviewStatus === "reviewed") stale();
   const reviewer = validateActor(input.reviewer, 'reviewer');
   if (
-    reviewer.account_id === current.worker.account_id ||
-    reviewer.agent_id === current.worker.agent_id
+    normalized(reviewer.account_id) === normalized(current.worker.account_id) ||
+    normalized(reviewer.agent_id) === normalized(current.worker.agent_id)
   ) {
     throw new SupplierComparisonError(
       'SELF_REVIEW_FORBIDDEN',
@@ -650,18 +720,15 @@ export function reviewSupplierComparison(
     };
   });
 
-  const recomputed = buildClaimsAndDeliverable(current.sources, current.revision);
-  return {
+  return issue({
     ...structuredClone(current),
     claims: nextClaims,
-    deliverableMarkdown: recomputed.deliverableMarkdown,
-    deliverableSha256: recomputed.deliverableSha256,
     reviewer,
     reviewStatus: 'reviewed',
     reviewedAt: now,
     reviewedRevision: current.revision,
     updatedAt: now,
-  };
+  }, current);
 }
 
 /**
@@ -681,7 +748,7 @@ export function exportSupplierDeliveryRecord(
   record: ProjectDeliveryRecord;
   envelope: SignedDeliveryRecordEnvelope;
 } {
-  if (state.reviewStatus !== 'reviewed' || state.claims.some((c) => c.status === 're_review_required')) {
+  if (!activeStates.has(state) || state.reviewStatus !== 'reviewed' || state.reviewedRevision !== state.revision || state.claims.some((c) => c.status !== 'verified')) {
     throw new SupplierComparisonError(
       'STALE_SOURCE_REVIEW_REQUIRED',
       'Cannot export Delivery Record while source-linked claims require fresh review.',
@@ -726,9 +793,9 @@ export function exportSupplierDeliveryRecord(
     },
   ];
 
-  const costUsd = options.costUsd !== undefined && Number.isFinite(options.costUsd) && options.costUsd >= 0
-    ? roundUsd(options.costUsd)
-    : 0;
+  const costUsd = options.costUsd === undefined ? 0 : options.costUsd;
+  if (!Number.isFinite(costUsd) || costUsd < 0 || costUsd > Number.MAX_SAFE_INTEGER ||
+      options.decisionReceiptDigests?.some(d => !/^[a-f0-9]{64}$/.test(d))) rejectSource();
 
   const record = buildDeliveryRecord({
     delivery_record_id: `deliv-${state.comparisonId}-r${state.revision}`,
@@ -750,9 +817,7 @@ export function exportSupplierDeliveryRecord(
       worker: state.worker,
       reviewer: state.reviewer,
       execution_location: options.executionLocation ?? 'desktop_local',
-      decision_receipt_digests: options.decisionReceiptDigests?.length
-        ? [...options.decisionReceiptDigests]
-        : [sha256Hex(`supplier-review-receipt:${state.comparisonId}:r${state.revision}:${state.deliverableSha256}`)],
+      decision_receipt_digests: [...(options.decisionReceiptDigests ?? [])],
     },
     changes: {
       base_sha: `doc-input-${state.inputDigest.slice(0, 16)}`,
@@ -838,6 +903,7 @@ export function exportRedactedSupplierDeliveryRecord(
     signer: input.signer,
     trustedSourcePublicKeys: input.trustedSourcePublicKeys,
     redactions: [
+      { target: 'selected_files', reason: 'Withheld supplier filenames', isRequiredEvidence: false },
       {
         target: `check:source-linked:${supplierId}`,
         reason: input.reason,
@@ -856,6 +922,7 @@ export function buildSupplierComparisonPublicTemplate(options?: {
   privateCanaryTokens?: readonly string[];
 }): PublicJobTemplateExport {
   const revision = options?.revision?.trim() || '8.0.0';
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(revision)) rejectSource();
   const body = {
     schemaVersion: PUBLIC_JOB_TEMPLATE_SCHEMA_VERSION,
     jobDefinitionSchemaVersion: JOB_DEFINITION_SCHEMA_VERSION,
@@ -892,7 +959,7 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 180,
         leadTimeDays: 14,
         warrantyMonths: 24,
-        sampleExcerpt: 'Public sample quote: 100 units @ $42.50 USD, freight $180, 14-day lead time, 24-month warranty.',
+        sampleExcerpt: 'Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty.',
       },
       {
         supplierId: 'supplier-beta',
@@ -903,7 +970,7 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 260,
         leadTimeDays: 9,
         warrantyMonths: 18,
-        sampleExcerpt: 'Public sample quote: 100 units @ $41.00 USD, freight $260, 9-day lead time, 18-month warranty.',
+        sampleExcerpt: 'Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty.',
       },
       {
         supplierId: 'supplier-gamma',
@@ -914,7 +981,7 @@ export function buildSupplierComparisonPublicTemplate(options?: {
         shippingUsd: 95,
         leadTimeDays: 11,
         warrantyMonths: 36,
-        sampleExcerpt: 'Public sample quote: 100 units @ $44.00 USD, freight $95, 11-day lead time, 36-month warranty.',
+        sampleExcerpt: 'Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty.',
       },
     ],
     expectedCostRange: {

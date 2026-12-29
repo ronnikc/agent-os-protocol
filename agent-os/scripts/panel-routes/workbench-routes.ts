@@ -900,6 +900,7 @@ export async function handleWorkbenchRoutes(
   if (path.startsWith('/api/workbench/phase55/')) {
     if (
       await handleDesktopPhase55ProofRoutes(ctx, {
+        getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
         operator: deps.operator,
         getOperatorIdentity: deps.getOperatorIdentity,
       })

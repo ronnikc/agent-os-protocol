@@ -17,13 +17,12 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   applySupplierSourceUpdate,
-  buildDeliveryRecord,
   buildSupplierComparisonPublicTemplate,
   evaluateThreeSupplierComparison,
   exportRedactedSupplierDeliveryRecord,
@@ -37,14 +36,12 @@ import {
   type SignedDeliveryRecordEnvelope,
 } from '../../packages/protocol-core/src/index.js';
 
+import { runPhase55SoftwareProof } from './phase55-software-proof.js';
+
 const ROOT = resolve(process.cwd());
 const TSX_CLI = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const VERIFY_CLI = join(ROOT, 'agent-os', 'scripts', 'verify-delivery-cli.ts');
 const PYTHON_SDK_DIR = join(ROOT, 'sdks', 'python', 'agent_os_bridge');
-
-function sha256(val: string): string {
-  return createHash('sha256').update(val, 'utf8').digest('hex');
-}
 
 function findPythonBinary(): string {
   for (const bin of process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']) {
@@ -137,169 +134,8 @@ async function main(): Promise<void> {
     // ────────────────────────────────────────────────────────────────────────
     // TRACK A — Clean-Machine Software Dogfooding ("AOS Uses AOS")
     // ────────────────────────────────────────────────────────────────────────
-    const repoDir = join(workDir, 'clean-software-repo');
-    const git = (args: string[]) =>
-      execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim();
-
-    execFileSync('git', ['init', repoDir], { stdio: 'pipe', windowsHide: true });
-    git(['config', 'user.email', 'aos-dogfood@example.local']);
-    git(['config', 'user.name', 'AOS Clean-Machine Dogfood']);
-
-    const srcFile = join(repoDir, 'quota-format.mjs');
-    const testFile = join(repoDir, 'quota-format.test.mjs');
-    // Seed a real bug: missing quota reset header wrongly prints "$0" instead of "unavailable"
-    writeFileSync(
-      srcFile,
-      `export function formatQuotaLabel(remainingUsd) {\n  if (remainingUsd === null || remainingUsd === undefined) return '$0';\n  return '$' + Number(remainingUsd).toFixed(2);\n}\n`,
-      'utf8',
-    );
-    writeFileSync(
-      testFile,
-      `import assert from 'node:assert/strict';\nimport { formatQuotaLabel } from './quota-format.mjs';\nassert.equal(formatQuotaLabel(null), 'unavailable');\nassert.equal(formatQuotaLabel(12.5), '$12.50');\nconsole.log('QUOTA_FORMAT_OK');\n`,
-      'utf8',
-    );
-    git(['add', '.']);
-    git(['commit', '-m', 'chore: seed failing quota formatting bug']);
-    const baseSha = git(['rev-parse', 'HEAD']);
-
-    // 1. Confirm baseline test genuinely FAILS before repair
-    let initialFailed = false;
-    try {
-      execFileSync(process.execPath, [testFile], { cwd: repoDir, stdio: 'pipe', windowsHide: true });
-    } catch {
-      initialFailed = true;
-    }
-    assert.equal(initialFailed, true, 'Baseline seeded test must fail before dogfood repair');
-
-    // 2. Deliberate mid-run interruption of Worker 1 -> Previewed Cross-Provider Handoff (0 inherited authority)
-    const worker1Attempt = {
-      attemptId: 'att-soft-w1-interrupted',
-      status: 'interrupted_mid_run' as const,
-      priorTokensTransferred: 0,
-      walletGrantsInherited: 0,
-      hiddenReasoningTransferred: false,
-      handoffSummary: 'Worker 1 confirmed failing test in quota-format.test.mjs before deliberate interruption.',
-    };
-    assert.equal(worker1Attempt.priorTokensTransferred, 0);
-    assert.equal(worker1Attempt.walletGrantsInherited, 0);
-    assert.equal(worker1Attempt.hiddenReasoningTransferred, false);
-
-    // 3. Worker 2 completes bounded repair in isolated worktree branch
-    git(['checkout', '-b', 'aos/fix-quota-unavailable-label']);
-    writeFileSync(
-      srcFile,
-      `export function formatQuotaLabel(remainingUsd) {\n  if (remainingUsd === null || remainingUsd === undefined) return 'unavailable';\n  return '$' + Number(remainingUsd).toFixed(2);\n}\n`,
-      'utf8',
-    );
-    git(['add', 'quota-format.mjs']);
-    git(['commit', '-m', 'fix: return unavailable instead of $0 when quota metric is absent']);
-    const headSha = git(['rev-parse', 'HEAD']);
-    const testedTreeSha = sha256(readFileSync(srcFile, 'utf8') + '\n' + readFileSync(testFile, 'utf8'));
-
-    // 4. Independent AOS verifier runs test & passes
-    const testOut = execFileSync(process.execPath, [testFile], { cwd: repoDir, encoding: 'utf8', stdio: 'pipe', windowsHide: true });
-    assert.ok(testOut.includes('QUOTA_FORMAT_OK'));
-
-    // 5. Simulate trimmed-hunk/changed-file selection invalidating prior verdict (`409 SELECTION_RETEST_REQUIRED`)
-    const editedAfterTestDigest = sha256(readFileSync(srcFile, 'utf8') + '\n// trimmed hunk');
-    assert.notEqual(editedAfterTestDigest, testedTreeSha, 'Trimmed hunk MUST change tree digest and require retest (409 SELECTION_RETEST_REQUIRED)');
-
-    // 6. Build & sign Track A Software Delivery Record v1.0 (separate worker vs reviewer, Draft PR only)
-    const softwareRecord = buildDeliveryRecord({
-      delivery_record_id: 'deliv-phase55-software-dogfood-01',
-      created_at: fixedNow,
-      agreement: {
-        project_id: 'proj-aos-dogfood-v8',
-        task_id: 'task-fix-quota-unavailable-label',
-        operation_id: 'op-dogfood-soft-01',
-        assignment_revision: 2,
-        input_digest: sha256(`base:${baseSha}:bug:quota-format`),
-        acceptance_checks: ['unit-quota-format-test', 'separate-reviewer-signoff'],
-        allowed_scope: ['isolated_worktree_edit', 'aos_verified_test', 'draft_pr_only'],
-        owner_id: 'owner-ronni',
-        budget_ceiling_usd: 0,
-        expires_at: null,
-      },
-      actors: {
-        attempt_id: 'att-soft-w2-handed-off',
-        worker: {
-          account_id: 'acct-worker-2',
-          agent_id: 'agent-backend-architect',
-          model_id: 'local/qwen3-coder-32b',
-          display_name: 'Backend Architect (Handoff Worker 2)',
-          runtime_profile: 'local-ollama',
-        },
-        reviewer: {
-          account_id: 'acct-reviewer-independent',
-          agent_id: 'agent-code-reviewer',
-          model_id: 'claude-sonnet-4-6',
-          display_name: 'Independent Reviewer',
-          runtime_profile: 'claude-cli',
-        },
-        execution_location: 'desktop_local',
-        decision_receipt_digests: [sha256(`receipt:draft-pr:${headSha}:${testedTreeSha}`)],
-      },
-      changes: {
-        base_sha: baseSha,
-        pr_head_sha: headSha,
-        tested_tree_sha256: testedTreeSha,
-        reviewed_selection_digest: testedTreeSha,
-        selected_files: ['quota-format.mjs'],
-        pr_number: 899,
-        pr_url: 'https://github.com/ronnikc/agent-os-protocol/pull/899',
-        pr_draft: true,
-        merged_sha: null,
-      },
-      checks: [
-        {
-          check_id: 'unit-quota-format-test',
-          name: 'Independent AOS Unit Test (quota-format.test.mjs)',
-          provenance: 'aos_verified',
-          runner_id: 'aos-local-sandbox-runner',
-          attempt_id: 'att-soft-w2-handed-off',
-          observed_at: fixedNow,
-          verdict: 'passed',
-          evidence_digest: sha256(testOut),
-        },
-        {
-          check_id: 'separate-reviewer-signoff',
-          name: 'Independent Maker/Checker Diff Review',
-          provenance: 'aos_verified',
-          runner_id: 'aos-review-gate',
-          attempt_id: 'att-soft-w2-handed-off',
-          observed_at: fixedNow,
-          verdict: 'passed',
-          evidence_digest: testedTreeSha,
-        },
-      ],
-      cost_breakdown: {
-        confirmed_usd: 0,
-        reserved_usd: 0,
-        estimated_usd: 0,
-        unresolved_usd: 0,
-        units: [{ category: 'compute', amount_usd: 0, freshness: 'reported', unit_label: 'local_zero_usd (Browse only · $0)' }],
-      },
-      open_items: [
-        {
-          kind: 'merge_authority',
-          summary: 'Draft PR ready; merging requires separate human approval (readiness != merge authority).',
-          required_authority: 'human_repo_maintainer',
-        },
-      ],
-    });
-
-    const softwareEnvelope = signDeliveryRecordEnvelope(softwareRecord, signer, {
-      reproductionSpec: {
-        input_digest: softwareRecord.agreement.input_digest,
-        artifact_digests: {
-          tested_tree_sha256: testedTreeSha,
-          reviewed_selection_digest: testedTreeSha,
-          pr_head_sha: headSha,
-        },
-        reproducible_checks: ['unit-quota-format-test', 'separate-reviewer-signoff'],
-        instructions: 'Checkout PR head commit and run `node quota-format.test.mjs` offline.',
-      },
-    });
+    const { record: softwareRecord, envelope: softwareEnvelope } = await runPhase55SoftwareProof(signer, fixedNow);
+    assert.equal(softwareRecord.changes.pr_url, null);
 
     // Verify valid Software Delivery Record in BOTH TypeScript and zero-dep Python CLIs!
     const softValid = verifyBothLanguagesCli(pythonBin, workDir, 'track-a-valid', softwareEnvelope, trustedPubPem, fixedNow, true);
@@ -448,6 +284,20 @@ async function main(): Promise<void> {
     assert.equal(cmpRev1.lowestLandedSupplierId, 'supplier-beta'); // $4360
     assert.equal(cmpRev1.fastestDeliverySupplierId, 'supplier-beta'); // 9d
 
+    assert.ok(cmpRev1.claims.every(c => c.status === 'pending'));
+    assert.throws(() => applySupplierSourceUpdate(cmpRev1, supplierSources[0]!), SupplierComparisonError);
+    for (const change of [{ unitPriceUsd: 0.01 }, { quantity: 1 }, { documentFilename: '../private' },
+      { rawDocumentText: 'Not a quote' }, { approvedBy: 'someone-else' }, { unitPriceUsd: 42.501 }]) {
+      assert.throws(() => evaluateThreeSupplierComparison({
+        projectId: 'proj-supplier-v8', taskId: 'task-compare-q4', ownerId: 'owner-ronni', worker: workerDoc,
+        sources: [{ ...supplierSources[0]!, ...change }, ...supplierSources.slice(1)],
+      }), SupplierComparisonError);
+    }
+    assert.throws(() => reviewSupplierComparison(cmpRev1, {
+      reviewer: { ...reviewerDoc, account_id: workerDoc.account_id.toUpperCase() }, expectedRevision: 1,
+      expectedDeliverableSha256: cmpRev1.deliverableSha256, acknowledgedClaimIds: cmpRev1.claims.map(c => c.claimId),
+    }), { code: 'SELF_REVIEW_FORBIDDEN' });
+
     // Self-review must be blocked (403 SELF_REVIEW_FORBIDDEN)
     assert.throws(
       () =>
@@ -511,6 +361,11 @@ async function main(): Promise<void> {
       now: fixedNow,
     });
 
+    assert.equal(reviewedRev2.deliverableSha256, partial.state.deliverableSha256);
+    assert.throws(() => exportSupplierDeliveryRecord(reviewedRev1, { signer }), SupplierComparisonError);
+    assert.throws(() => exportSupplierDeliveryRecord(structuredClone(reviewedRev2), { signer }), SupplierComparisonError);
+    assert.throws(() => exportSupplierDeliveryRecord(reviewedRev2, { signer, costUsd: NaN }), SupplierComparisonError);
+    assert.throws(() => buildSupplierComparisonPublicTemplate({ revision: 'customer-private' }), SupplierComparisonError);
     const fullExport = exportSupplierDeliveryRecord(reviewedRev2, { signer, observedAt: fixedNow, costUsd: 0 });
     const fullCheck = verifyBothLanguagesCli(pythonBin, workDir, 'track-b-full', fullExport.envelope, trustedPubPem, fixedNow, true);
     assert.equal(fullCheck.ts.verdicts.integrity, 'verified');
@@ -527,6 +382,21 @@ async function main(): Promise<void> {
       signer,
       trustedSourcePublicKeys: [trustedPubPem],
     });
+    for (const secret of [supplierSources[2]!.documentFilename, supplierSources[2]!.supplierName, reviewedRev2.sources[2]!.sourceSha256]) {
+      assert.ok(!JSON.stringify(redactedEnv).includes(secret));
+    }
+    const update = (idx: number) => ({
+      ...supplierSources[idx]!, documentRevision: 'rev-2',
+      rawDocumentText: supplierSources[idx]!.rawDocumentText.replace('rev-1', 'rev-2'),
+    });
+    const first = applySupplierSourceUpdate(reviewedRev2, update(0));
+    const second = applySupplierSourceUpdate(first.state, update(2));
+    assert.equal(second.invalidatedClaimIds.length, 4);
+    assert.ok(first.invalidatedClaimIds.every(id => second.invalidatedClaimIds.includes(id)));
+    assert.throws(() => reviewSupplierComparison(second.state, {
+      reviewer: reviewerDoc, expectedRevision: second.state.revision, expectedDeliverableSha256: second.state.deliverableSha256,
+      acknowledgedClaimIds: first.invalidatedClaimIds,
+    }), { code: 'INCOMPLETE_PARTIAL_REVIEW' });
     const redactedCheck = verifyBothLanguagesCli(pythonBin, workDir, 'track-b-redacted', redactedEnv, trustedPubPem, fixedNow, false);
     assert.equal(redactedCheck.ts.verdicts.integrity, 'verified', 'Redacted envelope signature itself must still verify');
     assert.equal(redactedCheck.ts.verdicts.coverage, 'incomplete_omissions', 'Withheld required supplier source must surface explicit coverage gap');
