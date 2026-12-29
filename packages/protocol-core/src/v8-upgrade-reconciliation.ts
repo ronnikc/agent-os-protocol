@@ -22,7 +22,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { hasAuthoritativeTestVerification, type ProjectOutboxRecord } from './project-orchestration.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -194,7 +194,7 @@ function replaceJson(path: string, data: unknown, expected: Buffer): Buffer {
 function lockedDesktop<T>(path: string, run: (raw: Buffer) => T): T {
   assertSafeLocalFilePath(path);
   const lock = path + '.lock';
-  const token = Buffer.from(randomUUID());
+  const token = Buffer.from(process.pid + ':' + randomUUID() + '\n');
   writeExclusive(lock, token);
   try { return run(readFileSync(path)); }
   finally { if (readFileSync(lock).equals(token)) unlinkSync(lock); }
@@ -235,7 +235,8 @@ function validateSnapshot(state: DesktopProfileSnapshot) {
     reserved.add(r.reservationId);
   }
   for (const a of operations.values()) {
-    if ((a.costReservationId || a.reservedUsd) && !reserved.has(a.costReservationId!)) invalid('Missing cost reservation.');
+    if ((a.costReservationId || a.reservedUsd || a.settledUsd) && !state.costReservations.some(r =>
+        r.operationId === a.operationId && r.reservationId === a.costReservationId)) invalid('Missing cost reservation.');
   }
 }
 
@@ -387,6 +388,7 @@ export function reconcileRestoredExternalActions(
         || (res.status === 'settled' && res.settledUsd !== settled) || (rec.settledUsd && rec.settledUsd !== settled))) {
       invalid('Provider settlement is incomplete or inconsistent with the reservation.');
     }
+    if (res && obs.reservationOpenOnProvider === true && res.status === 'released') invalid('Reservation already released.');
     if (!paid && (settled !== undefined || rec.settledUsd || res?.settledUsd || res?.status === 'settled')) {
       invalid('A known settlement cannot be reopened.');
     }
@@ -426,7 +428,7 @@ export function reconcileRestoredExternalActions(
     dbRestoreDoesNotReverseExternalActions: true };
 }
 
-type NativeOutbox = ProjectOutboxRecord & { v8_recovery?: { priorStatus: string; externalChecks: 'required' } };
+type NativeOutbox = ProjectOutboxRecord & { v8_recovery?: { priorStatus: string; externalChecks: 'required' | 'cleared'; evidenceSha256?: string } };
 
 function protectNative(rec: NativeOutbox): NativeOutbox {
   if (!rec || !checkId(rec.operation_id) || !checkId(rec.attempt_id) || !checkId(rec.project_id) ||
@@ -439,14 +441,16 @@ function protectNative(rec: NativeOutbox): NativeOutbox {
       (next.evidence.verification_provenance === 'aos_verified' && !hasAuthoritativeTestVerification(next.evidence, next.tested_tree_sha256)))) {
     next.evidence.verification_provenance = 'legacy_worker_reported';
   }
-  if (!next.reconciliation_required && (['active','publishing'].includes(next.status) ||
-      (next.workbench_publish_op_id && !next.pr_url && next.status !== 'completed'))) {
+  if (['active','publishing'].includes(next.status) ||
+      (!next.reconciliation_required && next.workbench_publish_op_id && !next.pr_url && next.status !== 'completed')) {
     next.v8_recovery = { priorStatus: next.status, externalChecks: 'required' };
     next.reconciliation_required = true;
     next.status = 'blocked';
     next.blocked_reason = 'reconciliation_required';
+    if (next.assignment_revision >= Number.MAX_SAFE_INTEGER - 1) invalid('Assignment revision overflow.');
     next.assignment_revision++;
     next.lease_token = 'fenced_' + randomUUID();
+    next.runtime_session_id = null;
   }
   return next;
 }
@@ -461,10 +465,13 @@ export function upgradeDesktopProjectStoreToV8(path: string, sourceVersion: Upgr
       throw new V8UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Expected an unmigrated desktop project store.');
     }
     const ids = new Set<string>();
+    const attempts = new Set<string>();
+    if (new Set(source.projects.map((p: { project_id: string }) => p.project_id)).size !== source.projects.length) invalid('Ambiguous native project.');
     const outbox: NativeOutbox[] = source.outbox.map((r: NativeOutbox) => {
-      if (ids.has(r.operation_id) || !source.projects.some((p: { project_id: string; lobby_id: string }) =>
+      if (ids.has(r.operation_id) || attempts.has(r.attempt_id) || !source.projects.some((p: { project_id: string; lobby_id: string }) =>
           p.project_id === r.project_id && p.lobby_id === r.lobby_id)) invalid('Duplicate or unscoped native operation.');
       ids.add(r.operation_id);
+      attempts.add(r.attempt_id);
       return protectNative(r);
     });
     const saved = backup(path, options?.backupDir, 'projects-' + sourceVersion + '.json', raw);
@@ -580,12 +587,15 @@ export function upgradeHostedSqliteToV8(
     const reconciliationRequiredAttemptIds: string[] = [];
     if (native) {
       const rows = db.prepare('SELECT * FROM project_dispatch_outbox ORDER BY rowid').all();
+      const attempts = new Set<string>();
       const update = db.prepare('UPDATE project_dispatch_outbox SET status=?, assignment_revision=?, payload=? WHERE operation_id=? AND assignment_revision=?');
       for (const row of rows) {
         const rec = JSON.parse(String(row.payload)) as NativeOutbox;
         for (const k of ['operation_id','attempt_id','lobby_id','project_id','task_id','work_unit_id','idempotency_key','status','assignment_revision'] as const) {
           if (rec[k] !== row[k]) invalid('Stored operation and payload disagree.');
         }
+        if (attempts.has(rec.attempt_id)) invalid('Duplicate hosted attempt.');
+        attempts.add(rec.attempt_id);
         const next = protectNative(rec);
         if (next.reconciliation_required) reconciliationRequiredAttemptIds.push(next.attempt_id);
         if (next.evidence?.verification_provenance === 'legacy_worker_reported') legacyWorkerReportedCount++;
@@ -645,4 +655,120 @@ export function upgradeHostedSqliteToV8(
   } finally {
     try { if (transaction) db.exec('ROLLBACK'); } finally { db.close(); }
   }
+}
+
+export type V8ProjectStoreKind = 'desktop' | 'hosted';
+
+/**
+ * Recover a pre-upgrade snapshot into a NEW, private store. Take the expected
+ * hash from the operator's independently retained migration record. Never trust
+ * a sidecar from the same backup, replace a running store or publish raw bytes.
+ */
+export function restoreV8ProjectBackup(kind: V8ProjectStoreKind, sourceVersion: UpgradeSourceVersion,
+    backupPath: string, expectedSha256: string, destination: string) {
+  assertSafeLocalFilePath(backupPath);
+  assertSafeLocalFilePath(destination);
+  if (!['desktop', 'hosted'].includes(kind) || !/^[0-9a-f]{64}$/.test(expectedSha256) ||
+      ['', '.lock', '-wal', '-shm', '-journal'].some(suffix => lstatSync(destination + suffix, { throwIfNoEntry: false }))) {
+    invalid('Choose a new destination with no data or lock files.');
+  }
+  const raw = readFileSync(backupPath);
+  if (sha256Buffer(raw) !== expectedSha256) {
+    throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Backup digest mismatch.', 409);
+  }
+  const dir = mkdtempSync(join(dirname(destination), '.restore-'));
+  const temp = join(dir, 'candidate');
+  try {
+    writeExclusive(temp, raw);
+    if (kind === 'hosted') {
+      const db = new DatabaseSync(temp, { readOnly: true });
+      try {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv_snapshots'").get()) {
+          invalid('Expected a hosted lobby backup.');
+        }
+      } finally { db.close(); }
+    }
+    const result = kind === 'desktop'
+      ? upgradeDesktopProjectStoreToV8(temp, sourceVersion)
+      : upgradeHostedSqliteToV8(temp, { sourceVersion });
+    if (!result.upgraded || lstatSync(temp + '-wal', { throwIfNoEntry: false })?.size) invalid('Incomplete recovery.');
+    // Same-directory exclusive publish. link refuses an existing destination.
+    linkSync(temp, destination);
+    unlinkSync(temp);
+    assertSafeLocalFilePath(destination);
+    return { sourceVersion, backupSha256: expectedSha256, reconciliationRequiredAttemptIds: result.reconciliationRequiredAttemptIds,
+      dbRestoreDoesNotReverseExternalActions: true as const };
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
+}
+
+/** Trusted offline operator adapter only. Never accept this type as HTTP input.
+ * The observer checks GitHub and the cost ledger for the precise assignment.
+ * Only an unambiguous no-action result may return to the normal resume gate.
+ * Settled, published, reserved and uncertain work stays with the reconciler.
+ */
+export interface NativeRecoveryObservation {
+  lobbyId: string;
+  projectId: string;
+  operationId: string;
+  attemptId: string;
+  expectedAssignmentRevision: number;
+  idempotencyKey: string;
+  publication: 'none' | 'found' | 'unknown';
+  cost: 'no_charge_or_reservation' | 'reserved' | 'settled' | 'unknown';
+  evidenceSha256: string;
+}
+
+function reconcileNative(rec: NativeOutbox, observed: NativeRecoveryObservation): NativeOutbox {
+  if (!rec || rec.lobby_id !== observed.lobbyId || rec.project_id !== observed.projectId ||
+      rec.operation_id !== observed.operationId || rec.attempt_id !== observed.attemptId ||
+      rec.assignment_revision !== observed.expectedAssignmentRevision || !rec.idempotency_key ||
+      rec.idempotency_key !== observed.idempotencyKey || rec.status !== 'blocked' ||
+      rec.blocked_reason !== 'reconciliation_required' || !rec.reconciliation_required ||
+      rec.v8_recovery?.externalChecks !== 'required' || !/^[0-9a-f]{64}$/.test(observed.evidenceSha256)) {
+    invalid('Stale, unscoped or already consumed recovery observation.');
+  }
+  if (observed.publication !== 'none' || observed.cost !== 'no_charge_or_reservation' ||
+      rec.workbench_publish_op_id || rec.pr_url || rec.pr_number != null || rec.evidence?.pr_url ||
+      rec.publish_receipt_digest || rec.publish_terms_digest || rec.blocked_by_request_id ||
+      rec.approved_request_id || rec.requires_human_approval ||
+      rec.billing_mode !== 'free_local' || rec.estimated_cost_usd !== 0 || rec.local_only !== true) {
+    throw new V8UpgradeError('RECONCILIATION_REQUIRED', 'Resolve external effects and authorization before any further work.', 409);
+  }
+  return { ...rec, v8_recovery: { ...rec.v8_recovery, externalChecks: 'cleared', evidenceSha256: observed.evidenceSha256 },
+    reconciliation_required: false, blocked_reason: 'paused', lease_token: 'fenced_' + randomUUID(),
+    runtime_session_id: null, assignment_revision: rec.assignment_revision + 1, updated_at: new Date().toISOString() };
+}
+
+export function reconcileV8ProjectStore(kind: V8ProjectStoreKind, path: string, observed: NativeRecoveryObservation) {
+  if (kind === 'desktop') {
+    return lockedDesktop(path, raw => {
+      const state = JSON.parse(raw.toString('utf8'));
+      if (state.v8_upgrade?.version !== 1 || !Array.isArray(state.outbox)) invalid('Complete the desktop upgrade first.');
+      const rows = state.outbox.filter((r: NativeOutbox) => r.operation_id === observed.operationId);
+      if (rows.length !== 1) invalid('Missing or ambiguous operation.');
+      const updated = reconcileNative(rows[0], observed);
+      state.outbox[state.outbox.indexOf(rows[0])] = updated;
+      replaceJson(path, state, raw);
+      return { status: updated.status, revision: updated.assignment_revision };
+    });
+  }
+  if (kind !== 'hosted') invalid('Unknown store.');
+  checkSqlitePaths(path);
+  if (!existsSync(path)) invalid('Missing hosted store.');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA trusted_schema = OFF; BEGIN IMMEDIATE');
+    if (db.prepare("SELECT json FROM kv_snapshots WHERE key='schema_version'").get()?.json !== '4') {
+      invalid('Complete the hosted upgrade first.');
+    }
+    const row = db.prepare('SELECT payload FROM project_dispatch_outbox WHERE operation_id=?').get(observed.operationId);
+    if (!row || typeof row.payload !== 'string') invalid('Missing hosted operation.');
+    const updated = reconcileNative(JSON.parse(row.payload), observed);
+    const change = db.prepare("UPDATE project_dispatch_outbox SET assignment_revision=?, updated_at=?, payload=? WHERE operation_id=? AND lobby_id=? AND project_id=? AND attempt_id=? AND idempotency_key=? AND assignment_revision=? AND status='blocked'")
+      .run(updated.assignment_revision, updated.updated_at, JSON.stringify(updated), updated.operation_id, updated.lobby_id,
+        updated.project_id, updated.attempt_id, updated.idempotency_key, observed.expectedAssignmentRevision);
+    if (change.changes !== 1) invalid('Hosted assignment changed.');
+    db.exec('COMMIT');
+    return { status: updated.status, revision: updated.assignment_revision };
+  } finally { db.close(); }
 }

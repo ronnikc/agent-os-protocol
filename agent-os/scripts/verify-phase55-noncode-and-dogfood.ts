@@ -5,9 +5,9 @@
  * Phase 55 (Sprint 55.0.1) Verification Suite:
  * Clean-Machine Dual-Track Daily-Use Proof:
  *   - Track A (Software): Real isolated disposable Git repo repair ("AOS uses AOS" bounded dogfooding)
- *     with deliberate mid-run worker interruption, previewed cross-provider handoff (0 inherited authority),
+ *     with deliberate mid-run worker interruption, previewed local runtime handoff (0 inherited authority),
  *     independent aos_verified check turning green, trimmed-hunk 409 SELECTION_RETEST_REQUIRED,
- *     separate reviewer sign-off, Ed25519 DecisionReceipt-bound Draft PR Delivery Record v1.0,
+ *     separate reviewer sign-off, Ed25519 DecisionReceipt-bound draft intent and Delivery Record v1.0,
  *     strictly offline 2-language verification (TypeScript + zero-dep Python), and 1-byte tamper rejection.
  *   - Track B (Non-Code Business): Three-Supplier Comparison (zero repo/wallet/paid service/training consent),
  *     SHA-256 claim-to-source linkage, single-source change partial invalidation preserving unrelated verified claims,
@@ -373,6 +373,10 @@ async function main(): Promise<void> {
     assert.equal(fullCheck.ts.verdicts.reproduction, 'reproducible');
 
     // Withheld-Source Recipient Redaction: omit supplier-gamma required source check
+    assert.throws(() => exportRedactedSupplierDeliveryRecord(fullExport.envelope, {
+      exportedBy: 'other-operator', recipientScope: 'audit', reason: 'Withheld',
+      withheldSupplierId: 'supplier-gamma', signer,
+    }), { code: 'UNAPPROVED_SOURCE_REFUSED' });
     const redactedEnv = exportRedactedSupplierDeliveryRecord(fullExport.envelope, {
       withheldSupplierId: 'supplier-gamma',
       reason: 'Supplier Gamma commercial NDA restricts external redistribution of pricing source check.',
@@ -415,6 +419,13 @@ async function main(): Promise<void> {
     assert.equal(template.boundaries.commercialOrderingIsolatedToServicesAndMarketplace, true);
     assert.equal(template.expectedCostRange.localZeroUsdSupported, true);
     assert.equal(template.publicSampleInputs.length, 3);
+    assert.ok(template.publicSampleInputs.every(src => src.approved === false));
+    const rehearsal = evaluateThreeSupplierComparison({
+      projectId: 'template', taskId: 'test', worker: workerDoc, ownerId: 'tester',
+      sources: template.publicSampleInputs.map(src => ({ ...src, approved: true, approvedBy: 'tester' })),
+    });
+    assert.equal(rehearsal.lowestLandedSupplierId, 'supplier-beta');
+    assert.equal(rehearsal.claims.length, 5);
     assert.match(template.templateSha256, /^[0-9a-f]{64}$/);
 
     console.log('  PASS 2 [NATIVE-CANDIDATE] Track B Three-Supplier Comparison: zero-repo/wallet, partial invalidation, redacted coverage gap in TS+Python & isolated Public Job Template');

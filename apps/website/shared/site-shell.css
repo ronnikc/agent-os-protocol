@@ -434,6 +434,24 @@
   min-width: 0;
 }
 
+#v8-examples {
+  scroll-margin-top: 96px;
+  overflow-wrap: anywhere;
+}
+
+#v8-examples img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+
+#v8-examples h3 { margin-top: 14px; }
+
+@media (max-width: 520px) {
+  #v8-examples .p41-cta-row > a { width: 100%; }
+}
+
 .p41-card h2,
 .p41-card h3 {
   margin: 0;

@@ -28,6 +28,26 @@
       "required": true
     },
     {
+      "name": "documentRevision",
+      "label": "Quote Revision",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "rawDocumentText",
+      "label": "Quote text",
+      "type": "string",
+      "required": true,
+      "description": "Follow the exact sample format, including name, revision and USD values. Use equal quantities."
+    },
+    {
+      "name": "approved",
+      "label": "Approved by current operator",
+      "type": "boolean",
+      "required": true,
+      "description": "Review each source before setting true. The server supplies the operator identity."
+    },
+    {
       "name": "unitPriceUsd",
       "label": "Unit Price (USD)",
       "type": "number",
@@ -99,6 +119,9 @@
       "shippingUsd": 180,
       "leadTimeDays": 14,
       "warrantyMonths": 24,
+      "documentRevision": "rev-1",
+      "approved": false,
+      "rawDocumentText": "Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty.",
       "sampleExcerpt": "Nordic Components Sample Co. Quote rev-1: 100 units @ $42.50 + $180 shipping, 14 days, 24m warranty."
     },
     {
@@ -110,6 +133,9 @@
       "shippingUsd": 260,
       "leadTimeDays": 9,
       "warrantyMonths": 18,
+      "documentRevision": "rev-1",
+      "approved": false,
+      "rawDocumentText": "Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty.",
       "sampleExcerpt": "Baltic Industrial Sample Ltd. Quote rev-1: 100 units @ $41.00 + $260 shipping, 9 days, 18m warranty."
     },
     {
@@ -121,6 +147,9 @@
       "shippingUsd": 95,
       "leadTimeDays": 11,
       "warrantyMonths": 36,
+      "documentRevision": "rev-1",
+      "approved": false,
+      "rawDocumentText": "Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty.",
       "sampleExcerpt": "Alpine Precision Sample GmbH Quote rev-1: 100 units @ $44.00 + $95 shipping, 11 days, 36m warranty."
     }
   ],
@@ -140,5 +169,5 @@
     "commercialOrderingIsolatedToServicesAndMarketplace": true,
     "freeEvaluationWithOwnModel": true
   },
-  "templateSha256": "bb14ff9e0deb5257054d6ed4583c40102b5bd5cbf95512c4c8b923ae3a5c914d"
+  "templateSha256": "148503fd1bbb1d80c1411bca8f7169ff6a6cb5a1b1f382a2393bc21d1788f20d"
 }

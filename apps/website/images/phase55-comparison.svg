@@ -1,0 +1,54 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 R Digital -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc">
+  <title id="title">One revised quote changes two recommendations</title>
+  <desc id="desc">With 100 units and shipping, Baltic increases from $4,360 to $4,960 and from nine days to sixteen. Nordic becomes the least expensive at $4,430. Alpine delivers fastest in eleven days. Three of five claims need review.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#0c202b"/><stop offset="1" stop-color="#0b1021"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#49707f" opacity=".25"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <rect width="1280" height="720" fill="url(#grid)"/>
+  <g font-family="Inter, DejaVu Sans, sans-serif" fill="#f5f9fc">
+    <g font-size="18" font-weight="700" letter-spacing="3">
+      <text x="64" y="65" fill="#62ead0">AGENT OS PROTOCOL</text>
+      <text x="1216" y="65" text-anchor="end" fill="#a2b6cd">PROOF PACK V2   /   SAMPLE QUOTES</text>
+    </g>
+    <text x="62" y="138" font-size="49" font-weight="700" letter-spacing="-1.7">Which claims need another review?</text>
+    <text x="64" y="189" font-size="24" fill="#b2c4d7">Baltic revises its quote for 100 units. Landed cost includes shipping.</text>
+    <rect x="64" y="230" width="1152" height="329" rx="18" fill="#112334" stroke="#2e475f"/>
+    <rect x="65" y="373" width="1150" height="89" fill="#332c2a"/>
+    <path d="M64 291H1216 M64 373H1216 M64 462H1216" stroke="#35495c"/>
+    <g font-size="17" font-weight="700" fill="#9cb4ca" letter-spacing="1.5">
+      <text x="95" y="268">SUPPLIER</text><text x="335" y="268">LANDED COST</text>
+      <text x="704" y="268">LEAD TIME</text><text x="941" y="268">NEW RESULT</text>
+    </g>
+    <g font-size="27" font-weight="600">
+      <text x="95" y="342">Nordic</text><text x="335" y="342" fill="#61ebcf">$4,430</text><text x="704" y="342">14 days</text>
+      <text x="95" y="428" fill="#ffcb82">Baltic</text>
+      <text x="335" y="428" fill="#d1b597">$4,360</text><text x="505" y="428" fill="#ffcb82">$4,960</text>
+      <text x="704" y="428" fill="#d1b597">9</text><text x="784" y="428" fill="#ffcb82">16 days</text>
+      <text x="95" y="520">Alpine</text><text x="335" y="520">$4,495</text><text x="704" y="520" fill="#61ebcf">11 days</text>
+    </g>
+    <path d="M451 418h29m-10-10 10 10-10 10 M738 418h26m-10-10 10 10-10 10" fill="none" stroke="#f4bd76" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <g font-size="23" font-weight="600" fill="#61ebcf">
+      <text x="941" y="341">Lowest cost</text>
+      <text x="941" y="427" fill="#ffcb82">Quote changed</text>
+      <text x="941" y="519">Fastest delivery</text>
+    </g>
+    <g transform="translate(64 604)">
+      <rect width="56" height="12" rx="5" fill="#ffca82"/>
+      <rect x="65" width="56" height="12" rx="5" fill="#ffca82"/>
+      <rect x="130" width="56" height="12" rx="5" fill="#ffca82"/>
+      <rect x="195" width="56" height="12" rx="5" fill="#61ebcf"/>
+      <rect x="260" width="56" height="12" rx="5" fill="#61ebcf"/>
+      <text y="58" font-size="27" font-weight="700">3 of 5 claims</text>
+    </g>
+    <text x="425" y="621" font-size="23" fill="#ffca82">Review Baltic’s figures and both recommendations.</text>
+    <text x="425" y="663" font-size="23" fill="#61ebcf">Keep the Nordic and Alpine quote checks.</text>
+  </g>
+</svg>

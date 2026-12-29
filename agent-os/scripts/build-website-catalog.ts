@@ -757,6 +757,7 @@ function main(): void {
         <a class="p41-btn-secondary" href="/agents/">All ${agents.length} Agents Directory</a>
         <a class="p41-btn-secondary" href="/skills/">All ${skills.length} Skills Directory</a>
         <a class="p41-btn-secondary" href="/teams/">All ${teams.length} Teams Directory</a>
+        <a class="p41-btn-secondary" href="/proof-pack/#v8-examples">Compare three sample supplier quotes</a>
       </div>
     </section>
 
