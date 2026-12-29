@@ -524,6 +524,19 @@ async function main(): Promise<void> {
       return performance.now() - started;
     })()`);
 
+    // Switching threads must not synchronously probe the Windows sandbox.
+    await session.evalJson(`(async () => {
+      ${browserHelpers}
+      if (performance.getEntriesByType('resource').some(e => e.name.endsWith('/sandbox-policy'))) {
+        throw new Error('Hidden policy panel probed during navigation');
+      }
+      test('desktop-thread-sandbox-btn').click();
+      await until(() => test('desktop-thread-sandbox-card'), 'sandbox inspection on demand', 22000);
+      test('thread-item-shared').click();
+      await until(() => !test('desktop-thread-sandbox-card'), 'prior thread policy cleared');
+      return true;
+    })()`);
+
     // 3b. Mobile 390x844 — Hosted Panel Quota Parity + Zero Horizontal Overflow + Mobile Companion
     await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     const tMobCold = performance.now();

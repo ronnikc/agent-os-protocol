@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey } from 'node:crypto';
-import { issueSessionToken } from '../../packages/lobby-server/dist/auth/identityProof.js';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { getV8ProofCatalog, evaluateV8MatchedTrialsSuite, V8_SAMPLE_SPKI_SHA256 } from '../../packages/protocol-core/src/index.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';

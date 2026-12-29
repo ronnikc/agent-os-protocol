@@ -157,8 +157,12 @@ export function ThreadWorkspaceView({
   const [editAgentsCsv, setEditAgentsCsv] = useState('');
   const [editPresetId, setEditPresetId] = useState('');
   const [savingCoord, setSavingCoord] = useState(false);
-  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [sandboxThread, setSandboxThread] = useState<string | null>(null);
+  const sandboxOpen = sandboxThread === activeThreadId;
+  const sandboxRequest = useRef(0);
+  const [sandboxFailed, setSandboxFailed] = useState(false);
   const [sandboxData, setSandboxData] = useState<{
+    threadId: string;
     policy?: {
       profile: 'strict' | 'workspace' | 'network-readonly';
       writablePaths: string[];
@@ -328,22 +332,33 @@ export function ThreadWorkspaceView({
     }
   };
 
-  const loadSandboxPolicy = useCallback(async (tid: string) => {
-    try {
-      const r = await fetchJson<{ policy?: any; explain?: any }>(
-        `/api/workbench/threads/${encodeURIComponent(tid)}/sandbox-policy`,
-      );
-      setSandboxData({ policy: r.policy, explain: r.explain });
-    } catch {
-      setSandboxData(null);
-    }
-  }, []);
-
+  // The first Windows policy inspection can launch an AppContainer probe.
+  // Inspect on demand and never display another thread's policy while loading.
   useEffect(() => {
-    void loadSandboxPolicy(activeThreadId);
-  }, [activeThreadId, loadSandboxPolicy]);
+    const id = ++sandboxRequest.current;
+    setSandboxData(null);
+    setSandboxFailed(false);
+    setSavingSandbox(false);
+    if (!sandboxOpen) {
+      setSandboxThread(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchJson<{ policy?: any; explain?: any }>(
+      `/api/workbench/threads/${encodeURIComponent(activeThreadId)}/sandbox-policy`,
+      { signal: controller.signal },
+    ).then(r => {
+      if (id !== sandboxRequest.current) return;
+      if (!r.policy) setSandboxFailed(true);
+      else setSandboxData({ threadId: activeThreadId, policy: r.policy, explain: r.explain });
+    }).catch(() => {
+      if (id === sandboxRequest.current) setSandboxFailed(true);
+    });
+    return () => { ++sandboxRequest.current; controller.abort(); };
+  }, [activeThreadId, sandboxOpen]);
 
   const handleUpdateSandboxProfile = async (profile: 'strict' | 'workspace' | 'network-readonly') => {
+    const id = ++sandboxRequest.current;
     setSavingSandbox(true);
     try {
       const r = await fetchJson<{ policy?: any; explain?: any }>(
@@ -354,12 +369,13 @@ export function ThreadWorkspaceView({
           body: JSON.stringify({ profile }),
         },
       );
-      setSandboxData({ policy: r.policy, explain: r.explain });
+      if (id !== sandboxRequest.current) return;
+      setSandboxData({ threadId: activeThreadId, policy: r.policy, explain: r.explain });
       onStatus(`Updated sandbox policy for thread to "${profile}" (${r.explain?.driver ?? 'os-native'}).`);
     } catch (err) {
-      onError(extractErrorMessage(err));
+      if (id === sandboxRequest.current) onError(extractErrorMessage(err));
     } finally {
-      setSavingSandbox(false);
+      if (id === sandboxRequest.current) setSavingSandbox(false);
     }
   };
 
@@ -881,10 +897,11 @@ export function ThreadWorkspaceView({
                     <button
                       type="button"
                       className="wb-btn min-h-[34px] text-xs"
-                      onClick={() => setSandboxOpen((v) => !v)}
+                      onClick={() => setSandboxThread(sandboxOpen ? null : activeThreadId)}
+                      aria-expanded={sandboxOpen}
                       data-testid="desktop-thread-sandbox-btn"
                     >
-                      Sandbox: {sandboxData?.policy?.profile ?? 'strict'}
+                      Sandbox{sandboxOpen && sandboxData?.threadId === activeThreadId && sandboxData.policy ? ' · ' + sandboxData.policy.profile : ''}
                     </button>
                     <button
                       type="button"
@@ -941,7 +958,12 @@ export function ThreadWorkspaceView({
               </form>
             )}
 
-            {sandboxOpen && sandboxData?.policy && (
+            {sandboxOpen && (!sandboxData || sandboxData.threadId !== activeThreadId) && (
+              <p role="status" className="wb-muted text-xs">
+                {sandboxFailed ? 'Sandbox policy unavailable. Reopen to retry.' : 'Checking sandbox policy…'}
+              </p>
+            )}
+            {sandboxOpen && sandboxData?.threadId === activeThreadId && sandboxData.policy && (
               <div className="mt-3 space-y-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--wb-border)' }} data-testid="desktop-thread-sandbox-card">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
