@@ -38,6 +38,9 @@ pub struct TrayDaemonStatus {
     pub gpu_thermal_label: Option<String>,
     #[serde(default)]
     pub observed_at: Option<String>,
+    /// Phase 54 (P25) — Optional hideable Quick-Dictate Desktop widget (OFF/hidden by default; VOICE_CANNOT_SIGN).
+    #[serde(default)]
+    pub quick_dictate_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -72,6 +75,7 @@ impl Default for TrayDaemonStatus {
             quota_status_label: "Provider limits: unavailable".to_string(),
             gpu_thermal_label: None,
             observed_at: None,
+            quick_dictate_visible: false,
         }
     }
 }
@@ -140,6 +144,15 @@ impl TrayDaemonState {
             guard.launch_at_login = enabled;
         }
     }
+
+    /// Phase 54 (P25) — Toggles optional Quick-Dictate widget visibility (drafts only; never signs).
+    pub fn toggle_quick_dictate_visible(&self) -> bool {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.quick_dictate_visible = !guard.quick_dictate_visible;
+            return guard.quick_dictate_visible;
+        }
+        false
+    }
 }
 
 pub fn format_background_toggle_label(paused: bool) -> String {
@@ -196,6 +209,15 @@ pub fn format_gpu_thermal_label(thermal: Option<&str>) -> String {
     }
 }
 
+/// Phase 54 (P25) — Optional hideable Quick-Dictate tray toggle label (strictly drafts only; VOICE_CANNOT_SIGN).
+pub fn format_quick_dictate_label(visible: bool) -> String {
+    if visible {
+        "Quick-Dictate Widget: Shown (Drafts Only · VOICE_CANNOT_SIGN)".to_string()
+    } else {
+        "Quick-Dictate Widget: Hidden (Drafts Only)".to_string()
+    }
+}
+
 pub struct TrayMenu {
     bg_toggle: MenuItem<tauri::Wry>,
     approvals: MenuItem<tauri::Wry>,
@@ -203,6 +225,7 @@ pub struct TrayMenu {
     spend: MenuItem<tauri::Wry>,
     quota: MenuItem<tauri::Wry>,
     thermal: MenuItem<tauri::Wry>,
+    quick_dictate: MenuItem<tauri::Wry>,
 }
 
 impl TrayMenu {
@@ -227,6 +250,9 @@ impl TrayMenu {
         let _ = self
             .thermal
             .set_text(format_gpu_thermal_label(status.gpu_thermal_label.as_deref()));
+        let _ = self
+            .quick_dictate
+            .set_text(format_quick_dictate_label(status.quick_dictate_visible));
     }
 }
 
@@ -313,6 +339,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let quick_dictate_item = MenuItem::with_id(
+        app,
+        "toggle_quick_dictate",
+        format_quick_dictate_label(status.quick_dictate_visible),
+        true,
+        None::<&str>,
+    )?;
     let autostart_item = MenuItem::with_id(
         app,
         "toggle_autostart",
@@ -334,6 +367,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &spend_item,
             &quota_item,
             &thermal_item,
+            &quick_dictate_item,
             &autostart_item,
             &wallet_item,
             &browser_item,
@@ -342,6 +376,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let bg_item_handle = bg_toggle_item.clone();
+    let quick_dictate_item_handle = quick_dictate_item.clone();
     let autostart_item_handle = autostart_item.clone();
     app.manage(TrayMenu {
         bg_toggle: bg_toggle_item,
@@ -350,6 +385,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         spend: spend_item,
         quota: quota_item,
         thermal: thermal_item,
+        quick_dictate: quick_dictate_item,
     });
 
     let mut builder = TrayIconBuilder::new()
@@ -390,6 +426,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = window.set_focus();
                 }
                 let _ = app.emit("open-stalled-work", "tray");
+            }
+            "toggle_quick_dictate" => {
+                if let Some(tray_state) = app.try_state::<TrayDaemonState>() {
+                    let visible = tray_state.toggle_quick_dictate_visible();
+                    let _ = quick_dictate_item_handle.set_text(format_quick_dictate_label(visible));
+                    let _ = app.emit("tray-toggle-quick-dictate", visible);
+                }
             }
             "toggle_autostart" => {
                 let manager = app.autolaunch();
@@ -642,5 +685,19 @@ mod tests {
             "Anthropic: stale (reset unavailable) · observed 2026-12-27T12:00:00Z"
         );
         assert_eq!(format_gpu_thermal_label(updated.gpu_thermal_label.as_deref()), "GPU thermal: unavailable");
+    }
+
+    #[test]
+    fn quick_dictate_defaults_hidden_and_toggles_drafts_only() {
+        let state = TrayDaemonState::default();
+        assert!(!state.snapshot().quick_dictate_visible);
+        assert_eq!(
+            format_quick_dictate_label(false),
+            "Quick-Dictate Widget: Hidden (Drafts Only)"
+        );
+        let shown = state.toggle_quick_dictate_visible();
+        assert!(shown);
+        assert!(format_quick_dictate_label(shown).contains("VOICE_CANNOT_SIGN"));
+        assert!(!state.toggle_quick_dictate_visible());
     }
 }
