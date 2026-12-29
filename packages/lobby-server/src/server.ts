@@ -296,6 +296,15 @@ import type { PairedExecutionNodeRegistry, ProviderId } from '@agent-os-protocol
 const DEFAULT_PORT = 4730;
 const WS_PATH = '/api/v1/agent-lobby/ws/agent';
 
+// Only the scoped Threads API and explicitly targeted agents receive annotated pixels.
+// Legacy timelines, observer sockets and external chat bridges receive text notifications.
+function messageNotice(message: LobbyMessage): LobbyMessage {
+  if (!message.inline_markup) return message;
+  const notice = { ...message };
+  delete notice.inline_markup;
+  return notice;
+}
+
 function parseGithubUrl(url: string): { owner: string; repo: string } | null {
   const match = url.match(/(?:github\.com[:\/])([^\/]+)\/([^\/\.]+)(?:\.git)?/);
   if (!match) return null;
@@ -10464,6 +10473,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         exportRateLimiter: threadExportRateLimiter,
         dispatchMessageToThread: async (lobbyId, thread, message, lobbyBossAgentId) => {
           const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
+          const notice: LobbyToAgentMessage = { type: 'lobby-message-received', message: messageNotice(message) };
           const roster = await store.roster(lobbyId);
           const rosterById = new Map(roster.map((a) => [a.agent_id, a]));
           const project = thread.project_id ? await store.getProject(lobbyId, thread.project_id) : undefined;
@@ -10487,14 +10497,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                   if (!canActorAccessRoom(thread, { role: 'member', memberRole: mem.role, identity, isManager: false, isMember: true })) continue;
                 }
                 if (targetConn?.rooms?.has(thread.thread_id)) {
-                  send(cid, outMsg);
+                  send(cid, notice);
                 }
                 continue;
               }
               const rooms = targetConn?.rooms;
               const isPublicThread = thread.visibility === 'public';
               if (thread.thread_id === DEFAULT_ROOM_ID || (isPublicThread && !rooms) || rooms?.has(thread.thread_id)) {
-                send(cid, outMsg);
+                send(cid, notice);
               }
               continue;
             }
@@ -10534,7 +10544,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           await watercoolerBus.reevaluate(lobbyId, threadId);
         },
         relayMessage: (lobbyId, message) => {
-          void relayLobbyMessageToChatApps(store, lobbyId, message);
+          void relayLobbyMessageToChatApps(store, lobbyId, messageNotice(message));
         },
       })
     ) {
@@ -10731,7 +10741,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         const messages = slice.length > limitCheck.limit ? slice.slice(-limitCheck.limit) : slice;
         const hasOlder = slice.length > messages.length;
         return json({
-          messages,
+          messages: messages.map(messageNotice),
           total: all.length,
           truncated: hasOlder,
           next_before_seq: hasOlder && messages.length > 0 ? messages[0].seq : null,

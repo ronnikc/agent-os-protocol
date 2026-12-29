@@ -651,6 +651,29 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
   }
   const thread = normalizeLobbyThread(existingRoom, lobby.visibility);
 
+  // Consult the current room and membership again after a potentially long upload.
+  // Old public thread readers and stale sessions cannot obtain attachment pixels.
+  const canAccessMarkup = async (write: boolean): Promise<boolean> => {
+    const current = await store.getLobby(lobbyId);
+    const room = await store.getRoom(lobbyId, thread.thread_id);
+    if (!current || !room || room.lobby_id !== lobbyId || (room.project_id ?? null) !== (thread.project_id ?? null)) return false;
+    const scope = { store, scopedLobby: current, isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+      verifiedAdminIdentity: deps.verifiedAdminIdentity, sessionIdentity: deps.sessionIdentity, isLobbyManager: deps.isLobbyManager };
+    const liveActor = await resolveLiveLobbyActor(scope, current);
+    if (liveActor.identity !== actor.identity || (!liveActor.isMember && !liveActor.isManager)
+      || !(await canActorAccessRoomWithProjectScope(store, lobbyId, room, liveActor))) return false;
+    const nowThread = normalizeLobbyThread(room, current.visibility);
+    if (nowThread.thread_id !== thread.thread_id) return false;
+    if (!write) return true;
+    if (current.status !== 'active' || nowThread.status === 'archived') return false;
+    if (room.project_id) {
+      const access = await resolveAndAuthorizeProjectScope(scope, { lobbyId, projectId: room.project_id,
+        threadId: thread.thread_id, action: 'write' });
+      if (!access.ok || access.redacted || access.project.status !== 'active') return false;
+    }
+    return true;
+  };
+
   // Phase 47 WP-A3: Unified Project Scope Resolver for project-bound threads
   let scopedProject: ProjectRecord | null = null;
   let isScopedProjectManager = false;
@@ -804,7 +827,8 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
       const page = pageResult.messages;
       const { hasOlder, hasNewer } = pageResult;
 
-      const redactedMode = isPublicReadOnlyRole(actor.role);
+      const redactedMode = isPublicReadOnlyRole(actor.role)
+        || (page.some(m => m.inline_markup) && !(await canAccessMarkup(false)));
       json({
         thread_id: thread.thread_id,
         messages: redactedMode ? page.map(redactMessageForPublic) : page,
@@ -870,6 +894,10 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         const existingMsgs = await store.listMessages(lobbyId, thread.thread_id);
         const dup = existingMsgs.find((m) => m.idempotency_key === idempotencyKey);
         if (dup) {
+          if (dup.inline_markup && !(await canAccessMarkup(false))) {
+            json({ error: 'Screenshot access denied', code: 'THREAD_SCOPE_DENIED' }, 403);
+            return true;
+          }
           const dupBoss = scopedProject
             ? resolveProjectEffectiveBoss(thread, scopedProject)
             : resolveEffectiveThreadBoss(thread, lobby.boss_agent_id);
@@ -961,6 +989,10 @@ export async function handleThreadRoutes(deps: ThreadRouteDeps): Promise<boolean
         thread_id: thread.thread_id,
         ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
       };
+      if (markup && !(await canAccessMarkup(true))) {
+        json({ error: 'Screenshot access denied', code: 'THREAD_SCOPE_DENIED' }, 403);
+        return true;
+      }
       await store.appendMessage(lobbyId, message);
       await store.upsertRoom({ ...thread, updated_at: now });
 
