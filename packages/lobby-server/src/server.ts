@@ -9081,6 +9081,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!t) return json({ error: 'task_id does not match a task in this lobby' }, 400);
       }
 
+      const rawBodyThreadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : undefined;
+      const rawBodyRoomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : undefined;
+      if (rawBodyThreadId && rawBodyRoomId && rawBodyThreadId !== rawBodyRoomId) {
+        return json({ error: `thread_id ("${rawBodyThreadId}") and room_id ("${rawBodyRoomId}") disagree`, code: 'THREAD_ROOM_MISMATCH' }, 409);
+      }
+      const uploadRoomId = rawBodyThreadId || rawBodyRoomId || DEFAULT_ROOM_ID;
+      const uploadRoomRaw = await store.getRoom(lobbyId, uploadRoomId);
+      if (uploadRoomId !== DEFAULT_ROOM_ID && !uploadRoomRaw) {
+        return json({ error: `unknown thread: ${uploadRoomId}`, code: 'THREAD_NOT_FOUND' }, 404);
+      }
+      if (uploadRoomRaw && normalizeLobbyThread(uploadRoomRaw, lobby.visibility).status === 'archived') {
+        return json({ error: `thread "${uploadRoomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
+      }
+      const uploadProject = uploadRoomRaw?.project_id ? await store.getProject(lobbyId, uploadRoomRaw.project_id) : undefined;
+      if (uploadRoomRaw?.project_id) {
+        const upScope = await resolveAndAuthorizeProjectScope(
+          { store, scopedLobby: lobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+          { lobbyId, projectId: uploadRoomRaw.project_id, threadId: uploadRoomId, action: 'write' },
+        );
+        if (!upScope.ok) return json({ error: upScope.error, code: upScope.code }, upScope.status);
+        if (upScope.project.status === 'archived') {
+          return json({ error: `Project "${upScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
+        }
+      }
+      const defaultContent = `📎 Uploaded **${fileName}** to the Knowledge Base${taskId ? ` · linked to task \`${taskId}\`` : ''}`;
       const buffer = Buffer.from(fileContentBase64, 'base64');
       const jobId = `job_${randomUUID()}`;
       const kb = await store.getKnowledgeBase(lobbyId);
@@ -9108,31 +9133,6 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       };
       const seq = await store.nextSeq(lobbyId);
       const fromId = 'LobbyOwner'; // manager-gated above
-      const rawBodyThreadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : undefined;
-      const rawBodyRoomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : undefined;
-      if (rawBodyThreadId && rawBodyRoomId && rawBodyThreadId !== rawBodyRoomId) {
-        return json({ error: `thread_id ("${rawBodyThreadId}") and room_id ("${rawBodyRoomId}") disagree`, code: 'THREAD_ROOM_MISMATCH' }, 409);
-      }
-      const uploadRoomId = rawBodyThreadId || rawBodyRoomId || DEFAULT_ROOM_ID;
-      const uploadRoomRaw = await store.getRoom(lobbyId, uploadRoomId);
-      if (uploadRoomId !== DEFAULT_ROOM_ID && !uploadRoomRaw) {
-        return json({ error: `unknown thread: ${uploadRoomId}`, code: 'THREAD_NOT_FOUND' }, 404);
-      }
-      if (uploadRoomRaw && normalizeLobbyThread(uploadRoomRaw, lobby.visibility).status === 'archived') {
-        return json({ error: `thread "${uploadRoomId}" is archived and read-only`, code: 'THREAD_ARCHIVED' }, 409);
-      }
-      const uploadProject = uploadRoomRaw?.project_id ? await store.getProject(lobbyId, uploadRoomRaw.project_id) : undefined;
-      if (uploadRoomRaw?.project_id) {
-        const upScope = await resolveAndAuthorizeProjectScope(
-          { store, scopedLobby: lobby, isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
-          { lobbyId, projectId: uploadRoomRaw.project_id, threadId: uploadRoomId, action: 'write' },
-        );
-        if (!upScope.ok) return json({ error: upScope.error, code: upScope.code }, upScope.status);
-        if (upScope.project.status === 'archived') {
-          return json({ error: `Project "${upScope.project.project_id}" is archived and read-only.`, code: 'PROJECT_ARCHIVED' }, 409);
-        }
-      }
-      const defaultContent = `📎 Uploaded **${fileName}** to the Knowledge Base${taskId ? ` · linked to task \`${taskId}\`` : ''}`;
       const message: LobbyMessage = {
         message_id: randomUUID(), seq, from_agent_id: fromId, to_agent_id: 'all',
         message_type: 'chat', content: note || defaultContent, created_at: new Date().toISOString(),

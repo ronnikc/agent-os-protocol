@@ -531,6 +531,8 @@ function WorkbenchApp() {
     }
   }, [workPaused]);
 
+  const [trayDictation, setTrayDictation] = useState<{ visible: boolean } | null>(null);
+
   // Keep the native tray synchronized even when Home is unmounted.
   useEffect(() => {
     const native = (window as unknown as { __TAURI__?: {
@@ -559,6 +561,11 @@ function WorkbenchApp() {
     listen('open-approvals-modal', () => { setApprovalsTab('queue'); setActiveWorkspace('approvals'); });
     listen('open-desktop-wallet', () => { setWalletTab('vault'); setActiveWorkspace('wallet'); });
     listen('open-stalled-work', () => { setWorkTab('projects'); setActiveWorkspace('work'); });
+    listen('tray-toggle-quick-dictate', visible => {
+      if (typeof visible !== 'boolean') return;
+      setTrayDictation({ visible });
+      if (visible) { setActiveWorkspace('work'); setWorkTab('threads'); }
+    });
     listen('tray-toggle-background-agents', requested => {
       if (typeof requested === 'boolean' && requested !== workPaused) void togglePauseAll().finally(refresh);
       else void refresh();
@@ -1051,6 +1058,7 @@ function WorkbenchApp() {
                   />
                 ) : workTab === 'threads' ? (
                   <ThreadWorkspaceView
+                    trayDictation={trayDictation}
                     workspace={workspace}
                     threads={threads}
                     threadsTotal={threadsTotal}

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { evaluateInteractiveSpeedBudgets } from '../../packages/protocol-core/dist/index.js';
+import { issueSessionToken } from '../../packages/lobby-server/dist/auth/identityProof.js';
 import { startLobbyServer } from '../../packages/lobby-server/dist/server.js';
 import { InMemoryLobbyStore } from '../../packages/lobby-server/dist/store.js';
 
@@ -147,9 +148,10 @@ async function main(): Promise<void> {
   mkdirSync(wsDir, { recursive: true });
   mkdirSync(chromeUserData, { recursive: true });
 
+  const store = new InMemoryLobbyStore();
   const lobby = await startLobbyServer({
     port: 0,
-    store: new InMemoryLobbyStore(),
+    store,
     autoDefaultLobby: true,
   });
   const lobbyBase = `http://127.0.0.1:${lobby.port}`;
@@ -338,6 +340,44 @@ async function main(): Promise<void> {
     console.log('  PASS 2 [CI-FIXTURE] Real Desktop /api/workbench/phase54/* routes: unpaired 403, peer auth, 60/60 tool discovery, local ASR block & SVG 415 verified');
 
     // 3a. Desktop 1440x900 — Real compiled /workbench/?tab=threads interactive markup + Quick-Dictate + speed budgets
+    const create = await fetch(baseUrl + '/api/workbench/threads', { method: 'POST', headers: opHeaders,
+      body: JSON.stringify({ title: 'Phase 54 switch', provider: 'local', model: 'fixture', workspaceMode: 'shared' }) });
+    assert.equal(create.status, 201, 'Create second desktop thread');
+    const tid = ((await create.json()) as {thread: {threadId: string}}).thread.threadId;
+    const postNote = async (prompt: string) => {
+      const r = await fetch(baseUrl + '/api/workbench/threads/' + encodeURIComponent(tid) + '/turns',
+        { method: 'POST', headers: opHeaders, body: JSON.stringify({prompt}) });
+      assert.equal(r.ok, true, 'Save fixture turn');
+      await r.arrayBuffer();
+    };
+    await postNote('Known thread marker');
+    const browserHelpers = `
+      const q = selector => document.querySelector(selector);
+      const test = id => q('[data-testid="' + id + '"]');
+      const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const until = async (fn, name) => {
+        const end = performance.now() + 6000;
+        while (!fn()) {
+          if (performance.now() >= end) throw new Error('Did not render ' + name + ': ' +
+            (q('dialog [role=status], [data-composer-err], [role=alert]')?.textContent || '').slice(0,160));
+          await new Promise(requestAnimationFrame);
+        }
+      };
+      const loadSource = async () => {
+        await until(() => test('markup-source'), 'screenshot editor');
+        const c = document.createElement('canvas');
+        c.width = 320; c.height = 180;
+        const pen = c.getContext('2d');
+        pen.fillStyle = '#13579b'; pen.fillRect(0,0,c.width,c.height);
+        const file = new File([await new Promise(resolve => c.toBlob(resolve))], 'review.png', {type:'image/png'});
+        const files = new DataTransfer(); files.items.add(file);
+        const input = test('markup-source');
+        input.files = files.files;
+        input.dispatchEvent(new Event('change',{bubbles:true}));
+        await until(() => q('dialog canvas:not([hidden])'), 'decoded image');
+        await paint();
+      };
+    `;
     const t0Desk = performance.now();
     await session.send('Page.navigate', { url: `${baseUrl}/workbench/?tab=threads` });
 
@@ -353,25 +393,32 @@ async function main(): Promise<void> {
     const desktopThreadSwitchColdMs = performance.now() - t0Desk;
     assert.equal(threadInputReady, true, 'Desktop Workbench ThreadWorkspaceView prompt input did not mount at /workbench/?tab=threads');
 
-    // Measure warm detail-tab switch (Conversation -> Diff -> Conversation)
-    const tWarmStart = performance.now();
-    await session.evalJson(`(() => {
-      document.querySelector('[data-testid="thread-detail-tab-diff"]')?.click();
-      document.querySelector('[data-testid="thread-detail-tab-conversation"]')?.click();
-      return true;
+    const desktopThreadSwitchWarmMs = await session.evalJson<number>(`(async () => {
+      ${browserHelpers}
+      const target = 'thread-item-' + ${JSON.stringify(tid)};
+      await until(() => test(target) && test('thread-item-shared'), 'two threads');
+      test('thread-item-shared').click();
+      await until(() => test('thread-item-shared').getAttribute('aria-selected') === 'true', 'shared workspace');
+      await paint();
+      const started = performance.now();
+      test(target).click();
+      await until(() => test(target)?.getAttribute('aria-selected') === 'true' &&
+        test('thread-conversation-panel')?.textContent.includes('Known thread marker'), 'target thread history');
+      await paint();
+      return performance.now() - started;
     })()`);
-    await new Promise((r) => setTimeout(r, 30));
-    const desktopThreadSwitchWarmMs = performance.now() - tWarmStart;
 
     // Exercise Inline Image Markup (cancel preserves draft + direct attach) and Hideable Quick-Dictate (VOICE_CANNOT_SIGN)
-    const tMarkupStart = performance.now();
+
     const markupCheck = await session.evalJson<{
+      markupMs: number;
       preservedAfterCancel: string;
       afterAttach: string;
       voiceNotice: string;
       hiddenAfterHide: boolean;
       overflowPx: number;
     }>(`(async () => {
+      ${browserHelpers}
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const setNativeValue = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set;
@@ -382,25 +429,35 @@ async function main(): Promise<void> {
       setNativeValue(ta, 'Unsent operator draft');
       await wait(30);
 
-      // Open markup -> quick add -> cancel -> verify draft preserved verbatim
-      document.querySelector('[data-testid="thread-open-markup-btn"]').click();
-      await wait(40);
-      document.querySelector('[data-testid="markup-quick-add-btn"]').click();
-      await wait(30);
-      document.querySelector('[data-testid="markup-cancel-btn"]').click();
-      await wait(30);
-      const preservedAfterCancel = document.querySelector('[data-testid="thread-prompt-input"]').value;
+      test('thread-open-markup-btn').click();
+      await loadSource();
+      test('markup-quick-add-btn').click();
+      test('markup-cancel-btn').click();
+      await until(() => !test('markup-source'), 'dismissal');
+      await paint();
+      const preservedAfterCancel = test('thread-prompt-input').value;
 
-      // Re-open markup -> add box -> submit directly without re-attaching
-      document.querySelector('[data-testid="thread-open-markup-btn"]').click();
-      await wait(40);
-      document.querySelector('[data-testid="markup-tool-box"]').click();
-      await wait(20);
-      document.querySelector('[data-testid="markup-quick-add-btn"]').click();
-      await wait(30);
-      document.querySelector('[data-testid="markup-submit-btn"]').click();
-      await wait(40);
-      const afterAttach = document.querySelector('[data-testid="thread-prompt-input"]').value;
+      const opened = performance.now();
+      test('thread-open-markup-btn').click();
+      await loadSource();
+      const markupMs = performance.now() - opened;
+      test('markup-tool-box').click();
+      test('markup-quick-add-btn').click();
+      test('markup-submit-btn').click();
+      await until(() => test('markup-preview'), 'validated PNG preview');
+      const afterAttach = test('thread-prompt-input').value;
+      test('thread-prompt-send-btn').click();
+      await until(() => test('saved-markup') && !test('markup-preview'), 'saved pixels');
+      const img = test('saved-markup').querySelector('img');
+      await img.decode();
+      if (img.naturalWidth !== 320) throw new Error('Wrong PNG dimensions');
+      test('saved-markup').click();
+      await until(() => q('dialog canvas:not([hidden])'), 'reopen in-thread screenshot');
+      const pixels = q('dialog canvas').getContext('2d');
+      if (pixels.getImageData(2,2,1,1).data[0] !== 19 || pixels.getImageData(80,60,1,1).data[0] === 19)
+        throw new Error('Original and marked pixels must survive a round trip');
+      test('markup-cancel-btn').click();
+      await paint();
 
       // Show Quick-Dictate -> test VOICE_CANNOT_SIGN -> hide widget
       document.querySelector('[data-testid="thread-toggle-quick-dictate-btn"]').click();
@@ -415,29 +472,25 @@ async function main(): Promise<void> {
       await wait(30);
       const hiddenAfterHide = !document.querySelector('[data-testid="quick-dictate-widget"]');
       const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
-      return { preservedAfterCancel, afterAttach, voiceNotice, hiddenAfterHide, overflowPx };
+      return { markupMs, preservedAfterCancel, afterAttach, voiceNotice, hiddenAfterHide, overflowPx };
     })()`);
-    const desktopInlineMarkupRenderMs = Math.max(1, performance.now() - tMarkupStart - 350);
+    const desktopInlineMarkupRenderMs = markupCheck.markupMs;
 
     assert.equal(markupCheck.preservedAfterCancel, 'Unsent operator draft', 'Cancel markup must preserve unsent composer draft verbatim');
     assert.ok(markupCheck.afterAttach.includes('Unsent operator draft') && markupCheck.afterAttach.includes('[Annotated Screenshot'), 'Direct markup attach must append annotated summary without losing draft');
     assert.ok(markupCheck.voiceNotice.includes('VOICE_CANNOT_SIGN'), 'Quick-Dictate must downgrade privileged speech with VOICE_CANNOT_SIGN');
     assert.equal(markupCheck.hiddenAfterHide, true, 'Quick-Dictate widget must hide cleanly');
 
-    // Measure stream batch render (25 incremental updates)
-    const tStreamStart = performance.now();
-    await session.evalJson(`(() => {
-      const host = document.querySelector('[data-testid="thread-conversation-panel"]');
-      const probe = document.createElement('div');
-      probe.setAttribute('data-stream-probe', '1');
-      host.appendChild(probe);
-      for (let i = 0; i < 25; i++) {
-        probe.textContent = 'Streaming token batch #' + i + ' verified';
-      }
-      probe.remove();
-      return true;
+    // Measure a real 25-turn history batch through the network and React renderer.
+    for (let i = 0; i < 25; i++) await postNote('Phase 54 batch row ' + i);
+    const desktopStreamBatchRenderMs = await session.evalJson<number>(`(async () => {
+      ${browserHelpers}
+      const started = performance.now();
+      q('button[title="Refresh thread history"]').click();
+      await until(() => test('thread-conversation-panel')?.textContent.includes('Phase 54 batch row 24'), 'turn batch');
+      await paint();
+      return performance.now() - started;
     })()`);
-    const desktopStreamBatchRenderMs = performance.now() - tStreamStart;
 
     // 3b. Mobile 390x844 — Hosted Panel Quota Parity + Zero Horizontal Overflow + Mobile Companion
     await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -456,25 +509,58 @@ async function main(): Promise<void> {
     assert.ok(mobQuotaText.includes('Provider Usage'), 'Hosted Panel 390px must render Provider Usage & Quota Parity section');
     assert.ok(mobQuotaText.includes('unavailable') || mobQuotaText.includes('reported'), 'Mobile quota parity must display explicit freshness tags');
 
-    const tMobWarm = performance.now();
-    const mobCheck = await session.evalJson<{ overflowPx: number; coreControls: boolean }>(`(() => {
-      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
-      const coreControls = Boolean(
-        document.querySelector('[data-testid="hosted-decision-summary"]') &&
-        document.querySelector('[data-testid="hosted-mobile-quota-parity"]')
-      );
-      return { overflowPx, coreControls };
+    const identity = 'phase54-owner';
+    await store.addMember({ id: 'phase54-member', lobby_id: pubId, role: 'owner', status: 'active', identity_ref: identity });
+    const token = issueSessionToken(identity, pubId);
+    const headers = { Authorization: 'Bearer ' + token };
+    const mobilePath = lobbyBase + '/api/v1/agent-lobby/lobbies/' + encodeURIComponent(pubId) + '/';
+    const memberQuota = await fetch(mobilePath + 'mobile-quota-summary', { headers });
+    assert.equal(memberQuota.status, 200);
+    const quota = (await memberQuota.json()) as any;
+    assert.equal(quota.redactedForGuest, false);
+    assert.equal(quota.summary.spend_and_quota.confirmed_spend_usd.value, null, 'No ledger observation is not reported $0');
+    assert.equal(quota.summary.spend_and_quota.confirmed_spend_usd.freshness, 'unavailable');
+    await store.upsertRoom({ room_id: 'phase54', thread_id: 'phase54', lobby_id: pubId, name: 'Phase 54 mobile',
+      title: 'Phase 54 mobile', visibility: 'public', created_at: new Date().toISOString(), boss_mode: 'none' });
+    await session.evalJson(`localStorage.setItem('agentos.hosted.session', ${JSON.stringify(JSON.stringify({lobbyId:pubId, token}))})`);
+    const mobCheck = await session.evalJson<{ overflowPx: number; coreControls: boolean; switchMs: number; quotaMs: number }>(`(async () => {
+      ${browserHelpers}
+      const nav = tab => q('a.p39-role-tab[href*="tab='+tab+'"]');
+      nav('overview').click();
+      await until(() => nav('threads') && test('hosted-mobile-quota-parity'), 'signed-in overview');
+      nav('threads').click();
+      const selected = id => q('form[data-thread-composer][data-thread-id="'+id+'"]');
+      const select = id => q('button[data-action="select-thread"][data-thread-id="'+id+'"]');
+      await until(() => selected('general') && select('phase54'), 'hosted thread list');
+      await paint();
+      const start = performance.now();
+      select('phase54').click();
+      await until(() => selected('phase54'), 'second hosted composer');
+      await paint();
+      const switchMs = performance.now()-start;
+      const threadControls = !!(test('hosted-open-markup-btn') && selected('phase54').querySelector('[type=submit]'));
+      test('hosted-open-markup-btn').click();
+      await loadSource();
+      test('markup-tool-crop').click();
+      test('markup-quick-add-btn').click();
+      test('hosted-markup-apply-btn').click();
+      await until(() => q('[data-pending-markup] img'), 'hosted PNG preview');
+      const preview = q('[data-pending-markup] img');
+      await preview.decode();
+      if (preview.naturalWidth !== 160 || preview.naturalHeight !== 90) throw new Error('Crop did not change PNG dimensions.');
+      selected('phase54').querySelector('[type=submit]').click();
+      await until(() => q('article img.p54-shot'), 'posted hosted PNG');
+      const overflow = Math.max(0, document.documentElement.scrollWidth - innerWidth);
+      const before = performance.now();
+      nav('overview').click();
+      await until(() => test('hosted-mobile-quota-parity')?.textContent.includes('Reserved'), 'warm quota');
+      await paint();
+      const quotaMs = performance.now()-before;
+      return {switchMs,quotaMs,overflowPx:Math.max(overflow,document.documentElement.scrollWidth-innerWidth),
+        coreControls:!!(threadControls && nav('threads') && test('hosted-decision-summary') && test('hosted-mobile-quota-parity'))};
     })()`);
-    const mobileQuotaRenderWarmMs = performance.now() - tMobWarm;
-
-    const tMobSwitch = performance.now();
-    await session.evalJson(`(() => {
-      const tab = Array.from(document.querySelectorAll('button')).find((b) => /Agents/i.test(b.textContent || ''));
-      if (tab) tab.click();
-      return true;
-    })()`);
-    await new Promise((r) => setTimeout(r, 30));
-    const mobileThreadSwitchWarmMs = performance.now() - tMobSwitch;
+    const mobileQuotaRenderWarmMs = mobCheck.quotaMs;
+    const mobileThreadSwitchWarmMs = mobCheck.switchMs;
 
     // Verify Mobile Companion at 390x844
     await session.send('Page.navigate', { url: `${lobbyBase}/companion.html` });
@@ -502,6 +588,7 @@ async function main(): Promise<void> {
       cspErrorCount: session.cspErrors.length,
       coreControlsPreserved: mobCheck.coreControls,
     });
+    console.log('Host measurements (ms)', JSON.stringify({cold: budgetReport.coldReferenceTimingsMs, checks: budgetReport.checks}));
     assert.equal(
       budgetReport.overallPassed,
       true,

@@ -778,6 +778,8 @@ export interface LobbyMessage {
   delivered: boolean;
   /** Optional file/image attachment stored in the Knowledge Base, optionally linked to a task. */
   attachment?: LobbyMessageAttachment;
+  /** Thread-local PNG. Never mirror it into the shared knowledge base. */
+  inline_markup?: ReturnType<typeof import('./inline-image-markup.js').checkedThreadMarkup>;
   /** Room scope within the lobby (defaults to 'general'). */
   room_id?: string;
   /** Canonical thread scope (mirrors room_id; Phase 43 / Sprint 43.0.1). */

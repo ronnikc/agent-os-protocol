@@ -12,6 +12,7 @@
  *    refusal, secret & prompt-injection scrubbing on callouts, and cancel-preserves-draft.
  */
 
+import { deflateSync, crc32 } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -21,7 +22,7 @@ import {
   transcribeLocalFirstDictation,
 } from '../../packages/adapters/dist/index.js';
 import {
-  InlineMarkupError,
+  checkedThreadMarkup, InlineMarkupError,
   cancelInlineMarkupPreservingDraft,
   validateInlineImageMarkup,
 } from '../../packages/protocol-core/dist/index.js';
@@ -51,11 +52,11 @@ async function main(): Promise<void> {
 
   try {
     await assert.rejects(transcribeLocalFirstDictation({
-      config: { backend: 'local-whisper-http', localServerUrl: 'https://127.example.invalid/asr',
+      config: { localOnlyAsr: true, backend: 'local-whisper-http', localServerUrl: 'https://127.example.invalid/asr',
         fetchFn: async () => { throw new Error('must not connect'); } }, audioBytes: new Uint8Array([1]),
     }), { code: 'LOCAL_ONLY_ASR_CLOUD_BLOCKED' });
     await assert.rejects(transcribeLocalFirstDictation({
-      config: { backend: 'browser-web-speech' }, browserTranscript: 'example',
+      config: { localOnlyAsr: true, backend: 'browser-web-speech' }, browserTranscript: 'example',
     }), { code: 'LOCAL_ONLY_ASR_CLOUD_BLOCKED' });
     let redirectMode: RequestRedirect | undefined;
     await assert.rejects(transcribeLocalFirstDictation({
@@ -180,9 +181,20 @@ async function main(): Promise<void> {
     const srcSha = createHash('sha256').update('original-playwright-screenshot').digest('hex');
 
     // 2a. Valid PNG with arrow, box, crop, and callout carrying a secret -> secret redacted, PNG verified
+    const chunk = (type: string, data: Buffer) => {
+      const buf = Buffer.alloc(data.length + 12);
+      buf.writeUInt32BE(data.length);
+      buf.write(type, 4); data.copy(buf, 8);
+      buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4);
+      return buf;
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(400, 0); header.writeUInt32BE(240, 4); header[8] = 8; header[9] = 6;
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'), chunk('IHDR', header),
+      chunk('IDAT', deflateSync(Buffer.alloc(240 * 1601))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
     const validMarkup = validateInlineImageMarkup({
       threadId: 'thr_phase54_ui',
-      sourceArtifactId: 'shot_pw_01',
+      sourceArtifactId: 'image-' + srcSha,
       sourceMimeType: 'image/png',
       sourceSha256: srcSha,
       imageWidth: 640,
@@ -193,7 +205,7 @@ async function main(): Promise<void> {
         { kind: 'crop', x: 16, y: 40, width: 400, height: 240 },
         { kind: 'callout', x: 260, y: 90, text: 'Header overlap token sk-live-secret12345678901234567890' },
       ],
-      annotatedPngBase64: `data:image/png;base64,${VALID_1X1_PNG_B64}`,
+      annotatedPngBase64: `data:image/png;base64,${png}`,
       followUpNote: 'Please fix the overlap shown by the arrow.',
     });
     assert.equal(validMarkup.outputMimeType, 'image/png');
@@ -201,6 +213,11 @@ async function main(): Promise<void> {
     assert.equal(validMarkup.operations.length, 4);
     assert.ok(validMarkup.redactionsApplied >= 1, 'Secret inside callout must be scrubbed');
     assert.equal(JSON.stringify(validMarkup.operations).includes('sk-live-secret12345678901234567890'), false);
+    const payload = { ...validMarkup, annotatedPngBase64: png };
+    assert.equal(checkedThreadMarkup(validMarkup.threadId, payload).annotatedSha256, validMarkup.annotatedSha256);
+    assert.throws(() => checkedThreadMarkup('different', payload));
+    assert.throws(() => checkedThreadMarkup(validMarkup.threadId, { ...payload, annotatedPngBase64: VALID_1X1_PNG_B64 }));
+    assert.throws(() => checkedThreadMarkup(validMarkup.threadId, { ...payload, bindingSha256: srcSha }));
     assert.match(validMarkup.annotatedSha256, /^[a-f0-9]{64}$/);
 
     // 2b. Reject SVG XSS fail-closed (415)

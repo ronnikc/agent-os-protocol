@@ -19,6 +19,7 @@
  * 5. Cancelling inline markup ALWAYS preserves the operator's unsent composer draft verbatim.
  */
 
+import { crc32, inflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { redactSensitiveText } from './guardrails.js';
 import { scanAndSanitizeUntrustedInput } from './prompt-firewall.js';
@@ -108,6 +109,7 @@ export interface ValidatedInlineMarkupArtifact {
   sourceSha256: string;
   outputMimeType: 'image/png';
   annotatedSha256: string;
+  bindingSha256: string;
   annotatedByteLength: number;
   imageWidth: number;
   imageHeight: number;
@@ -133,6 +135,51 @@ function assertCoord(val: unknown, max: number, label: string): number {
 function sanitizeColor(raw: unknown): string {
   if (typeof raw === 'string' && SAFE_COLOR_RE.test(raw.trim())) return raw.trim();
   return '#00e5d4';
+}
+
+export function sanitizeInlineCallout(text: string) {
+  if (typeof text !== 'string' || !text.trim() || text.length > MAX_CALLOUT_TEXT_LENGTH) {
+    throw new InlineMarkupError('INVALID_MARKUP_OPERATION', 'Expected a short callout.', 400);
+  }
+  const clean = redactSensitiveText(text.normalize('NFKC').trim());
+  const scan = scanAndSanitizeUntrustedInput(clean.text, { source: 'inline_image_callout' });
+  return scan.blocked || scan.findings.length ? '[removed]' : scan.sanitizedText.slice(0, MAX_CALLOUT_TEXT_LENGTH);
+}
+
+// Browser canvas exports are non-interlaced 8-bit images. Verify the structure,
+// dimensions, checksums and decompressed scanlines before accepting pixels.
+function verifyCanvasPng(bytes: Buffer, width: number, height: number): void {
+  function invalid(): never { throw new InlineMarkupError('INVALID_PNG_MAGIC_BYTES', 'Invalid canvas PNG or dimensions.', 400); }
+  if (width * height > 16_777_216 || !Number.isInteger(width) || !Number.isInteger(height)) invalid();
+  const chunks: Buffer[] = [];
+  let stride = 0;
+  let count = 0;
+  for (let i = 8; i + 12 <= bytes.length;) {
+    if (++count > 4096) invalid();
+    const len = bytes.readUInt32BE(i);
+    const end = i + 8 + len;
+    if (end + 4 > bytes.length || crc32(bytes.subarray(i + 4, end)) !== bytes.readUInt32BE(end)) invalid();
+    const type = bytes.toString('latin1', i + 4, i + 8);
+    const data = bytes.subarray(i + 8, end);
+    if (i === 8) {
+      if (type !== 'IHDR' || len !== 13 || data.readUInt32BE(0) !== width || data.readUInt32BE(4) !== height ||
+        data[8] !== 8 || data[10] || data[11] || data[12]) invalid();
+      const channels = [1, 0, 3, 0, 2, 0, 4][data[9]!];
+      if (!channels) invalid();
+      stride = channels * width + 1;
+    } else if (type === 'IDAT') chunks.push(data);
+    else if (type === 'IEND') {
+      if (len || end + 4 !== bytes.length || !chunks.length) invalid();
+      let raw: Buffer;
+      try { raw = inflateSync(Buffer.concat(chunks), { maxOutputLength: stride * height }); }
+      catch { return invalid(); }
+      if (raw.length !== stride * height) invalid();
+      for (let row = 0; row < raw.length; row += stride) if (raw[row]! > 4) invalid();
+      return;
+    } else if (!['sRGB', 'gAMA', 'cHRM', 'pHYs', 'iCCP', 'cICP'].includes(type) || len > 8192 || chunks.length) invalid();
+    i = end + 4;
+  }
+  invalid();
 }
 
 export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): ValidatedInlineMarkupArtifact {
@@ -180,6 +227,9 @@ export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): V
   }
 
   const rawBase64 = String(input.annotatedPngBase64 || '').replace(/^data:image\/png;base64,/i, '').trim();
+  if (rawBase64.length > Math.ceil(MAX_MARKUP_IMAGE_BYTES / 3) * 4) {
+    throw new InlineMarkupError('MARKUP_IMAGE_TOO_LARGE', 'Encoded PNG exceeds the input limit.', 413);
+  }
   if (!rawBase64 || !/^[A-Za-z0-9+/=]+$/.test(rawBase64)) {
     throw new InlineMarkupError('INVALID_PNG_MAGIC_BYTES', 'annotatedPngBase64 must be valid base64 PNG data.', 400);
   }
@@ -191,7 +241,7 @@ export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): V
       413,
     );
   }
-  if (pngBytes.byteLength < PNG_MAGIC.byteLength || !pngBytes.subarray(0, 8).equals(PNG_MAGIC)) {
+  if (pngBytes.toString('base64') !== rawBase64 || pngBytes.byteLength < PNG_MAGIC.byteLength || !pngBytes.subarray(0, 8).equals(PNG_MAGIC)) {
     throw new InlineMarkupError(
       'INVALID_PNG_MAGIC_BYTES',
       'Annotated output bytes do not carry a valid PNG file header.',
@@ -255,7 +305,7 @@ export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): V
         kind: 'callout',
         x,
         y,
-        text: scanned.sanitizedText.slice(0, MAX_CALLOUT_TEXT_LENGTH),
+        text: sanitizeInlineCallout(rawText),
         color: sanitizeColor(op.color),
       });
     } else {
@@ -273,6 +323,9 @@ export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): V
     injectionWarnings.push(...scannedNote.findings.map((f) => f.category));
   }
 
+  const crops = sanitizedOps.filter(op => op.kind === 'crop');
+  if (crops.length > 1) throw new InlineMarkupError('INVALID_MARKUP_OPERATION', 'Use a single output crop.', 400);
+  verifyCanvasPng(pngBytes, crops[0]?.width ?? input.imageWidth, crops[0]?.height ?? input.imageHeight);
   const annotatedSha256 = createHash('sha256').update(pngBytes).digest('hex');
 
   return {
@@ -283,6 +336,10 @@ export function validateInlineImageMarkup(input: InlineMarkupSubmissionInput): V
     sourceSha256: sourceSha,
     outputMimeType: 'image/png',
     annotatedSha256,
+    bindingSha256: createHash('sha256').update(JSON.stringify([
+      INLINE_MARKUP_SCHEMA_VERSION, threadId, sourceArtifactId, mime, sourceSha,
+      input.imageWidth, input.imageHeight, sanitizedOps, annotatedSha256,
+    ])).digest('hex'),
     annotatedByteLength: pngBytes.byteLength,
     imageWidth: input.imageWidth,
     imageHeight: input.imageHeight,
@@ -306,4 +363,21 @@ export function cancelInlineMarkupPreservingDraft(existingComposerDraft: string)
     cancelled: true,
     composerDraftPreserved: String(existingComposerDraft ?? ''),
   };
+}
+
+// Revalidate at the actual message write boundary. Only the sanitized fields and
+// validated PNG survive. This binds the client's source digest, not ownership of an external file.
+export function checkedThreadMarkup(threadId: string, raw: unknown) {
+  const m = raw as InlineMarkupSubmissionInput & { bindingSha256?: string };
+  if (!m || typeof m !== 'object' || m.threadId !== threadId || typeof m.annotatedPngBase64 !== 'string' ||
+      m.annotatedPngBase64.length > 710_000 || typeof m.sourceSha256 !== 'string' ||
+      m.sourceArtifactId !== 'image-' + m.sourceSha256) {
+    throw new InlineMarkupError('INVALID_MARKUP_INPUT', 'Invalid thread attachment or encoded size.', 400);
+  }
+  const checked = validateInlineImageMarkup({ ...m, now: undefined, followUpNote: undefined, threadId });
+  if (checked.bindingSha256 !== m.bindingSha256 || checked.redactionsApplied || checked.injectionWarnings.length ||
+      checked.annotatedByteLength > 512 * 1024) {
+    throw new InlineMarkupError('INVALID_MARKUP_INPUT', 'Attachment changed or requires sanitization.', 400);
+  }
+  return { ...checked, annotatedPngBase64: m.annotatedPngBase64.replace(/^data:image\/png;base64,/i, '').trim() };
 }

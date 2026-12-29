@@ -101,6 +101,11 @@ export function evaluateInteractiveSpeedBudgets(
       DEFAULT_INTERACTIVE_SPEED_THRESHOLDS.maxMobileThreadSwitchWarmMs,
   };
 
+  for (const [key, value] of Object.entries(thresholds)) {
+    if (!Number.isFinite(value) || value <= 0 || value > DEFAULT_INTERACTIVE_SPEED_THRESHOLDS[key as keyof InteractiveSpeedThresholds]) {
+      throw new Error('Invalid or weakened interactive threshold: ' + key);
+    }
+  }
   const coldDesk = assertNonNegativeFinite(input.desktopThreadSwitchColdMs, 'desktopThreadSwitchColdMs');
   const warmDesk = assertNonNegativeFinite(input.desktopThreadSwitchWarmMs, 'desktopThreadSwitchWarmMs');
   const streamDesk = assertNonNegativeFinite(input.desktopStreamBatchRenderMs, 'desktopStreamBatchRenderMs');
