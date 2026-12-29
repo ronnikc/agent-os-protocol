@@ -41,6 +41,8 @@ import {
 import { ACTIVE_WORKSPACE_ID, PERMISSION_MODES, threadOptionLabel } from '../workbench-state';
 import { PtyAndCompanionPane } from '../components/PtyAndCompanionPane';
 import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
+import { InlineImageMarkupModal } from '../components/InlineImageMarkupModal';
+import { QuickDictateWidget } from '../components/QuickDictateWidget';
 
 interface ThreadTurn {
   id: string;
@@ -118,6 +120,8 @@ export function ThreadWorkspaceView({
   onNavigateWorkTab,
 }: ThreadWorkspaceViewProps) {
   const [composerOpen, setComposerOpen] = useState(threads.length === 0);
+  const [markupOpen, setMarkupOpen] = useState(false);
+  const [quickDictateVisible, setQuickDictateVisible] = useState(false);
   const [search, setSearch] = useState('');
   const [detailTab, setDetailTab] = useState<'conversation' | 'terminal' | 'diff'>('conversation');
   const [turns, setTurns] = useState<ThreadTurn[]>([]);
@@ -1303,6 +1307,31 @@ export function ThreadWorkspaceView({
                 </div>
               ) : (
                 <form onSubmit={(e) => void handleSendTurn(e)} className="space-y-2">
+                  <QuickDictateWidget
+                    visible={quickDictateVisible}
+                    onHide={() => setQuickDictateVisible(false)}
+                    onInsertDraft={(draftText, downgradedWarning) => {
+                      setPromptInput(promptInput.trim() ? `${promptInput.trim()}\n${draftText}` : draftText);
+                      onStatus(downgradedWarning || 'Inserted local dictation draft (VOICE_CANNOT_SIGN).');
+                    }}
+                    onCancelPreservingDraft={() => {
+                      setQuickDictateVisible(false);
+                      onStatus('Cancelled dictation; existing composer draft preserved.');
+                    }}
+                  />
+                  <InlineImageMarkupModal
+                    threadId={activeThreadId}
+                    open={markupOpen}
+                    onCancel={() => {
+                      setMarkupOpen(false);
+                      onStatus('Cancelled inline image markup; existing composer draft preserved.');
+                    }}
+                    onSubmitAnnotated={({ summary, operations }) => {
+                      setMarkupOpen(false);
+                      setPromptInput(promptInput.trim() ? `${promptInput.trim()}\n${summary}` : summary);
+                      onStatus(`Attached annotated screenshot (${operations.length} markup op(s)) directly to composer.`);
+                    }}
+                  />
                   <textarea
                     disabled={sendingTurn}
                     value={promptInput}
@@ -1320,6 +1349,22 @@ export function ThreadWorkspaceView({
                   />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="wb-btn min-h-[36px]"
+                        onClick={() => setMarkupOpen((v) => !v)}
+                        data-testid="thread-open-markup-btn"
+                      >
+                        Annotate Screenshot
+                      </button>
+                      <button
+                        type="button"
+                        className="wb-btn min-h-[36px]"
+                        onClick={() => setQuickDictateVisible((v) => !v)}
+                        data-testid="thread-toggle-quick-dictate-btn"
+                      >
+                        {quickDictateVisible ? 'Hide Quick-Dictate' : 'Quick-Dictate'}
+                      </button>
                       <button
                         type="button"
                         className="wb-btn min-h-[36px]"
