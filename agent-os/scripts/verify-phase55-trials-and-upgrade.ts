@@ -15,7 +15,8 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
+import { linkSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,6 +26,9 @@ import {
   MatchedTrialsError,
   reconcileRestoredExternalActions,
   seedLegacyHostedSqliteDb,
+  DesktopProjectStore,
+  type ProjectOutboxRecord,
+  upgradeDesktopProjectStoreToV8,
   upgradeDesktopStoreToV8,
   upgradeHostedSqliteToV8,
   V8UpgradeError,
@@ -112,6 +116,8 @@ async function main(): Promise<void> {
           status: 'publishing',
           verified_tests_passed: true,
           verificationVerdictDigest: validAosDigest,
+          verification_provenance: 'aos_verified',
+          targetRepository: 'ronnikc/agent-os-protocol',
           costReservationId: 'res-890',
           reservedUsd: 0.45,
           settledUsd: 0,
@@ -180,7 +186,7 @@ async function main(): Promise<void> {
     // - op-active-891 did NOT land any PR -> cleanly enters ready_to_resume!
     const reconciled = reconcileRestoredExternalActions(upgraded700.state, [
       {
-        operationId: 'op-publish-890',
+        operationId: 'op-publish-890', attemptId: 'att-inflight-publishing', costReservationId: 'res-890',
         githubPrExists: true,
         githubPrNumber: 890,
         githubPrUrl: 'https://github.com/ronnikc/agent-os-protocol/pull/890',
@@ -188,7 +194,7 @@ async function main(): Promise<void> {
         settledUsdOnProvider: 0.41,
       },
       {
-        operationId: 'op-active-891',
+        operationId: 'op-active-891', attemptId: 'att-inflight-active', costReservationId: 'res-891', reservationOpenOnProvider: true,
         githubPrExists: false,
         costReservationSettledOnProvider: false,
       },
@@ -203,6 +209,28 @@ async function main(): Promise<void> {
     const post891 = reconciled.state.outboxAttempts.find((a) => a.attemptId === 'att-inflight-active')!;
     assert.equal(post891.status, 'ready_to_resume');
     assert.equal(assertOutboxAttemptCanRetry(reconciled.state, 'att-inflight-active').status, 'ready_to_resume');
+    assert.throws(() => assertOutboxAttemptCanRetry(reconciled.state, 'att-inflight-publishing'), V8UpgradeError);
+    const observed = {
+      operationId: 'op-active-891', attemptId: 'att-inflight-active', costReservationId: 'res-891',
+      githubPrExists: false, costReservationSettledOnProvider: false, reservationOpenOnProvider: true,
+    };
+    for (const observations of [[observed, observed], [{ ...observed, attemptId: 'stale' }],
+      [{ ...observed, costReservationId: 'res-890' }], [{ ...observed, githubPrExists: 'false' as unknown as boolean }]]) {
+      assert.throws(() => reconcileRestoredExternalActions(upgraded700.state, observations), V8UpgradeError);
+    }
+    const paidOnly = reconcileRestoredExternalActions(upgraded700.state, [{
+      ...observed, reservationOpenOnProvider: false, costReservationSettledOnProvider: true, settledUsdOnProvider: 0.17,
+    }]);
+    assert.throws(() => assertOutboxAttemptCanRetry(paidOnly.state, observed.attemptId), V8UpgradeError);
+    assert.throws(() => reconcileRestoredExternalActions(paidOnly.state, [observed]), V8UpgradeError);
+    const bypass = join(tmpDir, 'bypass.json');
+    writeFileSync(bypass, JSON.stringify(deskV700Seed));
+    assert.throws(() => upgradeDesktopStoreToV8(bypass, { markInFlightForReconciliation: false }), V8UpgradeError);
+    if (process.platform !== 'win32') {
+      const alias = join(tmpDir, 'alias.json');
+      symlinkSync(bypass, alias);
+      assert.throws(() => upgradeDesktopStoreToV8(alias), V8UpgradeError);
+    }
 
     // 2b. Desktop v7.7.0 -> v8.0.0 upgrade + hardlink refusal check
     const deskV770Path = join(tmpDir, 'desktop-v770.json');
@@ -221,6 +249,54 @@ async function main(): Promise<void> {
 
     // 2c. Real Hosted SQLite WAL v3 (v7.0.0 & v7.7.0) -> v4 (v8.0.0) upgrade + crash rollback
     for (const srcVer of ['7.0.0', '7.7.0'] as const) {
+      // Use the actual project store and WAL layout, not just the portable rehearsal format.
+      const lobby = 'desktop:' + createHash('sha256').update(resolve(tmpDir).toLowerCase()).digest('hex').slice(0, 16);
+      const work = {
+        operation_id: 'op1', attempt_id: 'a1', status: 'active', idempotency_key: 'key', lobby_id: lobby,
+        project_id: 'p1', task_id: 't1', work_unit_id: 'u1', assignment_revision: 1, lease_token: 'before',
+        updated_at: new Date().toISOString(), evidence: { verified_tests_passed: true },
+      } as unknown as ProjectOutboxRecord;
+      const nativePath = join(tmpDir, 'projects-' + srcVer + '.json');
+      const fixture = JSON.stringify({
+        schemaVersion: srcVer === '7.0.0' ? 1 : 3,
+        projects: [{ project_id: 'p1', lobby_id: lobby, owner_id: 'op', status: 'active' }],
+        outbox: [work], requests: [], extra: { budget: 'preserve' },
+      });
+      writeFileSync(nativePath, fixture);
+      const interrupted = upgradeDesktopProjectStoreToV8(nativePath, srcVer, { injectMidMigrationFailure: true });
+      assert.equal(interrupted.rolledBack, true);
+      assert.equal(readFileSync(interrupted.backupPath, 'utf8'), fixture);
+      assert.equal(JSON.parse(readFileSync(nativePath, 'utf8')).outbox[0].status, 'blocked');
+      const migrated = upgradeDesktopProjectStoreToV8(nativePath, srcVer);
+      assert.notEqual(migrated.backupPath, interrupted.backupPath);
+      assert.deepEqual(migrated.reconciliationRequiredAttemptIds, ['a1']);
+      assert.equal(JSON.parse(readFileSync(nativePath, 'utf8')).extra.budget, 'preserve');
+      const [desk] = new DesktopProjectStore({ stateFile: nativePath }).coordinatorOperations(tmpDir, 'op');
+      assert.equal(desk?.status, 'blocked');
+      assert.equal(desk?.reconciliation_required, true);
+      assert.equal(desk?.assignment_revision, 2);
+      assert.notEqual(desk?.lease_token, 'before');
+      assert.equal(desk?.evidence?.verification_provenance, 'legacy_worker_reported');
+      const realPath = join(tmpDir, 'real-' + srcVer + '.sqlite');
+      const original = new SqliteLobbyStore(realPath);
+      try { await original.createProjectOutboxAtomic(work); } finally { original.close(); }
+      for (const crash of [true, false]) {
+        const result = upgradeHostedSqliteToV8(realPath, { sourceVersion: srcVer, injectMidMigrationFailure: crash });
+        assert.equal(result.rolledBack, crash);
+        assert.deepEqual(result.reconciliationRequiredAttemptIds, ['a1']);
+        const reopened = new SqliteLobbyStore(realPath);
+        try {
+          assert.equal(reopened.getStoredSchemaVersion(), crash ? 3 : 4);
+          const restored = await reopened.getProjectOutbox(lobby, 'p1', 'op1');
+          assert.equal(restored?.status, 'blocked');
+          assert.equal(restored?.assignment_revision, 2);
+          assert.equal(restored?.reconciliation_required, true);
+          assert.notEqual(restored?.lease_token, work.lease_token);
+          assert.equal(restored?.evidence?.verification_provenance, 'legacy_worker_reported');
+          await assert.rejects(reopened.updateProjectOutboxCas(lobby, 'p1', 'op1', 2, r => r), { code: 'RECONCILIATION_REQUIRED' });
+        } finally { reopened.close(); }
+      }
+
       const dbPath = join(tmpDir, `hosted-${srcVer}.sqlite`);
       seedLegacyHostedSqliteDb(dbPath, srcVer, deskV700Seed.outboxAttempts);
 

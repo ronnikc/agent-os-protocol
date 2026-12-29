@@ -125,6 +125,7 @@ export interface DesktopProjectRequestRecord {
 }
 
 interface DesktopProjectStoreFile {
+  v8_upgrade?: { sourceVersion: string; version: number };
   schemaVersion: number;
   projects: ProjectRecord[];
   idempotencyKeys: Record<string, { projectId: string; createdAt: string }>;
@@ -277,11 +278,14 @@ export class DesktopProjectStore {
     }
   }
 
+  private upgradeInfo?: DesktopProjectStoreFile['v8_upgrade'];
+
   private loadFromDiskNoLock(): void {
     if (!this.stateFile || !existsSync(this.stateFile)) return;
     const raw = readFileSync(this.stateFile, 'utf8').trim();
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<DesktopProjectStoreFile>;
+    this.upgradeInfo = parsed.v8_upgrade;
     this.projects.clear();
     this.idempotencyKeys.clear();
     if (Array.isArray(parsed.projects)) {
@@ -367,6 +371,7 @@ export class DesktopProjectStore {
     mkdirSync(dirname(this.stateFile), { recursive: true });
     const payload: DesktopProjectStoreFile = {
       schemaVersion: DESKTOP_PROJECT_STORE_SCHEMA_VERSION,
+      ...(this.upgradeInfo ? { v8_upgrade: this.upgradeInfo } : {}),
       projects: [...this.projects.values()],
       idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),
       plans: [...this.plans.values()],
@@ -1981,6 +1986,9 @@ export class DesktopProjectStore {
       }
       if (cur.assignment_revision !== input.expectedAssignmentRevision || cur.lease_token !== input.leaseToken) {
         throw new DesktopProjectError('WORK_UNIT_FENCED', 'Stale worker revision or lease_token rejected.', 409);
+      }
+      if (cur.reconciliation_required && cur.blocked_reason === 'reconciliation_required') {
+        throw new DesktopProjectError('RECONCILIATION_REQUIRED', 'Reconcile restored work and reserved cost first.', 409);
       }
       if (!VALID_OUTBOX_REPORT_STATUSES.has(input.status)) {
         throw new DesktopProjectError('INVALID_OUTBOX_STATUS', `Invalid outbox report status "${String(input.status)}".`, 400);

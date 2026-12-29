@@ -174,6 +174,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
    */
   private migrateToSchemaV3(): void {
     const currentVer = this.getStoredSchemaVersion();
+    if (currentVer > 4) throw new Error('Unsupported future hosted database schema.');
     const hasExistingState = Boolean(
       this.db.prepare('SELECT 1 AS ok FROM kv_snapshots WHERE key = ? LIMIT 1').get('state') ||
       this.db.prepare('SELECT 1 AS ok FROM messages LIMIT 1').get() ||
@@ -297,7 +298,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
 
       this.db
         .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
-        .run('schema_version', '3', new Date().toISOString());
+        .run('schema_version', String(Math.max(3, currentVer)), new Date().toISOString());
       this.db.exec('COMMIT');
     } catch (err) {
       try {
@@ -1031,6 +1032,9 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         throw new ProjectStoreError('OUTBOX_NOT_FOUND', `Outbox operation "${operationId}" not found.`, 404);
       }
       const current = JSON.parse(row.payload) as ProjectOutboxRecord;
+      if (current.reconciliation_required && current.blocked_reason === 'reconciliation_required') {
+        throw new ProjectStoreError('RECONCILIATION_REQUIRED', 'Reconcile restored work and reserved cost first.', 409);
+      }
       if (Number(row.assignment_revision) !== expectedAssignmentRevision || current.assignment_revision !== expectedAssignmentRevision) {
         throw new ProjectStoreError(
           'WORK_UNIT_FENCED',

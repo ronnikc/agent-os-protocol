@@ -21,17 +21,10 @@
  * 4. Honest rollback disclosure: `dbRestoreDoesNotReverseExternalActions: true` is always emitted.
  */
 
-import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { hasAuthoritativeTestVerification, type ProjectOutboxRecord } from './project-orchestration.js';
 import { DatabaseSync } from 'node:sqlite';
 
 export const V8_DESKTOP_STORE_SCHEMA_VERSION = '8.0.0' as const;
@@ -76,6 +69,7 @@ export interface LegacyDesktopOutboxRecord {
   verified_tests_passed?: boolean;
   verificationVerdictDigest?: string | null;
   verification_provenance?: OutboxVerificationProvenance;
+  targetRepository?: string;
   prNumber?: number | null;
   prUrl?: string | null;
   costReservationId?: string | null;
@@ -101,6 +95,9 @@ export interface DesktopProfileSnapshot {
 }
 
 export interface ExternalActionObservation {
+  attemptId: string;
+  costReservationId?: string | null;
+  reservationOpenOnProvider?: boolean;
   operationId: string;
   githubPrExists: boolean;
   githubPrNumber?: number | null;
@@ -138,38 +135,116 @@ function sha256Buffer(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-function assertSafeLocalFilePath(filePath: string): void {
+function refusePath(): never {
+  throw new V8UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', 'Use a private, regular file outside a checkout. Linked paths are not allowed.', 403);
+}
+
+function assertSafeLocalFilePath(filePath: string, directory = false): void {
+  if (!isAbsolute(filePath) || filePath.split(/[\\/]/).includes('..')) refusePath();
   const abs = resolve(filePath);
-  if (existsSync(abs)) {
-    const st = lstatSync(abs);
-    if (st.isSymbolicLink()) {
-      throw new V8UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', `Symlink path refused: ${abs}`, 403);
+  for (let p = abs; ; p = dirname(p)) {
+    // lstat also catches dangling links. Never create a directory through a linked ancestor.
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    if (st) {
+      if (p === abs && !directory) {
+        if (!st.isFile() || st.nlink !== 1 || (process.getuid && st.uid !== process.getuid())) refusePath();
+      } else {
+        const alias = process.platform === 'darwin' && (p === '/tmp' || p === '/var');
+        if ((!st.isDirectory() && !alias) || lstatSync(join(p, '.git'), { throwIfNoEntry: false })) refusePath();
+        if (process.getuid && !alias && (st.mode & 0o022) && !(st.mode & 0o1000)) refusePath();
+      }
     }
-    if (st.isFile() && st.nlink > 1) {
-      throw new V8UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', `Hardlinked file refused: ${abs}`, 403);
-    }
+    if (p === dirname(p)) break;
   }
 }
 
-function atomicWriteJson(filePath: string, data: unknown): string {
-  assertSafeLocalFilePath(filePath);
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-  const serialized = JSON.stringify(data, null, 2) + '\n';
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmpPath, filePath);
-  return sha256Buffer(Buffer.from(serialized, 'utf8'));
+function writeExclusive(path: string, bytes: Buffer): void {
+  assertSafeLocalFilePath(path);
+  const fd = openSync(path, 'wx', 0o600);
+  try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+  assertSafeLocalFilePath(path);
+  if (!readFileSync(path).equals(bytes)) throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Write verification failed.', 500);
+}
+
+function backup(path: string, dir: string | undefined, label: string, bytes: Buffer) {
+  const parent = dir ?? join(dirname(path), 'backups');
+  assertSafeLocalFilePath(parent, true);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  assertSafeLocalFilePath(parent, true);
+  const backupPath = join(parent, randomUUID() + '-' + label);
+  const backupSha256 = sha256Buffer(bytes);
+  writeExclusive(backupPath, bytes);
+  writeExclusive(backupPath + '.sha256', Buffer.from(backupSha256 + '\n'));
+  return { backupPath, backupSha256 };
+}
+
+function replaceJson(path: string, data: unknown, expected: Buffer): Buffer {
+  const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n');
+  const temp = path + '.' + randomUUID() + '.tmp';
+  writeExclusive(temp, bytes);
+  try {
+    assertSafeLocalFilePath(path);
+    if (!readFileSync(path).equals(expected)) throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Source changed during upgrade.', 409);
+    renameSync(temp, path);
+    if (!readFileSync(path).equals(bytes)) throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Commit verification failed.', 500);
+    return bytes;
+  } finally { rmSync(temp, { force: true }); }
+}
+
+function lockedDesktop<T>(path: string, run: (raw: Buffer) => T): T {
+  assertSafeLocalFilePath(path);
+  const lock = path + '.lock';
+  const token = Buffer.from(randomUUID());
+  writeExclusive(lock, token);
+  try { return run(readFileSync(path)); }
+  finally { if (readFileSync(lock).equals(token)) unlinkSync(lock); }
+}
+
+function invalid(message: string): never {
+  throw new V8UpgradeError('INVALID_RECONCILIATION_OBSERVATION', message);
+}
+
+function checkId(id: string): boolean {
+  return typeof id === 'string' && /^[a-z0-9_.:-]{1,256}$/i.test(id);
+}
+
+function amount(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER / 100;
+}
+
+function validateSnapshot(state: DesktopProfileSnapshot) {
+  if (!checkId(state.operatorProfileId) || !Array.isArray(state.projects) || !Array.isArray(state.pendingDecisions)
+      || !Array.isArray(state.outboxAttempts) || !Array.isArray(state.costReservations)) invalid('Invalid snapshot.');
+  const ids = new Set<string>();
+  const operations = new Map<string, LegacyDesktopOutboxRecord>();
+  for (const a of state.outboxAttempts) {
+    if (!a || !checkId(a.attemptId) || !checkId(a.operationId) || !state.projects.some(p => p.projectId === a.projectId)
+        || ids.has(a.attemptId) || operations.has(a.operationId)
+        || !['active','publishing','reconciliation_required','ready_to_resume','completed','failed','queued'].includes(a.status)
+        || !amount(a.reservedUsd ?? 0) || !amount(a.settledUsd ?? 0)) invalid('Ambiguous outbox or invalid assignment.');
+    ids.add(a.attemptId);
+    operations.set(a.operationId, a);
+  }
+  const reserved = new Set<string>();
+  for (const r of state.costReservations) {
+    const op = operations.get(r.operationId);
+    if (!op || !checkId(r.reservationId) || reserved.has(r.reservationId) || op.costReservationId !== r.reservationId
+        || !amount(r.reservedUsd) || !amount(r.settledUsd) || r.settledUsd > r.reservedUsd
+        || (op.reservedUsd !== undefined && op.reservedUsd !== r.reservedUsd)
+        || !['open','settled','released','reconciliation_required'].includes(r.status)) invalid('Invalid reservation binding.');
+    reserved.add(r.reservationId);
+  }
+  for (const a of operations.values()) {
+    if ((a.costReservationId || a.reservedUsd) && !reserved.has(a.costReservationId!)) invalid('Missing cost reservation.');
+  }
 }
 
 function classifyOutboxProvenance(rec: LegacyDesktopOutboxRecord): OutboxVerificationProvenance {
-  if (rec.verificationVerdictDigest && /^[0-9a-f]{64}$/i.test(rec.verificationVerdictDigest)) {
-    return 'aos_verified';
-  }
-  if (rec.verified_tests_passed === true) {
-    // Section 7 rule: NEVER silently upgrade legacy verified_tests_passed: true without an AOS digest!
-    return 'legacy_worker_reported';
-  }
-  return rec.verification_provenance === 'legacy_worker_reported' ? 'legacy_worker_reported' : 'unverified';
+  // A caller-supplied digest is not a verifier result. Only preserve explicitly attested provenance.
+  if (rec.verification_provenance === 'aos_verified' && rec.verified_tests_passed === true &&
+      /^[0-9a-f]{64}$/.test(rec.verificationVerdictDigest ?? '')) return 'aos_verified';
+  return rec.verified_tests_passed === true || rec.verification_provenance === 'legacy_worker_reported'
+    ? 'legacy_worker_reported' : 'unverified';
 }
 
 function normalizeStateForV8(
@@ -194,7 +269,7 @@ function normalizeStateForV8(
 
     const needsReconcile =
       markActiveForReconciliation && (rec.status === 'active' || rec.status === 'publishing');
-    if (needsReconcile) {
+    if (needsReconcile || rec.status === 'reconciliation_required') {
       reconciliationRequiredAttemptIds.push(rec.attemptId);
     }
 
@@ -235,96 +310,28 @@ export function upgradeDesktopStoreToV8(
     markInFlightForReconciliation?: boolean;
   },
 ): DesktopUpgradeResult {
-  assertSafeLocalFilePath(storeFilePath);
-  const rawBytes = readFileSync(storeFilePath);
-  const parsed = JSON.parse(rawBytes.toString('utf8')) as DesktopProfileSnapshot;
-  if (parsed.schemaVersion !== '7.0.0' && parsed.schemaVersion !== '7.7.0') {
-    throw new V8UpgradeError(
-      'UNSUPPORTED_SOURCE_VERSION',
-      `Expected Desktop store schemaVersion 7.0.0 or 7.7.0, received "${String(parsed.schemaVersion)}".`,
-      400,
-    );
-  }
-  const sourceVersion: UpgradeSourceVersion = parsed.schemaVersion;
-  const backupDir = options?.backupDir ?? join(dirname(storeFilePath), 'backups');
-  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-  const backupPath = join(backupDir, `desktop-pre-v8-from-${sourceVersion}.json`);
-  const backupShaPath = `${backupPath}.sha256`;
-  assertSafeLocalFilePath(backupPath);
-  assertSafeLocalFilePath(backupShaPath);
-
-  // 1. Pre-migration verified backup
-  writeFileSync(backupPath, rawBytes, { mode: 0o600 });
-  const backupSha256 = sha256Buffer(rawBytes);
-  writeFileSync(backupShaPath, `${backupSha256}\n`, { encoding: 'utf8', mode: 0o600 });
-
-  // 2. Transform in-memory (strictly additive + legacy provenance + reconciliation state)
-  const markReconcile = options?.markInFlightForReconciliation !== false;
-  const { next, legacyWorkerReportedCount, reconciliationRequiredAttemptIds } = normalizeStateForV8(
-    parsed,
-    sourceVersion,
-    markReconcile,
-  );
-
-  // 3. Atomic commit or verified rollback on mid-migration failure
-  try {
-    if (options?.injectMidMigrationFailure) {
-      throw new Error('INJECTED_MID_MIGRATION_CRASH');
+  if (options?.markInFlightForReconciliation === false) invalid('Reconciliation cannot be disabled.');
+  return lockedDesktop(storeFilePath, raw => {
+    const parsed = JSON.parse(raw.toString('utf8')) as DesktopProfileSnapshot;
+    const sourceVersion = parsed.schemaVersion;
+    if (sourceVersion !== '7.0.0' && sourceVersion !== '7.7.0') {
+      throw new V8UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Expected a v7 desktop profile snapshot.');
     }
-    atomicWriteJson(storeFilePath, next);
-    const verifyParsed = JSON.parse(readFileSync(storeFilePath, 'utf8')) as DesktopProfileSnapshot;
-    if (verifyParsed.schemaVersion !== V8_DESKTOP_STORE_SCHEMA_VERSION) {
-      throw new Error('POST_MIGRATION_VERIFICATION_FAILED');
-    }
+    validateSnapshot(parsed);
+    const saved = backup(storeFilePath, options?.backupDir, 'desktop-' + sourceVersion + '.json', raw);
+    const { next, legacyWorkerReportedCount, reconciliationRequiredAttemptIds } = normalizeStateForV8(parsed, sourceVersion, true);
+    // Make the retry fence durable before attempting the version transition. A killed
+    // process leaves either a fenced legacy snapshot or a complete v8 snapshot.
+    const guarded = { ...parsed, outboxAttempts: next.outboxAttempts, costReservations: next.costReservations };
+    const guardedBytes = replaceJson(storeFilePath, guarded, raw);
+    const rolledBack = options?.injectMidMigrationFailure === true;
+    if (!rolledBack) replaceJson(storeFilePath, next, guardedBytes);
     return {
-      upgraded: true,
-      rolledBack: false,
-      sourceVersion,
-      targetVersion: V8_DESKTOP_STORE_SCHEMA_VERSION,
-      backupPath,
-      backupSha256,
-      legacyWorkerReportedCount,
-      reconciliationRequiredAttemptIds,
-      dbRestoreDoesNotReverseExternalActions: true,
-      state: verifyParsed,
+      upgraded: !rolledBack, rolledBack, sourceVersion, targetVersion: V8_DESKTOP_STORE_SCHEMA_VERSION,
+      ...saved, legacyWorkerReportedCount, reconciliationRequiredAttemptIds,
+      dbRestoreDoesNotReverseExternalActions: true, state: rolledBack ? guarded : next,
     };
-  } catch {
-    // Verify backup SHA-256 before restoring!
-    const backupDiskBytes = readFileSync(backupPath);
-    const actualBackupSha = sha256Buffer(backupDiskBytes);
-    if (actualBackupSha !== backupSha256) {
-      throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Pre-migration backup SHA-256 verification failed.', 500);
-    }
-    const restoredRaw = JSON.parse(backupDiskBytes.toString('utf8')) as DesktopProfileSnapshot;
-    // Mark in-flight active/publishing attempts as reconciliation_required even after restore
-    const restoredWithReconcile = structuredClone(restoredRaw);
-    const restoredReconcileIds: string[] = [];
-    restoredWithReconcile.outboxAttempts = (restoredWithReconcile.outboxAttempts ?? []).map((rec) => {
-      if (rec.status === 'active' || rec.status === 'publishing') {
-        restoredReconcileIds.push(rec.attemptId);
-        return {
-          ...rec,
-          status: 'reconciliation_required' as const,
-          reconciliationReason:
-            'Restored from verified pre-upgrade backup after interrupted migration; reconcile external PR/cost state before retry.',
-        };
-      }
-      return rec;
-    });
-    atomicWriteJson(storeFilePath, restoredWithReconcile);
-    return {
-      upgraded: false,
-      rolledBack: true,
-      sourceVersion,
-      targetVersion: V8_DESKTOP_STORE_SCHEMA_VERSION,
-      backupPath,
-      backupSha256,
-      legacyWorkerReportedCount: 0,
-      reconciliationRequiredAttemptIds: restoredReconcileIds,
-      dbRestoreDoesNotReverseExternalActions: true,
-      state: restoredWithReconcile,
-    };
-  }
+  });
 }
 
 /**
@@ -335,7 +342,10 @@ export function assertOutboxAttemptCanRetry(state: DesktopProfileSnapshot, attem
   if (!attempt) {
     throw new V8UpgradeError('UNKNOWN_OUTBOX_ATTEMPT', `Outbox attempt "${attemptId}" not found.`, 404);
   }
-  if (attempt.status === 'reconciliation_required') {
+  validateSnapshot(state);
+  if (!['queued','ready_to_resume'].includes(attempt.status) || attempt.prNumber != null || attempt.prUrl != null
+    || (attempt.settledUsd ?? 0) > 0 || state.costReservations.some(r => r.operationId === attempt.operationId
+      && (r.status !== 'open' || r.settledUsd !== 0))) {
     throw new V8UpgradeError(
       'RECONCILIATION_REQUIRED',
       `Outbox attempt "${attemptId}" requires external GitHub PR and cost-reservation reconciliation before any retry is permitted.`,
@@ -359,71 +369,118 @@ export function reconcileRestoredExternalActions(
   duplicateChargesCreated: 0;
   dbRestoreDoesNotReverseExternalActions: true;
 } {
-  const obsByOp = new Map<string, ExternalActionObservation>();
-  for (const obs of observations) {
-    if (!obs?.operationId?.trim()) {
-      throw new V8UpgradeError('INVALID_RECONCILIATION_OBSERVATION', 'Observation requires non-empty operationId.', 400);
-    }
-    obsByOp.set(obs.operationId.trim(), obs);
-  }
-
+  validateSnapshot(state);
   const next = structuredClone(state);
   const reconciledAttemptIds: string[] = [];
-
-  next.outboxAttempts = next.outboxAttempts.map((rec) => {
-    if (rec.status !== 'reconciliation_required') return rec;
-    const obs = obsByOp.get(rec.operationId);
-    if (!obs) return rec;
-
-    reconciledAttemptIds.push(rec.attemptId);
+  const seen = new Set<string>();
+  for (const obs of observations) {
+    if (!obs || !checkId(obs.operationId) || seen.has(obs.operationId) || typeof obs.githubPrExists !== 'boolean'
+        || typeof obs.costReservationSettledOnProvider !== 'boolean') invalid('An unambiguous observation is required.');
+    seen.add(obs.operationId);
+    const rec = next.outboxAttempts.find(a => a.operationId === obs.operationId);
+    if (!rec || rec.status !== 'reconciliation_required' || rec.attemptId !== obs.attemptId ||
+        (rec.costReservationId ?? null) !== (obs.costReservationId ?? null)) invalid('Stale observation or wrong reservation.');
+    const res = next.costReservations.find(r => r.operationId === rec.operationId);
+    const paid = obs.costReservationSettledOnProvider;
+    const settled = obs.settledUsdOnProvider;
+    if (paid && (!res || !amount(settled) || settled > res.reservedUsd || res.status === 'released'
+        || (res.status === 'settled' && res.settledUsd !== settled) || (rec.settledUsd && rec.settledUsd !== settled))) {
+      invalid('Provider settlement is incomplete or inconsistent with the reservation.');
+    }
+    if (!paid && (settled !== undefined || rec.settledUsd || res?.settledUsd || res?.status === 'settled')) {
+      invalid('A known settlement cannot be reopened.');
+    }
     if (obs.githubPrExists) {
-      if (!obs.githubPrNumber || !obs.githubPrUrl) {
-        throw new V8UpgradeError(
-          'INVALID_RECONCILIATION_OBSERVATION',
-          `Existing GitHub PR observation for "${rec.operationId}" must include githubPrNumber and githubPrUrl.`,
-          400,
-        );
+      const match = /^https:\/\/github\.com\/([a-z\d_.-]+\/[a-z\d_.-]+)\/pull\/([1-9]\d*)$/i.exec(obs.githubPrUrl ?? '');
+      if (!match || !Number.isSafeInteger(obs.githubPrNumber) || Number(match[2]) !== obs.githubPrNumber
+        || !rec.targetRepository || match[1]!.toLowerCase() !== rec.targetRepository.toLowerCase()
+        || (rec.prNumber != null && rec.prNumber !== obs.githubPrNumber) || (rec.prUrl && rec.prUrl !== obs.githubPrUrl)) {
+        invalid('PR must match the stored repository and number.');
       }
-      return {
-        ...rec,
-        status: 'completed' as const,
-        prNumber: obs.githubPrNumber,
-        prUrl: obs.githubPrUrl,
-        settledUsd: obs.costReservationSettledOnProvider ? (obs.settledUsdOnProvider ?? rec.reservedUsd ?? 0) : (rec.settledUsd ?? 0),
-        reconciliationReason: null,
-      };
+      rec.prNumber = obs.githubPrNumber;
+      rec.prUrl = obs.githubPrUrl;
+    } else if (obs.githubPrNumber != null || obs.githubPrUrl != null || rec.prNumber != null || rec.prUrl) {
+      invalid('A previously observed PR cannot be retried.');
     }
-
-    return {
-      ...rec,
-      status: 'ready_to_resume' as const,
-      reconciliationReason: null,
-    };
-  });
-
-  next.costReservations = next.costReservations.map((res) => {
-    const obs = obsByOp.get(res.operationId);
-    if (!obs || res.status !== 'reconciliation_required') return res;
-    if (obs.costReservationSettledOnProvider) {
-      return {
-        ...res,
-        status: 'settled' as const,
-        settledUsd: obs.settledUsdOnProvider ?? res.reservedUsd,
-      };
+    if (paid && obs.reservationOpenOnProvider === true) invalid('Conflicting reservation state.');
+    if (obs.githubPrExists && next.outboxAttempts.some(other => other !== rec && other.prUrl?.toLowerCase() === rec.prUrl?.toLowerCase())) {
+      invalid('PR already assigned to a different operation.');
     }
-    return {
-      ...res,
-      status: 'open' as const,
-    };
-  });
+    if (res && paid) {
+      res.status = 'settled';
+      res.settledUsd = settled!;
+      rec.settledUsd = settled!;
+    }
+    // Never create or charge again after a one-sided outcome. No PR plus a
+    // settled charge needs manual resolution. An open reservation is reusable
+    // only if the provider explicitly confirmed it is still open.
+    if ((!obs.githubPrExists && paid) || (res && !paid && res.status !== 'released'
+        && (obs.githubPrExists || obs.reservationOpenOnProvider !== true))) continue;
+    if (res && !paid && res.status !== 'released') res.status = 'open';
+    if (!obs.githubPrExists && res?.status === 'released') continue;
+    rec.status = obs.githubPrExists ? 'completed' : 'ready_to_resume';
+    rec.reconciliationReason = null;
+    reconciledAttemptIds.push(rec.attemptId);
+  }
+  return { state: next, reconciledAttemptIds, duplicatePrsCreated: 0, duplicateChargesCreated: 0,
+    dbRestoreDoesNotReverseExternalActions: true };
+}
 
-  return {
-    state: next,
-    reconciledAttemptIds,
-    duplicatePrsCreated: 0,
-    duplicateChargesCreated: 0,
-    dbRestoreDoesNotReverseExternalActions: true,
-  };
+type NativeOutbox = ProjectOutboxRecord & { v8_recovery?: { priorStatus: string; externalChecks: 'required' } };
+
+function protectNative(rec: NativeOutbox): NativeOutbox {
+  if (!rec || !checkId(rec.operation_id) || !checkId(rec.attempt_id) || !checkId(rec.project_id) ||
+      !checkId(rec.lobby_id) || !Number.isSafeInteger(rec.assignment_revision) || rec.assignment_revision < 1 ||
+      !['active','publishing','queued','blocked','idle','in_review','completed','failed','cancelled'].includes(rec.status)) {
+    invalid('Invalid native assignment.');
+  }
+  const next = structuredClone(rec);
+  if (next.evidence?.verified_tests_passed === true && (!next.evidence.verification_provenance ||
+      (next.evidence.verification_provenance === 'aos_verified' && !hasAuthoritativeTestVerification(next.evidence, next.tested_tree_sha256)))) {
+    next.evidence.verification_provenance = 'legacy_worker_reported';
+  }
+  if (!next.reconciliation_required && (['active','publishing'].includes(next.status) ||
+      (next.workbench_publish_op_id && !next.pr_url && next.status !== 'completed'))) {
+    next.v8_recovery = { priorStatus: next.status, externalChecks: 'required' };
+    next.reconciliation_required = true;
+    next.status = 'blocked';
+    next.blocked_reason = 'reconciliation_required';
+    next.assignment_revision++;
+    next.lease_token = 'fenced_' + randomUUID();
+  }
+  return next;
+}
+
+/** Upgrade the actual DesktopProjectStore file. Its numeric schema is distinct from a portable profile. */
+export function upgradeDesktopProjectStoreToV8(path: string, sourceVersion: UpgradeSourceVersion,
+    options?: { backupDir?: string; injectMidMigrationFailure?: boolean }) {
+  return lockedDesktop(path, raw => {
+    const source = JSON.parse(raw.toString('utf8'));
+    if (!['7.0.0','7.7.0'].includes(sourceVersion) || ![1,2,3].includes(source.schemaVersion)
+        || !Array.isArray(source.projects) || !Array.isArray(source.outbox) || source.v8_upgrade) {
+      throw new V8UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Expected an unmigrated desktop project store.');
+    }
+    const ids = new Set<string>();
+    const outbox: NativeOutbox[] = source.outbox.map((r: NativeOutbox) => {
+      if (ids.has(r.operation_id) || !source.projects.some((p: { project_id: string; lobby_id: string }) =>
+          p.project_id === r.project_id && p.lobby_id === r.lobby_id)) invalid('Duplicate or unscoped native operation.');
+      ids.add(r.operation_id);
+      return protectNative(r);
+    });
+    const saved = backup(path, options?.backupDir, 'projects-' + sourceVersion + '.json', raw);
+    const guarded = { ...source, outbox };
+    const staged = replaceJson(path, guarded, raw);
+    const rolledBack = options?.injectMidMigrationFailure === true;
+    if (!rolledBack) replaceJson(path, { ...guarded, schemaVersion: 3, v8_upgrade: { sourceVersion, version: 1 } }, staged);
+    return { ...saved, upgraded: !rolledBack, rolledBack, sourceVersion,
+      reconciliationRequiredAttemptIds: outbox.filter(r => r.reconciliation_required).map(r => r.attempt_id),
+      legacyWorkerReportedCount: outbox.filter(r => r.evidence?.verification_provenance === 'legacy_worker_reported').length,
+      dbRestoreDoesNotReverseExternalActions: true as const };
+  });
+}
+
+function checkSqlitePaths(path: string) {
+  for (const suffix of ['', '-journal', '-wal', '-shm']) assertSafeLocalFilePath(path + suffix);
 }
 
 /**
@@ -435,7 +492,8 @@ export function seedLegacyHostedSqliteDb(
   sourceVersion: UpgradeSourceVersion,
   rows: readonly LegacyDesktopOutboxRecord[],
 ): void {
-  assertSafeLocalFilePath(dbPath);
+  checkSqlitePaths(dbPath);
+  if (existsSync(dbPath)) invalid('Refusing to reseed an existing database.');
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   try {
@@ -452,6 +510,7 @@ export function seedLegacyHostedSqliteDb(
         status TEXT NOT NULL,
         verified_tests_passed INTEGER NOT NULL DEFAULT 0,
         verification_verdict_digest TEXT,
+        verification_provenance TEXT,
         pr_number INTEGER,
         pr_url TEXT
       );
@@ -460,8 +519,8 @@ export function seedLegacyHostedSqliteDb(
     db.prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)').run('app_version', sourceVersion);
     const ins = db.prepare(`
       INSERT OR REPLACE INTO project_dispatch_outbox
-        (attempt_id, operation_id, project_id, status, verified_tests_passed, verification_verdict_digest, pr_number, pr_url)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (attempt_id, operation_id, project_id, status, verified_tests_passed, verification_verdict_digest, verification_provenance, pr_number, pr_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const r of rows) {
       ins.run(
@@ -471,6 +530,7 @@ export function seedLegacyHostedSqliteDb(
         r.status,
         r.verified_tests_passed ? 1 : 0,
         r.verificationVerdictDigest ?? null,
+        r.verification_provenance ?? null,
         r.prNumber ?? null,
         r.prUrl ?? null,
       );
@@ -488,134 +548,101 @@ export function seedLegacyHostedSqliteDb(
  */
 export function upgradeHostedSqliteToV8(
   dbPath: string,
-  options?: { backupDir?: string; injectMidMigrationFailure?: boolean },
+  options?: { backupDir?: string; injectMidMigrationFailure?: boolean; sourceVersion?: UpgradeSourceVersion },
 ): HostedSqliteUpgradeResult {
-  assertSafeLocalFilePath(dbPath);
-  const backupDir = options?.backupDir ?? join(dirname(dbPath), 'backups');
-  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-
-  // Read source version & flush WAL cleanly before backup
-  let sourceVersion: UpgradeSourceVersion;
-  {
-    const preDb = new DatabaseSync(dbPath);
-    try {
-      preDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-      const row = preDb.prepare('SELECT value FROM schema_meta WHERE key = ?').get('app_version') as { value?: string } | undefined;
-      if (row?.value !== '7.0.0' && row?.value !== '7.7.0') {
-        throw new V8UpgradeError(
-          'UNSUPPORTED_SOURCE_VERSION',
-          `Expected Hosted SQLite app_version 7.0.0 or 7.7.0, received "${String(row?.value)}".`,
-          400,
-        );
-      }
-      sourceVersion = row.value;
-    } finally {
-      preDb.close();
-    }
-  }
-
-  const backupPath = join(backupDir, `hosted-pre-v8-from-${sourceVersion}.sqlite`);
-  assertSafeLocalFilePath(backupPath);
-  copyFileSync(dbPath, backupPath);
-  const backupSha256 = sha256Buffer(readFileSync(backupPath));
-
+  checkSqlitePaths(dbPath);
+  if (!existsSync(dbPath)) invalid('Missing hosted store.');
   const db = new DatabaseSync(dbPath);
-  let legacyWorkerReportedCount = 0;
-  const reconciliationRequiredAttemptIds: string[] = [];
-
+  let transaction = false;
   try {
-    db.exec('BEGIN IMMEDIATE;');
-    const cols = db.prepare('PRAGMA table_info(project_dispatch_outbox)').all() as Array<{ name: string }>;
-    const colNames = new Set(cols.map((c) => c.name));
-    if (!colNames.has('verification_provenance')) {
-      db.exec(`ALTER TABLE project_dispatch_outbox ADD COLUMN verification_provenance TEXT NOT NULL DEFAULT 'unverified';`);
+    db.exec('PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 1000;');
+    const ck = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (ck?.busy !== 0) invalid('Close active WAL readers before migrating.');
+    db.exec('BEGIN IMMEDIATE');
+    transaction = true;
+    checkSqlitePaths(dbPath);
+    if (lstatSync(dbPath + '-wal', { throwIfNoEntry: false })?.size) invalid('WAL changed before backup.');
+    const native = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv_snapshots'").get());
+    const meta = (key: string) => db.prepare(native ? 'SELECT json AS value FROM kv_snapshots WHERE key=?'
+      : 'SELECT value FROM schema_meta WHERE key=?').get(key)?.value;
+    const sourceVersion = native ? options?.sourceVersion : meta('app_version');
+    if ((sourceVersion !== '7.0.0' && sourceVersion !== '7.7.0') || meta('schema_version') !== '3') {
+      throw new V8UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Expected a v3 database from an identified v7 release.');
     }
-    if (!colNames.has('reconciliation_reason')) {
-      db.exec(`ALTER TABLE project_dispatch_outbox ADD COLUMN reconciliation_reason TEXT;`);
-    }
-
-    const existingRows = db
-      .prepare(
-        'SELECT attempt_id, status, verified_tests_passed, verification_verdict_digest FROM project_dispatch_outbox',
-      )
-      .all() as Array<{
-      attempt_id: string;
-      status: string;
-      verified_tests_passed: number;
-      verification_verdict_digest: string | null;
-    }>;
-
-    const upd = db.prepare(
-      'UPDATE project_dispatch_outbox SET status = ?, verification_provenance = ?, reconciliation_reason = ? WHERE attempt_id = ?',
-    );
-    for (const row of existingRows) {
-      const hasDigest = Boolean(row.verification_verdict_digest && /^[0-9a-f]{64}$/i.test(row.verification_verdict_digest));
-      const prov: OutboxVerificationProvenance = hasDigest
-        ? 'aos_verified'
-        : row.verified_tests_passed === 1
-          ? 'legacy_worker_reported'
-          : 'unverified';
-      if (prov === 'legacy_worker_reported') legacyWorkerReportedCount += 1;
-
-      const needsReconcile = row.status === 'active' || row.status === 'publishing';
-      if (needsReconcile) reconciliationRequiredAttemptIds.push(row.attempt_id);
-
-      upd.run(
-        needsReconcile ? 'reconciliation_required' : row.status,
-        prov,
-        needsReconcile ? `Migrated from ${sourceVersion} while ${row.status}; reconcile external PR/cost before retry.` : null,
-        row.attempt_id,
-      );
-    }
-
-    if (options?.injectMidMigrationFailure) {
-      throw new Error('INJECTED_SQLITE_MIGRATION_CRASH');
-    }
-
-    db.prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)').run('schema_version', String(V8_HOSTED_SQLITE_SCHEMA_VERSION));
-    db.prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)').run('app_version', '8.0.0');
-    db.prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)').run('migrated_from_version', sourceVersion);
-    db.exec('COMMIT;');
-
-    return {
-      upgraded: true,
-      rolledBack: false,
-      sourceVersion,
-      targetSchemaVersion: V8_HOSTED_SQLITE_SCHEMA_VERSION,
-      backupPath,
-      backupSha256,
-      legacyWorkerReportedCount,
-      reconciliationRequiredAttemptIds,
-      dbRestoreDoesNotReverseExternalActions: true,
+    const healthy = () => {
+      if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').get()) {
+        throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Invalid hosted state.', 500);
+      }
     };
-  } catch {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      /* ignore */
+    healthy();
+    const saved = backup(dbPath, options?.backupDir, 'hosted-' + sourceVersion + '.sqlite', readFileSync(dbPath));
+    let legacyWorkerReportedCount = 0;
+    const reconciliationRequiredAttemptIds: string[] = [];
+    if (native) {
+      const rows = db.prepare('SELECT * FROM project_dispatch_outbox ORDER BY rowid').all();
+      const update = db.prepare('UPDATE project_dispatch_outbox SET status=?, assignment_revision=?, payload=? WHERE operation_id=? AND assignment_revision=?');
+      for (const row of rows) {
+        const rec = JSON.parse(String(row.payload)) as NativeOutbox;
+        for (const k of ['operation_id','attempt_id','lobby_id','project_id','task_id','work_unit_id','idempotency_key','status','assignment_revision'] as const) {
+          if (rec[k] !== row[k]) invalid('Stored operation and payload disagree.');
+        }
+        const next = protectNative(rec);
+        if (next.reconciliation_required) reconciliationRequiredAttemptIds.push(next.attempt_id);
+        if (next.evidence?.verification_provenance === 'legacy_worker_reported') legacyWorkerReportedCount++;
+        if (update.run(next.status, next.assignment_revision, JSON.stringify(next), rec.operation_id, rec.assignment_revision).changes !== 1) {
+          invalid('Stale hosted assignment.');
+        }
+      }
+    } else {
+      db.exec("UPDATE project_dispatch_outbox SET status='reconciliation_required' WHERE status IN ('active','publishing')");
+      for (const row of db.prepare("SELECT attempt_id FROM project_dispatch_outbox WHERE status='reconciliation_required' ORDER BY rowid").all()) {
+        reconciliationRequiredAttemptIds.push(String(row.attempt_id));
+      }
     }
-    db.close();
-    // Verify backup SHA-256 and confirm original pre-migration DB is intact
-    if (sha256Buffer(readFileSync(backupPath)) !== backupSha256) {
-      throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'SQLite pre-migration backup SHA-256 mismatch.', 500);
+
+    // Keep this barrier even if the process dies during DDL. Never overwrite a live
+    // database from a file copy or discard concurrent WAL frames on a lock failure.
+    db.exec('COMMIT');
+    transaction = false;
+    db.exec('BEGIN IMMEDIATE');
+    transaction = true;
+    if (meta('schema_version') !== '3') invalid('Concurrent migration.');
+    if (db.prepare("SELECT 1 FROM project_dispatch_outbox WHERE status IN ('active','publishing')").get()) {
+      invalid('New assignment during migration. Stop the hosted writer.');
     }
-    copyFileSync(backupPath, dbPath);
-    return {
-      upgraded: false,
-      rolledBack: true,
-      sourceVersion,
-      targetSchemaVersion: V8_HOSTED_SQLITE_SCHEMA_VERSION,
-      backupPath,
-      backupSha256,
-      legacyWorkerReportedCount: 0,
-      reconciliationRequiredAttemptIds: [],
-      dbRestoreDoesNotReverseExternalActions: true,
-    };
+    if (!native) {
+      const columns = db.prepare('PRAGMA table_info(project_dispatch_outbox)').all().map(c => c.name);
+      if (!columns.includes('verification_provenance')) db.exec('ALTER TABLE project_dispatch_outbox ADD COLUMN verification_provenance TEXT');
+      if (!columns.includes('reconciliation_reason')) db.exec('ALTER TABLE project_dispatch_outbox ADD COLUMN reconciliation_reason TEXT');
+      db.exec("UPDATE project_dispatch_outbox SET reconciliation_reason='External checks required' WHERE status='reconciliation_required'");
+      const rows = db.prepare('SELECT attempt_id,verified_tests_passed,verification_verdict_digest,verification_provenance FROM project_dispatch_outbox').all();
+      const upd = db.prepare('UPDATE project_dispatch_outbox SET verification_provenance=? WHERE attempt_id=?');
+      for (const row of rows) {
+        const prov = classifyOutboxProvenance({
+          verified_tests_passed: row.verified_tests_passed === 1,
+          verificationVerdictDigest: row.verification_verdict_digest,
+          verification_provenance: row.verification_provenance,
+        } as LegacyDesktopOutboxRecord);
+        if (prov === 'legacy_worker_reported') legacyWorkerReportedCount++;
+        upd.run(prov, row.attempt_id!);
+      }
+    }
+    const put = (k: string, v: string) => native
+      ? db.prepare('INSERT OR REPLACE INTO kv_snapshots(key,json,updated_at) VALUES (?,?,?)').run(k,v,new Date().toISOString())
+      : db.prepare('INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)').run(k,v);
+    put('schema_version','4');
+    put('app_version','8.0.0');
+    put('migrated_from_version',sourceVersion);
+    healthy();
+    const rolledBack = options?.injectMidMigrationFailure === true;
+    db.exec(rolledBack ? 'ROLLBACK' : 'COMMIT');
+    transaction = false;
+    if (meta('schema_version') !== (rolledBack ? '3' : '4') || sha256Buffer(readFileSync(saved.backupPath)) !== saved.backupSha256) {
+      throw new V8UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Migration verification failed.', 500);
+    }
+    return { ...saved, upgraded: !rolledBack, rolledBack, sourceVersion, targetSchemaVersion: V8_HOSTED_SQLITE_SCHEMA_VERSION,
+      legacyWorkerReportedCount, reconciliationRequiredAttemptIds, dbRestoreDoesNotReverseExternalActions: true };
   } finally {
-    try {
-      db.close();
-    } catch {
-      /* ignore */
-    }
+    try { if (transaction) db.exec('ROLLBACK'); } finally { db.close(); }
   }
 }
