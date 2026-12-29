@@ -109,7 +109,7 @@ export class AgentWalletMcpServer {
         id,
         result: {
           protocolVersion: '2025-03-26',
-          serverInfo: { name: 'agent-os-wallet-mcp', version: '7.7.0' },
+          serverInfo: { name: 'agent-os-wallet-mcp', version: '8.0.0' },
           capabilities: { tools: {} },
         },
       };

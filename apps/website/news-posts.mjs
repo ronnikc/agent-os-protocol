@@ -9,6 +9,53 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.0.0',
+    slug: 'v8.0.0',
+    date: '2026-12-29',
+    phase: 'Phase 55 · Major Release',
+    category: 'major',
+    badge: 'Major Release',
+    headline: 'Agent OS Protocol v8.0.0: Flagship Daily-Use Proof — Dual-Track Software & Three-Supplier Non-Code Proof, Proof Pack v2, 20-Trial Matched Report & Lossless v7 to v8 Upgrade',
+    summary:
+      'v8.0.0 completes the eight-release v7.1.0 to v8.0.0 roadmap (Phases 48-55) with transparent clean-machine daily-use proofs across both Software and Business domains: Track A real AOS project-store worktree recovery (mid-run child-process interruption, single-use zero-authority handoff, trimmed-hunk 409 SELECTION_RETEST_REQUIRED, signed draft intent, and 2-language TS+Python offline verification), Track B zero-repo/zero-wallet Three-Supplier Comparison with exact claim-level partial invalidation and explicit recipient-redacted coverage gaps, a hash-pinned 20-trial matched fixture report across 4 cohorts, lossless v7.0.0 and v7.7.0 to v8.0.0 Desktop/SQLite upgrade and external-action reconciliation, independently pinned Proof Pack v2 (#v8-examples), and on-demand Windows sandbox inspection.',
+    whyItMatters:
+      'Real operational trust is earned by proving how an AI system behaves when things change mid-flight: a worker stops mid-task, a checker trims a patch, a supplier changes a quote after review, a recipient receives a redacted copy, or an upgrade crashes mid-migration. v8.0.0 puts every one of those proofs in public, offline-verifiable form in Proof Pack v2 without overstating fixture results as live production or physical hardware claims.',
+    highlights: [
+      {
+        title: 'Track A — Clean-Machine Software Worktree Recovery & Two-Language Offline Verification (#888, #891)',
+        body: 'Drives a real disposable Git worktree through the AOS project store (agent-os/scripts/phase55-software-proof.ts): failing baseline verifier, deliberate mid-run child-process interruption, single-use cross-provider handoff (zero inherited credentials or wallet grants), stale-lease and self-review refusal, trimmed-hunk 409 SELECTION_RETEST_REQUIRED retest enforcement, signed draft intent bound to the exact reviewed tree, and identical offline verification across TypeScript and pure-stdlib Python with 1-byte tamper and untrusted-signer rejection.',
+      },
+      {
+        title: 'Track B — Zero-Wallet Three-Supplier Non-Code Proof, Partial Invalidation & Public Job Template (#888, #891)',
+        body: 'Ships packages/protocol-core/src/supplier-comparison-proof.ts requiring zero repository, zero wallet, zero paid service, and zero training consent. Verifies structured quotes against approved source text, exact cents, equal quantity, and recomputed SHA-256 digests; tracks pending updates on server-issued immutable snapshots; invalidates strictly the conclusions linked to a modified supplier while preserving unrelated verified claims; exports operator-authorized redacted records surfacing coverage: incomplete_omissions identically across TypeScript, Python, and air-gapped /verify/; and offers an unapproved-by-default zero-wallet Public Job Template isolated from commercial Services and Marketplace.',
+      },
+      {
+        title: 'Hash-Pinned 20-Trial Matched Evaluation Report Across 4 Cohorts (#889, #891)',
+        body: 'Ships packages/protocol-core/src/v8-matched-trials.ts and hash-pinned spec/conformance/v8-matched-trials-20.json publishing every paired row plus domain and billing cohort totals while keeping failed, paused, withdrawn, expired, and unknown runs and all incurred cost visible. In the unchanged deterministic fixture set, accepted jobs rise from 13/20 to 16/20, median unplanned rescue interventions drop from 4 to 1, required human governance decisions stay preserved (>= 2), and 0/20 vs 0/20 meet the stricter zero-reconstruction measure (labeled strictly deterministic_ci_fixture).',
+      },
+      {
+        title: 'Lossless v7.0.0 & v7.7.0 to v8.0.0 Desktop/SQLite Upgrade & External-Action Reconciliation (#889, #891)',
+        body: 'Ships packages/protocol-core/src/v8-upgrade-reconciliation.ts exercising real numeric Desktop JSON stores and Hosted SQLite WAL v3->v4 stores alongside portable fixtures: verifies exclusive SHA-256 backups (refusing symlinks/hardlinks), fences active/publishing project operations and cost reservations before version changes, rolls back cleanly to fresh verified paths on crash, preserves legacy v7.0.0 verified_tests_passed: true records strictly as legacy_worker_reported, blocks blind/uncertain/paid retries with 409 RECONCILIATION_REQUIRED (0 duplicate PRs, 0 duplicate charges, dbRestoreDoesNotReverseExternalActions: true), and requires a separate resume even for cleared zero-cost local attempts.',
+      },
+      {
+        title: 'Independently Pinned Proof Pack v2 (#v8-examples), Live-RBAC Routes & Windows Speed Fix (#890, #891)',
+        body: 'Pins the ephemeral-key example SPKI PEM and all 6 Proof Pack v2 artifacts inside packages/protocol-core/src/v8-proof-catalog.ts alongside apps/website/images/phase55-comparison.svg, /proof-pack/#v8-examples, and links from / and /catalog/. Adds server-scoped Desktop (/api/workbench/phase55/*) and Hosted (live 6-role RBAC) preview routes, verifies all 3 Delivery Records in air-gapped /verify/ WebCrypto at 1440px and 390px (0 CSP/console errors, 0px overflow), and defers Windows AppContainer sandbox inspection in ThreadWorkspaceView.tsx until requested (50.1 ms warm switch vs 500 ms gate).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence separation',
+        text: 'All 13/13 CI checks passed on final reviewed revision PR #891 (cff3ebca, merged atomically as 54094cdb) across Ubuntu, Windows, Rust, Go, Python, live PostgreSQL 16 governance, Chromium (1440x900 and 390x844), and 4 security audits. Proof Pack v2 examples use scripted identities, an ephemeral sample public key pinned in v8-proof-catalog.ts, and deterministic fixture calculations with no live provider, remote PR, or deployment claims. Live provider trials, post-tag deployed probes, moderated human usability (J01-J08, W64-01), physical AT (W64-12), field RUM (W64-13), and deferred Owner physical AMD laptop checks (O1-O8) remain honestly Pending in docs/phase-55/evidence-register.csv.',
+      },
+      {
+        label: 'Installer signing, Go nested modules & separate tracks',
+        text: 'Windows Authenticode publisher certificate evaluation, Apple Developer Program notarization, Microsoft Store MSIX, unsuffixed Go nested modules (root v8.0.0 does not publish Go v8 submodules), optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restriction, locked Phase 38-42 docs, and parallel Draft PRs #647 and #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase55 && npm run verify-phase54 && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.0.0', 'Major Release', 'Phase 55', 'Proof Pack v2', 'Three-Supplier Comparison', 'Partial Invalidation', 'Software Dogfooding', '20-Trial Report', 'Lossless Upgrade', 'Offline Verification'],
+  },
+  {
     version: '7.7.0',
     slug: 'v7.7.0',
     date: '2026-12-29',
