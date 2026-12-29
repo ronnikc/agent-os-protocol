@@ -139,7 +139,7 @@
       <p>Every public security or payment claim in Agent OS Protocol is bound to a dated, environment-labeled scope. Checking one proof — such as an agent&apos;s registration or a signed approval receipt — <strong>never</strong> automatically proves the other eight dimensions below.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped /verify/ Portal →</a>
-        <a class="p41-btn-secondary" href="/proof-pack/">v7.5.0 Proof Pack</a>
+        <a class="p41-btn-secondary" href="/proof-pack/">v7.6.0 Proof Pack</a>
         <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
         <a class="p41-btn-secondary" href="/demo/persona-concordium/">Persona → Concordium Showcase</a>
         <a class="p41-btn-secondary" href="/wallet/">Isolated Wallet Architecture</a>
@@ -223,6 +223,12 @@
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td><strong>Phase 53 Cross-Organization Delivery Record v1.0 Verifier, 4-Language SDK v2, Pinned Typed MCP, Live PostgreSQL 16+ Governance &amp; Formal v1.1.0 Replay</strong> (<a href="/verify/">/verify/</a> · <a href="/proof-pack/">/proof-pack/</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Ubuntu, Windows, Live PostgreSQL 16.16, Go, Rust &amp; Chromium CDP (<code>v7.6.0</code>) · 2026-12-29</td>
+              <td>Phase 53 suites (<code>verify-phase53</code> + live <code>postgres-governance</code> CI job) + Astra remediation (#877, 13/13 CI checks green) verify normative <code>spec/v1/delivery-record-v1.md</code> across 18 delivery + 10 SDK v2 handoff fixtures in TypeScript, zero-dep Python, Go, Rust, and air-gapped <code>/verify/</code> (4 separate verdicts: <code>integrity</code>, <code>coverage</code>, <code>freshness</code>, <code>reproduction</code>; pinned public keys; <code>SILENT_OMISSION_FORBIDDEN</code>; local one-time non-exportable recipient redaction exports), pinned-schema typed MCP client (<code>MCP_SCHEMA_DRIFT_DETECTED</code>, retaining budget holds on unknown upstream outcomes), NFKC/multi-header <code>VOICE_CANNOT_SIGN</code> ergonomics, tenant-scoped PostgreSQL 16+ &amp; SQLite WAL governance plane (atomic 2-worker last-dollar <code>429 budget_exceeded</code>, <code>403 model_unpriced</code>, durable outbox recovery, claim-time <code>403 RESIDENCY_VIOLATION</code>, single-use <code>409 RECEIPT_REPLAYED</code>, forced-rollback proof, pinned-HTTPS redacted OTLP), and <code>spec/formal/v1.1/</code> replay across all 6 implementations (7 receipt / 13,824 authority / 7 budget states, <code>0</code> counterexamples). Tenant auth, residency policy &amp; independent public-key trust remain operator decisions.</td>
+            </tr>
             <tr>
               <td><strong>Phase 52 Weight-Free Harness Optimizer, Locked Partitions, Calibrated Abstention, Per-Tuple GPU Ledger &amp; Consent-Gated Skill Proposals</strong> (<a href="/proof-pack/">/proof-pack/</a>)</td>
               <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
