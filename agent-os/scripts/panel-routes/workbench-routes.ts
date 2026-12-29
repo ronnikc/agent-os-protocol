@@ -112,6 +112,7 @@ import { resolveProjectEditor } from './project-editor-profile.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
+import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -867,6 +868,23 @@ export async function handleWorkbenchRoutes(
           operator: deps.operator,
           getOperatorIdentity: deps.getOperatorIdentity,
           onEvent: deps.onEvent,
+        })
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // ── Phase 54 / Sprint 54.0.3 — Daily-Driver Flow Routes (`/api/workbench/phase54/*`) ──
+  if (path.startsWith('/api/workbench/phase54/')) {
+    const phase54StateDir = deps.mcpGatewayStateDir ?? deps.projectDraftRuntime?.stateDir;
+    if (phase54StateDir) {
+      if (
+        await handleDesktopPhase54FlowRoutes(ctx, {
+          stateDir: phase54StateDir,
+          getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+          operator: deps.operator,
+          getOperatorIdentity: deps.getOperatorIdentity,
         })
       ) {
         return true;

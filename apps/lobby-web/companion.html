@@ -89,6 +89,14 @@
       </div>
     </section>
 
+    <section id="companion-quota-card" class="companion-card" aria-live="polite" data-testid="companion-mobile-quota-parity">
+      <h2 style="margin: 0 0 8px; font-size: 16px;">Provider Quota &amp; Spend Parity</h2>
+      <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
+        Mirrors canonical Desktop &amp; Tray spend, provider quota, and reset-window freshness tags (<code>reported</code> / <code>estimated</code> / <code>stale</code> / <code>unavailable</code>).
+      </p>
+      <div class="digest-box" id="companion-quota-summary">Browse only · $0 · Confirmed: unavailable · Reserved: unavailable · Reset window: unavailable</div>
+    </section>
+
     <section id="companion-thread-grants" class="companion-card" aria-live="polite">
       <h2 style="margin: 0 0 8px; font-size: 16px;">Scoped Thread Stream &amp; Pause/Steer</h2>
       <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
@@ -129,6 +137,7 @@
         history.replaceState(null, '', location.pathname + location.search);
         const disconnect = document.getElementById('companion-disconnect');
         const threadGrantEl = document.getElementById('companion-thread-grant-status');
+        const quotaEl = document.getElementById('companion-quota-summary');
         let closed = false;
         let pollTimer = null;
         let expiryTimer = null;
@@ -144,6 +153,7 @@
           if (btnWc2) btnWc2.disabled = true;
           if (previewEl) previewEl.textContent = '';
           if (threadGrantEl) threadGrantEl.textContent = 'No active thread grant attached.';
+          if (quotaEl) quotaEl.textContent = 'Browse only · $0 · Confirmed: unavailable · Reserved: unavailable · Reset window: unavailable';
           statusEl.textContent = 'Disconnected. Pair again to view approvals.';
           try {
             navigator.serviceWorker?.controller?.postMessage?.({ type: 'CLEAR_PRIVATE_STATE' });
@@ -187,6 +197,20 @@
           statusEl.textContent = 'Paired for inspection. Complete signed decisions in the authorized signing client.' + expiry;
           btnPasskey.dataset.cosignEndpoint = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/cosign';
         }
+        try {
+          const qRes = await fetch('/api/v1/agent-lobby/lobbies/' + encodeURIComponent(lobbyId) + '/mobile-quota-summary');
+          if (!closed && qRes.ok && quotaEl) {
+            const qData = await qRes.json();
+            const sq = qData?.summary?.spend_and_quota;
+            const cVal = sq?.confirmed_spend_usd?.value;
+            const rVal = sq?.reserved_spend_usd?.value;
+            const cTxt = cVal !== null && cVal !== undefined ? '$' + Number(cVal).toFixed(2) + ' (' + sq.confirmed_spend_usd.freshness + ')' : 'unavailable';
+            const rTxt = rVal !== null && rVal !== undefined ? '$' + Number(rVal).toFixed(2) + ' (' + sq.reserved_spend_usd.freshness + ')' : 'unavailable';
+            const p0 = Array.isArray(sq?.provider_quotas) ? sq.provider_quotas[0] : null;
+            const resetTxt = p0?.reset_at?.value || p0?.reset_at?.freshness || 'unavailable';
+            quotaEl.textContent = (qData?.summary?.safety_controls?.wallet_label || 'Browse only · $0') + ' · Confirmed: ' + cTxt + ' · Reserved: ' + rTxt + ' · Reset: ' + resetTxt;
+          }
+        } catch {}
         };
         const poll = async () => {
           if (closed) return;

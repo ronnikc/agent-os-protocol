@@ -137,6 +137,10 @@ import {
   handleHostedPhase52LearningRoutes,
   type HostedPhase52LobbyState,
 } from './routes/phase52-learning-routes.js';
+import {
+  createHostedPhase54QueueMap,
+  handleHostedPhase54FlowRoutes,
+} from './routes/phase54-flow-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -872,6 +876,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedEventHistoryRateLimits = new Map<string, number[]>();
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
+  const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -6538,6 +6543,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           readBody,
           json,
           stateByLobby: hostedPhase52StateByLobby,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 54 / Sprint 54.0.3 — Hosted Mobile Quota Parity, Coordinator Queue & Inline Markup Validation
+    if (
+      path.endsWith('/mobile-quota-summary') ||
+      path.endsWith('/coordinator-queue') ||
+      path.endsWith('/markup-validate')
+    ) {
+      if (
+        await handleHostedPhase54FlowRoutes({
+          path,
+          req,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          queuesByLobby: hostedPhase54QueuesByLobby,
         })
       ) {
         return;
