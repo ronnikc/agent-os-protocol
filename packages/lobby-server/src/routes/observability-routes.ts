@@ -168,6 +168,14 @@ export async function handleObservabilityRoutes(ctx: ObservabilityRouteContext):
       const allRequests = await store.listLobbyRequests(lobbyId);
       for (const reqItem of allRequests) {
         if (reqItem.status !== 'pending' && reqItem.status !== 'quorum_pending') continue;
+        // Legacy stores also list unbound requests. Never project those into another lobby.
+        if (reqItem.context?.lobby_id !== lobbyId) continue;
+        const roomId = reqItem.child_thread_id || (typeof reqItem.context.room_id === 'string' ? reqItem.context.room_id : null);
+        if (roomId) {
+          const room = await store.getRoom(lobbyId, roomId);
+          if (!room || !actor || room.lobby_id !== lobbyId || (room.project_id ?? null) !== (reqItem.project_id ?? null)
+              || !await canActorAccessRoomWithProjectScope(store, lobbyId, room, actor)) continue;
+        }
         if (reqItem.project_id && (!fullAccessProjectIds.has(reqItem.project_id) || !fullScopeCtx ||
             !(await resolveAndAuthorizeProjectScope(fullScopeCtx, { lobbyId, projectId: reqItem.project_id,
               requestId: reqItem.request_id, action: 'read' })).ok)) continue;

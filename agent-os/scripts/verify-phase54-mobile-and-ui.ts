@@ -594,6 +594,23 @@ async function main(): Promise<void> {
     const mobileQuotaRenderWarmMs = mobCheck.quotaMs;
     const mobileThreadSwitchWarmMs = mobCheck.switchMs;
 
+    const imagePath = mobilePath + 'threads/phase54/messages';
+    const privateView = await fetch(imagePath, { headers });
+    assert.equal(privateView.status, 200);
+    const posted = (await privateView.json() as any).messages.find((m: any) => m.inline_markup);
+    assert.ok(posted?.inline_markup?.annotatedPngBase64, 'Authorized thread reader must retain PNG pixels');
+    for (const path of [imagePath, mobilePath + 'messages', mobilePath + 'messages?room_id=phase54']) {
+      const publicView = await fetch(path);
+      assert.equal(publicView.status, 200);
+      const body = await publicView.json() as any;
+      assert.ok(body.messages.some((m: any) => m.message_id === posted.message_id), 'Public text remains readable');
+      assert.ok(!JSON.stringify(body).includes('inline_markup'), 'Anonymous timeline cannot return attachments');
+    }
+    await store.updateMember(pubId, 'phase54-member', { status: 'revoked' });
+    const revoked = await fetch(imagePath, { headers });
+    assert.ok([200,401,403].includes(revoked.status));
+    assert.ok(!(await revoked.text()).includes('inline_markup'), 'Revocation must take effect on the next read');
+
     // Verify Mobile Companion at 390x844
     await session.send('Page.navigate', { url: `${lobbyBase}/companion.html` });
     await new Promise((r) => setTimeout(r, 400));
