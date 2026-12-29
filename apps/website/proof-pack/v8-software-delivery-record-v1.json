@@ -1,0 +1,128 @@
+{
+  "envelope_schema": "agent-os/delivery-record-envelope/v1",
+  "record": {
+    "schema_version": "1.0",
+    "delivery_record_id": "deliv-v8-proof-pack-software-dogfood-01",
+    "created_at": "2026-12-29T09:00:00.000Z",
+    "agreement": {
+      "project_id": "proj-aos-dogfood-v8",
+      "task_id": "task-fix-quota-unavailable-label",
+      "operation_id": "op-v8-proof-soft-01",
+      "assignment_revision": 2,
+      "input_digest": "73463334381f89aad0f8f7191420922ca4e18af4c80664dd3ec617dd5ecd9909",
+      "acceptance_checks": [
+        "unit-quota-format-test",
+        "separate-reviewer-signoff"
+      ],
+      "allowed_scope": [
+        "isolated_worktree_edit",
+        "aos_verified_test",
+        "draft_pr_only"
+      ],
+      "owner_id": "owner-example",
+      "budget_ceiling_usd": 0,
+      "expires_at": null
+    },
+    "actors": {
+      "attempt_id": "att-v8-soft-handoff-w2",
+      "worker": {
+        "account_id": "acct-worker-2",
+        "agent_id": "agent-backend-architect",
+        "model_id": "local/qwen3-coder-32b",
+        "display_name": "Backend Architect (Handoff Worker 2)",
+        "runtime_profile": "local-ollama"
+      },
+      "reviewer": {
+        "account_id": "acct-reviewer-independent",
+        "agent_id": "agent-code-reviewer",
+        "model_id": "claude-sonnet-4-6",
+        "display_name": "Independent Reviewer",
+        "runtime_profile": "claude-cli"
+      },
+      "execution_location": "desktop_local",
+      "decision_receipt_digests": [
+        "3bd8184580508fa97fb15b3225e079962832f03203e3afc30f8e388040b3f18d"
+      ]
+    },
+    "changes": {
+      "base_sha": "76442abf06d1d5fa0fa04aed8588257f48112a2b",
+      "pr_head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "tested_tree_sha256": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
+      "reviewed_selection_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
+      "selected_files": [
+        "quota-format.mjs"
+      ],
+      "pr_number": 899,
+      "pr_url": "https://github.com/ronnikc/agent-os-protocol/pull/899",
+      "pr_draft": true,
+      "merged_sha": null
+    },
+    "checks": [
+      {
+        "check_id": "unit-quota-format-test",
+        "name": "Independent AOS Unit Test (quota-format.test.mjs)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-local-sandbox-runner",
+        "attempt_id": "att-v8-soft-handoff-w2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "afa0773137412556d7b03c644ad37698c34a1bc4f23494aee89856d439f9db9b"
+      },
+      {
+        "check_id": "separate-reviewer-signoff",
+        "name": "Independent Maker/Checker Diff Review",
+        "provenance": "aos_verified",
+        "runner_id": "aos-review-gate",
+        "attempt_id": "att-v8-soft-handoff-w2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a"
+      }
+    ],
+    "cost_breakdown": {
+      "confirmed_usd": 0,
+      "reserved_usd": 0,
+      "estimated_usd": 0,
+      "unresolved_usd": 0,
+      "units": [
+        {
+          "category": "compute",
+          "amount_usd": 0,
+          "freshness": "reported",
+          "unit_label": "local_zero_usd (Browse only · $0)"
+        }
+      ]
+    },
+    "open_items": [
+      {
+        "kind": "merge_authority",
+        "summary": "Draft PR ready; merging requires separate human approval (readiness != merge authority).",
+        "required_authority": "human_repo_maintainer"
+      }
+    ],
+    "linked_audit_bundle_sha256": null,
+    "linked_attestation_digest": null,
+    "record_sha256": "772c33bdc2ce686a11eb7fa373cbabb6225c72fc531564d2d251dff53b4d1b2f"
+  },
+  "redaction_manifest": null,
+  "reproduction_spec": {
+    "input_digest": "73463334381f89aad0f8f7191420922ca4e18af4c80664dd3ec617dd5ecd9909",
+    "artifact_digests": {
+      "tested_tree_sha256": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
+      "reviewed_selection_digest": "b4a6d3464b8248a9124c23430c318138859180c9a632d4a494dfba0434a1b08a",
+      "pr_head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+    },
+    "reproducible_checks": [
+      "unit-quota-format-test",
+      "separate-reviewer-signoff"
+    ],
+    "instructions": "Run `npm run verify-phase55-noncode-and-dogfood` on a clean checkout to reproduce Track A offline."
+  },
+  "signer": {
+    "scheme": "ed25519",
+    "id": "example-proof-pack-v2-witness-ed25519",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMjLBeVYFqPIhwci6wUjwQ13SQMhlybhCiljF+A1gRGs=\n-----END PUBLIC KEY-----"
+  },
+  "envelope_digest": "4d1e9954fdca1fbd7d5f3b1dabbdb258f55333dbffc6b2b3fff9741c220aef75",
+  "signature": "d58c6f096c542ae9850cd139ebdfc3949a72b60f153ff00cb97a9a22acc33d0d34507b1761044754c5f19f424b927a05566326d926e92c0456c9da826fc57c05"
+}

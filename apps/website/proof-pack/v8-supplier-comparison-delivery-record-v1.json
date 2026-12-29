@@ -1,0 +1,156 @@
+{
+  "envelope_schema": "agent-os/delivery-record-envelope/v1",
+  "record": {
+    "schema_version": "1.0",
+    "delivery_record_id": "deliv-supcmp-v8-proof-pack-01-r2",
+    "created_at": "2026-12-29T09:00:00.000Z",
+    "agreement": {
+      "project_id": "proj-v8-supplier-comparison",
+      "task_id": "task-v8-three-supplier-proof",
+      "operation_id": "op-v8-supplier-01",
+      "assignment_revision": 2,
+      "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+      "acceptance_checks": [
+        "source-linked:supplier-alpha",
+        "source-linked:supplier-beta",
+        "source-linked:supplier-gamma",
+        "supplier-comparison-claims-verified"
+      ],
+      "allowed_scope": [
+        "non_code_document_analysis",
+        "read_approved_supplier_docs",
+        "emit_comparison_report"
+      ],
+      "owner_id": "owner-example",
+      "budget_ceiling_usd": 0,
+      "expires_at": null
+    },
+    "actors": {
+      "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
+      "worker": {
+        "account_id": "acct-analyst-worker",
+        "agent_id": "agent-procurement-analyst",
+        "model_id": "local/llama-3.3-70b",
+        "display_name": "Procurement Analyst",
+        "runtime_profile": "local-ollama"
+      },
+      "reviewer": {
+        "account_id": "acct-procurement-reviewer",
+        "agent_id": "agent-compliance-reviewer",
+        "model_id": "claude-sonnet-4-6",
+        "display_name": "Independent Procurement Reviewer"
+      },
+      "execution_location": "desktop_local",
+      "decision_receipt_digests": [
+        "d0e3d52033e1746d315083399e129054a0e6acff10aa72b1a70550d5b69748c8"
+      ]
+    },
+    "changes": {
+      "base_sha": "doc-input-984dccb4bb3d2bb9",
+      "pr_head_sha": null,
+      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "selected_files": [
+        "sample-quote-alpha-r1.txt",
+        "sample-quote-beta-r2.txt",
+        "sample-quote-gamma-r1.txt"
+      ],
+      "pr_number": null,
+      "pr_url": null,
+      "pr_draft": false,
+      "merged_sha": null
+    },
+    "checks": [
+      {
+        "check_id": "source-linked:supplier-alpha",
+        "name": "Approved Source Verified (Nordic Components Sample Co. rev-1)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier-v1",
+        "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "91955701def4df23544ccfc550ac014c7798b4dca4c09638dbcfe1abeaaed34e"
+      },
+      {
+        "check_id": "source-linked:supplier-beta",
+        "name": "Approved Source Verified (Baltic Industrial Sample Ltd. rev-2)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier-v1",
+        "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "8245fc99c9e66be2677ebf232b4f616a8681383e7839efcaaa8fc715c350d26a"
+      },
+      {
+        "check_id": "source-linked:supplier-gamma",
+        "name": "Approved Source Verified (Alpine Precision Sample GmbH rev-1)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier-v1",
+        "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "47bb65734a1935d04045f45b94e8d190ab6f4244b75de294889de2c5e3696905"
+      },
+      {
+        "check_id": "supplier-comparison-claims-verified",
+        "name": "All 5 Source-Linked Comparison Claims Reconciled & Reviewed",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier-v1",
+        "attempt_id": "att-supcmp-v8-proof-pack-01-r2",
+        "observed_at": "2026-12-29T09:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3"
+      }
+    ],
+    "cost_breakdown": {
+      "confirmed_usd": 0,
+      "reserved_usd": 0,
+      "estimated_usd": 0,
+      "unresolved_usd": 0,
+      "units": [
+        {
+          "category": "compute",
+          "amount_usd": 0,
+          "freshness": "reported",
+          "unit_label": "local_zero_usd (Browse only · $0)"
+        }
+      ]
+    },
+    "open_items": [
+      {
+        "kind": "exclusion",
+        "summary": "Commercial procurement or supplier contracting remains outside Agent OS Delivery Record scope and requires separate human authorization.",
+        "required_authority": "human_procurement_owner"
+      }
+    ],
+    "linked_audit_bundle_sha256": null,
+    "linked_attestation_digest": null,
+    "record_sha256": "264da305354fa36876ce1f8cb638d5a9971de9620beea3b96aaa5d81262c1bc6"
+  },
+  "redaction_manifest": null,
+  "reproduction_spec": {
+    "input_digest": "984dccb4bb3d2bb9d4a380eeeda7049bb664c66bb4a99390529884506524a9a6",
+    "artifact_digests": {
+      "tested_tree_sha256": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "reviewed_selection_digest": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "deliverable_markdown": "3d9092afc6c1a23cd3b596c32291c20e72541ee5ae06ba912136f48a4161a4a3",
+      "source:supplier-alpha": "91955701def4df23544ccfc550ac014c7798b4dca4c09638dbcfe1abeaaed34e",
+      "source:supplier-beta": "8245fc99c9e66be2677ebf232b4f616a8681383e7839efcaaa8fc715c350d26a",
+      "source:supplier-gamma": "47bb65734a1935d04045f45b94e8d190ab6f4244b75de294889de2c5e3696905"
+    },
+    "reproducible_checks": [
+      "source-linked:supplier-alpha",
+      "source-linked:supplier-beta",
+      "source-linked:supplier-gamma",
+      "supplier-comparison-claims-verified"
+    ],
+    "instructions": "Recompute SHA-256 of the three approved supplier documents and run evaluateThreeSupplierComparison() to confirm deliverable_markdown digest and claim-to-source linkage offline."
+  },
+  "signer": {
+    "scheme": "ed25519",
+    "id": "example-proof-pack-v2-witness-ed25519",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMjLBeVYFqPIhwci6wUjwQ13SQMhlybhCiljF+A1gRGs=\n-----END PUBLIC KEY-----"
+  },
+  "envelope_digest": "e28d7c7be3a36dd3c4c3f6fca6950108912e2f022c6a162cb5669d6a31341ba6",
+  "signature": "cdfdd5894b8202fd90b96926f28aedc1e05de2e5e4bf49540837d747e6b835a509ff3ec192b2e04d52b1593f70346fe610c5346c04d2dd31813dbe94240aae07"
+}
