@@ -30,7 +30,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
-import { extractErrorMessage, fetchJson, type WorkspaceInfo } from '../api';
+import { extractErrorMessage, fetchJson, type ProcessFlowNodeView, type WorkspaceInfo } from '../api';
+import { ProcessFlowCanvas } from './ProcessFlowCanvas';
 
 export interface DesktopProjectSummary {
   project_id: string;
@@ -120,8 +121,12 @@ export interface DesktopProjectBoard {
 export interface ProjectsWorkspaceViewProps {
   workspace: WorkspaceInfo | null;
   draft?: { name: string; goal: string; assigned: boolean } | null;
+  initialSurfaceView?: 'workspace' | 'flow';
+  backgroundPaused?: boolean;
   onDraftOpened?: () => void;
   onOpenThread?: (threadId: string) => void;
+  onOpenWallet?: () => void;
+  onEmergencyPause?: () => void;
   onStatus?: (msg: string) => void;
   onError?: (msg: string | null) => void;
 }
@@ -1017,11 +1022,19 @@ function DeliveryRecordView({ endpoint, id }: { endpoint: string; id: string }) 
 export function ProjectsWorkspaceView({
   workspace,
   draft,
+  initialSurfaceView = 'workspace',
+  backgroundPaused = false,
   onDraftOpened,
   onOpenThread,
+  onOpenWallet,
+  onEmergencyPause,
   onStatus,
   onError,
 }: ProjectsWorkspaceViewProps) {
+  const [surfaceView, setSurfaceView] = useState<'workspace' | 'flow'>(initialSurfaceView);
+  useEffect(() => {
+    setSurfaceView(initialSurfaceView);
+  }, [initialSurfaceView]);
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const listSeq = useRef(0);
@@ -1669,7 +1682,59 @@ export function ProjectsWorkspaceView({
   const activeWorkers = (board?.outbox ?? []).filter((o) => o.status === 'active' || o.status === 'in_review').length;
   const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending' || r.status === 'deferred').length;
 
+  const handleOpenFlowDiff = (node: ProcessFlowNodeView) => {
+    if (node.threadId && onOpenThread) {
+      onOpenThread(node.threadId);
+      return;
+    }
+    if (node.projectId) {
+      setActiveId(node.projectId);
+      setSurfaceView('workspace');
+      setSubTab('outbox');
+    }
+  };
+
   return (
+    <div className="space-y-4">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2"
+        role="group"
+        aria-label="Projects view mode"
+        data-testid="desktop-projects-surface-switcher"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={`wb-btn min-h-[36px] text-xs${surfaceView === 'workspace' ? ' wb-btn-accent' : ''}`}
+            aria-pressed={surfaceView === 'workspace'}
+            data-testid="desktop-projects-mode-workspace"
+            onClick={() => setSurfaceView('workspace')}
+          >
+            <FolderKanban size={13} aria-hidden="true" />
+            Projects Workspace
+          </button>
+          <button
+            type="button"
+            className={`wb-btn min-h-[36px] text-xs${surfaceView === 'flow' ? ' wb-btn-accent' : ''}`}
+            aria-pressed={surfaceView === 'flow'}
+            data-testid="desktop-projects-mode-flow"
+            onClick={() => setSurfaceView('flow')}
+          >
+            <GitBranch size={13} aria-hidden="true" />
+            Live Process Flow
+          </button>
+        </div>
+      </div>
+
+      {surfaceView === 'flow' ? (
+        <ProcessFlowCanvas
+          backgroundPaused={backgroundPaused}
+          onOpenDiff={handleOpenFlowDiff}
+          onOpenWallet={onOpenWallet}
+          onEmergencyPause={onEmergencyPause}
+          onStatus={onStatus}
+        />
+      ) : (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 [overflow-wrap:anywhere] [&_button]:min-h-9 [&_.wb-input]:min-h-9 [&_input[type=checkbox]]:size-4 [&_input[type=checkbox]]:accent-[var(--wb-accent)] [&>*]:min-w-0 [&_input]:min-w-0 [&_select]:min-w-0 [&_.wb-badge]:whitespace-normal" data-testid="desktop-projects-workspace">
       {/* Left Pane: Project List */}
       <aside className="lg:col-span-4 wb-panel border rounded-xl p-4 space-y-3" aria-label="Projects list">
@@ -2484,6 +2549,8 @@ export function ProjectsWorkspaceView({
           </>
         )}
       </section>
+    </div>
+      )}
     </div>
   );
 }

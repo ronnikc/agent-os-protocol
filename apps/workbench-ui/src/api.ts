@@ -2552,3 +2552,159 @@ export async function fetchWorkbenchDecisionSummary(
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 56 — Live Process Flow Canvas (`agent-os/process-flow/v1`)
+// ---------------------------------------------------------------------------
+
+export type ProcessFlowStateView =
+  | 'waiting_for_user'
+  | 'done_to_review'
+  | 'working'
+  | 'idle'
+  | 'fenced_or_stale';
+
+export type ProcessFlowStreamFreshnessView = 'live' | 'stale' | 'offline' | 'replay';
+export type ProcessFlowQuickActionView = 'mark_seen' | 'answer' | 'review_and_approve' | 'open_diff';
+export type ProcessFlowBlockerKindView = 'permission' | 'answer' | 'review' | 'reconciliation' | null;
+export type ProcessFlowEdgeSemanticKindView = 'delegation' | 'fan_out' | 'review_gate';
+
+export interface ProcessFlowMetricView<T> {
+  value: T | null;
+  freshness: 'reported' | 'estimated' | 'stale' | 'unavailable';
+  source: string;
+  observedAt: string | null;
+  ageMs: number | null;
+  staleAfterMs: number | null;
+}
+
+export interface ProcessFlowCoordinatorView {
+  id: string;
+  projectId: string;
+  agentId: string | null;
+  modelLabel: string | null;
+  effortLabel: string | null;
+  workspaceTag: string;
+  state: ProcessFlowStateView;
+  elapsedMs: number | null;
+  observedAt: string | null;
+  label: string;
+  privateScope: boolean;
+  column: 0;
+}
+
+export interface ProcessFlowChildClusterView {
+  count: number;
+  nodeIds: string[];
+  state: ProcessFlowStateView;
+}
+
+export interface ProcessFlowNodeView {
+  id: string;
+  projectId: string;
+  agentId: string | null;
+  modelLabel: string | null;
+  effortLabel: string | null;
+  workspaceTag: string;
+  state: ProcessFlowStateView;
+  elapsedMs: number | null;
+  observedAt: string | null;
+  parentId: string;
+  coordinatorId: string;
+  column: 1 | 2;
+  operationId: string | null;
+  threadId: string | null;
+  title: string;
+  statusLabel: string;
+  completedAt: string | null;
+  revisionDigest: string;
+  requestId: string | null;
+  blockerKind: ProcessFlowBlockerKindView;
+  blockerLabel: string | null;
+  seenByOperator: boolean;
+  quickActions: ProcessFlowQuickActionView[];
+  childCluster?: ProcessFlowChildClusterView;
+  provenance: 'live_observed' | 'replay_fixture';
+}
+
+export interface ProcessFlowEdgeView {
+  id: string;
+  fromId: string;
+  toId: string;
+  state: ProcessFlowStateView;
+  semanticKind: ProcessFlowEdgeSemanticKindView;
+}
+
+export interface ProcessFlowQuotaWindowView {
+  windowLabel: string;
+  remaining: ProcessFlowMetricView<number>;
+  usedPct: ProcessFlowMetricView<number>;
+  resetsAt: ProcessFlowMetricView<string>;
+}
+
+export interface ProcessFlowQuotaProviderView {
+  providerId: string;
+  label: string;
+  windows: ProcessFlowQuotaWindowView[];
+}
+
+export interface ProcessFlowSnapshotView {
+  schemaVersion: 'agent-os/process-flow/v1';
+  generatedAt: string;
+  observedAt: string | null;
+  streamFreshness: ProcessFlowStreamFreshnessView;
+  summary: {
+    waitingForYou: number;
+    toReview: number;
+    working: number;
+    idle: number;
+    fencedOrStale: number;
+  };
+  coordinators: ProcessFlowCoordinatorView[];
+  nodes: ProcessFlowNodeView[];
+  edges: ProcessFlowEdgeView[];
+  quotaBar: ProcessFlowQuotaProviderView[];
+  spend: {
+    confirmedUsd: ProcessFlowMetricView<number>;
+    reservedUsd: ProcessFlowMetricView<number>;
+  };
+}
+
+export function isValidProcessFlowSnapshotView(raw: unknown): raw is ProcessFlowSnapshotView {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const s = raw as Record<string, unknown>;
+  if (s.schemaVersion !== 'agent-os/process-flow/v1') return false;
+  if (typeof s.generatedAt !== 'string') return false;
+  if (!['live', 'stale', 'offline', 'replay'].includes(String(s.streamFreshness))) return false;
+  if (!s.summary || typeof s.summary !== 'object' || Array.isArray(s.summary)) return false;
+  const sum = s.summary as Record<string, unknown>;
+  for (const k of ['waitingForYou', 'toReview', 'working', 'idle', 'fencedOrStale']) {
+    if (typeof sum[k] !== 'number' || !Number.isInteger(sum[k]) || (sum[k] as number) < 0) return false;
+  }
+  if (!Array.isArray(s.coordinators) || !Array.isArray(s.nodes) || !Array.isArray(s.edges) || !Array.isArray(s.quotaBar)) {
+    return false;
+  }
+  if (!s.spend || typeof s.spend !== 'object' || Array.isArray(s.spend)) return false;
+  return true;
+}
+
+export async function fetchWorkbenchProcessFlow(signal?: AbortSignal): Promise<ProcessFlowSnapshotView> {
+  const raw = await fetchJson<unknown>('/api/workbench/process-flow', { signal });
+  if (!isValidProcessFlowSnapshotView(raw)) {
+    throw new Error('Incompatible process flow snapshot received from Desktop server.');
+  }
+  return raw;
+}
+
+export async function markWorkbenchProcessFlowNodeSeen(
+  nodeId: string,
+  revisionDigest: string,
+): Promise<{ nodeId: string; revisionDigest: string; seenAt: string }> {
+  return fetchJson<{ nodeId: string; revisionDigest: string; seenAt: string }>(
+    `/api/workbench/process-flow/nodes/${encodeURIComponent(nodeId)}/seen`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ revisionDigest }),
+    },
+  );
+}

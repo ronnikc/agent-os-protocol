@@ -210,6 +210,7 @@
     "verify-phase55-proof-pack-and-ui": "tsx agent-os/scripts/verify-phase55-proof-pack-and-ui.ts",
     "verify-phase55": "npm run verify-phase55-noncode-and-dogfood && npm run verify-phase55-trials-and-upgrade && npm run verify-phase55-proof-pack-and-ui",
     "verify-phase56-projection-and-acl": "tsx agent-os/scripts/verify-phase56-projection-and-acl.ts",
+    "verify-phase56-canvas-ui": "tsx agent-os/scripts/verify-phase56-canvas-ui.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",

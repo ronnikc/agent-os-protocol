@@ -40,6 +40,13 @@ import {
   renderProjectsWorkspace,
 } from './hosted-projects-view.js';
 import {
+  createHostedProcessFlowState,
+  formatHostedProcessFlowError,
+  openHostedProcessFlowPreflightDialog,
+  renderHostedProcessFlow,
+  validateHostedProcessFlowSnapshot,
+} from './hosted-process-flow.js';
+import {
   openNewMemoryDialog,
   openNewPhaseDialog,
   previewBranchSync,
@@ -124,7 +131,7 @@ export const HOSTED_ROLE_TABS = Object.freeze({
 /** Safe modern bookmark normalization (zero classic agent-os-panel fallback). */
 export function normalizePanelSection(section) {
   const s = String(section || 'overview').toLowerCase();
-  if (s === 'messages' || s === 'projects') return 'threads';
+  if (s === 'messages' || s === 'projects' || s === 'flow') return 'threads';
   if (s === 'tasks') return 'plan';
   if (s === 'requests') return 'approvals';
   if (s === 'apps') return 'integrations';
@@ -455,6 +462,36 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
     case 'threads':
     case 'messages': {
       const threadsMode = threadCtx.threadsMode || 'threads';
+      if (threadsMode === 'flow') {
+        const pfUiState = threadCtx.processFlowUiState || createHostedProcessFlowState();
+        try {
+          const snap = await get(base + 'process-flow');
+          if (!validateHostedProcessFlowSnapshot(snap)) {
+            throw new Error('Incompatible process flow snapshot received from Hosted server.');
+          }
+          pfUiState.error = null;
+          pfUiState.accessLost = false;
+          return {
+            threadsMode: 'flow',
+            processFlowSnapshot: snap,
+            processFlowUiState: pfUiState,
+          };
+        } catch (err) {
+          const formatted = formatHostedProcessFlowError(err);
+          pfUiState.error = formatted.message;
+          pfUiState.accessLost = formatted.accessLost;
+          if (formatted.accessLost) {
+            pfUiState.selectedNodeId = null;
+            pfUiState.filter = 'all';
+            pfUiState.expandedClusters = {};
+          }
+          return {
+            threadsMode: 'flow',
+            processFlowSnapshot: null,
+            processFlowUiState: pfUiState,
+          };
+        }
+      }
       if (threadsMode === 'projects') {
         const q = threadCtx.projectSearch ? `&q=${encodeURIComponent(threadCtx.projectSearch)}` : '';
         const [projRes, agents] = await Promise.all([
@@ -832,7 +869,7 @@ function renderSection(m) {
               ${button('open-pr827-replay', 'See an example')}
               ${
                 m.session?.token && ['member', 'owner', 'admin'].includes(m.role)
-                  ? `${button('open-check-pr', 'Check a PR')}${canManage || grants.canManageThreads ? button('open-projects-create', '+ Create Project', true) : ''}${button('open-projects', 'Open Projects', !(canManage || grants.canManageThreads))}${button('open-standalone-threads', 'Standalone Threads')}`
+                  ? `${button('open-check-pr', 'Check a PR')}${canManage || grants.canManageThreads ? button('open-projects-create', '+ Create Project', true) : ''}${button('open-projects', 'Open Projects', !(canManage || grants.canManageThreads))}${button('open-process-flow', 'Process Flow')}${button('open-standalone-threads', 'Standalone Threads')}`
                   : `${badge('Browse only · $0')}${button('signin', 'Sign in to create Projects', true)}`
               }
             </div>
@@ -843,20 +880,23 @@ function renderSection(m) {
       `;
     case 'threads':
     case 'messages': {
-      const tMode = m.threadsMode === 'projects' ? 'projects' : 'threads';
+      const tMode = m.threadsMode === 'projects' ? 'projects' : m.threadsMode === 'flow' ? 'flow' : 'threads';
       const modeTabs = [
         ['projects', 'Projects'],
+        ['flow', 'Process Flow'],
         ['threads', 'All Threads'],
       ]
         .map(
           ([id, lbl]) =>
-            `<button type="button" class="p43-subtab${tMode === id ? ' is-active' : ''}" data-action="threads-mode" data-mode="${id}" aria-pressed="${tMode === id ? 'true' : 'false'}">${esc(lbl)}</button>`,
+            `<button type="button" class="p43-subtab${tMode === id ? ' is-active' : ''}" data-action="threads-mode" data-mode="${id}" aria-pressed="${tMode === id ? 'true' : 'false'}" data-testid="hosted-threads-mode-${id}">${esc(lbl)}</button>`,
         )
         .join('');
       const modeHeader = `<div class="p43-subtabs" role="tablist" aria-label="Projects and Threads switcher">${modeTabs}</div>`;
       return modeHeader + (tMode === 'projects'
         ? renderProjectsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } })
-        : renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } }));
+        : tMode === 'flow'
+          ? renderHostedProcessFlow(m.processFlowSnapshot, m.processFlowUiState, { canStopAll: Boolean(grants.canStopAll) })
+          : renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } }));
     }
     case 'agents': {
       const sub = m.agentsSubTab || 'roster';
@@ -1479,6 +1519,7 @@ export async function initHostedRolePanelShell(readSession) {
   let legacyNoticeDismissed = false;
   let activeThreadIdState = 'general';
   let threadsModeState = 'threads';
+  let processFlowUiState = createHostedProcessFlowState();
   let activeProjectIdState = null;
   let projectSubViewState = 'root';
   let projectSearchState = '';
@@ -1498,6 +1539,9 @@ export async function initHostedRolePanelShell(readSession) {
 
   function accessChanged(session) {
     drafts.clear();
+    processFlowUiState = createHostedProcessFlowState();
+    processFlowUiState.accessLost = true;
+    if (model) model.processFlowSnapshot = null;
     if (session?.token && readSession()?.token === session.token) {
       try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
     }
@@ -2335,6 +2379,11 @@ export async function initHostedRolePanelShell(readSession) {
       navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
       return;
     }
+    if (model && action === 'open-process-flow') {
+      threadsModeState = 'flow';
+      navigate(pathFor(model.room.lobby_id, 'threads', model.route.returnTo));
+      return;
+    }
     if (model && action === 'open-projects-create') {
       openNewProjectDialog(
         root,
@@ -2356,8 +2405,132 @@ export async function initHostedRolePanelShell(readSession) {
       return;
     }
     if (model && action === 'threads-mode') {
-      threadsModeState = btn.getAttribute('data-mode') === 'projects' ? 'projects' : 'threads';
+      const nextMode = btn.getAttribute('data-mode');
+      threadsModeState = nextMode === 'projects' ? 'projects' : nextMode === 'flow' ? 'flow' : 'threads';
       void refresh();
+      return;
+    }
+    if (model && action === 'pf-refresh') {
+      void refresh();
+      return;
+    }
+    if (model && (action === 'pf-filter' || action === 'pf-mode' || action === 'pf-cluster-toggle')) {
+      const rerenderFlowInPlace = (focusSelector) => {
+        const hostEl = root.querySelector('[data-testid="hosted-process-flow-canvas"]');
+        if (hostEl) {
+          hostEl.outerHTML = renderHostedProcessFlow(model.processFlowSnapshot, processFlowUiState, {
+            canStopAll: Boolean(model.permissions?.canStopAll),
+          });
+          if (focusSelector) {
+            const target = root.querySelector(focusSelector);
+            if (target instanceof HTMLElement) target.focus();
+          }
+        }
+      };
+      if (action === 'pf-filter') {
+        const nextF = btn.getAttribute('data-filter') || 'all';
+        processFlowUiState.filter =
+          processFlowUiState.filter === nextF && nextF !== 'all' ? 'all' : nextF;
+        processFlowUiState.announcement =
+          processFlowUiState.filter === 'all'
+            ? 'Filter reset. Showing all authorized process flow items.'
+            : `Filtered process flow to ${processFlowUiState.filter}.`;
+        const focusTestId = btn.getAttribute('data-testid');
+        rerenderFlowInPlace(focusTestId ? `[data-testid="${focusTestId}"]` : null);
+        return;
+      }
+      if (action === 'pf-mode') {
+        const nextM = btn.getAttribute('data-mode') === 'board' ? 'board' : 'flow';
+        processFlowUiState.mode = nextM;
+        processFlowUiState.announcement = `Switched to ${nextM === 'board' ? 'synchronized Board' : 'Process Flow'} view.`;
+        rerenderFlowInPlace(`[data-testid="pf-mode-${nextM}"]`);
+        return;
+      }
+      if (action === 'pf-cluster-toggle') {
+        const nid = btn.getAttribute('data-node-id');
+        if (nid) {
+          const cur = Boolean(processFlowUiState.expandedClusters[nid]);
+          processFlowUiState.expandedClusters = { ...processFlowUiState.expandedClusters, [nid]: !cur };
+          processFlowUiState.announcement = !cur ? 'Expanded nested fan-out tasks.' : 'Collapsed nested fan-out tasks.';
+          rerenderFlowInPlace(`[data-testid="pf-cluster-toggle-${CSS.escape(nid)}"]`);
+        }
+        return;
+      }
+    }
+    if (model && action === 'pf-mark-seen') {
+      const nid = btn.getAttribute('data-node-id');
+      const rev = btn.getAttribute('data-revision-digest');
+      if (!nid || !rev || processFlowUiState.busyNodeIds[nid]) return;
+      const prior = model;
+      processFlowUiState.busyNodeIds = { ...processFlowUiState.busyNodeIds, [nid]: true };
+      processFlowUiState.error = null;
+      const rerender = (focusBtn) => {
+        const hostEl = root.querySelector('[data-testid="hosted-process-flow-canvas"]');
+        if (hostEl) {
+          hostEl.outerHTML = renderHostedProcessFlow(prior.processFlowSnapshot, processFlowUiState, {
+            canStopAll: Boolean(prior.permissions?.canStopAll),
+          });
+          if (focusBtn) {
+            const el = root.querySelector(`[data-testid="pf-action-mark-seen-${CSS.escape(nid)}"]`);
+            if (el instanceof HTMLElement) el.focus();
+          }
+        }
+      };
+      rerender(false);
+      void request(
+        `${prior.base}process-flow/nodes/${encodeURIComponent(nid)}/seen`,
+        prior.session,
+        undefined,
+        { revisionDigest: rev },
+        'POST',
+      )
+        .then(async () => {
+          if (model !== prior) return;
+          const fresh = await request(`${prior.base}process-flow`, prior.session);
+          if (model !== prior) return;
+          if (validateHostedProcessFlowSnapshot(fresh)) {
+            prior.processFlowSnapshot = fresh;
+          }
+          processFlowUiState.busyNodeIds = { ...processFlowUiState.busyNodeIds, [nid]: false };
+          processFlowUiState.announcement = 'Marked deliverable seen. Review gate and totals remain unchanged.';
+          rerender(true);
+        })
+        .catch((err) => {
+          if (model !== prior) return;
+          const formatted = formatHostedProcessFlowError(err);
+          processFlowUiState.busyNodeIds = { ...processFlowUiState.busyNodeIds, [nid]: false };
+          processFlowUiState.error = formatted.message;
+          if (formatted.accessLost) {
+            processFlowUiState.accessLost = true;
+            prior.processFlowSnapshot = null;
+          }
+          processFlowUiState.announcement = formatted.message;
+          rerender(!formatted.accessLost);
+        });
+      return;
+    }
+    if (model && action === 'pf-open-diff') {
+      const pid = btn.getAttribute('data-project-id');
+      const tid = btn.getAttribute('data-thread-id');
+      if (pid) {
+        activeProjectIdState = pid;
+        projectSubViewState = 'dag';
+        threadsModeState = 'projects';
+        void refresh(tid ? `Opened authorized task context for thread ${tid}.` : 'Opened authorized project board.');
+      }
+      return;
+    }
+    if (model && (action === 'pf-preview-answer' || action === 'pf-preview-approve')) {
+      const nid = btn.getAttribute('data-node-id');
+      const node = model.processFlowSnapshot?.nodes?.find((n) => n.id === nid);
+      if (!node) return;
+      const coord = model.processFlowSnapshot?.coordinators?.find((c) => c.id === node.coordinatorId);
+      openHostedProcessFlowPreflightDialog(root, {
+        kind: action === 'pf-preview-answer' ? 'answer' : 'review_and_approve',
+        node,
+        projectLabel: coord?.label || node.projectId,
+        actorLabel: model.caps?.identityRef || model.role || 'Authenticated member',
+      });
       return;
     }
     if (model && action === 'select-project') {
@@ -3190,7 +3363,9 @@ export async function initHostedRolePanelShell(readSession) {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 12000);
     const route = parseSafePanelRoute(location);
-    if (route.section === 'projects') threadsModeState = 'projects';
+    const viewParam = new URLSearchParams(location.search).get('view');
+    if (route.section === 'flow' || viewParam === 'flow') threadsModeState = 'flow';
+    else if (route.section === 'projects') threadsModeState = 'projects';
     route.section = normalizePanelSection(route.section);
     let session = readSession();
     if (session?.token !== draftOwner) drafts.clear();
@@ -3256,6 +3431,7 @@ export async function initHostedRolePanelShell(readSession) {
       const [data, pendingRows] = await Promise.all([
         dataFor(tab, load, authedGet, base, permissions, role, {
           threadsMode: threadsModeState,
+          processFlowUiState,
           activeProjectId: activeProjectIdState,
           projectSubView: projectSubViewState,
           projectSearch: projectSearchState,

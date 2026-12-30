@@ -233,7 +233,16 @@ function WorkbenchApp() {
   }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
-  const [workTab, setWorkTab] = useState<'projects' | 'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [workTab, setWorkTab] = useState<'projects' | 'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('tab');
+    if (t === 'projects' || params.get('view') === 'flow') return 'projects';
+    return 'threads';
+  });
+  const [projectsSurfaceView, setProjectsSurfaceView] = useState<'workspace' | 'flow'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('view') === 'flow' ? 'flow' : 'workspace';
+  });
   const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
   const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
@@ -831,6 +840,12 @@ function WorkbenchApp() {
                 onRunSample={runOfflineSample}
                 onOpenWizard={() => setWizardOpen(true)}
                 onOpenProjects={() => {
+                  setProjectsSurfaceView('workspace');
+                  setWorkTab('projects');
+                  setActiveWorkspace('work');
+                }}
+                onOpenProcessFlow={() => {
+                  setProjectsSurfaceView('flow');
                   setWorkTab('projects');
                   setActiveWorkspace('work');
                 }}
@@ -1051,12 +1066,14 @@ function WorkbenchApp() {
                   <ProjectsWorkspaceView
                     key={workspace?.workspaceDir}
                     draft={projectDraft?.workspace === workspace?.workspaceDir ? projectDraft : null}
+                    initialSurfaceView={projectsSurfaceView}
                     onDraftOpened={() => setProjectDraft(null)}
                     workspace={workspace}
                     onOpenThread={(tid) => {
                       setActiveThreadId(tid);
                       setWorkTab('threads');
                     }}
+                    onOpenWallet={() => setActiveWorkspace('wallet')}
                     onStatus={setStatusNote}
                     onError={setErrorMsg}
                   />
