@@ -27,6 +27,8 @@ npm run verify-phase56
 
 After the planning revision merges, fetch tags and use updated `main`. Confirm `git rev-parse 'v8.0.0^{commit}'` resolves to `782de63bf596a2eb535cc01f97c3ee442e78db0e`. Record the actual base SHA, plan PR, successful Verify and security runs, job links and results. The root package must still be `8.0.0`. The website commit `d7d71ce4` was the base of #897 only.
 
+For planning-only PRs, the lightweight checks cover roadmap Markdown, Phase 56 and later planning Markdown, both named CSV registers and the initial Phase 56 schema proposal. Any code or workflow change, an edit to the existing schema, a move, a deletion or an uncertain diff requires full CI. Run `python3 -I scripts/ci/test_pr_scope.py` to check the selection policy. A lightweight pass supplies no product, security-audit or release evidence.
+
 Before product code, use a clean checkout and disposable profile with no live credentials. Run the baseline below or retain equivalent exact-revision CI step logs covering both suites. Evidence for the approved planning revision can close the documentation gate without an empty PR. Recheck changed inputs on the actual implementation base.
 
 ```sh
