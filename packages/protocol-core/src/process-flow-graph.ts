@@ -28,6 +28,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -1946,9 +1947,29 @@ export interface ProcessFlowSeenStoreOptions {
   nowMs?: () => number;
 }
 
+function normalizeDarwinSystemMount(p: string): string {
+  const abs = resolve(p);
+  if (process.platform !== 'darwin') return abs;
+  for (const prefix of ['/var', '/tmp', '/etc']) {
+    if (
+      (abs === prefix || abs.startsWith(`${prefix}/`)) &&
+      isDarwinCanonicalRootSymlink(prefix)
+    ) {
+      return `/private${abs}`;
+    }
+  }
+  return abs;
+}
+
 function sameOrInsideDir(candidate: string, dir: string): boolean {
-  const normA = process.platform === 'win32' ? resolve(candidate).toLowerCase() : resolve(candidate);
-  const normB = process.platform === 'win32' ? resolve(dir).toLowerCase() : resolve(dir);
+  const normA =
+    process.platform === 'win32'
+      ? resolve(candidate).toLowerCase()
+      : normalizeDarwinSystemMount(candidate);
+  const normB =
+    process.platform === 'win32'
+      ? resolve(dir).toLowerCase()
+      : normalizeDarwinSystemMount(dir);
   const rel = relative(normB, normA);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
@@ -1972,6 +1993,18 @@ function assertNotSymlinkOrHardlink(targetPath: string, expectFile: boolean): vo
   }
 }
 
+function isDarwinCanonicalRootSymlink(dir: string): boolean {
+  if (process.platform !== 'darwin') return false;
+  if (dir !== '/var' && dir !== '/tmp' && dir !== '/etc') return false;
+  try {
+    const linkTarget = readlinkSync(dir).replace(/\/+$/, '');
+    const expected = `private${dir}`;
+    return linkTarget === expected || linkTarget === `/${expected}`;
+  } catch {
+    return false;
+  }
+}
+
 function assertAncestorDirsSafe(targetFile: string, forbidGitCheckout: boolean): void {
   const abs = resolve(targetFile);
   const parent = dirname(abs);
@@ -1987,7 +2020,7 @@ function assertAncestorDirsSafe(targetFile: string, forbidGitCheckout: boolean):
   for (const dir of [...ancestors].reverse()) {
     if (existsSync(dir)) {
       const lst = lstatSync(dir);
-      if (lst.isSymbolicLink()) {
+      if (lst.isSymbolicLink() && !isDarwinCanonicalRootSymlink(dir)) {
         throw new ProcessFlowSeenStorageError(
           'SYMLINK_FORBIDDEN',
           `Refusing symlink ancestor directory "${dir}" for private seen-marker store.`,
