@@ -16,7 +16,12 @@ permissions:
   contents: read
 
 jobs:
+  audit-scope:
+    uses: ./.github/workflows/ci-scope.yml
+
   npm-audit:
+    needs: audit-scope
+    if: needs.audit-scope.outputs.docs_only != 'true'
     name: npm Dependency Audit
     runs-on: ubuntu-latest
     steps:
@@ -33,6 +38,8 @@ jobs:
         run: npm audit --audit-level=high
 
   rust-audit:
+    needs: audit-scope
+    if: needs.audit-scope.outputs.docs_only != 'true'
     name: RustSec Cargo Audit
     runs-on: ubuntu-latest
     steps:
@@ -63,6 +70,8 @@ jobs:
           cargo audit
 
   go-vulncheck:
+    needs: audit-scope
+    if: needs.audit-scope.outputs.docs_only != 'true'
     name: Go Vulnerability Check (govulncheck)
     runs-on: ubuntu-latest
     steps:
@@ -85,6 +94,8 @@ jobs:
           go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   python-sdk-audit:
+    needs: audit-scope
+    if: needs.audit-scope.outputs.docs_only != 'true'
     name: Python SDK Zero-Dep & Security Regression Audit
     runs-on: ubuntu-latest
     steps:

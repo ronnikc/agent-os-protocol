@@ -8,7 +8,25 @@ permissions:
   contents: read
 
 jobs:
+  verification-scope:
+    uses: ./.github/workflows/ci-scope.yml
+
+  # Keep the full matrix unconditional behind this gate. Hosted evidence
+  # maps its successful check names to real, unconditional verify-all runs.
+  ci-policy:
+    needs: verification-scope
+    if: needs.verification-scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test PR scope selection against real Git merge trees
+        run: python3 -I scripts/ci/test_pr_scope.py
+
   verify:
+    needs: ci-policy
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +59,7 @@ jobs:
           AGENT_OS_LOBBY_STORE_FILE: ${{ runner.temp }}/agent-os-verification-lobby.json
 
   projects-chromium:
+    needs: ci-policy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -60,6 +79,7 @@ jobs:
           python scripts/qa/phase47_desktop_projects.py
 
   macos-port-check:
+    needs: ci-policy
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -72,6 +92,7 @@ jobs:
       - run: npm run verify-phase37-forge-managed-server
 
   postgres-governance:
+    needs: ci-policy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+name: PR verification scope
+
+on:
+  workflow_call:
+    outputs:
+      docs_only:
+        description: True only for a verified planning-only pull request
+        value: ${{ jobs.scope.outputs.docs_only }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Inspect the entire merge diff and check planning documents
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # Only the trusted base revision may opt a PR out of full verification.
+        # The PR introducing this check, like any workflow change, runs full CI.
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git show 'HEAD^1:scripts/ci/pr_scope.py' > "$RUNNER_TEMP/pr_scope.py" 2>/dev/null; then
+            python3 -I "$RUNNER_TEMP/pr_scope.py"
+          else
+            echo 'docs_only=false' >> "$GITHUB_OUTPUT"
+          fi
