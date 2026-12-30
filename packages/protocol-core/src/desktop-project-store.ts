@@ -1392,6 +1392,65 @@ export class DesktopProjectStore {
       if (threadManager.listThreads().filter((t) => t.projectId === projectId && t.threadRole === 'project_child').length >= project.limits.maxChildThreads) {
         throw new DesktopProjectError('MAX_CHILD_THREADS_REACHED', 'Project has reached its child thread limit.', 409);
       }
+      // Resolve optional nested parent work unit / child thread (explicitly distinct from `depends_on`).
+      let resolvedParentThreadId = project.root_thread_id;
+      let resolvedThreadDepth = 1;
+      let resolvedParentWorkUnitId: string | null = null;
+      const requestedParentUnit = typeof node.parent_work_unit_id === 'string' && node.parent_work_unit_id.trim()
+        ? node.parent_work_unit_id.trim()
+        : null;
+      const requestedParentThread = typeof node.parent_thread_id === 'string' && node.parent_thread_id.trim()
+        ? node.parent_thread_id.trim()
+        : null;
+      if (requestedParentUnit || requestedParentThread) {
+        let parentOp: ProjectOutboxRecord | undefined;
+        if (requestedParentUnit) {
+          parentOp = [...this.outbox.values()].find(
+            (o) => o.lobby_id === lobbyId && o.project_id === projectId && o.work_unit_id === requestedParentUnit,
+          );
+          if (!parentOp) {
+            throw new DesktopProjectError(
+              'PARENT_WORK_UNIT_NOT_FOUND',
+              `Parent work unit "${requestedParentUnit}" not found in project "${projectId}".`,
+              400,
+            );
+          }
+          resolvedParentWorkUnitId = parentOp.work_unit_id;
+          resolvedParentThreadId = parentOp.child_thread_id;
+        }
+        if (requestedParentThread) {
+          if (parentOp && parentOp.child_thread_id !== requestedParentThread) {
+            throw new DesktopProjectError(
+              'PARENT_SCOPE_MISMATCH',
+              `parent_thread_id "${requestedParentThread}" does not match parent work unit "${requestedParentUnit}".`,
+              400,
+            );
+          }
+          resolvedParentThreadId = requestedParentThread;
+        }
+        if (resolvedParentThreadId !== project.root_thread_id) {
+          const parentTh = threadManager.getThread(resolvedParentThreadId);
+          if (!parentTh || parentTh.projectId !== projectId || resolve(parentTh.projectDir) !== resolve(wsDir)) {
+            throw new DesktopProjectError(
+              'PARENT_THREAD_NOT_FOUND',
+              `Parent thread "${resolvedParentThreadId}" does not belong to project "${projectId}".`,
+              400,
+            );
+          }
+          const nextDepth = (parentTh.threadDepth ?? 1) + 1;
+          if (nextDepth > PROJECT_HARD_MAX_CHILD_DEPTH) {
+            throw new DesktopProjectError(
+              'PROJECT_THREAD_DEPTH_EXCEEDED',
+              `Nested work unit depth ${nextDepth} exceeds maximum depth ${PROJECT_HARD_MAX_CHILD_DEPTH}.`,
+              400,
+            );
+          }
+          resolvedThreadDepth = nextDepth;
+          if (!resolvedParentWorkUnitId && parentTh.linkedWorkUnitId) {
+            resolvedParentWorkUnitId = parentTh.linkedWorkUnitId;
+          }
+        }
+      }
       // Pure docs_text/review work units NEVER create or bind git worktrees!
       const useDedicatedWt = Boolean(requiresWorktree && input.worktree);
       const snapshot = buildProjectDispatchContext(project, [...this.contextItems.values()], node, (id) => {
@@ -1411,9 +1470,9 @@ export class DesktopProjectStore {
         bossMode: project.boss_agent_id ? 'inherit' : 'none',
         bossAgentId: null,
         projectId,
-        parentThreadId: project.root_thread_id,
+        parentThreadId: resolvedParentThreadId,
         threadRole: 'project_child',
-        threadDepth: 1,
+        threadDepth: resolvedThreadDepth,
         linkedTaskId: taskId,
         linkedWorkUnitId: node.work_unit_id,
         contextRevision: snapshot.context_revision,
@@ -1486,6 +1545,7 @@ export class DesktopProjectStore {
         lobby_id: lobbyId,
         task_id: taskId,
         work_unit_id: node.work_unit_id,
+        ...(resolvedParentWorkUnitId ? { parent_work_unit_id: resolvedParentWorkUnitId } : {}),
         child_thread_id: childThread.threadId,
         attempt_id: `datt_${randomUUID().slice(0, 8)}`,
         assignment_revision: 1,
@@ -1807,10 +1867,25 @@ export class DesktopProjectStore {
     const ref = op.evidence?.artifact_refs?.[0];
     const matches = child?.messages.filter((m) => ref === `thread:${op.child_thread_id}#${m.id}`);
     const draft = matches?.length === 1 ? matches[0] : undefined;
+    const isUnderProjectRoot = (start: WorkbenchThread | undefined): boolean => {
+      let cur = start;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.threadId)) {
+        seen.add(cur.threadId);
+        if (cur.parentThreadId === project.root_thread_id) return true;
+        if (!cur.parentThreadId) return false;
+        const parent = manager.getThread(cur.parentThreadId);
+        if (!parent || parent.projectId !== project.project_id || canonicalWorkspaceLobbyId(parent.projectDir) !== project.lobby_id || parent.archived) {
+          return false;
+        }
+        cur = parent;
+      }
+      return false;
+    };
     if (project.status !== 'active' || !op.local_only || op.billing_mode !== 'free_local' || op.estimated_cost_usd !== 0
         || op.blocked_reason || op.blocked_by_request_id || op.requires_worktree || op.deliverable_kind === 'code_repo'
         || !child || child.projectId !== project.project_id || child.linkedTaskId !== op.task_id
-        || child.linkedWorkUnitId !== op.work_unit_id || child.parentThreadId !== project.root_thread_id
+        || child.linkedWorkUnitId !== op.work_unit_id || !isUnderProjectRoot(child)
         || canonicalWorkspaceLobbyId(child.projectDir) !== project.lobby_id || child.archived
         || !project.selected_roster_ids.includes(op.assignee_agent_id) || !child.assignedAgents?.includes(op.assignee_agent_id)
         || (op.task_input_digest && op.task_input_digest !== this.draftTaskDigest(op, child.title))
@@ -3141,6 +3216,150 @@ export class DesktopProjectStore {
       } catch {
         return null;
       }
+    });
+  }
+
+  /**
+   * Phase 56 / Sprint 56.0.1 — Creates a project-scoped clarification or human approval request
+   * bound to exact `(lobby_id, project_id, thread_id, task_id, operation_id, project_revision)`.
+   */
+  createRequest(
+    workspaceDir: string,
+    projectId: string,
+    threadManager: ThreadWorkbenchManager,
+    input: {
+      agentId: string;
+      category: string;
+      title: string;
+      description?: string;
+      threadId?: string | null;
+      taskId?: string | null;
+      operationId?: string | null;
+    },
+  ): DesktopProjectRequestRecord {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+      assertNoSecretMaterial(input, 'desktop_project_request');
+      const threadId = input.threadId?.trim() || project.root_thread_id;
+      const thread = threadManager.getThread(threadId);
+      if (!thread || thread.projectId !== projectId || resolve(thread.projectDir) !== resolve(wsDir)) {
+        throw new DesktopProjectError('SCOPE_TUPLE_MISMATCH', `Thread "${threadId}" does not belong to project "${projectId}".`, 400);
+      }
+      const opId = input.operationId?.trim() || '';
+      let op: ProjectOutboxRecord | undefined;
+      if (opId) {
+        op = this.outbox.get(opId);
+        if (!op || op.project_id !== projectId || op.lobby_id !== lobbyId) {
+          throw new DesktopProjectError('SCOPE_TUPLE_MISMATCH', `Operation "${opId}" does not belong to project "${projectId}".`, 400);
+        }
+      }
+      const taskId = input.taskId?.trim() || op?.task_id || '';
+      const category = String(input.category || 'clarification').trim();
+      const title = String(input.title || '').trim().slice(0, 200);
+      if (!title) {
+        throw new DesktopProjectError('INVALID_REQUEST', 'Request title is required.', 400);
+      }
+      const reqId = `dreq_${randomUUID().slice(0, 10)}`;
+      const opDigest = createHash('sha256')
+        .update(JSON.stringify({ op: opId, task: taskId, category, title }))
+        .digest('hex');
+      const termsDigest = computeProjectApprovalTermsDigest({
+        lobby_id: lobbyId,
+        project_id: projectId,
+        thread_id: threadId,
+        task_id: taskId,
+        request_id: reqId,
+        category,
+        project_revision: project.revision,
+        operation_digest: opDigest,
+      });
+      const now = new Date().toISOString();
+      const rec: DesktopProjectRequestRecord = {
+        request_id: reqId,
+        project_id: projectId,
+        lobby_id: lobbyId,
+        root_thread_id: project.root_thread_id,
+        ...(threadId !== project.root_thread_id ? { child_thread_id: threadId } : {}),
+        ...(taskId ? { task_id: taskId } : {}),
+        ...(opId ? { operation_id: opId } : {}),
+        operation_digest: opDigest,
+        project_revision: project.revision,
+        agent_id: String(input.agentId || project.owner_id).trim(),
+        category,
+        title,
+        description: String(input.description ?? '').slice(0, 2000),
+        status: 'pending',
+        terms_digest: termsDigest,
+        created_at: now,
+        updated_at: now,
+      };
+      this.requests.set(reqId, rec);
+      this.persistNoLock();
+      return structuredClone(rec);
+    });
+  }
+
+  /**
+   * Phase 56 / Sprint 56.0.1 — Returns workspace-scoped Process Flow projection inputs with
+   * fencing `lease_token` strictly stripped before leaving the store boundary.
+   */
+  getWorkspaceProcessFlowInputs(workspaceDir: string): {
+    lobbyId: string;
+    projects: ProjectRecord[];
+    outbox: Array<Omit<ProjectOutboxRecord, 'lease_token' | 'runtime_started_by'>>;
+    requests: DesktopProjectRequestRecord[];
+    confirmedSpendUsd: number;
+    reservedSpendUsd: number;
+    latestSpendObservedAt: string | null;
+  } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      const projects = [...this.projects.values()]
+        .filter((p) => p.lobby_id === lobbyId && p.status !== 'archived')
+        .map((p) => structuredClone(p));
+      const projectIds = new Set(projects.map((p) => p.project_id));
+      const workspaceOutbox = [...this.outbox.values()].filter(
+        (o) => o.lobby_id === lobbyId && projectIds.has(o.project_id),
+      );
+      const requests = [...this.requests.values()]
+        .filter((r) => r.lobby_id === lobbyId && projectIds.has(r.project_id))
+        .map((r) => structuredClone(r));
+
+      let confirmedSpendUsd = 0;
+      let reservedSpendUsd = 0;
+      let latestSpendMs: number | null = null;
+      for (const op of workspaceOutbox) {
+        const obs = Date.parse(op.updated_at || op.created_at);
+        if (Number.isFinite(obs) && (latestSpendMs === null || obs > latestSpendMs)) {
+          latestSpendMs = obs;
+        }
+        const cost = Number(op.estimated_cost_usd ?? 0);
+        if (op.status === 'completed') {
+          confirmedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+        } else if (op.status === 'active' || op.status === 'queued' || op.status === 'blocked') {
+          reservedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+        }
+      }
+
+      return {
+        lobbyId,
+        projects,
+        outbox: workspaceOutbox.map((o) => structuredClone(redactOutboxForBoard(o))),
+        requests,
+        confirmedSpendUsd: Math.round(confirmedSpendUsd * 10000) / 10000,
+        reservedSpendUsd: Math.round(reservedSpendUsd * 10000) / 10000,
+        latestSpendObservedAt: latestSpendMs !== null ? new Date(latestSpendMs).toISOString() : null,
+      };
     });
   }
 

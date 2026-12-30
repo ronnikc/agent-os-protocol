@@ -35,6 +35,7 @@ import {
   EventHistoryStore,
   ExecutionPolicyError,
   ExecutionPolicyStore,
+  ProcessFlowSeenStore,
   ProjectContextSearchIndex,
   ThreadWorkbenchManager,
   buildBrownfieldInception,
@@ -52,6 +53,8 @@ import {
   type ExecutionAction,
   type ExecutionSurface,
   type PendingDecisionItem,
+  type ProcessFlowStreamFreshness,
+  type ProjectRecord,
   type ProviderQuotaInput,
   type RetrospectiveProposal,
   type TaggedMetricInput,
@@ -114,6 +117,10 @@ import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
 import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
 import { handleDesktopPhase55ProofRoutes } from './phase55-proof-routes.js';
+import {
+  handleDesktopProcessFlowRoutes,
+  type DesktopCoordinatorObservation,
+} from './process-flow-routes.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -218,6 +225,18 @@ export interface WorkbenchRouteDeps {
     gpuThermal?: TaggedMetricInput<string>;
     stalledThresholdMs?: number;
   };
+  /** Phase 56 / Sprint 56.0.1 — Out-of-checkout private atomic store for personal `Mark seen` markers. */
+  processFlowSeenStore?: ProcessFlowSeenStore;
+  getProcessFlowStreamState?: (workspaceDir: string) => {
+    freshness?: ProcessFlowStreamFreshness;
+    disconnected?: boolean;
+    observedAt?: string | null;
+    staleThresholdMs?: number;
+  };
+  getProcessFlowCoordinatorObservation?: (
+    workspaceDir: string,
+    project: ProjectRecord,
+  ) => DesktopCoordinatorObservation | null;
 }
 
 const VALID_MODES = new Set<WorkbenchPermissionMode>([
@@ -760,6 +779,8 @@ export async function handleWorkbenchRoutes(
     || path.startsWith('/api/workbench/workflows/')
     || path === '/api/workbench/projects'
     || path.startsWith('/api/workbench/projects/')
+    || path === '/api/workbench/process-flow'
+    || path.startsWith('/api/workbench/process-flow/')
     || path === '/api/workbench/decision-summary'
     || path.startsWith('/api/workbench/phase54/')
     || path.startsWith('/api/workbench/phase55/')
@@ -768,6 +789,31 @@ export async function handleWorkbenchRoutes(
   if (isThreadRoute && surface === 'hosted') {
     sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
     return true;
+  }
+
+  // ── Phase 56 / Sprint 56.0.1 — Desktop Process Flow Read & Personal `Mark seen` Routes ──
+  if (
+    (path === '/api/workbench/process-flow' || path.startsWith('/api/workbench/process-flow/')) &&
+    deps.projectStore &&
+    deps.processFlowSeenStore
+  ) {
+    if (
+      await handleDesktopProcessFlowRoutes(ctx, {
+        projectStore: deps.projectStore,
+        threadManager: deps.manager,
+        seenStore: deps.processFlowSeenStore,
+        getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+        operator: deps.operator,
+        getOperatorIdentity: deps.getOperatorIdentity,
+        nowMs: deps.nowMs,
+        getStreamState: deps.getProcessFlowStreamState,
+        getCoordinatorObservation: deps.getProcessFlowCoordinatorObservation,
+        getDecisionSpendAndQuotas: deps.getDecisionSpendAndQuotas,
+        onEvent: deps.onEvent,
+      })
+    ) {
+      return true;
+    }
   }
 
   // ── Phase 48 / Sprint 48.0.4 — Canonical Decision Summary (`GET /api/workbench/decision-summary`) ──

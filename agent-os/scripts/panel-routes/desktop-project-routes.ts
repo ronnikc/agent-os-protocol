@@ -1736,6 +1736,30 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
+  if (projectId && sub === 'requests' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.requests.create')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    try {
+      const created = deps.projectStore.createRequest(activeWs, projectId, deps.threadManager, {
+        agentId: typeof (body.agent_id ?? body.agentId) === 'string' && String(body.agent_id ?? body.agentId).trim()
+          ? String(body.agent_id ?? body.agentId).trim()
+          : actorId,
+        category: String(body.category ?? 'clarification'),
+        title: String(body.title ?? ''),
+        description: typeof body.description === 'string' ? body.description : '',
+        threadId: typeof (body.thread_id ?? body.threadId) === 'string' ? String(body.thread_id ?? body.threadId) : null,
+        taskId: typeof (body.task_id ?? body.taskId) === 'string' ? String(body.task_id ?? body.taskId) : null,
+        operationId: typeof (body.operation_id ?? body.operationId) === 'string' ? String(body.operation_id ?? body.operationId) : null,
+      });
+      deps.onEvent?.('process_flow_updated', { projectId, requestId: created.request_id, action: 'request_created' });
+      sendJson(res, { ok: true, request: created, terms_digest: created.terms_digest }, 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
   if (projectId && sub === 'requests' && subId && subAction === 'triage' && method === 'POST') {
     if (!requirePairedOperator('workbench.projects.triage')) return true;
     const body = await readJsonBody();

@@ -13,6 +13,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  PROJECT_HARD_MAX_CHILD_DEPTH,
   VALID_DELIVERABLE_KINDS,
   VALID_OUTBOX_CONTROL_ACTIONS,
   VALID_OUTBOX_REPORT_STATUSES,
@@ -414,6 +415,66 @@ async function dispatchProjectWorkUnitLocked(
     blockedReason = atWorktreeCap ? 'max_concurrent_worktrees_reached' : 'max_active_workers_reached';
   }
 
+  // Resolve optional nested parent work unit / child thread (explicitly distinct from `depends_on`).
+  let resolvedParentThreadId = project.root_thread_id;
+  let resolvedThreadDepth = 1;
+  let resolvedParentWorkUnitId: string | null = null;
+  const requestedParentUnit = typeof node.parent_work_unit_id === 'string' && node.parent_work_unit_id.trim()
+    ? node.parent_work_unit_id.trim()
+    : null;
+  const requestedParentThread = typeof node.parent_thread_id === 'string' && node.parent_thread_id.trim()
+    ? node.parent_thread_id.trim()
+    : null;
+  if (requestedParentUnit || requestedParentThread) {
+    const siblingsForParent = await store.listProjectOutbox(project.lobby_id, project.project_id);
+    let parentOp: ProjectOutboxRecord | undefined;
+    if (requestedParentUnit) {
+      parentOp = siblingsForParent.find((o) => o.work_unit_id === requestedParentUnit);
+      if (!parentOp) {
+        throw new ProjectOrchestrationError(
+          'PARENT_WORK_UNIT_NOT_FOUND',
+          `Parent work unit "${requestedParentUnit}" not found in project "${project.project_id}".`,
+          400,
+        );
+      }
+      resolvedParentWorkUnitId = parentOp.work_unit_id;
+      resolvedParentThreadId = parentOp.child_thread_id;
+    }
+    if (requestedParentThread) {
+      if (parentOp && parentOp.child_thread_id !== requestedParentThread) {
+        throw new ProjectOrchestrationError(
+          'PARENT_SCOPE_MISMATCH',
+          `parent_thread_id "${requestedParentThread}" does not match parent work unit "${requestedParentUnit}".`,
+          400,
+        );
+      }
+      resolvedParentThreadId = requestedParentThread;
+    }
+    if (resolvedParentThreadId !== project.root_thread_id) {
+      const parentRoom = await store.getRoom(project.lobby_id, resolvedParentThreadId);
+      if (!parentRoom || parentRoom.project_id !== project.project_id) {
+        throw new ProjectOrchestrationError(
+          'PARENT_THREAD_NOT_FOUND',
+          `Parent thread "${resolvedParentThreadId}" does not belong to project "${project.project_id}".`,
+          400,
+        );
+      }
+      const parentNormalized = normalizeLobbyThread(parentRoom);
+      const nextDepth = (parentNormalized.thread_depth ?? 1) + 1;
+      if (nextDepth > PROJECT_HARD_MAX_CHILD_DEPTH) {
+        throw new ProjectOrchestrationError(
+          'PROJECT_THREAD_DEPTH_EXCEEDED',
+          `Nested work unit depth ${nextDepth} exceeds maximum depth ${PROJECT_HARD_MAX_CHILD_DEPTH}.`,
+          400,
+        );
+      }
+      resolvedThreadDepth = nextDepth;
+      if (!resolvedParentWorkUnitId && parentNormalized.linked_work_unit_id) {
+        resolvedParentWorkUnitId = parentNormalized.linked_work_unit_id;
+      }
+    }
+  }
+
   // Step 1: Persist durable outbox record BEFORE spawning worktrees/runtimes!
   const snapshot = await resolveDispatchContext(store, project, node);
   const outboxDraft: ProjectOutboxRecord = {
@@ -424,6 +485,7 @@ async function dispatchProjectWorkUnitLocked(
     task_id: taskId,
     task_input_digest: draftInputDigest(node.title.slice(0, 200), node.description),
     work_unit_id: node.work_unit_id,
+    ...(resolvedParentWorkUnitId ? { parent_work_unit_id: resolvedParentWorkUnitId } : {}),
     child_thread_id: childThreadId,
     attempt_id: attemptId,
     assignment_revision: 1,
@@ -499,9 +561,9 @@ async function dispatchProjectWorkUnitLocked(
       updated_at: now,
       created_by: input.actorId,
       project_id: project.project_id,
-      parent_thread_id: project.root_thread_id,
+      parent_thread_id: resolvedParentThreadId,
       thread_role: 'project_child',
-      thread_depth: 1,
+      thread_depth: resolvedThreadDepth,
       linked_task_id: taskId,
       linked_work_unit_id: node.work_unit_id,
       context_revision: snapshot.context_revision,

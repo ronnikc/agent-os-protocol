@@ -95,13 +95,45 @@ export interface ActiveRunItem {
   reconciliation_required: boolean;
 }
 
+export interface ProviderQuotaWindowInput {
+  window_label: string;
+  remaining?: TaggedMetricInput<number>;
+  /** Optional known positive limit in the SAME unit as `remaining` to derive `usedPct`. */
+  limit?: TaggedMetricInput<number>;
+  /** Optional unit tag (e.g. 'requests', 'tokens', 'usd') checked before deriving `usedPct`. */
+  remaining_unit?: string;
+  limit_unit?: string;
+  /** Optional directly reported used percentage (0..100). */
+  used_pct?: TaggedMetricInput<number>;
+  /** Omit or pass `value: null` when the provider exposes no reset header; never invented. */
+  reset_at?: TaggedMetricInput<string>;
+}
+
+export interface ProviderQuotaWindowSnapshot {
+  window_label: string;
+  remaining: TaggedMetricValue<number>;
+  limit?: TaggedMetricValue<number>;
+  remaining_unit?: string;
+  limit_unit?: string;
+  used_pct: TaggedMetricValue<number>;
+  reset_at: TaggedMetricValue<string>;
+}
+
 export interface ProviderQuotaInput {
   provider_id: string;
   label: string;
   limit_status?: TaggedMetricInput<string>;
   remaining?: TaggedMetricInput<number>;
+  /** Optional known positive limit for single-window legacy readings. */
+  limit?: TaggedMetricInput<number>;
+  remaining_unit?: string;
+  limit_unit?: string;
+  used_pct?: TaggedMetricInput<number>;
+  window_label?: string;
   /** Omit or pass `value: null` when the provider exposes no reset header; never invented. */
   reset_at?: TaggedMetricInput<string>;
+  /** Genuine multi-window observations when exposed by the provider (never inferred). */
+  windows?: ProviderQuotaWindowInput[];
 }
 
 export interface ProviderQuotaSnapshot {
@@ -110,6 +142,12 @@ export interface ProviderQuotaSnapshot {
   limit_status: TaggedMetricValue<string>;
   remaining: TaggedMetricValue<number>;
   reset_at: TaggedMetricValue<string>;
+  limit?: TaggedMetricValue<number>;
+  remaining_unit?: string;
+  limit_unit?: string;
+  used_pct?: TaggedMetricValue<number>;
+  window_label?: string;
+  windows?: ProviderQuotaWindowSnapshot[];
 }
 
 export interface ReconciliationItem {
@@ -180,10 +218,125 @@ export interface BuildDecisionSummaryInput {
   reconciliationItems?: ReconciliationItem[];
 }
 
+const STRICT_UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$/;
+
+/**
+ * Validates that a timestamp is a strict UTC ISO-8601 string representing a real calendar date
+ * (rejecting overflows like `2026-02-30T00:00:00Z` that `Date.parse` otherwise coerces).
+ */
+export function isStrictUtcIsoTimestamp(iso: unknown): iso is string {
+  if (typeof iso !== 'string') return false;
+  const m = STRICT_UTC_ISO_RE.exec(iso);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day &&
+    dt.getUTCHours() === hour &&
+    dt.getUTCMinutes() === minute &&
+    dt.getUTCSeconds() === second
+  );
+}
+
 function parseIsoMs(iso: string | null | undefined): number | null {
   if (!iso || typeof iso !== 'string') return null;
+  if (STRICT_UTC_ISO_RE.test(iso) && !isStrictUtcIsoTimestamp(iso)) return null;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function deriveQuotaUsedPct(
+  providerId: string,
+  remaining: TaggedMetricValue<number>,
+  limit: TaggedMetricValue<number> | undefined,
+  explicitUsedPct: TaggedMetricInput<number> | undefined,
+  remainingUnit: string | undefined,
+  limitUnit: string | undefined,
+  nowMs: number,
+): TaggedMetricValue<number> {
+  if (explicitUsedPct) {
+    const evalPct = evaluateTaggedMetricFreshness<number>(
+      explicitUsedPct,
+      nowMs,
+      `${providerId}:used-pct`,
+      'Provider usage percentage unavailable.',
+    );
+    if (
+      evalPct.freshness !== 'unavailable' &&
+      typeof evalPct.value === 'number' &&
+      Number.isFinite(evalPct.value) &&
+      evalPct.value >= 0 &&
+      evalPct.value <= 100
+    ) {
+      return evalPct;
+    }
+    return {
+      value: null,
+      freshness: 'unavailable',
+      source: evalPct.source,
+      observed_at: null,
+      stale_after_ms: evalPct.stale_after_ms,
+      age_ms: null,
+      note: 'Provider usage percentage missing or outside 0..100.',
+    };
+  }
+  const remUnit = remainingUnit?.trim().toLowerCase() ?? '';
+  const limUnit = limitUnit?.trim().toLowerCase() ?? '';
+  const unitsCompatible = (!remUnit && !limUnit) || (remUnit.length > 0 && remUnit === limUnit);
+  if (
+    unitsCompatible &&
+    limit &&
+    limit.freshness !== 'unavailable' &&
+    remaining.freshness !== 'unavailable' &&
+    typeof limit.value === 'number' &&
+    typeof remaining.value === 'number' &&
+    Number.isFinite(limit.value) &&
+    Number.isFinite(remaining.value) &&
+    limit.value > 0 &&
+    remaining.value >= 0 &&
+    remaining.value <= limit.value
+  ) {
+    const pct = Math.min(100, Math.max(0, Math.round(((limit.value - remaining.value) / limit.value) * 10000) / 100));
+    const freshness: ValueFreshness =
+      limit.freshness === 'stale' || remaining.freshness === 'stale'
+        ? 'stale'
+        : limit.freshness === 'estimated' || remaining.freshness === 'estimated'
+          ? 'estimated'
+          : 'reported';
+    const remMs = parseIsoMs(remaining.observed_at);
+    const limMs = parseIsoMs(limit.observed_at);
+    const obsMs = remMs !== null && limMs !== null ? Math.min(remMs, limMs) : (remMs ?? limMs);
+    const staleVals = [remaining.stale_after_ms, limit.stale_after_ms].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+    );
+    return {
+      value: pct,
+      freshness,
+      source: remaining.source || `${providerId}:quota`,
+      observed_at: obsMs !== null ? new Date(obsMs).toISOString() : null,
+      stale_after_ms: staleVals.length > 0 ? Math.min(...staleVals) : null,
+      age_ms: obsMs !== null ? Math.max(0, nowMs - obsMs) : null,
+    };
+  }
+  return {
+    value: null,
+    freshness: 'unavailable',
+    source: `${providerId}:quota`,
+    observed_at: null,
+    stale_after_ms: null,
+    age_ms: null,
+    note: 'Usage percentage requires compatible positive limit and remaining amount.',
+  };
 }
 
 /**
@@ -333,12 +486,81 @@ export function buildCanonicalDecisionSummary(input: BuildDecisionSummaryInput):
     collectObs(limitStatus.observed_at);
     collectObs(remaining.observed_at);
     collectObs(resetAt.observed_at);
+    const limit = pq.limit
+      ? evaluateTaggedMetricFreshness<number>(pq.limit, nowMs, `${pq.provider_id}:quota`, 'Provider limit unavailable.')
+      : undefined;
+    if (limit) collectObs(limit.observed_at);
+    const usedPct =
+      pq.used_pct || limit
+        ? deriveQuotaUsedPct(
+            pq.provider_id,
+            remaining,
+            limit,
+            pq.used_pct,
+            pq.remaining_unit,
+            pq.limit_unit,
+            nowMs,
+          )
+        : undefined;
+    if (usedPct) collectObs(usedPct.observed_at);
+    const windows: ProviderQuotaWindowSnapshot[] | undefined = Array.isArray(pq.windows)
+      ? pq.windows.map((w) => {
+          const wRem = evaluateTaggedMetricFreshness<number>(
+            w.remaining,
+            nowMs,
+            `${pq.provider_id}:${w.window_label}:quota`,
+            'Window remaining quota not reported.',
+          );
+          const wLim = w.limit
+            ? evaluateTaggedMetricFreshness<number>(
+                w.limit,
+                nowMs,
+                `${pq.provider_id}:${w.window_label}:quota`,
+                'Window limit not reported.',
+              )
+            : undefined;
+          const wPct = deriveQuotaUsedPct(
+            pq.provider_id,
+            wRem,
+            wLim,
+            w.used_pct,
+            w.remaining_unit,
+            w.limit_unit,
+            nowMs,
+          );
+          const wReset = evaluateTaggedMetricFreshness<string>(
+            w.reset_at,
+            nowMs,
+            `${pq.provider_id}:${w.window_label}:reset-header`,
+            'Provider did not expose a reset header; countdown not invented.',
+          );
+          collectObs(wRem.observed_at);
+          if (wLim) collectObs(wLim.observed_at);
+          collectObs(wPct.observed_at);
+          collectObs(wReset.observed_at);
+          return {
+            window_label: w.window_label,
+            remaining: wRem,
+            ...(wLim ? { limit: wLim } : {}),
+            ...(w.remaining_unit ? { remaining_unit: w.remaining_unit } : {}),
+            ...(w.limit_unit ? { limit_unit: w.limit_unit } : {}),
+            used_pct: wPct,
+            reset_at: wReset,
+          };
+        })
+      : undefined;
     return {
       provider_id: pq.provider_id,
       label: pq.label,
       limit_status: limitStatus,
       remaining,
       reset_at: resetAt,
+      ...(limit ? { limit } : {}),
+      ...(pq.remaining_unit ? { remaining_unit: pq.remaining_unit } : {}),
+      ...(pq.limit_unit ? { limit_unit: pq.limit_unit } : {}),
+      ...(usedPct ? { used_pct: usedPct } : {}),
+      ...(pq.window_label ? { window_label: pq.window_label } : {}),
+      ...(windows ? { windows } : {}),
     };
   });
 

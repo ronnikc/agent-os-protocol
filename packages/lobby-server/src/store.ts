@@ -101,6 +101,15 @@ export interface ThreadMessagePageResult {
   hasNewer: boolean;
 }
 
+export interface HostedProcessFlowSeenMarker {
+  lobby_id: string;
+  project_id: string;
+  operator_id: string;
+  node_id: string;
+  revision_digest: string;
+  seen_at: string;
+}
+
 export interface LobbyStore {
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
@@ -288,6 +297,13 @@ export interface LobbyStore {
   // Phase 48 / Sprint 48.0.1 — Revision-Pinned Reconciled Event Observations
   upsertEventObservation(lobbyId: string, observation: CheckObservationRecord): Promise<CheckObservationRecord>;
   listEventObservations(lobbyId: string, subjectId?: string): Promise<CheckObservationRecord[]>;
+  // Phase 56 / Sprint 56.0.1 — Private Per-Operator Process Flow `Mark seen` Markers
+  upsertProcessFlowSeenMarker(marker: HostedProcessFlowSeenMarker): Promise<HostedProcessFlowSeenMarker>;
+  listProcessFlowSeenMarkers(lobbyId: string, operatorId: string, projectId?: string): Promise<HostedProcessFlowSeenMarker[]>;
+  deleteProcessFlowSeenMarkers(
+    lobbyId: string,
+    filter?: { projectId?: string; operatorId?: string; nodeId?: string },
+  ): Promise<number>;
 }
 
 interface LobbyBucket {
@@ -362,6 +378,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected projectContextItems = new Map<string, ProjectContextItem>(); // itemId -> ProjectContextItem
   protected projectForgeState: Record<string, unknown> | null = null;
   protected eventObservations = new Map<string, { lobbyId: string; observation: CheckObservationRecord }>(); // `${lobbyId}::${observationId}` -> entry
+  protected processFlowSeenMarkers = new Map<string, HostedProcessFlowSeenMarker>(); // JSON([lobby_id, project_id, operator_id, node_id]) -> marker
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -464,6 +481,7 @@ export class InMemoryLobbyStore implements LobbyStore {
       projectContextItems: Array.from(this.projectContextItems.entries()),
       projectForgeState: this.projectForgeState,
       eventObservations: Array.from(this.eventObservations.entries()),
+      processFlowSeenMarkers: Array.from(this.processFlowSeenMarkers.entries()),
     };
   }
 
@@ -542,6 +560,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.eventObservations)) {
       this.eventObservations = new Map(data.eventObservations);
+    }
+    if (Array.isArray(data.processFlowSeenMarkers)) {
+      this.processFlowSeenMarkers = new Map(data.processFlowSeenMarkers);
     }
     return migratedLegacyThreads;
   }
@@ -674,6 +695,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     this.lobbies.delete(lobbyId);
     for (const [id, m] of this.members) {
       if (m.lobby_id === lobbyId) this.members.delete(id);
+    }
+    for (const [k, m] of this.processFlowSeenMarkers) {
+      if (m.lobby_id === lobbyId) this.processFlowSeenMarkers.delete(k);
     }
     const removedIntegrationIds = new Set<string>();
     for (const [id, i] of this.integrations) {
@@ -1707,5 +1731,73 @@ export class InMemoryLobbyStore implements LobbyStore {
       items.push(structuredClone(entry.observation));
     }
     return items.sort((a, b) => a.observed_at.localeCompare(b.observed_at));
+  }
+
+  protected seenMarkerKey(m: Pick<HostedProcessFlowSeenMarker, 'lobby_id' | 'project_id' | 'operator_id' | 'node_id'>): string {
+    return JSON.stringify([m.lobby_id, m.project_id, m.operator_id, m.node_id]);
+  }
+
+  async upsertProcessFlowSeenMarker(marker: HostedProcessFlowSeenMarker): Promise<HostedProcessFlowSeenMarker> {
+    const key = this.seenMarkerKey(marker);
+    const existing = this.processFlowSeenMarkers.get(key);
+    if (existing && existing.revision_digest === marker.revision_digest) {
+      return structuredClone(existing);
+    }
+    const clone = structuredClone(marker);
+    this.processFlowSeenMarkers.set(key, clone);
+    // Bounded retention per lobby (max 5000 markers).
+    const lobbyEntries = [...this.processFlowSeenMarkers.entries()].filter(([, v]) => v.lobby_id === marker.lobby_id);
+    if (lobbyEntries.length > 5000) {
+      lobbyEntries.sort((a, b) => a[1].seen_at.localeCompare(b[1].seen_at));
+      for (const [evictKey] of lobbyEntries.slice(0, lobbyEntries.length - 5000)) {
+        this.processFlowSeenMarkers.delete(evictKey);
+      }
+    }
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      if (existing) this.processFlowSeenMarkers.set(key, existing);
+      else this.processFlowSeenMarkers.delete(key);
+      throw err;
+    }
+    return structuredClone(clone);
+  }
+
+  async listProcessFlowSeenMarkers(
+    lobbyId: string,
+    operatorId: string,
+    projectId?: string,
+  ): Promise<HostedProcessFlowSeenMarker[]> {
+    const out: HostedProcessFlowSeenMarker[] = [];
+    for (const m of this.processFlowSeenMarkers.values()) {
+      if (m.lobby_id !== lobbyId || m.operator_id !== operatorId) continue;
+      if (projectId && m.project_id !== projectId) continue;
+      out.push(structuredClone(m));
+    }
+    return out.sort((a, b) => a.seen_at.localeCompare(b.seen_at));
+  }
+
+  async deleteProcessFlowSeenMarkers(
+    lobbyId: string,
+    filter?: { projectId?: string; operatorId?: string; nodeId?: string },
+  ): Promise<number> {
+    const removedEntries: Array<[string, HostedProcessFlowSeenMarker]> = [];
+    for (const [k, m] of [...this.processFlowSeenMarkers.entries()]) {
+      if (m.lobby_id !== lobbyId) continue;
+      if (filter?.projectId && m.project_id !== filter.projectId) continue;
+      if (filter?.operatorId && m.operator_id !== filter.operatorId) continue;
+      if (filter?.nodeId && m.node_id !== filter.nodeId) continue;
+      removedEntries.push([k, m]);
+      this.processFlowSeenMarkers.delete(k);
+    }
+    if (removedEntries.length > 0) {
+      try {
+        this.saveSync(true);
+      } catch (err) {
+        for (const [k, m] of removedEntries) this.processFlowSeenMarkers.set(k, m);
+        throw err;
+      }
+    }
+    return removedEntries.length;
   }
 }

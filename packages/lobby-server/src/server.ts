@@ -130,6 +130,11 @@ import {
 import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
+import {
+  handleHostedProcessFlowRoutes,
+  type HostedCoordinatorObservation,
+  type HostedScopedProviderQuota,
+} from './routes/process-flow-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
@@ -850,6 +855,24 @@ export interface LobbyServerOptions {
   /** Optional Phase 48 Sprint 48.0.1 injected fetch & API base for rate-limited public PR check tests. */
   eventHistoryFetch?: typeof fetch;
   eventHistoryGithubApiBaseUrl?: string;
+  /** Optional Phase 56 Sprint 56.0.1 Process Flow clock, stream, coordinator, and scoped quota hooks. */
+  processFlowNowMs?: () => number;
+  processFlowStaleThresholdMs?: number;
+  getProcessFlowStreamState?: (lobbyId: string) => {
+    freshness?: 'live' | 'stale' | 'offline' | 'replay';
+    disconnected?: boolean;
+    observedAt?: string | null;
+    staleThresholdMs?: number;
+  };
+  getProcessFlowCoordinatorObservation?: (
+    lobbyId: string,
+    project: import('@agent-os-protocol/protocol-core').ProjectRecord,
+  ) => Promise<HostedCoordinatorObservation | null> | HostedCoordinatorObservation | null;
+  getProcessFlowProviderQuotas?: (
+    lobbyId: string,
+    actor: import('./routes/project-scope.js').ProjectScopeActor,
+    visibleProjectIds: ReadonlySet<string>,
+  ) => Promise<HostedScopedProviderQuota[]> | HostedScopedProviderQuota[];
 }
 
 export interface RunningLobbyServer {
@@ -10365,6 +10388,33 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
       },
     };
+
+    // Phase 56 / Sprint 56.0.1 — Hosted Process Flow Graph Read & Personal `Mark seen` Routes
+    if (path.includes('/process-flow')) {
+      if (
+        await handleHostedProcessFlowRoutes({
+          path,
+          url,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          nowMs: options.processFlowNowMs,
+          staleThresholdMs: options.processFlowStaleThresholdMs,
+          getStreamState: options.getProcessFlowStreamState,
+          getCoordinatorObservation: options.getProcessFlowCoordinatorObservation,
+          getProviderQuotas: options.getProcessFlowProviderQuotas,
+        })
+      ) {
+        return;
+      }
+    }
 
     // Phase 47 / Sprint 47.0.0 WP-B — Project Boss Orchestration, Durable Outbox, DAG & Scoped Requests
     if (
