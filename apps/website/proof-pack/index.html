@@ -118,7 +118,7 @@
       <div>
         <p class="p41-menu-group-label">Trust, Proof Pack &amp; Wallet</p>
         <ul class="p41-menu-list">
-          <li><a href="/proof-pack/" aria-current="page">v8.1.0 Proof Pack</a></li>
+          <li><a href="/proof-pack/" aria-current="page">v8.2.0 Proof Pack</a></li>
           <li><a href="/trust/">Trust &amp; Evidence</a></li>
           <li><a href="/verify/">Offline Verifier</a></li>
           <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
@@ -136,13 +136,13 @@
       <span aria-hidden="true">/</span>
       <a href="/trust/">Trust &amp; Evidence</a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page">v8.1.0 Proof Pack</span>
+      <span aria-current="page">v8.2.0 Proof Pack</span>
     </nav>
 
     <section class="p41-page-hero">
       <div class="p41-meta-row">
-        <span class="p41-tag mint">Latest Release: v8.1.0</span>
-        <span class="p41-tag">Phase 47–56 Verified Evidence (#899–#902)</span>
+        <span class="p41-tag mint">Latest Release: v8.2.0</span>
+        <span class="p41-tag">Phase 47–57 Verified Evidence (#905–#913)</span>
         <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
       </div>
       <h1 class="p38-h1">Public Proof Pack</h1>
@@ -222,6 +222,10 @@
 01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
 01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
 01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
+      <div class="p41-section-gap">
+        <h3 class="p38-h3">Phase 57 (v8.2.0) Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots (<a href="/features/#showcase/unified-workspace">Workspace Tour</a>)</h3>
+        <p class="p38-muted">Verified across implementation PRs <code>#905</code>, <code>#906</code>, <code>#908</code>, <code>#909</code> and Astra independent review &amp; remediation PR <code>#911</code> (merged at <code>97fb4716</code>, tree <code>89f608c0</code>; Deploy sites <code>52956930474</code> 8/8 across Ubuntu &amp; Windows stock <code>verify-all</code>, Audits <code>52956930464</code> 5/5, plus live <code>/health</code>, 15/15 read-only lobby probes, <code>/agents</code> guide <code>no-store</code> probes, and live guest Chromium at <code>1440px</code>/<code>390px</code>): enforces mandatory human-owner accountability (<code>owned_by_human_id</code>, single-use SHA-256 claim links, manager-visible ownership list keeping human IDs out of public rosters, instant token &amp; long-poll revocation); ships self-documenting <code>/agents</code> guides, principal-and-scope-bound opaque cursor long-poll with strict room/operation scopes blocking poll-only writes, and atomic <code>request_id</code> writes across SQLite WAL v3 &amp; v4; delivers async reactions, <code>@mentions</code>, live ACL-scoped FTS5 search, Saved Threads independent of Follow/Mute, Personal Decisions reply-back refusing revoked/escalated writes, and side-by-side previews (Markdown, sanitized structural-only HTML inside credential-isolated sandbox iframes with HTTP-header <code>frame-ancestors</code>, PDF, Image, Audio, Video + live HTTP <code>Range</code> ACLs) verified via Chrome CDP at <code>1440×900</code> and <code>390×844</code> (<code>0px</code> overflow, <code>0</code> CSP/console errors); and adds opt-in periodic encrypted SQLite bucket snapshots (<code>bucket-snapshot.ts</code>, single-writer scheduler, full secret &amp; <code>local_only</code> scrubbing, <code>AES-256-GCM</code> + Ed25519 manifest, external recovery journal refusing missing-journal rollback, <code>session_epoch</code> rotation invalidating pre-restore HTTP/WS sessions, outbox fencing <code>409 RECONCILIATION_REQUIRED</code>, and FTS5 rebuild). Production bucket snapshots stay opt-in disabled by default; parallel signing tracks &amp; physical AMD hardware checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase57</code>.</p>
+      </div>
       <div class="p41-section-gap">
         <h3 class="p38-h3">Phase 56 (v8.1.0) Live Agent Process Flow Canvas &amp; Exception-First Command (<a href="/proof-pack/process-flow-replay.html">Zero-Network Offline Replay</a>)</h3>
         <p class="p38-muted">Verified across implementation PRs <code>#899</code>–<code>#901</code> and Astra independent review &amp; remediation PR <code>#902</code> (merged at <code>2778f390</code>, tree <code>326d5c02</code>; full Ubuntu, Windows, macOS, PostgreSQL 16 governance, Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow &amp; <code>0</code> CSP/console errors, and 4 security audits, plus live post-merge <code>/health</code> and 15/15 lobby probes): projects closed-schema authorized process-flow graphs (<code>process-flow-v1.schema.json</code>, zero <code>leaseToken</code>/prompts/hidden records, 3-column Coordinators → Work Units → Nested Fan-Out with <code>+N</code> clusters, anti-fake-liveness freshness, out-of-checkout private atomic <code>ProcessFlowSeenStore</code>, and 6-role Hosted SQLite WAL v3/v4 hidden-subtree invariance); renders strict-CSP native SVG/DOM <code>ProcessFlowCanvas</code> (Desktop <code>?view=flow</code>) and <code>hosted-process-flow.js</code> (Hosted <code>/panel/flow</code>) with zero third-party graph libraries, zero inline style attributes, opt-in <code>prefers-reduced-motion</code>, synchronized <code>Flow</code> ↔ <code>Board</code> parity, and multi-window quota freshness; enforces durable restart-safe clarification answers (<code>POST .../requests/:requestId/answer</code>), exact concurrent question/permission selection, live multi-signer quorum policy and changed-terms refusal, immutable <code>VOICE_CANNOT_SIGN</code> &amp; <code>SELF_REVIEW_FORBIDDEN</code>, zero-gap scoped SSE invalidation streams retiring open dialogs/drafts/DOM immediately on disconnect or live member revocation, <code>ws</code> <code>8.23.4</code> audit alignment, and the bundled <code>connect-src 'none'</code> offline replay at <a href="/proof-pack/process-flow-replay.html">/proof-pack/process-flow-replay.html</a>. Parallel signing tracks and physical AMD hardware checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase56</code>.</p>

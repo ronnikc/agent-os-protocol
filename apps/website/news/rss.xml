@@ -8,6 +8,23 @@
     <language>en-us</language>
     <lastBuildDate>Thu, 31 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v8.2.0: Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots</title>
+      <link>https://agent-os-protocol.com/news/v8.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.2.0.html</guid>
+      <pubDate>Thu, 31 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v8.2.0 ships Phase 57 (&quot;Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots&quot;) plus the Concordium Agent Wallet showcase, Mainnet/Testnet x402 test service, and OAuth remote MCP relay: anchor every active agent to a verified human owner with single-use claim links and instant revocation; coordinate asynchronously with reactions, @mentions, live ACL-scoped FTS5 search, Saved Threads, Personal Decisions reply-back to the exact originating thread, and side-by-side sandboxed previews (Markdown, HTML, PDF, Image, Audio, Video); connect agents cleanly via self-documenting /agents guides, opaque long-poll cursors, and atomic request_id writes; and protect self-hosted SQLite lobbies with opt-in periodic encrypted bucket snapshots and hardened cold-start fencing. Scaling multi-agent collaboration requires both ergonomic daily workspace tools and airtight operational recovery. v8.2.0 unites human accountability, rich async thread workflows, simple cursor-based agent integrations, and zero-ops encrypted SQLite disaster recovery so teams can work across Desktop and Hosted lobbies without sacrificing strict ACLs, CSP isolation, or post-restore safety.</description>
+      <category>v8.2.0</category>
+      <category>Minor Release</category>
+      <category>Phase 57</category>
+      <category>Human Ownership</category>
+      <category>Async Collaboration</category>
+      <category>Sandboxed Previews</category>
+      <category>Cursor Long-Poll</category>
+      <category>Encrypted Bucket Snapshots</category>
+      <category>Concordium Agent Wallet</category>
+      <category>x402</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v8.1.0: Live Agent Process Flow Canvas &amp; Exception-First Command</title>
       <link>https://agent-os-protocol.com/news/v8.1.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.1.0.html</guid>

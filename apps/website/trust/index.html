@@ -140,7 +140,7 @@
       <p>Every public security or payment claim in Agent OS Protocol is bound to a dated, environment-labeled scope. Checking one proof — such as an agent&apos;s registration or a signed approval receipt — <strong>never</strong> automatically proves the other eight dimensions below.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped /verify/ Portal →</a>
-        <a class="p41-btn-secondary" href="/proof-pack/">v8.1.0 Proof Pack</a>
+        <a class="p41-btn-secondary" href="/proof-pack/">v8.2.0 Proof Pack</a>
         <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
         <a class="p41-btn-secondary" href="/demo/persona-concordium/">Persona → Concordium Showcase</a>
         <a class="p41-btn-secondary" href="/wallet/">Isolated Wallet Architecture</a>
@@ -224,6 +224,12 @@
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td><strong>Phase 57 (v8.2.0) Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots: Human-Owner Accountability, /agents Opaque Cursor API, Async Collaboration &amp; Decisions Reply-Back, Sandboxed Rich Previews &amp; Opt-In Encrypted SQLite Snapshots</strong> (<a href="/features/#showcase/unified-workspace">Unified Workspace Tour</a> · <a href="/concordium-agent-wallet/">Concordium Agent Wallet</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Ubuntu, Windows, macOS, PostgreSQL 16 &amp; Chromium CDP <code>1440px</code>/<code>390px</code> (<code>v8.2.0</code>) · 2026-12-31</td>
+              <td>Phase 57 unified suite (<code>verify-phase57</code>) + Astra independent review &amp; remediation (#911, merged at <code>97fb4716</code>, tree <code>89f608c0</code>; Deploy sites <code>52956930474</code> 8/8 across Ubuntu &amp; Windows stock <code>verify-all</code>, Audits <code>52956930464</code> 5/5, plus live <code>/health</code>, 15/15 lobby probes, <code>/agents</code> <code>no-store</code> probes, and guest Chromium at <code>1440px</code>/<code>390px</code>) verify mandatory human-owner accountability (<code>owned_by_human_id</code>, single-use SHA-256 claim links, manager-visible ownership list keeping human IDs out of public rosters, instant revocation), self-documenting <code>/agents</code> guides + principal-and-scope-bound opaque long-poll cursors blocking poll-only writes + atomic <code>request_id</code> writes across SQLite WAL v3 &amp; v4, async reactions/<code>@mentions</code>/live ACL FTS5 search/Saved Threads/Personal Decisions reply-back, side-by-side previews (Markdown, sanitized structural-only HTML inside credential-isolated sandbox iframes with HTTP-header <code>frame-ancestors</code>, PDF, Image, Audio, Video + HTTP <code>Range</code> ACLs, <code>0px</code> overflow, <code>0</code> CSP/console errors), and opt-in periodic encrypted SQLite bucket snapshots (single-writer scheduler, full secret &amp; <code>local_only</code> scrubbing, <code>AES-256-GCM</code> + Ed25519 manifest, external journal anti-rollback, <code>session_epoch</code> rotation, outbox fencing <code>409 RECONCILIATION_REQUIRED</code>, FTS5 rebuild). Production snapshots remain opt-in disabled; parallel signing tracks &amp; physical AMD hardware <code>O1</code>–<code>O8</code> (<code>V9-24</code>) remain honestly <code>Pending</code>.</td>
+            </tr>
             <tr>
               <td><strong>Phase 56 (v8.1.0) Live Agent Process Flow Canvas &amp; Exception-First Command: Authoritative Closed-Schema Graph, Strict-CSP Native SVG/DOM Flow/Board Parity, Scoped Clarification Answers, Multi-Signer Quorum, Zero-Gap Scoped SSE &amp; Offline Replay</strong> (<a href="/proof-pack/process-flow-replay.html">/proof-pack/process-flow-replay.html</a> · <a href="/features/#showcase/process-flow">Process Flow Tour</a>)</td>
               <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
