@@ -997,6 +997,21 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
       json({ ok: false, code: auth.code, error: auth.error }, auth.status);
       return true;
     }
+    const reconState = store.getRestoreReconciliationState(lobbyId);
+    if (reconState?.reconciliation_required) {
+      json(
+        {
+          ok: false,
+          code: 'RECONCILIATION_REQUIRED',
+          error: 'Lobby restored from periodic bucket snapshot; reconcile restored state before posting or retrying writes.',
+          execution_epoch: reconState.execution_epoch,
+          unresolved_count: reconState.unresolved_items.filter((i) => !i.resolvedAt).length,
+          dbRestoreDoesNotReverseExternalActions: true,
+        },
+        409,
+      );
+      return true;
+    }
     const body = await readBody(req);
     const requestId = typeof body.request_id === 'string' ? body.request_id.trim() : '';
     if (!requestId || requestId.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(requestId)) {
@@ -1376,6 +1391,20 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
       json({ ok: false, code: 'METHOD_NOT_ALLOWED', error: 'GET or POST supported.' }, 405);
       return true;
     }
+    const reconState = store.getRestoreReconciliationState(lobbyId);
+    if (reconState?.reconciliation_required) {
+      json(
+        {
+          ok: false,
+          code: 'RECONCILIATION_REQUIRED',
+          error: 'Lobby restored from periodic bucket snapshot; reconcile restored authority before minting new agent tokens.',
+          execution_epoch: reconState.execution_epoch,
+          dbRestoreDoesNotReverseExternalActions: true,
+        },
+        409,
+      );
+      return true;
+    }
     if (!actor.identity) {
       json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required.' }, 401);
       return true;
@@ -1564,6 +1593,20 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
     }
     if (req.method !== 'POST') {
       json({ ok: false, code: 'METHOD_NOT_ALLOWED', error: 'GET or POST supported.' }, 405);
+      return true;
+    }
+    const reconState = store.getRestoreReconciliationState(lobbyId);
+    if (reconState?.reconciliation_required) {
+      json(
+        {
+          ok: false,
+          code: 'RECONCILIATION_REQUIRED',
+          error: 'Lobby restored from periodic bucket snapshot; reconcile restored authority before minting new agent tokens.',
+          execution_epoch: reconState.execution_epoch,
+          dbRestoreDoesNotReverseExternalActions: true,
+        },
+        409,
+      );
       return true;
     }
     if (!ownership || ownership.ownership_status !== 'verified' || !ownership.owned_by_human_id) {

@@ -438,6 +438,8 @@ export interface LobbyStore {
   getThreadAttachment(lobbyId: string, threadId: string, attachmentId: string): Promise<ThreadAttachmentRecord | undefined>;
   listThreadAttachments(lobbyId: string, threadId: string): Promise<ThreadAttachmentRecord[]>;
   rebuildMessageSearchIndex(): number;
+  getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null;
+  setRestoreReconciliationState(lobbyId: string, state: import('./bucket-snapshot.js').RestoreReconciliationState): void;
 }
 
 interface LobbyBucket {
@@ -526,6 +528,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected threadSavedPins = new Map<string, ThreadSavedPinRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
   protected threadNotificationPrefs = new Map<string, ThreadNotificationPrefRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
   protected threadAttachments = new Map<string, ThreadAttachmentRecord>(); // attachment_id -> record
+  protected restoreReconciliationStates = new Map<string, import('./bucket-snapshot.js').RestoreReconciliationState>(); // lobby_id -> state
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -2826,5 +2829,15 @@ export class InMemoryLobbyStore implements LobbyStore {
     let total = 0;
     for (const bucket of this.lobbies.values()) total += bucket.messages.length;
     return total;
+  }
+
+  getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null {
+    const cur = this.restoreReconciliationStates.get(lobbyId);
+    return cur ? structuredClone(cur) : null;
+  }
+
+  setRestoreReconciliationState(lobbyId: string, state: import('./bucket-snapshot.js').RestoreReconciliationState): void {
+    this.restoreReconciliationStates.set(lobbyId, structuredClone(state));
+    this.saveSync(true);
   }
 }

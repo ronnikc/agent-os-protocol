@@ -782,6 +782,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     this.threadSavedPins.clear();
     this.threadNotificationPrefs.clear();
     this.threadAttachments.clear();
+    this.restoreReconciliationStates.clear();
+    const reconRows = this.db.prepare("SELECT key, json FROM kv_snapshots WHERE key LIKE 'restore_reconciliation:%'").all();
+    for (const row of reconRows) {
+      try {
+        const lid = String(row.key).slice('restore_reconciliation:'.length);
+        const st = JSON.parse(String(row.json));
+        if (lid && st && typeof st === 'object') this.restoreReconciliationStates.set(lid, st);
+      } catch {
+        // ignore malformed reconciliation row
+      }
+    }
     const ownRows = this.db.prepare('SELECT payload FROM agent_human_ownership ORDER BY lobby_id ASC, agent_id ASC').all();
     for (const row of ownRows) {
       try {
@@ -991,6 +1002,8 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.db.prepare('DELETE FROM thread_saved_pins WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM thread_notification_prefs WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM thread_attachments WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM kv_snapshots WHERE key = ?').run(`restore_reconciliation:${lobbyId}`);
+      this.restoreReconciliationStates.delete(lobbyId);
       if (this.ftsAvailable) {
         try { this.db.prepare('DELETE FROM messages_fts WHERE lobby_id = ?').run(lobbyId); } catch { /* ignore */ }
       }
@@ -2814,6 +2827,37 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       }
     }
     return rows.length;
+  }
+
+  override getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null {
+    if (!this.closed) {
+      const row = this.db
+        .prepare('SELECT json FROM kv_snapshots WHERE key = ?')
+        .get(`restore_reconciliation:${lobbyId}`);
+      if (row && typeof row.json === 'string') {
+        try {
+          const parsed = JSON.parse(row.json);
+          this.restoreReconciliationStates.set(lobbyId, parsed);
+          return structuredClone(parsed);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return super.getRestoreReconciliationState(lobbyId);
+  }
+
+  override setRestoreReconciliationState(
+    lobbyId: string,
+    state: import('./bucket-snapshot.js').RestoreReconciliationState,
+  ): void {
+    const clone = structuredClone(state);
+    this.restoreReconciliationStates.set(lobbyId, clone);
+    if (!this.closed) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+        .run(`restore_reconciliation:${lobbyId}`, JSON.stringify(clone), new Date().toISOString());
+    }
   }
 
   override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {

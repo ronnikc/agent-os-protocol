@@ -10631,6 +10631,96 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Phase 57 / Sprint 57.0.3 (`V9-13`, §7.2) — Opt-In Periodic Bucket Snapshot Status & Post-Restore Reconciliation
+    const snapshotRouteMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/snapshots\/(status|reconcile)$/);
+    if (snapshotRouteMatch) {
+      const lobbyId = decodeURIComponent(snapshotRouteMatch[1]!);
+      const sub = snapshotRouteMatch[2]!;
+      res.setHeader('Cache-Control', 'private, no-store');
+      const lobby = scopedLobby ?? (await store.getLobby(lobbyId));
+      if (!lobby) return json({ ok: false, code: 'LOBBY_NOT_FOUND', error: 'Lobby not found.' }, 404);
+      const actor = await resolveLiveLobbyActor(
+        {
+          store,
+          scopedLobby: lobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+        },
+        lobby,
+      );
+      if (!actor.identity) return json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required.' }, 401);
+      if (actor.role === 'revoked' || actor.role === 'invited' || actor.role === 'expired' || (!actor.isMember && !actor.isManager)) {
+        return json({ ok: false, code: 'ACCESS_REVOKED', error: 'Active lobby membership required.' }, 403);
+      }
+      if (sub === 'status' && req.method === 'GET') {
+        const recon = store.getRestoreReconciliationState(lobbyId);
+        const optInEnabled = process.env.AGENT_OS_BUCKET_SNAPSHOT_OPT_IN === '1';
+        const periodicRpoSeconds = Number.parseInt(process.env.AGENT_OS_BUCKET_SNAPSHOT_RPO_SECONDS || '300', 10) || 300;
+        return json(
+          {
+            ok: true,
+            lobby_id: lobbyId,
+            opt_in_enabled: optInEnabled,
+            periodic_rpo_seconds: recon?.last_verified_recovery_point?.periodic_rpo_seconds ?? periodicRpoSeconds,
+            reconciliation_required: Boolean(recon?.reconciliation_required),
+            execution_epoch: recon?.execution_epoch ?? 1,
+            restored_generation: recon?.restored_generation ?? null,
+            last_verified_recovery_point: recon?.last_verified_recovery_point ?? null,
+            unresolved_items: recon?.unresolved_items ?? [],
+            dbRestoreDoesNotReverseExternalActions: true,
+          },
+          200,
+        );
+      }
+      if (sub === 'reconcile' && req.method === 'POST') {
+        if (!actor.isManager) {
+          return json({ ok: false, code: 'ROLE_FORBIDDEN', error: 'Only an active lobby manager may reconcile restored snapshot state.' }, 403);
+        }
+        const recon = store.getRestoreReconciliationState(lobbyId);
+        if (!recon) {
+          return json({ ok: true, lobby_id: lobbyId, reconciliation_required: false, unresolved_items: [], dbRestoreDoesNotReverseExternalActions: true }, 200);
+        }
+        const body = await readBody(req);
+        const resolution = typeof body.resolution === 'string' && body.resolution.trim() ? body.resolution.trim().slice(0, 500) : '';
+        if (!resolution) {
+          return json({ ok: false, code: 'RESOLUTION_REQUIRED', error: 'Explicit non-empty resolution note is required.' }, 400);
+        }
+        const targetIds = Array.isArray(body.item_ids)
+          ? new Set(body.item_ids.map((x: unknown) => String(x ?? '').trim()).filter(Boolean))
+          : null;
+        const resolvedAt = new Date(options.agentCursorNowMs?.() ?? Date.now()).toISOString();
+        const nextItems = recon.unresolved_items.map((item) => {
+          if (item.resolvedAt) return item;
+          if (!targetIds || targetIds.has(item.id)) {
+            return { ...item, resolvedAt, resolvedBy: actor.identity!, resolution };
+          }
+          return item;
+        });
+        const remaining = nextItems.filter((item) => !item.resolvedAt).length;
+        const updated = {
+          ...recon,
+          reconciliation_required: remaining > 0,
+          unresolved_items: nextItems,
+        };
+        store.setRestoreReconciliationState(lobbyId, updated);
+        return json(
+          {
+            ok: true,
+            lobby_id: lobbyId,
+            reconciliation_required: updated.reconciliation_required,
+            remaining_unresolved: remaining,
+            execution_epoch: updated.execution_epoch,
+            unresolved_items: updated.unresolved_items,
+            dbRestoreDoesNotReverseExternalActions: true,
+          },
+          200,
+        );
+      }
+      return json({ ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Unsupported method on snapshot route.' }, 405);
+    }
+
     // Phase 43 / Sprint 43.0.1 — Unified Threads, Per-Thread Boss, Bounded Export & Canonical Team Presets
     if (
       await handleThreadRoutes({

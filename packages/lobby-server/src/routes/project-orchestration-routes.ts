@@ -261,6 +261,20 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
   if (section === 'dispatch' && !itemId && req.method === 'POST') {
     const scope = await resolveAndAuthorizeProjectScope(scopeCtx, { lobbyId, projectId, action: 'write' });
     if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const reconState = store.getRestoreReconciliationState(lobbyId);
+    if (reconState?.reconciliation_required) {
+      json(
+        {
+          error: 'Lobby restored from periodic bucket snapshot; reconcile unresolved external effects and restored authority before dispatching work.',
+          code: 'RECONCILIATION_REQUIRED',
+          execution_epoch: reconState.execution_epoch,
+          unresolved_count: reconState.unresolved_items.filter((i) => !i.resolvedAt).length,
+          dbRestoreDoesNotReverseExternalActions: true,
+        },
+        409,
+      );
+      return true;
+    }
     const body = await readBody(req);
     try {
       const res = await dispatchProjectWorkUnit(store, scope.project, {
