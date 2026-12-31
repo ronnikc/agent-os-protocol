@@ -130,6 +130,12 @@ import {
 import { ProjectForgeController } from '@agent-os/forge';
 import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
+import {
+  handleHostedProcessFlowRoutes,
+  HostedProcessFlowStreamHub,
+  type HostedCoordinatorObservation,
+  type HostedScopedProviderQuota,
+} from './routes/process-flow-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
@@ -146,6 +152,7 @@ import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraft
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
+  projectWorkForActor,
   resolveAndAuthorizeProjectScope,
   resolveLiveLobbyActor,
 } from './routes/project-scope.js';
@@ -850,6 +857,24 @@ export interface LobbyServerOptions {
   /** Optional Phase 48 Sprint 48.0.1 injected fetch & API base for rate-limited public PR check tests. */
   eventHistoryFetch?: typeof fetch;
   eventHistoryGithubApiBaseUrl?: string;
+  /** Optional Phase 56 Sprint 56.0.1 Process Flow clock, stream, coordinator, and scoped quota hooks. */
+  processFlowNowMs?: () => number;
+  processFlowStaleThresholdMs?: number;
+  getProcessFlowStreamState?: (lobbyId: string) => {
+    freshness?: 'live' | 'stale' | 'offline' | 'replay';
+    disconnected?: boolean;
+    observedAt?: string | null;
+    staleThresholdMs?: number;
+  };
+  getProcessFlowCoordinatorObservation?: (
+    lobbyId: string,
+    project: import('@agent-os-protocol/protocol-core').ProjectRecord,
+  ) => Promise<HostedCoordinatorObservation | null> | HostedCoordinatorObservation | null;
+  getProcessFlowProviderQuotas?: (
+    lobbyId: string,
+    actor: import('./routes/project-scope.js').ProjectScopeActor,
+    visibleProjectIds: ReadonlySet<string>,
+  ) => Promise<HostedScopedProviderQuota[]> | HostedScopedProviderQuota[];
 }
 
 export interface RunningLobbyServer {
@@ -858,6 +883,7 @@ export interface RunningLobbyServer {
   httpServer: Server;
   moderationStore: PublisherModerationStore;
   alertsStore: PublicationAlertsStore;
+  processFlowStreamHub: HostedProcessFlowStreamHub;
   close(): Promise<void>;
 }
 
@@ -887,6 +913,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
+  const processFlowStreamHub = new HostedProcessFlowStreamHub();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -2190,6 +2217,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
+  const projectRequiresQuorum = (lobbyId: string, request: import('@agent-os-protocol/protocol-core').LobbyRequest) =>
+    evaluateQuorumRequirement(orgRbac.getQuorumPolicy(lobbyId), {
+      ...request,
+      context: { ...request.context, amount_usd: request.context?.amount_usd ?? request.context?.estimated_cost_usd },
+    }).required;
   const watercoolerBus = options.watercoolerBus ?? createWatercoolerBusFromEnv();
   // Watercooler membership is ALWAYS the lobby member table (active, unexpired, role, room ACL).
   watercoolerBus.setAclResolver(createLobbyWatercoolerAclResolver(store));
@@ -10366,6 +10398,35 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       },
     };
 
+    // Phase 56 / Sprint 56.0.1 — Hosted Process Flow Graph Read & Personal `Mark seen` Routes
+    if (path.includes('/process-flow')) {
+      if (
+        await handleHostedProcessFlowRoutes({
+          path,
+          url,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          nowMs: options.processFlowNowMs,
+          staleThresholdMs: options.processFlowStaleThresholdMs,
+          getStreamState: options.getProcessFlowStreamState,
+          getCoordinatorObservation: options.getProcessFlowCoordinatorObservation,
+          getProviderQuotas: options.getProcessFlowProviderQuotas,
+          requiresQuorum: (r) => projectRequiresQuorum(scopedLobby!.lobby_id, r),
+          streamHub: processFlowStreamHub,
+        })
+      ) {
+        return;
+      }
+    }
+
     // Phase 47 / Sprint 47.0.0 WP-B — Project Boss Orchestration, Durable Outbox, DAG & Scoped Requests
     if (
       await handleProjectOrchestrationRoutes({
@@ -10404,6 +10465,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               .filter(Boolean),
           ),
         dispatchHooks: projectDispatchHooks,
+        requiresQuorum: (r) => projectRequiresQuorum(scopedLobby!.lobby_id, r),
+        processFlowStreamHub,
+        processFlowNowMs: options.processFlowNowMs,
       })
     ) {
       return;
@@ -10439,6 +10503,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           for (const pr of projectRooms) {
             await watercoolerBus.reevaluate(lobbyId, pr.room_id);
           }
+          await processFlowStreamHub.notify(lobbyId, 'access_changed', {
+            projectId,
+            revokedPrincipalId: principalId,
+            nowMs: options.processFlowNowMs?.(),
+          });
         },
         onProjectArchived: async (lobbyId, projectId) => {
           projectContextIndex.invalidateProjectCache(lobbyId, projectId);
@@ -10451,6 +10520,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           for (const pr of projectRooms) {
             await watercoolerBus.reevaluate(lobbyId, pr.room_id);
           }
+          await processFlowStreamHub.notify(lobbyId, 'project_updated', {
+            projectId,
+            nowMs: options.processFlowNowMs?.(),
+          });
         },
         onProjectThreadAttached: async (lobbyId, projectId, threadId) => {
           const proj = await store.getProject(lobbyId, projectId);
@@ -11030,6 +11103,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         for (const p of lobbyProjects) {
           projectContextIndex.evictPrincipal(lobbyId, p.project_id, updated.identity_ref);
         }
+        await processFlowStreamHub.notify(lobbyId, 'access_changed', {
+          revokedPrincipalId: updated.identity_ref,
+          nowMs: options.processFlowNowMs?.(),
+        });
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
@@ -12599,6 +12676,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             requestId,
             actorKind: 'human',
             actorId: identity,
+            requiresQuorum: (r) => projectRequiresQuorum(lobbyId, r),
+            recheckAccess: async () => {
+              const live = await resolveAndAuthorizeProjectScope(
+                { store, scopedLobby: await store.getLobby(lobbyId), isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+                { lobbyId, projectId: decideScope.project.project_id, requestId, action: 'manage' },
+              );
+              if (!live.ok || live.actor.identity !== identity ||
+                  !(await projectWorkForActor(store, live)).requests.some((r) => r.request_id === requestId)) {
+                throw new ProjectOrchestrationError('PROJECT_ACCESS_DENIED', 'Project request access changed.', 403);
+              }
+            },
+            voiceSigned: body.voice === true || body.via_voice === true,
             decision: body.decision,
             notes: typeof body.notes === 'string' ? body.notes : undefined,
             bulkApproveAll: body.approve_all === true || body.bulk === true,
@@ -12611,6 +12700,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               },
             },
           });
+          await processFlowStreamHub.notify(lobbyId, 'request_triaged', { projectId: existingRequest.project_id, requestId });
           await broadcastRequestUpdateAuthorized(lobbyId, { type: 'lobby-request-decided', request: triaged.request });
           return json({ ok: true, request: triaged.request, resumed_operation_id: triaged.resumedOperationId });
         } catch (err) {
@@ -13374,6 +13464,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     httpServer,
     moderationStore,
     alertsStore,
+    processFlowStreamHub,
     close: () =>
       new Promise<void>((resolve, reject) => {
         clearInterval(sweeper);
@@ -13381,15 +13472,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         clearInterval(hostedRecovery);
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
+        processFlowStreamHub.closeAll();
         shuttingDown = true;
         for (const s of sockets.values()) s.terminate();
-        wss.close(() => httpServer.close(async () => {
-          try {
-            await alertsStore.stopBackgroundLoops();
-            if (store instanceof SqliteLobbyStore) store.close();
-            else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
-            if (ownsOrderEngine) orderEngine.close();
-            hostedTreasuryWorker.close();
+        wss.close(() => {
+          httpServer.close(async () => {
+            try {
+              await alertsStore.stopBackgroundLoops();
+              if (store instanceof SqliteLobbyStore) store.close();
+              else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
+              if (ownsOrderEngine) orderEngine.close();
+              hostedTreasuryWorker.close();
             if (x402ServiceMarketplace.getPublisherModerationPolicy() === moderationStore) {
               x402ServiceMarketplace.setPublisherModerationPolicy(prevX402ModerationPolicy);
               x402ServiceMarketplace.setPromotionValidator(priorPromotionValidator);
@@ -13424,7 +13517,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           } catch (error) {
             reject(error);
           }
-        }));
+          });
+          httpServer.closeIdleConnections?.();
+        });
       }),
   };
 }

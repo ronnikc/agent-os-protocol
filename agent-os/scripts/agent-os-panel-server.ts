@@ -151,6 +151,7 @@ import {
   DesktopProjectStore,
   DesktopSecretVault,
   EventHistoryStore,
+  ProcessFlowSeenStore,
   ProjectContextSearchIndex,
   ExecutionGovernancePipeline,
   ExecutionPolicyStore,
@@ -177,6 +178,7 @@ import {
   exportWorkspaceBundle,
   generateJogCiWorkflow,
   generateSessionToken,
+  getDefaultOsUserDataDir,
   importWorkspaceBundle,
   isAllowedLoopbackOrigin,
   isBlockedWorkspacePath,
@@ -398,6 +400,14 @@ const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
 const desktopProjectStore = new DesktopProjectStore({ stateFile: join(USER_DATA_DIR, 'workbench', 'desktop-projects.json') });
 const desktopEventHistoryStore = new EventHistoryStore(join(USER_DATA_DIR, 'workbench', 'event-history.json'));
+const processFlowSeenBaseDir =
+  DESKTOP_MODE || Boolean(process.env.AGENT_OS_USER_DATA_DIR?.trim())
+    ? USER_DATA_DIR
+    : getDefaultOsUserDataDir();
+const desktopProcessFlowSeenStore = new ProcessFlowSeenStore({
+  stateFile: join(processFlowSeenBaseDir, 'workbench', 'process-flow-seen.json'),
+  forbiddenCheckoutDirs: [REPO_ROOT],
+});
 const desktopProjectContextIndex = new ProjectContextSearchIndex();
 for (const existingItem of desktopProjectStore.listAllContextItems()) {
   desktopProjectContextIndex.indexItem(existingItem);
@@ -4006,6 +4016,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       publisher: workbenchPublisher,
       projectStore: desktopProjectStore,
       eventHistoryStore: desktopEventHistoryStore,
+      processFlowSeenStore: desktopProcessFlowSeenStore,
       getDecisionSpendAndQuotas: () => readOptionalTelemetry(USER_DATA_DIR),
       projectDraftRuntime: { stateDir: join(USER_DATA_DIR, 'desktop-workspaces'), execution: desktopRuntime },
       projectContextIndex: desktopProjectContextIndex,

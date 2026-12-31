@@ -588,8 +588,27 @@ export function openNewProjectDialog(root, m, request, onSuccess, onAccessChange
   dialog.showModal();
 }
 
-// Read the exact, authorized child artifact before allowing a manager decision.
-// Text is inert even when the model response contains markup.
+// Both the board and Flow resolve only a scoped thread message matching the assignment and its output digest.
+export async function readHostedDraft(m, request, current, threadId, messageId, assigneeId, outputDigest) {
+  const signal = AbortSignal.timeout(15000);
+  const url = m.base + 'threads/' + encodeURIComponent(threadId) + '/messages?limit=100';
+  let before = null;
+  let draft;
+  do {
+    const page = await request(url + (before == null ? '' : '&before_seq=' + before), m.session, signal);
+    if (!current()) return;
+    draft = page?.messages?.find(msg => msg.message_id === messageId && msg.from_agent_id === assigneeId);
+    const next = page?.next_before_seq;
+    if (!Number.isSafeInteger(next) || next <= 0 || (before !== null && next >= before)) break;
+    before = next;
+  } while (!draft && !signal.aborted);
+  if (typeof draft?.content !== 'string') throw Error('Draft unavailable. Refresh tasks.');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(draft.content)));
+  const digest = Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
+  if (digest !== outputDigest) throw Error('Draft changed. Refresh tasks before reviewing.');
+  return current() ? draft : null;
+}
+
 export async function handleHostedDraftAction(root, m, op, action, request, current, done, fail) {
   const base = m.base + 'projects/' + encodeURIComponent(m.activeProjectId) + '/outbox/' + encodeURIComponent(op.operation_id);
   const send = async (suffix, body, success) => {
@@ -667,23 +686,11 @@ export async function handleHostedDraftAction(root, m, op, action, request, curr
     return;
   }
   if (action !== 'project-review-draft') return;
-  const signal = AbortSignal.timeout(15000);
-  const url = m.base + 'threads/' + encodeURIComponent(op.child_thread_id) + '/messages?limit=100';
   const messageId = 'draft_' + op.attempt_id;
-  let before = null;
-  let draft;
-  do {
-    const page = await request(url + (before == null ? '' : '&before_seq=' + before), m.session, signal);
-    if (!current()) return;
-    draft = page?.messages?.find(msg => msg.message_id === messageId && msg.from_agent_id === op.assignee_agent_id);
-    const next = page?.next_before_seq;
-    if (!Number.isSafeInteger(next) || next <= 0 || (before !== null && next >= before)) break;
-    before = next;
-  } while (!draft && !signal.aborted);
-  if (typeof draft?.content !== 'string' || op.evidence?.artifact_refs?.[0] !== messageId) throw Error('Draft unavailable. Refresh tasks.');
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(draft.content)));
-  const digest = Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
-  if (digest !== op.evidence.output_digest) throw Error('Draft changed. Refresh tasks before reviewing.');
+  if (op.evidence?.artifact_refs?.[0] !== messageId) throw Error('Draft unavailable. Refresh tasks.');
+  const digest = op.evidence.output_digest;
+  const draft = await readHostedDraft(m, request, current, op.child_thread_id, messageId, op.assignee_agent_id, digest);
+  if (!draft) return;
   if (!current() || root.querySelector('dialog[data-project-dialog][open]')) return;
   // A dialog's close event is queued. A second review may open before it fires.
   root.querySelector('dialog[data-project-dialog="review"]:not([open])')?.remove();

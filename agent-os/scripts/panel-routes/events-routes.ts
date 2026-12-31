@@ -36,7 +36,8 @@ export type PanelLiveEventType =
   | 'background_run_updated'
   | 'eval_replay_completed'
   | 'policy_evaluated'
-  | 'forge_updated';
+  | 'forge_updated'
+  | 'process_flow_updated';
 
 export interface PanelLiveEvent {
   id: string;

@@ -13,6 +13,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  PROJECT_HARD_MAX_CHILD_DEPTH,
   VALID_DELIVERABLE_KINDS,
   VALID_OUTBOX_CONTROL_ACTIONS,
   VALID_OUTBOX_REPORT_STATUSES,
@@ -23,6 +24,7 @@ import {
   computeProjectApprovalTermsDigest,
   canAdvanceProjectDependency,
   evaluateProjectCompletionReadiness,
+  isClarificationCategory,
   isHumanOnlyProjectCategory,
   normalizeLobbyThread,
   buildProjectDispatchContext,
@@ -414,6 +416,66 @@ async function dispatchProjectWorkUnitLocked(
     blockedReason = atWorktreeCap ? 'max_concurrent_worktrees_reached' : 'max_active_workers_reached';
   }
 
+  // Resolve optional nested parent work unit / child thread (explicitly distinct from `depends_on`).
+  let resolvedParentThreadId = project.root_thread_id;
+  let resolvedThreadDepth = 1;
+  let resolvedParentWorkUnitId: string | null = null;
+  const requestedParentUnit = typeof node.parent_work_unit_id === 'string' && node.parent_work_unit_id.trim()
+    ? node.parent_work_unit_id.trim()
+    : null;
+  const requestedParentThread = typeof node.parent_thread_id === 'string' && node.parent_thread_id.trim()
+    ? node.parent_thread_id.trim()
+    : null;
+  if (requestedParentUnit || requestedParentThread) {
+    const siblingsForParent = await store.listProjectOutbox(project.lobby_id, project.project_id);
+    let parentOp: ProjectOutboxRecord | undefined;
+    if (requestedParentUnit) {
+      parentOp = siblingsForParent.find((o) => o.work_unit_id === requestedParentUnit);
+      if (!parentOp) {
+        throw new ProjectOrchestrationError(
+          'PARENT_WORK_UNIT_NOT_FOUND',
+          `Parent work unit "${requestedParentUnit}" not found in project "${project.project_id}".`,
+          400,
+        );
+      }
+      resolvedParentWorkUnitId = parentOp.work_unit_id;
+      resolvedParentThreadId = parentOp.child_thread_id;
+    }
+    if (requestedParentThread) {
+      if (parentOp && parentOp.child_thread_id !== requestedParentThread) {
+        throw new ProjectOrchestrationError(
+          'PARENT_SCOPE_MISMATCH',
+          `parent_thread_id "${requestedParentThread}" does not match parent work unit "${requestedParentUnit}".`,
+          400,
+        );
+      }
+      resolvedParentThreadId = requestedParentThread;
+    }
+    if (resolvedParentThreadId !== project.root_thread_id) {
+      const parentRoom = await store.getRoom(project.lobby_id, resolvedParentThreadId);
+      if (!parentRoom || parentRoom.project_id !== project.project_id) {
+        throw new ProjectOrchestrationError(
+          'PARENT_THREAD_NOT_FOUND',
+          `Parent thread "${resolvedParentThreadId}" does not belong to project "${project.project_id}".`,
+          400,
+        );
+      }
+      const parentNormalized = normalizeLobbyThread(parentRoom);
+      const nextDepth = (parentNormalized.thread_depth ?? 1) + 1;
+      if (nextDepth > PROJECT_HARD_MAX_CHILD_DEPTH) {
+        throw new ProjectOrchestrationError(
+          'PROJECT_THREAD_DEPTH_EXCEEDED',
+          `Nested work unit depth ${nextDepth} exceeds maximum depth ${PROJECT_HARD_MAX_CHILD_DEPTH}.`,
+          400,
+        );
+      }
+      resolvedThreadDepth = nextDepth;
+      if (!resolvedParentWorkUnitId && parentNormalized.linked_work_unit_id) {
+        resolvedParentWorkUnitId = parentNormalized.linked_work_unit_id;
+      }
+    }
+  }
+
   // Step 1: Persist durable outbox record BEFORE spawning worktrees/runtimes!
   const snapshot = await resolveDispatchContext(store, project, node);
   const outboxDraft: ProjectOutboxRecord = {
@@ -424,6 +486,7 @@ async function dispatchProjectWorkUnitLocked(
     task_id: taskId,
     task_input_digest: draftInputDigest(node.title.slice(0, 200), node.description),
     work_unit_id: node.work_unit_id,
+    ...(resolvedParentWorkUnitId ? { parent_work_unit_id: resolvedParentWorkUnitId } : {}),
     child_thread_id: childThreadId,
     attempt_id: attemptId,
     assignment_revision: 1,
@@ -499,9 +562,9 @@ async function dispatchProjectWorkUnitLocked(
       updated_at: now,
       created_by: input.actorId,
       project_id: project.project_id,
-      parent_thread_id: project.root_thread_id,
+      parent_thread_id: resolvedParentThreadId,
       thread_role: 'project_child',
-      thread_depth: 1,
+      thread_depth: resolvedThreadDepth,
       linked_task_id: taskId,
       linked_work_unit_id: node.work_unit_id,
       context_revision: snapshot.context_revision,
@@ -1487,6 +1550,12 @@ async function triageScopedProjectRequestLocked(
     decision: 'approved' | 'rejected' | 'deferred';
     notes?: string;
     bulkApproveAll?: boolean;
+    voiceSigned?: boolean;
+    expectedThreadId?: string;
+    expectedRevisionDigest?: string;
+    resolveLiveRevisionDigest?: () => Promise<string | null>;
+    requiresQuorum?: (request: LobbyRequest) => boolean;
+    recheckAccess?: () => Promise<void>;
     receipt?: DecisionReceipt | null;
     trustedPublicKeysPem?: readonly string[];
     revokedSignerIds?: ReadonlySet<string>;
@@ -1497,6 +1566,13 @@ async function triageScopedProjectRequestLocked(
   request: LobbyRequest;
   resumedOperationId: string | null;
 }> {
+  if (input.voiceSigned) {
+    throw new ProjectOrchestrationError(
+      'VOICE_CANNOT_SIGN',
+      'Voice input cannot sign or approve project requests; explicit verified human confirmation is required.',
+      403,
+    );
+  }
   if (input.bulkApproveAll) {
     throw new ProjectOrchestrationError(
       'BULK_APPROVAL_FORBIDDEN',
@@ -1513,12 +1589,46 @@ async function triageScopedProjectRequestLocked(
   if (input.actorKind === 'boss' && !project.boss_agent_id) {
     throw new ProjectOrchestrationError('NO_PROJECT_BOSS', 'Project has no appointed Boss to triage coordination requests.', 403);
   }
+  await input.recheckAccess?.();
   const reqItem = await store.getLobbyRequest(project.lobby_id, input.requestId);
   if (!reqItem || reqItem.project_id !== project.project_id) {
     throw new ProjectOrchestrationError('SCOPE_TUPLE_MISMATCH', `Request "${input.requestId}" does not belong to project "${project.project_id}".`, 404);
   }
   if (reqItem.status !== 'pending' && reqItem.status !== 'deferred' && reqItem.status !== 'quorum_pending') {
     throw new ProjectOrchestrationError('REQUEST_ALREADY_DECIDED', `Request "${input.requestId}" is already ${reqItem.status}.`, 409);
+  }
+  const boundThreadId =
+    reqItem.child_thread_id ||
+    (typeof reqItem.context?.room_id === 'string' && reqItem.context.room_id.trim()
+      ? reqItem.context.room_id.trim()
+      : project.root_thread_id);
+  if (input.expectedThreadId && input.expectedThreadId.trim() !== boundThreadId) {
+    throw new ProjectOrchestrationError(
+      'SCOPE_TUPLE_MISMATCH',
+      `Request "${reqItem.request_id}" does not match thread "${input.expectedThreadId}".`,
+      409,
+    );
+  }
+  if (
+    input.expectedRevisionDigest !== undefined &&
+    (!input.expectedRevisionDigest.trim() || input.expectedRevisionDigest.trim() !== await input.resolveLiveRevisionDigest?.())
+  ) {
+    throw new ProjectOrchestrationError(
+      'REVISION_MISMATCH',
+      'Node revision digest changed before approval; refresh before approving.',
+      409,
+    );
+  }
+  if (input.decision === 'approved' && (reqItem.status === 'quorum_pending' || reqItem.quorum ||
+      input.requiresQuorum?.(reqItem))) {
+    throw new ProjectOrchestrationError('QUORUM_REQUIRED', 'This request requires multiple signers.', 403);
+  }
+  if (input.decision === 'approved' && reqItem.agent_id === input.actorId) {
+    throw new ProjectOrchestrationError(
+      'SELF_REVIEW_FORBIDDEN',
+      'An actor cannot self-approve a request they originated.',
+      403,
+    );
   }
 
   const linkedOpId = typeof reqItem.context?.operation_id === 'string' ? reqItem.context.operation_id : null;
@@ -1528,6 +1638,10 @@ async function triageScopedProjectRequestLocked(
         || op.task_id !== reqItem.context?.task_id || op.assignee_agent_id !== reqItem.agent_id
         || op.child_thread_id !== reqItem.child_thread_id || !op.blocked_reason?.startsWith('awaiting_human_approval:')) {
       throw new ProjectOrchestrationError('REQUEST_OPERATION_STALE', 'Operation no longer awaits this approval.', 409);
+    }
+    if (!isHumanOnlyProjectCategory(reqItem.category) || op.blocked_reason !== `awaiting_human_approval:${reqItem.category}` ||
+        projectApprovalDigest(op) !== reqItem.context?.operation_digest) {
+      throw new ProjectOrchestrationError('REQUEST_OPERATION_STALE', 'Operation terms changed. Request a new approval.', 409);
     }
     const reason = projectActivationBlock(project, op, await store.listProjectOutbox(project.lobby_id, project.project_id));
     if (reason) throw new ProjectOrchestrationError('WORK_UNIT_BLOCKED', reason, 409);
@@ -1555,7 +1669,7 @@ async function triageScopedProjectRequestLocked(
         409,
       );
     }
-    const threadId = reqItem.child_thread_id || String(ctxObj.room_id ?? project.root_thread_id);
+    const threadId = boundThreadId;
     const alreadyConsumed = input.receipt?.payload_digest
       ? await store.hasConsumedProjectReceiptDigest(project.lobby_id, input.receipt.payload_digest)
       : false;
@@ -1570,6 +1684,7 @@ async function triageScopedProjectRequestLocked(
       expectedProjectRevision: project.revision,
       expectedOperationDigest: opDigest,
       expectedAgentId: reqItem.agent_id,
+      expectedDecidedBy: input.actorId,
       expectedDecision: 'approved',
       trustedPublicKeysPem: input.trustedPublicKeysPem ?? [],
       revokedSignerIds: input.revokedSignerIds,
@@ -1651,6 +1766,198 @@ async function triageScopedProjectRequestLocked(
   }
 
   return { request: updatedReq, resumedOperationId };
+}
+
+/**
+ * Phase 56 / Sprint 56.0.3 — Atomically commits a bounded non-authorizing clarification answer
+ * on Hosted Lobby/SQLite with durable `(lobby_id, project_id, request_id, client_request_id)` idempotency.
+ */
+export function answerScopedClarificationRequest(
+  store: LobbyStore,
+  project: ProjectRecord,
+  input: {
+    requestId: string;
+    threadId: string;
+    revisionDigest: string;
+    recheckAccess?: () => Promise<void>;
+    resolveLiveRevisionDigest: (currentProject: ProjectRecord, reqItem: LobbyRequest) => Promise<string | null>;
+    answer: string;
+    clientRequestId: string;
+    actorId: string;
+    nowMs?: number;
+  },
+): Promise<{ requestId: string; replyId: string; answeredAt: string; replayed: boolean }> {
+  return withProjectMutation(store, project, async (current) => {
+    if (current.status === 'archived') {
+      throw new ProjectOrchestrationError('PROJECT_ARCHIVED', `Project "${current.project_id}" is archived.`, 409);
+    }
+    await input.recheckAccess?.();
+    const reqItem = await store.getLobbyRequest(current.lobby_id, input.requestId);
+    if (!reqItem || reqItem.project_id !== current.project_id) {
+      throw new ProjectOrchestrationError(
+        'SCOPE_TUPLE_MISMATCH',
+        `Request "${input.requestId}" does not belong to project "${current.project_id}".`,
+        404,
+      );
+    }
+
+    const threadId = String(input.threadId ?? '').trim();
+    const revisionDigest = String(input.revisionDigest ?? '').trim();
+    const clientRequestId = String(input.clientRequestId ?? '').trim();
+    const answer = String(input.answer ?? '').trim();
+
+    if (!threadId || threadId.length > 160) {
+      throw new ProjectOrchestrationError('INVALID_REQUEST', 'threadId is required.', 400);
+    }
+    if (!revisionDigest || revisionDigest.length > 128) {
+      throw new ProjectOrchestrationError('INVALID_REQUEST', 'revisionDigest is required.', 400);
+    }
+    if (!clientRequestId || clientRequestId.length > 128 || /[\r\n\0]/.test(clientRequestId)) {
+      throw new ProjectOrchestrationError('INVALID_REQUEST', 'clientRequestId must be a non-empty bounded identifier.', 400);
+    }
+    if (!answer || answer.length > 4000) {
+      throw new ProjectOrchestrationError('INVALID_ANSWER', 'Answer must be non-empty and at most 4000 characters.', 400);
+    }
+    try {
+      assertNoSecretMaterial({ answer }, 'clarification_answer');
+    } catch (err) {
+      throw new ProjectOrchestrationError(
+        'SECRET_MATERIAL_FORBIDDEN',
+        err instanceof Error ? err.message : 'Secret material forbidden in clarification answer.',
+        400,
+      );
+    }
+
+    const boundThreadId =
+      reqItem.child_thread_id ||
+      (typeof reqItem.context?.room_id === 'string' && reqItem.context.room_id.trim()
+        ? reqItem.context.room_id.trim()
+        : current.root_thread_id);
+    if (threadId !== boundThreadId) {
+      throw new ProjectOrchestrationError(
+        'SCOPE_TUPLE_MISMATCH',
+        `threadId "${threadId}" does not match request thread "${boundThreadId}".`,
+        409,
+      );
+    }
+
+    const answerHash = createHash('sha256').update(answer, 'utf8').digest('hex');
+    const existing = await store.getProjectClarificationReply(
+      current.lobby_id,
+      current.project_id,
+      reqItem.request_id,
+      clientRequestId,
+    );
+    if (existing) {
+      if (existing.actor_id !== input.actorId) {
+        throw new ProjectOrchestrationError(
+          'CROSS_PRINCIPAL_IDEMPOTENCY_FORBIDDEN',
+          'Cannot reuse another principal clientRequestId.',
+          403,
+        );
+      }
+      if (
+        existing.thread_id === threadId &&
+        existing.revision_digest === revisionDigest &&
+        existing.answer_hash === answerHash
+      ) {
+        return {
+          requestId: existing.request_id,
+          replyId: existing.reply_id,
+          answeredAt: existing.answered_at,
+          replayed: true,
+        };
+      }
+      throw new ProjectOrchestrationError(
+        'IDEMPOTENCY_CONFLICT',
+        'clientRequestId was already used with a different clarification payload.',
+        409,
+      );
+    }
+
+    if (isHumanOnlyProjectCategory(reqItem.category) || !isClarificationCategory(reqItem.category)) {
+      throw new ProjectOrchestrationError(
+        'CLARIFICATION_REQUIRED',
+        `Category "${reqItem.category}" is not a clarification question; permission requests require explicit human triage.`,
+        400,
+      );
+    }
+    if (reqItem.status !== 'pending') {
+      throw new ProjectOrchestrationError(
+        'REQUEST_ALREADY_DECIDED',
+        `Clarification request "${reqItem.request_id}" is already ${reqItem.status}.`,
+        409,
+      );
+    }
+
+    const liveDigest = await input.resolveLiveRevisionDigest(current, reqItem);
+    if (!liveDigest || liveDigest !== revisionDigest) {
+      throw new ProjectOrchestrationError(
+        'REVISION_MISMATCH',
+        'Node revision digest changed; refresh before answering.',
+        409,
+      );
+    }
+
+    const answeredAt = new Date(input.nowMs ?? Date.now()).toISOString();
+    const replyId = `reply_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const operationId =
+      typeof reqItem.context?.operation_id === 'string' && reqItem.context.operation_id.trim()
+        ? reqItem.context.operation_id.trim()
+        : null;
+    const updatedReq: LobbyRequest = {
+      ...reqItem,
+      status: 'answered',
+      reply_id: replyId,
+      answered_by: input.actorId,
+      answered_at: answeredAt,
+      decision_notes: answer,
+      updated_at: answeredAt,
+    };
+    const committed = await store.commitProjectClarificationReplyAtomic(
+      {
+        lobby_id: current.lobby_id,
+        project_id: current.project_id,
+        request_id: reqItem.request_id,
+        client_request_id: clientRequestId,
+        reply_id: replyId,
+        thread_id: boundThreadId,
+        operation_id: operationId,
+        revision_digest: revisionDigest,
+        actor_id: input.actorId,
+        answer,
+        answer_hash: answerHash,
+        answered_at: answeredAt,
+      },
+      updatedReq,
+    );
+    if (committed.replayed) {
+      if (committed.reply.actor_id !== input.actorId) {
+        throw new ProjectOrchestrationError(
+          'CROSS_PRINCIPAL_IDEMPOTENCY_FORBIDDEN',
+          'Cannot reuse another principal clientRequestId.',
+          403,
+        );
+      }
+      if (
+        committed.reply.thread_id !== threadId ||
+        committed.reply.revision_digest !== revisionDigest ||
+        committed.reply.answer_hash !== answerHash
+      ) {
+        throw new ProjectOrchestrationError(
+          'IDEMPOTENCY_CONFLICT',
+          'clientRequestId was already used with a different clarification payload.',
+          409,
+        );
+      }
+    }
+    return {
+      requestId: committed.reply.request_id,
+      replyId: committed.reply.reply_id,
+      answeredAt: committed.reply.answered_at,
+      replayed: committed.replayed,
+    };
+  });
 }
 
 export async function transitionHostedProjectLifecycle(

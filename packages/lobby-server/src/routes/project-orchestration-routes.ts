@@ -60,6 +60,7 @@ function getHostedReviewLessonRegistry(lobbyId: string, projectId: string): Revi
 
 import { ProjectStoreError, type LobbyStore } from '../store.js';
 import {
+  answerScopedClarificationRequest,
   startHostedProjectDraft,
   acceptHostedProjectDraft,
   mayAcceptHostedDraft,
@@ -72,6 +73,11 @@ import {
   triageScopedProjectRequest,
   type ProjectDispatchHooks,
 } from '../hosted/project-orchestrator.js';
+import {
+  resolveHostedRequestLiveRevisionDigest,
+  type HostedProcessFlowStreamHub,
+} from './process-flow-routes.js';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import {
   projectPermissions,
   projectWorkForActor,
@@ -102,6 +108,9 @@ export interface ProjectOrchestrationRouteDeps {
   getTrustedSignerKeys: (lobbyId: string) => Promise<string[]> | string[];
   getRevokedSignerIds?: (lobbyId: string) => ReadonlySet<string>;
   dispatchHooks?: ProjectDispatchHooks;
+  requiresQuorum?: (request: import('@agent-os-protocol/protocol-core').LobbyRequest) => boolean;
+  processFlowStreamHub?: HostedProcessFlowStreamHub;
+  processFlowNowMs?: () => number;
 }
 
 function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void {
@@ -119,7 +128,7 @@ function sendOrchErr(err: unknown, json: (d: unknown, s?: number) => void): void
 export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestrationRouteDeps): Promise<boolean> {
   const { path, req, store, scopedLobby, json, readBody, recordEvent } = deps;
   const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests|plugin-preview|phase50-steward|review-lessons)(?:\/([^/]+)(?:\/(report|control|triage|start|accept|recovery|handoff-preview|consult-preview|approve))?)?$/,
+    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/projects\/([^/]+)\/(board|plan|dispatch|reconcile|outbox|requests|plugin-preview|phase50-steward|review-lessons)(?:\/([^/]+)(?:\/(report|control|triage|answer|start|accept|recovery|handoff-preview|consult-preview|approve))?)?$/,
   );
   if (!match) return false;
 
@@ -261,6 +270,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
         hooks: deps.dispatchHooks,
       });
+      if (!res.replayed) await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated',
+        { projectId, operationId: res.outbox.operation_id });
       json(
         {
           outbox: res.outbox,
@@ -357,6 +368,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         errorMessage: typeof body.error_message === 'string' ? body.error_message : undefined,
         hooks: deps.dispatchHooks,
       });
+      if (!res.deduplicated) await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated', { projectId, operationId: itemId });
       json({
         outbox: res.outbox,
         deduplicated: res.deduplicated,
@@ -596,12 +608,23 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         reason: typeof body.reason === 'string' ? body.reason : undefined,
         hooks: deps.dispatchHooks,
       });
+      await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated', { projectId, operationId: itemId });
       json({ outbox: updated });
     } catch (err) {
       sendOrchErr(err, json);
     }
     return true;
   }
+
+  // Resolve again inside the project queue, including reverse-only task and private ancestor links.
+  const recheckRequest = async (id: string, actor: string | null, manager: boolean) => {
+    const live = await resolveAndAuthorizeProjectScope({ ...scopeCtx, scopedLobby: await store.getLobby(lobbyId) },
+      { lobbyId, projectId, requestId: id, action: 'write' });
+    if (!live.ok || live.actor.identity !== actor || (manager && !live.isProjectManager) ||
+        !(await projectWorkForActor(store, live)).requests.some((r) => r.request_id === id)) {
+      throw new ProjectOrchestrationError('PROJECT_ACCESS_DENIED', 'Project request access changed.', 403);
+    }
+  };
 
   // ── POST /requests (create scoped request) ──
   if (section === 'requests' && !itemId && req.method === 'POST') {
@@ -622,14 +645,15 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     const category = String(body.category ?? 'clarification').trim() as LobbyRequestCategory;
     const threadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : scope.project.root_thread_id;
     // M4.1: Validate thread_id, task_id, and operation_id tuples belong strictly to this project!
-    const roomCheck = await store.getRoom(lobbyId, threadId);
+    const authorized = await projectWorkForActor(store, scope);
+    const roomCheck = authorized.threads.find((t) => t.thread_id === threadId);
     if (!roomCheck || roomCheck.project_id !== projectId) {
       json({ error: `Thread "${threadId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
       return true;
     }
     const taskId = typeof body.task_id === 'string' ? body.task_id.trim() : '';
     if (taskId) {
-      const tCheck = await store.getTask(lobbyId, taskId);
+      const tCheck = authorized.tasks.find((t) => t.task_id === taskId);
       if (!tCheck || tCheck.project_id !== projectId) {
         json({ error: `Task "${taskId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
         return true;
@@ -637,8 +661,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     }
     const opId = typeof body.operation_id === 'string' ? body.operation_id.trim() : '';
     if (opId) {
-      const oCheck = await store.getProjectOutbox(lobbyId, projectId, opId);
-      if (!oCheck) {
+      const oCheck = authorized.outbox.find((o) => o.operation_id === opId);
+      if (!oCheck || oCheck.child_thread_id !== threadId || (taskId && taskId !== oCheck.task_id)) {
         json({ error: `Operation "${opId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
         return true;
       }
@@ -691,7 +715,94 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       created_at: now,
       updated_at: now,
     });
+    await deps.processFlowStreamHub?.notify(lobbyId, 'request_created', {
+      projectId, requestId: reqId,
+      nowMs: deps.processFlowNowMs?.(),
+    });
     json({ request: created, terms_digest: termsDigest }, 201);
+    return true;
+  }
+
+  // ── Phase 56 / Sprint 56.0.3 — POST /requests/:reqId/answer (scoped clarification contract) ──
+  if (section === 'requests' && itemId && subAction === 'answer' && req.method === 'POST') {
+    const scope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+      lobbyId,
+      projectId,
+      requestId: itemId,
+      action: 'write',
+    });
+    if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
+    const actorIdentity = scope.actor.identity;
+    if (!actorIdentity) {
+      json({ error: 'Authenticated operator identity required.', code: 'AUTH_REQUIRED' }, 401);
+      return true;
+    }
+    const body = await readBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      json({ error: 'Request body must be a JSON object.', code: 'INVALID_REQUEST' }, 400);
+      return true;
+    }
+    if (body.__body_too_large) {
+      json({ error: 'Request body is too large.', code: 'BODY_TOO_LARGE' }, 413);
+      return true;
+    }
+    const allowedKeys = new Set(['threadId', 'revisionDigest', 'answer', 'clientRequestId']);
+    const extraKeys = Object.keys(body).filter((k) => !allowedKeys.has(k));
+    if (extraKeys.length > 0) {
+      json({ error: `Unexpected field(s): ${extraKeys.slice(0, 5).join(', ')}.`, code: 'INVALID_REQUEST' }, 400);
+      return true;
+    }
+    // Verify caller also has live read/write scope on the requested threadId before committing.
+    const requestedThreadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
+    if (requestedThreadId) {
+      const threadScope = await resolveAndAuthorizeProjectScope(scopeCtx, {
+        lobbyId,
+        projectId,
+        threadId: requestedThreadId,
+        action: 'write',
+      });
+      if (!threadScope.ok) {
+        json({ error: threadScope.error, code: threadScope.code }, threadScope.status);
+        return true;
+      }
+    }
+    try {
+      const nowMs = deps.processFlowNowMs?.() ?? Date.now();
+      const result = await answerScopedClarificationRequest(store, scope.project, {
+        recheckAccess: () => recheckRequest(itemId, scope.actor.identity, false),
+        requestId: itemId,
+        threadId: requestedThreadId,
+        revisionDigest: typeof body.revisionDigest === 'string' ? body.revisionDigest : '',
+        resolveLiveRevisionDigest: async () =>
+          resolveHostedRequestLiveRevisionDigest(
+            {
+              store,
+              isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+              verifiedAdminIdentity: deps.verifiedAdminIdentity,
+              sessionIdentity: deps.sessionIdentity,
+              isLobbyManager: deps.isLobbyManager,
+              nowMs: () => nowMs,
+            },
+            scope.lobby,
+            projectId,
+            itemId,
+          ),
+        answer: typeof body.answer === 'string' ? body.answer : '',
+        clientRequestId: typeof body.clientRequestId === 'string' ? body.clientRequestId : '',
+        actorId: actorIdentity,
+        nowMs,
+      });
+      if (!result.replayed) {
+        await deps.processFlowStreamHub?.notify(lobbyId, 'request_answered', { projectId, requestId: itemId, nowMs });
+      }
+      json({
+        requestId: result.requestId,
+        replyId: result.replyId,
+        answeredAt: result.answeredAt,
+      });
+    } catch (err) {
+      sendOrchErr(err, json);
+    }
     return true;
   }
 
@@ -705,6 +816,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     });
     if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
     const body = await readBody(req);
+    const voiceSigned = body.voice === true || body.via_voice === true ||
+      !assertNotVoiceSigned({ body, headers: req.headers }).allowed;
     const actorKind = body.actor_kind === 'boss' ? 'boss' : 'human';
     if (actorKind === 'human' && !scope.isProjectManager) {
       json({ error: 'Project manager or Lobby owner authority required for human request decisions.', code: 'PROJECT_MANAGER_REQUIRED' }, 403);
@@ -723,7 +836,12 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       }
     }
     try {
+      const nowMs = deps.processFlowNowMs?.() ?? Date.now();
       const trustedKeys = await deps.getTrustedSignerKeys(lobbyId);
+      const expectedRevisionDigest =
+        typeof (body.expected_revision_digest ?? body.expectedRevisionDigest) === 'string'
+          ? String(body.expected_revision_digest ?? body.expectedRevisionDigest).trim()
+          : undefined;
       const res = await triageScopedProjectRequest(store, scope.project, {
         requestId: itemId,
         actorKind,
@@ -731,11 +849,24 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         decision: body.decision,
         notes: typeof body.notes === 'string' ? body.notes : undefined,
         bulkApproveAll: body.approve_all === true || body.bulk === true,
+        voiceSigned,
+        expectedThreadId:
+          typeof (body.expected_thread_id ?? body.expectedThreadId) === 'string'
+            ? String(body.expected_thread_id ?? body.expectedThreadId).trim()
+            : undefined,
+        expectedRevisionDigest,
+        requiresQuorum: deps.requiresQuorum,
+        recheckAccess: () => recheckRequest(itemId, scope.actor.identity, actorKind === 'human'),
+        resolveLiveRevisionDigest: () => resolveHostedRequestLiveRevisionDigest(
+          { ...scopeCtx, nowMs: () => nowMs }, scope.lobby, projectId, itemId,
+        ),
         receipt: (body.decision_receipt ?? null) as DecisionReceipt | null,
         trustedPublicKeysPem: trustedKeys,
         revokedSignerIds: deps.getRevokedSignerIds?.(lobbyId),
+        nowMs,
         hooks: deps.dispatchHooks,
       });
+      await deps.processFlowStreamHub?.notify(lobbyId, 'request_triaged', { projectId, requestId: itemId, nowMs });
       json({ request: res.request, resumed_operation_id: res.resumedOperationId });
     } catch (err) {
       sendOrchErr(err, json);

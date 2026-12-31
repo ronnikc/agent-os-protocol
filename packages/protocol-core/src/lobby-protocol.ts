@@ -821,7 +821,7 @@ export type LobbyRequestCategory =
   | 'hand_raise'; // Agent raised hand — needs attention (blocker/risk/assignment/completion/clarification)
 
 /** Status of a human approval request. */
-export type LobbyRequestStatus = 'pending' | 'quorum_pending' | 'approved' | 'rejected' | 'deferred';
+export type LobbyRequestStatus = 'pending' | 'quorum_pending' | 'approved' | 'rejected' | 'deferred' | 'answered';
 
 /** A request from an agent session to the human reviewer. */
 export interface LobbyRequest {
@@ -857,6 +857,12 @@ export interface LobbyRequest {
   decided_at?: string;
   /** Human reviewer's notes on the decision. */
   decision_notes?: string;
+  /** Immutable clarification reply ID (non-authorizing answer, Phase 56/57). */
+  reply_id?: string;
+  /** Authenticated operator who answered a clarification request. */
+  answered_by?: string;
+  /** ISO timestamp when a clarification request was answered. */
+  answered_at?: string;
   /** Optional operator-signed receipt binding request, decision, agent, mandate, and terms_digest. */
   decision_receipt?: DecisionReceipt;
   /** All distinct verified co-signer receipts when M-of-N quorum approval is active. */

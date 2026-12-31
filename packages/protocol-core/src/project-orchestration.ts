@@ -93,6 +93,10 @@ export interface ProjectPlanNode {
   /** Independent reviewer canonical agent ID (`!== assignee_agent_id`) when review is required. */
   reviewer_agent_id?: string | null;
   depends_on: string[];
+  /** Optional explicit parent work unit ID for nested fan-out / sub-task delegation (distinct from `depends_on`). */
+  parent_work_unit_id?: string | null;
+  /** Optional explicit parent child-thread ID inside the same project (validated against parent work unit). */
+  parent_thread_id?: string | null;
   target_paths?: string[];
   acceptance_checks: string[];
   estimated_cost_usd?: number;
@@ -254,6 +258,8 @@ export interface ProjectOutboxRecord {
   lobby_id: string;
   task_id: string;
   work_unit_id: string;
+  /** Optional canonical parent work unit ID when dispatched as a nested fan-out sub-task. */
+  parent_work_unit_id?: string | null;
   child_thread_id: string;
   attempt_id: string;
   assignment_revision: number;

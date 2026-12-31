@@ -38,8 +38,33 @@ export function readOptionalTelemetry(stateDir: string): DecisionTelemetrySnapsh
       backgroundPaused: snapshot.backgroundPaused === true,
       providerQuotas: Array.isArray(snapshot.providerQuotas) ? snapshot.providerQuotas
         .filter(q => typeof q?.label === 'string' && typeof q.provider_id === 'string')
-        .map(q => ({ provider_id: q.provider_id, label: q.label, limit_status: metric(q.limit_status, 'string'),
-          remaining: metric(q.remaining, 'number'), reset_at: metric(q.reset_at, 'string') })) : [],
+        .map(q => ({
+          provider_id: q.provider_id,
+          label: q.label,
+          limit_status: metric(q.limit_status, 'string'),
+          remaining: metric(q.remaining, 'number'),
+          ...(q.limit ? { limit: metric(q.limit, 'number') } : {}),
+          ...(typeof q.remaining_unit === 'string' ? { remaining_unit: q.remaining_unit } : {}),
+          ...(typeof q.limit_unit === 'string' ? { limit_unit: q.limit_unit } : {}),
+          ...(q.used_pct ? { used_pct: metric(q.used_pct, 'number') } : {}),
+          ...(typeof q.window_label === 'string' ? { window_label: q.window_label } : {}),
+          reset_at: metric(q.reset_at, 'string'),
+          ...(Array.isArray(q.windows)
+            ? {
+                windows: q.windows
+                  .filter((w) => w && typeof w.window_label === 'string' && w.window_label.trim().length > 0)
+                  .map((w) => ({
+                    window_label: w.window_label,
+                    remaining: metric(w.remaining, 'number'),
+                    ...(w.limit ? { limit: metric(w.limit, 'number') } : {}),
+                    ...(typeof w.remaining_unit === 'string' ? { remaining_unit: w.remaining_unit } : {}),
+                    ...(typeof w.limit_unit === 'string' ? { limit_unit: w.limit_unit } : {}),
+                    ...(w.used_pct ? { used_pct: metric(w.used_pct, 'number') } : {}),
+                    reset_at: metric(w.reset_at, 'string'),
+                  })),
+              }
+            : {}),
+        })) : [],
     };
   } catch {
     return {};

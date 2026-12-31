@@ -34,6 +34,8 @@ import {
   InMemoryLobbyStore,
   ProjectStoreError,
   resolveCanonicalMessageThreadId,
+  type HostedClarificationReply,
+  type HostedProcessFlowSeenMarker,
   type LobbyStore,
   type ThreadMessagePageResult,
   type ThreadMessageStats,
@@ -281,6 +283,35 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
           PRIMARY KEY (lobby_id, observation_id)
         );
         CREATE INDEX IF NOT EXISTS idx_reconciled_obs_lobby_subject ON reconciled_event_observations(lobby_id, subject_id, observed_at);
+
+        CREATE TABLE IF NOT EXISTS process_flow_seen_markers (
+          lobby_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          operator_id TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          revision_digest TEXT NOT NULL,
+          seen_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, project_id, operator_id, node_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pf_seen_lobby_operator ON process_flow_seen_markers(lobby_id, operator_id);
+        CREATE INDEX IF NOT EXISTS idx_pf_seen_lobby_project ON process_flow_seen_markers(lobby_id, project_id);
+
+        CREATE TABLE IF NOT EXISTS project_clarification_replies (
+          lobby_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          client_request_id TEXT NOT NULL,
+          reply_id TEXT NOT NULL UNIQUE,
+          thread_id TEXT NOT NULL,
+          operation_id TEXT,
+          revision_digest TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          answer TEXT NOT NULL,
+          answer_hash TEXT NOT NULL,
+          answered_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, project_id, request_id, client_request_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pf_clarif_lobby_project ON project_clarification_replies(lobby_id, project_id);
       `);
 
       for (const col of ['project_id', 'root_thread_id', 'child_thread_id']) {
@@ -544,6 +575,43 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         this.eventObservations.set(`${lid}::${obs.observation_id}`, { lobbyId: lid, observation: obs });
       } catch {}
     }
+    const seenRows = this.db
+      .prepare('SELECT lobby_id, project_id, operator_id, node_id, revision_digest, seen_at FROM process_flow_seen_markers ORDER BY seen_at ASC')
+      .all();
+    for (const row of seenRows) {
+      const marker: HostedProcessFlowSeenMarker = {
+        lobby_id: String(row.lobby_id),
+        project_id: String(row.project_id),
+        operator_id: String(row.operator_id),
+        node_id: String(row.node_id),
+        revision_digest: String(row.revision_digest),
+        seen_at: String(row.seen_at),
+      };
+      this.processFlowSeenMarkers.set(this.seenMarkerKey(marker), marker);
+    }
+    const clarifRows = this.db
+      .prepare(
+        `SELECT lobby_id, project_id, request_id, client_request_id, reply_id, thread_id, operation_id, revision_digest, actor_id, answer, answer_hash, answered_at
+         FROM project_clarification_replies ORDER BY answered_at ASC`,
+      )
+      .all();
+    for (const row of clarifRows) {
+      const rep: HostedClarificationReply = {
+        lobby_id: String(row.lobby_id),
+        project_id: String(row.project_id),
+        request_id: String(row.request_id),
+        client_request_id: String(row.client_request_id),
+        reply_id: String(row.reply_id),
+        thread_id: String(row.thread_id),
+        operation_id: row.operation_id !== null && row.operation_id !== undefined ? String(row.operation_id) : null,
+        revision_digest: String(row.revision_digest),
+        actor_id: String(row.actor_id),
+        answer: String(row.answer),
+        answer_hash: String(row.answer_hash),
+        answered_at: String(row.answered_at),
+      };
+      this.projectClarificationReplies.set(this.clarificationReplyKey(rep), rep);
+    }
     const ctxRows = this.db.prepare('SELECT payload FROM project_context_items ORDER BY updated_at ASC').all();
     for (const row of ctxRows) {
       try {
@@ -596,6 +664,8 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.db.prepare('DELETE FROM project_context_items WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM project_dispatch_outbox WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM project_idempotency_keys WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM process_flow_seen_markers WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM project_clarification_replies WHERE lobby_id = ?').run(lobbyId);
     }
     return ok;
   }
@@ -1237,6 +1307,201 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.eventObservations.set(`${lobbyId}::${clone.observation_id}`, { lobbyId, observation: clone });
       this.db.exec('COMMIT');
       return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async upsertProcessFlowSeenMarker(marker: HostedProcessFlowSeenMarker): Promise<HostedProcessFlowSeenMarker> {
+    if (this.closed) return super.upsertProcessFlowSeenMarker(marker);
+    const key = this.seenMarkerKey(marker);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingRow = this.db
+        .prepare(
+          `SELECT lobby_id, project_id, operator_id, node_id, revision_digest, seen_at
+           FROM process_flow_seen_markers
+           WHERE lobby_id = ? AND project_id = ? AND operator_id = ? AND node_id = ?`,
+        )
+        .get(marker.lobby_id, marker.project_id, marker.operator_id, marker.node_id);
+      if (existingRow && String(existingRow.revision_digest) === marker.revision_digest) {
+        const existing: HostedProcessFlowSeenMarker = {
+          lobby_id: String(existingRow.lobby_id),
+          project_id: String(existingRow.project_id),
+          operator_id: String(existingRow.operator_id),
+          node_id: String(existingRow.node_id),
+          revision_digest: String(existingRow.revision_digest),
+          seen_at: String(existingRow.seen_at),
+        };
+        this.processFlowSeenMarkers.set(key, existing);
+        this.db.exec('COMMIT');
+        return structuredClone(existing);
+      }
+
+      const clone = structuredClone(marker);
+      this.db
+        .prepare(
+          `INSERT INTO process_flow_seen_markers(lobby_id, project_id, operator_id, node_id, revision_digest, seen_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(lobby_id, project_id, operator_id, node_id)
+           DO UPDATE SET revision_digest = excluded.revision_digest, seen_at = excluded.seen_at`,
+        )
+        .run(
+          clone.lobby_id,
+          clone.project_id,
+          clone.operator_id,
+          clone.node_id,
+          clone.revision_digest,
+          clone.seen_at,
+        );
+      // Bounded retention (max 5000 markers per lobby).
+      const countRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM process_flow_seen_markers WHERE lobby_id = ?')
+        .get(clone.lobby_id);
+      const cnt = Number(countRow?.cnt ?? 0);
+      if (cnt > 5000) {
+        const overflow = cnt - 5000;
+        const staleRows = this.db
+          .prepare(
+            `SELECT lobby_id, project_id, operator_id, node_id
+             FROM process_flow_seen_markers
+             WHERE lobby_id = ?
+             ORDER BY seen_at ASC
+             LIMIT ?`,
+          )
+          .all(clone.lobby_id, overflow);
+        const delStmt = this.db.prepare(
+          `DELETE FROM process_flow_seen_markers
+           WHERE lobby_id = ? AND project_id = ? AND operator_id = ? AND node_id = ?`,
+        );
+        for (const r of staleRows) {
+          delStmt.run(r.lobby_id, r.project_id, r.operator_id, r.node_id);
+          this.processFlowSeenMarkers.delete(
+            this.seenMarkerKey({
+              lobby_id: String(r.lobby_id),
+              project_id: String(r.project_id),
+              operator_id: String(r.operator_id),
+              node_id: String(r.node_id),
+            }),
+          );
+        }
+      }
+      this.processFlowSeenMarkers.set(key, clone);
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async deleteProcessFlowSeenMarkers(
+    lobbyId: string,
+    filter?: { projectId?: string; operatorId?: string; nodeId?: string },
+  ): Promise<number> {
+    if (this.closed) return super.deleteProcessFlowSeenMarkers(lobbyId, filter);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const clauses = ['lobby_id = ?'];
+      const params: unknown[] = [lobbyId];
+      if (filter?.projectId) {
+        clauses.push('project_id = ?');
+        params.push(filter.projectId);
+      }
+      if (filter?.operatorId) {
+        clauses.push('operator_id = ?');
+        params.push(filter.operatorId);
+      }
+      if (filter?.nodeId) {
+        clauses.push('node_id = ?');
+        params.push(filter.nodeId);
+      }
+      const res = this.db
+        .prepare(`DELETE FROM process_flow_seen_markers WHERE ${clauses.join(' AND ')}`)
+        .run(...params);
+      for (const [k, m] of [...this.processFlowSeenMarkers.entries()]) {
+        if (m.lobby_id !== lobbyId) continue;
+        if (filter?.projectId && m.project_id !== filter.projectId) continue;
+        if (filter?.operatorId && m.operator_id !== filter.operatorId) continue;
+        if (filter?.nodeId && m.node_id !== filter.nodeId) continue;
+        this.processFlowSeenMarkers.delete(k);
+      }
+      this.db.exec('COMMIT');
+      return Number(res.changes ?? 0);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async commitProjectClarificationReplyAtomic(
+    reply: HostedClarificationReply,
+    updatedRequest: LobbyRequest,
+  ): Promise<{ reply: HostedClarificationReply; replayed: boolean }> {
+    if (this.closed) return super.commitProjectClarificationReplyAtomic(reply, updatedRequest);
+    const key = this.clarificationReplyKey(reply);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingRow = this.db
+        .prepare(
+          `SELECT lobby_id, project_id, request_id, client_request_id, reply_id, thread_id, operation_id, revision_digest, actor_id, answer, answer_hash, answered_at
+           FROM project_clarification_replies
+           WHERE lobby_id = ? AND project_id = ? AND request_id = ? AND client_request_id = ?`,
+        )
+        .get(reply.lobby_id, reply.project_id, reply.request_id, reply.client_request_id);
+      if (existingRow) {
+        const existing: HostedClarificationReply = {
+          lobby_id: String(existingRow.lobby_id),
+          project_id: String(existingRow.project_id),
+          request_id: String(existingRow.request_id),
+          client_request_id: String(existingRow.client_request_id),
+          reply_id: String(existingRow.reply_id),
+          thread_id: String(existingRow.thread_id),
+          operation_id:
+            existingRow.operation_id !== null && existingRow.operation_id !== undefined
+              ? String(existingRow.operation_id)
+              : null,
+          revision_digest: String(existingRow.revision_digest),
+          actor_id: String(existingRow.actor_id),
+          answer: String(existingRow.answer),
+          answer_hash: String(existingRow.answer_hash),
+          answered_at: String(existingRow.answered_at),
+        };
+        this.projectClarificationReplies.set(key, existing);
+        this.db.exec('COMMIT');
+        return { reply: structuredClone(existing), replayed: true };
+      }
+
+      const cloneReply = structuredClone(reply);
+      const cloneReq = structuredClone(updatedRequest);
+      this.db
+        .prepare(
+          `INSERT INTO project_clarification_replies(
+             lobby_id, project_id, request_id, client_request_id, reply_id,
+             thread_id, operation_id, revision_digest, actor_id, answer, answer_hash, answered_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          cloneReply.lobby_id,
+          cloneReply.project_id,
+          cloneReply.request_id,
+          cloneReply.client_request_id,
+          cloneReply.reply_id,
+          cloneReply.thread_id,
+          cloneReply.operation_id,
+          cloneReply.revision_digest,
+          cloneReply.actor_id,
+          cloneReply.answer,
+          cloneReply.answer_hash,
+          cloneReply.answered_at,
+        );
+      this.upsertLobbyRequestRow(cloneReply.lobby_id, cloneReq);
+      this.projectClarificationReplies.set(key, cloneReply);
+      this.requests.set(cloneReq.request_id, cloneReq);
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return { reply: structuredClone(cloneReply), replayed: false };
     } catch (err) {
       try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
       throw err;

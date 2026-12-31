@@ -105,8 +105,14 @@ import {
   type ProjectDraftRuntime,
   type WorktreeEditingProfile,
 } from './desktop-project-execution.js';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+import {
+  resolveDesktopRequestLiveRevisionDigest,
+  type DesktopProcessFlowStreamHub,
+} from './process-flow-routes.js';
+import type { ProcessFlowSeenStore } from '@agent-os-protocol/protocol-core';
 
 export interface DesktopProjectRouteDeps {
   /** Trusted operator policy only. Never populate from a request or checkout. */
@@ -138,6 +144,9 @@ export interface DesktopProjectRouteDeps {
       Promise<{ advice: string; costUsd: number }>;
   };
   publisher?: WorkbenchPublicationCoordinator;
+  processFlowSeenStore?: ProcessFlowSeenStore;
+  processFlowStreamHub?: DesktopProcessFlowStreamHub;
+  nowMs?: () => number;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -612,6 +621,7 @@ export async function handleDesktopProjectRoutes(
       try {
         const updated = deps.projectStore.revokeMember(activeWs, projectId, subId, actorId, expectedRevision);
         contextIndex.evictPrincipal(updated.lobby_id, projectId, subId);
+        deps.processFlowStreamHub?.notify(activeWs, 'access_changed', deps.nowMs?.());
         sendJson(res, { ok: true, project: updated, members: updated.members });
       } catch (err) {
         sendProjectErr(ctx, err);
@@ -858,6 +868,7 @@ export async function handleDesktopProjectRoutes(
           resDisp.childThread = deps.threadManager.getThread(prepared.child_thread_id) ?? resDisp.childThread;
         }
       }
+      if (!resDisp.replayed) deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       if (resDisp.outbox.blocked_reason === 'worktree_create_failed') {
         sendJson(res, { ok: false, code: 'WORKTREE_CREATE_FAILED', error: 'Fix the Git checkout and resume the blocked operation.', outbox: resDisp.outbox }, 409);
         return true;
@@ -892,6 +903,7 @@ export async function handleDesktopProjectRoutes(
       if (subAction === 'accept') {
         const report = deps.projectStore.acceptLocalDraft(activeWs, projectId, subId, revision, String(body.output_digest ?? ''), deps.threadManager);
         for (const id of report.promotedOperationIds) await provisionWorktree(projectId, id);
+        deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
         sendJson(res, { ok: true, outbox: redactOutboxForBoard(report.outbox) });
       } else {
         if (!deps.projectDraftRuntime) throw new DesktopProjectError('LOCAL_AGENT_UNAVAILABLE', 'Open Desktop with a bound local agent.', 409);
@@ -908,6 +920,7 @@ export async function handleDesktopProjectRoutes(
             for (const id of ids) await provisionWorktree(projectId, id);
           },
         });
+        deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
         sendJson(res, { ok: true, outbox }, 202);
       }
     } catch (err) {
@@ -1120,6 +1133,7 @@ export async function handleDesktopProjectRoutes(
         const prepared = await provisionWorktree(projectId, id);
         if (prepared && prepared.status !== 'active') rep.promotedOperationIds = rep.promotedOperationIds.filter((v) => v !== id);
       }
+      deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       sendJson(res, { ok: true, ...rep });
     } catch (err) {
       sendProjectErr(ctx, err);
@@ -1729,6 +1743,7 @@ export async function handleDesktopProjectRoutes(
       }
       for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       const prepared = await provisionWorktree(projectId, updated.operation_id);
+      deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       sendJson(res, { ok: true, outbox: redactOutboxForBoard(prepared ?? updated) });
     } catch (err) {
       sendProjectErr(ctx, err);
@@ -1736,11 +1751,103 @@ export async function handleDesktopProjectRoutes(
     return true;
   }
 
-  if (projectId && sub === 'requests' && subId && subAction === 'triage' && method === 'POST') {
-    if (!requirePairedOperator('workbench.projects.triage')) return true;
+  if (projectId && sub === 'requests' && !subId && method === 'POST') {
+    if (!requirePairedOperator('workbench.projects.requests.create')) return true;
     const body = await readJsonBody();
     if (!body) return true;
     try {
+      const created = deps.projectStore.createRequest(activeWs, projectId, deps.threadManager, {
+        actorId,
+        agentId: typeof (body.agent_id ?? body.agentId) === 'string' && String(body.agent_id ?? body.agentId).trim()
+          ? String(body.agent_id ?? body.agentId).trim()
+          : actorId,
+        category: String(body.category ?? 'clarification'),
+        title: String(body.title ?? ''),
+        description: typeof body.description === 'string' ? body.description : '',
+        threadId: typeof (body.thread_id ?? body.threadId) === 'string' ? String(body.thread_id ?? body.threadId) : null,
+        taskId: typeof (body.task_id ?? body.taskId) === 'string' ? String(body.task_id ?? body.taskId) : null,
+        operationId: typeof (body.operation_id ?? body.operationId) === 'string' ? String(body.operation_id ?? body.operationId) : null,
+      });
+      deps.processFlowStreamHub?.notify(activeWs, 'request_created', deps.nowMs?.(), projectId);
+      deps.onEvent?.('process_flow_updated', { projectId, requestId: created.request_id, action: 'request_created' });
+      sendJson(res, { ok: true, request: created, terms_digest: created.terms_digest }, 201);
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  // ── Phase 56 / Sprint 56.0.3 — Scoped Clarification Answer Contract (`POST .../requests/:requestId/answer`) ──
+  if (projectId && sub === 'requests' && subId && subAction === 'answer' && method === 'POST') {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requirePairedOperator('workbench.projects.requests.answer')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    const allowedKeys = new Set(['threadId', 'revisionDigest', 'answer', 'clientRequestId']);
+    const extraKeys = Object.keys(body).filter((k) => !allowedKeys.has(k));
+    if (extraKeys.length > 0) {
+      sendJson(
+        res,
+        {
+          ok: false,
+          error: `Unexpected field(s): ${extraKeys.slice(0, 5).join(', ')}.`,
+          code: 'WORKBENCH_INVALID_REQUEST',
+        },
+        400,
+      );
+      return true;
+    }
+    try {
+      const nowMs = deps.nowMs?.() ?? Date.now();
+      const result = deps.projectStore.answerClarificationRequest(activeWs, projectId, {
+        requestId: subId,
+        threadId: typeof body.threadId === 'string' ? body.threadId : '',
+        revisionDigest: typeof body.revisionDigest === 'string' ? body.revisionDigest : '',
+        resolveLiveRevisionDigest: (inputs) => resolveDesktopRequestLiveRevisionDigest({
+          projectStore: { getWorkspaceProcessFlowInputs: () => inputs },
+          threadManager: deps.threadManager, seenStore: deps.processFlowSeenStore,
+        }, activeWs, actorId, projectId, subId, nowMs),
+        answer: typeof body.answer === 'string' ? body.answer : '',
+        clientRequestId: typeof body.clientRequestId === 'string' ? body.clientRequestId : '',
+        actorId,
+        nowMs,
+      });
+      if (!result.replayed) {
+        deps.processFlowStreamHub?.notify(activeWs, 'request_answered', nowMs, projectId);
+        deps.onEvent?.('process_flow_updated', {
+          projectId,
+          requestId: result.requestId,
+          action: 'request_answered',
+        });
+      }
+      sendJson(
+        res,
+        {
+          requestId: result.requestId,
+          replyId: result.replyId,
+          answeredAt: result.answeredAt,
+        },
+        200,
+      );
+    } catch (err) {
+      sendProjectErr(ctx, err);
+    }
+    return true;
+  }
+
+  if (projectId && sub === 'requests' && subId && subAction === 'triage' && method === 'POST') {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requirePairedOperator('workbench.projects.triage')) return true;
+    const body = await readJsonBody();
+    if (!body) return true;
+    const voiceSigned = body.voice === true || body.via_voice === true ||
+      !assertNotVoiceSigned({ body, headers: req.headers }).allowed;
+    try {
+      const nowMs = deps.nowMs?.() ?? Date.now();
+      const expectedRevisionDigest =
+        typeof (body.expected_revision_digest ?? body.expectedRevisionDigest) === 'string'
+          ? String(body.expected_revision_digest ?? body.expectedRevisionDigest).trim()
+          : undefined;
       const resTriage = deps.projectStore.triageRequest(activeWs, projectId, {
         requestId: subId,
         actorKind: body.actor_kind === 'boss' ? 'boss' : 'human',
@@ -1748,6 +1855,16 @@ export async function handleDesktopProjectRoutes(
         decision: body.decision,
         notes: typeof body.notes === 'string' ? body.notes : undefined,
         bulkApproveAll: body.approve_all === true || body.bulk === true,
+        voiceSigned,
+        expectedThreadId:
+          typeof (body.expected_thread_id ?? body.expectedThreadId) === 'string'
+            ? String(body.expected_thread_id ?? body.expectedThreadId).trim()
+            : undefined,
+        expectedRevisionDigest,
+        resolveLiveRevisionDigest: (inputs) => resolveDesktopRequestLiveRevisionDigest({
+          projectStore: { getWorkspaceProcessFlowInputs: () => inputs },
+          threadManager: deps.threadManager, seenStore: deps.processFlowSeenStore,
+        }, activeWs, actorId, projectId, subId, nowMs),
         receipt: (body.decision_receipt ?? body.decisionReceipt ?? null) as DecisionReceipt | null,
         trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
         revokedSignerIds: new Set(
@@ -1756,11 +1873,14 @@ export async function handleDesktopProjectRoutes(
             .map((s) => s.trim())
             .filter(Boolean),
         ),
+        nowMs,
       });
       if (resTriage.resumedOperationId) {
         const prepared = await provisionWorktree(projectId, resTriage.resumedOperationId);
         if (prepared && prepared.status !== 'active') resTriage.resumedOperationId = null;
       }
+      deps.processFlowStreamHub?.notify(activeWs, 'request_triaged', nowMs, projectId);
+      deps.onEvent?.('process_flow_updated', { projectId, requestId: subId, action: 'request_triaged' });
       sendJson(res, { ok: true, ...resTriage });
     } catch (err) {
       sendProjectErr(ctx, err);

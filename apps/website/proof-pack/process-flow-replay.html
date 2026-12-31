@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <title>Offline Process Flow Replay (Zero Network · No Live Models) | Agent OS Protocol</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./process-flow-replay.css">
+</head>
+<body>
+  <a class="pfr-skip-link" href="#replay-root">Skip to Process Flow replay</a>
+
+  <header class="pfr-top">
+    <div class="pfr-top-inner">
+      <div class="pfr-brand-block">
+        <span class="pfr-badge-mint">Agent OS Protocol · Phase 56</span>
+        <span class="pfr-badge-neutral">connect-src 'none' · Browse only · $0</span>
+      </div>
+      <h1>Live Agent Process Flow Canvas — Offline Replay</h1>
+      <p class="pfr-subtitle">
+        Zero-setup bundled Anchor A walkthrough. Inspect exception-first filtering, Flow &harr; Board parity,
+        +3 nested fan-out expansion, personal Mark seen isolation, scoped DecisionReceipt approval, and honest
+        stream-disconnect degradation without keys, wallet, or network calls.
+      </p>
+      <div class="pfr-step-controls" role="group" aria-label="Guided replay steps" data-testid="pfr-step-bar">
+        <button type="button" class="pfr-step-btn is-active" data-step="0" aria-pressed="true" data-testid="pfr-step-0">1. Baseline (2/2/5/3/0)</button>
+        <button type="button" class="pfr-step-btn" data-step="1" aria-pressed="false" data-testid="pfr-step-1">2. Expand +3 Cluster</button>
+        <button type="button" class="pfr-step-btn" data-step="2" aria-pressed="false" data-testid="pfr-step-2">3. Mark A2 Seen</button>
+        <button type="button" class="pfr-step-btn" data-step="3" aria-pressed="false" data-testid="pfr-step-3">4. Approve A1 Receipt (1/2/6/3/0)</button>
+        <button type="button" class="pfr-step-btn" data-step="4" aria-pressed="false" data-testid="pfr-step-4">5. Stream Disconnect (Stale)</button>
+        <button type="button" class="pfr-step-btn pfr-reset-all" data-action="reset-replay" data-testid="pfr-reset-btn">Reset Replay</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="replay-root" class="pfr-main" tabindex="-1"></main>
+
+  <script src="./process-flow-replay.js" defer></script>
+</body>
+</html>

@@ -225,15 +225,28 @@ function WorkbenchApp() {
     }
   });
   const [savingPrefs, setSavingPrefs] = useState(false);
-  const navigated = useRef(false);
-  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
+  const navigated = useRef(new URLSearchParams(window.location.search).get('view') === 'flow');
+  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'flow') return 'work';
+    return preferences.preferredStartWorkspace;
+  });
   const setActiveWorkspace = useCallback((id: DesktopWorkspaceId) => {
     navigated.current = true;
     showWorkspace(id);
   }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
-  const [workTab, setWorkTab] = useState<'projects' | 'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [workTab, setWorkTab] = useState<'projects' | 'threads' | 'blackboard' | 'jobs' | 'sprint' | 'scheduled' | 'files'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('tab');
+    if (t === 'projects' || params.get('view') === 'flow') return 'projects';
+    return 'threads';
+  });
+  const [projectsSurfaceView, setProjectsSurfaceView] = useState<'workspace' | 'flow'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('view') === 'flow' ? 'flow' : 'workspace';
+  });
   const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
   const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
@@ -267,6 +280,16 @@ function WorkbenchApp() {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const initialWorkspaceDirRef = useRef<string | null>(null);
+  if (workspace?.workspaceDir && initialWorkspaceDirRef.current === null) {
+    initialWorkspaceDirRef.current = workspace.workspaceDir;
+  }
+  const projectsWorkspaceKey =
+    workspace?.workspaceDir &&
+    initialWorkspaceDirRef.current &&
+    workspace.workspaceDir !== initialWorkspaceDirRef.current
+      ? workspace.workspaceDir
+      : 'initial';
   const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
@@ -831,6 +854,12 @@ function WorkbenchApp() {
                 onRunSample={runOfflineSample}
                 onOpenWizard={() => setWizardOpen(true)}
                 onOpenProjects={() => {
+                  setProjectsSurfaceView('workspace');
+                  setWorkTab('projects');
+                  setActiveWorkspace('work');
+                }}
+                onOpenProcessFlow={() => {
+                  setProjectsSurfaceView('flow');
                   setWorkTab('projects');
                   setActiveWorkspace('work');
                 }}
@@ -1049,14 +1078,16 @@ function WorkbenchApp() {
 
                 {workTab === 'projects' ? (
                   <ProjectsWorkspaceView
-                    key={workspace?.workspaceDir}
+                    key={projectsWorkspaceKey}
                     draft={projectDraft?.workspace === workspace?.workspaceDir ? projectDraft : null}
+                    initialSurfaceView={projectsSurfaceView}
                     onDraftOpened={() => setProjectDraft(null)}
                     workspace={workspace}
                     onOpenThread={(tid) => {
                       setActiveThreadId(tid);
                       setWorkTab('threads');
                     }}
+                    onOpenWallet={() => setActiveWorkspace('wallet')}
                     onStatus={setStatusNote}
                     onError={setErrorMsg}
                   />

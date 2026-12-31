@@ -53,6 +53,7 @@ export interface HomeViewProps {
   onOpenWizard: () => void;
   onNavigate: (ws: DesktopWorkspaceId) => void;
   onOpenProjects?: () => void;
+  onOpenProcessFlow?: () => void;
   onOpenThreads?: () => void;
   onOpenPresent: () => void;
 }
@@ -88,6 +89,7 @@ export function HomeView({
   onOpenWizard,
   onNavigate,
   onOpenProjects,
+  onOpenProcessFlow,
   onOpenThreads,
   onOpenPresent,
 }: HomeViewProps) {
@@ -229,6 +231,15 @@ export function HomeView({
             >
               <Sparkles size={14} aria-hidden="true" />
               Start a job
+            </button>
+            <button
+              type="button"
+              className="wb-btn min-h-[44px] px-4"
+              onClick={() => (onOpenProcessFlow ? onOpenProcessFlow() : onOpenProjects ? onOpenProjects() : onNavigate('work'))}
+              data-testid="home-open-process-flow-btn"
+            >
+              <ArrowRight size={14} aria-hidden="true" />
+              Process Flow
             </button>
             <button
               type="button"
