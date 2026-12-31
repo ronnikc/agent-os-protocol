@@ -9,6 +9,49 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.1.0',
+    slug: 'v8.1.0',
+    date: '2026-12-31',
+    phase: 'Phase 56 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v8.1.0: Live Agent Process Flow Canvas & Exception-First Command',
+    summary:
+      'v8.1.0 launches the v8.1.0 -> v9.0.0 roadmap with Phase 56 ("Live Agent Process Flow Canvas & Exception-First Command"): see every running agent coordinator, direct work unit, and nested fan-out cluster live in one strict-CSP native SVG/DOM canvas across both Desktop Workbench (?view=flow) and Hosted Panel (/panel/flow), switch seamlessly between Flow and accessible Board views at 1440px and 390px, resolve clarification questions and multi-signer Ed25519 DecisionReceipts inline with live SSE reconciliation and instant revocation purge, monitor per-window provider quotas and Browse-Only $0 spend at a glance, and try the full interaction offline at /proof-pack/process-flow-replay.html with zero network calls.',
+    whyItMatters:
+      'When multiple agents fan out across sub-tasks, scrolling through disconnected chat threads hides what actually needs human judgment. The Live Agent Process Flow Canvas surfaces exceptions first (waiting for you, ready to review, active workers) using authoritative server-projected state, strict 6-role ACL isolation, and fail-closed approval boundaries so you can unblock work in seconds without weakening cryptographic authority.',
+    highlights: [
+      {
+        title: 'Authoritative Closed-Schema Process-Flow Graph & 6-Role ACL Isolation (56.0.1, #899, #902)',
+        body: 'Ships packages/protocol-core/src/process-flow-graph.ts and docs/phase-56/process-flow-v1.schema.json projecting strictly prefiltered authorized projects, threads, work units, and requests into closed display DTOs (additionalProperties: false; zero leaseToken, prompts, raw store payloads, or hidden records). Enforces deterministic 3-column ancestry (Coordinators -> Direct Work Units -> Nested Fan-Out with +N clusters where dependencies never invent delegation), anti-fake-liveness freshness refusing missing/future timestamps and expired quota resets, out-of-checkout private atomic ProcessFlowSeenStore keeping Mark seen strictly personal without approving review gates, and live 6-role Hosted SQLite WAL v3/v4 hidden-subtree invariance.',
+      },
+      {
+        title: 'Strict-CSP Native SVG/DOM ProcessFlowCanvas (Flow <-> Board) & Multi-Window Quota Footer (56.0.2, #900, #902)',
+        body: 'Ships apps/workbench-ui/src/views/ProcessFlowCanvas.tsx (Desktop ?view=flow) and apps/lobby-web/panel/hosted-process-flow.js (Hosted /panel/flow) with zero third-party graph libraries, zero external CDNs, zero inline scripts, zero inline style= attributes, and opt-in prefers-reduced-motion edge animation. Keeps Flow and Board views synchronized across exception-first filter pills (waiting for you, to review, working), +N cluster toggles, and a bottom-docked multi-window quota and spend footer preserving per-value reported/estimated/stale/unavailable freshness at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors).',
+      },
+      {
+        title: 'Scoped Clarification Answers, Multi-Signer Quorum Enforcement & Zero-Gap Scoped SSE Streams (56.0.3, 56.0.4, #901, #902)',
+        body: 'Mounts POST .../requests/:requestId/answer on Desktop and Hosted with durable restart-safe idempotency, exact concurrent question/permission selection (GET .../process-flow/nodes/:nodeId/actions), refusal of human-only categories (400 CLARIFICATION_REQUIRED), stale revision/thread/selection drift (409), and zero implicit approval. Enforces live multi-signer quorum policy and changed-terms refusal across all decision routes, keeps VOICE_CANNOT_SIGN and SELF_REVIEW_FORBIDDEN immutable, binds Desktop review to exact assignment/output/tested tree/selection and Hosted read-only draft verification, and streams authenticated zero-gap scoped SSE invalidations that retire open dialogs, drafts, and private DOM immediately on disconnect or live member revocation.',
+      },
+      {
+        title: 'Zero-Network Offline Process Flow Replay (/proof-pack/process-flow-replay.html) & ws 8.23.4 Audit Fix',
+        body: 'Try the full Process Flow exception-first walkthrough offline in your browser at /proof-pack/process-flow-replay.html (strict connect-src none CSP, zero network calls, zero live models, $0 spend). Wires npm run verify-phase56 (14/14 checks) at the front of verify-all and raises ws to 8.23.4 across the root and all WebSocket consumers (zero high or critical npm audit findings).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 56 PRs #899-#901 and Astra independent review & remediation PR #902 (merged at 2778f390, tree 326d5c02) passed all verification and security jobs across Ubuntu, Windows, macOS, PostgreSQL 16 governance, headless Chromium (1440x900 and 390x844), and 4 security audits, plus post-merge live /health and 15/15 lobby probes. Release-specific verification runs on the release/v8.1.0 candidate, with post-tag SDK/installer publication and download manifest sync tracked separately per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase56 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.1.0', 'Minor Release', 'Phase 56', 'Process Flow Canvas', 'Exception-First Command', 'SVG/DOM', 'SSE Invalidation', 'Multi-Signer Quorum', 'Offline Replay', '6-Role ACL'],
+  },
+  {
     version: '8.0.0',
     slug: 'v8.0.0',
     date: '2026-12-29',
