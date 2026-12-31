@@ -26,9 +26,23 @@ async function main() {
   assert.ok(readme.includes(`Version: **v${pkg.version}**`), `README.md top version badge must match v${pkg.version}`);
   assert.ok(
     readme.includes(`[Agent OS Protocol v${pkg.version}](https://github.com/ronnikc/agent-os-protocol/releases/tag/v${pkg.version})`),
-    `README.md Project Status & Version section must match v${pkg.version}`,
+    `README.md must link the v${pkg.version} release`,
   );
-  assert.ok(!readme.includes('releases/tag/v1.1.0'), 'README.md must not contain stale v1.1.0 release link');
+  // The hero and the Project Status section each link the current release. Check every link, so
+  // updating one of them cannot hide a stale version in the other.
+  const statusSection = readme.split(/^## Project Status & Version$/m)[1]?.split(/^## /m)[0] ?? '';
+  assert.ok(
+    statusSection.includes(`[Agent OS Protocol v${pkg.version}](`),
+    `README.md "## Project Status & Version" section must name v${pkg.version} as the latest release`,
+  );
+  const staleReleaseLinks = [...readme.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)]
+    .map((m) => m[1])
+    .filter((version) => version !== pkg.version);
+  assert.deepEqual(staleReleaseLinks, [], `README.md release links must all point to v${pkg.version}`);
+  assert.ok(
+    readme.includes(`full \`v1.0.0\` → \`v${pkg.version}\` phase breakdown`),
+    `README.md release history range must end at v${pkg.version}`,
+  );
   assert.ok(!readme.includes('68-agent specialist roster'), 'README.md must not contain stale 68-agent roster count');
   assert.ok(readme.includes('docs/assets/agent-os-stack-dark.svg'), 'README.md missing dark SVG stack diagram');
   assert.ok(readme.includes('docs/assets/agent-os-stack-light.svg'), 'README.md missing light SVG stack diagram');
@@ -58,6 +72,23 @@ async function main() {
       `prompt.txt references missing npm script "npm run ${scriptName}"`,
     );
   }
+
+  // The Panel imports compiled workspace packages, so a fresh clone must build before launching it.
+  for (const [name, text] of [['prompt.txt', promptTxt], ['README.md', readme]] as const) {
+    const build = text.indexOf('npm run build-sdk');
+    assert.ok(
+      build >= 0 && build < text.indexOf('npm run agent-os-panel'),
+      `${name} must run build-sdk before agent-os-panel`,
+    );
+  }
+  const agentsList = JSON.parse(readFileSync(join(root, 'agent-os/sub-agents/agents-list.json'), 'utf8')) as {
+    agents: unknown[];
+  };
+  const agentCount = agentsList.agents.length;
+  assert.ok(
+    promptTxt.includes(`${agentCount} agents x`) && promptTxt.includes(`${agentCount}x${agentCount} Roster`),
+    `prompt.txt roster counts must match the ${agentCount} bundled agents`,
+  );
 
   // 3. Key env vars documented in prompt.txt exist in .env.example
   for (const envVar of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']) {

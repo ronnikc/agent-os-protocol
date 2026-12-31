@@ -20,10 +20,13 @@ how to connect to a **lobby** (Swarm Mode), and know how to confirm your install
 ```bash
 git clone https://github.com/ronnikc/agent-os-protocol.git
 cd agent-os-protocol
-npm install          # links the @agent-os/* workspaces; no build step (everything runs via tsx)
+npm install          # install dependencies and link the workspaces
+npm run build-sdk    # compile the shared workspace packages (about 20 seconds)
 ```
 
-There is **no build step** — the panel, relay, and lobby run directly through `tsx`.
+The panel, relay, and lobby run through `tsx`, but they import shared packages from their compiled
+`dist/` output. If you skip `build-sdk`, they stop with `ERR_MODULE_NOT_FOUND`. Run it again after you
+pull changes under `packages/`.
 
 ## Boot Local Mode
 
@@ -34,21 +37,22 @@ No accounts, no remote services.
 npm run agent-os-panel        # → http://localhost:4800
 ```
 
-Open <http://localhost:4800>. You should see the panel discover the agent roster and report
-**Local Mode**. The tab bar opens with 6 core Day-1 tabs (`Agents`, `Lobby`, `Apps`, `Messages`,
-`Tasks`, `Requests`), while operations tabs (`Sprint`, `Scheduled`, `Files`, `Gantt`, `Knowledge Base`,
-`Memory`, `Loop`, `Identity`, `UI Assist`) are tucked behind **`More (9) ▾`**. From here:
+The first run also compiles the Workbench UI. Open <http://localhost:4800>; you should see the
+**Workbench** with its sidebar of 11 workspaces, grouped into Workspace, Create, Control, and System.
+Press `Ctrl/Cmd+K` to jump to any of them. New profiles start **Browse-Only at `$0`**. From here:
 
-1. **Agents** tab → check the **Day-1 Quickstart** banner (live runtime & provider readiness pills)
-   and launch a 1-click **Starter Team** (`Solo Dev`, `Full-Stack Squad`, or `Planning Trio`), or
-   switch between **Starter & Active** and **All Roles** with live search. You can also **Create Agent**,
-   **Import Agent** (`.md`), **Train Agent**, or open **Skill Studio** to create, import, refine,
-   lint, assign across agents & rooms, version/rollback, and dry-run **Test Recall** on reusable skills.
-2. **Lobby** tab → auto-joins Local Mode as `Local Developer` (edit profile or optional DID anytime),
-   create scoped **Rooms**, and appoint a **boss agent**.
-3. **Messages** tab → switch rooms (`#general` or custom rooms), send `@mention`-addressed messages
-   with automatic secret/PII redaction.
-4. **Tasks** / **Sprint** / **Gantt** → assign and track work.
+1. **Home** → open the **First Launch Wizard**, or run the labeled offline sample task. The sample
+   needs no model, wallet, account, or network.
+2. **My Agents** → create a local agent (it starts with no file access, network off, and `$0`
+   spending), browse the bundled catalog, or start and stop agent processes.
+3. **Teams & Lobbies** → use the built-in local lobby, create rooms, send messages, or connect to a
+   remote lobby.
+4. **Work & Threads** → organize work into **Projects**, open the live **Process Flow** canvas, start
+   worktree coding threads, and track jobs, **Sprint & Gantt**, and **Scheduled & Loop** runs.
+
+At startup the terminal also prints a single-use **operator pairing** link that expires after 10
+minutes. Open it in the browser you will supervise agents from to enable human-only controls. Anyone
+who can read that terminal can pair, so treat the link as a secret.
 
 Useful variants:
 
@@ -59,16 +63,23 @@ npm run relay                            # run just the relay (ws://localhost:47
 npm run agent-os-panel-tray              # system-tray launcher
 ```
 
-## Run a local task with Claude, Codex, or Gemini (with Git worktree isolation)
+## Run a local task in a coding thread (with Git worktree isolation)
 
-Create a local task and open its details in **Tasks**. Under **Local agent runs**, select an installed, authenticated runtime (**Claude**, **Codex**, or **Gemini**), keep **Isolate in Git worktree** checked for conflict-free parallel edits (`.agent-os/worktrees/<taskId>` on branch `agent/<role>/<taskId>`), and choose **Run task**. Use **View Worktree Diff**, **Merge Worktree**, or **Discard Worktree** right inside the task modal, and expand **Run Trace & Cost Attribution** to inspect recalled skills, tokens, and event history.
+1. Open **Work & Threads → Worktree Threads** and start a new thread.
+2. Enter a title, then choose a runtime or provider profile, a model, and a permission mode. Profiles
+   include Claude Code, Codex, Gemini CLI, Google Antigravity, BYOK APIs, and local models.
+3. For **Workspace**, choose **Dedicated worktree (own branch)** to keep edits separate from your main
+   checkout, or **Shared project directory** to work in place.
+4. Send your prompt in the thread. Use its **Terminal** and **Diff & Review** tabs to inspect the
+   result. Publishing a pull request from the thread requires a signed `DecisionReceipt`.
 
-After a relay restart, a running attempt appears as interrupted. **Resume interrupted run** uses the original runtime and its saved session when available. **Start new attempt** creates a separate run for the same task. The local journal retains status and timestamps. Runtime transcript text, prompts, and tool payloads stay out of the journal.
+For work that isn't a coding thread, use **Work & Threads → Jobs & Tasks**. Jobs survive a restart and
+can be paused, cancelled, taken over, or recovered.
 
 You can also bootstrap any repository or inspect local readiness via the standalone CLI:
 
 ```bash
-node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK env keys
+node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini/Antigravity CLI & BYOK env keys
 node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 endpoint before spending
 node bin/agent-os.mjs init /my/repo             # scaffold .env, training dirs & .gitignore
 node bin/agent-os.mjs facilitator --port 4739   # run your own Concordium x402 facilitator (CCD & PLT stablecoins)
@@ -104,7 +115,7 @@ environment always wins over the file, and a CLI flag wins over both.
 | `AGENT_OS_RELAY_PORT` | panel, relay | Relay WebSocket port. | `4722` |
 | `AGENT_OS_LOBBY_PORT` | lobby | Standalone lobby port (`npm run lobby`). | `4730` |
 | `AGENT_OS_RUNTIME` | panel, relay | Default runtime adapter (`claude-cli` \| `codex-cli` \| `gemini-cli` \| `api`). | `claude-cli` |
-| `AGENT_OS_LOBBY_STORE` | lobby | Storage engine (`json` \| `sqlite` for Node.js built-in SQLite WAL mode). | `json` |
+| `AGENT_OS_LOBBY_STORE` | lobby | Storage engine (`json` \| `sqlite` for Node.js built-in SQLite WAL mode). | `json` for `npm run lobby`; SQLite WAL for the panel's built-in lobby |
 | `AGENT_OS_MULTIPLEX_AGENTS` | panel | Host local agents in-process with atomic session persistence (`0` = spawn child relay per agent). | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | lobby | Read-only registry indexer for identity verification (empty = off). | _(empty)_ |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, `*_BASE_URL`, `*_MODEL`, `AGENT_OS_PROVIDER` | providers | BYOK API fuel — see [providers](providers/README.md). | _(unset)_ |
@@ -166,7 +177,7 @@ redeploy to disable access immediately. Keep the original key outside the reposi
 ## Verify your install
 
 Each layer ships a self-contained verification (no network, no runtime, no API key — they use
-injected seams). A healthy fresh clone passes all of them:
+injected seams). After `npm run build-sdk`, a healthy fresh clone passes all of them:
 
 ```bash
 npm run verify-all
@@ -182,7 +193,7 @@ npm run verify-lobby        # coordinator rules, rooms/ACLs, guardrails, Lobby M
 npm run verify-identity     # read-only Concordium verification + policy ladder
 npm run verify-ui-assist    # the embeddable overlay contract + permission gate
 npm run verify-loop         # Loop Mode engine: caps, convergence/stall, regression, checkpoints
-npm run verify-ui           # panel progressive disclosure, quickstart, design tokens, website tour parity
+npm run verify-ui           # UI layout, design tokens, website tour parity
 npm run verify-memory       # self-learning wiring, pure-Node diary context, local custom agents, skills lifecycle & recall simulator
 npm run verify-hosted       # hosted limits, cloud workspaces, roster drafts & training recall
 npm run verify-commerce     # x401 credential proof & x402 payment rails
@@ -203,6 +214,8 @@ exactly which invariant broke.
 
 ## Troubleshooting
 
+- **`ERR_MODULE_NOT_FOUND` for an `@agent-os-protocol/*` or `@agent-os/*` package** → run
+  `npm run build-sdk`; the workspace packages have not been compiled yet.
 - **Port already in use** → pass `--port` or set `AGENT_OS_PANEL_PORT` / `AGENT_OS_RELAY_PORT`.
 - **"Claude CLI not found"** in the relay → install the Claude Code CLI (the relay reports this
   and the panel keeps running; you just can't drive that runtime until it's installed).
