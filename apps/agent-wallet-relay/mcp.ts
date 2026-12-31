@@ -48,7 +48,7 @@ const hints: Record<string, string> = {
   wallet_timeout: 'The wallet did not answer in time. If this was a payment request, send it again with the SAME order ID, so that it cannot be paid twice.',
   not_paired: 'Ask the user to connect the agent again in the Agent Wallet.',
   inactive: 'The user paused the agent. It can be resumed in the wallet.',
-  expired: 'Access or this request has expired. The user can renew access in the wallet with Edit limits.',
+  expired: 'This request or your access has expired. Ask the user to look in the Agent Wallet.',
   over_limit: 'This is above a limit set by the user. Network fees count too. Do not split the payment. The user can edit the limits.',
   recipient_blocked: 'The user has not allowed this recipient. They can add it in the wallet with Edit limits.',
   review_pending: 'Another payment is still waiting for the user. Resolve that one first.',

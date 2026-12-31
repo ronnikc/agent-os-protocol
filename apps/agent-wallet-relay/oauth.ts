@@ -14,6 +14,7 @@ const CODE_MS = 5 * 60_000;
 const DECIDE_MS = 15 * 60_000;
 const GRANT_MS = 2 * 60_000;
 const MAX_OPEN = 5_000;
+const MAX_LOADS = 20;
 const COOKIE = '__Host-agent-relay';
 const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 
@@ -142,7 +143,9 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
 };
 
 export class SignIn {
-  private readonly documents = new Map<string, { redirects: string[]; until: number }>();
+  private readonly documents = new Map<string, { redirects?: string[]; until: number }>();
+  private readonly renewals: Limiter;
+  private loading = 0;
   private readonly starts: Limiter;
   private readonly registrations: Limiter;
 
@@ -151,7 +154,9 @@ export class SignIn {
     private readonly now: () => number, private readonly load: typeof fetch, private readonly ended: (wallet: string) => void,
   ) {
     this.starts = new Limiter(30, 10 * 60_000, now);
-    this.registrations = new Limiter(20, 3_600_000, now);
+    // Apps in the cloud register from a few addresses for all their users.
+    this.registrations = new Limiter(200, 3_600_000, now);
+    this.renewals = new Limiter(30, 3_600_000, now);
   }
 
   metadata = () => ({
@@ -177,7 +182,7 @@ export class SignIn {
     }
     if (!this.registrations.hit(address)) { json(res, 429, { error: 'too_many_requests' }); return; }
     const id = secret();
-    this.store.addClient(id, uris);
+    if (!this.store.addClient(id, uris)) { json(res, 503, { error: 'temporarily_unavailable' }); return; }
     json(res, 201, {
       client_id: id, client_id_issued_at: Math.floor(this.now() / 1000), redirect_uris: uris, token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], scope: SCOPE,
@@ -190,6 +195,9 @@ export class SignIn {
     if (!client.startsWith('https://')) return this.store.clientRedirects(client);
     const cached = this.documents.get(client);
     if (cached && cached.until > this.now()) return cached.redirects;
+    if (this.loading >= MAX_LOADS) return undefined;
+    if (this.documents.size > 500) this.documents.clear();
+    this.loading += 1;
     try {
       const url = new URL(client);
       if (url.href !== client || !appHosts.includes(url.host) || url.pathname === '/' || url.search || url.hash) return undefined;
@@ -198,11 +206,13 @@ export class SignIn {
       const document = text.length <= 32_768 && JSON.parse(text);
       if (document?.client_id !== client || !Array.isArray(document.redirect_uris)) return undefined;
       const redirects = document.redirect_uris.filter((uri: unknown) => typeof uri === 'string');
-      if (this.documents.size > 500) this.documents.clear();
       this.documents.set(client, { redirects, until: this.now() + 600_000 });
       return redirects;
     } catch {
+      this.documents.set(client, { until: this.now() + 60_000 });
       return undefined;
+    } finally {
+      this.loading -= 1;
     }
   }
 
@@ -212,6 +222,7 @@ export class SignIn {
   async start(req: IncomingMessage, res: ServerResponse, query: URLSearchParams, address: string): Promise<void> {
     const one = (name: string) => (query.getAll(name).length === 1 ? query.get(name)! : undefined);
     const refuse = (text: string) => sendPage(res, 400, 'This connection cannot start', `<p>${text}</p>`);
+    if (!this.starts.hit(address)) return refuse('Too many tries. Wait ten minutes and start again in your agent app.');
     const client = one('client_id');
     const redirect = one('redirect_uri');
     const known = client && client.length < 500 ? await this.redirectsOf(client) : undefined;
@@ -224,7 +235,6 @@ export class SignIn {
     if (one('response_type') !== 'code') return fail('unsupported_response_type');
     if (!challenge || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || one('code_challenge_method') !== 'S256' || (state?.length ?? 0) > 2_000) return fail('invalid_request');
     if (query.has('resource') && !this.isOurs(one('resource'))) return fail('invalid_target');
-    if (!this.starts.hit(address)) return fail('temporarily_unavailable');
     const browser = this.browserOf(req) ?? secret();
     const entry = this.desk.add({ browser: sha256(browser), client, redirect, state, challenge });
     if (!entry) return fail('temporarily_unavailable');
@@ -261,7 +271,7 @@ export class SignIn {
       if (connection) this.ended(connection.wallet);
     };
     if (form.get('grant_type') === 'refresh_token') {
-      const { tokens, stolen } = this.store.refresh(form.get('refresh_token') ?? '', client);
+      const { tokens, stolen } = this.store.refresh(form.get('refresh_token') ?? '', client, (id) => this.renewals.hit(id));
       if (stolen) end(stolen.id);
       return tokens ? give(tokens) : refuse('invalid_grant');
     }
@@ -281,5 +291,5 @@ export class SignIn {
     return give(this.store.issue(grant.connection));
   }
 
-  sweep(): void { this.starts.sweep(); this.registrations.sweep(); }
+  sweep(): void { this.starts.sweep(); this.registrations.sweep(); this.renewals.sweep(); }
 }

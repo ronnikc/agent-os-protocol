@@ -12,15 +12,19 @@ import type { PairingDesk } from './oauth.js';
 import { Limiter, type RelayStore } from './store.js';
 
 const HELLO_MS = 10_000;
+/** A wallet connects to enter a code. It then has time to set the limits. */
+const CODE_MS = 20_000;
 const PAIRING_MS = 16 * 60_000;
 const SILENCE_MS = 60_000;
 const ANSWER_MS = 25_000;
 const MAX_MESSAGE = 65_536;
 const MAX_PER_ADDRESS = 40;
-const MAX_SOCKETS = 20_000;
+/** The part of all connections that wallets without a pairing may use. The others can always come back. */
+const UNPAIRED_SHARE = 0.25;
+const MAX_UNPAIRED_PER_ADDRESS = 5;
 
 export type Answer = { result?: unknown; error?: string };
-interface Wallet { socket: WebSocket; key: string; address: string; heard: number; waiting: Map<number, (answer: Answer) => void> }
+interface Wallet { paired: boolean; socket: WebSocket; key: string; address: string; heard: number; waiting: Map<number, (answer: Answer) => void> }
 
 export function isWalletProof(key: unknown, signature: unknown, origin: string, nonce: string): key is string {
   if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) || typeof signature !== 'string' || !/^[a-f0-9]{128}$/.test(signature)) return false;
@@ -39,7 +43,8 @@ export class WalletHub {
   private readonly messages: Limiter;
   private count = 0;
 
-  constructor(private readonly origin: string, private readonly store: RelayStore, private readonly desk: PairingDesk, private readonly now: () => number) {
+  constructor(private readonly origin: string, private readonly store: RelayStore, private readonly desk: PairingDesk, private readonly now: () => number,
+    private readonly max: number) {
     this.messages = new Limiter(120, 10_000, now);
   }
 
@@ -47,7 +52,7 @@ export class WalletHub {
     const held = this.open.get(address) ?? 0;
     // Wallets are browser extensions. A web page has no business here.
     const isPage = /^https?:/i.test(req.headers.origin ?? '');
-    if (isPage || held >= MAX_PER_ADDRESS || this.server.clients.size >= MAX_SOCKETS) {
+    if (isPage || held >= MAX_PER_ADDRESS || this.server.clients.size >= this.max) {
       socket.end(`HTTP/1.1 ${isPage ? '403 Forbidden' : '503 Service Unavailable'}\r\nConnection: close\r\n\r\n`);
       return;
     }
@@ -77,7 +82,7 @@ export class WalletHub {
         this.desk.left(wallet.key);
       }
     });
-    socket.on('message', (data, isBinary) => {
+    const listen = (data: unknown, isBinary: boolean) => {
       let message: Record<string, unknown>;
       try {
         message = JSON.parse(String(data));
@@ -100,9 +105,16 @@ export class WalletHub {
           return;
         }
         if (connection) this.store.touch(connection);
-        else limit = setTimeout(() => { if (!this.store.byWallet(key)) socket.close(); }, PAIRING_MS);
+        else {
+          const others = [...this.wallets.values()].filter((w) => !w.paired);
+          if (others.length >= Math.max(1, this.max * UNPAIRED_SHARE) || others.filter((w) => w.address === address).length >= MAX_UNPAIRED_PER_ADDRESS) {
+            socket.close();
+            return;
+          }
+          limit = setTimeout(() => socket.close(), CODE_MS);
+        }
         const earlier = this.wallets.get(key);
-        wallet = { socket, key, address, heard: this.now(), waiting: new Map() };
+        wallet = { paired: Boolean(connection), socket, key, address, heard: this.now(), waiting: new Map() };
         this.wallets.set(key, wallet);
         // The same wallet came back before the old connection was noticed to be dead.
         earlier?.socket.terminate();
@@ -119,7 +131,27 @@ export class WalletHub {
         const { result, error } = message;
         wallet.waiting.get(Number(message.id))?.(
           result !== undefined ? { result } : { error: typeof error === 'string' && /^[a-z_]{1,48}$/.test(error) ? error : 'wallet_error' });
-      } else say({ type: 'reply', id: Number(message.id) || 0, ...this.handle(wallet, message) });
+      } else {
+        const reply = this.handle(wallet, message);
+        if (!reply.error && message.type === 'pair') {
+          clearTimeout(limit);
+          limit = setTimeout(() => socket.close(), PAIRING_MS);
+        }
+        if (!reply.error && message.type === 'approve') {
+          clearTimeout(limit);
+          wallet.paired = true;
+        }
+        say({ type: 'reply', id: Number(message.id) || 0, ...reply });
+      }
+    };
+    socket.on('message', (data, isBinary) => {
+      try {
+        listen(data, isBinary);
+      } catch (error) {
+        // A fault with one wallet must not end the connections of the others.
+        console.error(`[agent-wallet-relay] ${(error as Error).name}`);
+        socket.terminate();
+      }
     });
     say({ type: 'challenge', nonce });
   }

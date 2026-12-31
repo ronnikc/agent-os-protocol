@@ -44,9 +44,12 @@ everything above the limits. A relay cannot approve a payment or change a limit.
 - A code has eight characters, works once and lasts five minutes. Ten wrong codes in ten minutes block an address.
 - Only known addresses may receive access: `claude.ai`, `claude.com`, `chatgpt.com` and programs on the owner's own computer.
   See `callbacks` in `oauth.ts`.
-- Access tokens last 15 minutes. A refresh token works once. If it is used again later, the connection ends.
+- Access tokens last 15 minutes. A refresh token works once, and once more within a minute in case the answer got lost. If it
+  is used again later, the connection ends.
 - A connection ends when the owner revokes it, on the date the owner chose, or after 90 days without use.
 - 120 requests a minute for each connection. The wallet itself takes 30 payment requests an hour.
+- A wallet without a pairing may stay for 20 seconds, or for 16 minutes after it entered a code. Such wallets can use a quarter
+  of the room, five for each address. IPv6 addresses count by their /56 network.
 - If Chrome is closed, the agent gets `wallet_offline`. Requests are not kept for later.
 
 ## Settings
@@ -57,6 +60,7 @@ everything above the limits. A relay cannot approve a payment or change a limit.
 | `AGENT_WALLET_RELAY_HOST` | `127.0.0.1` | |
 | `AGENT_WALLET_RELAY_PORT` | `4804` | |
 | `AGENT_WALLET_RELAY_DB` | `~/.agent-wallet-relay/relay.sqlite` | |
+| `AGENT_WALLET_RELAY_MAX_WALLETS` | `1000` | Wallets that can be connected at once |
 | `AGENT_WALLET_RELAY_PROXY` | | `1` behind a reverse proxy, which must set `X-Forwarded-For` |
 
 ## Run it on a server
@@ -65,8 +69,12 @@ Run one process. Two processes would not see each other's wallets. The deploymen
 that is on purpose. `deploy/apache-agent-wallet-relay.conf` is an example for Apache.
 
 ```bash
-AGENT_WALLET_RELAY_ORIGIN=https://relay.agent-os-protocol.com AGENT_WALLET_RELAY_PROXY=1 pm2 start npm --name agent-wallet-relay -- run agent-wallet-relay
+AGENT_WALLET_RELAY_ORIGIN=https://relay.agent-os-protocol.com AGENT_WALLET_RELAY_PROXY=1 AGENT_WALLET_RELAY_MAX_WALLETS=60 pm2 start npm --name agent-wallet-relay -- run agent-wallet-relay
 ```
+
+Apache 2.4 keeps one worker busy for each connected wallet. All sites of the server share these workers, so keep the maximum
+well below `MaxRequestWorkers`, which is often 150. That is enough for a small test. For more wallets put a proxy in front that
+is made for many open connections, such as nginx, HAProxy or Caddy, and test the load first.
 
 `GET /health` answers `{"ok":true}`.
 

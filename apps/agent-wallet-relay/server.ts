@@ -10,6 +10,7 @@
 //   AGENT_WALLET_RELAY_ORIGIN       public address, for example https://relay.example.com
 //   AGENT_WALLET_RELAY_HOST, _PORT  where to listen, 127.0.0.1 and 4804 by default
 //   AGENT_WALLET_RELAY_DB           SQLite file for pairings and token hashes
+//   AGENT_WALLET_RELAY_MAX_WALLETS  wallets that can be connected at once, 1000 by default
 //   AGENT_WALLET_RELAY_PROXY=1      behind a reverse proxy that sets X-Forwarded-For
 
 import { mkdirSync } from 'node:fs';
@@ -19,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { answerMcp } from './mcp.js';
 import { PairingDesk, SCOPE, sendPage, SignIn } from './oauth.js';
-import { Limiter, RelayStore } from './store.js';
+import { Limiter, networkOf, RelayStore } from './store.js';
 import { WalletHub } from './wallets.js';
 
 const MAX_BODY = 16_384;
@@ -28,7 +29,7 @@ const CALLS_PER_MINUTE = 120;
 /** Agent apps call from their servers and send no Origin. A page of another site gets no answer. */
 const pageOrigins = ['https://claude.ai', 'https://claude.com', 'https://chatgpt.com'];
 
-export interface RelayOptions { origin: string; database: string; behindProxy?: boolean; now?: () => number; fetch?: typeof fetch }
+export interface RelayOptions { origin: string; database: string; behindProxy?: boolean; maxWallets?: number; now?: () => number; fetch?: typeof fetch }
 
 async function readBody(req: IncomingMessage): Promise<string | undefined> {
   const parts: Buffer[] = [];
@@ -42,16 +43,16 @@ async function readBody(req: IncomingMessage): Promise<string | undefined> {
 }
 const parse = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
 
-export function createRelay({ origin, database, behindProxy = false, now = Date.now, fetch: load = fetch }: RelayOptions): { server: Server; close: () => Promise<void>; sweep: () => void } {
+export function createRelay({ origin, database, behindProxy = false, maxWallets = 1_000, now = Date.now, fetch: load = fetch }: RelayOptions): { server: Server; close: () => Promise<void>; sweep: () => void } {
   if (new URL(origin).origin !== origin || !/^(https:|http:\/\/(localhost|127\.0\.0\.1)(:|$))/.test(origin)) throw new Error('The relay needs an https origin without a path');
   const store = new RelayStore(database, now);
   const desk = new PairingDesk(origin, store, now);
-  const hub = new WalletHub(origin, store, desk, now);
+  const hub = new WalletHub(origin, store, desk, now, maxWallets);
   const signIn = new SignIn(origin, store, desk, now, load, (wallet) => hub.dismiss(wallet));
   const calls = new Limiter(CALLS_PER_MINUTE, 60_000, now);
   const resource = `${origin}/mcp`;
   const addressOf = (req: IncomingMessage) =>
-    (behindProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim()) || req.socket.remoteAddress || 'unknown';
+    networkOf((behindProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim()) || req.socket.remoteAddress || 'unknown');
 
   const send = (res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}) => {
     res.writeHead(status, { 'cache-control': 'no-store', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers });
@@ -127,7 +128,13 @@ export function createRelay({ origin, database, behindProxy = false, now = Date.
     for (const wallet of desk.sweep()) hub.dismiss(wallet);
     for (const part of [signIn, hub, calls]) part.sweep();
   };
-  const timer = setInterval(sweep, SWEEP_MS);
+  const timer = setInterval(() => {
+    try {
+      sweep();
+    } catch (error) {
+      console.error(`[agent-wallet-relay] ${(error as Error).name}`);
+    }
+  }, SWEEP_MS);
   timer.unref();
   const close = async () => {
     clearInterval(timer);
@@ -146,7 +153,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const database = process.env.AGENT_WALLET_RELAY_DB || join(homedir(), '.agent-wallet-relay', 'relay.sqlite');
   process.umask(0o077);
   mkdirSync(dirname(database), { recursive: true });
-  const relay = createRelay({ origin, database, behindProxy: process.env.AGENT_WALLET_RELAY_PROXY === '1' });
+  const maxWallets = Number(process.env.AGENT_WALLET_RELAY_MAX_WALLETS || 1_000);
+  const relay = createRelay({ origin, database, maxWallets, behindProxy: process.env.AGENT_WALLET_RELAY_PROXY === '1' });
   relay.server.listen(port, host, () => console.log(`[agent-wallet-relay] ${origin} on ${host}:${port}`));
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { relay.close().then(() => process.exit(0)); });
 }

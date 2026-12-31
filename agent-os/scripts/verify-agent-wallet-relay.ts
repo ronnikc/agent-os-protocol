@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { WebSocket } from 'ws';
+import { networkOf } from '../../apps/agent-wallet-relay/store.js';
 import { createRelay } from '../../apps/agent-wallet-relay/server.js';
 
 const folder = mkdtempSync(join(tmpdir(), 'agent-wallet-relay-'));
@@ -27,10 +28,11 @@ const load = (async (input: any) => { fetched.push(String(input)); return new Re
 // The origin has to be known before the server listens.
 const port = await new Promise<number>((done) => { const s = createRelay({ origin: 'http://localhost', database: ':memory:' }); s.server.listen(0, '127.0.0.1', () => { const p = (s.server.address() as AddressInfo).port; s.close().then(() => done(p)); }); });
 const base = `http://127.0.0.1:${port}`;
-const start = async () => { const relay = createRelay({ origin: base, database, now: () => clock, fetch: load }); await new Promise<void>((done) => { relay.server.listen(port, '127.0.0.1', done); }); return relay; };
+const start = async () => { const relay = createRelay({ origin: base, database, now: () => clock, fetch: load, behindProxy: true, maxWallets: 80 }); await new Promise<void>((done) => { relay.server.listen(port, '127.0.0.1', done); }); return relay; };
 let relay = await start();
 
 type Reply = Record<string, any>;
+const sockets: WebSocket[] = [];
 class Wallet {
   socket!: WebSocket; key: string; seen: Reply[] = []; closed = false;
   answer: (op: string, args: any) => object | undefined = (op, args) => ({ result: { op, args } });
@@ -43,6 +45,7 @@ class Wallet {
   async connect(known = false, origin = base, headers: Record<string, string> = {}): Promise<string> {
     this.closed = false;
     this.socket = new WebSocket(`${base.replace('http', 'ws')}/wallet`, { headers });
+    sockets.push(this.socket);
     return new Promise((done) => {
       this.socket.on('error', () => done('refused'));
       this.socket.on('close', () => { this.closed = true; done('closed'); });
@@ -63,10 +66,10 @@ class Wallet {
 /** An agent app with a browser. */
 const verifier = randomBytes(32).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
-async function open(change: Record<string, string | undefined> = {}) {
+async function open(change: Record<string, string | undefined> = {}, from = '192.0.2.1') {
   const query = new URLSearchParams({ response_type: 'code', client_id: documentUrl, redirect_uri: callback, state: 'st&1', code_challenge: challenge, code_challenge_method: 'S256', resource: `${base}/mcp` });
   for (const [k, v] of Object.entries(change)) { if (v === undefined) query.delete(k); else query.set(k, v); }
-  const res = await fetch(`${base}/authorize?${query}`, { redirect: 'manual' });
+  const res = await fetch(`${base}/authorize?${query}`, { redirect: 'manual', headers: { 'x-forwarded-for': from } });
   const page = await res.text();
   const cookie = res.headers.get('set-cookie')?.split(';')[0] ?? '';
   const id = /data-id="([^"]+)"/.exec(page)?.[1];
@@ -152,6 +155,38 @@ try {
       })));
     await new Promise((r) => setTimeout(r, 100));
     assert.equal((await fetch(`${base}/health`)).status, 200);
+  });
+  await check('a wallet that pairs again right after its access ended does not stop the relay', async () => {
+    const { wallet } = await pair(clock + 300);
+    clock += 400;
+    const page = await open();
+    assert.equal((await wallet.ask('pair', { code: page.code })).host, 'claude.ai');
+    assert.equal((await wallet.ask('approve', { expires: 0 })).error, undefined);
+    assert.equal((await exchange(grantOf((await page.look()).body.answer))).status, 200);
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+  });
+  await check('one visitor cannot use up the room for others', async () => {
+    assert.equal(networkOf('2001:db8:1:2ff::1'), networkOf('2001:db8:1:200:ffff::9'));
+    assert.notEqual(networkOf('2001:db8:1:200::1'), networkOf('2001:db8:1:300::1'));
+    assert.equal(networkOf('::ffff:192.0.2.7'), '192.0.2.7');
+    const range = await Promise.all(Array.from({ length: 40 }, (_, i) => open({}, `2001:db8:1:200::${i + 1}`)));
+    assert.equal(range.filter((r) => r.code).length, 30);
+    assert((await open({}, '2001:db8:9::1')).code);
+    const crowd = await Promise.all(Array.from({ length: 12 }, () => new Wallet().connect(false, base, { 'x-forwarded-for': '2001:db8:2::1' })));
+    assert.equal(crowd.filter((r) => r === 'ready').length, 5);
+    await Promise.all(Array.from({ length: 30 }, (_, i) => new Wallet().connect(false, base, { 'x-forwarded-for': `198.51.100.${i}` })));
+    // Wallets that are paired still get in.
+    const { wallet } = await (async () => { clock += 11 * minute; for (const s of sockets.splice(0)) s.terminate(); await new Promise((r) => setTimeout(r, 50)); return connected(); })();
+    wallet.socket.terminate();
+    await wallet.gone();
+    await Promise.all(Array.from({ length: 30 }, (_, i) => new Wallet().connect(false, base, { 'x-forwarded-for': `203.0.113.${i}` })));
+    assert.equal(await new Wallet().connect(false, base, { 'x-forwarded-for': '203.0.113.200' }), 'closed');
+    assert.equal(await wallet.connect(true), 'ready');
+    for (const s of sockets.splice(0)) if (s !== wallet.socket) s.terminate();
+    const before = fetched.length;
+    await Promise.all(Array.from({ length: 60 }, (_, i) => open({ client_id: `https://claude.ai/x${i}` }, '192.0.2.99')));
+    assert(fetched.length - before <= 30);
+    clock += 11 * minute;
   });
   await check('wrong, used and expired codes never connect, and guessing is stopped', async () => {
     const wallet = new Wallet(); await wallet.connect();
@@ -251,6 +286,9 @@ try {
     assert.equal((await tool(next.access_token, 'get_budget')).error, false);
     // The answer got lost and the app asks again at once.
     assert.equal((await refresh(refreshToken)).status, 200);
+    // Once is enough.
+    for (let i = 0; i < 20; i++) assert.equal((await refresh(refreshToken)).status, 400);
+    assert.equal((await tool(next.access_token, 'get_budget')).error, false);
     clock += 2 * minute;
     assert.equal((await refresh(refreshToken)).status, 400);
     await wallet.gone();
