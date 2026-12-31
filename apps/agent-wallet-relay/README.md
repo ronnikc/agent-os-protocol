@@ -10,7 +10,9 @@ agent app ──HTTPS, MCP, OAuth──▶ relay ◀──WebSocket, opened by t
 The relay passes messages on. The keys, the limits and the payment history stay in the wallet, and the wallet checks each
 request itself. The owner approves every payment there, and names the accounts that may be paid.
 
-**Status:** tested on Concordium Testnet only. There is no public relay yet.
+**Status:** a public test relay runs at `https://relay.agent-os-protocol.com` (MCP address: `https://relay.agent-os-protocol.com/mcp`).
+It has been tested on Concordium Testnet only, with Claude Code and a scripted client. Claude and ChatGPT in a browser are not
+tested yet.
 
 ## Try it on your computer
 
@@ -76,7 +78,11 @@ Apache 2.4 keeps one worker busy for each connected wallet. All sites of the ser
 well below `MaxRequestWorkers`, which is often 150. That is enough for a small test. For more wallets put a proxy in front that
 is made for many open connections, such as nginx, HAProxy or Caddy, and test the load first.
 
-`GET /health` answers `{"ok":true}`.
+`GET /health` answers `{"ok":true}`. It does not show the settings, so check these two as well:
+
+- `GET /.well-known/oauth-protected-resource` must name the public address, not `localhost`.
+- Apache often keeps all of `/.well-known/` for Let's Encrypt. The two `<Location>` blocks in the example pass on the sign-in
+  addresses.
 
 ## Tests
 
