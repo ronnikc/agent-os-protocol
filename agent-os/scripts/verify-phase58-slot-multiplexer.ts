@@ -994,7 +994,7 @@ async function runSuite6_LinuxBwrapConfinedSlotExecution(): Promise<void> {
       args: ['-e', script],
       cwd: lease1.workspaceDir,
       root: lease1.workspaceDir,
-      env: {},
+      env: { PATH: process.env.PATH ?? '' },
       timeoutMs: 15_000,
       signal: new AbortController().signal,
     });
