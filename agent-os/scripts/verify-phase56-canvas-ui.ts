@@ -555,7 +555,7 @@ async function main() {
         })()`);
 
         assert.equal(check1440.inlineStyleCount, 0, 'Zero inline style= attributes allowed in ProcessFlowCanvas');
-        assert.ok(check1440.overflow <= 1, `Desktop 1440px horizontal overflow: ${check1440.overflow}px`);
+        assert.ok(check1440.overflow <= 0, `Desktop 1440px horizontal overflow: ${check1440.overflow}px`);
         assert.ok(check1440.waitingText.includes('2 waiting for you'), `Expected 2 waiting for you, got "${check1440.waitingText}"`);
         assert.ok(check1440.reviewText.includes('2 to review'), `Expected 2 to review, got "${check1440.reviewText}"`);
         assert.equal(check1440.clusterExpandedBefore, 'false');
@@ -612,11 +612,11 @@ async function main() {
         await cdp.setViewport(390, 844);
         await new Promise((r) => setTimeout(r, 150));
         const overflowMobileFlow = await cdp.eval<number>(`document.documentElement.scrollWidth - window.innerWidth`);
-        assert.ok(overflowMobileFlow <= 1, `Desktop 390px Flow horizontal overflow: ${overflowMobileFlow}px`);
+        assert.ok(overflowMobileFlow <= 0, `Desktop 390px Flow horizontal overflow: ${overflowMobileFlow}px`);
         await cdp.eval(`document.querySelector('[data-testid="pf-mode-board"]').click()`);
         await cdp.waitForSelector('[data-testid="pf-board-view"]');
         const overflowMobileBoard = await cdp.eval<number>(`document.documentElement.scrollWidth - window.innerWidth`);
-        assert.ok(overflowMobileBoard <= 1, `Desktop 390px Board horizontal overflow: ${overflowMobileBoard}px`);
+        assert.ok(overflowMobileBoard <= 0, `Desktop 390px Board horizontal overflow: ${overflowMobileBoard}px`);
 
         assert.equal(cdp.cspViolations.length, 0, `Desktop CSP violations: ${cdp.cspViolations.join('; ')}`);
         assert.equal(cdp.consoleErrors.length, 0, `Desktop console errors: ${cdp.consoleErrors.join('; ')}`);
@@ -811,7 +811,7 @@ async function main() {
         })()`);
 
         assert.equal(hosted1440.inlineStyleCount, 0, 'Hosted ProcessFlow must have 0 inline style= attributes');
-        assert.ok(hosted1440.overflow <= 1, `Hosted 1440px overflow: ${hosted1440.overflow}px`);
+        assert.ok(hosted1440.overflow <= 0, `Hosted 1440px overflow: ${hosted1440.overflow}px`);
         assert.ok(hosted1440.waitingText.includes('1 waiting for you'));
         assert.ok(hosted1440.reviewText.includes('1 to review'));
         assert.ok(hosted1440.progressCount >= 1);
@@ -862,11 +862,11 @@ async function main() {
         await cdp.setViewport(390, 844);
         await new Promise((r) => setTimeout(r, 150));
         const hMobFlow = await cdp.eval<number>(`document.documentElement.scrollWidth - window.innerWidth`);
-        assert.ok(hMobFlow <= 1, `Hosted 390px Flow horizontal overflow: ${hMobFlow}px`);
+        assert.ok(hMobFlow <= 0, `Hosted 390px Flow horizontal overflow: ${hMobFlow}px`);
         await cdp.eval(`document.querySelector('[data-testid="pf-mode-board"]').click()`);
         await cdp.waitForSelector('[data-testid="pf-board-view"]');
         const hMobBoard = await cdp.eval<number>(`document.documentElement.scrollWidth - window.innerWidth`);
-        assert.ok(hMobBoard <= 1, `Hosted 390px Board horizontal overflow: ${hMobBoard}px`);
+        assert.ok(hMobBoard <= 0, `Hosted 390px Board horizontal overflow: ${hMobBoard}px`);
 
         assert.equal(cdp.cspViolations.length, 0, `Hosted CSP violations: ${cdp.cspViolations.join('; ')}`);
         assert.equal(cdp.consoleErrors.length, 0, `Hosted console errors: ${cdp.consoleErrors.join('; ')}`);

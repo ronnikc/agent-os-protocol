@@ -1553,7 +1553,9 @@ async function triageScopedProjectRequestLocked(
     voiceSigned?: boolean;
     expectedThreadId?: string;
     expectedRevisionDigest?: string;
-    liveRevisionDigest?: string;
+    resolveLiveRevisionDigest?: () => Promise<string | null>;
+    requiresQuorum?: (request: LobbyRequest) => boolean;
+    recheckAccess?: () => Promise<void>;
     receipt?: DecisionReceipt | null;
     trustedPublicKeysPem?: readonly string[];
     revokedSignerIds?: ReadonlySet<string>;
@@ -1587,6 +1589,7 @@ async function triageScopedProjectRequestLocked(
   if (input.actorKind === 'boss' && !project.boss_agent_id) {
     throw new ProjectOrchestrationError('NO_PROJECT_BOSS', 'Project has no appointed Boss to triage coordination requests.', 403);
   }
+  await input.recheckAccess?.();
   const reqItem = await store.getLobbyRequest(project.lobby_id, input.requestId);
   if (!reqItem || reqItem.project_id !== project.project_id) {
     throw new ProjectOrchestrationError('SCOPE_TUPLE_MISMATCH', `Request "${input.requestId}" does not belong to project "${project.project_id}".`, 404);
@@ -1607,15 +1610,18 @@ async function triageScopedProjectRequestLocked(
     );
   }
   if (
-    input.expectedRevisionDigest &&
-    input.liveRevisionDigest &&
-    input.expectedRevisionDigest.trim() !== input.liveRevisionDigest
+    input.expectedRevisionDigest !== undefined &&
+    (!input.expectedRevisionDigest.trim() || input.expectedRevisionDigest.trim() !== await input.resolveLiveRevisionDigest?.())
   ) {
     throw new ProjectOrchestrationError(
       'REVISION_MISMATCH',
       'Node revision digest changed before approval; refresh before approving.',
       409,
     );
+  }
+  if (input.decision === 'approved' && (reqItem.status === 'quorum_pending' || reqItem.quorum ||
+      input.requiresQuorum?.(reqItem))) {
+    throw new ProjectOrchestrationError('QUORUM_REQUIRED', 'This request requires multiple signers.', 403);
   }
   if (input.decision === 'approved' && reqItem.agent_id === input.actorId) {
     throw new ProjectOrchestrationError(
@@ -1632,6 +1638,10 @@ async function triageScopedProjectRequestLocked(
         || op.task_id !== reqItem.context?.task_id || op.assignee_agent_id !== reqItem.agent_id
         || op.child_thread_id !== reqItem.child_thread_id || !op.blocked_reason?.startsWith('awaiting_human_approval:')) {
       throw new ProjectOrchestrationError('REQUEST_OPERATION_STALE', 'Operation no longer awaits this approval.', 409);
+    }
+    if (!isHumanOnlyProjectCategory(reqItem.category) || op.blocked_reason !== `awaiting_human_approval:${reqItem.category}` ||
+        projectApprovalDigest(op) !== reqItem.context?.operation_digest) {
+      throw new ProjectOrchestrationError('REQUEST_OPERATION_STALE', 'Operation terms changed. Request a new approval.', 409);
     }
     const reason = projectActivationBlock(project, op, await store.listProjectOutbox(project.lobby_id, project.project_id));
     if (reason) throw new ProjectOrchestrationError('WORK_UNIT_BLOCKED', reason, 409);
@@ -1769,6 +1779,7 @@ export function answerScopedClarificationRequest(
     requestId: string;
     threadId: string;
     revisionDigest: string;
+    recheckAccess?: () => Promise<void>;
     resolveLiveRevisionDigest: (currentProject: ProjectRecord, reqItem: LobbyRequest) => Promise<string | null>;
     answer: string;
     clientRequestId: string;
@@ -1780,6 +1791,7 @@ export function answerScopedClarificationRequest(
     if (current.status === 'archived') {
       throw new ProjectOrchestrationError('PROJECT_ARCHIVED', `Project "${current.project_id}" is archived.`, 409);
     }
+    await input.recheckAccess?.();
     const reqItem = await store.getLobbyRequest(current.lobby_id, input.requestId);
     if (!reqItem || reqItem.project_id !== current.project_id) {
       throw new ProjectOrchestrationError(

@@ -20,12 +20,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildProcessFlowSnapshot,
-  computeNodeRevisionDigest,
   isStrictUtcIsoTimestamp,
+  isClarificationCategory,
   ProcessFlowError,
   redactOutboxForBoard,
   type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
+  type ProcessFlowActionItem,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
   type ProcessFlowStreamFreshness,
@@ -76,6 +77,7 @@ export interface HostedProcessFlowRouteDeps {
   json: (data: unknown, status?: number) => void;
   nowMs?: () => number;
   staleThresholdMs?: number;
+  requiresQuorum?: (request: import('@agent-os-protocol/protocol-core').LobbyRequest) => boolean;
   getStreamState?: (lobbyId: string) => {
     freshness?: ProcessFlowStreamFreshness;
     disconnected?: boolean;
@@ -187,7 +189,7 @@ export class HostedProcessFlowStreamHub {
         { ...sub.scopeCtx, scopedLobby: liveLobby },
         liveLobby,
       );
-      if (!liveActor.isMember && !liveActor.isManager) {
+      if (liveActor.identity !== sub.actorIdentity || (!liveActor.isMember && !liveActor.isManager)) {
         this.revokeSubscriber(sub);
         continue;
       }
@@ -226,7 +228,7 @@ export class HostedProcessFlowStreamHub {
   async notify(
     lobbyId: string,
     reason: Exclude<ProcessFlowInvalidationEvent['reason'], 'connected'>,
-    opts: { projectId?: string; revokedPrincipalId?: string; nowMs?: number } = {},
+    opts: { projectId?: string; requestId?: string; operationId?: string; revokedPrincipalId?: string; nowMs?: number } = {},
   ): Promise<void> {
     const observedAt = new Date(opts.nowMs ?? Date.now()).toISOString();
     for (const sub of [...this.subscribers]) {
@@ -243,7 +245,7 @@ export class HostedProcessFlowStreamHub {
       const freshCtx: ProjectScopeResolverContext = { ...sub.scopeCtx, scopedLobby: liveLobby };
       const liveActor = await resolveLiveLobbyActor(freshCtx, liveLobby);
       if (
-        (!liveActor.isMember && !liveActor.isManager) ||
+        liveActor.identity !== sub.actorIdentity || (!liveActor.isMember && !liveActor.isManager) ||
         liveActor.role === 'revoked' ||
         liveActor.role === 'expired'
       ) {
@@ -264,8 +266,11 @@ export class HostedProcessFlowStreamHub {
           action: 'read',
         });
         // Hidden project mutation: emit ZERO events and ZERO sequence gaps to unauthorized callers.
-        if (!projScope.ok || projScope.redacted) {
-          continue;
+        if (!projScope.ok || projScope.redacted) continue;
+        if (opts.requestId || opts.operationId) {
+          const visible = await projectWorkForActor(freshCtx.store, projScope);
+          if (opts.requestId && !visible.requests.some((r) => r.request_id === opts.requestId)) continue;
+          if (opts.operationId && !visible.outbox.some((o) => o.operation_id === opts.operationId)) continue;
         }
       }
       try {
@@ -338,40 +343,15 @@ export async function resolveHostedRequestLiveRevisionDigest(
   const nowMs = deps.nowMs?.() ?? Date.now();
   const reqItem = await deps.store.getLobbyRequest(lobby.lobby_id, requestId);
   if (!reqItem || reqItem.project_id !== projectId) return null;
-  const { snapshot } = await resolveHostedSnapshotForActor(
+  const { snapshot, actionItems } = await resolveHostedSnapshotForActor(
     deps as HostedProcessFlowRouteDeps,
     lobby,
     actor,
     scopeCtx,
     nowMs,
   );
-  const opId = typeof reqItem.context?.operation_id === 'string' ? reqItem.context.operation_id : null;
-  const boundThreadId =
-    reqItem.child_thread_id ||
-    (typeof reqItem.context?.room_id === 'string' ? reqItem.context.room_id : null);
-  const matched =
-    snapshot.nodes.find((n) => n.requestId === requestId && n.projectId === projectId) ??
-    (opId ? snapshot.nodes.find((n) => n.operationId === opId && n.projectId === projectId) : undefined) ??
-    (boundThreadId
-      ? snapshot.nodes.find((n) => n.threadId === boundThreadId && n.projectId === projectId)
-      : undefined);
-  if (matched) return matched.revisionDigest;
-
-  const project = await deps.store.getProject(lobby.lobby_id, projectId);
-  if (!project) return null;
-  return computeNodeRevisionDigest({
-    scopeId: `hosted:${lobby.lobby_id}`,
-    projectId,
-    projectRevision: project.revision,
-    nodeId: `coord:${projectId}`,
-    operationId: requestId,
-    assignmentRevision: project.revision,
-    activeRequestId: requestId,
-    outputDigest: null,
-    reviewedSelectionDigest: null,
-    reviewVerdict: null,
-    status: reqItem.status,
-  });
+  return snapshot.nodes.find((n) => n.projectId === projectId &&
+    actionItems.get(n.id)?.some((item) => item.requestId === requestId))?.revisionDigest ?? null;
 }
 
 const SEEN_ALLOWED_KEYS = new Set(['revisionDigest']);
@@ -389,7 +369,7 @@ async function resolveHostedSnapshotForActor(
   actor: ProjectScopeActor,
   scopeCtx: ProjectScopeResolverContext,
   nowMs: number,
-): Promise<{ snapshot: ProcessFlowSnapshot; visibleProjectIds: Set<string> }> {
+): Promise<{ snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; visibleProjectIds: Set<string> }> {
   const lobbyId = lobby.lobby_id;
   const streamState = deps.getStreamState?.(lobbyId);
   const visibleProjectIds = new Set<string>();
@@ -407,7 +387,7 @@ async function resolveHostedSnapshotForActor(
       seenMarkers: [],
       operatorCanViewMetrics: false,
     });
-    return { snapshot: emptySnapshot, visibleProjectIds };
+    return { snapshot: emptySnapshot, actionItems: new Map(), visibleProjectIds };
   }
 
   const allProjects = await deps.store.listProjects(lobbyId);
@@ -419,7 +399,6 @@ async function resolveHostedSnapshotForActor(
   let reservedUsdTotal = 0;
   let latestSpendMs: number | null = null;
   let hasSpendRecord = false;
-  const visibleRosterIds = new Set<string>();
 
   for (const project of allProjects) {
     if (project.status === 'archived') continue;
@@ -462,7 +441,6 @@ async function resolveHostedSnapshotForActor(
     }
 
     visibleProjectIds.add(project.project_id);
-    for (const rid of project.selected_roster_ids) visibleRosterIds.add(rid);
 
     const perms = projectPermissions(scope);
     const canApprove = !scope.redacted && scope.isProjectManager;
@@ -518,6 +496,8 @@ async function resolveHostedSnapshotForActor(
         status: r.status,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
+        canCurrentOperatorResolve: isClarificationCategory(r.category) ||
+          (!r.quorum && !deps.requiresQuorum?.(r) && r.agent_id !== actor.identity),
         termsDigest: r.terms_digest ?? null,
       }));
 
@@ -570,12 +550,8 @@ async function resolveHostedSnapshotForActor(
     const seenProviders = new Set<string>();
     for (const k of keys) {
       if (k.revoked_at || seenProviders.has(k.provider)) continue;
-      // Private per-agent key belongs only to its creator or visible roster scope.
-      if (k.agent_ref !== null) {
-        const isCreator = Boolean(actor.identity && k.created_by_identity_ref === actor.identity);
-        const inVisibleRoster = visibleRosterIds.has(k.agent_ref);
-        if (!isCreator && !inVisibleRoster) continue;
-      }
+      // A roster assignment does not grant access to the owner's provider account.
+      if (k.agent_ref != null && (!actor.identity || k.created_by_identity_ref !== actor.identity)) continue;
       seenProviders.add(k.provider);
       providerQuotas.push({
         provider_id: k.provider,
@@ -620,7 +596,9 @@ async function resolveHostedSnapshotForActor(
     observed_at: spendObsIso,
   };
 
+  const actionItems = new Map<string, ProcessFlowActionItem[]>();
   const snapshot = buildProcessFlowSnapshot({
+    actionItems,
     nowMs,
     scopeId: `hosted:${lobbyId}`,
     streamFreshness: streamState?.freshness ?? 'live',
@@ -635,7 +613,20 @@ async function resolveHostedSnapshotForActor(
     operatorCanViewMetrics: hasAnyAuthorizedWork,
   });
 
-  return { snapshot, visibleProjectIds };
+  // A membership or project revision may have changed while awaiting telemetry or marker reads.
+  const liveLobby = await deps.store.getLobby(lobbyId);
+  const liveActor = liveLobby && await resolveLiveLobbyActor({ ...scopeCtx, scopedLobby: liveLobby }, liveLobby);
+  if (!liveActor || actor.identity !== liveActor.identity || actor.role !== liveActor.role ||
+      actor.isManager !== liveActor.isManager || actor.memberRole !== liveActor.memberRole) {
+    throw new ProcessFlowError('ACCESS_CHANGED', 'Workspace access changed.', 403);
+  }
+  for (const { project } of projectInputs) {
+    const current = await deps.store.getProject(lobbyId, project.project_id);
+    if (!current || current.revision !== project.revision || current.status === 'archived') {
+      throw new ProcessFlowError('REVISION_MISMATCH', 'Project changed during refresh.', 409);
+    }
+  }
+  return { snapshot, actionItems, visibleProjectIds };
 }
 
 export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRouteDeps): Promise<boolean> {
@@ -643,7 +634,7 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
   const streamMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow\/stream$/);
   const match = streamMatch
     ? null
-    : path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/);
+    : path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow(?:\/nodes\/([^/]+)\/(seen|actions))?$/);
   if (!streamMatch && !match) return false;
 
   res.setHeader('Cache-Control', 'no-store');
@@ -728,13 +719,21 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
   }
 
   // ── GET /api/v1/agent-lobby/lobbies/:lobbyId/process-flow ──
-  if (!nodeId && !action) {
+  if ((!nodeId && !action) || action === 'actions') {
     if (req.method !== 'GET') {
       json({ error: 'Method not allowed.', code: 'METHOD_NOT_ALLOWED' }, 405);
       return true;
     }
     try {
-      const { snapshot } = await resolveHostedSnapshotForActor(deps, lobby, actor, scopeCtx, nowMs);
+      const { snapshot, actionItems } = await resolveHostedSnapshotForActor(deps, lobby, actor, scopeCtx, nowMs);
+      if (nodeId) {
+        const node = snapshot.nodes.find((n) => n.id === nodeId);
+        const data = node
+          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [] }
+          : { error: 'Process flow node not found.', code: 'PROCESS_FLOW_NODE_NOT_FOUND' };
+        json(data, node ? 200 : 404);
+        return true;
+      }
       json(snapshot, 200);
     } catch (err) {
       if (err instanceof ProcessFlowError) {
@@ -830,6 +829,10 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
         return true;
       }
 
+      if (!target.quickActions.includes('mark_seen')) {
+        json({ error: 'Refresh the live snapshot.', code: 'REVISION_MISMATCH' }, 409);
+        return true;
+      }
       if (target.revisionDigest !== revisionDigest) {
         json(
           {
@@ -849,7 +852,7 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
         revision_digest: target.revisionDigest,
         seen_at: new Date(nowMs).toISOString(),
       });
-      await deps.streamHub?.notify(lobbyId, 'mark_seen', { projectId: target.projectId, nowMs });
+      await deps.streamHub?.notify(lobbyId, 'mark_seen', { projectId: target.projectId, operationId: target.operationId ?? undefined, nowMs });
       deps.onMarkerUpdated?.(lobbyId, target.projectId, target.id, actor.identity);
       json(
         {

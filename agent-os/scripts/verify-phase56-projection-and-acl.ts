@@ -903,6 +903,9 @@ async function main() {
         ],
       });
     };
+    assert.equal(checkBoundary(-60_000).nodes[0]!.state, 'fenced_or_stale', 'Future work cannot establish liveness');
+    assert.equal(checkBoundary(-60_000).coordinators[0]!.state, 'fenced_or_stale');
+    assert.equal(checkBoundary(-60_000).observedAt, null);
     assert.equal(checkBoundary(staleThreshold - 1).nodes[0]!.state, 'working', 'age < threshold must stay working');
     assert.equal(checkBoundary(staleThreshold).nodes[0]!.state, 'working', 'age === threshold must stay working');
     assert.equal(checkBoundary(staleThreshold + 1).nodes[0]!.state, 'fenced_or_stale', 'age > threshold must degrade to fenced_or_stale');
@@ -1110,6 +1113,16 @@ async function main() {
     assert.equal(multiQ.windows[1]!.resetsAt.freshness, 'stale');
     assert.equal(multiQ.windows[1]!.resetsAt.value, WEEK_FROM_NOW);
 
+    const expired = buildProcessFlowSnapshot({
+      nowMs: FIXED_NOW_MS, scopeId: 'expired-quota', projects: [], operatorCanViewMetrics: true,
+      providerQuotas: [{ provider_id: 'expired', label: 'Expired',
+        remaining: { value: 1, freshness: 'reported', observed_at: ONE_HOUR_FROM_NOW, source: 'clock' },
+        reset_at: { value: TWO_MIN_AGO, freshness: 'reported', observed_at: TWO_MIN_AGO, source: 'clock' },
+      }],
+    }).quotaBar[0]!.windows[0]!;
+    assert.equal(expired.remaining.freshness, 'unavailable');
+    assert.equal(expired.resetsAt.freshness, 'stale');
+
     // Invalid calendar date degrades to unavailable
     const badQ = flow.quotaBar.find((q) => q.providerId === 'bad-date-prov')!;
     assert.equal(badQ.windows[0]!.remaining.freshness, 'unavailable');
@@ -1191,6 +1204,7 @@ async function main() {
         getActiveWorkspaceDir: () => wsDir,
         operator,
         getOperatorIdentity: () => currentOperatorId,
+        getDecisionSpendAndQuotas: () => ({ providerQuotas: [{ provider_id: 'personal-only', label: 'Private quota' }] }),
         getTrustedSignerKeys: () => [pubPem],
         nowMs: desktopNowMs,
         getProcessFlowStreamState: () => ({
@@ -1452,6 +1466,11 @@ async function main() {
       // Second operator (desktop-peer, viewer on pA only) does NOT see desktop-owner's seen marker AND does NOT see pB!
       currentOperatorId = 'desktop-peer';
       const peerSnap = (await (await fetch(`${baseUrl}/api/workbench/process-flow`, { headers: authHeaders })).json()) as ProcessFlowSnapshot;
+      assert.equal(peerSnap.quotaBar.length, 0, 'Workspace account quotas are not shared with project peers');
+      const peerDecision = await fetch(`${baseUrl}/api/workbench/projects/${pA.project_id}/requests/${a1.blockingRequest!.request_id}/triage`, {
+        method: 'POST', headers: authHeaders, body: JSON.stringify({ decision: 'deferred' }),
+      });
+      assert.equal(peerDecision.status, 403, 'Viewer cannot change a request via direct triage');
       assert.equal(peerSnap.coordinators.length, 1, 'Peer must only see authorized project pA');
       assert.equal(peerSnap.nodes.find((n) => n.id === a2Node.id)!.seenByOperator, false, 'Operator seen markers must be isolated');
       currentOperatorId = 'desktop-owner';
@@ -1511,6 +1530,10 @@ async function main() {
         assert.equal(n.quickActions.includes('review_and_approve'), false);
         assert.equal(n.quickActions.includes('answer'), false);
       }
+      const offlineMark = await fetch(`${baseUrl}/api/workbench/process-flow/nodes/${encodeURIComponent(a2AfterBump.id)}/seen`, {
+        method: 'POST', headers: authHeaders, body: JSON.stringify({ revisionDigest: a2AfterBump.revisionDigest }),
+      });
+      assert.equal(offlineMark.status, 409, 'No personal marker can be written while disconnected');
       streamDisconnected = false;
 
       // Approve A1 with valid signed Ed25519 DecisionReceipt through real Desktop route -> 1/2/6/3/0!

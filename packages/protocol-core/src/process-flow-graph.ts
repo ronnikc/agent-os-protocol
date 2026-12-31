@@ -204,6 +204,17 @@ export interface ProcessFlowRequestInput {
   isClarification?: boolean;
 }
 
+// Returned only by the authenticated per-node actions read. The closed v1 graph stays unchanged.
+export interface ProcessFlowActionItem {
+  kind: 'answer' | 'review_and_approve';
+  requestId: string;
+  title: string;
+  category: string;
+  taskId: string;
+  termsDigest: string | null;
+  estimatedCostUsd: number | null;
+}
+
 export interface ProcessFlowProjectInput {
   project: ProjectRecord;
   workspaceTag: string;
@@ -271,6 +282,8 @@ export interface ProcessFlowInvalidationEvent {
 }
 
 export interface BuildProcessFlowInput {
+  /** Optional, never serialized into the snapshot. Collected from the exact same authorized projection. */
+  actionItems?: Map<string, ProcessFlowActionItem[]>;
   /** Injected evaluation clock in epoch milliseconds (deterministic). */
   nowMs: number;
   /** Workspace or lobby scope identifier bound into every `revisionDigest`. */
@@ -458,7 +471,7 @@ function evaluateAmountMetric(
   const obsIso = normalizeUtcIso(raw.observed_at);
   const obsMs = parseStrictUtcMs(obsIso);
   // Schema & truthfulness rule: non-unavailable metrics MUST carry a valid UTC observedAt & ageMs.
-  if (obsIso === null || obsMs === null) {
+  if (obsIso === null || obsMs === null || obsMs > nowMs) {
     return buildUnavailableMetric<number>(source, staleAfter);
   }
   const ageMs = Math.max(0, Math.floor(nowMs - obsMs));
@@ -506,7 +519,7 @@ function evaluateResetMetric(
   const resetIso = normalizeUtcIso(raw.value);
   const obsIso = normalizeUtcIso(raw.observed_at);
   const obsMs = parseStrictUtcMs(obsIso);
-  if (resetIso === null || obsIso === null || obsMs === null) {
+  if (resetIso === null || obsIso === null || obsMs === null || obsMs > nowMs) {
     return buildUnavailableMetric<string>(source, staleAfter);
   }
   const ageMs = Math.max(0, Math.floor(nowMs - obsMs));
@@ -515,6 +528,7 @@ function evaluateResetMetric(
   if ((freshness === 'reported' || freshness === 'estimated') && staleAfter !== null && ageMs > staleAfter) {
     freshness = 'stale';
   }
+  if (Date.parse(resetIso) <= nowMs) freshness = 'stale';
   return {
     value: resetIso,
     freshness,
@@ -671,9 +685,8 @@ export function isClarificationCategory(category: string): boolean {
 }
 
 export function isRequestClarification(req: ProcessFlowRequestInput): boolean {
-  if (typeof req.isClarification === 'boolean') return req.isClarification;
-  const cat = String(req.category ?? '').trim().toLowerCase();
-  return cat === 'clarification' || cat === 'hand_raise' || !isHumanOnlyProjectCategory(cat);
+  if (!isClarificationCategory(req.category)) return false;
+  return req.isClarification !== false;
 }
 
 /**
@@ -705,12 +718,16 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
   if (!VALID_STREAM_FRESHNESS.has(streamFreshness)) {
     throw new ProcessFlowError('INVALID_STREAM_FRESHNESS', `Unsupported streamFreshness "${String(streamFreshness)}".`, 400);
   }
-  const streamObsIso = normalizeUtcIso(input.streamObservedAt);
+  const observed = (raw: unknown) => {
+    const ms = parseStrictUtcMs(raw);
+    return ms !== null && ms <= nowMs ? toUtcIso(ms) : null;
+  };
+  const streamObsIso = observed(input.streamObservedAt);
   const streamObsMs = parseStrictUtcMs(streamObsIso);
   if (streamFreshness === 'live') {
     if (input.streamDisconnected === true) {
       streamFreshness = 'offline';
-    } else if (streamObsMs !== null && nowMs - streamObsMs > streamStaleAfterMs) {
+    } else if (input.streamObservedAt != null && (streamObsMs === null || nowMs - streamObsMs > streamStaleAfterMs)) {
       streamFreshness = 'stale';
     }
   }
@@ -763,7 +780,7 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
     globalIds.add(coordId);
 
     const workspaceTag = sanitizeProcessFlowText(projInput.workspaceTag || project.name, 64, 'workspace');
-    const coordObsIso = normalizeUtcIso(projInput.coordinatorObservedAt);
+    const coordObsIso = observed(projInput.coordinatorObservedAt);
     const coordObsMs = parseStrictUtcMs(coordObsIso);
     const coordStartMs = parseStrictUtcMs(projInput.coordinatorStartedAt) ?? coordObsMs;
     if (coordObsIso) collectObservation(coordObsIso);
@@ -957,7 +974,9 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
       } else {
         targetOp = projInput.outbox.find((o) => o.blocked_by_request_id === req.requestId);
       }
-      if (!targetOp) continue;
+      if (!targetOp || (req.operationId && req.operationId !== targetOp.operation_id)
+          || (req.threadId && req.threadId !== targetOp.child_thread_id)
+          || (req.taskId && req.taskId !== targetOp.task_id)) continue;
       const list = pendingRequestsByOpId.get(targetOp.operation_id) ?? [];
       list.push(req);
       pendingRequestsByOpId.set(targetOp.operation_id, list);
@@ -991,10 +1010,13 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
       const pendingClarifications = nodeRequests.filter((r) => isRequestClarification(r));
 
       const resolvablePermissions = pendingPermissions.filter(
-        (r) => projInput.canApprove && r.canCurrentOperatorResolve !== false,
+        (r) => projInput.canApprove && r.canCurrentOperatorResolve !== false && r.status === 'pending'
+          && r.requestId === op.blocked_by_request_id && op.status === 'blocked'
+          && ['scope_change', 'tool_access', 'repo_access'].includes(r.category),
       );
       const resolvableClarifications = pendingClarifications.filter(
-        (r) => projInput.canWrite && r.canCurrentOperatorResolve !== false,
+        (r) => projInput.canWrite && r.canCurrentOperatorResolve !== false && r.status === 'pending'
+          && r.requestId !== op.blocked_by_request_id,
       );
 
       // Select canonical observation timestamp for this work unit (only strict UTC ISO counts!).
@@ -1004,7 +1026,7 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
         op.updated_at ||
         op.created_at ||
         null;
-      const obsIso = normalizeUtcIso(rawObsCandidate);
+      const obsIso = observed(rawObsCandidate);
       const obsMs = parseStrictUtcMs(obsIso);
       if (obsIso) collectObservation(obsIso);
 
@@ -1020,12 +1042,8 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
           op.evidence.tested_tree_sha256 !== op.tested_tree_sha256,
       );
 
-      const hasPendingUserBlocker = resolvablePermissions.length > 0 || resolvableClarifications.length > 0;
-      const isActiveExpired = Boolean(
-        op.status === 'active' &&
-          !isReplay &&
-          (streamDegraded || (!hasPendingUserBlocker && (obsMs === null || nowMs - obsMs > staleThresholdMs))),
-      );
+      const isActiveExpired = op.status === 'active' && !isReplay &&
+        (streamDegraded || obsMs === null || nowMs - obsMs > staleThresholdMs);
 
       const isFencedReason = Boolean(
         op.blocked_reason &&
@@ -1065,13 +1083,13 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
           blockerLabel = 'Reconciliation required before retrying';
           statusLabel = 'reconciliation required';
         } else if (op.status === 'failed') {
-          blockerLabel = sanitizeProcessFlowText(op.last_error || 'Execution failed', 140, 'Execution failed');
+          blockerLabel = 'Execution failed. Check the authorized task details.';
           statusLabel = 'failed';
         } else if (evidenceInconsistent) {
           blockerLabel = 'Evidence digest mismatch';
           statusLabel = 'evidence mismatch';
         } else if (isFencedReason) {
-          blockerLabel = sanitizeProcessFlowText(op.blocked_reason || 'Work unit fenced', 140, 'Work unit fenced');
+          blockerLabel = 'Work unit fenced. Check the authorized task details.';
           statusLabel = 'fenced';
         } else {
           blockerLabel =
@@ -1142,7 +1160,7 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
           quickActions.push('mark_seen');
         }
         if (hasDiff) quickActions.push('open_diff');
-      } else if (op.status === 'active') {
+      } else if (op.status === 'active' && !nodeRequests.length) {
         state = 'working';
         statusLabel = 'working';
         elapsedMs = createdMs !== null ? Math.max(0, Math.floor(nowMs - createdMs)) : 0;
@@ -1175,6 +1193,20 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
         if (hasDiff) quickActions.push('open_diff');
       }
 
+      // Multiple requests can share one work unit. A permission ID is never an answer target.
+      const eligible = [...resolvablePermissions, ...resolvableClarifications];
+      if (state === 'waiting_for_user' && !streamDegraded && !isReplay && input.actionItems) {
+        input.actionItems.set(nodeId, eligible.map((r) => ({
+          kind: isRequestClarification(r) ? 'answer' : 'review_and_approve',
+          requestId: r.requestId,
+          title: sanitizeProcessFlowText(r.title, 200, 'Project request'),
+          category: r.category,
+          taskId: op.task_id,
+          termsDigest: r.termsDigest && /^[a-f0-9]{64}$/i.test(r.termsDigest) ? r.termsDigest : null,
+          estimatedCostUsd: op.billing_mode === 'free_local' ? 0 :
+            Number.isFinite(op.estimated_cost_usd) && op.estimated_cost_usd >= 0 ? op.estimated_cost_usd : null,
+        })));
+      }
       const revisionDigest = computeNodeRevisionDigest({
         scopeId,
         projectId,
@@ -1182,7 +1214,8 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
         nodeId,
         operationId: op.operation_id,
         assignmentRevision: op.assignment_revision,
-        activeRequestId,
+        activeRequestId: state === 'waiting_for_user' ? JSON.stringify(eligible.map((r) =>
+          [r.requestId, r.category, r.termsDigest ?? null, r.title, r.updatedAt ?? r.createdAt])) : activeRequestId,
         outputDigest: op.evidence?.output_digest ?? null,
         reviewedSelectionDigest: op.reviewed_selection_digest ?? null,
         reviewVerdict: op.evidence?.review_verdict ?? null,
@@ -1911,8 +1944,8 @@ export function reconcileProcessFlowWithDecisionSummary(
   const nodeByOpId = new Map<string, ProcessFlowNode>();
   const nodeByReqId = new Map<string, ProcessFlowNode>();
   for (const n of flow.nodes) {
-    if (n.operationId) nodeByOpId.set(n.operationId, n);
-    if (n.requestId) nodeByReqId.set(n.requestId, n);
+    if (n.operationId) nodeByOpId.set(JSON.stringify([n.projectId, n.operationId]), n);
+    if (n.requestId) nodeByReqId.set(JSON.stringify([n.projectId, n.requestId]), n);
   }
 
   const unlinkedDecisionIds: string[] = [];
@@ -1926,9 +1959,9 @@ export function reconcileProcessFlowWithDecisionSummary(
       continue;
     }
     const targetNode =
-      (item.operation_id ? nodeByOpId.get(item.operation_id) : undefined) ??
-      (item.request_id ? nodeByReqId.get(item.request_id) : undefined) ??
-      nodeByReqId.get(item.decision_id);
+      (item.operation_id ? nodeByOpId.get(JSON.stringify([item.project_id, item.operation_id])) : undefined) ??
+      (item.request_id ? nodeByReqId.get(JSON.stringify([item.project_id, item.request_id])) : undefined) ??
+      nodeByReqId.get(JSON.stringify([item.project_id, item.decision_id]));
     if (!targetNode) {
       unlinkedDecisionIds.push(item.decision_id);
       continue;

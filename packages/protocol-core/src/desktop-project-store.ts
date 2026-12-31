@@ -2454,7 +2454,7 @@ export class DesktopProjectStore {
       voiceSigned?: boolean;
       expectedThreadId?: string;
       expectedRevisionDigest?: string;
-      liveRevisionDigest?: string;
+      resolveLiveRevisionDigest?: (inputs: ReturnType<DesktopProjectStore['getWorkspaceProcessFlowInputs']>) => string | null;
       receipt?: DecisionReceipt | null;
       trustedPublicKeysPem?: readonly string[];
       revokedSignerIds?: ReadonlySet<string>;
@@ -2484,6 +2484,11 @@ export class DesktopProjectStore {
       if (project.status === 'archived') {
         throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
       }
+      const manages = input.actorId === project.owner_id || project.members.some((m) =>
+        m.principalId === input.actorId && m.status === 'active' && m.role === 'project_manager');
+      if (!manages && !(input.actorKind === 'boss' && input.actorId === project.boss_agent_id)) {
+        throw new DesktopProjectError('PROJECT_MANAGER_REQUIRED', 'Project decision authority required.', 403);
+      }
       if (input.actorKind === 'boss' && !project.boss_agent_id) {
         throw new DesktopProjectError('NO_PROJECT_BOSS', 'Project has no appointed Boss to perform boss triage.', 403);
       }
@@ -2503,9 +2508,9 @@ export class DesktopProjectStore {
         );
       }
       if (
-        input.expectedRevisionDigest &&
-        input.liveRevisionDigest &&
-        input.expectedRevisionDigest.trim() !== input.liveRevisionDigest
+        input.expectedRevisionDigest !== undefined &&
+        (!input.expectedRevisionDigest.trim() || input.expectedRevisionDigest.trim() !==
+          input.resolveLiveRevisionDigest?.(this.processFlowInputsLocked(workspaceDir)))
       ) {
         throw new DesktopProjectError(
           'REVISION_MISMATCH',
@@ -2526,6 +2531,13 @@ export class DesktopProjectStore {
             || op.task_id !== reqItem.task_id || op.assignee_agent_id !== reqItem.agent_id
             || op.child_thread_id !== reqItem.child_thread_id || !op.blocked_reason?.startsWith('awaiting_human_approval:')) {
           throw new DesktopProjectError('REQUEST_OPERATION_STALE', 'Operation no longer awaits this approval.', 409);
+        }
+        const liveTerms = createHash('sha256').update(JSON.stringify({
+          op: op.operation_id, workUnit: op.work_unit_id, paths: op.target_paths, cost: op.estimated_cost_usd,
+        })).digest('hex');
+        if (liveTerms !== reqItem.operation_digest || op.project_id !== projectId || op.lobby_id !== lobbyId ||
+            !isHumanOnlyProjectCategory(reqItem.category) || op.blocked_reason !== `awaiting_human_approval:${reqItem.category}`) {
+          throw new DesktopProjectError('REQUEST_OPERATION_STALE', 'Operation terms changed. Request a new approval.', 409);
         }
         const all = [...this.outbox.values()].filter((o) => o.project_id === projectId && o.lobby_id === lobbyId);
         const reason = projectActivationBlock(project, op, all);
@@ -3293,6 +3305,7 @@ export class DesktopProjectStore {
     projectId: string,
     threadManager: ThreadWorkbenchManager,
     input: {
+      actorId?: string;
       agentId: string;
       category: string;
       title: string;
@@ -3313,6 +3326,12 @@ export class DesktopProjectStore {
       if (project.status === 'archived') {
         throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
       }
+      if (input.actorId && input.actorId !== project.owner_id) {
+        const member = project.members.find((m) => m.status === 'active' && m.principalId === input.actorId);
+        if (!member || member.role === 'viewer' || (member.role !== 'project_manager' && input.actorId !== input.agentId)) {
+          throw new DesktopProjectError('PROJECT_WRITE_FORBIDDEN', 'Request creation requires current project authority.', 403);
+        }
+      }
       assertNoSecretMaterial(input, 'desktop_project_request');
       const threadId = input.threadId?.trim() || project.root_thread_id;
       const thread = threadManager.getThread(threadId);
@@ -3328,6 +3347,9 @@ export class DesktopProjectStore {
         }
       }
       const taskId = input.taskId?.trim() || op?.task_id || '';
+      if (op && (op.task_id !== taskId || op.child_thread_id !== threadId)) {
+        throw new DesktopProjectError('SCOPE_TUPLE_MISMATCH', 'Request and assignment must share a task and thread.', 409);
+      }
       const category = String(input.category || 'clarification').trim();
       const title = String(input.title || '').trim().slice(0, 200);
       if (!title) {
@@ -3400,7 +3422,7 @@ export class DesktopProjectStore {
       requestId: string;
       threadId: string;
       revisionDigest: string;
-      expectedLiveRevisionDigest: string | null;
+      resolveLiveRevisionDigest: (inputs: ReturnType<DesktopProjectStore['getWorkspaceProcessFlowInputs']>) => string | null;
       answer: string;
       clientRequestId: string;
       actorId: string;
@@ -3508,7 +3530,7 @@ export class DesktopProjectStore {
           409,
         );
       }
-      if (!input.expectedLiveRevisionDigest || input.expectedLiveRevisionDigest !== revisionDigest) {
+      if (input.resolveLiveRevisionDigest(this.processFlowInputsLocked(wsDir)) !== revisionDigest) {
         throw new DesktopProjectError(
           'REVISION_MISMATCH',
           'Node revision digest changed; refresh before answering.',
@@ -3576,7 +3598,14 @@ export class DesktopProjectStore {
    * Phase 56 / Sprint 56.0.1 — Returns workspace-scoped Process Flow projection inputs with
    * fencing `lease_token` strictly stripped before leaving the store boundary.
    */
-  getWorkspaceProcessFlowInputs(workspaceDir: string): {
+  getWorkspaceProcessFlowInputs(workspaceDir: string) {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      return this.processFlowInputsLocked(workspaceDir);
+    });
+  }
+
+  private processFlowInputsLocked(workspaceDir: string): {
     lobbyId: string;
     projects: ProjectRecord[];
     outbox: Array<Omit<ProjectOutboxRecord, 'lease_token' | 'runtime_started_by'>>;
@@ -3585,46 +3614,43 @@ export class DesktopProjectStore {
     reservedSpendUsd: number;
     latestSpendObservedAt: string | null;
   } {
-    return this.withLock(() => {
-      this.reloadIfBacked();
-      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
-      const projects = [...this.projects.values()]
-        .filter((p) => p.lobby_id === lobbyId && p.status !== 'archived')
-        .map((p) => structuredClone(p));
-      const projectIds = new Set(projects.map((p) => p.project_id));
-      const workspaceOutbox = [...this.outbox.values()].filter(
-        (o) => o.lobby_id === lobbyId && projectIds.has(o.project_id),
-      );
-      const requests = [...this.requests.values()]
-        .filter((r) => r.lobby_id === lobbyId && projectIds.has(r.project_id))
-        .map((r) => structuredClone(r));
+    const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+    const projects = [...this.projects.values()]
+      .filter((p) => p.lobby_id === lobbyId && p.status !== 'archived')
+      .map((p) => structuredClone(p));
+    const projectIds = new Set(projects.map((p) => p.project_id));
+    const workspaceOutbox = [...this.outbox.values()].filter(
+      (o) => o.lobby_id === lobbyId && projectIds.has(o.project_id),
+    );
+    const requests = [...this.requests.values()]
+      .filter((r) => r.lobby_id === lobbyId && projectIds.has(r.project_id))
+      .map((r) => structuredClone(r));
 
-      let confirmedSpendUsd = 0;
-      let reservedSpendUsd = 0;
-      let latestSpendMs: number | null = null;
-      for (const op of workspaceOutbox) {
-        const obs = Date.parse(op.updated_at || op.created_at);
-        if (Number.isFinite(obs) && (latestSpendMs === null || obs > latestSpendMs)) {
-          latestSpendMs = obs;
-        }
-        const cost = Number(op.estimated_cost_usd ?? 0);
-        if (op.status === 'completed') {
-          confirmedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
-        } else if (op.status === 'active' || op.status === 'queued' || op.status === 'blocked') {
-          reservedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
-        }
+    let confirmedSpendUsd = 0;
+    let reservedSpendUsd = 0;
+    let latestSpendMs: number | null = null;
+    for (const op of workspaceOutbox) {
+      const obs = Date.parse(op.updated_at || op.created_at);
+      if (Number.isFinite(obs) && (latestSpendMs === null || obs > latestSpendMs)) {
+        latestSpendMs = obs;
       }
+      const cost = Number(op.estimated_cost_usd ?? 0);
+      if (op.status === 'completed') {
+        confirmedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+      } else if (op.status === 'active' || op.status === 'queued' || op.status === 'blocked') {
+        reservedSpendUsd += op.billing_mode === 'free_local' ? 0 : cost;
+      }
+    }
 
-      return {
-        lobbyId,
-        projects,
-        outbox: workspaceOutbox.map((o) => structuredClone(redactOutboxForBoard(o))),
-        requests,
-        confirmedSpendUsd: Math.round(confirmedSpendUsd * 10000) / 10000,
-        reservedSpendUsd: Math.round(reservedSpendUsd * 10000) / 10000,
-        latestSpendObservedAt: latestSpendMs !== null ? new Date(latestSpendMs).toISOString() : null,
-      };
-    });
+    return {
+      lobbyId,
+      projects,
+      outbox: workspaceOutbox.map((o) => structuredClone(redactOutboxForBoard(o))),
+      requests,
+      confirmedSpendUsd: Math.round(confirmedSpendUsd * 10000) / 10000,
+      reservedSpendUsd: Math.round(reservedSpendUsd * 10000) / 10000,
+      latestSpendObservedAt: latestSpendMs !== null ? new Date(latestSpendMs).toISOString() : null,
+    };
   }
 
   /**

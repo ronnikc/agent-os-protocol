@@ -1690,15 +1690,12 @@ export function ProjectsWorkspaceView({
   const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending' || r.status === 'deferred').length;
 
   const handleOpenFlowDiff = (node: ProcessFlowNodeView) => {
-    if (node.threadId && onOpenThread) {
-      onOpenThread(node.threadId);
-      return;
-    }
-    if (node.projectId) {
-      setActiveId(node.projectId);
-      setSurfaceView('workspace');
-      setSubTab('outbox');
-    }
+    if (!node.projectId || !node.operationId) return;
+    selectProject(node.projectId);
+    setSurfaceView('workspace');
+    setSubTab('outbox');
+    setReviewUnit(node.operationId);
+    void loadBoard(node.projectId);
   };
 
   return (

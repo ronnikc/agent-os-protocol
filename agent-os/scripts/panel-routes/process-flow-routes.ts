@@ -23,7 +23,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, resolve } from 'node:path';
 import {
   buildProcessFlowSnapshot,
-  computeNodeRevisionDigest,
+  isClarificationCategory,
   DesktopProjectStore,
   ProcessFlowError,
   ProcessFlowSeenStorageError,
@@ -31,6 +31,7 @@ import {
   ThreadWorkbenchManager,
   type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
+  type ProcessFlowActionItem,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
   type ProcessFlowStreamFreshness,
@@ -50,6 +51,7 @@ interface DesktopProcessFlowSubscriber {
   actorId: string;
   scopeId: string;
   seq: number;
+  canReadProject: (id: string) => boolean;
   checkAccess: () => boolean;
 }
 
@@ -69,6 +71,7 @@ export class DesktopProcessFlowStreamHub {
     actorId: string;
     scopeId: string;
     observedAt: string;
+    canReadProject: (id: string) => boolean;
     checkAccess: () => boolean;
   }): void {
     const { req, res, workspaceDir, actorId, scopeId, observedAt, checkAccess } = input;
@@ -87,6 +90,7 @@ export class DesktopProcessFlowStreamHub {
       scopeId,
       seq: 1,
       checkAccess,
+      canReadProject: input.canReadProject,
     };
     const connectedPayload: ProcessFlowInvalidationEvent = {
       seq: sub.seq,
@@ -151,6 +155,7 @@ export class DesktopProcessFlowStreamHub {
     workspaceDir: string,
     reason: Exclude<ProcessFlowInvalidationEvent['reason'], 'connected'>,
     nowMs?: number,
+    projectId?: string,
   ): void {
     const observedAt = new Date(nowMs ?? Date.now()).toISOString();
     for (const sub of [...this.subscribers]) {
@@ -164,6 +169,7 @@ export class DesktopProcessFlowStreamHub {
         continue;
       }
       try {
+        if (projectId && !sub.canReadProject(projectId)) continue;
         sub.seq += 1;
         const payload: ProcessFlowInvalidationEvent = {
           seq: sub.seq,
@@ -214,7 +220,7 @@ export interface DesktopCoordinatorObservation {
 }
 
 export interface DesktopProcessFlowRouteDeps {
-  projectStore: DesktopProjectStore;
+  projectStore: Pick<DesktopProjectStore, 'getWorkspaceProcessFlowInputs'>;
   threadManager: ThreadWorkbenchManager;
   seenStore: ProcessFlowSeenStore;
   getActiveWorkspaceDir: () => string;
@@ -293,11 +299,13 @@ function buildDesktopProcessFlowSnapshot(
   activeWs: string,
   actorId: string,
   nowMs: number,
-): { snapshot: ProcessFlowSnapshot; lobbyId: string } {
+): { snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; lobbyId: string } {
   const inputs = deps.projectStore.getWorkspaceProcessFlowInputs(activeWs);
   const allThreads = deps.threadManager.listThreads().filter((t) => samePath(t.projectDir, activeWs));
   const streamState = deps.getStreamState?.(activeWs);
-  const telemetry = deps.getDecisionSpendAndQuotas?.();
+  // Desktop telemetry describes the entire local account. A shared project grants no account access.
+  const ownsWorkspace = inputs.projects.length > 0 && inputs.projects.every((p) => p.owner_id === actorId);
+  const telemetry = ownsWorkspace ? deps.getDecisionSpendAndQuotas?.() : undefined;
 
   const projectInputs: ProcessFlowProjectInput[] = [];
   const visibleProjectIds = new Set<string>();
@@ -381,6 +389,7 @@ function buildDesktopProcessFlowSnapshot(
         status: r.status,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
+        canCurrentOperatorResolve: r.agent_id !== actorId || isClarificationCategory(r.category),
         termsDigest: r.terms_digest,
       }));
 
@@ -438,7 +447,9 @@ function buildDesktopProcessFlowSnapshot(
     observed_at: spendObsIso,
   };
 
+  const actionItems = new Map<string, ProcessFlowActionItem[]>();
   const snapshot = buildProcessFlowSnapshot({
+    actionItems,
     nowMs,
     scopeId: inputs.lobbyId,
     streamFreshness: streamState?.freshness ?? 'live',
@@ -453,7 +464,7 @@ function buildDesktopProcessFlowSnapshot(
     operatorCanViewMetrics: true,
   });
 
-  return { snapshot, lobbyId: inputs.lobbyId };
+  return { snapshot, actionItems, lobbyId: inputs.lobbyId };
 }
 
 /**
@@ -476,7 +487,7 @@ export function resolveDesktopRequestLiveRevisionDigest(
   const project = inputs.projects.find((p) => p.project_id === projectId);
   if (!project) return null;
   if (deps.seenStore) {
-    const { snapshot } = buildDesktopProcessFlowSnapshot(
+    const { snapshot, actionItems } = buildDesktopProcessFlowSnapshot(
       {
         ...deps,
         getActiveWorkspaceDir: () => activeWs,
@@ -485,47 +496,10 @@ export function resolveDesktopRequestLiveRevisionDigest(
       actorId,
       nowMs,
     );
-    const matched =
-      snapshot.nodes.find((n) => n.requestId === requestId && n.projectId === projectId) ??
-      (reqItem.operation_id
-        ? snapshot.nodes.find((n) => n.operationId === reqItem.operation_id && n.projectId === projectId)
-        : undefined) ??
-      (reqItem.child_thread_id
-        ? snapshot.nodes.find((n) => n.threadId === reqItem.child_thread_id && n.projectId === projectId)
-        : undefined);
-    if (matched) return matched.revisionDigest;
+    return snapshot.nodes.find((n) => n.projectId === projectId &&
+      actionItems.get(n.id)?.some((item) => item.requestId === requestId))?.revisionDigest ?? null;
   }
-  const op = reqItem.operation_id
-    ? inputs.outbox.find((o) => o.operation_id === reqItem.operation_id && o.project_id === projectId)
-    : undefined;
-  if (op) {
-    return computeNodeRevisionDigest({
-      scopeId: inputs.lobbyId,
-      projectId,
-      projectRevision: project.revision,
-      nodeId: `node:${projectId}:${op.operation_id}`,
-      operationId: op.operation_id,
-      assignmentRevision: op.assignment_revision,
-      activeRequestId: requestId,
-      outputDigest: op.evidence?.output_digest ?? null,
-      reviewedSelectionDigest: op.reviewed_selection_digest ?? null,
-      reviewVerdict: op.evidence?.review_verdict ?? null,
-      status: op.status,
-    });
-  }
-  return computeNodeRevisionDigest({
-    scopeId: inputs.lobbyId,
-    projectId,
-    projectRevision: project.revision,
-    nodeId: `coord:${projectId}`,
-    operationId: requestId,
-    assignmentRevision: project.revision,
-    activeRequestId: requestId,
-    outputDigest: null,
-    reviewedSelectionDigest: null,
-    reviewVerdict: null,
-    status: reqItem.status,
-  });
+  return null;
 }
 
 export async function handleDesktopProcessFlowRoutes(
@@ -536,7 +510,7 @@ export async function handleDesktopProcessFlowRoutes(
   const isStreamRoute = path === '/api/workbench/process-flow/stream';
   const match = isStreamRoute
     ? null
-    : path.match(/^\/api\/workbench\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/);
+    : path.match(/^\/api\/workbench\/process-flow(?:\/nodes\/([^/]+)\/(seen|actions))?$/);
   if (!isStreamRoute && !match) return false;
 
   res.setHeader('Cache-Control', 'no-store');
@@ -598,6 +572,9 @@ export async function handleDesktopProcessFlowRoutes(
       actorId,
       scopeId: inputs.lobbyId,
       observedAt: new Date(nowMs).toISOString(),
+      canReadProject: (id) => deps.projectStore.getWorkspaceProcessFlowInputs(activeWs).projects.some((p) =>
+        p.project_id === id && (p.owner_id === actorId || p.members.some((m) =>
+          m.principalId === actorId && m.status === 'active'))),
       checkAccess: () => {
         if (!samePath(deps.getActiveWorkspaceDir(), activeWs)) return false;
         const currentActor = deps.getOperatorIdentity?.() || 'desktop-operator';
@@ -611,14 +588,22 @@ export async function handleDesktopProcessFlowRoutes(
   }
 
   // ── GET /api/workbench/process-flow ──
-  if (!nodeId && !action) {
+  if ((!nodeId && !action) || action === 'actions') {
     if (method !== 'GET') {
       sendJson(res, { ok: false, error: 'Method not allowed.', code: 'METHOD_NOT_ALLOWED' }, 405, req);
       return true;
     }
     if (!requirePairedOperatorRead('workbench.process-flow.read')) return true;
     try {
-      const { snapshot } = buildDesktopProcessFlowSnapshot(deps, activeWs, actorId, nowMs);
+      const { snapshot, actionItems } = buildDesktopProcessFlowSnapshot(deps, activeWs, actorId, nowMs);
+      if (nodeId) {
+        const node = snapshot.nodes.find((n) => n.id === nodeId);
+        const data = node
+          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [] }
+          : { error: 'Process flow node not found.', code: 'PROCESS_FLOW_NODE_NOT_FOUND' };
+        sendJson(res, data, node ? 200 : 404, req);
+        return true;
+      }
       sendJson(res, snapshot, 200, req);
     } catch (err) {
       if (err instanceof ProcessFlowError || err instanceof ProcessFlowSeenStorageError) {
@@ -710,6 +695,10 @@ export async function handleDesktopProcessFlowRoutes(
         );
         return true;
       }
+      if (!target.quickActions.includes('mark_seen')) {
+        sendJson(res, { error: 'Refresh the live snapshot.', code: 'REVISION_MISMATCH' }, 409, req);
+        return true;
+      }
       if (target.revisionDigest !== revisionDigest) {
         sendJson(
           res,
@@ -728,7 +717,7 @@ export async function handleDesktopProcessFlowRoutes(
         revisionDigest: target.revisionDigest,
         seenAt: new Date(nowMs).toISOString(),
       });
-      deps.streamHub?.notify(activeWs, 'mark_seen', nowMs);
+      deps.streamHub?.notify(activeWs, 'mark_seen', nowMs, target.projectId);
       deps.onEvent?.('process_flow_updated', {
         projectId: target.projectId,
         nodeId: target.id,

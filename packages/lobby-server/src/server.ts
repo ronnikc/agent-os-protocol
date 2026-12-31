@@ -152,6 +152,7 @@ import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraft
 import {
   canActorAccessRoomWithProjectScope,
   evaluateProjectVisibilityForActor,
+  projectWorkForActor,
   resolveAndAuthorizeProjectScope,
   resolveLiveLobbyActor,
 } from './routes/project-scope.js';
@@ -2216,6 +2217,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
+  const projectRequiresQuorum = (lobbyId: string, request: import('@agent-os-protocol/protocol-core').LobbyRequest) =>
+    evaluateQuorumRequirement(orgRbac.getQuorumPolicy(lobbyId), {
+      ...request,
+      context: { ...request.context, amount_usd: request.context?.amount_usd ?? request.context?.estimated_cost_usd },
+    }).required;
   const watercoolerBus = options.watercoolerBus ?? createWatercoolerBusFromEnv();
   // Watercooler membership is ALWAYS the lobby member table (active, unexpired, role, room ACL).
   watercoolerBus.setAclResolver(createLobbyWatercoolerAclResolver(store));
@@ -10413,6 +10419,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           getStreamState: options.getProcessFlowStreamState,
           getCoordinatorObservation: options.getProcessFlowCoordinatorObservation,
           getProviderQuotas: options.getProcessFlowProviderQuotas,
+          requiresQuorum: (r) => projectRequiresQuorum(scopedLobby!.lobby_id, r),
           streamHub: processFlowStreamHub,
         })
       ) {
@@ -10458,6 +10465,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               .filter(Boolean),
           ),
         dispatchHooks: projectDispatchHooks,
+        requiresQuorum: (r) => projectRequiresQuorum(scopedLobby!.lobby_id, r),
         processFlowStreamHub,
         processFlowNowMs: options.processFlowNowMs,
       })
@@ -12668,6 +12676,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             requestId,
             actorKind: 'human',
             actorId: identity,
+            requiresQuorum: (r) => projectRequiresQuorum(lobbyId, r),
+            recheckAccess: async () => {
+              const live = await resolveAndAuthorizeProjectScope(
+                { store, scopedLobby: await store.getLobby(lobbyId), isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager },
+                { lobbyId, projectId: decideScope.project.project_id, requestId, action: 'manage' },
+              );
+              if (!live.ok || live.actor.identity !== identity ||
+                  !(await projectWorkForActor(store, live)).requests.some((r) => r.request_id === requestId)) {
+                throw new ProjectOrchestrationError('PROJECT_ACCESS_DENIED', 'Project request access changed.', 403);
+              }
+            },
+            voiceSigned: body.voice === true || body.via_voice === true,
             decision: body.decision,
             notes: typeof body.notes === 'string' ? body.notes : undefined,
             bulkApproveAll: body.approve_all === true || body.bulk === true,
@@ -12680,6 +12700,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               },
             },
           });
+          await processFlowStreamHub.notify(lobbyId, 'request_triaged', { projectId: existingRequest.project_id, requestId });
           await broadcastRequestUpdateAuthorized(lobbyId, { type: 'lobby-request-decided', request: triaged.request });
           return json({ ok: true, request: triaged.request, resumed_operation_id: triaged.resumedOperationId });
         } catch (err) {

@@ -105,6 +105,7 @@ import {
   type ProjectDraftRuntime,
   type WorktreeEditingProfile,
 } from './desktop-project-execution.js';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import {
@@ -867,6 +868,7 @@ export async function handleDesktopProjectRoutes(
           resDisp.childThread = deps.threadManager.getThread(prepared.child_thread_id) ?? resDisp.childThread;
         }
       }
+      if (!resDisp.replayed) deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       if (resDisp.outbox.blocked_reason === 'worktree_create_failed') {
         sendJson(res, { ok: false, code: 'WORKTREE_CREATE_FAILED', error: 'Fix the Git checkout and resume the blocked operation.', outbox: resDisp.outbox }, 409);
         return true;
@@ -901,6 +903,7 @@ export async function handleDesktopProjectRoutes(
       if (subAction === 'accept') {
         const report = deps.projectStore.acceptLocalDraft(activeWs, projectId, subId, revision, String(body.output_digest ?? ''), deps.threadManager);
         for (const id of report.promotedOperationIds) await provisionWorktree(projectId, id);
+        deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
         sendJson(res, { ok: true, outbox: redactOutboxForBoard(report.outbox) });
       } else {
         if (!deps.projectDraftRuntime) throw new DesktopProjectError('LOCAL_AGENT_UNAVAILABLE', 'Open Desktop with a bound local agent.', 409);
@@ -917,6 +920,7 @@ export async function handleDesktopProjectRoutes(
             for (const id of ids) await provisionWorktree(projectId, id);
           },
         });
+        deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
         sendJson(res, { ok: true, outbox }, 202);
       }
     } catch (err) {
@@ -1129,6 +1133,7 @@ export async function handleDesktopProjectRoutes(
         const prepared = await provisionWorktree(projectId, id);
         if (prepared && prepared.status !== 'active') rep.promotedOperationIds = rep.promotedOperationIds.filter((v) => v !== id);
       }
+      deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       sendJson(res, { ok: true, ...rep });
     } catch (err) {
       sendProjectErr(ctx, err);
@@ -1738,6 +1743,7 @@ export async function handleDesktopProjectRoutes(
       }
       for (const id of promotedOperationIds) await provisionWorktree(projectId, id);
       const prepared = await provisionWorktree(projectId, updated.operation_id);
+      deps.processFlowStreamHub?.notify(activeWs, 'outbox_updated', deps.nowMs?.(), projectId);
       sendJson(res, { ok: true, outbox: redactOutboxForBoard(prepared ?? updated) });
     } catch (err) {
       sendProjectErr(ctx, err);
@@ -1751,6 +1757,7 @@ export async function handleDesktopProjectRoutes(
     if (!body) return true;
     try {
       const created = deps.projectStore.createRequest(activeWs, projectId, deps.threadManager, {
+        actorId,
         agentId: typeof (body.agent_id ?? body.agentId) === 'string' && String(body.agent_id ?? body.agentId).trim()
           ? String(body.agent_id ?? body.agentId).trim()
           : actorId,
@@ -1761,7 +1768,7 @@ export async function handleDesktopProjectRoutes(
         taskId: typeof (body.task_id ?? body.taskId) === 'string' ? String(body.task_id ?? body.taskId) : null,
         operationId: typeof (body.operation_id ?? body.operationId) === 'string' ? String(body.operation_id ?? body.operationId) : null,
       });
-      deps.processFlowStreamHub?.notify(activeWs, 'request_created', deps.nowMs?.());
+      deps.processFlowStreamHub?.notify(activeWs, 'request_created', deps.nowMs?.(), projectId);
       deps.onEvent?.('process_flow_updated', { projectId, requestId: created.request_id, action: 'request_created' });
       sendJson(res, { ok: true, request: created, terms_digest: created.terms_digest }, 201);
     } catch (err) {
@@ -1792,30 +1799,21 @@ export async function handleDesktopProjectRoutes(
     }
     try {
       const nowMs = deps.nowMs?.() ?? Date.now();
-      const liveDigest = resolveDesktopRequestLiveRevisionDigest(
-        {
-          projectStore: deps.projectStore,
-          threadManager: deps.threadManager,
-          seenStore: deps.processFlowSeenStore!,
-        },
-        activeWs,
-        actorId,
-        projectId,
-        subId,
-        nowMs,
-      );
       const result = deps.projectStore.answerClarificationRequest(activeWs, projectId, {
         requestId: subId,
         threadId: typeof body.threadId === 'string' ? body.threadId : '',
         revisionDigest: typeof body.revisionDigest === 'string' ? body.revisionDigest : '',
-        expectedLiveRevisionDigest: liveDigest,
+        resolveLiveRevisionDigest: (inputs) => resolveDesktopRequestLiveRevisionDigest({
+          projectStore: { getWorkspaceProcessFlowInputs: () => inputs },
+          threadManager: deps.threadManager, seenStore: deps.processFlowSeenStore,
+        }, activeWs, actorId, projectId, subId, nowMs),
         answer: typeof body.answer === 'string' ? body.answer : '',
         clientRequestId: typeof body.clientRequestId === 'string' ? body.clientRequestId : '',
         actorId,
         nowMs,
       });
       if (!result.replayed) {
-        deps.processFlowStreamHub?.notify(activeWs, 'request_answered', nowMs);
+        deps.processFlowStreamHub?.notify(activeWs, 'request_answered', nowMs, projectId);
         deps.onEvent?.('process_flow_updated', {
           projectId,
           requestId: result.requestId,
@@ -1842,32 +1840,14 @@ export async function handleDesktopProjectRoutes(
     if (!requirePairedOperator('workbench.projects.triage')) return true;
     const body = await readJsonBody();
     if (!body) return true;
-    const voiceHeader = String(req.headers['x-agent-os-input-source'] ?? '').trim().toLowerCase();
-    const voiceSigned =
-      body.voice === true ||
-      body.via_voice === true ||
-      String(body.input_source ?? body.inputSource ?? '').trim().toLowerCase() === 'voice' ||
-      voiceHeader === 'voice';
+    const voiceSigned = body.voice === true || body.via_voice === true ||
+      !assertNotVoiceSigned({ body, headers: req.headers }).allowed;
     try {
       const nowMs = deps.nowMs?.() ?? Date.now();
       const expectedRevisionDigest =
         typeof (body.expected_revision_digest ?? body.expectedRevisionDigest) === 'string'
           ? String(body.expected_revision_digest ?? body.expectedRevisionDigest).trim()
           : undefined;
-      const liveRevisionDigest = expectedRevisionDigest
-        ? (resolveDesktopRequestLiveRevisionDigest(
-            {
-              projectStore: deps.projectStore,
-              threadManager: deps.threadManager,
-              seenStore: deps.processFlowSeenStore!,
-            },
-            activeWs,
-            actorId,
-            projectId,
-            subId,
-            nowMs,
-          ) ?? undefined)
-        : undefined;
       const resTriage = deps.projectStore.triageRequest(activeWs, projectId, {
         requestId: subId,
         actorKind: body.actor_kind === 'boss' ? 'boss' : 'human',
@@ -1881,7 +1861,10 @@ export async function handleDesktopProjectRoutes(
             ? String(body.expected_thread_id ?? body.expectedThreadId).trim()
             : undefined,
         expectedRevisionDigest,
-        liveRevisionDigest,
+        resolveLiveRevisionDigest: (inputs) => resolveDesktopRequestLiveRevisionDigest({
+          projectStore: { getWorkspaceProcessFlowInputs: () => inputs },
+          threadManager: deps.threadManager, seenStore: deps.processFlowSeenStore,
+        }, activeWs, actorId, projectId, subId, nowMs),
         receipt: (body.decision_receipt ?? body.decisionReceipt ?? null) as DecisionReceipt | null,
         trustedPublicKeysPem: deps.getTrustedSignerKeys?.() ?? [],
         revokedSignerIds: new Set(
@@ -1896,7 +1879,7 @@ export async function handleDesktopProjectRoutes(
         const prepared = await provisionWorktree(projectId, resTriage.resumedOperationId);
         if (prepared && prepared.status !== 'active') resTriage.resumedOperationId = null;
       }
-      deps.processFlowStreamHub?.notify(activeWs, 'request_triaged', nowMs);
+      deps.processFlowStreamHub?.notify(activeWs, 'request_triaged', nowMs, projectId);
       deps.onEvent?.('process_flow_updated', { projectId, requestId: subId, action: 'request_triaged' });
       sendJson(res, { ok: true, ...resTriage });
     } catch (err) {

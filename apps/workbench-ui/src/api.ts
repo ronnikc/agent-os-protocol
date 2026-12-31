@@ -2696,6 +2696,28 @@ export async function fetchWorkbenchProcessFlow(signal?: AbortSignal): Promise<P
   return raw;
 }
 
+export interface ProcessFlowActionView {
+  kind: 'answer' | 'review_and_approve';
+  requestId: string;
+  title: string;
+  category: string;
+  taskId: string;
+  termsDigest: string | null;
+  estimatedCostUsd: number | null;
+}
+
+export async function fetchProcessFlowActions(node: ProcessFlowNodeView, kind: ProcessFlowActionView['kind']) {
+  const result = await fetchJson<{ nodeId: string; revisionDigest: string; items: ProcessFlowActionView[] }>(
+    `/api/workbench/process-flow/nodes/${encodeURIComponent(node.id)}/actions`,
+    { signal: AbortSignal.timeout(12000), cache: 'no-store' },
+  );
+  const items = result.items?.filter((item) => item.kind === kind && item.requestId);
+  if (result.nodeId !== node.id || result.revisionDigest !== node.revisionDigest || !items?.length) {
+    throw new Error('The available requests changed. Refresh and select the request again.');
+  }
+  return items;
+}
+
 export async function markWorkbenchProcessFlowNodeSeen(
   nodeId: string,
   revisionDigest: string,

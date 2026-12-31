@@ -29,6 +29,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
 import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
+import { OrgRbacManager } from '../../packages/lobby-server/src/org-rbac.js';
 import { startLobbyServer } from '../../packages/lobby-server/src/server.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import {
@@ -1155,6 +1156,17 @@ async function main() {
         assert.equal(a1Node.blockerKind, 'permission');
         assert.ok(a1Node.quickActions.includes('review_and_approve') && a1Node.quickActions.includes('answer'));
 
+        const actions = await fetch(`${base}/api/workbench/process-flow/nodes/${encodeURIComponent(a1Node.id)}/actions`,
+          { headers: authHeaders });
+        assert.equal(actions.status, 200);
+        const choices = await actions.json();
+        assert.equal(choices.revisionDigest, a1Node.revisionDigest);
+        assert.deepEqual(choices.items.map((x: any) => x.requestId).sort(),
+          [a1ConcurrentClarif.request_id, seeded.a1.blockingRequest!.request_id].sort());
+        assert.equal(choices.items.find((x: any) => x.kind === 'answer').requestId, a1ConcurrentClarif.request_id);
+        assert.equal(choices.items.find((x: any) => x.kind === 'review_and_approve').termsDigest, seeded.a1.blockingRequest!.terms_digest);
+        assert.equal(actions.headers.get('cache-control'), 'no-store');
+
         // (1) Reject non-question (A1 human permission) via /answer -> 400 CLARIFICATION_REQUIRED
         const permAsAnswer = await fetch(
           `${base}/api/workbench/projects/${seeded.pA.project_id}/requests/${seeded.a1.blockingRequest!.request_id}/answer`,
@@ -1469,7 +1481,8 @@ async function main() {
       let hSrv: Awaited<ReturnType<typeof startLobbyServer>> | null = null;
       try {
         const hSeed = await seedHostedAnchorA(hStore, lobbyId, ownerDid, memberDid, pubPem);
-        hSrv = await startLobbyServer({ port: 0, store: hStore });
+        const orgRbac = new OrgRbacManager();
+        hSrv = await startLobbyServer({ port: 0, store: hStore, orgRbac });
         const hBase = `http://127.0.0.1:${hSrv.port}`;
         const tok = (did: string) => ({
           Authorization: `Bearer ${issueSessionToken(did, lobbyId)}`,
@@ -1557,6 +1570,31 @@ async function main() {
         );
         assert.equal(untrustedRes.status, 403);
 
+        // A signed single-user receipt cannot replace a required quorum or authorize changed terms.
+        const projectBase = `${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}`;
+        const approve = () => fetch(`${projectBase}/projects/${hSeed.projA.project_id}/requests/${a1Req.request_id}/triage`, {
+          method: 'POST', headers: tok(ownerDid),
+          body: JSON.stringify({ decision: 'approved', actor_kind: 'human', decision_receipt: validReceipt }),
+        });
+        orgRbac.setQuorumPolicy(lobbyId, { enabled: true, requiredSignatures: 2, categories: ['scope_change'] });
+        assert.equal((await approve()).status, 403, 'Single approval must preserve multi-signer policy');
+        for (const alias of ['requests', 'approvals']) {
+          const result = await fetch(`${projectBase}/${alias}/${a1Req.request_id}/decide`, {
+            method: 'POST', headers: tok(ownerDid),
+            body: JSON.stringify({ decision: 'approved', decision_receipt: validReceipt }),
+          });
+          assert.equal(result.status, 403, `${alias} must also preserve quorum`);
+          assert.equal((await result.json()).code, 'QUORUM_REQUIRED');
+        }
+        orgRbac.setQuorumPolicy(lobbyId, { enabled: false, requiredSignatures: 2 });
+        await hStore.updateProjectOutboxCas(lobbyId, hSeed.projA.project_id, hSeed.ha1.outbox.operation_id,
+          hSeed.ha1.outbox.assignment_revision, (op) => ({
+            ...op, assignment_revision: op.assignment_revision + 1, estimated_cost_usd: op.estimated_cost_usd + 1,
+          }));
+        assert.equal((await approve()).status, 409, 'Recompute signed operation terms before resuming');
+        assert.equal((await hStore.getLobbyRequest(lobbyId, a1Req.request_id))!.status, 'pending');
+        assert.equal(await hStore.hasConsumedProjectReceiptDigest(lobbyId, validReceipt.payload_digest!), false);
+
         // (5) Member stream isolation: mutating hidden Project B produces ZERO events and ZERO sequence gaps for memberDid,
         //     then mutating Project A delivers seq === 2 (contiguous!), then revoking memberDid delivers access_changed!
         const ownerSnap = await (await fetch(`${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/process-flow`, { headers: tok(ownerDid) })).json();
@@ -1580,6 +1618,10 @@ async function main() {
                 },
               );
               assert.equal(rB.status, 200);
+              // A hidden target in the visible project must not advance this stream either.
+              await hSrv!.processFlowStreamHub.notify(lobbyId, 'request_created', {
+                projectId: hSeed.projA.project_id, requestId: 'not-authorized-or-missing',
+              });
               // Mutate authorized Project A (owner marks ha2 seen) -> MUST reach memberDid as seq 2!
               const rA = await fetch(
                 `${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/process-flow/nodes/${encodeURIComponent(ha2Node.id)}/seen`,
@@ -1639,6 +1681,12 @@ async function main() {
     const projectStore = new DesktopProjectStore({ stateFile: join(wbDir, 'desktop-projects.json') });
     const threadManager = new ThreadWorkbenchManager({ stateFile: join(wbDir, 'workbench-threads.json') });
     const seeded = seedDesktopAnchorA(wsDir, projectStore, threadManager, 'desktop-operator');
+
+    const extraQuestion = projectStore.createRequest(wsDir, seeded.pA.project_id, threadManager, {
+      agentId: 'worker-1', category: 'clarification', title: 'Which migration window?',
+      threadId: seeded.a1.childThread.threadId, taskId: seeded.a1.outbox.task_id,
+      operationId: seeded.a1.outbox.operation_id,
+    });
 
     // Seed telemetry with multi-window quotas (including explicit unavailable weekly reset).
     const nowIso = new Date().toISOString();
@@ -1768,6 +1816,18 @@ async function main() {
         agentId: a1Req.agent_id,
         termsDigest: a1Req.terms_digest,
       });
+      const alsoAnswer = `[data-testid="pf-action-answer-node:${seeded.pA.project_id}:${seeded.a1.outbox.operation_id}"]`;
+      await cdp.eval(`document.querySelector(${JSON.stringify(alsoAnswer)}).click()`);
+      await cdp.waitForSelector('[data-testid="pf-answer-textarea"]');
+      assert.ok(await cdp.eval(`document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(extraQuestion.request_id)})`));
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('[data-testid="pf-answer-textarea"]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, 'Night window');
+        ta.dispatchEvent(new Event('input', {bubbles:true}));
+      })()`);
+      await cdp.eval(`document.querySelector('[data-testid="pf-dialog-submit"]').click()`);
+      await cdp.waitForCondition(`!document.querySelector(${JSON.stringify(alsoAnswer)})`);
+      assert.equal(projectStore.listClarificationReplies(wsDir, seeded.pA.project_id)[0]?.requestId, extraQuestion.request_id);
       const a1AppSel = `[data-testid="pf-action-approve-node:${seeded.pA.project_id}:${seeded.a1.outbox.operation_id}"]`;
       await cdp.waitForSelector(a1AppSel, 12_000);
       await cdp.eval(`document.querySelector(${JSON.stringify(a1AppSel)}).click()`);
@@ -1887,7 +1947,7 @@ async function main() {
       await cdp.waitForCondition(`document.querySelectorAll('[data-testid="hosted-process-flow-canvas"] [data-testid^="pf-node-"]').length >= 7`, 12_000);
 
       // Wait for live SSE stream subscription to attach
-      await cdp.waitForCondition(`true`);
+      await cdp.waitForCondition(`document.querySelector('[data-testid="hosted-process-flow-canvas"]')?.dataset.streamFreshness === 'live'`);
       for (let i = 0; i < 30 && hSrv.processFlowStreamHub.subscriberCount(lobbyId) < 1; i++) {
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -1921,6 +1981,8 @@ async function main() {
       await cdp.waitForCondition(`(document.querySelector('[data-testid="pf-filter-waiting"]')?.textContent || '').includes('2 waiting for you')`, 12_000);
 
       // Simulate server stream disconnect -> UI immediately degrades to offline/stale banner, static edges, disabled mutations!
+      await cdp.eval(`document.querySelector('[data-action="pf-preview-answer"]').click()`);
+      await cdp.waitForSelector('[data-testid="pf-answer-textarea"]');
       hSrv.processFlowStreamHub.disconnectLobby(lobbyId);
       await cdp.waitForSelector('[data-testid="pf-stale-banner"]', 8000);
       const staleFreshness = await cdp.eval<string>(`document.querySelector('[data-testid="hosted-process-flow-canvas"]')?.getAttribute('data-stream-freshness') || ''`);
@@ -1928,8 +1990,12 @@ async function main() {
       const staticEdges = await cdp.eval<number>(`document.querySelectorAll('.pf-edge--static').length`);
       assert.ok(staticEdges > 0, 'Disconnected stream MUST pause edge animations via .pf-edge--static');
 
-      // Explicit Refresh restores live state after authorized GET!
+      assert.equal(await cdp.eval(`!!document.querySelector('dialog[open][data-pf-dialog]')`), false,
+        'A disconnected stream must retire open submission forms');
+      // A manual refresh during the reconnect delay cannot authorize a mutation.
       await cdp.eval(`document.querySelector('[data-testid="pf-refresh-btn"]').click()`);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal(await cdp.eval(`!!document.querySelector('[data-testid="pf-stale-banner"]')`), true);
       await cdp.waitForCondition(`!document.querySelector('[data-testid="pf-stale-banner"]')`, 10_000);
 
       // (B) Member session: sees Project A only (ZERO SECRET_PROJ_B leakage), opens Answer dialog with draft,
@@ -1954,6 +2020,20 @@ async function main() {
       await cdp.eval(`document.querySelector('[data-testid="pf-answer-textarea"]').value = 'PRIVATE_DRAFT_CANARY_56_REVOKED'`);
 
       // Revoke member live on the server while dialog is open!
+      // Hold the authorized response locally, even if the fetch is subsequently aborted.
+      await cdp.eval(`(() => {
+        const original = window.fetch.bind(window);
+        window.fetch = async (url, opts) => {
+          const response = await original(url, opts);
+          if (!String(url).endsWith('/process-flow')) return response;
+          const payload = await response.text();
+          return new Promise((resolve) => {
+            window.releaseDelayedFlow = () => resolve(new Response(payload, { headers: {'Content-Type':'application/json'} }));
+          });
+        };
+        document.querySelector('[data-testid="pf-refresh-btn"]').click();
+      })()`);
+      await cdp.waitForCondition(`typeof window.releaseDelayedFlow === 'function'`);
       const revokeRes = await fetch(
         `${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/members/${encodeURIComponent(`mem_member_${lobbyId}`)}/status`,
         {
@@ -1963,6 +2043,9 @@ async function main() {
         },
       );
       assert.equal(revokeRes.status, 200);
+      await cdp.waitForCondition(`!document.querySelector('dialog[open][data-pf-dialog]')`);
+      await cdp.eval(`window.releaseDelayedFlow()`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
 
       // Verify dialog closed, draft wiped, and ALL private nodes purged from DOM immediately!
       await cdp.waitForCondition(`!document.querySelector('[data-testid="pf-preflight-dialog"]')`, 8000);

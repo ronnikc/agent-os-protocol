@@ -238,7 +238,7 @@ function formatUsd(metric) {
   if (!metric || metric.freshness === 'unavailable' || metric.value === null || metric.value === undefined) {
     return 'unavailable';
   }
-  return `$${Number(metric.value).toFixed(2)} (${metric.freshness} · ${formatAge(metric.ageMs)})`;
+  return `$${Number(metric.value).toFixed(2)} (${metric.freshness} · ${metric.source} · ${formatAge(metric.ageMs)})`;
 }
 
 function formatReset(metric) {
@@ -528,19 +528,17 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
             const wins = provider.windows
               .map((w) => {
                 const hasPct = w.usedPct.freshness !== 'unavailable' && w.usedPct.value !== null;
-                const ageText =
-                  w.remaining.freshness === 'unavailable' && !hasPct
-                    ? 'unavailable'
-                    : w.remaining.freshness === 'stale' || w.usedPct.freshness === 'stale'
-                      ? `stale · ${formatAge(w.remaining.ageMs ?? w.usedPct.ageMs)}`
-                      : formatAge(w.remaining.ageMs ?? w.usedPct.ageMs);
+                const usage = hasPct ? w.usedPct : w.remaining;
+                const ageText = usage.freshness === 'unavailable' ? 'unavailable'
+                  : `${usage.freshness} · ${usage.source} · ${formatAge(usage.ageMs)}`;
+                const resetSource = w.resetsAt.value ? ` · ${w.resetsAt.source} · ${formatAge(w.resetsAt.ageMs)}` : '';
                 const barHtml = hasPct
                   ? `<progress class="pf-progress pf-progress--${esc(w.usedPct.freshness)}" value="${esc(String(w.usedPct.value))}" max="100" aria-label="${esc(`${provider.label} ${w.windowLabel} usage ${Math.round(w.usedPct.value)} percent`)}"></progress>`
                   : '<span class="pf-unavail-pill">usage unavailable</span>';
                 return `<div class="pf-quota-window">
                   <span class="pf-window-label">${esc(w.windowLabel)}</span>
                   ${barHtml}
-                  <span class="pf-window-meta">${hasPct ? `${esc(String(Math.round(w.usedPct.value)))}% used · ` : ''}${esc(ageText)} · ${esc(formatReset(w.resetsAt))}</span>
+                  <span class="pf-window-meta">${hasPct ? `${esc(String(Math.round(w.usedPct.value)))}% used · ` : ''}${esc(ageText)} · ${esc(formatReset(w.resetsAt) + resetSource)}</span>
                 </div>`;
               })
               .join('');
@@ -609,12 +607,14 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
  */
 export function openHostedProcessFlowPreflightDialog(
   root,
-  { kind, node, projectLabel, actorLabel, triggerEl, onSubmit, onReloadFreshTerms, onAccessLost },
+  { kind, node, choices = [], projectLabel, actorLabel, triggerEl, onSubmit, onReloadFreshTerms, onAccessLost },
 ) {
   const existing = root.querySelector('dialog[data-pf-dialog]');
   if (existing) existing.remove();
 
-  let currentNode = node;
+  let selected = choices.length === 1 ? choices[0] : null;
+  const bind = () => ({ ...node, requestId: selected?.requestId || null });
+  let currentNode = bind();
   let clientRequestId = `pf_hans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   let needsFreshTerms = false;
 
@@ -637,6 +637,15 @@ export function openHostedProcessFlowPreflightDialog(
   h2.textContent = isAnswer ? 'Clarification Answer Preflight' : 'Scoped Human Permission Preflight';
   form.appendChild(h2);
 
+  const picker = document.createElement('select');
+  if (choices.length > 1) {
+    picker.required = true;
+    picker.setAttribute('aria-label', 'Choose a request');
+    picker.add(new Option('Choose a request', ''));
+    for (const item of choices) picker.add(new Option(`${item.title} (${item.requestId})`, item.requestId));
+    form.appendChild(picker);
+  }
+
   const dl = document.createElement('dl');
   dl.className = 'pf-preflight-dl';
   const populateDl = (targetNode) => {
@@ -646,7 +655,12 @@ export function openHostedProcessFlowPreflightDialog(
       ['Project', projectLabel || targetNode.projectId],
       ['Target Work Unit', targetNode.title],
       ['Bound Scope (Read-Only)', `agent=${targetNode.agentId || 'unassigned'} · thread=${targetNode.threadId || 'project-root'}`],
-      ['Pending Request', `${targetNode.requestId || 'Unbound request'} (${targetNode.blockerLabel || targetNode.statusLabel})`],
+      ['Pending Request', `${targetNode.requestId || 'Choose a request'} (${selected?.title || targetNode.statusLabel})`],
+      ['Task', selected ? `${selected.taskId} · ${selected.category}` : 'Choose a request'],
+      ...(!isAnswer && selected ? [
+        ['Signed terms digest', selected.termsDigest || 'Unavailable'],
+        ['Estimated cost', selected.estimatedCostUsd == null ? 'Unavailable' : `USD ${selected.estimatedCostUsd}`],
+      ] : []),
       [
         'Cost / Spend Boundary',
         isAnswer
@@ -751,8 +765,10 @@ export function openHostedProcessFlowPreflightDialog(
   submitBtn.setAttribute('data-testid', 'pf-dialog-submit');
 
   const syncSubmitState = (busy = false) => {
+    picker.disabled = busy;
+    if (confirmCheckbox) confirmCheckbox.disabled = busy;
     submitBtn.disabled =
-      busy ||
+      busy || !currentNode.requestId ||
       needsFreshTerms ||
       !hasLiveSubmit ||
       (!isAnswer && confirmCheckbox ? !confirmCheckbox.checked : false);
@@ -767,6 +783,16 @@ export function openHostedProcessFlowPreflightDialog(
           : 'Approve (Preview only)';
   };
   syncSubmitState(false);
+
+  picker.addEventListener('change', () => {
+    selected = choices.find((item) => item.requestId === picker.value);
+    currentNode = bind();
+    clientRequestId = crypto.randomUUID();
+    if (textarea) textarea.value = '';
+    if (confirmCheckbox) confirmCheckbox.checked = false;
+    populateDl(currentNode);
+    syncSubmitState(false);
+  });
 
   if (confirmCheckbox) {
     confirmCheckbox.addEventListener('change', () => syncSubmitState(false));
@@ -796,7 +822,8 @@ export function openHostedProcessFlowPreflightDialog(
         dlg.close();
         return;
       }
-      currentNode = freshNode;
+      if (textarea) textarea.value = '';
+      currentNode = bind();
       clientRequestId = `pf_hans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       needsFreshTerms = false;
       driftBar.hidden = true;
@@ -824,7 +851,7 @@ export function openHostedProcessFlowPreflightDialog(
 
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    if (!hasLiveSubmit || !textarea || submitBtn.disabled) return;
+    if (!dlg.open || !currentNode.requestId || !hasLiveSubmit || !textarea || submitBtn.disabled) return;
     const val = textarea.value.trim();
     if (!val) {
       errEl.textContent = isAnswer
@@ -873,8 +900,9 @@ export function openHostedProcessFlowPreflightDialog(
   });
 
   dlg.addEventListener('close', () => {
+    if (textarea) textarea.value = '';
     dlg.remove();
-    restoreFocus();
+    if (!root.querySelector('dialog[open]')) restoreFocus();
   });
 
   dlg.appendChild(form);

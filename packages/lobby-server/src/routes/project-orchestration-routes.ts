@@ -77,6 +77,7 @@ import {
   resolveHostedRequestLiveRevisionDigest,
   type HostedProcessFlowStreamHub,
 } from './process-flow-routes.js';
+import { assertNotVoiceSigned } from '@agent-os/adapters';
 import {
   projectPermissions,
   projectWorkForActor,
@@ -107,6 +108,7 @@ export interface ProjectOrchestrationRouteDeps {
   getTrustedSignerKeys: (lobbyId: string) => Promise<string[]> | string[];
   getRevokedSignerIds?: (lobbyId: string) => ReadonlySet<string>;
   dispatchHooks?: ProjectDispatchHooks;
+  requiresQuorum?: (request: import('@agent-os-protocol/protocol-core').LobbyRequest) => boolean;
   processFlowStreamHub?: HostedProcessFlowStreamHub;
   processFlowNowMs?: () => number;
 }
@@ -268,6 +270,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         repoSha: typeof body.repo_sha === 'string' ? body.repo_sha : null,
         hooks: deps.dispatchHooks,
       });
+      if (!res.replayed) await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated',
+        { projectId, operationId: res.outbox.operation_id });
       json(
         {
           outbox: res.outbox,
@@ -364,6 +368,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         errorMessage: typeof body.error_message === 'string' ? body.error_message : undefined,
         hooks: deps.dispatchHooks,
       });
+      if (!res.deduplicated) await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated', { projectId, operationId: itemId });
       json({
         outbox: res.outbox,
         deduplicated: res.deduplicated,
@@ -603,12 +608,23 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         reason: typeof body.reason === 'string' ? body.reason : undefined,
         hooks: deps.dispatchHooks,
       });
+      await deps.processFlowStreamHub?.notify(lobbyId, 'outbox_updated', { projectId, operationId: itemId });
       json({ outbox: updated });
     } catch (err) {
       sendOrchErr(err, json);
     }
     return true;
   }
+
+  // Resolve again inside the project queue, including reverse-only task and private ancestor links.
+  const recheckRequest = async (id: string, actor: string | null, manager: boolean) => {
+    const live = await resolveAndAuthorizeProjectScope({ ...scopeCtx, scopedLobby: await store.getLobby(lobbyId) },
+      { lobbyId, projectId, requestId: id, action: 'write' });
+    if (!live.ok || live.actor.identity !== actor || (manager && !live.isProjectManager) ||
+        !(await projectWorkForActor(store, live)).requests.some((r) => r.request_id === id)) {
+      throw new ProjectOrchestrationError('PROJECT_ACCESS_DENIED', 'Project request access changed.', 403);
+    }
+  };
 
   // ── POST /requests (create scoped request) ──
   if (section === 'requests' && !itemId && req.method === 'POST') {
@@ -629,14 +645,15 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     const category = String(body.category ?? 'clarification').trim() as LobbyRequestCategory;
     const threadId = typeof body.thread_id === 'string' && body.thread_id.trim() ? body.thread_id.trim() : scope.project.root_thread_id;
     // M4.1: Validate thread_id, task_id, and operation_id tuples belong strictly to this project!
-    const roomCheck = await store.getRoom(lobbyId, threadId);
+    const authorized = await projectWorkForActor(store, scope);
+    const roomCheck = authorized.threads.find((t) => t.thread_id === threadId);
     if (!roomCheck || roomCheck.project_id !== projectId) {
       json({ error: `Thread "${threadId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
       return true;
     }
     const taskId = typeof body.task_id === 'string' ? body.task_id.trim() : '';
     if (taskId) {
-      const tCheck = await store.getTask(lobbyId, taskId);
+      const tCheck = authorized.tasks.find((t) => t.task_id === taskId);
       if (!tCheck || tCheck.project_id !== projectId) {
         json({ error: `Task "${taskId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
         return true;
@@ -644,8 +661,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     }
     const opId = typeof body.operation_id === 'string' ? body.operation_id.trim() : '';
     if (opId) {
-      const oCheck = await store.getProjectOutbox(lobbyId, projectId, opId);
-      if (!oCheck) {
+      const oCheck = authorized.outbox.find((o) => o.operation_id === opId);
+      if (!oCheck || oCheck.child_thread_id !== threadId || (taskId && taskId !== oCheck.task_id)) {
         json({ error: `Operation "${opId}" does not belong to project "${projectId}".`, code: 'SCOPE_TUPLE_MISMATCH' }, 400);
         return true;
       }
@@ -699,7 +716,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
       updated_at: now,
     });
     await deps.processFlowStreamHub?.notify(lobbyId, 'request_created', {
-      projectId,
+      projectId, requestId: reqId,
       nowMs: deps.processFlowNowMs?.(),
     });
     json({ request: created, terms_digest: termsDigest }, 201);
@@ -752,6 +769,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     try {
       const nowMs = deps.processFlowNowMs?.() ?? Date.now();
       const result = await answerScopedClarificationRequest(store, scope.project, {
+        recheckAccess: () => recheckRequest(itemId, scope.actor.identity, false),
         requestId: itemId,
         threadId: requestedThreadId,
         revisionDigest: typeof body.revisionDigest === 'string' ? body.revisionDigest : '',
@@ -775,7 +793,7 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         nowMs,
       });
       if (!result.replayed) {
-        await deps.processFlowStreamHub?.notify(lobbyId, 'request_answered', { projectId, nowMs });
+        await deps.processFlowStreamHub?.notify(lobbyId, 'request_answered', { projectId, requestId: itemId, nowMs });
       }
       json({
         requestId: result.requestId,
@@ -798,12 +816,8 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
     });
     if (!scope.ok) { json({ error: scope.error, code: scope.code }, scope.status); return true; }
     const body = await readBody(req);
-    const voiceHeader = String(req.headers['x-agent-os-input-source'] ?? '').trim().toLowerCase();
-    const voiceSigned =
-      body.voice === true ||
-      body.via_voice === true ||
-      String(body.input_source ?? body.inputSource ?? '').trim().toLowerCase() === 'voice' ||
-      voiceHeader === 'voice';
+    const voiceSigned = body.voice === true || body.via_voice === true ||
+      !assertNotVoiceSigned({ body, headers: req.headers }).allowed;
     const actorKind = body.actor_kind === 'boss' ? 'boss' : 'human';
     if (actorKind === 'human' && !scope.isProjectManager) {
       json({ error: 'Project manager or Lobby owner authority required for human request decisions.', code: 'PROJECT_MANAGER_REQUIRED' }, 403);
@@ -828,21 +842,6 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
         typeof (body.expected_revision_digest ?? body.expectedRevisionDigest) === 'string'
           ? String(body.expected_revision_digest ?? body.expectedRevisionDigest).trim()
           : undefined;
-      const liveRevisionDigest = expectedRevisionDigest
-        ? ((await resolveHostedRequestLiveRevisionDigest(
-            {
-              store,
-              isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
-              verifiedAdminIdentity: deps.verifiedAdminIdentity,
-              sessionIdentity: deps.sessionIdentity,
-              isLobbyManager: deps.isLobbyManager,
-              nowMs: () => nowMs,
-            },
-            scope.lobby,
-            projectId,
-            itemId,
-          )) ?? undefined)
-        : undefined;
       const res = await triageScopedProjectRequest(store, scope.project, {
         requestId: itemId,
         actorKind,
@@ -856,14 +855,18 @@ export async function handleProjectOrchestrationRoutes(deps: ProjectOrchestratio
             ? String(body.expected_thread_id ?? body.expectedThreadId).trim()
             : undefined,
         expectedRevisionDigest,
-        liveRevisionDigest,
+        requiresQuorum: deps.requiresQuorum,
+        recheckAccess: () => recheckRequest(itemId, scope.actor.identity, actorKind === 'human'),
+        resolveLiveRevisionDigest: () => resolveHostedRequestLiveRevisionDigest(
+          { ...scopeCtx, nowMs: () => nowMs }, scope.lobby, projectId, itemId,
+        ),
         receipt: (body.decision_receipt ?? null) as DecisionReceipt | null,
         trustedPublicKeysPem: trustedKeys,
         revokedSignerIds: deps.getRevokedSignerIds?.(lobbyId),
         nowMs,
         hooks: deps.dispatchHooks,
       });
-      await deps.processFlowStreamHub?.notify(lobbyId, 'request_triaged', { projectId, nowMs });
+      await deps.processFlowStreamHub?.notify(lobbyId, 'request_triaged', { projectId, requestId: itemId, nowMs });
       json({ request: res.request, resumed_operation_id: res.resumedOperationId });
     } catch (err) {
       sendOrchErr(err, json);
