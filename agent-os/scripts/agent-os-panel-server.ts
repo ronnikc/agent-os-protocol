@@ -65,6 +65,10 @@ import {
 } from './panel-routes/desktop-workflow-dispatcher.js';
 import { handleDesktopWorkspacesRoutes } from './panel-routes/desktop-workspaces-routes.js';
 import { handleDesktopServicesWalletRoutes } from './panel-routes/desktop-services-wallet-routes.js';
+import {
+  DesktopPhase58HibernationRuntime,
+  handleDesktopPhase58HibernationRoutes,
+} from './panel-routes/phase58-hibernation-routes.js';
 import { refreshPhase52ProjectAccess } from './panel-routes/phase52-learning-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
@@ -424,6 +428,11 @@ const desktopProjectForgeController = new ProjectForgeController({
 });
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
+const desktopPhase58HibernationRuntime = new DesktopPhase58HibernationRuntime({
+  userDataDir: USER_DATA_DIR,
+  repoRoot: REPO_ROOT,
+  activeWorkspaceDir,
+});
 /**
  * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
  * key file can be rotated without restarting. Empty => publication fails closed.
@@ -4155,6 +4164,19 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       ...desktopRuntime,
       userDataDir: USER_DATA_DIR,
       getSurface: () => LOCAL_EXECUTION_SURFACE,
+      onEvent: (type, payload) => panelEventBus.publish(type, payload),
+    })
+  ) {
+    return;
+  }
+
+  // Phase 58 / Sprint 58.0.2 (`V9-15`) — Desktop Elastic Actor Hibernation & Worker-Slot Multiplexer
+  if (
+    await handleDesktopPhase58HibernationRoutes(wave2RouteCtx, desktopPhase58HibernationRuntime, {
+      userDataDir: USER_DATA_DIR,
+      repoRoot: REPO_ROOT,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
       onEvent: (type, payload) => panelEventBus.publish(type, payload),
     })
   ) {
