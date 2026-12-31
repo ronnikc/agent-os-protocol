@@ -6,7 +6,24 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Tue, 29 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Thu, 31 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v8.1.0: Live Agent Process Flow Canvas &amp; Exception-First Command</title>
+      <link>https://agent-os-protocol.com/news/v8.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.1.0.html</guid>
+      <pubDate>Thu, 31 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v8.1.0 launches the v8.1.0 -&gt; v9.0.0 roadmap with Phase 56 (&quot;Live Agent Process Flow Canvas &amp; Exception-First Command&quot;): see every running agent coordinator, direct work unit, and nested fan-out cluster live in one strict-CSP native SVG/DOM canvas across both Desktop Workbench (?view=flow) and Hosted Panel (/panel/flow), switch seamlessly between Flow and accessible Board views at 1440px and 390px, resolve clarification questions and multi-signer Ed25519 DecisionReceipts inline with live SSE reconciliation and instant revocation purge, monitor per-window provider quotas and Browse-Only $0 spend at a glance, and try the full interaction offline at /proof-pack/process-flow-replay.html with zero network calls. When multiple agents fan out across sub-tasks, scrolling through disconnected chat threads hides what actually needs human judgment. The Live Agent Process Flow Canvas surfaces exceptions first (waiting for you, ready to review, active workers) using authoritative server-projected state, strict 6-role ACL isolation, and fail-closed approval boundaries so you can unblock work in seconds without weakening cryptographic authority.</description>
+      <category>v8.1.0</category>
+      <category>Minor Release</category>
+      <category>Phase 56</category>
+      <category>Process Flow Canvas</category>
+      <category>Exception-First Command</category>
+      <category>SVG/DOM</category>
+      <category>SSE Invalidation</category>
+      <category>Multi-Signer Quorum</category>
+      <category>Offline Replay</category>
+      <category>6-Role ACL</category>
+    </item>
     <item>
       <title>Agent OS Protocol v8.0.0: Your AI Workforce. Your Models. Your Machines. Your Rules.</title>
       <link>https://agent-os-protocol.com/news/v8.0.0.html</link>
