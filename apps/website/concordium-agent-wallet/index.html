@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Concordium Agent Wallet: install, test and connect an agent</title>
+  <meta name="description" content="Install the Concordium Agent Wallet test build, create an Agent ID and connect a local AI agent. Approve each payment or let the wallet pay within your limits.">
+  <link rel="canonical" href="https://agent-os-protocol.com/concordium-agent-wallet/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/concordium-agent-wallet/">
+  <meta property="og:title" content="Concordium Agent Wallet: install, test and connect an agent">
+  <meta property="og:description" content="Install the Concordium Agent Wallet test build, create an Agent ID and connect a local AI agent. Approve each payment or let the wallet pay within your limits.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-concordium-agent-wallet.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-concordium-agent-wallet.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Concordium Agent Wallet. Give your AI agent a budget. Keep the keys.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Concordium Agent Wallet: install, test and connect an agent">
+  <meta name="twitter:description" content="Install the Concordium Agent Wallet test build, create an Agent ID and connect a local AI agent. Approve each payment or let the wallet pay within your limits.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-concordium-agent-wallet.png">
+  <meta name="twitter:image:alt" content="Concordium Agent Wallet. Give your AI agent a budget. Keep the keys.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Concordium Agent Wallet: install, test and connect an agent",
+    "url": "https://agent-os-protocol.com/concordium-agent-wallet/",
+    "description": "Install the Concordium Agent Wallet test build, create an Agent ID and connect a local AI agent. Approve each payment or let the wallet pay within your limits.",
+    "image": "https://agent-os-protocol.com/images/og-concordium-agent-wallet.png"
+  }
+  </script>
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css?v=8.0.2">
+  <link rel="stylesheet" href="/concordium-agent-wallet/page.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+        <a href="/news/">News</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Concordium Agent Wallet</span>
+    </nav>
+
+    <section class="caw-hero" aria-labelledby="caw-title">
+      <div class="p41-page-hero caw-hero-copy">
+        <div class="p41-meta-row">
+          <span class="p41-tag amber">Test build</span>
+          <span class="p41-tag">Testnet and Mainnet</span>
+          <span class="p41-tag">Automatic payments are optional</span>
+        </div>
+        <h1 id="caw-title" class="p38-h1">Give your AI agent a budget. Keep the keys.</h1>
+        <p>The Concordium Agent Wallet lets an AI agent on your computer ask to pay in CCD or a Concordium token. You approve each payment in your browser wallet, or let the wallet pay automatically within limits you set. It gives your agent a public Agent ID on Concordium. Your agent does the rest of the setup itself, and it never gets a key.</p>
+        <div class="p41-cta-row">
+          <a class="p41-btn-primary" href="#download">Get the wallet</a>
+          <a class="p41-btn-secondary" href="#connect">Connect your agent</a>
+        </div>
+        <p class="p38-muted">Independent build of the open source <a href="https://github.com/Concordium/concordium-browser-wallet" target="_blank" rel="noopener noreferrer">Concordium Browser Wallet</a>. It is not a Concordium release and has not been audited.</p>
+      </div>
+      <figure class="caw-video">
+        <video controls playsinline preload="none" width="720" height="1280" poster="/images/video-concordium-agent-wallet-poster.jpg" aria-label="Concordium Agent Wallet on Testnet, 48 seconds, with voice-over" aria-describedby="caw-video-text">
+          <source src="/media/concordium-agent-wallet-testnet-48s.mp4" type="video/mp4">
+          <track kind="captions" src="/media/concordium-agent-wallet-testnet-48s.vtt" srclang="en" label="English">
+          <a href="/media/concordium-agent-wallet-testnet-48s.mp4">Download the video</a>
+        </video>
+        <figcaption>A real run on Concordium Testnet in 48 seconds, with voice-over and captions.</figcaption>
+      </figure>
+    </section>
+
+    <nav class="caw-toc" aria-label="On this page">
+      <a href="#how">How it works</a><a href="#download">Download</a><a href="#install">Install</a><a href="#agent-id">Agent ID</a><a href="#connect">Connect your agent</a><a href="#automatic">Automatic payments</a><a href="#test">Testnet</a><a href="#mainnet">Test on Mainnet</a><a href="#testers">Testers</a><a href="#safety">Safety</a><a href="#gallery">Gallery</a><a href="#help">Help</a><a href="#changelog">Changelog</a>
+    </nav>
+
+    <details class="caw-details">
+      <summary>What the video shows</summary>
+      <p id="caw-video-text">The owner taps the robot icon and copies the instructions. Claude Code installs the companion and asks to connect. The owner approves. Claude Code then gets a price from the x402 test service and asks to pay 1.404954 CCD. The owner checks the request and pays. After finalization Claude Code shows the receipt.</p>
+      <p>The wallet screens and the <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=b13d2361d48ff0c22f7fb870da054bc074065d3fa0e5f88b9fe098e371508654" target="_blank" rel="noopener noreferrer">payment on Testnet</a> are real. Waiting time is cut, Claude’s replies are shortened and the cursor and a computer-generated voice are added. The x402 service ran on the test computer. The video was recorded before Agent IDs and automatic payments were added, so it starts with an agent that has no ID.</p>
+    </details>
+
+    <section class="p41-card caw-gap" aria-labelledby="caw-status">
+      <h2 id="caw-status" class="p38-h2">What has been tested</h2>
+      <div class="caw-table"><table>
+        <thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead>
+        <tbody>
+          <tr><td>Wallet code</td><td>400 of 400 automated tests passed.</td></tr>
+          <tr><td>Simulated payments</td><td>24 of 24 browser checks passed in the offline simulation.</td></tr>
+          <tr><td>Live payment code</td><td>48 of 48 browser checks passed against a simulated Concordium node. They cover lost connections, rejected transactions, restarts, changed limits and Mainnet settings.</td></tr>
+          <tr><td>Agent ID code</td><td>37 of 37 browser checks passed against a simulated Mainnet. They cover a sponsor that is down or changes the request, a rejected mint, double clicks, a wallet closed halfway and an Agent ID that belongs to someone else.</td></tr>
+          <tr><td>Agent ID on Testnet</td><td>The wallet signed and published an <a href="https://lobby.agent-os-protocol.com/agent-cards/did%3Accd%3Atestnet%3Atestnet-shopping-agent-4bb7e734" target="_blank" rel="noopener noreferrer">Agent Card</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=3481cf1d645d87b2bc443b8754515aa8c4938c6b5de33b20d72098f470b1c204" target="_blank" rel="noopener noreferrer">minted</a> <a href="https://ccdexplorer.io/testnet/token/12802/0/5f09000000000000" target="_blank" rel="noopener noreferrer">Agent ID 2399</a> and <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=401aa2e39c9a368aca0c0f34eb4cec465d3f7aab3b66de73b729cfccfe1bd43f" target="_blank" rel="noopener noreferrer">linked a separate account that pays</a>. The registry service of Concordium shows the same owner, card hash and account. Claude Code then paid <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=69de4a5c3e357ce198b6ea323bf01ac4b910f6c581b495c6eade81f405a8969a" target="_blank" rel="noopener noreferrer">1 CCD</a> from that account.</td></tr>
+          <tr><td>Agent ID on Mainnet</td><td><strong>Open to testers.</strong> Concordium’s sponsor service co-signed both steps for test requests, which were not sent.</td></tr>
+          <tr><td>Real Testnet</td><td>6 real CCD payments and 17 of 17 checks passed on 31 December 2026. Claude Code set itself up from the copied instructions on Linux. Payments on CCDScan: <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=a3e7670d7f1b51184b2a315e21fe17696e2110c3de3ef1cb4264d8a1db64d30f" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 1 on CCDScan">1</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=cb5e0501f4ce0424fb52f6f112e6eaa0726ceff55b85ee430a8d9e928fae495c" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 2 on CCDScan">2</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=1a2e948979711c49ee88f3c2dd7f0746cca655039e74cf643995644d6ef55d81" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 3 on CCDScan">3</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=156eb14bf6d73de081106ce18a5187a692963ff507f085f9250ae803bb0a83a1" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 4 on CCDScan">4</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=6a322e1dbbd24f358bb93bfe4e29bda35638042179436ec58a36aa4005c03e73" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 5 on CCDScan">5</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=92e6e6dc77311b93aca9f9a8f973e923c4ae78eba14e29e55e9ee5d7045d2afb" target="_blank" rel="noopener noreferrer" aria-label="Testnet payment 6 on CCDScan">6</a>.</td></tr>
+          <tr><td>x402 payment</td><td>Claude Code got a quote from the test service, paid <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=161b3d9f08cb3b07b13f9385e2db2df84a8a775a5e6c10305816c3bebb5b9398" target="_blank" rel="noopener noreferrer">1.406813 CCD on Testnet</a> and received the receipt in 34 seconds. The service ran on the test computer.</td></tr>
+          <tr><td>Automatic payments</td><td>12 real Testnet payments without a click on 31 December 2026, one of them to the x402 test service with the wallet window closed. Requests above the limits, to other accounts and after a pause were refused. Nothing was paid twice after a lost reply or a restart. Payments on CCDScan: <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=ab94b6045cd6bb69c4378e4a02d7425b008551d29dda3b96c857d49c920d65de" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 1 on CCDScan">1</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=9de266df975d77d03acace795f90bb1f4c9eaf993b5ae2405cf28a0a153cc1ad" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 2 on CCDScan">2</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=dce017eb497faf5017e5c9202e2159dfb1cac81f02ef678300e7519b96b58c36" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 3 on CCDScan">3</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=483c315a647e767ea026a16209ca0037c76d9453e06f0f8e5576bb7e45336f1b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 4 on CCDScan">4</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=18eea57c1dc3d1cf4f066b982288d5f9dce946a4b473e8131191c3fcc4fa9d96" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 5 on CCDScan">5</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=a8e400ecc255fc17341bafeb2025df5de84b722e0db2f216fd2ef82947d822d6" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 6 on CCDScan">6</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=dcd6830d33e6f79ed466da4bdce213f2d77511ceef7fb45180a3e4fbf7de57de" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 7 on CCDScan">7</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=3010aa1bcaa665bd1c1def489928b485287e3f1266164d9f69b088a25a93144e" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 8 on CCDScan">8</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=bb23e912a8b56a47323b75e421e9615f94c0f9a245d547310b0dfb55142f2d4b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 9 on CCDScan">9</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=5d593270bb60366d4c72a74922bc663a1d67149c3e60999deee5ece329696934" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 10 on CCDScan">10</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=00b11fdf6705a49b84845e698776d49f01cb44f765f739cb26dd620e943bff84" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 11 on CCDScan">11</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=1dc43e8255e983c7a37ac36ffccd883c9320668ef2f45be334e11112d309da1b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 12 on CCDScan">12</a>.</td></tr>
+          <tr><td>Direct node connection</td><td><strong>Not done yet.</strong> The test computer could not open the port of the Testnet node. The wallet reached the chain through a local adapter to Concordium’s public services. The adapter cannot do the trial run that the wallet makes before a Testnet mint.</td></tr>
+          <tr><td>Real token payment</td><td><strong>Not done yet.</strong> Token payments passed only against the simulated node.</td></tr>
+          <tr><td>Real Mainnet payment</td><td><strong>Open to testers.</strong> See <a href="#mainnet">Test on Mainnet</a>.</td></tr>
+          <tr><td>Other setups</td><td><strong>Not done yet.</strong> Windows, macOS, Claude Desktop, ChatGPT Desktop, Antigravity and Cursor.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Run the Testnet round first. On Mainnet, fund the agent account with a small amount you can afford to lose.</p>
+    </section>
+
+    <section id="how" class="caw-gap" aria-labelledby="caw-how">
+      <h2 id="caw-how" class="p38-h2">How it works</h2>
+      <ol class="caw-flow">
+        <li><strong>Install the wallet</strong><span>Download it and load it in Chrome.</span></li>
+        <li><strong>Create the Agent ID</strong><span>Sign, mint and link the account that pays. Free on Mainnet.</span></li>
+        <li><strong>Connect the agent</strong><span>Paste one message into your agent, then approve the connection.</span></li>
+        <li><strong>Decide each payment</strong><span>Select Pay or Decline, or allow automatic payments within limits.</span></li>
+      </ol>
+      <div class="caw-shots">
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-done.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID 2399 with the owner, the account that pays and three finished steps"><figcaption>Create the Agent ID.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/approve-connection.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Claude Code wants to connect, with the paying account, Agent ID, limits and an Approve connection button"><figcaption>Approve the connection.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Payment review for 1.25 CCD with recipient, network fee, Pay and Decline"><figcaption>Check the request, then pay or decline.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/paid.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Payment details marked Paid with the transaction hash"><figcaption>See Paid once the chain has finalized it.</figcaption></figure>
+      </div>
+    </section>
+
+    <section id="download" class="caw-gap" aria-labelledby="caw-download">
+      <div class="p41-card caw-download">
+        <img src="/concordium-agent-wallet/logo.svg" width="112" height="112" alt="Concordium Agent Wallet logo">
+        <div>
+          <h2 id="caw-download" class="p38-h2">Concordium Agent Wallet</h2>
+          <p>Test build 2.12.2.4 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
+          <div class="p41-cta-row">
+            <a class="p41-btn-primary" href="/concordium-agent-wallet/concordium-agent-wallet-2.12.2.4.zip" download>Download for Chrome</a>
+            <a class="p41-btn-secondary" href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">View source</a>
+          </div>
+          <p class="p38-muted">The extension is not in the Chrome Web Store. You load it yourself with Developer mode, as shown below. Its name and icon differ from the released Concordium wallet, so you can tell them apart. It asks for permission to talk to programs on your computer, because your agent runs there.</p>
+        </div>
+      </div>
+      <details class="caw-details">
+        <summary>Verify the download yourself (optional)</summary>
+        <div class="caw-code">
+            <div class="caw-code-bar"><span>macOS or Linux</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-1" aria-label="Copy: macOS or Linux">Copy</button></div>
+            <pre id="caw-cmd-1" class="p41-pre" tabindex="0"><code>shasum -a 256 concordium-agent-wallet-2.12.2.4.zip</code></pre>
+          </div>
+        <div class="caw-code">
+            <div class="caw-code-bar"><span>Windows PowerShell</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-2" aria-label="Copy: Windows PowerShell">Copy</button></div>
+            <pre id="caw-cmd-2" class="p41-pre" tabindex="0"><code>Get-FileHash concordium-agent-wallet-2.12.2.4.zip</code></pre>
+          </div>
+        <div class="caw-code">
+            <div class="caw-code-bar"><span>Expected SHA-256</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-3" aria-label="Copy: Expected SHA-256">Copy</button></div>
+            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>3b2508f26b59b11b39e47be124b931efbee82745296b42f26b97d9d74eb281cf</code></pre>
+          </div>
+      </details>
+    </section>
+
+    <section id="install" class="caw-gap" aria-labelledby="caw-install">
+      <h2 id="caw-install" class="p38-h2">Install in Chrome</h2>
+      <p>You need a computer with Chrome. Chrome only lets you load the extension yourself, so this is the one part the agent cannot do.</p>
+      <ol class="caw-steps">
+        <li>
+          <h3 class="p38-h3">Unzip the download</h3>
+          <p>Put the folder somewhere permanent, such as your home folder. Chrome runs the wallet from there, so do not delete it.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Create a separate Chrome profile</h3>
+          <p>Select your profile picture in Chrome and add a new profile. The test wallet then stays apart from your daily browsing and your main wallet.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Load the extension</h3>
+          <p>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong> at the top right. Select <strong>Load unpacked</strong> and choose the <code>extension</code> folder, not the ZIP file. In Edge open <code>edge://extensions</code>, in Brave <code>brave://extensions</code>.</p>
+          <div class="caw-code">
+            <div class="caw-code-bar"><span>Paste in the address bar</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-4" aria-label="Copy: Paste in the address bar">Copy</button></div>
+            <pre id="caw-cmd-4" class="p41-pre" tabindex="0"><code>chrome://extensions</code></pre>
+          </div>
+          <figure class="caw-shot caw-shot-wide"><img src="/concordium-agent-wallet/gallery/chrome-loaded.webp" width="1400" height="572" loading="lazy" decoding="async" alt="Chrome extensions page with Developer mode on, Load unpacked and the Concordium Agent Wallet test build"><figcaption>Check the name and icon on the card.</figcaption></figure>
+          <p>Chrome may warn about Developer mode extensions when it starts. That is expected for an extension from outside the Web Store. If Developer mode is locked, your organization manages the browser.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Pin and open the wallet</h3>
+          <p>Select the puzzle icon in the toolbar and pin <strong>Concordium Agent Wallet (test build)</strong>. Then select its icon.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Create a new wallet with two accounts</h3>
+          <p>Use a new recovery phrase and write it down. Pick Testnet first. Create an identity and two accounts, one that owns the Agent ID and one that pays for the agent. Testnet has test identity providers. Mainnet needs an ID check with an identity provider.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Fund the agent account</h3>
+          <p>On Testnet, open <strong>Activity</strong> on the agent account and select <strong>Request CCD</strong> for free test CCD. On Mainnet, send it only what the agent may spend, plus about 7.5 CCD in network fees for each payment. For the Agent ID on Testnet, request test CCD on the owner account too.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="agent-id" class="caw-gap" aria-labelledby="caw-agent-id">
+      <h2 id="caw-agent-id" class="p38-h2">Give your agent an ID</h2>
+      <p>An Agent ID is a token in the Concordium Agent Registry. It shows everyone who owns the agent and which account pays for it. You need two accounts in the wallet, one that owns the ID and one that pays.</p>
+      <ol class="caw-list">
+        <li>Select the robot icon. Enter a name for the agent, choose both accounts and select <strong>Continue</strong>.</li>
+        <li><strong>Sign the Agent Card.</strong> The card is a small public file with the name and owner of the agent. The owner account signs it.</li>
+        <li><strong>Mint the Agent ID.</strong> The owner account signs, and the wallet waits for the chain, about half a minute.</li>
+        <li><strong>Let the account pay for this agent.</strong> The paying account agrees with its own signature. The registry then lists it as the wallet of the agent.</li>
+      </ol>
+      <p>For the next agent, select <strong>Agent ID</strong> and <strong>Create another Agent ID</strong>. If one of your accounts already owns an Agent ID from Agent OS Protocol or another app, select <strong>I already have an Agent ID</strong> and enter its number.</p>
+      <div class="caw-shots">
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID form with agent name, owner account, account the agent pays from and Agent Card"><figcaption>Name the agent.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-sign.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Three open steps with a button to sign the Agent Card"><figcaption>Sign the card.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-link.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID 2399 minted, with a button to let the account pay"><figcaption>Link the account that pays.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/dashboard.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent Wallet dashboard with Claude Code, balance, Agent ID 2399 and daily limit"><figcaption>See the ID on the dashboard.</figcaption></figure>
+      </div>
+      <h3 class="p38-h3 caw-chapter">What it costs</h3>
+      <p>On Mainnet, Concordium’s sponsor service pays the network fees of the mint and the link, so both cost you 0 CCD. The wallet checks the answer of the service against your request. If the service does not answer, nothing is sent and you pay nothing. Testnet has no sponsor. There the owner account pays about 73 free test CCD for both.</p>
+      <h3 class="p38-h3 caw-chapter">Where the Agent Card is stored</h3>
+      <p>The registry stores the web address of the card and its SHA-256 hash, not the card itself, and Concordium has no hosting service for cards. Agent OS Protocol hosts it for you at no charge, as it does for the agents you launch here. The wallet reads the card back and continues only if it is exactly what you signed. If anyone changes the card later, it no longer matches the hash on the chain.</p>
+      <p>You can also use a card on your own website, or no card. Concordium describes the format in its <a href="https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/agent-card.html" target="_blank" rel="noopener noreferrer">Agent Card guide</a>.</p>
+      <ul class="caw-list">
+        <li>The agent name, the card and both account addresses are public. Your limits are not.</li>
+        <li>An Agent ID cannot be deleted. The wallet cannot transfer or revoke it yet.</li>
+        <li>The ID does not limit spending. Your limits in the wallet do.</li>
+        <li>You can select <strong>Skip for now</strong> and create the ID later. Payments work without it.</li>
+      </ul>
+    </section>
+
+    <section id="connect" class="caw-gap" aria-labelledby="caw-connect">
+      <h2 id="caw-connect" class="p38-h2">Connect your agent</h2>
+      <p>Copy one message and paste it into your agent. The agent installs what it needs, connects to your wallet and asks you to approve.</p>
+      <div class="p41-card caw-connect">
+        <div class="p41-cta-row">
+          <button type="button" class="p41-btn-primary caw-main-copy" data-copy-target="caw-instructions">Copy instructions</button>
+        </div>
+        <ol class="caw-list">
+          <li>Open an AI agent on the same computer, start a new chat and paste.</li>
+          <li>Let it finish. It may ask before it runs a command or installs Node.js.</li>
+          <li>Open the wallet and select the robot icon. If you have no Agent ID yet, create it or select <strong>Skip for now</strong>. Then select <strong>Approve connection</strong>.</li>
+        </ol>
+        <details class="caw-details">
+          <summary>Read the instructions</summary>
+          <pre id="caw-instructions" class="p41-pre caw-wrap" tabindex="0"><code>Set up my Concordium Agent Wallet on this computer. Do the steps yourself. Stop only when I have to act.
+
+1. You need to run commands on this computer itself, not in a cloud sandbox. If you cannot, tell me and stop.
+2. Check for Node.js 22.16 or newer with "node --version". If it is missing, install the current LTS version from nodejs.org.
+3. Download the companion, a small program that runs only on this computer. The source is open.
+   https://agent-os-protocol.com/concordium-agent-wallet/agent-companion-8bdfb036d628.cjs
+   If that fails, use agent-companion.cjs from the "extension" folder of the wallet I downloaded.
+4. Check that its SHA-256 is 8bdfb036d628542e5994e7d5ebb32a1fc8bf540c379f2cc31f9f722898f44567
+   Never run a file with another checksum.
+5. Run: node &lt;downloaded file&gt; setup --agent NAME --extension majjgkbdfobenmeiaagildpbhagofmgc
+   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
+6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
+7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node &lt;installed file&gt; call TOOL JSON
+
+Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.</code></pre>
+        </details>
+      </div>
+      <p>The wallet has the same button. Select the robot icon, then <strong>Connect your agent</strong> and <strong>Copy instructions</strong>.</p>
+      <h3 class="p38-h3 caw-chapter">Where to paste</h3>
+      <div class="caw-table"><table>
+        <thead><tr><th scope="col">Agent</th><th scope="col">What to use</th></tr></thead>
+        <tbody>
+          <tr><td>Claude Desktop</td><td>The <strong>Code</strong> tab with a local session. After setup the wallet also works in normal chats.</td></tr>
+          <tr><td>ChatGPT Desktop</td><td>A task that runs on your computer, not in the cloud.</td></tr>
+          <tr><td>Antigravity, Cursor</td><td>The agent panel.</td></tr>
+          <tr><td>Claude Code, Codex</td><td>The terminal, started on your computer.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Chats that run only in a browser or on a phone cannot reach your wallet. You may have to restart the agent once so it sees the new tools. So far only Claude Code has been tested.</p>
+      <details class="caw-details">
+        <summary>What the agent changes on your computer</summary>
+        <ul class="caw-list">
+          <li>It puts a small program, the companion, in <code>.concordium-agent-wallet</code> in your home folder. The instructions contain its checksum, so a changed file is refused.</li>
+          <li>It lets this one extension in your browser talk to the companion.</li>
+          <li>It adds <code>concordium-agent-wallet</code> to its own MCP settings and keeps a copy of the old settings file.</li>
+          <li>It installs Node.js if version 22.16 or newer is missing.</li>
+        </ul>
+        <p>The companion runs in the background, checks your limits and opens no network port. It has no key. You can <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg/packages/browser-wallet/agent-companion" target="_blank" rel="noopener noreferrer">read its source</a>.</p>
+      </details>
+      <details class="caw-details">
+        <summary>The starting limits</summary>
+        <p>100 CCD per payment, 500 CCD and 10 payments per day, 2,000 CCD in total, any recipient, for 30 days. Select <strong>Change limits</strong> before you approve, or <strong>Edit limits</strong> later. Network fees count towards the daily and total CCD limits. You approve every payment unless you turn on <a href="#automatic">automatic payments</a>.</p>
+      </details>
+      <details class="caw-details">
+        <summary>The four tools the agent gets</summary>
+        <div class="caw-table"><table>
+          <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>get_budget</code></td><td>Reads the network, Agent ID, assets, decimals and remaining limits.</td></tr>
+            <tr><td><code>propose_payment</code></td><td>Asks for one payment. It needs <code>order</code>, <code>origin</code>, <code>payTo</code>, <code>asset</code> and <code>amount</code>. Amounts are in the smallest unit, so 1 CCD is <code>"1000000"</code>.</td></tr>
+            <tr><td><code>payment_status</code></td><td>Reads the result by <code>id</code>. Only <code>finalized</code> means paid.</td></tr>
+            <tr><td><code>cancel_proposal</code></td><td>Withdraws a request that was not approved yet.</td></tr>
+          </tbody>
+        </table></div>
+        <p>There is no tool to approve a payment, change limits, sign or read keys.</p>
+      </details>
+    </section>
+
+    <section id="automatic" class="caw-gap" aria-labelledby="caw-automatic">
+      <h2 id="caw-automatic" class="p38-h2">Let the agent pay by itself</h2>
+      <p>This is off until you turn it on. Your wallet then pays every request that fits your limits, without a click. The agent still has no key.</p>
+      <ol class="caw-list">
+        <li>Select <strong>Change limits</strong> before you approve the connection, or <strong>Edit limits</strong> later.</li>
+        <li>Set <strong>When the agent wants to pay</strong> to <strong>Pay automatically within the limits</strong>.</li>
+        <li>Enter the accounts it may pay, the amounts per payment, per day and in total, and an end date.</li>
+        <li>Confirm with your wallet passcode. The wallet icon shows <strong>AUTO</strong>, and you can close the wallet window.</li>
+      </ol>
+      <div class="caw-shots">
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/auto-limits.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Spending limits set to pay automatically, with 10 CCD per payment, 30 CCD per day and one allowed recipient"><figcaption>Choose the limits and recipients.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/auto-approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Connection review that says Automatic, without asking, and asks for the wallet passcode"><figcaption>Confirm with your passcode.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/auto-home.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent Wallet dashboard with the status Pays automatically"><figcaption>Close the window. It keeps paying.</figcaption></figure>
+      </div>
+      <ul class="caw-list">
+        <li>Every payment costs a network fee of about 7.4 CCD, and it counts towards the daily and total limits. An x402 payment of 1.40 CCD uses about 8.8 CCD of your daily limit.</li>
+        <li>A request that does not fit is declined, and the agent is told why.</li>
+        <li><strong>Pause agent</strong>, <strong>Revoke access</strong>, a network change, the end date or closing Chrome stops it. To turn it on again, enter your passcode.</li>
+        <li>While it is on, the key of this one account stays in the memory of your browser. Use a separate account and keep only what the agent may spend in it.</li>
+        <li>Nobody checks these payments before they are sent. Make one payment by hand first.</li>
+      </ul>
+    </section>
+
+    <section id="test" class="caw-gap" aria-labelledby="caw-test">
+      <h2 id="caw-test" class="p38-h2">Practise on Testnet</h2>
+      <p>This is the same test as on Mainnet, with free test CCD. The agent asks our x402 test service for a receipt, gets a price, pays through your wallet and shows you the receipt.</p>
+      <div class="caw-code">
+            <div class="caw-code-bar"><span>Paste into your agent (Testnet)</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-5" aria-label="Copy: Paste into your agent (Testnet)">Copy</button></div>
+            <pre id="caw-cmd-5" class="p41-pre" tabindex="0"><code>Test my Concordium Agent Wallet with one x402 payment on Concordium Testnet. It uses free test CCD.
+
+1. Use the concordium-agent-wallet tools. Read my budget. Stop if the network is not testnet.
+2. Request https://agent-os-protocol.com/concordium-agent-wallet/x402?network=testnet with a normal GET. It answers with HTTP 402 and a quote in JSON.
+3. Check accepts[0]. Stop if payTo is not 3S9daBAbLBN3UtvXQHcurkvBbNdFfDJteAKk8ZghUVENBtPfBg, asset is not CCD, or amount is above 1410000.
+4. Propose one payment with that payTo, asset and amount. Use extra.orderId as the order and https://agent-os-protocol.com as the origin. The wallet pays by itself if I turned on automatic payments. If not, ask me to approve it.
+5. Check payment_status every few seconds until it is finalized. If it is declined, expired or failed, stop and tell me. Never propose a second payment.
+6. Request the same address again with the HTTP header PAYMENT-SIGNATURE set to {"orderId":"THE_ORDER_ID","txHash":"THE_TRANSACTION"}. If it says the payment is not final or the chain is unavailable, wait and repeat only this request.
+7. Show me the receipt, the transaction hash and the explorer link.</code></pre>
+          </div>
+      <ol class="caw-list">
+        <li>Open the Agent Wallet and select the pending payment. With automatic payments on, the wallet pays by itself.</li>
+        <li>Compare the full recipient address, amount and network fee. Then select <strong>Pay</strong>.</li>
+        <li>Wait for <strong>Paid</strong>. The agent then shows the receipt.</li>
+        <li>Ask the agent for a payment above your limit. It should be refused.</li>
+        <li>Ask for one more and select <strong>Decline</strong>. Nothing should be sent.</li>
+      </ol>
+    </section>
+
+    <section id="mainnet" class="caw-gap" aria-labelledby="caw-mainnet">
+      <h2 id="caw-mainnet" class="p38-h2">Test on Mainnet</h2>
+      <p>You create a real Agent ID for 0 CCD. Your agent then makes one real x402 payment of about 1.40 CCD to Agent OS Protocol. With the network fee you need about 9 CCD, worth a few cents.</p>
+      <div class="p41-card caw-payee"><span>Agent OS Protocol account on Concordium Mainnet</span><code id="caw-payee">34FABpiTky5AW1t2wk8CgkVDTZxmftSCMjpo8gjJizhuGG5JcJ</code><button type="button" class="caw-copy" data-copy-target="caw-payee" aria-label="Copy the Agent OS Protocol account">Copy</button></div>
+      <ol class="p41-steps caw-steps">
+        <li>
+          <h3 class="p38-h3">Get a Mainnet identity and two accounts</h3>
+          <p><strong>New to Concordium:</strong> open the menu, select <strong>Network</strong> and connect to Concordium Mainnet. Request an identity, complete the ID check and create two accounts, one that owns the Agent ID and one that pays.</p>
+          <p><strong>You already have a Concordium ID:</strong> you can still create a new identity in this wallet. That keeps your main accounts out of a test build. You can also restore your recovery phrase during setup, but then this unaudited build controls every account of that phrase.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Fund the paying account</h3>
+          <p>Send it 20 CCD from an exchange or another Concordium wallet. The owner account needs no CCD. That covers two tests. Do not send more than you can afford to lose.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Create the Agent ID on Mainnet</h3>
+          <p>Select the robot icon and follow the <a href="#agent-id">three steps</a>. The network fee must say <strong>Sponsored · 0 CCD</strong>. If you already own an Agent ID on Mainnet, select <strong>I already have an Agent ID</strong>. If a step fails, select <strong>Finish later</strong> and continue here. The payment works without the ID.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Connect your agent on Mainnet</h3>
+          <p>Select <strong>Connect your agent</strong>. If the agent is already connected on Testnet, select <strong>Use it on Mainnet</strong>. If not, <a href="#connect">copy the instructions</a> into your agent.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Set tight limits</h3>
+          <p>Select <strong>Change limits</strong>. Allow 2 CCD per payment and 20 CCD per day, because the network fee counts. Under <strong>Recipients</strong>, allow only the account above. Then approve the connection.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Start the x402 payment</h3>
+          <p>Paste this into the agent. It works in the agents listed under <a href="#connect">Connect your agent</a>.</p>
+          <div class="caw-code">
+            <div class="caw-code-bar"><span>Paste into your agent (Mainnet)</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-6" aria-label="Copy: Paste into your agent (Mainnet)">Copy</button></div>
+            <pre id="caw-cmd-6" class="p41-pre" tabindex="0"><code>Test my Concordium Agent Wallet with one x402 payment on Concordium Mainnet. I pay with real CCD.
+
+1. Use the concordium-agent-wallet tools. Read my budget. Stop if the network is not mainnet.
+2. Request https://agent-os-protocol.com/concordium-agent-wallet/x402 with a normal GET. It answers with HTTP 402 and a quote in JSON.
+3. Check accepts[0]. Stop if payTo is not 34FABpiTky5AW1t2wk8CgkVDTZxmftSCMjpo8gjJizhuGG5JcJ, asset is not CCD, or amount is above 1410000.
+4. Propose one payment with that payTo, asset and amount. Use extra.orderId as the order and https://agent-os-protocol.com as the origin. The wallet pays by itself if I turned on automatic payments. If not, ask me to approve it.
+5. Check payment_status every few seconds until it is finalized. If it is declined, expired or failed, stop and tell me. Never propose a second payment.
+6. Request the same address again with the HTTP header PAYMENT-SIGNATURE set to {"orderId":"THE_ORDER_ID","txHash":"THE_TRANSACTION"}. If it says the payment is not final or the chain is unavailable, wait and repeat only this request.
+7. Show me the receipt, the transaction hash and the explorer link.</code></pre>
+          </div>
+        </li>
+        <li>
+          <h3 class="p38-h3">Check and pay</h3>
+          <p>The review must say <strong>Real funds · Mainnet</strong>. The recipient must be the account above and the amount must be between 1.40 and 1.41 CCD. Then select <strong>Pay</strong>. If you turned on automatic payments, the wallet skips this step.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">See your payment here</h3>
+          <p>The agent shows the receipt. Your payment appears under <a href="#testers">Mainnet testers</a> within a minute.</p>
+        </li>
+      </ol>
+      <p>When you are done, select <strong>Revoke access</strong> in the wallet. If something fails, do not pay again. Send the request once more with the same order and transaction, or report it on <a href="https://github.com/ronnikc/agent-os-protocol/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+      <details class="caw-details"><summary>How the x402 test service works</summary>
+        <p>The service is at <code>GET https://agent-os-protocol.com/concordium-agent-wallet/x402</code>. Add <code>?network=testnet</code> for Testnet.</p>
+        <ol class="caw-list">
+          <li>Without payment it answers <code>402 Payment Required</code>. The quote is in the JSON body and in the <code>PAYMENT-REQUIRED</code> header. Every order has its own amount between 1.400001 and 1.409999 CCD.</li>
+          <li>The agent pays that amount as a normal CCD transfer.</li>
+          <li>It repeats the request with the order and transaction hash in the <code>PAYMENT-SIGNATURE</code> header.</li>
+          <li>The service reads the finalized transaction from the chain. If recipient, amount and order match, it returns <code>200</code>, the receipt and a <code>PAYMENT-RESPONSE</code> header.</li>
+        </ol>
+        <p>The service holds no key and stores no data. The transaction hash is the proof of payment, under the scheme name <code>x402-concordium</code>. This is not the x402 <code>exact</code> scheme with a facilitator, and services that need that scheme do not work with this wallet yet.</p>
+      </details>
+    </section>
+
+    <section id="testers" class="caw-gap" aria-labelledby="caw-testers-title">
+      <h2 id="caw-testers-title" class="p38-h2">Mainnet testers</h2>
+      <p>Read live from Concordium Mainnet. When you run the test, your payment appears here with a shortened account address, amount and time.</p>
+      <div id="caw-testers" aria-live="polite"><p class="p38-muted">Loading payments from the chain.</p></div>
+      <noscript><p>Turn on JavaScript to load the list, or open the account on <a href="https://ccdscan.io/" target="_blank" rel="noopener noreferrer">CCDScan</a>.</p></noscript>
+      <p class="p38-muted">The list shows transfers of 1.400001 to 1.409999 CCD to the test account. It cannot show which wallet or agent sent them.</p>
+    </section>
+
+    <section id="safety" class="caw-pair caw-gap" aria-label="Safety and limits">
+      <article class="p41-card">
+        <h2 class="p38-h2">What protects your funds</h2>
+        <ul class="caw-list">
+          <li>Keys stay in the browser wallet. The companion has no key and makes no network connections.</li>
+          <li>Every payment needs your click, or limits you approved with your passcode.</li>
+          <li>The wallet builds the transaction itself. The agent can only name the recipient, asset and amount.</li>
+          <li>After a lost connection the wallet checks the chain. It does not send the payment again.</li>
+          <li>The wallet keeps its own copy of your limits and refuses a companion that reports others. It also counts automatic payments itself.</li>
+          <li><strong>Pause agent</strong> and <strong>Revoke access</strong> work at once.</li>
+        </ul>
+      </article>
+      <article class="p41-card">
+        <h2 class="p38-h2">What to watch for</h2>
+        <ul class="caw-list">
+          <li>Payments cannot be reversed. Check the address with the merchant.</li>
+          <li>An Agent ID is public and permanent. Do not put personal data in the agent name.</li>
+          <li>The network fee, about 7.4 CCD per payment, is added to each amount. It counts towards the daily and total limits, but not towards the limit per payment.</li>
+          <li>The agent supplies the merchant name. The wallet cannot verify it. With automatic payments the list of allowed accounts is what protects you.</li>
+          <li>The wallet must be open to approve by hand, and Chrome must be running for automatic payments. A request expires after ten minutes.</li>
+          <li>Payments are direct transfers. The agent can pay x402 services that accept a Concordium transaction hash. The x402 <code>exact</code> scheme is not included.</li>
+          <li>Any program on your computer can ask to connect and choose its own name. Approve only right after you pasted the instructions.</li>
+          <li>Daily and total limits do not stop malware running under your user account.</li>
+        </ul>
+      </article>
+    </section>
+
+    <section id="gallery" class="caw-gap" aria-labelledby="caw-gallery-title">
+      <h2 id="caw-gallery-title" class="p38-h2">Every step in pictures</h2>
+      <p>A complete run with the wallet set to Testnet in 41 pictures, from a new browser profile to a revoked agent. The pictures come from several runs on the same day, so accounts and limits differ between chapters. Claude Code is the agent. It sets itself up and connects over local MCP. Select a picture to enlarge it.</p>
+      <p class="p38-muted">The identity, accounts, Agent ID, payments and fees are from the public Testnet, except the token picture. You can <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=a3e7670d7f1b51184b2a315e21fe17696e2110c3de3ef1cb4264d8a1db64d30f" target="_blank" rel="noopener noreferrer">open the 1.25 CCD payment on CCDScan</a>. Terminal pictures show the recorded text with paths shortened and long replies trimmed. The x402 service ran on the test computer, and the pictures show its public address.</p>
+      <h3 class="p38-h3 caw-chapter">Install in Chrome</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb caw-wide caw-browser" href="/concordium-agent-wallet/gallery/chrome-before.webp" data-title="Open the extensions page" data-caption="Chrome lists the extension. Developer mode is off."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/chrome-before.webp" width="1400" height="572" loading="lazy" decoding="async" alt=""></span><strong>Open the extensions page</strong><span>Chrome lists the extension. Developer mode is off.</span></a></li>
+        <li><a class="caw-thumb caw-wide caw-browser" href="/concordium-agent-wallet/gallery/chrome-loaded.webp" data-title="Turn on Developer mode" data-caption="Load unpacked appears. The card shows the name, icon and ID of the test build."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/chrome-loaded.webp" width="1400" height="572" loading="lazy" decoding="async" alt=""></span><strong>Turn on Developer mode</strong><span>Load unpacked appears. The card shows the name, icon and ID of the test build.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/welcome.webp" data-title="Open the wallet" data-caption="The first screen after you select the wallet icon."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/welcome.webp" width="750" height="1200" loading="lazy" decoding="async" alt=""></span><strong>Open the wallet</strong><span>The first screen after you select the wallet icon.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/passcode.webp" data-title="Choose a passcode" data-caption="It protects the wallet in this Chrome profile."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/passcode.webp" width="750" height="1200" loading="lazy" decoding="async" alt=""></span><strong>Choose a passcode</strong><span>It protects the wallet in this Chrome profile.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/network.webp" data-title="Pick Testnet" data-caption="Select Connect next to Concordium Testnet."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/network.webp" width="750" height="1200" loading="lazy" decoding="async" alt=""></span><strong>Pick Testnet</strong><span>Select Connect next to Concordium Testnet.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/choose.webp" data-title="Create the wallet" data-caption="Create a new wallet account. Do not restore your main wallet."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/choose.webp" width="750" height="1200" loading="lazy" decoding="async" alt=""></span><strong>Create the wallet</strong><span>Create a new wallet account. Do not restore your main wallet.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/identity.webp" data-title="Request an identity" data-caption="Testnet offers test identity providers."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/identity.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Request an identity</strong><span>Testnet offers test identity providers.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/test-idp.webp" data-title="Fill in the test form" data-caption="Use made-up data. The form can fill itself."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/test-idp.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Fill in the test form</strong><span>Use made-up data. The form can fill itself.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/identity-verified.webp" data-title="Identity ready" data-caption="Create the account from here."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/identity-verified.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Identity ready</strong><span>Create the account from here.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/faucet.webp" data-title="Get test CCD" data-caption="Request CCD in Activity sends 20,000 free test CCD."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/faucet.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Get test CCD</strong><span>Request CCD in Activity sends 20,000 free test CCD.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/home.webp" data-title="Find the robot" data-caption="It sits next to the globe and opens the Agent Wallet."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/home.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Find the robot</strong><span>It sits next to the globe and opens the Agent Wallet.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Give the agent an ID</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-form.webp" data-title="Name the agent" data-caption="Choose the owner account and the account the agent pays from."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Name the agent</strong><span>Choose the owner account and the account the agent pays from.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-sign.webp" data-title="Three steps" data-caption="Each step is one click. The wallet shows what is done."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-sign.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Three steps</strong><span>Each step is one click. The wallet shows what is done.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-sent.webp" data-title="Mint the ID" data-caption="The wallet waits for the chain. You can close it and come back."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-sent.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Mint the ID</strong><span>The wallet waits for the chain. You can close it and come back.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-link.webp" data-title="Let the account pay" data-caption="The ID exists. The last step links the paying account."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-link.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Let the account pay</strong><span>The ID exists. The last step links the paying account.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-done.webp" data-title="Agent ID 2399" data-caption="Owner, paying account, public card and chain explorer."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-done.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Agent ID 2399</strong><span>Owner, paying account, public card and chain explorer.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Connect the agent</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/copy.webp" data-title="Copy the instructions" data-caption="One button. The text contains everything the agent needs."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/copy.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Copy the instructions</strong><span>One button. The text contains everything the agent needs.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/waiting.webp" data-title="Paste them into your agent" data-caption="The wallet waits while the agent works."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/waiting.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Paste them into your agent</strong><span>The wallet waits while the agent works.</span></a></li>
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-setup.webp" data-title="The agent does the setup" data-caption="Claude Code checks the file, installs it and asks you to approve."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-setup.webp" width="1400" height="1248" loading="lazy" decoding="async" alt=""></span><strong>The agent does the setup</strong><span>Claude Code checks the file, installs it and asks you to approve.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/approve-connection.webp" data-title="Approve the connection" data-caption="Check the account and the limits, then select Approve connection."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/approve-connection.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Approve the connection</strong><span>Check the account and the limits, then select Approve connection.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/limits.webp" data-title="Change the limits if you want" data-caption="Per payment, per day, in total and by recipient. You can add tokens."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/limits.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Change the limits if you want</strong><span>Per payment, per day, in total and by recipient. You can add tokens.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/dashboard.webp" data-title="Ready" data-caption="The agent can now ask. The dashboard shows its ID, balance and limits."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/dashboard.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Ready</strong><span>The agent can now ask. The dashboard shows its ID, balance and limits.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Claude Code asks, you decide</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-budget.webp" data-title="Claude proposes a payment" data-caption="It reads the budget and asks for 1.25 CCD."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-budget.webp" width="1400" height="1526" loading="lazy" decoding="async" alt=""></span><strong>Claude proposes a payment</strong><span>It reads the budget and asks for 1.25 CCD.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/request.webp" data-title="The request arrives" data-caption="It appears in the wallet without a refresh."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/request.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>The request arrives</strong><span>It appears in the wallet without a refresh.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/approve.webp" data-title="Check before you pay" data-caption="Full recipient address, amount, network fee and order."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Check before you pay</strong><span>Full recipient address, amount, network fee and order.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/sent.webp" data-title="Sent" data-caption="The wallet waits for the chain to finalize the payment."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/sent.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Sent</strong><span>The wallet waits for the chain to finalize the payment.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/paid.webp" data-title="Paid" data-caption="The status changes only after finalization."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/paid.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Paid</strong><span>The status changes only after finalization.</span></a></li>
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-status.webp" data-title="Claude reads the result" data-caption="A first call used a wrong field name. The second one confirms the payment."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-status.webp" width="1400" height="1246" loading="lazy" decoding="async" alt=""></span><strong>Claude reads the result</strong><span>A first call used a wrong field name. The second one confirms the payment.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Pay an x402 service</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-x402.webp" data-title="Claude gets a price" data-caption="The service asks for payment. Claude checks the quote and proposes it."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-x402.webp" width="1400" height="1362" loading="lazy" decoding="async" alt=""></span><strong>Claude gets a price</strong><span>The service asks for payment. Claude checks the quote and proposes it.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/x402-approve.webp" data-title="Approve the x402 payment" data-caption="The order and amount come from the quote."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/x402-approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Approve the x402 payment</strong><span>The order and amount come from the quote.</span></a></li>
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-x402-receipt.webp" data-title="The receipt" data-caption="After finalization Claude sends the transaction hash and gets the receipt."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-x402-receipt.webp" width="1400" height="1608" loading="lazy" decoding="async" alt=""></span><strong>The receipt</strong><span>After finalization Claude sends the transaction hash and gets the receipt.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Automatic payments</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/auto-limits.webp" data-title="Pay within the limits" data-caption="Choose the amounts and the accounts the agent may pay."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/auto-limits.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Pay within the limits</strong><span>Choose the amounts and the accounts the agent may pay.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/auto-approve.webp" data-title="Confirm with your passcode" data-caption="The wallet shows every limit once more."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/auto-approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Confirm with your passcode</strong><span>The wallet shows every limit once more.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/auto-home.webp" data-title="It pays by itself" data-caption="You can close the window. Chrome must keep running."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/auto-home.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>It pays by itself</strong><span>You can close the window. Chrome must keep running.</span></a></li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">Stay in control</h3>
+      <ul class="caw-gallery">
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-blocked.webp" data-title="Over the limit" data-caption="A 150 CCD request is refused. It never reaches the wallet."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-blocked.webp" width="1400" height="1152" loading="lazy" decoding="async" alt=""></span><strong>Over the limit</strong><span>A 150 CCD request is refused. It never reaches the wallet.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/unknown-recipient.webp" data-title="Wrong address" data-caption="The account does not exist on Testnet, so the wallet stops before sending."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/unknown-recipient.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Wrong address</strong><span>The account does not exist on Testnet, so the wallet stops before sending.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/token.webp" data-title="A token payment (simulated)" data-caption="The same review works for protocol-level tokens. EURX is a made-up test token on a simulated node."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/token.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>A token payment (simulated)</strong><span>The same review works for protocol-level tokens. EURX is a made-up test token on a simulated node.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/declined.webp" data-title="Declined" data-caption="Nothing is sent."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/declined.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Declined</strong><span>Nothing is sent.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/activity.webp" data-title="Activity" data-caption="Every request and its result."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/activity.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Activity</strong><span>Every request and its result.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/revoke.webp" data-title="Revoke access" data-caption="One more click disconnects the agent."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/revoke.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Revoke access</strong><span>One more click disconnects the agent.</span></a></li>
+        <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/term-revoked.webp" data-title="Disconnected" data-caption="Claude can no longer read the budget."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/term-revoked.webp" width="1400" height="1014" loading="lazy" decoding="async" alt=""></span><strong>Disconnected</strong><span>Claude can no longer read the budget.</span></a></li>
+      </ul>
+    </section>
+
+    <section id="help" class="caw-gap" aria-labelledby="caw-help">
+      <h2 id="caw-help" class="p38-h2">Help</h2>
+      <details class="caw-details"><summary>Chrome says the manifest is missing</summary><p>Choose the <code>extension</code> folder inside the unzipped download. It is the folder that contains <code>manifest.json</code>.</p></details>
+      <details class="caw-details"><summary>The agent says it cannot do it</summary><p>It probably runs in the cloud or only in a browser. Use one of the agents listed under <a href="#connect">Connect your agent</a> and start it on the computer that has the wallet.</p></details>
+      <details class="caw-details"><summary>The wallet keeps waiting for the agent</summary><p>Look at the agent. It may be waiting for you to allow a command. If it finished with an error, copy the instructions and paste them again. Running the setup twice is safe.</p></details>
+      <details class="caw-details"><summary>The wallet asks me to approve again</summary><p>This happens when the permissions on your computer no longer match the ones you approved, or when another browser profile connected. If you did not change anything, revoke access before you go on.</p></details>
+      <details class="caw-details"><summary>A payment stays on “Sent, waiting for finality”</summary><p>Leave the wallet open. It reads the result from the chain. Do not ask the agent to pay again under a new order until the first one shows a final status.</p></details>
+      <details class="caw-details"><summary>The agent does not see the wallet tools</summary><p>Quit the agent completely and open it again. If the tools are still missing, paste the instructions again.</p></details>
+      <details class="caw-details"><summary>What an error code means</summary><p><code>over_limit</code> is above a limit you set. <code>recipient_blocked</code> is an address you have not allowed. <code>not_paired</code> means you have not approved the connection yet. <code>inactive</code> means you paused the agent. <code>insufficient_funds</code> means the account cannot cover the amount and the fee. <code>unknown_recipient</code> is an account that does not exist on this network.</p></details>
+      <details class="caw-details"><summary>The Agent ID could not be created</summary><p>Read the message in the wallet. If the card could not be published or the sponsor service does not answer, nothing was sent. Wait a few minutes and select the same step again. If a transaction was sent, the wallet follows it and never sends a second one while the first is open.</p></details>
+      <details class="caw-details"><summary>Automatic payments are off</summary><p>They stop after a pause or a restart of Chrome. Open the Agent Wallet, select <strong>Turn on automatic payments</strong> and enter your passcode. Until then requests wait for your click.</p></details>
+      <details class="caw-details"><summary>Update to a new version</summary><p>Chrome does not update an extension you loaded yourself. Replace the contents of the same folder with the new download, then select the reload arrow on the extension card. Restarting Chrome is not enough. Your accounts stay. Copy the instructions again and paste them into your agent.</p></details>
+      <details class="caw-details"><summary>Remove everything</summary><p>Move your funds out first. Select <strong>Remove</strong> on the extension card, and ask your agent to remove the <code>concordium-agent-wallet</code> MCP server. Restart the computer, then delete <code>.concordium-agent-wallet</code> in your home folder and the unzipped folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.</p></details>
+      <details class="caw-details"><summary>Build it yourself</summary><p>Check out the <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">test branch</a> at commit <code>6632449</code> with Node.js 18 and follow the repository README. In <code>packages/browser-wallet</code> run <code>yarn build:prod</code>, then <code>node agent-companion/package.cjs OUTPUT_DIRECTORY</code>.</p></details>
+      <p id="p41-qs-copy-status" class="p38-muted" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="changelog" class="caw-gap" aria-labelledby="caw-changelog">
+      <h2 id="caw-changelog" class="p38-h2">Changelog</h2>
+      <p>Test build 2.12.2.4 starts from the current Concordium Browser Wallet and combines 25 pull requests that were open in <a href="https://github.com/Concordium/concordium-browser-wallet/pulls" target="_blank" rel="noopener noreferrer">Concordium’s repository</a>. They are merged in this build, not in Concordium’s own release.</p>
+      <h3 class="p38-h3 caw-chapter">New in this build</h3>
+      <ul class="caw-list">
+        <li>Live CCD and token payments on Mainnet and Testnet, with your approval for each one.</li>
+        <li>Agent IDs on Mainnet and Testnet: sign the Agent Card, mint the ID and link the account that pays. Sponsored by Concordium on Mainnet, with the card hosted by Agent OS Protocol.</li>
+        <li>Optional automatic payments within limits you confirm with your passcode.</li>
+        <li>Network fees count towards the daily and total limits.</li>
+        <li>Setup by your agent from one copied message. No terminal commands or pairing codes for you.</li>
+        <li>An x402 test service and a live list of Mainnet tests.</li>
+        <li>Limits per payment, day, recipient and in total, checked on your computer over local MCP.</li>
+        <li>Recovery after a lost connection without paying twice.</li>
+        <li>The robot icon sits next to the network icon.</li>
+        <li>A separate name and icon for the test build.</li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter caw-count">25 merged pull requests</h3>
+      <h3 class="p38-h3 caw-chapter">Agent Wallet</h3>
+      <ul class="caw-prs"><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/723" target="_blank" rel="noopener noreferrer">#723</a><span>Agent Wallet review flow with local MCP. The live payments in this build extend it.</span></li></ul>
+      <h3 class="p38-h3 caw-chapter">Security and permissions</h3>
+      <ul class="caw-prs"><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/694" target="_blank" rel="noopener noreferrer">#694</a><span>Restrict internal messages to the extension, so a website cannot read the passcode. This build uses the later version of this fix from 705.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/703" target="_blank" rel="noopener noreferrer">#703</a><span>Explain account switching and ask for permission before a site sees another account.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/704" target="_blank" rel="noopener noreferrer">#704</a><span>Protect simultaneous permission changes and describe account history per site.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/705" target="_blank" rel="noopener noreferrer">#705</a><span>Keep permission errors private and test the return from fullscreen. Includes the sender check used for 694.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/706" target="_blank" rel="noopener noreferrer">#706</a><span>Show “copied” only after the clipboard accepted the text.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/707" target="_blank" rel="noopener noreferrer">#707</a><span>Tell connected sites apart and keep the active site visible during search.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/702" target="_blank" rel="noopener noreferrer">#702</a><span>Document the connection prompt fix in the changelog.</span></li></ul>
+      <h3 class="p38-h3 caw-chapter">Sending and balances</h3>
+      <ul class="caw-prs"><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/710" target="_blank" rel="noopener noreferrer">#710</a><span>Reset Send on a route change and wait for the current fee and token details.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/711" target="_blank" rel="noopener noreferrer">#711</a><span>Use native elements for the confirmation test icons.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/713" target="_blank" rel="noopener noreferrer">#713</a><span>Refresh CCD and token balances, and check Send Max again when fees change.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/714" target="_blank" rel="noopener noreferrer">#714</a><span>Type the list of pending transactions.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/717" target="_blank" rel="noopener noreferrer">#717</a><span>Block repeated Send clicks while a transfer is submitted.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/720" target="_blank" rel="noopener noreferrer">#720</a><span>Retry failed transaction details and show pending CCD correctly.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/722" target="_blank" rel="noopener noreferrer">#722</a><span>Choose another of your accounts as the recipient.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/700" target="_blank" rel="noopener noreferrer">#700</a><span>Accept every address format in sponsored transactions.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/709" target="_blank" rel="noopener noreferrer">#709</a><span>Restore the Testnet CCD request after an error.</span></li></ul>
+      <h3 class="p38-h3 caw-chapter">Tokens</h3>
+      <ul class="caw-prs"><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/708" target="_blank" rel="noopener noreferrer">#708</a><span>Wait until token changes are saved before confirming them.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/716" target="_blank" rel="noopener noreferrer">#716</a><span>Format the token query.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/721" target="_blank" rel="noopener noreferrer">#721</a><span>Keep token search, selection and paging tied to the current search.</span></li></ul>
+      <h3 class="p38-h3 caw-chapter">Identity and Web3 ID</h3>
+      <ul class="caw-prs"><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/701" target="_blank" rel="noopener noreferrer">#701</a><span>Keep wallet recovery going when one identity provider fails.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/712" target="_blank" rel="noopener noreferrer">#712</a><span>Keep unrelated pending Web3 ID credentials.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/715" target="_blank" rel="noopener noreferrer">#715</a><span>Test that sites cannot tell an unavailable proof from a declined one.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/718" target="_blank" rel="noopener noreferrer">#718</a><span>Check and merge Web3 ID backups before reporting success.</span></li><li><a href="https://github.com/Concordium/concordium-browser-wallet/pull/719" target="_blank" rel="noopener noreferrer">#719</a><span>Show when a Web3 ID status is unavailable and ignore old replies.</span></li></ul>
+    </section>
+
+    <dialog id="caw-viewer" class="caw-viewer" aria-labelledby="caw-viewer-title">
+      <div class="caw-viewer-bar"><p><strong id="caw-viewer-title"></strong> <span id="caw-viewer-count"></span></p><button type="button" class="caw-copy" data-close>Close</button></div>
+      <div class="caw-viewer-stage" tabindex="0" aria-label="Picture, scrollable"><img alt=""></div>
+      <p id="caw-viewer-caption" aria-live="polite"></p>
+      <div class="caw-viewer-nav"><button type="button" class="caw-copy" data-step="-1">Previous</button><button type="button" class="caw-copy" data-step="1">Next</button></div>
+    </dialog>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/trust/">Trust</a>
+        <a href="/verify/">Offline Verifier</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+        <a href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Isolated Web Wallet</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <span>Apache-2.0 open source · Browse only · $0 default · Copyright © 2026 R Digital</span>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="22" height="22">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/quickstart/quickstart.js"></script>
+  <script type="module" src="/concordium-agent-wallet/gallery.js"></script>
+  <script type="module" src="/concordium-agent-wallet/testers.js"></script>
+</body>
+</html>
