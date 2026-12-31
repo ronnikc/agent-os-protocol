@@ -2948,3 +2948,46 @@ export async function subscribeWorkbenchProcessFlowStream(
     }
   }
 }
+
+export interface WorkbenchPhase58SlotView {
+  slotId: string;
+  nodeId: string;
+  transport: string;
+  status: 'idle' | 'busy' | 'quiescing' | 'quarantined';
+  actorId: string | null;
+  leaseEpoch: number | null;
+  assignedAt: string | null;
+  quarantineReason: string | null;
+  cleanupCount: number;
+  quarantineCount: number;
+}
+
+export interface WorkbenchPhase58StatusView {
+  ok: true;
+  surface: 'desktop';
+  schemaVersion: string;
+  replayKind: 'live_measured_multiplexer';
+  capacitySharingOnly: true;
+  storeIsolatedFromCheckout: boolean;
+  localOnlyDefault: boolean;
+  evaluatedAt: string;
+  maxActiveSlots: number;
+  activeLeaseCount: number;
+  peakSimultaneousLeases: number;
+  totalActors: number;
+  runningActors: number;
+  hibernatedActors: number;
+  queuedActors: number;
+  completedActors: number;
+  actorToSlotRatio: number;
+  cleanupFailures: number;
+  quarantinedSlotCount: number;
+  fencedLeaseCount: number;
+  totalWaitMs: number;
+  totalCheckpointMs: number;
+  slots: WorkbenchPhase58SlotView[];
+}
+
+export async function fetchWorkbenchPhase58Status(): Promise<WorkbenchPhase58StatusView> {
+  return fetchJson<WorkbenchPhase58StatusView>('/api/workbench/phase58/status');
+}

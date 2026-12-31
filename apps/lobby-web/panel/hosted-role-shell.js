@@ -925,7 +925,10 @@ function renderSection(m) {
       return modeHeader + (tMode === 'projects'
         ? renderProjectsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } })
         : tMode === 'flow'
-          ? renderHostedProcessFlow(m.processFlowSnapshot, m.processFlowUiState, { canStopAll: Boolean(grants.canStopAll) })
+          ? renderHostedProcessFlow(m.processFlowSnapshot, m.processFlowUiState, {
+              canStopAll: Boolean(grants.canStopAll),
+              canReadAuth: !['guest', 'visitor', 'invited'].includes(m.role),
+            })
           : renderThreadsWorkspace({ ...m, permissions: { ...grants, canSendMessage: Boolean(grants.canSendMessage) } }));
     }
     case 'agents': {
@@ -1642,6 +1645,7 @@ export async function initHostedRolePanelShell(readSession) {
     }
     hostEl.outerHTML = renderHostedProcessFlow(model.processFlowSnapshot, processFlowUiState, {
       canStopAll: Boolean(model.permissions?.canStopAll),
+      canReadAuth: !['guest', 'visitor', 'invited'].includes(model.role),
     });
     if (focusSelector) {
       const target = root.querySelector(focusSelector);
@@ -2776,6 +2780,49 @@ export async function initHostedRolePanelShell(readSession) {
       void refresh();
       return;
     }
+    if (model && action === 'pf-p58-mode') {
+      const nextMode = btn.getAttribute('data-p58-mode') === 'live' ? 'live' : 'replay';
+      const canRead = !['guest', 'visitor', 'invited'].includes(model.role);
+      processFlowUiState.p58Mode = nextMode === 'live' && canRead ? 'live' : 'replay';
+      rerenderHostedProcessFlowInPlace(`[data-testid="hosted-p58-mode-${processFlowUiState.p58Mode}"]`);
+      return;
+    }
+    if (model && action === 'pf-p58-step') {
+      const stepNum = Number(btn.getAttribute('data-step') ?? '0');
+      if (Number.isInteger(stepNum) && stepNum >= 0 && stepNum <= 11) {
+        processFlowUiState.p58Mode = 'replay';
+        processFlowUiState.p58Step = stepNum;
+        processFlowUiState.announcement = `Elastic 100/20 replay moved to frame ${stepNum + 1} of 12.`;
+        rerenderHostedProcessFlowInPlace();
+      }
+      return;
+    }
+    if (model && action === 'pf-p58-load-live') {
+      const canRead = !['guest', 'visitor', 'invited'].includes(model.role);
+      if (!canRead || !model.session?.token || processFlowUiState.p58LiveBusy) return;
+      const prior = model;
+      processFlowUiState.p58Mode = 'live';
+      processFlowUiState.p58LiveBusy = true;
+      processFlowUiState.p58LiveError = null;
+      rerenderHostedProcessFlowInPlace('[data-testid="hosted-p58-load-live"]');
+      void request(`${prior.base}hibernation/status`, prior.session)
+        .then((res) => {
+          if (model !== prior) return;
+          processFlowUiState.p58LiveStatus = res;
+          processFlowUiState.p58LiveError = null;
+          processFlowUiState.announcement = `Loaded live hosted elastic slots (${res.activeLeaseCount}/${res.maxActiveSlots} active).`;
+        })
+        .catch((err) => {
+          if (model !== prior) return;
+          processFlowUiState.p58LiveError = err?.message || 'Unable to load live hosted elastic slots.';
+        })
+        .finally(() => {
+          if (model !== prior) return;
+          processFlowUiState.p58LiveBusy = false;
+          rerenderHostedProcessFlowInPlace('[data-testid="hosted-p58-load-live"]');
+        });
+      return;
+    }
     if (model && action === 'pf-refresh') {
       if (model.tab === 'threads' && threadsModeState === 'flow') {
         void refreshHostedProcessFlowInPlace(pfStreamGen);
@@ -2790,6 +2837,7 @@ export async function initHostedRolePanelShell(readSession) {
         if (hostEl) {
           hostEl.outerHTML = renderHostedProcessFlow(model.processFlowSnapshot, processFlowUiState, {
             canStopAll: Boolean(model.permissions?.canStopAll),
+            canReadAuth: !['guest', 'visitor', 'invited'].includes(model.role),
           });
           if (focusSelector) {
             const target = root.querySelector(focusSelector);
@@ -2840,6 +2888,7 @@ export async function initHostedRolePanelShell(readSession) {
         if (hostEl) {
           hostEl.outerHTML = renderHostedProcessFlow(prior.processFlowSnapshot, processFlowUiState, {
             canStopAll: Boolean(prior.permissions?.canStopAll),
+            canReadAuth: !['guest', 'visitor', 'invited'].includes(prior.role),
           });
           if (focusBtn) {
             const el = root.querySelector(`[data-testid="pf-action-mark-seen-${CSS.escape(nid)}"]`);

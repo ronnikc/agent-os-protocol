@@ -2369,3 +2369,119 @@ body.p39-role-panel {
 
 .agent-owner-list { overflow-wrap: anywhere; padding-inline-start: 1.5rem; }
 .agent-owner-list li + li { margin-top: .4rem; }
+
+/* Phase 58 / Sprint 58.0.3 — Hosted Elastic Actor Hibernation & 100/20 Offline Replay */
+.p58-hosted-shell {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p41-edge);
+  background: rgba(15, 27, 46, 0.72);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p58-hosted-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.p58-hosted-title {
+  margin: 0 0 4px;
+  font-size: 0.92rem;
+}
+
+.p58-hosted-badge {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  border: 1px solid rgba(0, 229, 212, 0.4);
+  background: rgba(0, 229, 212, 0.12);
+  color: var(--p41-mint);
+}
+
+.p58-hosted-mode-row,
+.p58-hosted-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.p58-hosted-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  color: var(--p41-muted);
+}
+
+.p58-hosted-frame-title,
+.p58-hosted-highlight,
+.p58-hosted-note,
+.p58-hosted-error {
+  margin: 4px 0;
+  font-size: 0.82rem;
+}
+
+.p58-hosted-highlight {
+  color: #34d399;
+}
+
+.p58-hosted-note {
+  color: var(--p41-muted);
+}
+
+.p58-hosted-error {
+  color: #fca5a5;
+}
+
+.p58-hosted-kpis {
+  margin: 6px 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
+}
+
+@supports not (content-visibility: auto) {
+  .p58-hosted-kpis {
+    contain: layout style paint;
+  }
+}
+
+@container (min-width: 540px) {
+  .p58-hosted-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 820px) {
+  .p58-hosted-kpis {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.p58-hosted-kpis > div {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--p41-edge);
+  background: rgba(8, 15, 29, 0.55);
+}
+
+.p58-hosted-kpis dt {
+  font-size: 0.72rem;
+  color: var(--p41-muted);
+}
+
+.p58-hosted-kpis dd {
+  margin: 2px 0 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

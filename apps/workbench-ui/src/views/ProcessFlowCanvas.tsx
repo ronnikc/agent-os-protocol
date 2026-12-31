@@ -45,6 +45,8 @@ import {
   type ProcessFlowStateView,
 } from '../api';
 
+import { ElasticSlotDensityPanel } from './ElasticSlotDensityPanel';
+
 export type ProcessFlowFilterId = 'all' | 'waiting_for_user' | 'done_to_review' | 'working';
 export type ProcessFlowViewMode = 'flow' | 'board';
 
@@ -1583,6 +1585,7 @@ export function ProcessFlowCanvas({
           </form>
         )}
       </dialog>
+      <ElasticSlotDensityPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
     </section>
   );
 }
