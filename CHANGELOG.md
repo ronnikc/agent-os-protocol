@@ -9,6 +9,9 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+### Added
+- **Concordium Agent Wallet page (`/concordium-agent-wallet/`).** Test build download, Chrome install guide, local MCP setup, picture gallery, video and the 25 combined wallet pull requests.
+
 ## [8.1.0] — 2026-12-31
 
 Minor Release (Phase 56 / Sprints `56.0.0`–`56.0.4`, PRs `#899`–`#902`, merged at `2778f390`, kicking off the `v8.1.0 → v9.0.0` roadmap): **Live Agent Process Flow Canvas & Exception-First Command — Authoritative Closed-Schema Process-Flow Projection Engine & 6-Role ACL Isolation (`56.0.1`), Strict-CSP Native SVG/DOM `ProcessFlowCanvas` with Synchronized `Flow` ↔ `Board` Parity & Multi-Window Source-and-Age Quota Footer Across Desktop and Hosted (`56.0.2`), Scoped Clarification Answer Contract (`POST .../answer`), Signed Ed25519 Receipt Triage & Quorum Enforcement, Authenticated Zero-Gap Scoped SSE Invalidation Streams with Live Mid-Dialog Revocation Purge, Bundled Zero-Network Offline Process Flow Replay (`/proof-pack/process-flow-replay.html`, `connect-src 'none'`), `ws` `8.23.4` Security Dependency Alignment, and Astra Independent Review Hardening (`56.0.4`, `#902`)**.

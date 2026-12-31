@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Concordium Agent Wallet">
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#12645c"/><stop offset="1" stop-color="#06201f"/></linearGradient>
+    <linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b9fff0"/><stop offset="1" stop-color="#4ce4cd"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#b)"/>
+  <path d="M64 25v14M16 66v14M112 66v14" stroke="url(#m)" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="64" cy="21" r="8" fill="url(#m)"/>
+  <rect x="26" y="39" width="76" height="66" rx="20" fill="#04110f" stroke="url(#m)" stroke-width="8"/>
+  <path d="M50 62v11M78 62v11" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+  <path d="M52 87q12 8 24 0" fill="none" stroke="url(#m)" stroke-width="6" stroke-linecap="round"/>
+</svg>

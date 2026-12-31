@@ -63,6 +63,7 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.mp4': 'video/mp4',
   '.vtt': 'text/vtt; charset=utf-8',
+  '.zip': 'application/zip',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 };
@@ -158,6 +159,7 @@ const server = createServer((req, res) => {
     urlPath === '/trust' ||
     urlPath === '/proof-pack' ||
     urlPath === '/wallet' ||
+    urlPath === '/concordium-agent-wallet' ||
     urlPath === '/verify'
   ) {
     const qIdx = (req.url ?? '').indexOf('?');
