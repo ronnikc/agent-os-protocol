@@ -280,6 +280,16 @@ function WorkbenchApp() {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const initialWorkspaceDirRef = useRef<string | null>(null);
+  if (workspace?.workspaceDir && initialWorkspaceDirRef.current === null) {
+    initialWorkspaceDirRef.current = workspace.workspaceDir;
+  }
+  const projectsWorkspaceKey =
+    workspace?.workspaceDir &&
+    initialWorkspaceDirRef.current &&
+    workspace.workspaceDir !== initialWorkspaceDirRef.current
+      ? workspace.workspaceDir
+      : 'initial';
   const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
@@ -1068,7 +1078,7 @@ function WorkbenchApp() {
 
                 {workTab === 'projects' ? (
                   <ProjectsWorkspaceView
-                    key={workspace?.workspaceDir}
+                    key={projectsWorkspaceKey}
                     draft={projectDraft?.workspace === workspace?.workspaceDir ? projectDraft : null}
                     initialSurfaceView={projectsSurfaceView}
                     onDraftOpened={() => setProjectDraft(null)}

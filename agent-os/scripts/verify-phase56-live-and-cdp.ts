@@ -183,23 +183,33 @@ class SimpleCdpClient {
 
   async waitForSelector(selector: string, timeoutMs = 12_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let lastErr = '';
     while (Date.now() < deadline) {
-      const found = await this.eval<boolean>(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
-      if (found) return;
+      try {
+        const found = await this.eval<boolean>(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+        if (found) return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
       await new Promise((r) => setTimeout(r, 120));
     }
     const diag = await this.eval<string>(`document.body ? document.body.innerText.slice(0, 400) : '(empty)'`).catch(() => '');
-    throw new Error(`Timed out waiting for selector "${selector}". Body preview: ${diag}`);
+    throw new Error(`Timed out waiting for selector "${selector}".${lastErr ? ` Last eval error: ${lastErr}.` : ''} Body preview: ${diag}`);
   }
 
   async waitForCondition(expr: string, timeoutMs = 12_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let lastErr = '';
     while (Date.now() < deadline) {
-      const ok = await this.eval<boolean>(`Boolean(${expr})`);
-      if (ok) return;
+      try {
+        const ok = await this.eval<boolean>(`Boolean(${expr})`);
+        if (ok) return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
       await new Promise((r) => setTimeout(r, 120));
     }
-    throw new Error(`Timed out waiting for condition: ${expr}`);
+    throw new Error(`Timed out waiting for condition: ${expr}${lastErr ? ` (last eval error: ${lastErr})` : ''}`);
   }
 
   async pressKey(key: 'Tab' | 'Enter' | 'Space' | 'Escape'): Promise<void> {
@@ -1730,12 +1740,14 @@ async function main() {
 
       // Keyboard toggle +3 cluster on A3!
       const clusterSel = `[data-testid="pf-cluster-toggle-node:${seeded.pA.project_id}:${seeded.a3.outbox.operation_id}"]`;
+      await cdp.waitForSelector(clusterSel, 12_000);
       await cdp.eval(`document.querySelector(${JSON.stringify(clusterSel)}).focus()`);
       await cdp.pressKey('Enter');
       await cdp.waitForSelector(`[data-testid="pf-node-node:${seeded.pA.project_id}:${seeded.c1.outbox.operation_id}"]`);
 
       // Keyboard open Answer dialog on B1 -> press Escape -> cancels WITHOUT submitting & restores focus!
       const b1AnsSel = `[data-testid="pf-action-answer-node:${seeded.pB.project_id}:${seeded.b1.outbox.operation_id}"]`;
+      await cdp.waitForSelector(b1AnsSel, 12_000);
       await cdp.eval(`document.querySelector(${JSON.stringify(b1AnsSel)}).focus()`);
       await cdp.pressKey('Enter');
       await cdp.waitForSelector('[data-testid="pf-answer-textarea"]');
@@ -1757,6 +1769,7 @@ async function main() {
         termsDigest: a1Req.terms_digest,
       });
       const a1AppSel = `[data-testid="pf-action-approve-node:${seeded.pA.project_id}:${seeded.a1.outbox.operation_id}"]`;
+      await cdp.waitForSelector(a1AppSel, 12_000);
       await cdp.eval(`document.querySelector(${JSON.stringify(a1AppSel)}).click()`);
       await cdp.waitForSelector('[data-testid="pf-receipt-textarea"]');
       const disabledInitially = await cdp.eval<boolean>(`Boolean(document.querySelector('[data-testid="pf-dialog-submit"]')?.disabled)`);
@@ -1962,8 +1975,8 @@ async function main() {
       // (C) Guest session (Anchor B): 0 private nodes/counts/edges & 0px overflow at 390x844
       await cdp.eval(`localStorage.removeItem('agentos.hosted.session')`);
       await cdp.send('Page.navigate', { url: `${hBase}/panel/?lobby=${lobbyId}` });
-      await cdp.waitForCondition(`document.body.innerText.includes('Browse only · $0')`, 12_000);
-      const guestHtml = await cdp.eval<string>(`document.body.innerText`);
+      await cdp.waitForCondition(`(document.body?.innerText || '').includes('Browse only · $0')`, 12_000);
+      const guestHtml = await cdp.eval<string>(`document.body?.innerText || ''`);
       assert.equal(guestHtml.includes('Project Alpha'), false);
       assert.equal(guestHtml.includes('SECRET_PROJ_B'), false);
 
