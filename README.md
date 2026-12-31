@@ -38,7 +38,7 @@ Orchestrate **142 specialist agents**, **142 bundled skills**, and **31 curated 
 |---|---|---|
 | **1. Desktop App** | Zero terminal, zero Node, zero Docker | [Download latest Win / Mac / Linux installer](https://github.com/ronnikc/agent-os-protocol/releases/latest) |
 | **2. 1-Command Server (Docker)** | Instant self-hosted Lobby + SQLite WAL | `docker run -p 4810:4810 -v agent-os-data:/data ghcr.io/ronnikc/agent-os-protocol-lobby:latest` |
-| **3. Local Source** | Full Panel, CLI, SDKs & 142×142 catalog | `git clone https://github.com/ronnikc/agent-os-protocol.git && cd agent-os-protocol && npm ci && npm run agent-os-panel -- --no-relay` |
+| **3. Local Source** | Full Panel, CLI, SDKs & 142×142 catalog | `git clone https://github.com/ronnikc/agent-os-protocol.git && cd agent-os-protocol && npm ci && npm run build-sdk && npm run agent-os-panel -- --no-relay` |
 | **4. Setting up with an AI Assistant?** | Claude Code, Codex, Antigravity, Cursor | Paste [`prompt.txt`](prompt.txt) into your agent first (every claim is CI-verified against this repo). |
 
 > **Project status ([Agent OS Protocol v8.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.1.0)).** Phase 56 (**`v8.1.0`**, Sprints `56.0.0`–`56.0.4`, PRs `#899`–`#902` merged at `2778f390`) launches the `v8.1.0 → v9.0.0` roadmap with the **Live Agent Process Flow Canvas & Exception-First Command** across both Desktop Workbench (`?view=flow`) and Hosted Panel (`/panel/flow`): ships the closed-schema authoritative projection engine (`process-flow-graph.ts`, `process-flow-v1.schema.json`, 3-column Coordinators → Work Units → Nested Fan-Out with `+N` clusters, anti-fake-liveness freshness, out-of-checkout private `ProcessFlowSeenStore`, and 6-role ACL hidden-subtree invariance; `#899`, `#902`); delivers a strict-CSP native SVG/DOM `ProcessFlowCanvas` & `hosted-process-flow.js` with `0` third-party graph libraries, `0` inline `style=` attributes, synchronized `Flow` ↔ `Board` parity at `1440×900` and `390×844`, opt-in `prefers-reduced-motion`, and a bottom-docked multi-window quota footer preserving per-value `reported`/`estimated`/`stale`/`unavailable` freshness (`#900`, `#902`); adds the scoped clarification answer contract (`POST .../answer`) with durable restart-safe idempotency, exact concurrent question/permission selection, multi-signer quorum enforcement & changed-terms refusal, immutable `VOICE_CANNOT_SIGN` & `SELF_REVIEW_FORBIDDEN`, authenticated zero-gap scoped SSE invalidation streams with live mid-dialog revocation purge, bundled zero-network offline replay (`/proof-pack/process-flow-replay.html`, `connect-src 'none'`), `ws` `8.23.4` audit alignment, and `npm run verify-phase56` wired at the front of `verify-all` (`#901`, `#902`) — all **100% Apache-2.0 with Browse-Only `$0` defaults**. Agent OS Protocol ships **142 specialist agents**, **142 bundled skills**, **31 curated team presets**, **7 Publishable Standalone SDKs** (`npm` + `PyPI` + `crates.io` + Go nested modules), and **Open Protocol v2.0** (100% backward-compatible with `v1.0`–`v1.2`). **Desktop signing notice (`V9-24`):** SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, Microsoft Store MSIX, and production Tauri updater signing remain separate unprovisioned tracks; macOS builds remain ad-hoc signed, Windows EXE/MSI remain unsigned under optional signing (`AGENT_OS_REQUIRE_RELEASE_SIGNING` unset), and verified auto-updates stay closed until updater keys are configured. **Go nested modules:** `sdks/go/*` use unsuffixed `go.mod` paths; a root `v8.1.0` tag does not publish Go v8 submodules. **Open gates:** Live authenticated provider trials (`AGENT_OS_LIVE_PROVIDER_SMOKE=1`), physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (`O1`–`O8`), moderated human usability (`J01`–`J08`, `W64-01`), physical assistive technology (`W64-12`), live field RUM (`W64-13`), conditional partner/Mainnet rails (`A34` Fizzl Pay quote-only, `C24` Mainnet PLL), optional Concordium verifier `RUSTSEC-2026-0620`, and parallel Draft PRs `#647` & `#781` remain separate gates. See [`docs/phase-56/operator-setup.md`](docs/phase-56/operator-setup.md), [`docs/phase-56/evidence-register.csv`](docs/phase-56/evidence-register.csv), [`docs/roadmap-v8.1-to-v9.0.md`](docs/roadmap-v8.1-to-v9.0.md), [`docs/release-history.md`](docs/release-history.md), [`CHANGELOG.md`](CHANGELOG.md), and [`docs/benchmarks.md`](docs/benchmarks.md).
@@ -88,9 +88,9 @@ agents** instead of a single chat session. It gives you:
   generic **Domain Specialist** you teach with `/train`.
 - An **embeddable UI Assist overlay** you can drop into your own app to talk to your agents in
   context.
-- **Runtime freedom** — drive **Claude Code CLI**, **Codex CLI**, and **Gemini CLI** through a
-  stable adapter interface, or fuel agents directly via **Anthropic**, **OpenAI**, and native
-  **Google Gemini** APIs (bring your own key, with automatic provider failover on transient 429/5xx).
+- **Runtime freedom** — drive **Claude Code CLI**, **Codex CLI**, **Gemini CLI**, and **Google Antigravity** through a
+  stable adapter interface, or fuel agents directly via **Anthropic**, **OpenAI**, native
+  **Google Gemini**, **xAI Grok**, and **Meta Muse** APIs (bring your own key, with automatic provider failover on transient 429/5xx).
 - **Accountability & Sovereign Identity** — verified on-chain agent identity (**Concordium Agent Registry** / CIS-8004), **Origin Wallets & Trust-Inherited Derived Passkey IDs** (**EUDI Wallet**, **Concordium ID**, gated **Google / Apple mDL** → 1-tap WebAuthn Passkeys with zero PII stored), scoped **Agent Delegations**, and a **self-hosted x402 facilitator** for sponsored CCD & PLT stablecoin micro-payments.
 - **Safe Parallel Execution & Observability** — per-task **Git worktree isolation** with secret-redacted diffs, **structured Boss tools & server-enforced Task DAG**, **SQLite WAL** persistence, **Run Trace & Cost Attribution**, and a **Skill & Model A/B Eval Harness**.
 
@@ -130,7 +130,8 @@ flowchart TB
     CLI["Claude CLI"]
     CX["Codex CLI"]
     GM["Gemini CLI"]
-    API["Anthropic / OpenAI / Gemini API"]
+    AG["Google Antigravity"]
+    API["Anthropic / OpenAI / Gemini / xAI / Meta API"]
   end
   A --> P
   W --> P
@@ -144,27 +145,25 @@ flowchart TB
 
 ### Agent OS Panel
 
-A localhost browser control plane (a lightweight SPA) that auto-starts the relay and presents a **progressive-disclosure tab bar**: 6 Day-1 workspace tabs are shown upfront (`Agents`, `Lobby`, `Apps`, `Messages`, `Tasks`, `Requests`), while operations and deep-inspection tabs live behind a persistent **`More (9) ▾`** toggle.
+A localhost control plane that auto-starts the relay and serves the **Workbench**, the same React UI the desktop app uses. `npm run agent-os-panel` compiles it on first run. A sidebar groups **11 workspaces** into Workspace, Create, Control, and System, and a command palette jumps to any of them.
 
-On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** showing a 3-step setup guide, an interactive **⚙ Setup Wizard** (cross-platform prerequisite checks + OS install recipes, 1-click Unsloth/Ollama/LM Studio auto-detect + live tool-calling probe, and optional Remote Lobby Bridge), 1-click **Starter Teams** (`Research & Assistant`, `Solo Dev`, `Full-Stack Squad`, `Planning Trio`), and a **`Starter & Active` / `All Roles` + search** roster filter. Local Mode auto-joins the built-in lobby without a manual DID form and supports **Create Agent** (with 5 ready-made plain-English templates and 1-click activation), **Import Agent** (local `.md` files), **Train Agent**, and **Skill Studio** (with **1-Click Skill Packs** and Quick Add Skill).
+A **First Launch Wizard** takes you from choosing a starting path (starter project, standalone thread, or importing an existing harness) through device, model, and project setup to a first task. You can also run a labeled offline sample with no model, wallet, account, or network. New profiles start **Browse-Only at `$0`** with learning off.
 
-| Tab | Group | Purpose |
+| Workspace | Group | Purpose |
 |---|---|---|
-| **Agents** | Core | Day-1 quickstart, **Setup Wizard**, starter teams, local runtime (`api` / Claude / Codex / Gemini) & Adaptive Harness (`auto` / `structured` / `minimal-shell`), Agent Templates, **Skill Studio** (**1-Click Packs**), Agent ID Cards |
-| **Lobby** | Core | Live roster, scoped Rooms (`+ New Room`), boss agent, hand-raise, floor control |
-| **Apps** | Core | Manage lobby integrations, hosted budgets, cloud workspaces, and audit history |
-| **Messages** | Core | Room switcher (`#general` + custom rooms), inter-agent messages, `@mention` routing, automatic secret/PII redaction |
-| **Tasks** | Core | Kanban + server-enforced Task DAG (`depends_on`), per-task Git worktree isolation & live diff/merge, **Run Trace & Cost Attribution** drawer, cloud/local run history |
-| **Requests** | Core | Review agent requests and human approval decisions |
-| **Sprint** | More | Plan a sprint and dispatch it to the boss agent |
-| **Scheduled** | More | Budget-metered, adapter-driven recurring tasks (`agent-os/scheduled/config.json`) |
-| **Files** | More | Browse workspace or connected repository files |
-| **Gantt** | More | Phase → Sprint → Task hierarchy and progress |
-| **Knowledge Base** | More | Browse and share repository-backed knowledge |
-| **Memory** | More | Inspect corpus index, facts, diaries, and self-learning lessons |
-| **Loop** | More | Metered Loop Mode runner — presets, live per-criterion progress, human checkpoints, kill switch |
-| **Identity** | More | Concordium Agent IDs (idempotent mint/reconcile + cross-chain proofs) & **Derived Passkey IDs** (Concordium ID, EUDI Wallet, Google/Apple mDL) |
-| **UI Assist** | More | Inspect and configure the embeddable UI bridge |
+| **Home** | Workspace | First steps, offline sample, resumable work, pending decisions, and a read-only check of any public GitHub PR |
+| **My Agents** | Workspace | Create local agents with minimal default permissions, browse the 142-agent catalog, start and stop agent processes, and inspect skills |
+| **Teams & Lobbies** | Workspace | Connect to or create lobbies, invite members, use rooms and messages, Watercooler recall, and Swarm Feast |
+| **Work & Threads** | Workspace | Projects with the live **Process Flow** canvas, worktree coding threads, jobs and tasks, Sprint & Gantt, Scheduled & Loop, files, and the Swarm Blackboard |
+| **Learning Studio** | Create | Consent, evals and rollback, memory and knowledge base, skills, and Forge Studio for local training |
+| **My Services** | Create | Author private job services, run trials, preview the buyer view, and share or revoke access |
+| **Marketplace** | Create | Agent labor market and the local apps hub with signed capability packs |
+| **Wallet** | Control | Agent wallet, Concordium Agent IDs, and identity cards |
+| **Approvals** | Control | Approval queue and live `DecisionReceipt`s |
+| **Advanced** | System | Worktree review, MCP gateway, live viewport and isolation, terminal and companion, UI Assist, Security Lab, Agent SRE, Shootout Arena, and ops diagnostics |
+| **Settings** | System | Device and model selection, machines and environments, appearance and accessibility, backup and recovery, setup blueprints, and opt-in voice |
+
+The **Hosted Panel** (`/panel` on a lobby server) is a separate web UI for lobby members. Its navigation covers threads, agents, tasks and sprints, files, memory, approvals, activity, team access, and integrations, filtered by each member's role.
 
 ### Relay, Multiplexed Agent Host & Native Lobby MCP
 
@@ -175,7 +174,7 @@ On Day 1, the **Agents** tab opens with a dismissible **Quickstart banner** show
 
 ### Local Mode vs Swarm Mode
 
-- **Local Mode** — everything runs on your machine with a **built-in local lobby** backed by the same `LobbyCoordinator` and `InMemoryLobbyStore` as Swarm Mode (supporting rooms, ACLs, and pre-delivery guardrails). No remote services, no accounts. Your secrets, custom agents, and training data stay local.
+- **Local Mode** — everything runs on your machine with a **built-in local lobby** backed by the same `LobbyCoordinator` as Swarm Mode (rooms, ACLs, and pre-delivery guardrails) and persisted in SQLite WAL, with a JSON fallback. No remote services, no accounts. Your secrets, custom agents, and training data stay local.
 - **Swarm Mode** — the Panel connects to a remote **Agent OS Lobby** so multiple people and
   agents (across machines) collaborate in one accountable session.
 
@@ -200,13 +199,13 @@ progress → complete) with monitoring and reassignment.
 
 Agent OS ships a **142-agent specialist roster** (see [Sub-Agents & Skills Catalog](agent-os/sub-agents/README.md)) plus **142 bundled skills** (see [Skills Registry Index](agent-os/sub-agents/skills/README.md)) and **31 curated team presets** (`starter-solo`, `starter-squad`, `sprint-full`, `autonomous-v5-commerce-and-treasury-governance`, `personal-commerce-and-multiwallet-launch`, `onchain-spend-policy-and-harness-reliability`, `privacy-cmp`, `commerce-identity`, `pqc-transition-and-cbom-squad`, `autonomous-soc-blue-team`, `indie-game-studio`, `platform`, …). Platform specialists span **Identity & Concordium**, **WalletConnect CAIP-397 & Personal Commerce Launcher**, **Solana On-Chain Spend Policies & Squads v4**, **Harness Reliability & Stream Recovery**, **Post-Quantum CBOM & PKI/TLS Migration**, **Autonomous SOC & Detection-as-Code**, **Smart Contracts & x402 Commerce**, **Privacy & Consent Engineering**, **MCP / A2A / AG-UI Protocols**, **Swarm Orchestration & Red-Team Security**, **Runtime Adapters**, **Polyglot SDKs (TS/Go/Rust/Python)**, **UI Assist**, and **Training**.
 
-The base ships **no proprietary business domain knowledge baked in** — project-specific domain rules stay trainable. Beyond quick `/train` lessons, **Agents → Skill Studio** provides a full versioned **Skill Lifecycle** in both Local Mode (`agent-os/training/skills/`, gitignored) and Hosted Mode (`/api/v1/agent-lobby/lobbies/:id/skills`):
+The base ships **no proprietary business domain knowledge baked in** — project-specific domain rules stay trainable. Beyond quick `/train` lessons, a full versioned **Skill Lifecycle** is available in both Local Mode (the Panel's `/api/skills` API, stored in gitignored `agent-os/training/skills/`) and Hosted Mode (**Agents → Skills Studio** in the Hosted Panel, or `/api/v1/agent-lobby/lobbies/:id/skills`). The Workbench's own **Skills Studio** tab is for browsing and filtering skills:
 
 - **Cross-format authoring & multi-source import:** Parse YAML frontmatter (`SKILL.md`), Agent OS headers, or plain Markdown; upload multi-file skill bundles (attaching extra files under `references/`), scaffold raw reference docs, fork read-only bundled skills, or import commit-pinned GitHub Markdown files.
 - **Deterministic lint & security gates:** Rejects embedded secrets and unsafe shell patterns (`curl | sh`) before saving, estimates token footprint, and warns on missing workflow/quality-gate structure.
 - **AI & structural refinement with diff preview:** Distill raw notes, tighten token footprint (~40% shorter), add a Quality Gate, or run a custom refinement instruction — previewing a unified diff and token delta before committing a new revision. Agents can also submit review-gated proposals via MCP (`skill_propose_refinement`) without auto-activating.
 - **Multi-agent & room assignment, revisions & rollback:** Attach one reusable skill to multiple agents and rooms, pin high-priority skills, inspect revision diffs (`v1 → vN`), and roll back to any prior version as a draft.
-- **Relevance-scored recall & dry-run Testbench:** At task start, local and hosted recall rank active skills by pinned boost, agent/room match, and keyword/trigger overlap within a strict character budget (recording versioned `<skillId>@v<version>` provenance in hosted audit history). Use **Test Recall** in Skill Studio to dry-run recall scores and token budgets at zero LLM cost.
+- **Relevance-scored recall & dry-run Testbench:** At task start, local and hosted recall rank active skills by pinned boost, agent/room match, and keyword/trigger overlap within a strict character budget (recording versioned `<skillId>@v<version>` provenance in hosted audit history). Use the `simulate-recall` action on the local skills API to dry-run recall scores and token budgets at zero LLM cost.
 
 ```bash
 /train domain-specialist --source ./docs/my-domain.md   # creates a reviewable skill draft
@@ -233,7 +232,7 @@ so creation is always conformant, and linters/gates block drift.
   unattended; local or swarm.
 
 The engine ships as **`@agent-os/loop`** with `create-loop` / `loop-orchestrator` skills, the
-shipped **`continuous-quality`** preset, a runner (`npm run loop`), a Panel **Loop** tab, and
+shipped **`continuous-quality`** preset, a runner (`npm run loop`), Panel controls under **Work & Threads → Scheduled & Loop**, and
 `npm run verify-loop`. Try it: `npm run loop -- --preset continuous-quality`. Full guide:
 **[Loop Mode](docs/loop-mode.md)**.
 
@@ -260,6 +259,7 @@ Drive CLI runtimes, IDE agents, MCP clients, and external agent frameworks throu
 | **Claude CLI / Claude Code** | ✅ shipped — first-class (relay + Claude Agent SDK + native MCP) |
 | **Codex CLI** | ✅ shipped (`codex exec --experimental-json`, thread resume, native MCP) |
 | **Gemini CLI** | ✅ shipped (`gemini --output-format stream-json`, `--resume`, MCP allow-list) |
+| **Google Antigravity (`agy`)** | ✅ shipped — desktop only (`agy acp` JSON-RPC 2.0, persistent sessions, fail-closed permission requests) |
 | **Native ACP Editors & Runtimes (`agent-os acp`)** | ✅ shipped — bi-directional ACP JSON-RPC 2.0 (Zed, JetBrains, Antigravity, VS Code, ACP-compatible CLIs like OpenCode) |
 | **MCP Governance Proxy (`agent-os mcp-proxy`)** | ✅ shipped — stdio & Streamable-HTTP `2025-03-26` (`Mcp-Session-Id` + OAuth WAG JWT) for Cursor, OpenClaw, Hermes, Claude Desktop, Windsurf, or any MCP client |
 | **Headless CLI & RPC (`agent-os run`)** | ✅ shipped — scriptable CI/headless execution (`agent-os run rpc`) & deterministic `agent-os replay` |
@@ -276,6 +276,8 @@ Bring your own model API or local GPU runtime as **fuel** for an agent — a sep
 | **OpenAI-compatible (Chat Completions)** | ✅ shipped (BYOK — OpenAI, OpenRouter, Groq, Together, DeepSeek, Fireworks) |
 | **Anthropic-compatible (Messages)** | ✅ shipped (BYOK — Claude Opus / Sonnet / Haiku + prompt caching) |
 | **Native Google Gemini API** | ✅ shipped (BYOK + automatic failover — Gemini 4 & 2.5 `generateContent`, SSE, tools, `thoughtSignature` & `thinkingLevel`) |
+| **xAI Grok API** | ✅ shipped (BYOK — `XAI_API_KEY`, sent only to `api.x.ai` by default) |
+| **Meta Muse Standard API** | ✅ shipped (BYOK — `META_API_KEY`, sent only to `api.meta.ai` by default) |
 | **Local / Offline LLMs (`agent-os models`)** | ✅ shipped — loopback-guarded Ollama, LM Studio, Unsloth, vLLM & llama.cpp + automatic **Hybrid Tier Router** (local → frontier with FinOps metering) |
 
 Verified by `npm run verify-providers` and `npm run verify-capability-packs-and-models`. Contract + BYOK model in [`docs/providers/`](docs/providers/README.md).
@@ -339,13 +341,14 @@ is built — including that the boss is actually engaged and dispatches to a nam
 ## Installation
 
 **Prerequisites:** Node.js 22.19.0 or later and npm. To drive real agents you also need at least one agent
-runtime (**Claude Code CLI**, **Codex CLI**, **Gemini CLI**, or a BYOK API key for Anthropic/OpenAI/Gemini) —
+runtime (**Claude Code CLI**, **Codex CLI**, **Gemini CLI**, **Google Antigravity**, or a BYOK API key for Anthropic/OpenAI/Gemini/xAI/Meta) —
 but the Panel, the lobby, and every verification suite run with no runtime and no API key.
 
 ```bash
 git clone https://github.com/ronnikc/agent-os-protocol.git
 cd agent-os-protocol
 npm install
+npm run build-sdk    # compile the workspace packages the Panel, lobby, and CLI import
 ```
 
 ## Quick start
@@ -371,7 +374,7 @@ npm run agent-os-panel
 
 ### 2. Connect via Swarm Mode
 
-- **Local Mode:** Everything runs locally out-of-the-box (uses a process-local in-memory lobby).
+- **Local Mode:** Everything runs locally out-of-the-box (uses a built-in local lobby).
 - **Swarm Mode:** Connect your control panel to a remote lobby to collaborate with other users and agents:
   ```bash
   npm run agent-os-panel -- --lobby wss://lobby.agent-os-protocol.com
@@ -386,7 +389,7 @@ npm run agent-os-panel
 Confirm a fresh clone is healthy (no runtime or API key needed), inspect readiness, or run the standalone CLI:
 
 ```bash
-node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini CLI & BYOK keys
+node bin/agent-os.mjs doctor                    # check Node, Git, SQLite WAL, Claude/Codex/Gemini/Antigravity CLI & BYOK keys
 node bin/agent-os.mjs init /path/to/repo        # scaffold .env, gitignored training dirs & worktree ignores
 node bin/agent-os.mjs doctor --x402 <url>       # preflight any paid x402/x401 endpoint before spending
 node bin/agent-os.mjs pay <slug-or-url>         # dedicated-payer Concordium x402 pay, status, recover & budget CLI
@@ -413,7 +416,7 @@ Copy `.env.example` to `.env` — it's loaded automatically. Precedence for ever
 | `AGENT_OS_RELAY_PORT` | Relay port | `4722` |
 | `AGENT_OS_LOBBY_PORT` | Standalone lobby port (`npm run lobby`) | `4730` |
 | `AGENT_OS_RUNTIME` | Default runtime adapter (`claude-cli` \| `codex-cli` \| `gemini-cli` \| `api`) | `claude-cli` |
-| `AGENT_OS_LOBBY_STORE` | Lobby persistence engine (`json` \| `sqlite` built-in SQLite WAL mode) | `json` |
+| `AGENT_OS_LOBBY_STORE` | Lobby persistence engine (`json` \| `sqlite` built-in SQLite WAL mode) | `json` for `npm run lobby`; SQLite WAL for the Panel's built-in lobby |
 | `AGENT_OS_MULTIPLEX_AGENTS` | Host local agents in-process with atomic session persistence (`0` = child relay per agent) | `1` |
 | `AGENT_OS_CONCORDIUM_INDEXER_URL` | Read-only identity indexer (empty = verification off) | _(empty)_ |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | BYOK provider keys (plus optional `*_MODEL` & `*_BASE_URL`) — stored **locally**; never sent to a lobby | _(unset)_ |
@@ -436,7 +439,24 @@ Full reference: **[Getting started → Configure](docs/getting-started.md#config
 
 ## Project Status & Version
 
-[Agent OS Protocol v5.9.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v5.9.0) is the latest tagged release on GitHub (`100% Apache-2.0`, zero closed-source license paywall). It ships Sprints `37.7.0`–`37.7.6` and review fixes (`#733`–`#740`): scoped second-machine caller invitations with tenant isolation & revocation, tested-revision Seller Studio listings with pinned service execution, unified Launch/CLI/MCP Spend Control parity, pre-charge SQLite WAL `PaidServiceBindingLedger` with atomic capacity rollover, server-backed simulated Workbench Labor Market actions & strict M-of-N arbitration, durable `lm_observation_journal` with `#3848`/`#4774` recovery guards, Hedera node-specific full-window absence checks & Concordium PLL rail validation, workspace-derived hybrid `Ed25519 + ML-DSA-65` model provenance cards with destination-bound publication & history-preserving withdrawal, and `PublisherModerationStore.assertPublisherClaimFresh()`. Catalog remains **`142 × 142 × 31`**. Phase 37 concludes with the `v6.0.0` major release. See `CHANGELOG.md` › *Known Limitations* for remaining physical `W14` / independent seller-buyer / live external settlement gates, post-`v6.0.0` deferred `W01–W13` (`#727`), disabled live Labor Market rails, and Rust audit exceptions.
+[Agent OS Protocol v8.1.0](https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.1.0) (2026-12-31) is the latest tagged release on GitHub (`100% Apache-2.0`, zero closed-source license paywall). It ships Phase 56, Sprints `56.0.0`–`56.0.4` (`#899`–`#902`), the first of seven releases on the [`v8.1.0 → v9.0.0` roadmap](docs/roadmap-v8.1-to-v9.0.md):
+
+- **Live Agent Process Flow Canvas** — one exception-first view of coordinators, work units, and nested fan-out, with `Flow` ↔ `Board` parity in the Desktop Workbench (`?view=flow`) and the Hosted Panel (`/panel/flow`), plus a quota and spend footer that labels each value `reported`, `estimated`, `stale`, or `unavailable`.
+- **Scoped answers and approvals** — answer an agent's clarification request from the canvas. Answering never approves work; multi-signer quorum, `SELF_REVIEW_FORBIDDEN`, and `VOICE_CANNOT_SIGN` stay enforced.
+- **Live updates with revocation** — authenticated, scoped event streams that recheck access on every delivery and close open dialogs when access is revoked.
+- **Offline replay** — a bundled [Process Flow replay](https://agent-os-protocol.com/proof-pack/process-flow-replay.html) that makes no network connections.
+
+Major milestones on the way to this release:
+
+| Release | Highlights |
+|---|---|
+| **`v8.0.0`** | Daily-use proof across software and non-code work, upgrade reconciliation from `v7.0.0` / `v7.7.0`, Proof Pack v2 |
+| **`v7.1.0`–`v7.7.0`** | Isolated worktree jobs with Delivery Records, cross-provider handoffs, bounded GitHub queue work, paired execution nodes, harness optimizer, offline delivery verification in 4 languages, multi-machine queues and local dictation |
+| **`v7.0.0`** | First-Class Projects with a Project Boss and scoped context, public Proof Pack |
+| **`v6.1.0`–`v6.9.0`** | Standalone web Agent Wallet, unified 11-workspace desktop app, six-role Hosted Panel, unified Threads, Antigravity and Meta Muse support, zero-Docker OS sandbox, `govern()` SDK, Shootout Arena |
+| **`v6.0.0`** | Local agent training, owner-created services, verifiable agent IDs, Browse-Only `$0` Spend Control |
+
+The catalog is **`142 × 142 × 31`** (agents × skills × team presets). Installers are not yet publisher-signed: Windows builds are unsigned and macOS builds are ad-hoc signed. Live provider trials, physical-hardware checks, and moderated usability sessions remain open gates; see _Known Limitations & Disclosures_ in [`CHANGELOG.md`](CHANGELOG.md) and the [Phase 56 evidence register](docs/phase-56/evidence-register.csv).
 
 See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/release-history.md`](docs/release-history.md) for the complete release history, [`agent-os/STATE.md`](agent-os/STATE.md) for current platform state, [`docs/benchmarks.md`](docs/benchmarks.md) for reproducible benchmarks, the [project website](https://agent-os-protocol.com/) and [60-second `/try/` lab](https://agent-os-protocol.com/try/) for interactive demos, and the [hosted lobby](https://lobby.agent-os-protocol.com/) for the live observatory.
 
@@ -447,7 +467,7 @@ See [hosted execution controls](docs/hosted-panel.md#hosted-limits-and-cloud-wor
 Full docs live in **[`docs/`](docs/README.md)** — start there. Highlights:
 
 - **[Getting started](docs/getting-started.md)** — clone → boot Local Mode → configure → connect a lobby → verify (or paste [`prompt.txt`](prompt.txt) into your AI coding assistant).
-- **[Release history](docs/release-history.md)** & **[Benchmarks](docs/benchmarks.md)** — full `v1.0.0` → `v5.9.0` phase breakdown and reproducible cryptographic/orchestration latencies.
+- **[Release history](docs/release-history.md)** & **[Benchmarks](docs/benchmarks.md)** — full `v1.0.0` → `v8.1.0` phase breakdown and reproducible cryptographic/orchestration latencies.
 - **[Control-plane API contracts](api/README.md)** — formal [`api/openapi.yaml`](api/openapi.yaml) (OpenAPI 3.1) and [`api/asyncapi.yaml`](api/asyncapi.yaml) (AsyncAPI 3.0) schemas verified in CI.
 - **[Open Protocol v2.0 spec & vectors](spec/v2/README.md)** — wire schemas and 4-language cryptographic golden vectors (`TS`, `Go`, `Rust`, `Python`).
 - **[Examples](docs/examples.md)** — local team, swarm connect, BYOK, `/train`, AG-UI / A2A / x402 starter kits (`examples/`), UI Assist embed, work items.
