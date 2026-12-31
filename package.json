@@ -213,6 +213,7 @@
     "verify-phase56-canvas-ui": "tsx agent-os/scripts/verify-phase56-canvas-ui.ts",
     "verify-phase56-live-and-cdp": "tsx agent-os/scripts/verify-phase56-live-and-cdp.ts",
     "verify-phase56": "tsx agent-os/scripts/verify-phase56.ts",
+    "verify-phase57-ownership-and-cursors": "tsx agent-os/scripts/verify-phase57-ownership-and-cursors.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",

@@ -136,6 +136,10 @@ import {
   type HostedCoordinatorObservation,
   type HostedScopedProviderQuota,
 } from './routes/process-flow-routes.js';
+import {
+  AgentCursorLongPollHub,
+  handleAgentCursorRoutes,
+} from './routes/agent-cursor-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
@@ -875,6 +879,9 @@ export interface LobbyServerOptions {
     actor: import('./routes/project-scope.js').ProjectScopeActor,
     visibleProjectIds: ReadonlySet<string>,
   ) => Promise<HostedScopedProviderQuota[]> | HostedScopedProviderQuota[];
+  /** Optional Phase 57 Sprint 57.0.1 clock and cursor event retention cap for agent cursor routes. */
+  agentCursorNowMs?: () => number;
+  agentCursorMaxEventsPerLobby?: number;
 }
 
 export interface RunningLobbyServer {
@@ -884,6 +891,7 @@ export interface RunningLobbyServer {
   moderationStore: PublisherModerationStore;
   alertsStore: PublicationAlertsStore;
   processFlowStreamHub: HostedProcessFlowStreamHub;
+  agentCursorHub: AgentCursorLongPollHub;
   close(): Promise<void>;
 }
 
@@ -914,6 +922,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
   const processFlowStreamHub = new HostedProcessFlowStreamHub();
+  const agentCursorHub = new AgentCursorLongPollHub();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -6320,12 +6329,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const scopedLobbyId = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)/)?.[1];
     const scopedLobby = scopedLobbyId ? await store.getLobby(scopedLobbyId) : undefined;
     const isJoinInviteRoute = req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/join-invite$/.test(path);
+    // Phase 57 (`V9-12`): `/agents/poll` and `/agents/messages` authenticate via revocable agent bearer tokens
+    // and enforce live verified human-owner membership + room/project ACLs inside `handleAgentCursorRoutes`.
+    const isAgentCursorBearerRoute = /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/agents\/(?:poll|messages)$/.test(path);
     const platformAdminSession = requireVerifiedSellerPrincipal(req);
     const isVerifiedPlatformAdminReq = Boolean(
       (platformAdminSession.ok && platformAdminSession.principal.isPlatformAdmin) ||
       verifiedAdminIdentity,
     );
-    if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute && !isVerifiedPlatformAdminReq) {
+    if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute && !isAgentCursorBearerRoute && !isVerifiedPlatformAdminReq) {
       const identity = sessionIdentity(scopedLobby.lobby_id);
       if (!identity) return json({ error: 'authentication required' }, 401);
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
@@ -6817,6 +6829,48 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       });
       res.end(metricsRegistry.renderPrometheusMetrics());
       return;
+    }
+
+    // Phase 57 / Sprint 57.0.1 — Public `/agents` Guide, Human Ownership, Claim Links, Opaque Cursor Long-Poll & Atomic Writes
+    if (
+      path === '/agents' ||
+      path === '/api/v1/agent-lobby/agents/guide' ||
+      /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/agents(?:\/|$)/.test(path)
+    ) {
+      if (
+        await handleAgentCursorRoutes({
+          path,
+          url,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          recordEvent,
+          validateLobbyMessageContent,
+          agentCursorHub,
+          nowMs: options.agentCursorNowMs,
+          maxCursorEventsPerLobby: options.agentCursorMaxEventsPerLobby,
+          onMessageCommitted: async (lobbyId, room, message) => {
+            const outMsg: LobbyToAgentMessage = { type: 'lobby-message-received', message };
+            const notice: LobbyToAgentMessage = { type: 'lobby-message-received', message: messageNotice(message) };
+            for (const cid of lobbyConns.get(lobbyId) ?? []) {
+              const targetConn = connObjects.get(cid);
+              if (!targetConn) continue;
+              if (targetConn.rooms?.has(room.room_id) || (room.room_id === DEFAULT_ROOM_ID && room.visibility === 'public')) {
+                send(cid, targetConn.isHuman ? notice : outMsg);
+              }
+            }
+          },
+        })
+      ) {
+        return;
+      }
     }
 
     if (path === '/api/v1/connectors/github/webhook' && req.method === 'POST') {
@@ -10508,6 +10562,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             revokedPrincipalId: principalId,
             nowMs: options.processFlowNowMs?.(),
           });
+          agentCursorHub.revokeByHumanOwner(lobbyId, principalId, 'project_member_revoked');
         },
         onProjectArchived: async (lobbyId, projectId) => {
           projectContextIndex.invalidateProjectCache(lobbyId, projectId);
@@ -10627,6 +10682,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               dispatched.push(targetAgentId);
             }
           }
+          agentCursorHub.notifyEvent(lobbyId, thread.thread_id);
           return dispatched;
         },
         interruptThreadAgentDispatches: (lobbyId, threadId, removedAgents) => {
@@ -10637,9 +10693,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               targetConn.rooms?.delete(threadId);
             }
           }
+          for (const agentId of removedSet) {
+            agentCursorHub.revokeByAgent(lobbyId, agentId, 'thread_acl_changed');
+          }
         },
         onThreadMutated: async (lobbyId, threadId) => {
           await watercoolerBus.reevaluate(lobbyId, threadId);
+          agentCursorHub.notifyEvent(lobbyId, threadId);
         },
         relayMessage: (lobbyId, message) => {
           void relayLobbyMessageToChatApps(store, lobbyId, messageNotice(message));
@@ -11107,6 +11167,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           revokedPrincipalId: updated.identity_ref,
           nowMs: options.processFlowNowMs?.(),
         });
+        await store.revokeAgentCursorTokensForOwner(
+          lobbyId,
+          updated.identity_ref,
+          managementActor!,
+          `member_${status}`,
+          new Date(options.agentCursorNowMs?.() ?? Date.now()).toISOString(),
+        );
+        agentCursorHub.revokeByHumanOwner(lobbyId, updated.identity_ref, `member_${status}`);
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
@@ -12016,6 +12084,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           thread_id: roomId,
         };
         await store.appendMessage(lobbyId, message);
+        agentCursorHub.notifyEvent(lobbyId, roomId);
         const isBroadcastMsg = ['all', '*', 'broadcast'].includes(String(message.to_agent_id).toLowerCase());
         const dispatchGate = thread && isBroadcastMsg ? shouldThreadDispatchBroadcast(thread, lobby.boss_agent_id) : { allow: true };
         await recordEvent(lobbyId, 'message_sent', senderIdentity === TEST_ADMIN_IDENTITY ? senderIdentity : message.from_agent_id, {
@@ -13465,6 +13534,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     moderationStore,
     alertsStore,
     processFlowStreamHub,
+    agentCursorHub,
     close: () =>
       new Promise<void>((resolve, reject) => {
         clearInterval(sweeper);
@@ -13473,6 +13543,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
         processFlowStreamHub.closeAll();
+        agentCursorHub.closeAll();
         shuttingDown = true;
         for (const s of sockets.values()) s.terminate();
         wss.close(() => {

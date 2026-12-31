@@ -666,6 +666,93 @@ export interface LobbyAgent {
    * nodes (frontier-tier vs local-tier, role capability) and they are shown as claims.
    */
   capability_claims?: LobbyAgentCapabilityClaims;
+  /**
+   * Phase 57 (`V9-08`): Mandatory human accountability chain.
+   * Only verified human ownership enables privileged agent actions and cursor token issuance.
+   */
+  owned_by_human_id?: string | null;
+  ownership_status?: AgentHumanOwnershipStatus;
+  ownership_verified_at?: string | null;
+  ownership_epoch?: number;
+}
+
+/** Phase 57 (`V9-08`): Human accountability state for an agent in a lobby. */
+export type AgentHumanOwnershipStatus = 'verified' | 'unclaimed' | 'ambiguous';
+
+export interface AgentHumanOwnershipRecord {
+  lobby_id: string;
+  agent_id: string;
+  owned_by_human_id: string | null;
+  ownership_status: AgentHumanOwnershipStatus;
+  verified_at: string | null;
+  verified_by: string | null;
+  ownership_epoch: number;
+  updated_at: string;
+  ambiguity_candidates?: string[];
+}
+
+/** Phase 57 (`V9-08`): Expiring, single-use, human-bound owner-claim invitation (verifier-only storage). */
+export interface AgentOwnerClaimInviteRecord {
+  invite_id: string;
+  lobby_id: string;
+  agent_id: string;
+  intended_human_id: string;
+  created_by: string;
+  /** SHA-256 hex digest of the one-time claim token; plaintext is never persisted. */
+  invite_token_sha256: string;
+  created_at: string;
+  expires_at: string;
+  consumed_at: string | null;
+  consumed_by: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+}
+
+/** Phase 57 (`V9-12`): Revocable bearer token bound to a human-owned agent and ownership epoch. */
+export interface AgentCursorTokenRecord {
+  token_id: string;
+  lobby_id: string;
+  agent_id: string;
+  owned_by_human_id: string;
+  ownership_epoch: number;
+  /** SHA-256 hex digest of the bearer token; plaintext is never persisted. */
+  token_sha256: string;
+  label: string;
+  scopes: string[];
+  allowed_rooms: string[] | null;
+  created_by: string;
+  created_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoked_reason: string | null;
+}
+
+/** Phase 57 (`V9-12`): Bounded durable event delivered via opaque scoped cursor long-poll. */
+export interface AgentCursorEventRecord {
+  event_seq: number;
+  lobby_id: string;
+  room_id: string;
+  thread_id: string;
+  event_type: 'message' | 'request' | 'decision_reply' | 'ownership_changed';
+  resource_id: string;
+  actor_id: string;
+  created_at: string;
+  payload: Record<string, unknown>;
+}
+
+/** Phase 57 (`V9-12`): Durable atomic idempotency entry keyed by tenant/actor/target/operation/request_id. */
+export interface AgentCursorIdempotencyRecord {
+  lobby_id: string;
+  agent_id: string;
+  target_id: string;
+  operation: string;
+  request_id: string;
+  payload_sha256: string;
+  message_id: string;
+  event_seq: number;
+  response_json: string;
+  created_at: string;
 }
 
 /** Tier an agent claims for Hybrid Feast routing. */
@@ -1301,6 +1388,9 @@ export type LobbyEventType =
   | `${'slack' | 'discord' | 'telegram' | 'supabase' | 'dreambase'}_${'connected' | 'revoked'}`
   | 'vercel_scaffolded'
   | 'ci_scaffolded'
+  | 'agent_owner_claimed'
+  | 'agent_owner_transferred'
+  | 'agent_owner_removed'
   | 'supabase_scaffolded'
   | 'message_attachment_uploaded'
   | 'self_learning_memory'
