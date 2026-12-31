@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Bookmark, Download, Eye, Search, X } from 'lucide-react';
-import { fetchJson } from '../api';
+import { fetchJson, operatorHeaders } from '../api';
 
 export interface DesktopAttachmentMeta {
   attachment_id: string;
@@ -385,7 +385,7 @@ export function DesktopArtifactPreviewPane(props: {
 
     setLoading(true);
     const targetUrl = attachment.preview_kind === 'html' ? `${contentUrl}?variant=preview` : contentUrl;
-    void fetch(targetUrl, { credentials: 'same-origin' })
+    void fetch(targetUrl, { credentials: 'same-origin', headers: operatorHeaders(targetUrl) })
       .then(async (res) => {
         if (!res.ok) throw new Error(`Preview unavailable (${res.status}).`);
         if (attachment.preview_kind === 'markdown' || attachment.preview_kind === 'html') {
@@ -415,6 +415,25 @@ export function DesktopArtifactPreviewPane(props: {
     };
   }, [contentUrl, attachment.attachment_id, attachment.preview_kind, attachment.safe_download_only]);
 
+  const handleSafeDownload = useCallback(async () => {
+    const dlUrl = `${contentUrl}?download=1`;
+    try {
+      const res = await fetch(dlUrl, { credentials: 'same-origin', headers: operatorHeaders(dlUrl) });
+      if (!res.ok) throw new Error(`Download unavailable (${res.status}).`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = attachment.file_name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed.');
+    }
+  }, [contentUrl, attachment.file_name]);
+
   return (
     <aside className="p57-preview-pane text-xs" aria-label={`Artifact preview: ${attachment.file_name}`} data-testid="desktop-artifact-preview-pane">
       <div className="flex items-center justify-between gap-2">
@@ -423,15 +442,15 @@ export function DesktopArtifactPreviewPane(props: {
           <span className="wb-muted font-mono text-[10px]">{attachment.mime_type} · {attachment.byte_length} bytes</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <a
-            href={`${contentUrl}?download=1`}
-            download={attachment.file_name}
+          <button
+            type="button"
+            onClick={() => void handleSafeDownload()}
             className="wb-btn min-h-[32px] text-xs"
             data-testid="desktop-preview-safe-download"
           >
             <Download size={12} aria-hidden="true" />
             Safe Download
-          </a>
+          </button>
           <button type="button" className="wb-btn min-h-[32px]" aria-label="Close artifact preview" onClick={onClose} data-testid="desktop-preview-close">
             <X size={13} aria-hidden="true" />
           </button>

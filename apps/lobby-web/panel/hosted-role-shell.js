@@ -380,7 +380,7 @@ export function threadListQuery(threadCtx, cursor) {
   return params.toString();
 }
 
-export async function loadThreadWorkspace(get, load, base, threadCtx) {
+export async function loadThreadWorkspace(get, load, base, threadCtx, canReadAuth = true) {
   const [threadsRes, presetsRes, agents, catalogRes] = await Promise.all([
     softGet(get, base + 'threads?' + threadListQuery(threadCtx), { threads: [], next_cursor: null }),
     softGet(get, base + 'presets', { presets: [] }),
@@ -414,15 +414,15 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     threadCtx.subView === 'blackboard'
       ? softGet(get, base + 'blackboard?threadId=' + encodeURIComponent(activeThreadId), { blackboard: null, deadEndEvaluation: { active: [], historical: [] } })
       : { blackboard: null, deadEndEvaluation: { active: [], historical: [] } },
-    threads.length
+    canReadAuth && threads.length
       ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/reactions', { by_message: {} })
       : { by_message: {} },
-    threads.length
+    canReadAuth && threads.length
       ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/attachments', { attachments: [] })
       : { attachments: [] },
-    softGet(get, base + 'collaboration/saved-threads', { saved_threads: [] }),
-    softGet(get, base + 'collaboration/mentions', { mentions: [] }),
-    softGet(get, base + 'collaboration/notifications', { preferences: [] }),
+    canReadAuth ? softGet(get, base + 'collaboration/saved-threads', { saved_threads: [] }) : { saved_threads: [] },
+    canReadAuth ? softGet(get, base + 'collaboration/mentions', { mentions: [] }) : { mentions: [] },
+    canReadAuth ? softGet(get, base + 'collaboration/notifications', { preferences: [] }) : { preferences: [] },
   ]);
   return {
     threads,
@@ -558,7 +558,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
           agents,
         };
       }
-      const ws = await loadThreadWorkspace(get, load, base, threadCtx);
+      const ws = await loadThreadWorkspace(get, load, base, threadCtx, canReadAuth);
       return { ...ws, threadsMode: 'threads' };
     }
     case 'agents': {
@@ -661,7 +661,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         load('requests/pending', 'requests'),
         softGet(get, base + 'org/quorum-policy', null),
         softGet(get, base + 'org/budget', null),
-        softGet(get, base + 'collaboration/decisions', { decisions: [] }),
+        canReadAuth ? softGet(get, base + 'collaboration/decisions', { decisions: [] }) : { decisions: [] },
       ]);
       return {
         rows,

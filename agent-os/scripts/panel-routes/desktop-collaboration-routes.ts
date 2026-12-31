@@ -370,13 +370,32 @@ export async function handleDesktopCollaborationRoutes(
   };
 
   // Enforce paired operator session when an OperatorAuthority is active.
+  // Mutations always require full `isOperatorBrowserRequest` (Origin + X-Agent-OS-Operator-Session).
+  // Sensitive browser GET reads omit the `Origin` header per Fetch spec, so accept either full
+  // `isOperatorBrowserRequest` OR a valid `hasOperatorSession` header on a same-origin loopback Host.
   const isMutation = method !== 'GET' && method !== 'HEAD';
   const isSensitiveRead =
     Boolean(threadSubMatch && threadSubMatch[2]!.startsWith('attachments')) ||
     Boolean(collabMatch);
-  if ((isMutation || isSensitiveRead) && deps.operator) {
-    if (refuseWithoutOperator(ctx, deps.operator, 'Workbench collaboration & artifact preview')) {
-      return true;
+  if (deps.operator) {
+    if (isMutation) {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Workbench collaboration & artifact preview')) {
+        return true;
+      }
+    } else if (isSensitiveRead) {
+      const hostRaw = req.headers.host;
+      const host = Array.isArray(hostRaw) ? hostRaw[0] : hostRaw;
+      const isLoopbackHost = Boolean(host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host));
+      const sfsRaw = req.headers['sec-fetch-site'];
+      const sfs = String(Array.isArray(sfsRaw) ? sfsRaw[0] : sfsRaw ?? '').trim().toLowerCase();
+      const allowedRead =
+        deps.operator.isOperatorBrowserRequest(req) ||
+        (isLoopbackHost &&
+          Boolean(deps.operator.hasOperatorSession?.(req)) &&
+          (!sfs || sfs === 'same-origin' || sfs === 'none'));
+      if (!allowedRead && refuseWithoutOperator(ctx, deps.operator, 'Workbench collaboration & artifact preview')) {
+        return true;
+      }
     }
   }
   const actorId = resolveActorId();
