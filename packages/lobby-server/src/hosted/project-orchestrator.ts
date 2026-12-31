@@ -1786,7 +1786,7 @@ export function answerScopedClarificationRequest(
     actorId: string;
     nowMs?: number;
   },
-): Promise<{ requestId: string; replyId: string; answeredAt: string; replayed: boolean }> {
+): Promise<{ requestId: string; replyId: string; threadId: string; answeredAt: string; replayed: boolean }> {
   return withProjectMutation(store, project, async (current) => {
     if (current.status === 'archived') {
       throw new ProjectOrchestrationError('PROJECT_ARCHIVED', `Project "${current.project_id}" is archived.`, 409);
@@ -1864,6 +1864,7 @@ export function answerScopedClarificationRequest(
         return {
           requestId: existing.request_id,
           replyId: existing.reply_id,
+          threadId: existing.thread_id,
           answeredAt: existing.answered_at,
           replayed: true,
         };
@@ -1895,6 +1896,15 @@ export function answerScopedClarificationRequest(
       throw new ProjectOrchestrationError(
         'REVISION_MISMATCH',
         'Node revision digest changed; refresh before answering.',
+        409,
+      );
+    }
+
+    const boundRoom = await store.getRoom(current.lobby_id, boundThreadId);
+    if (boundRoom?.status === 'archived') {
+      throw new ProjectOrchestrationError(
+        'THREAD_ARCHIVED',
+        `Originating thread "${boundThreadId}" is archived and read-only.`,
         409,
       );
     }
@@ -1951,9 +1961,29 @@ export function answerScopedClarificationRequest(
         );
       }
     }
+    if (!committed.replayed) {
+      // Phase 57 (`V9-10`): Commit exactly ONE verified reply message back into the originating source thread
+      // carrying the durable bidirectional `reply_id <-> request_id <-> thread_id` link.
+      const seq = await store.nextSeq(current.lobby_id);
+      await store.appendMessage(current.lobby_id, {
+        message_id: `msg_${committed.reply.reply_id}`,
+        seq,
+        from_agent_id: input.actorId,
+        to_agent_id: reqItem.agent_id || 'all',
+        message_type: 'chat',
+        content: answer,
+        created_at: answeredAt,
+        delivered: false,
+        room_id: boundThreadId,
+        thread_id: boundThreadId,
+        reply_to_request_id: reqItem.request_id,
+        reply_id: committed.reply.reply_id,
+      });
+    }
     return {
       requestId: committed.reply.request_id,
       replyId: committed.reply.reply_id,
+      threadId: committed.reply.thread_id,
       answeredAt: committed.reply.answered_at,
       replayed: committed.replayed,
     };

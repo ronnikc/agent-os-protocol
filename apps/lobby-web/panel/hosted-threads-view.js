@@ -131,17 +131,41 @@ export function renderThreadsWorkspace(m) {
       ? pill(`Linked: ${activeThread.linked_phase_id || activeThread.linked_sprint_id}`)
       : '';
 
+    const reactionsByMsg = m.threadReactionsByMessage || {};
+    const savedThreadsList = Array.isArray(m.savedThreads) ? m.savedThreads : [];
+    const mentionsList = Array.isArray(m.collabMentions) ? m.collabMentions : [];
+    const notifPrefs = Array.isArray(m.threadNotificationPrefs) ? m.threadNotificationPrefs : [];
+    const activeNotifMode = notifPrefs.find((p) => p.thread_id === activeThread.thread_id)?.mode || 'follow';
+    const isActiveSaved = savedThreadsList.some((s) => s.thread_id === activeThread.thread_id);
+    const threadAttachments = Array.isArray(m.threadAttachments) ? m.threadAttachments : [];
+    const activePreview = m.activeAttachmentPreview || null;
+    const collabDrawer = m.collabDrawer || 'none';
+    const collabSearchResults = m.collabSearchResults || null;
+    const quickEmojis = ['👍', '✅', '👀'];
+
     const messageFeedHtml = messages.length
       ? messages
           .map((msg) => {
             const sender = msg.from_display_name || msg.from_name || msg.from_agent_id || 'Workspace';
             const target = msg.to_agent_id && msg.to_agent_id !== 'all' ? ` → ${agentDisplayName(msg.to_agent_id, m)}` : '';
+            const msgReactions = Array.isArray(reactionsByMsg[msg.message_id]) ? reactionsByMsg[msg.message_id] : [];
+            const reactionBtns = canSend && !isArchived && msg.message_id
+              ? `<div class="p57-reaction-row" data-testid="hosted-msg-reactions-${esc(msg.message_id)}">${quickEmojis
+                  .map((em) => {
+                    const hit = msgReactions.find((r) => r.emoji === em);
+                    const activeCls = hit?.reacted_by_me ? ' is-active' : '';
+                    const act = hit?.reacted_by_me ? 'remove' : 'add';
+                    return `<button type="button" class="p57-reaction-pill${activeCls}" data-action="toggle-reaction" data-thread-id="${esc(activeThread.thread_id)}" data-message-id="${esc(msg.message_id)}" data-emoji="${esc(em)}" data-react-mode="${act}" aria-pressed="${hit?.reacted_by_me ? 'true' : 'false'}">${esc(em)}${hit && hit.count ? ` <span>${esc(String(hit.count))}</span>` : ''}</button>`;
+                  })
+                  .join('')}</div>`
+              : '';
             return `
               <article class="p43-msg-card">
                 <div class="p39-hosted-banner">
                   <div>
                     <strong>${esc(sender)}</strong>${target ? `<span class="p43-msg-target">${esc(target)}</span>` : ''}
                     ${msg.message_type && msg.message_type !== 'chat' ? pill(msg.message_type) : ''}
+                    ${msg.reply_to_request_id ? pill(`Decision reply · ${msg.reply_to_request_id}`, 'p39-pill-ok') : ''}
                   </div>
                   ${hostedTime(msg.created_at || msg.timestamp)}
                 </div>
@@ -151,11 +175,104 @@ export function renderThreadsWorkspace(m) {
                     (canSend && !isArchived ? '<button type="button" class="p39-btn-secondary" data-action="hosted-annotate-screenshot" data-source-message="' + esc(msg.message_id) + '" data-thread-id="' + esc(activeThreadId) + '">Annotate this image</button>' : '')
                   : ''}
                 ${msg.attachment?.file_name ? `<p class="p43-msg-attach">${pill(`Shared file · ${msg.attachment.file_name}`, 'p39-pill-info')}</p>` : ''}
+                ${reactionBtns}
               </article>
             `;
           })
           .join('')
       : '<p class="p39-empty">No messages in this thread yet. Post the first brief below.</p>';
+
+    const collabToolbarHtml = `
+      <div class="p57-collab-toolbar" data-testid="hosted-collab-toolbar">
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="toggle-save-thread" data-thread-id="${esc(activeThread.thread_id)}" data-saved="${isActiveSaved ? 'false' : 'true'}" aria-pressed="${isActiveSaved ? 'true' : 'false'}" data-testid="hosted-thread-pin-btn">${isActiveSaved ? 'Saved / Pinned' : 'Save Thread'}</button>
+        <label>
+          <span class="p39-sr-only">Thread notification preference</span>
+          <select aria-label="Thread notification preference" data-thread-notif-select data-thread-id="${esc(activeThread.thread_id)}" data-testid="hosted-thread-notif-select">
+            <option value="follow"${activeNotifMode === 'follow' ? ' selected' : ''}>Follow</option>
+            <option value="mentions_only"${activeNotifMode === 'mentions_only' ? ' selected' : ''}>Mentions only</option>
+            <option value="mute"${activeNotifMode === 'mute' ? ' selected' : ''}>Mute</option>
+          </select>
+        </label>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="toggle-collab-drawer" data-drawer="saved" aria-expanded="${collabDrawer === 'saved' ? 'true' : 'false'}" data-testid="hosted-saved-threads-btn">Saved (${esc(String(savedThreadsList.length))})</button>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="toggle-collab-drawer" data-drawer="mentions" aria-expanded="${collabDrawer === 'mentions' ? 'true' : 'false'}" data-testid="hosted-mentions-btn">Mentions (${esc(String(mentionsList.length))})</button>
+        <form class="p57-collab-search-form" data-collab-search-form>
+          <input type="search" name="q" value="${esc(m.collabSearchQuery || '')}" placeholder="Search authorized messages…" aria-label="Search authorized messages" data-testid="hosted-collab-search-input">
+          <button type="submit" class="p39-btn-secondary p39-btn-sm" data-testid="hosted-collab-search-btn">Search</button>
+        </form>
+      </div>
+      ${threadAttachments.length
+        ? `<div class="p57-attach-bar" data-testid="hosted-attachments-bar"><span>Artifacts:</span>${threadAttachments
+            .map((att) => `<button type="button" class="p39-btn-secondary p39-btn-sm" data-action="open-attachment-preview" data-thread-id="${esc(activeThread.thread_id)}" data-attachment-id="${esc(att.attachment_id)}" data-testid="hosted-preview-btn-${esc(att.attachment_id)}">Preview ${esc(att.file_name)} (${esc(att.preview_kind)})</button>`)
+            .join('')}</div>`
+        : ''}
+      ${collabDrawer === 'saved'
+        ? `<div class="p57-collab-panel" data-testid="hosted-saved-threads-panel"><strong>Saved Threads (independent of follow/mute)</strong>${
+            savedThreadsList.length
+              ? savedThreadsList
+                  .map((s) => `<div class="p57-collab-hit"><div class="p39-hosted-banner"><button type="button" class="p39-btn-secondary p39-btn-sm" data-action="select-thread" data-thread-id="${esc(s.thread_id)}">${esc(s.title)}</button>${pill(s.notification_mode || 'follow')}</div></div>`)
+                  .join('')
+              : '<p class="p39-empty">No saved threads yet.</p>'
+          }</div>`
+        : ''}
+      ${collabDrawer === 'mentions'
+        ? `<div class="p57-collab-panel" data-testid="hosted-mentions-panel"><strong>Scoped Mentions</strong>${
+            mentionsList.length
+              ? mentionsList
+                  .map((it) => `<div class="p57-collab-hit"><div class="p39-hosted-banner"><strong>${esc(it.thread_title || it.thread_id)}</strong>${pill(it.notification_mode || 'follow')}</div><p>${esc(it.snippet)}</p></div>`)
+                  .join('')
+              : '<p class="p39-empty">No mentions across authorized threads.</p>'
+          }</div>`
+        : ''}
+      ${collabSearchResults
+        ? `<div class="p57-collab-panel" data-testid="hosted-collab-search-results"><div class="p39-hosted-banner"><strong>Search results (${esc(String(collabSearchResults.total ?? 0))})</strong><button type="button" class="p39-btn-secondary p39-btn-sm" data-action="clear-collab-search">Clear</button></div>${
+            Array.isArray(collabSearchResults.hits) && collabSearchResults.hits.length
+              ? collabSearchResults.hits
+                  .map((h) => `<div class="p57-collab-hit"><strong>${esc(h.thread_title)} · ${esc(h.author_id)}</strong><p>${esc(h.snippet)}</p></div>`)
+                  .join('')
+              : '<p class="p39-empty">No matches in authorized threads.</p>'
+          }</div>`
+        : ''}
+    `;
+
+    let previewPaneHtml = '';
+    if (activePreview && activePreview.attachment) {
+      const att = activePreview.attachment;
+      let bodyPreviewHtml = '';
+      if (activePreview.loading) {
+        bodyPreviewHtml = '<p role="status">Loading isolated preview…</p>';
+      } else if (activePreview.error) {
+        bodyPreviewHtml = `<p role="alert">${esc(activePreview.error)}</p>`;
+      } else if (att.safe_download_only || att.preview_kind === 'unsupported') {
+        bodyPreviewHtml = '<div data-testid="hosted-preview-fallback"><p><strong>Inline preview disabled for this format or size.</strong></p><p>Use Safe Download above to inspect this file locally.</p></div>';
+      } else if (att.preview_kind === 'markdown') {
+        bodyPreviewHtml = `<pre class="p57-preview-markdown" data-testid="hosted-preview-markdown">${esc(activePreview.textContent || '')}</pre>`;
+      } else if (att.preview_kind === 'html') {
+        bodyPreviewHtml = `<iframe class="p57-preview-iframe" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(activePreview.textContent || '')}" title="Sandboxed HTML preview of ${esc(att.file_name)}" data-testid="hosted-preview-html-iframe"></iframe>`;
+      } else if (att.preview_kind === 'image' && activePreview.blobUrl) {
+        bodyPreviewHtml = `<img class="p57-preview-media" src="${esc(activePreview.blobUrl)}" alt="${esc(att.file_name)}" data-testid="hosted-preview-image">`;
+      } else if (att.preview_kind === 'pdf' && activePreview.blobUrl) {
+        bodyPreviewHtml = `<iframe class="p57-preview-iframe" src="${esc(activePreview.blobUrl)}" title="PDF preview of ${esc(att.file_name)}" data-testid="hosted-preview-pdf"></iframe>`;
+      } else if (att.preview_kind === 'audio' && activePreview.blobUrl) {
+        bodyPreviewHtml = `<audio class="p57-preview-audio" controls src="${esc(activePreview.blobUrl)}" data-testid="hosted-preview-audio"></audio>`;
+      } else if (att.preview_kind === 'video' && activePreview.blobUrl) {
+        bodyPreviewHtml = `<video class="p57-preview-media" controls src="${esc(activePreview.blobUrl)}" data-testid="hosted-preview-video"></video>`;
+      }
+      previewPaneHtml = `
+        <aside class="p57-preview-pane" aria-label="Artifact preview: ${esc(att.file_name)}" data-testid="hosted-artifact-preview-pane">
+          <div class="p39-hosted-banner">
+            <div>
+              <strong>${esc(att.file_name)}</strong>
+              <p class="p39-mono">${esc(att.mime_type)} · ${esc(String(att.byte_length))} bytes</p>
+            </div>
+            <div class="p39-hosted-actions">
+              <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="download-attachment-safe" data-thread-id="${esc(activeThread.thread_id)}" data-attachment-id="${esc(att.attachment_id)}" data-file-name="${esc(att.file_name)}" data-testid="hosted-preview-safe-download">Safe Download</button>
+              <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="close-attachment-preview" aria-label="Close artifact preview" data-testid="hosted-preview-close">Close</button>
+            </div>
+          </div>
+          ${bodyPreviewHtml}
+        </aside>
+      `;
+    }
 
     // Target selector options for composer
     const targetOptions = [];
@@ -289,15 +406,21 @@ export function renderThreadsWorkspace(m) {
         </div>
       `
       : `
-        <div class="p43-msg-stream">
-          ${
-            m.threadNextBeforeSeq
-              ? `<div class="p43-load-older-wrap">${smBtn('load-older-thread-messages', 'Load older messages', 'secondary', `data-thread-id="${esc(activeThread.thread_id)}" data-before-seq="${esc(String(m.threadNextBeforeSeq))}"`)}</div>`
-              : ''
-          }
-          ${messageFeedHtml}
+        ${collabToolbarHtml}
+        <div class="p57-preview-split${previewPaneHtml ? ' has-preview' : ''}">
+          <div class="min-w-0">
+            <div class="p43-msg-stream">
+              ${
+                m.threadNextBeforeSeq
+                  ? `<div class="p43-load-older-wrap">${smBtn('load-older-thread-messages', 'Load older messages', 'secondary', `data-thread-id="${esc(activeThread.thread_id)}" data-before-seq="${esc(String(m.threadNextBeforeSeq))}"`)}</div>`
+                  : ''
+              }
+              ${messageFeedHtml}
+            </div>
+            ${composerHtml}
+          </div>
+          ${previewPaneHtml}
         </div>
-        ${composerHtml}
       `;
 
     detailHtml = `

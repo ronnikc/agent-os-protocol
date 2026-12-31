@@ -360,6 +360,9 @@ export function UnifiedRequestsInboxView() {
   const [receipts, setReceipts] = useState<Array<Record<string, unknown>>>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [clarifDrafts, setClarifDrafts] = useState<Record<string, string>>({});
+  const [clarifBusy, setClarifBusy] = useState<string | null>(null);
+  const [clarifNotice, setClarifNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -384,22 +387,57 @@ export function UnifiedRequestsInboxView() {
     void refresh();
   }, [refresh]);
 
+  const submitClarificationReply = async (it: Record<string, unknown>) => {
+    const meta = (it.metadata ?? {}) as Record<string, unknown>;
+    const requestId = String(meta.requestId ?? it.sourceId ?? '').trim();
+    const answer = String(clarifDrafts[requestId] ?? '').trim();
+    if (!requestId || !answer || clarifBusy) return;
+    setClarifBusy(requestId);
+    setClarifNotice(null);
+    try {
+      const res = await fetchJson<{ replyId?: string; threadId?: string }>(
+        `/api/approvals/unified/clarifications/${encodeURIComponent(requestId)}/reply`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            answer,
+            threadId: String(meta.threadId ?? ''),
+            revisionDigest: String(meta.revisionDigest ?? ''),
+            clientRequestId: `ui_clarif_${requestId}_${Date.now().toString(36)}`,
+          }),
+        },
+      );
+      setClarifDrafts((prev) => ({ ...prev, [requestId]: '' }));
+      setClarifNotice(
+        `Reply committed (${res.replyId ?? 'verified'}) back to originating thread ${res.threadId ?? String(meta.threadId ?? '')}.`,
+      );
+      await refresh();
+    } catch (err) {
+      setClarifNotice(err instanceof Error ? err.message : 'Could not commit clarification reply.');
+    } finally {
+      setClarifBusy(null);
+    }
+  };
+
   return (
     <section className="wb-panel rounded-xl border p-4" data-testid="desktop-requests-inbox-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <CheckCircle2 size={15} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
+            <CheckCircle2 size={15} className="wb-accent-icon" aria-hidden="true" />
             Live Requests &amp; Decision Receipts
           </h3>
           <p className="wb-muted mt-0.5 text-xs">
-            Backed directly by `/api/approvals/unified` and `/api/approvals/unified/receipts`.
+            Backed directly by `/api/approvals/unified` and `/api/approvals/unified/receipts`. Clarification answers route directly back to their originating thread without granting approvals.
           </p>
         </div>
         <button type="button" aria-label="Refresh requests and receipts" className="wb-btn min-h-[36px]" onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
         </button>
       </div>
+
+      {clarifNotice && <p role="status" className="wb-panel-alt mt-2 rounded border p-2 text-xs" data-testid="desktop-clarif-reply-status">{clarifNotice}</p>}
 
       {loading ? <p role="status">Loading requests…</p> : failed ? (
         <p role="alert">Requests and receipts unavailable. Retry to check their status.</p>
@@ -409,13 +447,52 @@ export function UnifiedRequestsInboxView() {
           {items.length === 0 ? (
             <p className="wb-muted mt-2">No pending live requests.</p>
           ) : (
-            <div className="mt-2 space-y-1.5">
-              {items.slice(0, 12).map((it, idx) => (
-                <div key={String(it.id ?? idx)} className="wb-panel rounded border p-2">
-                  <div className="font-medium">{String(it.title ?? it.summary ?? it.id ?? 'Request')}</div>
-                  <div className="wb-muted font-mono text-[10px]">{String(it.status ?? 'pending')}</div>
+            <div className="mt-2 space-y-2">
+              {items.slice(0, 12).map((it, idx) => {
+                const isClarif = it.source === 'clarification';
+                const meta = (it.metadata ?? {}) as Record<string, unknown>;
+                const reqId = String(meta.requestId ?? it.sourceId ?? idx);
+                return (
+                <div key={String(it.id ?? idx)} className="wb-panel rounded border p-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{String(it.title ?? it.summary ?? it.id ?? 'Request')}</span>
+                    <span className="wb-badge">{isClarif ? 'Clarification' : String(it.source ?? 'pending')}</span>
+                  </div>
+                  {Boolean(it.summary) && <p className="wb-muted text-[11px]">{String(it.summary)}</p>}
+                  {isClarif ? (
+                    <form
+                      className="space-y-1.5"
+                      data-testid={`desktop-decision-clarification-reply-${reqId}`}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitClarificationReply(it);
+                      }}
+                    >
+                      <div className="wb-muted font-mono text-[10px]">
+                        Originating thread: {String(meta.threadId ?? '')} · Request: {reqId}
+                      </div>
+                      <input
+                        type="text"
+                        className="wb-input w-full text-xs"
+                        aria-label={`Reply to clarification ${reqId}`}
+                        placeholder="Answer clarification (routes back to originating thread)…"
+                        value={clarifDrafts[reqId] ?? ''}
+                        onChange={(e) => setClarifDrafts((prev) => ({ ...prev, [reqId]: e.target.value }))}
+                      />
+                      <button
+                        type="submit"
+                        className="wb-btn wb-btn-accent min-h-[32px] text-xs"
+                        disabled={clarifBusy === reqId || !(clarifDrafts[reqId] ?? '').trim()}
+                      >
+                        {clarifBusy === reqId ? 'Replying…' : 'Reply to Thread'}
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="wb-muted font-mono text-[10px]">{String(it.status ?? 'pending')}</div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

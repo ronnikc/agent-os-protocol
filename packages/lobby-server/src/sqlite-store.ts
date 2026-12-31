@@ -15,7 +15,13 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import {
   DEFAULT_ROOM_ID,
+  extractMentionTokens,
   normalizeLobbyThread,
+  type AgentCursorEventRecord,
+  type AgentCursorIdempotencyRecord,
+  type AgentCursorTokenRecord,
+  type AgentHumanOwnershipRecord,
+  type AgentOwnerClaimInviteRecord,
   type LobbyEvent,
   type LobbyMessage,
   type LobbyRequest,
@@ -28,7 +34,14 @@ import {
   type ProjectPlanSpec,
   type ProjectRecord,
   type CheckObservationRecord,
+  type ThreadAttachmentRecord,
+  type ThreadMentionRecord,
+  type ThreadNotificationMode,
+  type ThreadNotificationPrefRecord,
+  type ThreadReactionRecord,
+  type ThreadSavedPinRecord,
 } from '@agent-os-protocol/protocol-core';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   CONFLICT_ROOM_PREFIX,
   InMemoryLobbyStore,
@@ -67,8 +80,14 @@ function openDatabaseSync(dbPath: string): DatabaseSyncLike {
 
 export class SqliteLobbyStore extends InMemoryLobbyStore {
   private readonly db: DatabaseSyncLike;
+  readonly sessionEpoch: number;
   private readonly dbPath: string;
+  get snapshotSourcePath(): string { return this.dbPath; }
+  get isRecoveryPending(): boolean {
+    return [...this.restoreReconciliationStates.values()].some(state => state.reconciliation_required);
+  }
   private closed = false;
+  private ftsAvailable = false;
   private lastPreV3BackupPath: string | null = null;
 
   constructor(dbPath: string) {
@@ -146,7 +165,15 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       );
     `);
     this.migrateToSchemaV3();
+    const epoch = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
+    this.sessionEpoch = epoch ? Number(epoch.json) : 1;
+    if (!Number.isSafeInteger(this.sessionEpoch) || this.sessionEpoch < 1) throw Error('Invalid session epoch.');
     this.loadFromSqlite();
+    if (this.sessionEpoch > 1 && ![...this.restoreReconciliationStates.values()].some(
+        (state) => state.execution_epoch === this.sessionEpoch && typeof state.reconciliation_required === 'boolean' &&
+        Array.isArray(state.unresolved_items) && state.reconciliation_required === state.unresolved_items.some(item => !item.resolvedAt))) {
+      throw Error('Missing or inconsistent restore reconciliation state.');
+    }
   }
 
   getLastPreV3BackupPath(): string | null {
@@ -312,7 +339,152 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
           PRIMARY KEY (lobby_id, project_id, request_id, client_request_id)
         );
         CREATE INDEX IF NOT EXISTS idx_pf_clarif_lobby_project ON project_clarification_replies(lobby_id, project_id);
+
+        CREATE TABLE IF NOT EXISTS agent_human_ownership (
+          lobby_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          owned_by_human_id TEXT,
+          ownership_status TEXT NOT NULL,
+          verified_at TEXT,
+          verified_by TEXT,
+          ownership_epoch INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, agent_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_own_lobby_human ON agent_human_ownership(lobby_id, owned_by_human_id);
+
+        CREATE TABLE IF NOT EXISTS agent_owner_claim_invites (
+          invite_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          intended_human_id TEXT NOT NULL,
+          invite_token_sha256 TEXT NOT NULL UNIQUE,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          consumed_at TEXT,
+          consumed_by TEXT,
+          revoked_at TEXT,
+          revoked_by TEXT,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_claim_lobby_agent ON agent_owner_claim_invites(lobby_id, agent_id);
+
+        CREATE TABLE IF NOT EXISTS agent_cursor_tokens (
+          token_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          owned_by_human_id TEXT NOT NULL,
+          ownership_epoch INTEGER NOT NULL,
+          token_sha256 TEXT NOT NULL UNIQUE,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT,
+          revoked_at TEXT,
+          revoked_by TEXT,
+          revoked_reason TEXT,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_tok_lobby_agent ON agent_cursor_tokens(lobby_id, agent_id);
+        CREATE INDEX IF NOT EXISTS idx_agent_tok_lobby_owner ON agent_cursor_tokens(lobby_id, owned_by_human_id);
+
+        CREATE TABLE IF NOT EXISTS agent_cursor_events (
+          lobby_id TEXT NOT NULL,
+          event_seq INTEGER NOT NULL,
+          room_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          resource_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, event_seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_cur_ev_lobby_seq ON agent_cursor_events(lobby_id, event_seq);
+
+        CREATE TABLE IF NOT EXISTS agent_cursor_idempotency (
+          lobby_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          operation TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          payload_sha256 TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          event_seq INTEGER NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, agent_id, target_id, operation, request_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS thread_reactions (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, message_id, emoji, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_reactions_lobby_thread ON thread_reactions(lobby_id, thread_id);
+
+        CREATE TABLE IF NOT EXISTS thread_mentions (
+          mention_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          mentioned_principal TEXT NOT NULL,
+          author_id TEXT NOT NULL,
+          snippet TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_mentions_lobby_created ON thread_mentions(lobby_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS thread_saved_pins (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          saved_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, thread_id, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_saved_lobby_actor ON thread_saved_pins(lobby_id, actor_id);
+
+        CREATE TABLE IF NOT EXISTS thread_notification_prefs (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, thread_id, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_notif_lobby_actor ON thread_notification_prefs(lobby_id, actor_id);
+
+        CREATE TABLE IF NOT EXISTS thread_attachments (
+          attachment_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT,
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          byte_length INTEGER NOT NULL,
+          sha256 TEXT NOT NULL,
+          content_base64 TEXT NOT NULL,
+          thumbnail_base64 TEXT,
+          thumbnail_mime_type TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_attach_lobby_thread ON thread_attachments(lobby_id, thread_id);
       `);
+
+      try {
+        this.db.exec(
+          `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(lobby_id UNINDEXED, room_id UNINDEXED, message_id UNINDEXED, content)`,
+        );
+        this.ftsAvailable = true;
+      } catch {
+        this.ftsAvailable = false;
+      }
 
       for (const col of ['project_id', 'root_thread_id', 'child_thread_id']) {
         if (!this.hasTableColumn('tasks', col)) {
@@ -612,6 +784,170 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       };
       this.projectClarificationReplies.set(this.clarificationReplyKey(rep), rep);
     }
+    this.agentHumanOwnerships.clear();
+    this.agentOwnerClaimInvites.clear();
+    this.agentCursorTokens.clear();
+    this.agentCursorEvents.clear();
+    this.agentCursorEventNextSeq.clear();
+    this.agentCursorIdempotency.clear();
+    this.threadReactions.clear();
+    this.threadMentions.clear();
+    this.threadSavedPins.clear();
+    this.threadNotificationPrefs.clear();
+    this.threadAttachments.clear();
+    this.restoreReconciliationStates.clear();
+    const reconRows = this.db.prepare("SELECT key, json FROM kv_snapshots WHERE key LIKE 'restore_reconciliation:%'").all();
+    for (const row of reconRows) {
+      try {
+        const lid = String(row.key).slice('restore_reconciliation:'.length);
+        const st = JSON.parse(String(row.json));
+        if (lid && st && typeof st === 'object') this.restoreReconciliationStates.set(lid, st);
+      } catch {
+        // ignore malformed reconciliation row
+      }
+    }
+    const ownRows = this.db.prepare('SELECT payload FROM agent_human_ownership ORDER BY lobby_id ASC, agent_id ASC').all();
+    for (const row of ownRows) {
+      try {
+        const rec = JSON.parse(String(row.payload)) as AgentHumanOwnershipRecord;
+        this.agentHumanOwnerships.set(this.agentOwnershipKey(rec.lobby_id, rec.agent_id), rec);
+        this.syncAgentOwnershipProjection(rec);
+      } catch {}
+    }
+    const invRows = this.db.prepare('SELECT payload FROM agent_owner_claim_invites ORDER BY created_at ASC').all();
+    for (const row of invRows) {
+      try {
+        const inv = JSON.parse(String(row.payload)) as AgentOwnerClaimInviteRecord;
+        this.agentOwnerClaimInvites.set(inv.invite_id, inv);
+      } catch {}
+    }
+    const tokRows = this.db.prepare('SELECT payload FROM agent_cursor_tokens ORDER BY created_at ASC').all();
+    for (const row of tokRows) {
+      try {
+        const tok = JSON.parse(String(row.payload)) as AgentCursorTokenRecord;
+        this.agentCursorTokens.set(tok.token_id, tok);
+      } catch {}
+    }
+    const curEvRows = this.db
+      .prepare('SELECT lobby_id, event_seq, room_id, thread_id, event_type, resource_id, actor_id, created_at, payload FROM agent_cursor_events ORDER BY lobby_id ASC, event_seq ASC')
+      .all();
+    for (const row of curEvRows) {
+      try {
+        const ev: AgentCursorEventRecord = {
+          lobby_id: String(row.lobby_id),
+          event_seq: Number(row.event_seq),
+          room_id: String(row.room_id),
+          thread_id: String(row.thread_id),
+          event_type: String(row.event_type) as AgentCursorEventRecord['event_type'],
+          resource_id: String(row.resource_id),
+          actor_id: String(row.actor_id),
+          created_at: String(row.created_at),
+          payload: JSON.parse(String(row.payload)) as Record<string, unknown>,
+        };
+        const list = this.agentCursorEvents.get(ev.lobby_id) ?? [];
+        list.push(ev);
+        this.agentCursorEvents.set(ev.lobby_id, list);
+        const curMax = this.agentCursorEventNextSeq.get(ev.lobby_id) ?? 0;
+        if (ev.event_seq > curMax) this.agentCursorEventNextSeq.set(ev.lobby_id, ev.event_seq);
+      } catch {}
+    }
+    const curSeqRows = this.db.prepare("SELECT key, json FROM kv_snapshots WHERE key LIKE 'cursor_seq:%'").all();
+    for (const row of curSeqRows) {
+      const lid = String(row.key).slice('cursor_seq:'.length);
+      const val = Number.parseInt(String(row.json), 10);
+      if (Number.isFinite(val) && val > (this.agentCursorEventNextSeq.get(lid) ?? 0)) {
+        this.agentCursorEventNextSeq.set(lid, val);
+      }
+    }
+    const curIdemRows = this.db
+      .prepare(
+        `SELECT lobby_id, agent_id, target_id, operation, request_id, payload_sha256, message_id, event_seq, response_json, created_at
+         FROM agent_cursor_idempotency ORDER BY created_at ASC`,
+      )
+      .all();
+    for (const row of curIdemRows) {
+      const rec: AgentCursorIdempotencyRecord = {
+        lobby_id: String(row.lobby_id),
+        agent_id: String(row.agent_id),
+        target_id: String(row.target_id),
+        operation: String(row.operation),
+        request_id: String(row.request_id),
+        payload_sha256: String(row.payload_sha256),
+        message_id: String(row.message_id),
+        event_seq: Number(row.event_seq),
+        response_json: String(row.response_json),
+        created_at: String(row.created_at),
+      };
+      this.agentCursorIdempotency.set(
+        this.agentCursorIdempotencyKey(rec.lobby_id, rec.agent_id, rec.target_id, rec.operation, rec.request_id),
+        rec,
+      );
+    }
+    const macRow = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('cursor_mac_key');
+    if (macRow && typeof macRow.json === 'string' && macRow.json.length >= 32) {
+      this.cursorMacKey = macRow.json;
+    }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, message_id, emoji, actor_id, created_at FROM thread_reactions').all()) {
+      const rec: ThreadReactionRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: String(row.message_id),
+        emoji: String(row.emoji),
+        actor_id: String(row.actor_id),
+        created_at: String(row.created_at),
+      };
+      this.threadReactions.set(this.threadReactionKey(rec.lobby_id, rec.message_id, rec.emoji, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT mention_id, lobby_id, thread_id, message_id, mentioned_principal, author_id, snippet, created_at FROM thread_mentions').all()) {
+      const rec: ThreadMentionRecord = {
+        mention_id: String(row.mention_id),
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: String(row.message_id),
+        mentioned_principal: String(row.mentioned_principal),
+        author_id: String(row.author_id),
+        snippet: String(row.snippet),
+        created_at: String(row.created_at),
+      };
+      this.threadMentions.set(rec.mention_id, rec);
+    }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, actor_id, saved_at FROM thread_saved_pins').all()) {
+      const rec: ThreadSavedPinRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        actor_id: String(row.actor_id),
+        saved_at: String(row.saved_at),
+      };
+      this.threadSavedPins.set(this.threadActorKey(rec.lobby_id, rec.thread_id, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, actor_id, mode, updated_at FROM thread_notification_prefs').all()) {
+      const rec: ThreadNotificationPrefRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        actor_id: String(row.actor_id),
+        mode: String(row.mode) as ThreadNotificationMode,
+        updated_at: String(row.updated_at),
+      };
+      this.threadNotificationPrefs.set(this.threadActorKey(rec.lobby_id, rec.thread_id, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT attachment_id, lobby_id, thread_id, message_id, file_name, mime_type, byte_length, sha256, content_base64, thumbnail_base64, thumbnail_mime_type, created_by, created_at FROM thread_attachments').all()) {
+      const rec: ThreadAttachmentRecord = {
+        attachment_id: String(row.attachment_id),
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: row.message_id ? String(row.message_id) : null,
+        file_name: String(row.file_name),
+        mime_type: String(row.mime_type),
+        byte_length: Number(row.byte_length),
+        sha256: String(row.sha256),
+        content_base64: String(row.content_base64),
+        thumbnail_base64: row.thumbnail_base64 ? String(row.thumbnail_base64) : null,
+        thumbnail_mime_type: row.thumbnail_mime_type ? String(row.thumbnail_mime_type) : null,
+        created_by: String(row.created_by),
+        created_at: String(row.created_at),
+      };
+      this.threadAttachments.set(rec.attachment_id, rec);
+    }
     const ctxRows = this.db.prepare('SELECT payload FROM project_context_items ORDER BY updated_at ASC').all();
     for (const row of ctxRows) {
       try {
@@ -639,8 +975,19 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   protected override saveSync(required = false): void {
     if (this.closed) return;
     try {
-      const data = this.serializeSnapshot();
-      // Keep messages/tasks/events compact inside the snapshot (they live in indexed tables too).
+      const data = this.serializeSnapshot() as Record<string, unknown>;
+      // Keep messages/tasks/events and Phase 57 cursor/invite/token tables authoritative in indexed SQLite tables
+      // rather than duplicating sensitive hashes or unbounded cursor streams inside kv_snapshots('state').
+      delete data.agentOwnerClaimInvites;
+      delete data.agentCursorTokens;
+      delete data.agentCursorEvents;
+      delete data.agentCursorEventNextSeq;
+      delete data.agentCursorIdempotency;
+      delete data.threadReactions;
+      delete data.threadMentions;
+      delete data.threadSavedPins;
+      delete data.threadNotificationPrefs;
+      delete data.threadAttachments;
       this.db.prepare(
         'INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)',
       ).run('state', JSON.stringify(data), new Date().toISOString());
@@ -658,6 +1005,22 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.db.prepare('DELETE FROM tasks WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM events WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM lobby_requests WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM agent_human_ownership WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM agent_owner_claim_invites WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM agent_cursor_tokens WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM agent_cursor_events WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM agent_cursor_idempotency WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_reactions WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_mentions WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_saved_pins WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_notification_prefs WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_attachments WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM kv_snapshots WHERE key = ?').run(`restore_reconciliation:${lobbyId}`);
+      this.restoreReconciliationStates.delete(lobbyId);
+      if (this.ftsAvailable) {
+        try { this.db.prepare('DELETE FROM messages_fts WHERE lobby_id = ?').run(lobbyId); } catch { /* ignore */ }
+      }
+      this.db.prepare('DELETE FROM kv_snapshots WHERE key = ?').run(`cursor_seq:${lobbyId}`);
       this.db.prepare('DELETE FROM projects WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM project_members WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM project_rooms WHERE lobby_id = ?').run(lobbyId);
@@ -1508,6 +1871,711 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     }
   }
 
+  override async upsertAgentHumanOwnership(record: AgentHumanOwnershipRecord): Promise<AgentHumanOwnershipRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(record);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(
+        `INSERT OR REPLACE INTO agent_human_ownership(
+          lobby_id, agent_id, owned_by_human_id, ownership_status, verified_at, verified_by, ownership_epoch, updated_at, payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        clone.lobby_id,
+        clone.agent_id,
+        clone.owned_by_human_id,
+        clone.ownership_status,
+        clone.verified_at,
+        clone.verified_by,
+        clone.ownership_epoch,
+        clone.updated_at,
+        JSON.stringify(clone),
+      );
+      this.agentHumanOwnerships.set(this.agentOwnershipKey(clone.lobby_id, clone.agent_id), clone);
+      this.syncAgentOwnershipProjection(clone);
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async createAgentOwnerClaimInvite(invite: AgentOwnerClaimInviteRecord): Promise<AgentOwnerClaimInviteRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(invite);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(
+        `INSERT INTO agent_owner_claim_invites(
+          invite_id, lobby_id, agent_id, intended_human_id, invite_token_sha256, created_by, created_at, expires_at, consumed_at, consumed_by, revoked_at, revoked_by, payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        clone.invite_id,
+        clone.lobby_id,
+        clone.agent_id,
+        clone.intended_human_id,
+        clone.invite_token_sha256,
+        clone.created_by,
+        clone.created_at,
+        clone.expires_at,
+        clone.consumed_at,
+        clone.consumed_by,
+        clone.revoked_at,
+        clone.revoked_by,
+        JSON.stringify(clone),
+      );
+      this.agentOwnerClaimInvites.set(clone.invite_id, clone);
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async revokeAgentOwnerClaimInvite(
+    lobbyId: string,
+    inviteId: string,
+    revokedBy: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<AgentOwnerClaimInviteRecord | undefined> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload FROM agent_owner_claim_invites WHERE invite_id = ? AND lobby_id = ?')
+        .get(inviteId, lobbyId);
+      if (!row) {
+        this.db.exec('COMMIT');
+        return undefined;
+      }
+      const inv = JSON.parse(String(row.payload)) as AgentOwnerClaimInviteRecord;
+      if (inv.consumed_at) {
+        throw new ProjectStoreError('CLAIM_ALREADY_CONSUMED', 'Cannot revoke a claim invitation that has already been consumed.', 409);
+      }
+      const updated: AgentOwnerClaimInviteRecord = {
+        ...inv,
+        revoked_at: inv.revoked_at ?? nowIso,
+        revoked_by: inv.revoked_by ?? revokedBy,
+      };
+      this.db
+        .prepare('UPDATE agent_owner_claim_invites SET revoked_at = ?, revoked_by = ?, payload = ? WHERE invite_id = ?')
+        .run(updated.revoked_at, updated.revoked_by, JSON.stringify(updated), inviteId);
+      this.agentOwnerClaimInvites.set(inviteId, updated);
+      this.db.exec('COMMIT');
+      return structuredClone(updated);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async consumeAgentOwnerClaimInviteAtomic(input: {
+    lobbyId: string;
+    inviteTokenSha256: string;
+    claimantHumanId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    invite: AgentOwnerClaimInviteRecord;
+    revokedTokenIds: string[];
+  }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload FROM agent_owner_claim_invites WHERE invite_token_sha256 = ?')
+        .get(input.inviteTokenSha256);
+      if (!row) {
+        throw new ProjectStoreError('CLAIM_NOT_FOUND', 'Owner-claim invitation not found.', 404);
+      }
+      const found = JSON.parse(String(row.payload)) as AgentOwnerClaimInviteRecord;
+      if (found.lobby_id !== input.lobbyId) {
+        throw new ProjectStoreError('CLAIM_NOT_FOUND', 'Owner-claim invitation not found.', 404);
+      }
+      if (found.revoked_at) {
+        throw new ProjectStoreError('CLAIM_REVOKED', 'Owner-claim invitation has been revoked.', 409);
+      }
+      if (found.consumed_at) {
+        throw new ProjectStoreError('CLAIM_ALREADY_CONSUMED', 'Owner-claim invitation has already been consumed.', 409);
+      }
+      if (Date.parse(found.expires_at) <= Date.parse(input.nowIso)) {
+        throw new ProjectStoreError('CLAIM_EXPIRED', 'Owner-claim invitation has expired.', 410);
+      }
+      if (found.intended_human_id !== input.claimantHumanId) {
+        throw new ProjectStoreError(
+          'CLAIM_INTENDED_HUMAN_MISMATCH',
+          'This owner-claim invitation is bound to a different human principal.',
+          403,
+        );
+      }
+      const consumed: AgentOwnerClaimInviteRecord = {
+        ...found,
+        consumed_at: input.nowIso,
+        consumed_by: input.claimantHumanId,
+      };
+      this.db
+        .prepare('UPDATE agent_owner_claim_invites SET consumed_at = ?, consumed_by = ?, payload = ? WHERE invite_id = ?')
+        .run(consumed.consumed_at, consumed.consumed_by, JSON.stringify(consumed), consumed.invite_id);
+      this.agentOwnerClaimInvites.set(consumed.invite_id, consumed);
+
+      const otherInvites = this.db
+        .prepare(
+          'SELECT invite_id, payload FROM agent_owner_claim_invites WHERE lobby_id = ? AND agent_id = ? AND invite_id != ? AND consumed_at IS NULL AND revoked_at IS NULL',
+        )
+        .all(input.lobbyId, consumed.agent_id, consumed.invite_id);
+      for (const orow of otherInvites) {
+        const other = JSON.parse(String(orow.payload)) as AgentOwnerClaimInviteRecord;
+        const rev: AgentOwnerClaimInviteRecord = { ...other, revoked_at: input.nowIso, revoked_by: input.claimantHumanId };
+        this.db
+          .prepare('UPDATE agent_owner_claim_invites SET revoked_at = ?, revoked_by = ?, payload = ? WHERE invite_id = ?')
+          .run(rev.revoked_at, rev.revoked_by, JSON.stringify(rev), rev.invite_id);
+        this.agentOwnerClaimInvites.set(rev.invite_id, rev);
+      }
+
+      const prevRow = this.db
+        .prepare('SELECT ownership_epoch FROM agent_human_ownership WHERE lobby_id = ? AND agent_id = ?')
+        .get(input.lobbyId, consumed.agent_id);
+      const nextEpoch = (prevRow ? Number(prevRow.ownership_epoch) : 0) + 1;
+      const ownership: AgentHumanOwnershipRecord = {
+        lobby_id: input.lobbyId,
+        agent_id: consumed.agent_id,
+        owned_by_human_id: input.claimantHumanId,
+        ownership_status: 'verified',
+        verified_at: input.nowIso,
+        verified_by: input.claimantHumanId,
+        ownership_epoch: nextEpoch,
+        updated_at: input.nowIso,
+      };
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO agent_human_ownership(
+            lobby_id, agent_id, owned_by_human_id, ownership_status, verified_at, verified_by, ownership_epoch, updated_at, payload
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          ownership.lobby_id,
+          ownership.agent_id,
+          ownership.owned_by_human_id,
+          ownership.ownership_status,
+          ownership.verified_at,
+          ownership.verified_by,
+          ownership.ownership_epoch,
+          ownership.updated_at,
+          JSON.stringify(ownership),
+        );
+      this.agentHumanOwnerships.set(this.agentOwnershipKey(input.lobbyId, consumed.agent_id), ownership);
+      this.syncAgentOwnershipProjection(ownership);
+
+      const tokRows = this.db
+        .prepare('SELECT token_id, payload FROM agent_cursor_tokens WHERE lobby_id = ? AND agent_id = ? AND revoked_at IS NULL')
+        .all(input.lobbyId, consumed.agent_id);
+      const revokedTokenIds: string[] = [];
+      for (const trow of tokRows) {
+        const tok = JSON.parse(String(trow.payload)) as AgentCursorTokenRecord;
+        const revTok: AgentCursorTokenRecord = {
+          ...tok,
+          revoked_at: input.nowIso,
+          revoked_by: input.claimantHumanId,
+          revoked_reason: 'ownership_claimed',
+        };
+        this.db
+          .prepare('UPDATE agent_cursor_tokens SET revoked_at = ?, revoked_by = ?, revoked_reason = ?, payload = ? WHERE token_id = ?')
+          .run(revTok.revoked_at, revTok.revoked_by, revTok.revoked_reason, JSON.stringify(revTok), revTok.token_id);
+        this.agentCursorTokens.set(revTok.token_id, revTok);
+        revokedTokenIds.push(revTok.token_id);
+      }
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return {
+        ownership: structuredClone(ownership),
+        invite: structuredClone(consumed),
+        revokedTokenIds,
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async transferOrRemoveAgentOwnerAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    mode: 'transfer' | 'remove';
+    newOwnerHumanId?: string | null;
+    actorId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    revokedTokenIds: string[];
+  }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    if (input.mode === 'transfer' && (!input.newOwnerHumanId || !input.newOwnerHumanId.trim())) {
+      throw new ProjectStoreError('NEW_OWNER_REQUIRED', 'new_owner_human_id is required when transferring ownership.', 400);
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prevRow = this.db
+        .prepare('SELECT ownership_epoch FROM agent_human_ownership WHERE lobby_id = ? AND agent_id = ?')
+        .get(input.lobbyId, input.agentId);
+      const nextEpoch = (prevRow ? Number(prevRow.ownership_epoch) : 0) + 1;
+      const ownership: AgentHumanOwnershipRecord =
+        input.mode === 'transfer'
+          ? {
+              lobby_id: input.lobbyId,
+              agent_id: input.agentId,
+              owned_by_human_id: input.newOwnerHumanId!.trim(),
+              ownership_status: 'verified',
+              verified_at: input.nowIso,
+              verified_by: input.actorId,
+              ownership_epoch: nextEpoch,
+              updated_at: input.nowIso,
+            }
+          : {
+              lobby_id: input.lobbyId,
+              agent_id: input.agentId,
+              owned_by_human_id: null,
+              ownership_status: 'unclaimed',
+              verified_at: null,
+              verified_by: null,
+              ownership_epoch: nextEpoch,
+              updated_at: input.nowIso,
+            };
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO agent_human_ownership(
+            lobby_id, agent_id, owned_by_human_id, ownership_status, verified_at, verified_by, ownership_epoch, updated_at, payload
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          ownership.lobby_id,
+          ownership.agent_id,
+          ownership.owned_by_human_id,
+          ownership.ownership_status,
+          ownership.verified_at,
+          ownership.verified_by,
+          ownership.ownership_epoch,
+          ownership.updated_at,
+          JSON.stringify(ownership),
+        );
+      this.agentHumanOwnerships.set(this.agentOwnershipKey(input.lobbyId, input.agentId), ownership);
+      this.syncAgentOwnershipProjection(ownership);
+
+      const reason = input.mode === 'transfer' ? 'owner_transferred' : 'owner_removed';
+      const tokRows = this.db
+        .prepare('SELECT token_id, payload FROM agent_cursor_tokens WHERE lobby_id = ? AND agent_id = ? AND revoked_at IS NULL')
+        .all(input.lobbyId, input.agentId);
+      const revokedTokenIds: string[] = [];
+      for (const trow of tokRows) {
+        const tok = JSON.parse(String(trow.payload)) as AgentCursorTokenRecord;
+        const revTok: AgentCursorTokenRecord = {
+          ...tok,
+          revoked_at: input.nowIso,
+          revoked_by: input.actorId,
+          revoked_reason: reason,
+        };
+        this.db
+          .prepare('UPDATE agent_cursor_tokens SET revoked_at = ?, revoked_by = ?, revoked_reason = ?, payload = ? WHERE token_id = ?')
+          .run(revTok.revoked_at, revTok.revoked_by, revTok.revoked_reason, JSON.stringify(revTok), revTok.token_id);
+        this.agentCursorTokens.set(revTok.token_id, revTok);
+        revokedTokenIds.push(revTok.token_id);
+      }
+
+      const openInvites = this.db
+        .prepare('SELECT invite_id, payload FROM agent_owner_claim_invites WHERE lobby_id = ? AND agent_id = ? AND consumed_at IS NULL AND revoked_at IS NULL')
+        .all(input.lobbyId, input.agentId);
+      for (const orow of openInvites) {
+        const inv = JSON.parse(String(orow.payload)) as AgentOwnerClaimInviteRecord;
+        const rev: AgentOwnerClaimInviteRecord = { ...inv, revoked_at: input.nowIso, revoked_by: input.actorId };
+        this.db
+          .prepare('UPDATE agent_owner_claim_invites SET revoked_at = ?, revoked_by = ?, payload = ? WHERE invite_id = ?')
+          .run(rev.revoked_at, rev.revoked_by, JSON.stringify(rev), rev.invite_id);
+        this.agentOwnerClaimInvites.set(rev.invite_id, rev);
+      }
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return { ownership: structuredClone(ownership), revokedTokenIds };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async createAgentCursorToken(token: AgentCursorTokenRecord): Promise<AgentCursorTokenRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(token);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO agent_cursor_tokens(
+            token_id, lobby_id, agent_id, owned_by_human_id, ownership_epoch, token_sha256, created_by, created_at, expires_at, revoked_at, revoked_by, revoked_reason, payload
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          clone.token_id,
+          clone.lobby_id,
+          clone.agent_id,
+          clone.owned_by_human_id,
+          clone.ownership_epoch,
+          clone.token_sha256,
+          clone.created_by,
+          clone.created_at,
+          clone.expires_at,
+          clone.revoked_at,
+          clone.revoked_by,
+          clone.revoked_reason,
+          JSON.stringify(clone),
+        );
+      this.agentCursorTokens.set(clone.token_id, clone);
+      this.db.exec('COMMIT');
+      return structuredClone(clone);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async revokeAgentCursorToken(
+    lobbyId: string,
+    tokenId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<AgentCursorTokenRecord | undefined> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT payload FROM agent_cursor_tokens WHERE token_id = ? AND lobby_id = ?')
+        .get(tokenId, lobbyId);
+      if (!row) {
+        this.db.exec('COMMIT');
+        return undefined;
+      }
+      const tok = JSON.parse(String(row.payload)) as AgentCursorTokenRecord;
+      const updated: AgentCursorTokenRecord = {
+        ...tok,
+        revoked_at: tok.revoked_at ?? nowIso,
+        revoked_by: tok.revoked_by ?? revokedBy,
+        revoked_reason: tok.revoked_reason ?? reason,
+      };
+      this.db
+        .prepare('UPDATE agent_cursor_tokens SET revoked_at = ?, revoked_by = ?, revoked_reason = ?, payload = ? WHERE token_id = ?')
+        .run(updated.revoked_at, updated.revoked_by, updated.revoked_reason, JSON.stringify(updated), tokenId);
+      this.agentCursorTokens.set(tokenId, updated);
+      this.db.exec('COMMIT');
+      return structuredClone(updated);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async revokeAgentCursorTokensForOwner(
+    lobbyId: string,
+    ownerHumanId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<string[]> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = this.db
+        .prepare('SELECT token_id, payload FROM agent_cursor_tokens WHERE lobby_id = ? AND owned_by_human_id = ? AND revoked_at IS NULL')
+        .all(lobbyId, ownerHumanId);
+      const revoked: string[] = [];
+      for (const row of rows) {
+        const tok = JSON.parse(String(row.payload)) as AgentCursorTokenRecord;
+        const updated: AgentCursorTokenRecord = {
+          ...tok,
+          revoked_at: nowIso,
+          revoked_by: revokedBy,
+          revoked_reason: reason,
+        };
+        this.db
+          .prepare('UPDATE agent_cursor_tokens SET revoked_at = ?, revoked_by = ?, revoked_reason = ?, payload = ? WHERE token_id = ?')
+          .run(updated.revoked_at, updated.revoked_by, updated.revoked_reason, JSON.stringify(updated), updated.token_id);
+        this.agentCursorTokens.set(updated.token_id, updated);
+        revoked.push(updated.token_id);
+      }
+      this.db.exec('COMMIT');
+      return revoked;
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  private insertCursorEventInTx(
+    event: Omit<AgentCursorEventRecord, 'event_seq'>,
+    maxEventsPerLobby = 2000,
+  ): AgentCursorEventRecord {
+    const maxEvents = Math.max(10, Math.min(50_000, Math.floor(maxEventsPerLobby)));
+    const kvKey = `cursor_seq:${event.lobby_id}`;
+    const kvRow = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get(kvKey);
+    const maxEvRow = this.db.prepare('SELECT MAX(event_seq) AS m FROM agent_cursor_events WHERE lobby_id = ?').get(event.lobby_id);
+    const fromKv = kvRow ? Number.parseInt(String(kvRow.json), 10) : 0;
+    const fromTable = maxEvRow && maxEvRow.m !== null && maxEvRow.m !== undefined ? Number(maxEvRow.m) : 0;
+    const fromMem = this.agentCursorEventNextSeq.get(event.lobby_id) ?? 0;
+    const nextSeq = Math.max(Number.isFinite(fromKv) ? fromKv : 0, fromTable, fromMem) + 1;
+    const full: AgentCursorEventRecord = { ...structuredClone(event), event_seq: nextSeq };
+    this.db
+      .prepare(
+        `INSERT INTO agent_cursor_events(lobby_id, event_seq, room_id, thread_id, event_type, resource_id, actor_id, created_at, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        full.lobby_id,
+        full.event_seq,
+        full.room_id,
+        full.thread_id,
+        full.event_type,
+        full.resource_id,
+        full.actor_id,
+        full.created_at,
+        JSON.stringify(full.payload),
+      );
+    this.db
+      .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+      .run(kvKey, String(nextSeq), full.created_at);
+    const cutoff = nextSeq - maxEvents;
+    if (cutoff > 0) {
+      this.db.prepare('DELETE FROM agent_cursor_events WHERE lobby_id = ? AND event_seq <= ?').run(full.lobby_id, cutoff);
+    }
+    this.agentCursorEventNextSeq.set(full.lobby_id, nextSeq);
+    const list = this.agentCursorEvents.get(full.lobby_id) ?? [];
+    list.push(full);
+    if (cutoff > 0) {
+      const filtered = list.filter((e) => e.event_seq > cutoff);
+      this.agentCursorEvents.set(full.lobby_id, filtered);
+    } else {
+      this.agentCursorEvents.set(full.lobby_id, list);
+    }
+    return full;
+  }
+
+  override async appendAgentCursorEvent(
+    event: Omit<AgentCursorEventRecord, 'event_seq'>,
+    opts: { maxEventsPerLobby?: number } = {},
+  ): Promise<AgentCursorEventRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const full = this.insertCursorEventInTx(event, opts.maxEventsPerLobby ?? 2000);
+      this.db.exec('COMMIT');
+      return structuredClone(full);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override async listAgentCursorEventsAfter(
+    lobbyId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<AgentCursorEventRecord[]> {
+    if (this.closed) return [];
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT lobby_id, event_seq, room_id, thread_id, event_type, resource_id, actor_id, created_at, payload
+         FROM agent_cursor_events WHERE lobby_id = ? AND event_seq > ? ORDER BY event_seq ASC LIMIT ?`,
+      )
+      .all(lobbyId, afterSeq, bounded);
+    return rows.map((row) => ({
+      lobby_id: String(row.lobby_id),
+      event_seq: Number(row.event_seq),
+      room_id: String(row.room_id),
+      thread_id: String(row.thread_id),
+      event_type: String(row.event_type) as AgentCursorEventRecord['event_type'],
+      resource_id: String(row.resource_id),
+      actor_id: String(row.actor_id),
+      created_at: String(row.created_at),
+      payload: JSON.parse(String(row.payload)) as Record<string, unknown>,
+    }));
+  }
+
+  override async getAgentCursorEventBounds(
+    lobbyId: string,
+  ): Promise<{ minAvailableSeq: number; latestSeq: number; count: number }> {
+    if (this.closed) return { minAvailableSeq: 1, latestSeq: 0, count: 0 };
+    const row = this.db
+      .prepare('SELECT MIN(event_seq) AS min_seq, MAX(event_seq) AS max_seq, COUNT(*) AS cnt FROM agent_cursor_events WHERE lobby_id = ?')
+      .get(lobbyId);
+    const kvRow = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get(`cursor_seq:${lobbyId}`);
+    const fromKv = kvRow ? Number.parseInt(String(kvRow.json), 10) : 0;
+    const maxFromTable = row && row.max_seq !== null && row.max_seq !== undefined ? Number(row.max_seq) : 0;
+    const latestSeq = Math.max(Number.isFinite(fromKv) ? fromKv : 0, maxFromTable, this.agentCursorEventNextSeq.get(lobbyId) ?? 0);
+    const count = Number(row?.cnt ?? 0);
+    const minAvailableSeq = count > 0 && row?.min_seq !== null && row?.min_seq !== undefined ? Number(row.min_seq) : latestSeq + 1;
+    return { minAvailableSeq, latestSeq, count };
+  }
+
+  override async commitAgentCursorMessageAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    targetId: string;
+    operation: string;
+    requestId: string;
+    payloadSha256: string;
+    messageWithoutSeq: Omit<LobbyMessage, 'seq'>;
+    createdAt: string;
+    maxEventsPerLobby?: number;
+  }): Promise<{ message: LobbyMessage; eventSeq: number; replayed: boolean }> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const res = resolveCanonicalMessageThreadId(input.messageWithoutSeq);
+    if (res.conflict) {
+      throw new ProjectStoreError('THREAD_ROOM_MISMATCH', 'Conflicting thread_id and room_id.', 400);
+    }
+    const scope = res.canonicalId;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingRow = this.db
+        .prepare(
+          `SELECT payload_sha256, event_seq, response_json FROM agent_cursor_idempotency
+           WHERE lobby_id = ? AND agent_id = ? AND target_id = ? AND operation = ? AND request_id = ?`,
+        )
+        .get(input.lobbyId, input.agentId, input.targetId, input.operation, input.requestId);
+      if (existingRow) {
+        if (String(existingRow.payload_sha256) !== input.payloadSha256) {
+          throw new ProjectStoreError(
+            'REQUEST_ID_CONFLICT',
+            'request_id was already committed with a different payload digest.',
+            409,
+          );
+        }
+        const parsed = JSON.parse(String(existingRow.response_json)) as { message: LobbyMessage };
+        this.db.exec('COMMIT');
+        return { message: parsed.message, eventSeq: Number(existingRow.event_seq), replayed: true };
+      }
+      const b = this.lobbies.get(input.lobbyId);
+      if (!b) {
+        throw new ProjectStoreError('LOBBY_NOT_FOUND', `Unknown lobby ${input.lobbyId}.`, 404);
+      }
+      const maxMsgRow = this.db.prepare('SELECT MAX(seq) AS m FROM messages WHERE lobby_id = ?').get(input.lobbyId);
+      const maxMsgSeq = maxMsgRow && maxMsgRow.m !== null && maxMsgRow.m !== undefined ? Number(maxMsgRow.m) : 0;
+      const nextMsgSeq = Math.max(b.seq, maxMsgSeq) + 1;
+      const message: LobbyMessage = {
+        ...structuredClone(input.messageWithoutSeq),
+        seq: nextMsgSeq,
+        room_id: scope,
+        thread_id: scope,
+      };
+      this.db
+        .prepare(
+          `INSERT INTO messages(message_id, lobby_id, room_id, seq, from_agent_id, to_agent_id, content, created_at, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          message.message_id,
+          input.lobbyId,
+          scope,
+          message.seq,
+          message.from_agent_id,
+          message.to_agent_id,
+          message.content,
+          message.created_at,
+          JSON.stringify(message),
+        );
+      const ev = this.insertCursorEventInTx(
+        {
+          lobby_id: input.lobbyId,
+          room_id: scope,
+          thread_id: scope,
+          event_type: 'message',
+          resource_id: message.message_id,
+          actor_id: message.from_agent_id,
+          created_at: input.createdAt,
+          payload: { message },
+        },
+        input.maxEventsPerLobby ?? 2000,
+      );
+      const responseJson = JSON.stringify({ message });
+      this.db
+        .prepare(
+          `INSERT INTO agent_cursor_idempotency(
+            lobby_id, agent_id, target_id, operation, request_id, payload_sha256, message_id, event_seq, response_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.lobbyId,
+          input.agentId,
+          input.targetId,
+          input.operation,
+          input.requestId,
+          input.payloadSha256,
+          message.message_id,
+          ev.event_seq,
+          responseJson,
+          input.createdAt,
+        );
+      b.seq = nextMsgSeq;
+      b.lobby.message_seq = nextMsgSeq;
+      b.messages.push(message);
+      const idemRec: AgentCursorIdempotencyRecord = {
+        lobby_id: input.lobbyId,
+        agent_id: input.agentId,
+        target_id: input.targetId,
+        operation: input.operation,
+        request_id: input.requestId,
+        payload_sha256: input.payloadSha256,
+        message_id: message.message_id,
+        event_seq: ev.event_seq,
+        response_json: responseJson,
+        created_at: input.createdAt,
+      };
+      this.agentCursorIdempotency.set(
+        this.agentCursorIdempotencyKey(input.lobbyId, input.agentId, input.targetId, input.operation, input.requestId),
+        idemRec,
+      );
+      this.indexMessageSearchAndMentions(input.lobbyId, scope, message);
+      this.saveSync(true);
+      this.db.exec('COMMIT');
+      return { message: structuredClone(message), eventSeq: ev.event_seq, replayed: false };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  override getOrCreateCursorMacKey(): string {
+    if (this.cursorMacKey) return this.cursorMacKey;
+    if (!this.closed) {
+      const row = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('cursor_mac_key');
+      if (row && typeof row.json === 'string' && row.json.length >= 32) {
+        this.cursorMacKey = row.json;
+        return this.cursorMacKey;
+      }
+      const fresh = randomBytes(32).toString('hex');
+      this.db
+        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+        .run('cursor_mac_key', fresh, new Date().toISOString());
+      this.cursorMacKey = fresh;
+      return fresh;
+    }
+    return super.getOrCreateCursorMacKey();
+  }
+
+  override rotateCursorMacKey(): string {
+    const fresh = randomBytes(32).toString('hex');
+    this.cursorMacKey = fresh;
+    if (!this.closed) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+        .run('cursor_mac_key', fresh, new Date().toISOString());
+    }
+    return fresh;
+  }
+
+  protected override recordAppendedMessageCursorEvent(_lobbyId: string, _normalized: LobbyMessage): void {
+    // Handled durably inside SqliteLobbyStore.appendMessage via insertCursorEventInTx.
+  }
+
   override async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
     const res = resolveCanonicalMessageThreadId(message);
     if (res.conflict) {
@@ -1533,6 +2601,275 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       normalized.created_at,
       JSON.stringify(normalized),
     );
+    // Emit a bounded durable cursor event so long-polling agents observe regular room/thread messages immediately.
+    try {
+      this.insertCursorEventInTx({
+        lobby_id: lobbyId,
+        room_id: scope,
+        thread_id: scope,
+        event_type: 'message',
+        resource_id: normalized.message_id,
+        actor_id: normalized.from_agent_id,
+        created_at: normalized.created_at,
+        payload: { message: normalized },
+      });
+    } catch {
+      // keep regular message append resilient if cursor event insert hits transient state
+    }
+    this.indexMessageSearchAndMentions(lobbyId, scope, normalized);
+  }
+
+  private indexMessageSearchAndMentions(lobbyId: string, scope: string, normalized: LobbyMessage): void {
+    if (this.closed) return;
+    if (this.ftsAvailable) {
+      try {
+        this.db.prepare('DELETE FROM messages_fts WHERE lobby_id = ? AND message_id = ?').run(lobbyId, normalized.message_id);
+        this.db
+          .prepare('INSERT INTO messages_fts(lobby_id, room_id, message_id, content) VALUES (?, ?, ?, ?)')
+          .run(lobbyId, scope, normalized.message_id, normalized.content);
+      } catch {
+        // fallback search stays available
+      }
+    }
+    const tokens = extractMentionTokens(normalized.content);
+    if (tokens.length > 0) {
+      const snippet = String(normalized.content ?? '').slice(0, 200);
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO thread_mentions(mention_id, lobby_id, thread_id, message_id, mentioned_principal, author_id, snippet, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const tok of tokens) {
+        const mentionId = `mnt_${createHash('sha256').update(`${lobbyId}|${normalized.message_id}|${tok}`).digest('hex').slice(0, 20)}`;
+        const rec: ThreadMentionRecord = {
+          mention_id: mentionId,
+          lobby_id: lobbyId,
+          thread_id: scope,
+          message_id: normalized.message_id,
+          mentioned_principal: tok,
+          author_id: normalized.from_agent_id,
+          snippet,
+          created_at: normalized.created_at,
+        };
+        try {
+          stmt.run(
+            rec.mention_id,
+            rec.lobby_id,
+            rec.thread_id,
+            rec.message_id,
+            rec.mentioned_principal,
+            rec.author_id,
+            rec.snippet,
+            rec.created_at,
+          );
+          this.threadMentions.set(rec.mention_id, rec);
+        } catch {
+          // ignore duplicate mention error
+        }
+      }
+    }
+  }
+
+  protected override recordExtractedMentionsInMemory(_lobbyId: string, _normalized: LobbyMessage): ThreadMentionRecord[] {
+    return [];
+  }
+
+  override async toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const key = this.threadReactionKey(input.lobbyId, input.messageId, input.emoji, input.actorId);
+    if (input.action === 'remove') {
+      this.db
+        .prepare('DELETE FROM thread_reactions WHERE lobby_id = ? AND message_id = ? AND emoji = ? AND actor_id = ?')
+        .run(input.lobbyId, input.messageId, input.emoji, input.actorId);
+      this.threadReactions.delete(key);
+    } else {
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const rec: ThreadReactionRecord = {
+        lobby_id: input.lobbyId,
+        thread_id: input.threadId,
+        message_id: input.messageId,
+        emoji: input.emoji,
+        actor_id: input.actorId,
+        created_at: createdAt,
+      };
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO thread_reactions(lobby_id, thread_id, message_id, emoji, actor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(rec.lobby_id, rec.thread_id, rec.message_id, rec.emoji, rec.actor_id, rec.created_at);
+      this.threadReactions.set(key, rec);
+    }
+    return this.listThreadReactions(input.lobbyId, input.threadId);
+  }
+
+  override async setThreadSaved(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    saved: boolean,
+    nowIso = new Date().toISOString(),
+  ): Promise<boolean> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const key = this.threadActorKey(lobbyId, threadId, actorId);
+    if (saved) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO thread_saved_pins(lobby_id, thread_id, actor_id, saved_at) VALUES (?, ?, ?, ?)')
+        .run(lobbyId, threadId, actorId, nowIso);
+      this.threadSavedPins.set(key, { lobby_id: lobbyId, thread_id: threadId, actor_id: actorId, saved_at: nowIso });
+    } else {
+      this.db
+        .prepare('DELETE FROM thread_saved_pins WHERE lobby_id = ? AND thread_id = ? AND actor_id = ?')
+        .run(lobbyId, threadId, actorId);
+      this.threadSavedPins.delete(key);
+    }
+    return saved;
+  }
+
+  override async setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso = new Date().toISOString(),
+  ): Promise<ThreadNotificationPrefRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const rec: ThreadNotificationPrefRecord = {
+      lobby_id: lobbyId,
+      thread_id: threadId,
+      actor_id: actorId,
+      mode,
+      updated_at: nowIso,
+    };
+    this.db
+      .prepare('INSERT OR REPLACE INTO thread_notification_prefs(lobby_id, thread_id, actor_id, mode, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(rec.lobby_id, rec.thread_id, rec.actor_id, rec.mode, rec.updated_at);
+    this.threadNotificationPrefs.set(this.threadActorKey(lobbyId, threadId, actorId), rec);
+    return structuredClone(rec);
+  }
+
+  override async searchLobbyMessages(lobbyId: string, query: string, limit = 100): Promise<LobbyMessage[]> {
+    if (this.closed) return [];
+    const cleaned = String(query ?? '').trim();
+    if (!cleaned) return [];
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    if (this.ftsAvailable) {
+      const ftsTokens = cleaned
+        .split(/\s+/)
+        .map((t) => t.replace(/"/g, '').trim())
+        .filter(Boolean);
+      if (ftsTokens.length > 0) {
+        const matchExpr = ftsTokens.map((t) => `"${t}"`).join(' AND ');
+        try {
+          const rows = this.db
+            .prepare(
+              `SELECT m.payload AS payload
+               FROM messages_fts f
+               JOIN messages m ON m.lobby_id = f.lobby_id AND m.message_id = f.message_id
+               WHERE f.lobby_id = ? AND messages_fts MATCH ? AND m.room_id NOT LIKE ?
+               ORDER BY m.seq DESC
+               LIMIT ?`,
+            )
+            .all(lobbyId, matchExpr, `${CONFLICT_ROOM_PREFIX}%`, bounded);
+          if (rows.length > 0) {
+            return rows.map((r) => JSON.parse(String(r.payload)) as LobbyMessage);
+          }
+        } catch {
+          // fall through to case-insensitive substring fallback
+        }
+      }
+    }
+    return super.searchLobbyMessages(lobbyId, cleaned, bounded);
+  }
+
+  override async upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(attachment);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO thread_attachments(
+          attachment_id, lobby_id, thread_id, message_id, file_name, mime_type, byte_length, sha256,
+          content_base64, thumbnail_base64, thumbnail_mime_type, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        clone.attachment_id,
+        clone.lobby_id,
+        clone.thread_id,
+        clone.message_id,
+        clone.file_name,
+        clone.mime_type,
+        clone.byte_length,
+        clone.sha256,
+        clone.content_base64,
+        clone.thumbnail_base64,
+        clone.thumbnail_mime_type,
+        clone.created_by,
+        clone.created_at,
+      );
+    this.threadAttachments.set(clone.attachment_id, clone);
+    return structuredClone(clone);
+  }
+
+  override rebuildMessageSearchIndex(): number {
+    if (this.closed) return 0;
+    const rows = this.db
+      .prepare('SELECT message_id, lobby_id, room_id, content FROM messages WHERE room_id NOT LIKE ?')
+      .all(`${CONFLICT_ROOM_PREFIX}%`);
+    if (this.ftsAvailable) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec('DELETE FROM messages_fts');
+        const ins = this.db.prepare(
+          'INSERT INTO messages_fts(lobby_id, room_id, message_id, content) VALUES (?, ?, ?, ?)',
+        );
+        for (const r of rows) {
+          ins.run(String(r.lobby_id), String(r.room_id), String(r.message_id), String(r.content ?? ''));
+        }
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
+      }
+    }
+    return rows.length;
+  }
+
+  override getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null {
+    if (!this.closed) {
+      const row = this.db
+        .prepare('SELECT json FROM kv_snapshots WHERE key = ?')
+        .get(`restore_reconciliation:${lobbyId}`);
+      if (row && typeof row.json === 'string') {
+        try {
+          const parsed = JSON.parse(row.json);
+          this.restoreReconciliationStates.set(lobbyId, parsed);
+          return structuredClone(parsed);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return super.getRestoreReconciliationState(lobbyId);
+  }
+
+  override setRestoreReconciliationState(
+    lobbyId: string,
+    state: import('./bucket-snapshot.js').RestoreReconciliationState,
+  ): void {
+    const clone = structuredClone(state);
+    if (this.closed) throw new Error('Cannot reconcile a closed lobby store.');
+    this.db
+      .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+      .run(`restore_reconciliation:${lobbyId}`, JSON.stringify(clone), new Date().toISOString());
+    this.restoreReconciliationStates.set(lobbyId, clone);
   }
 
   override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {

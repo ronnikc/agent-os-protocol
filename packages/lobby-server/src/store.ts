@@ -8,7 +8,8 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord, type CheckObservationRecord } from '@agent-os-protocol/protocol-core';
+import { DEFAULT_ROOM_ID, extractMentionTokens, normalizeLobbyThread, type AgentCursorEventRecord, type AgentCursorIdempotencyRecord, type AgentCursorTokenRecord, type AgentHumanOwnershipRecord, type AgentOwnerClaimInviteRecord, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord, type CheckObservationRecord, type ThreadAttachmentRecord, type ThreadMentionRecord, type ThreadNotificationMode, type ThreadNotificationPrefRecord, type ThreadReactionRecord, type ThreadSavedPinRecord } from '@agent-os-protocol/protocol-core';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -126,6 +127,8 @@ export interface HostedClarificationReply {
 }
 
 export interface LobbyStore {
+  /** The database-wide session epoch advances on cold restore. */
+  readonly sessionEpoch?: number;
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
   mutateMarketplaceState<T>(lobbyId: string, update: (state: MarketplaceState) => T): T;
@@ -331,6 +334,114 @@ export interface LobbyStore {
     clientRequestId: string,
   ): Promise<HostedClarificationReply | undefined>;
   listProjectClarificationReplies(lobbyId: string, projectId?: string): Promise<HostedClarificationReply[]>;
+  // Phase 57 / Sprint 57.0.1 — Human-Owner Accountability, Single-Use Claim Links & /agents Cursor API
+  upsertAgentHumanOwnership(record: AgentHumanOwnershipRecord): Promise<AgentHumanOwnershipRecord>;
+  getAgentHumanOwnership(lobbyId: string, agentId: string): Promise<AgentHumanOwnershipRecord | undefined>;
+  listAgentHumanOwnerships(lobbyId: string): Promise<AgentHumanOwnershipRecord[]>;
+  migrateLegacyAgentOwnerships(lobbyId: string, nowIso?: string): Promise<AgentHumanOwnershipRecord[]>;
+  createAgentOwnerClaimInvite(invite: AgentOwnerClaimInviteRecord): Promise<AgentOwnerClaimInviteRecord>;
+  getAgentOwnerClaimInvite(lobbyId: string, inviteId: string): Promise<AgentOwnerClaimInviteRecord | undefined>;
+  getAgentOwnerClaimInviteByTokenHash(tokenSha256: string): Promise<AgentOwnerClaimInviteRecord | undefined>;
+  listAgentOwnerClaimInvites(lobbyId: string, agentId?: string): Promise<AgentOwnerClaimInviteRecord[]>;
+  revokeAgentOwnerClaimInvite(
+    lobbyId: string,
+    inviteId: string,
+    revokedBy: string,
+    nowIso?: string,
+  ): Promise<AgentOwnerClaimInviteRecord | undefined>;
+  consumeAgentOwnerClaimInviteAtomic(input: {
+    lobbyId: string;
+    inviteTokenSha256: string;
+    claimantHumanId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    invite: AgentOwnerClaimInviteRecord;
+    revokedTokenIds: string[];
+  }>;
+  transferOrRemoveAgentOwnerAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    mode: 'transfer' | 'remove';
+    newOwnerHumanId?: string | null;
+    actorId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    revokedTokenIds: string[];
+  }>;
+  createAgentCursorToken(token: AgentCursorTokenRecord): Promise<AgentCursorTokenRecord>;
+  getAgentCursorToken(lobbyId: string, tokenId: string): Promise<AgentCursorTokenRecord | undefined>;
+  getAgentCursorTokenByHash(tokenSha256: string): Promise<AgentCursorTokenRecord | undefined>;
+  listAgentCursorTokens(lobbyId: string, agentId?: string): Promise<AgentCursorTokenRecord[]>;
+  revokeAgentCursorToken(
+    lobbyId: string,
+    tokenId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso?: string,
+  ): Promise<AgentCursorTokenRecord | undefined>;
+  revokeAgentCursorTokensForOwner(
+    lobbyId: string,
+    ownerHumanId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso?: string,
+  ): Promise<string[]>;
+  appendAgentCursorEvent(
+    event: Omit<AgentCursorEventRecord, 'event_seq'>,
+    opts?: { maxEventsPerLobby?: number },
+  ): Promise<AgentCursorEventRecord>;
+  listAgentCursorEventsAfter(
+    lobbyId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<AgentCursorEventRecord[]>;
+  getAgentCursorEventBounds(lobbyId: string): Promise<{ minAvailableSeq: number; latestSeq: number; count: number }>;
+  commitAgentCursorMessageAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    targetId: string;
+    operation: string;
+    requestId: string;
+    payloadSha256: string;
+    messageWithoutSeq: Omit<LobbyMessage, 'seq'>;
+    createdAt: string;
+    maxEventsPerLobby?: number;
+  }): Promise<{ message: LobbyMessage; eventSeq: number; replayed: boolean }>;
+  getOrCreateCursorMacKey(): string;
+  rotateCursorMacKey(): string;
+
+  // Phase 57 (`V9-09`, `V9-11`): Async collaboration & scoped rich artifact attachments
+  toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]>;
+  listThreadReactions(lobbyId: string, threadId: string): Promise<ThreadReactionRecord[]>;
+  listMentionsForLobby(lobbyId: string, limit?: number): Promise<ThreadMentionRecord[]>;
+  setThreadSaved(lobbyId: string, threadId: string, actorId: string, saved: boolean, nowIso?: string): Promise<boolean>;
+  listSavedThreadsForActor(lobbyId: string, actorId: string): Promise<ThreadSavedPinRecord[]>;
+  setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso?: string,
+  ): Promise<ThreadNotificationPrefRecord>;
+  getThreadNotificationPref(lobbyId: string, threadId: string, actorId: string): Promise<ThreadNotificationPrefRecord | undefined>;
+  listThreadNotificationPrefsForActor(lobbyId: string, actorId: string): Promise<ThreadNotificationPrefRecord[]>;
+  searchLobbyMessages(lobbyId: string, query: string, limit?: number): Promise<LobbyMessage[]>;
+  upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord>;
+  getThreadAttachment(lobbyId: string, threadId: string, attachmentId: string): Promise<ThreadAttachmentRecord | undefined>;
+  listThreadAttachments(lobbyId: string, threadId: string): Promise<ThreadAttachmentRecord[]>;
+  rebuildMessageSearchIndex(): number;
+  getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null;
+  setRestoreReconciliationState(lobbyId: string, state: import('./bucket-snapshot.js').RestoreReconciliationState): void;
 }
 
 interface LobbyBucket {
@@ -407,6 +518,19 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected eventObservations = new Map<string, { lobbyId: string; observation: CheckObservationRecord }>(); // `${lobbyId}::${observationId}` -> entry
   protected processFlowSeenMarkers = new Map<string, HostedProcessFlowSeenMarker>(); // JSON([lobby_id, project_id, operator_id, node_id]) -> marker
   protected projectClarificationReplies = new Map<string, HostedClarificationReply>(); // JSON([lobby_id, project_id, request_id, client_request_id]) -> reply
+  protected agentHumanOwnerships = new Map<string, AgentHumanOwnershipRecord>(); // JSON([lobby_id, agent_id]) -> record
+  protected agentOwnerClaimInvites = new Map<string, AgentOwnerClaimInviteRecord>(); // invite_id -> record
+  protected agentCursorTokens = new Map<string, AgentCursorTokenRecord>(); // token_id -> record
+  protected agentCursorEvents = new Map<string, AgentCursorEventRecord[]>(); // lobby_id -> ordered events
+  protected agentCursorEventNextSeq = new Map<string, number>(); // lobby_id -> latest seq
+  protected agentCursorIdempotency = new Map<string, AgentCursorIdempotencyRecord>(); // JSON([lobby_id, agent_id, target_id, operation, request_id]) -> record
+  protected cursorMacKey: string | null = null;
+  protected threadReactions = new Map<string, ThreadReactionRecord>(); // JSON([lobby_id, message_id, emoji, actor_id]) -> record
+  protected threadMentions = new Map<string, ThreadMentionRecord>(); // mention_id -> record
+  protected threadSavedPins = new Map<string, ThreadSavedPinRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
+  protected threadNotificationPrefs = new Map<string, ThreadNotificationPrefRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
+  protected threadAttachments = new Map<string, ThreadAttachmentRecord>(); // attachment_id -> record
+  protected restoreReconciliationStates = new Map<string, import('./bucket-snapshot.js').RestoreReconciliationState>(); // lobby_id -> state
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -511,6 +635,17 @@ export class InMemoryLobbyStore implements LobbyStore {
       eventObservations: Array.from(this.eventObservations.entries()),
       processFlowSeenMarkers: Array.from(this.processFlowSeenMarkers.entries()),
       projectClarificationReplies: Array.from(this.projectClarificationReplies.entries()),
+      agentHumanOwnerships: Array.from(this.agentHumanOwnerships.entries()),
+      agentOwnerClaimInvites: Array.from(this.agentOwnerClaimInvites.entries()),
+      agentCursorTokens: Array.from(this.agentCursorTokens.entries()),
+      agentCursorEvents: Array.from(this.agentCursorEvents.entries()),
+      agentCursorEventNextSeq: Array.from(this.agentCursorEventNextSeq.entries()),
+      agentCursorIdempotency: Array.from(this.agentCursorIdempotency.entries()),
+      threadReactions: Array.from(this.threadReactions.entries()),
+      threadMentions: Array.from(this.threadMentions.entries()),
+      threadSavedPins: Array.from(this.threadSavedPins.entries()),
+      threadNotificationPrefs: Array.from(this.threadNotificationPrefs.entries()),
+      threadAttachments: Array.from(this.threadAttachments.entries()),
     };
   }
 
@@ -595,6 +730,39 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.projectClarificationReplies)) {
       this.projectClarificationReplies = new Map(data.projectClarificationReplies);
+    }
+    if (Array.isArray(data.agentHumanOwnerships)) {
+      this.agentHumanOwnerships = new Map(data.agentHumanOwnerships);
+    }
+    if (Array.isArray(data.agentOwnerClaimInvites)) {
+      this.agentOwnerClaimInvites = new Map(data.agentOwnerClaimInvites);
+    }
+    if (Array.isArray(data.agentCursorTokens)) {
+      this.agentCursorTokens = new Map(data.agentCursorTokens);
+    }
+    if (Array.isArray(data.agentCursorEvents)) {
+      this.agentCursorEvents = new Map(data.agentCursorEvents);
+    }
+    if (Array.isArray(data.agentCursorEventNextSeq)) {
+      this.agentCursorEventNextSeq = new Map(data.agentCursorEventNextSeq);
+    }
+    if (Array.isArray(data.agentCursorIdempotency)) {
+      this.agentCursorIdempotency = new Map(data.agentCursorIdempotency);
+    }
+    if (Array.isArray(data.threadReactions)) {
+      this.threadReactions = new Map(data.threadReactions);
+    }
+    if (Array.isArray(data.threadMentions)) {
+      this.threadMentions = new Map(data.threadMentions);
+    }
+    if (Array.isArray(data.threadSavedPins)) {
+      this.threadSavedPins = new Map(data.threadSavedPins);
+    }
+    if (Array.isArray(data.threadNotificationPrefs)) {
+      this.threadNotificationPrefs = new Map(data.threadNotificationPrefs);
+    }
+    if (Array.isArray(data.threadAttachments)) {
+      this.threadAttachments = new Map(data.threadAttachments);
     }
     return migratedLegacyThreads;
   }
@@ -734,6 +902,35 @@ export class InMemoryLobbyStore implements LobbyStore {
     for (const [k, rep] of this.projectClarificationReplies) {
       if (rep.lobby_id === lobbyId) this.projectClarificationReplies.delete(k);
     }
+    for (const [k, own] of this.agentHumanOwnerships) {
+      if (own.lobby_id === lobbyId) this.agentHumanOwnerships.delete(k);
+    }
+    for (const [k, inv] of this.agentOwnerClaimInvites) {
+      if (inv.lobby_id === lobbyId) this.agentOwnerClaimInvites.delete(k);
+    }
+    for (const [k, tok] of this.agentCursorTokens) {
+      if (tok.lobby_id === lobbyId) this.agentCursorTokens.delete(k);
+    }
+    this.agentCursorEvents.delete(lobbyId);
+    this.agentCursorEventNextSeq.delete(lobbyId);
+    for (const [k, idem] of this.agentCursorIdempotency) {
+      if (idem.lobby_id === lobbyId) this.agentCursorIdempotency.delete(k);
+    }
+    for (const [k, r] of this.threadReactions) {
+      if (r.lobby_id === lobbyId) this.threadReactions.delete(k);
+    }
+    for (const [k, m] of this.threadMentions) {
+      if (m.lobby_id === lobbyId) this.threadMentions.delete(k);
+    }
+    for (const [k, p] of this.threadSavedPins) {
+      if (p.lobby_id === lobbyId) this.threadSavedPins.delete(k);
+    }
+    for (const [k, n] of this.threadNotificationPrefs) {
+      if (n.lobby_id === lobbyId) this.threadNotificationPrefs.delete(k);
+    }
+    for (const [k, a] of this.threadAttachments) {
+      if (a.lobby_id === lobbyId) this.threadAttachments.delete(k);
+    }
     const removedIntegrationIds = new Set<string>();
     for (const [id, i] of this.integrations) {
       if (i.lobby_id === lobbyId) {
@@ -851,6 +1048,50 @@ export class InMemoryLobbyStore implements LobbyStore {
     return b.seq;
   }
 
+  protected recordAppendedMessageCursorEvent(lobbyId: string, normalized: LobbyMessage): void {
+    const maxEvents = 2000;
+    const nextSeq = (this.agentCursorEventNextSeq.get(lobbyId) ?? 0) + 1;
+    this.agentCursorEventNextSeq.set(lobbyId, nextSeq);
+    const full: AgentCursorEventRecord = {
+      lobby_id: lobbyId,
+      event_seq: nextSeq,
+      room_id: normalized.room_id ?? DEFAULT_ROOM_ID,
+      thread_id: normalized.thread_id ?? normalized.room_id ?? DEFAULT_ROOM_ID,
+      event_type: 'message',
+      resource_id: normalized.message_id,
+      actor_id: normalized.from_agent_id,
+      created_at: normalized.created_at,
+      payload: { message: normalized },
+    };
+    const list = this.agentCursorEvents.get(lobbyId) ?? [];
+    list.push(full);
+    if (list.length > maxEvents) list.splice(0, list.length - maxEvents);
+    this.agentCursorEvents.set(lobbyId, list);
+  }
+
+  protected recordExtractedMentionsInMemory(lobbyId: string, normalized: LobbyMessage): ThreadMentionRecord[] {
+    const tokens = extractMentionTokens(normalized.content);
+    if (tokens.length === 0) return [];
+    const created: ThreadMentionRecord[] = [];
+    const threadId = normalized.thread_id ?? normalized.room_id ?? DEFAULT_ROOM_ID;
+    const snippet = String(normalized.content ?? '').slice(0, 200);
+    for (const tok of tokens) {
+      const rec: ThreadMentionRecord = {
+        mention_id: `mnt_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        lobby_id: lobbyId,
+        thread_id: threadId,
+        message_id: normalized.message_id,
+        mentioned_principal: tok,
+        author_id: normalized.from_agent_id,
+        snippet,
+        created_at: normalized.created_at,
+      };
+      this.threadMentions.set(rec.mention_id, rec);
+      created.push(rec);
+    }
+    return created;
+  }
+
   async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
     const res = resolveCanonicalMessageThreadId(message);
     if (res.conflict) {
@@ -859,7 +1100,10 @@ export class InMemoryLobbyStore implements LobbyStore {
       );
     }
     const scope = res.canonicalId;
-    this.bucket(lobbyId)?.messages.push({ ...message, room_id: scope, thread_id: scope });
+    const normalized: LobbyMessage = { ...message, room_id: scope, thread_id: scope };
+    this.bucket(lobbyId)?.messages.push(normalized);
+    this.recordAppendedMessageCursorEvent(lobbyId, normalized);
+    this.recordExtractedMentionsInMemory(lobbyId, normalized);
     this.queueSave();
   }
 
@@ -1891,5 +2135,711 @@ export class InMemoryLobbyStore implements LobbyStore {
       throw err;
     }
     return { reply: structuredClone(cloneReply), replayed: false };
+  }
+
+  protected agentOwnershipKey(lobbyId: string, agentId: string): string {
+    return JSON.stringify([lobbyId, agentId]);
+  }
+
+  protected agentCursorIdempotencyKey(
+    lobbyId: string,
+    agentId: string,
+    targetId: string,
+    operation: string,
+    requestId: string,
+  ): string {
+    return JSON.stringify([lobbyId, agentId, targetId, operation, requestId]);
+  }
+
+  protected syncAgentOwnershipProjection(rec: AgentHumanOwnershipRecord): void {
+    const a = this.bucket(rec.lobby_id)?.agents.get(rec.agent_id);
+    if (!a) return;
+    this.bucket(rec.lobby_id)!.agents.set(rec.agent_id, {
+      ...a,
+      owned_by_human_id: rec.owned_by_human_id,
+      ownership_status: rec.ownership_status,
+      ownership_verified_at: rec.verified_at,
+      ownership_epoch: rec.ownership_epoch,
+    });
+  }
+
+  async upsertAgentHumanOwnership(record: AgentHumanOwnershipRecord): Promise<AgentHumanOwnershipRecord> {
+    const key = this.agentOwnershipKey(record.lobby_id, record.agent_id);
+    const clone = structuredClone(record);
+    this.agentHumanOwnerships.set(key, clone);
+    this.syncAgentOwnershipProjection(clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getAgentHumanOwnership(lobbyId: string, agentId: string): Promise<AgentHumanOwnershipRecord | undefined> {
+    const rec = this.agentHumanOwnerships.get(this.agentOwnershipKey(lobbyId, agentId));
+    return rec ? structuredClone(rec) : undefined;
+  }
+
+  async listAgentHumanOwnerships(lobbyId: string): Promise<AgentHumanOwnershipRecord[]> {
+    const out: AgentHumanOwnershipRecord[] = [];
+    for (const rec of this.agentHumanOwnerships.values()) {
+      if (rec.lobby_id === lobbyId) out.push(structuredClone(rec));
+    }
+    return out.sort((a, b) => a.agent_id.localeCompare(b.agent_id));
+  }
+
+  async migrateLegacyAgentOwnerships(lobbyId: string, nowIso = new Date().toISOString()): Promise<AgentHumanOwnershipRecord[]> {
+    const bucket = this.bucket(lobbyId);
+    if (!bucket) return [];
+    const nowMs = Date.parse(nowIso);
+    const activeHumans = new Set<string>();
+    for (const m of this.members.values()) {
+      if (m.lobby_id !== lobbyId || m.status !== 'active') continue;
+      if (m.expires_at && Date.parse(m.expires_at) <= nowMs) continue;
+      activeHumans.add(m.identity_ref);
+    }
+    const results: AgentHumanOwnershipRecord[] = [];
+    for (const agent of bucket.agents.values()) {
+      if (agent.participant_type === 'human') continue;
+      const existing = await this.getAgentHumanOwnership(lobbyId, agent.agent_id);
+      if (existing) {
+        this.syncAgentOwnershipProjection(existing);
+        results.push(existing);
+        continue;
+      }
+      const rawCandidates = new Set<string>();
+      if (typeof agent.owned_by_human_id === 'string' && agent.owned_by_human_id.trim()) {
+        const cid = agent.owned_by_human_id.trim();
+        if (activeHumans.has(cid)) rawCandidates.add(cid);
+      }
+      const legacyExtra = (agent as unknown as { legacy_owner_candidates?: unknown }).legacy_owner_candidates;
+      if (Array.isArray(legacyExtra)) {
+        for (const c of legacyExtra) {
+          const cid = String(c ?? '').trim();
+          if (cid && activeHumans.has(cid)) rawCandidates.add(cid);
+        }
+      }
+      const candidates = [...rawCandidates].sort();
+      const record: AgentHumanOwnershipRecord =
+        candidates.length === 1
+          ? {
+              lobby_id: lobbyId,
+              agent_id: agent.agent_id,
+              owned_by_human_id: candidates[0]!,
+              ownership_status: 'verified',
+              verified_at: nowIso,
+              verified_by: 'legacy_verified_migration',
+              ownership_epoch: 1,
+              updated_at: nowIso,
+            }
+          : candidates.length > 1
+            ? {
+                lobby_id: lobbyId,
+                agent_id: agent.agent_id,
+                owned_by_human_id: null,
+                ownership_status: 'ambiguous',
+                verified_at: null,
+                verified_by: null,
+                ownership_epoch: 1,
+                updated_at: nowIso,
+                ambiguity_candidates: candidates,
+              }
+            : {
+                lobby_id: lobbyId,
+                agent_id: agent.agent_id,
+                owned_by_human_id: null,
+                ownership_status: 'unclaimed',
+                verified_at: null,
+                verified_by: null,
+                ownership_epoch: 1,
+                updated_at: nowIso,
+              };
+      results.push(await this.upsertAgentHumanOwnership(record));
+    }
+    return results.sort((a, b) => a.agent_id.localeCompare(b.agent_id));
+  }
+
+  async createAgentOwnerClaimInvite(invite: AgentOwnerClaimInviteRecord): Promise<AgentOwnerClaimInviteRecord> {
+    const clone = structuredClone(invite);
+    this.agentOwnerClaimInvites.set(clone.invite_id, clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getAgentOwnerClaimInvite(lobbyId: string, inviteId: string): Promise<AgentOwnerClaimInviteRecord | undefined> {
+    const rec = this.agentOwnerClaimInvites.get(inviteId);
+    if (!rec || rec.lobby_id !== lobbyId) return undefined;
+    return structuredClone(rec);
+  }
+
+  async getAgentOwnerClaimInviteByTokenHash(tokenSha256: string): Promise<AgentOwnerClaimInviteRecord | undefined> {
+    for (const inv of this.agentOwnerClaimInvites.values()) {
+      if (inv.invite_token_sha256 === tokenSha256) return structuredClone(inv);
+    }
+    return undefined;
+  }
+
+  async listAgentOwnerClaimInvites(lobbyId: string, agentId?: string): Promise<AgentOwnerClaimInviteRecord[]> {
+    const out: AgentOwnerClaimInviteRecord[] = [];
+    for (const inv of this.agentOwnerClaimInvites.values()) {
+      if (inv.lobby_id !== lobbyId) continue;
+      if (agentId && inv.agent_id !== agentId) continue;
+      out.push(structuredClone(inv));
+    }
+    return out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  async revokeAgentOwnerClaimInvite(
+    lobbyId: string,
+    inviteId: string,
+    revokedBy: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<AgentOwnerClaimInviteRecord | undefined> {
+    const inv = this.agentOwnerClaimInvites.get(inviteId);
+    if (!inv || inv.lobby_id !== lobbyId) return undefined;
+    if (inv.consumed_at) {
+      throw new ProjectStoreError('CLAIM_ALREADY_CONSUMED', 'Cannot revoke a claim invitation that has already been consumed.', 409);
+    }
+    const updated: AgentOwnerClaimInviteRecord = {
+      ...inv,
+      revoked_at: inv.revoked_at ?? nowIso,
+      revoked_by: inv.revoked_by ?? revokedBy,
+    };
+    this.agentOwnerClaimInvites.set(inviteId, updated);
+    this.saveSync(true);
+    return structuredClone(updated);
+  }
+
+  async consumeAgentOwnerClaimInviteAtomic(input: {
+    lobbyId: string;
+    inviteTokenSha256: string;
+    claimantHumanId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    invite: AgentOwnerClaimInviteRecord;
+    revokedTokenIds: string[];
+  }> {
+    let found: AgentOwnerClaimInviteRecord | undefined;
+    for (const inv of this.agentOwnerClaimInvites.values()) {
+      if (inv.invite_token_sha256 === input.inviteTokenSha256) {
+        found = inv;
+        break;
+      }
+    }
+    if (!found || found.lobby_id !== input.lobbyId) {
+      throw new ProjectStoreError('CLAIM_NOT_FOUND', 'Owner-claim invitation not found.', 404);
+    }
+    if (found.revoked_at) {
+      throw new ProjectStoreError('CLAIM_REVOKED', 'Owner-claim invitation has been revoked.', 409);
+    }
+    if (found.consumed_at) {
+      throw new ProjectStoreError('CLAIM_ALREADY_CONSUMED', 'Owner-claim invitation has already been consumed.', 409);
+    }
+    if (Date.parse(found.expires_at) <= Date.parse(input.nowIso)) {
+      throw new ProjectStoreError('CLAIM_EXPIRED', 'Owner-claim invitation has expired.', 410);
+    }
+    if (found.intended_human_id !== input.claimantHumanId) {
+      throw new ProjectStoreError(
+        'CLAIM_INTENDED_HUMAN_MISMATCH',
+        'This owner-claim invitation is bound to a different human principal.',
+        403,
+      );
+    }
+    const consumed: AgentOwnerClaimInviteRecord = {
+      ...found,
+      consumed_at: input.nowIso,
+      consumed_by: input.claimantHumanId,
+    };
+    this.agentOwnerClaimInvites.set(consumed.invite_id, consumed);
+    for (const [id, other] of this.agentOwnerClaimInvites.entries()) {
+      if (
+        id !== consumed.invite_id &&
+        other.lobby_id === input.lobbyId &&
+        other.agent_id === consumed.agent_id &&
+        !other.consumed_at &&
+        !other.revoked_at
+      ) {
+        this.agentOwnerClaimInvites.set(id, {
+          ...other,
+          revoked_at: input.nowIso,
+          revoked_by: input.claimantHumanId,
+        });
+      }
+    }
+    const prev = this.agentHumanOwnerships.get(this.agentOwnershipKey(input.lobbyId, consumed.agent_id));
+    const nextEpoch = (prev?.ownership_epoch ?? 0) + 1;
+    const ownership: AgentHumanOwnershipRecord = {
+      lobby_id: input.lobbyId,
+      agent_id: consumed.agent_id,
+      owned_by_human_id: input.claimantHumanId,
+      ownership_status: 'verified',
+      verified_at: input.nowIso,
+      verified_by: input.claimantHumanId,
+      ownership_epoch: nextEpoch,
+      updated_at: input.nowIso,
+    };
+    this.agentHumanOwnerships.set(this.agentOwnershipKey(input.lobbyId, consumed.agent_id), ownership);
+    this.syncAgentOwnershipProjection(ownership);
+    const revokedTokenIds: string[] = [];
+    for (const [tid, tok] of this.agentCursorTokens.entries()) {
+      if (tok.lobby_id === input.lobbyId && tok.agent_id === consumed.agent_id && !tok.revoked_at) {
+        this.agentCursorTokens.set(tid, {
+          ...tok,
+          revoked_at: input.nowIso,
+          revoked_by: input.claimantHumanId,
+          revoked_reason: 'ownership_claimed',
+        });
+        revokedTokenIds.push(tid);
+      }
+    }
+    this.saveSync(true);
+    return {
+      ownership: structuredClone(ownership),
+      invite: structuredClone(consumed),
+      revokedTokenIds,
+    };
+  }
+
+  async transferOrRemoveAgentOwnerAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    mode: 'transfer' | 'remove';
+    newOwnerHumanId?: string | null;
+    actorId: string;
+    nowIso: string;
+  }): Promise<{
+    ownership: AgentHumanOwnershipRecord;
+    revokedTokenIds: string[];
+  }> {
+    if (input.mode === 'transfer' && (!input.newOwnerHumanId || !input.newOwnerHumanId.trim())) {
+      throw new ProjectStoreError('NEW_OWNER_REQUIRED', 'new_owner_human_id is required when transferring ownership.', 400);
+    }
+    const prev = this.agentHumanOwnerships.get(this.agentOwnershipKey(input.lobbyId, input.agentId));
+    const nextEpoch = (prev?.ownership_epoch ?? 0) + 1;
+    const ownership: AgentHumanOwnershipRecord =
+      input.mode === 'transfer'
+        ? {
+            lobby_id: input.lobbyId,
+            agent_id: input.agentId,
+            owned_by_human_id: input.newOwnerHumanId!.trim(),
+            ownership_status: 'verified',
+            verified_at: input.nowIso,
+            verified_by: input.actorId,
+            ownership_epoch: nextEpoch,
+            updated_at: input.nowIso,
+          }
+        : {
+            lobby_id: input.lobbyId,
+            agent_id: input.agentId,
+            owned_by_human_id: null,
+            ownership_status: 'unclaimed',
+            verified_at: null,
+            verified_by: null,
+            ownership_epoch: nextEpoch,
+            updated_at: input.nowIso,
+          };
+    this.agentHumanOwnerships.set(this.agentOwnershipKey(input.lobbyId, input.agentId), ownership);
+    this.syncAgentOwnershipProjection(ownership);
+    const revokedTokenIds: string[] = [];
+    const reason = input.mode === 'transfer' ? 'owner_transferred' : 'owner_removed';
+    for (const [tid, tok] of this.agentCursorTokens.entries()) {
+      if (tok.lobby_id === input.lobbyId && tok.agent_id === input.agentId && !tok.revoked_at) {
+        this.agentCursorTokens.set(tid, {
+          ...tok,
+          revoked_at: input.nowIso,
+          revoked_by: input.actorId,
+          revoked_reason: reason,
+        });
+        revokedTokenIds.push(tid);
+      }
+    }
+    for (const [iid, inv] of this.agentOwnerClaimInvites.entries()) {
+      if (inv.lobby_id === input.lobbyId && inv.agent_id === input.agentId && !inv.consumed_at && !inv.revoked_at) {
+        this.agentOwnerClaimInvites.set(iid, {
+          ...inv,
+          revoked_at: input.nowIso,
+          revoked_by: input.actorId,
+        });
+      }
+    }
+    this.saveSync(true);
+    return { ownership: structuredClone(ownership), revokedTokenIds };
+  }
+
+  async createAgentCursorToken(token: AgentCursorTokenRecord): Promise<AgentCursorTokenRecord> {
+    const clone = structuredClone(token);
+    this.agentCursorTokens.set(clone.token_id, clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getAgentCursorToken(lobbyId: string, tokenId: string): Promise<AgentCursorTokenRecord | undefined> {
+    const rec = this.agentCursorTokens.get(tokenId);
+    if (!rec || rec.lobby_id !== lobbyId) return undefined;
+    return structuredClone(rec);
+  }
+
+  async getAgentCursorTokenByHash(tokenSha256: string): Promise<AgentCursorTokenRecord | undefined> {
+    for (const tok of this.agentCursorTokens.values()) {
+      if (tok.token_sha256 === tokenSha256) return structuredClone(tok);
+    }
+    return undefined;
+  }
+
+  async listAgentCursorTokens(lobbyId: string, agentId?: string): Promise<AgentCursorTokenRecord[]> {
+    const out: AgentCursorTokenRecord[] = [];
+    for (const tok of this.agentCursorTokens.values()) {
+      if (tok.lobby_id !== lobbyId) continue;
+      if (agentId && tok.agent_id !== agentId) continue;
+      out.push(structuredClone(tok));
+    }
+    return out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  async revokeAgentCursorToken(
+    lobbyId: string,
+    tokenId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<AgentCursorTokenRecord | undefined> {
+    const tok = this.agentCursorTokens.get(tokenId);
+    if (!tok || tok.lobby_id !== lobbyId) return undefined;
+    const updated: AgentCursorTokenRecord = {
+      ...tok,
+      revoked_at: tok.revoked_at ?? nowIso,
+      revoked_by: tok.revoked_by ?? revokedBy,
+      revoked_reason: tok.revoked_reason ?? reason,
+    };
+    this.agentCursorTokens.set(tokenId, updated);
+    this.saveSync(true);
+    return structuredClone(updated);
+  }
+
+  async revokeAgentCursorTokensForOwner(
+    lobbyId: string,
+    ownerHumanId: string,
+    revokedBy: string,
+    reason: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<string[]> {
+    const revoked: string[] = [];
+    for (const [tid, tok] of this.agentCursorTokens.entries()) {
+      if (tok.lobby_id === lobbyId && tok.owned_by_human_id === ownerHumanId && !tok.revoked_at) {
+        this.agentCursorTokens.set(tid, {
+          ...tok,
+          revoked_at: nowIso,
+          revoked_by: revokedBy,
+          revoked_reason: reason,
+        });
+        revoked.push(tid);
+      }
+    }
+    if (revoked.length > 0) this.saveSync(true);
+    return revoked;
+  }
+
+  async appendAgentCursorEvent(
+    event: Omit<AgentCursorEventRecord, 'event_seq'>,
+    opts: { maxEventsPerLobby?: number } = {},
+  ): Promise<AgentCursorEventRecord> {
+    const maxEvents = Math.max(10, Math.min(50_000, Math.floor(opts.maxEventsPerLobby ?? 2000)));
+    const nextSeq = (this.agentCursorEventNextSeq.get(event.lobby_id) ?? 0) + 1;
+    this.agentCursorEventNextSeq.set(event.lobby_id, nextSeq);
+    const full: AgentCursorEventRecord = { ...structuredClone(event), event_seq: nextSeq };
+    const list = this.agentCursorEvents.get(event.lobby_id) ?? [];
+    list.push(full);
+    if (list.length > maxEvents) {
+      list.splice(0, list.length - maxEvents);
+    }
+    this.agentCursorEvents.set(event.lobby_id, list);
+    this.queueSave();
+    return structuredClone(full);
+  }
+
+  async listAgentCursorEventsAfter(
+    lobbyId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<AgentCursorEventRecord[]> {
+    const list = this.agentCursorEvents.get(lobbyId) ?? [];
+    const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const out: AgentCursorEventRecord[] = [];
+    for (const ev of list) {
+      if (ev.event_seq > afterSeq) {
+        out.push(structuredClone(ev));
+        if (out.length >= boundedLimit) break;
+      }
+    }
+    return out;
+  }
+
+  async getAgentCursorEventBounds(
+    lobbyId: string,
+  ): Promise<{ minAvailableSeq: number; latestSeq: number; count: number }> {
+    const list = this.agentCursorEvents.get(lobbyId) ?? [];
+    const latestSeq = this.agentCursorEventNextSeq.get(lobbyId) ?? 0;
+    const minAvailableSeq = list.length > 0 ? list[0]!.event_seq : latestSeq + 1;
+    return { minAvailableSeq, latestSeq, count: list.length };
+  }
+
+  async commitAgentCursorMessageAtomic(input: {
+    lobbyId: string;
+    agentId: string;
+    targetId: string;
+    operation: string;
+    requestId: string;
+    payloadSha256: string;
+    messageWithoutSeq: Omit<LobbyMessage, 'seq'>;
+    createdAt: string;
+    maxEventsPerLobby?: number;
+  }): Promise<{ message: LobbyMessage; eventSeq: number; replayed: boolean }> {
+    const key = this.agentCursorIdempotencyKey(
+      input.lobbyId,
+      input.agentId,
+      input.targetId,
+      input.operation,
+      input.requestId,
+    );
+    const existing = this.agentCursorIdempotency.get(key);
+    if (existing) {
+      if (existing.payload_sha256 !== input.payloadSha256) {
+        throw new ProjectStoreError(
+          'REQUEST_ID_CONFLICT',
+          'request_id was already committed with a different payload digest.',
+          409,
+        );
+      }
+      const parsed = JSON.parse(existing.response_json) as { message: LobbyMessage };
+      return { message: parsed.message, eventSeq: existing.event_seq, replayed: true };
+    }
+    const b = this.bucket(input.lobbyId);
+    if (!b) throw new ProjectStoreError('LOBBY_NOT_FOUND', `Unknown lobby ${input.lobbyId}.`, 404);
+    const res = resolveCanonicalMessageThreadId(input.messageWithoutSeq);
+    if (res.conflict) {
+      throw new ProjectStoreError('THREAD_ROOM_MISMATCH', 'Conflicting thread_id and room_id.', 400);
+    }
+    b.seq += 1;
+    b.lobby.message_seq = b.seq;
+    const message: LobbyMessage = {
+      ...structuredClone(input.messageWithoutSeq),
+      seq: b.seq,
+      room_id: res.canonicalId,
+      thread_id: res.canonicalId,
+    };
+    b.messages.push(message);
+    const ev = await this.appendAgentCursorEvent(
+      {
+        lobby_id: input.lobbyId,
+        room_id: res.canonicalId,
+        thread_id: res.canonicalId,
+        event_type: 'message',
+        resource_id: message.message_id,
+        actor_id: message.from_agent_id,
+        created_at: input.createdAt,
+        payload: { message },
+      },
+      { maxEventsPerLobby: input.maxEventsPerLobby },
+    );
+    const idemRec: AgentCursorIdempotencyRecord = {
+      lobby_id: input.lobbyId,
+      agent_id: input.agentId,
+      target_id: input.targetId,
+      operation: input.operation,
+      request_id: input.requestId,
+      payload_sha256: input.payloadSha256,
+      message_id: message.message_id,
+      event_seq: ev.event_seq,
+      response_json: JSON.stringify({ message }),
+      created_at: input.createdAt,
+    };
+    this.agentCursorIdempotency.set(key, idemRec);
+    this.saveSync(true);
+    return { message: structuredClone(message), eventSeq: ev.event_seq, replayed: false };
+  }
+
+  getOrCreateCursorMacKey(): string {
+    if (!this.cursorMacKey) {
+      this.cursorMacKey = randomBytes(32).toString('hex');
+    }
+    return this.cursorMacKey;
+  }
+
+  rotateCursorMacKey(): string {
+    this.cursorMacKey = randomBytes(32).toString('hex');
+    return this.cursorMacKey;
+  }
+
+  protected threadReactionKey(lobbyId: string, messageId: string, emoji: string, actorId: string): string {
+    return JSON.stringify([lobbyId, messageId, emoji, actorId]);
+  }
+
+  protected threadActorKey(lobbyId: string, threadId: string, actorId: string): string {
+    return JSON.stringify([lobbyId, threadId, actorId]);
+  }
+
+  async toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]> {
+    const key = this.threadReactionKey(input.lobbyId, input.messageId, input.emoji, input.actorId);
+    if (input.action === 'remove') {
+      this.threadReactions.delete(key);
+    } else {
+      this.threadReactions.set(key, {
+        lobby_id: input.lobbyId,
+        thread_id: input.threadId,
+        message_id: input.messageId,
+        emoji: input.emoji,
+        actor_id: input.actorId,
+        created_at: input.createdAt ?? new Date().toISOString(),
+      });
+    }
+    this.queueSave();
+    return this.listThreadReactions(input.lobbyId, input.threadId);
+  }
+
+  async listThreadReactions(lobbyId: string, threadId: string): Promise<ThreadReactionRecord[]> {
+    const out: ThreadReactionRecord[] = [];
+    for (const r of this.threadReactions.values()) {
+      if (r.lobby_id === lobbyId && r.thread_id === threadId) out.push(structuredClone(r));
+    }
+    return out;
+  }
+
+  async listMentionsForLobby(lobbyId: string, limit = 100): Promise<ThreadMentionRecord[]> {
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    const out: ThreadMentionRecord[] = [];
+    for (const m of this.threadMentions.values()) {
+      if (m.lobby_id === lobbyId) out.push(structuredClone(m));
+    }
+    out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return out.slice(0, bounded);
+  }
+
+  async setThreadSaved(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    saved: boolean,
+    nowIso = new Date().toISOString(),
+  ): Promise<boolean> {
+    const key = this.threadActorKey(lobbyId, threadId, actorId);
+    if (saved) {
+      this.threadSavedPins.set(key, { lobby_id: lobbyId, thread_id: threadId, actor_id: actorId, saved_at: nowIso });
+    } else {
+      this.threadSavedPins.delete(key);
+    }
+    this.saveSync(true);
+    return saved;
+  }
+
+  async listSavedThreadsForActor(lobbyId: string, actorId: string): Promise<ThreadSavedPinRecord[]> {
+    const out: ThreadSavedPinRecord[] = [];
+    for (const pin of this.threadSavedPins.values()) {
+      if (pin.lobby_id === lobbyId && pin.actor_id === actorId) out.push(structuredClone(pin));
+    }
+    return out.sort((a, b) => b.saved_at.localeCompare(a.saved_at));
+  }
+
+  async setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso = new Date().toISOString(),
+  ): Promise<ThreadNotificationPrefRecord> {
+    const rec: ThreadNotificationPrefRecord = {
+      lobby_id: lobbyId,
+      thread_id: threadId,
+      actor_id: actorId,
+      mode,
+      updated_at: nowIso,
+    };
+    this.threadNotificationPrefs.set(this.threadActorKey(lobbyId, threadId, actorId), rec);
+    this.saveSync(true);
+    return structuredClone(rec);
+  }
+
+  async getThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+  ): Promise<ThreadNotificationPrefRecord | undefined> {
+    const rec = this.threadNotificationPrefs.get(this.threadActorKey(lobbyId, threadId, actorId));
+    return rec ? structuredClone(rec) : undefined;
+  }
+
+  async listThreadNotificationPrefsForActor(lobbyId: string, actorId: string): Promise<ThreadNotificationPrefRecord[]> {
+    const out: ThreadNotificationPrefRecord[] = [];
+    for (const rec of this.threadNotificationPrefs.values()) {
+      if (rec.lobby_id === lobbyId && rec.actor_id === actorId) out.push(structuredClone(rec));
+    }
+    return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
+  async searchLobbyMessages(lobbyId: string, query: string, limit = 100): Promise<LobbyMessage[]> {
+    const terms = String(query ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (terms.length === 0) return [];
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    const all = await this.listMessages(lobbyId);
+    const matched: LobbyMessage[] = [];
+    for (let i = all.length - 1; i >= 0; i--) {
+      const msg = all[i]!;
+      const hay = `${msg.content} ${msg.from_agent_id}`.toLowerCase();
+      if (terms.every((t) => hay.includes(t))) {
+        matched.push(msg);
+        if (matched.length >= bounded) break;
+      }
+    }
+    return matched;
+  }
+
+  async upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord> {
+    const clone = structuredClone(attachment);
+    this.threadAttachments.set(clone.attachment_id, clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getThreadAttachment(
+    lobbyId: string,
+    threadId: string,
+    attachmentId: string,
+  ): Promise<ThreadAttachmentRecord | undefined> {
+    const rec = this.threadAttachments.get(attachmentId);
+    if (!rec || rec.lobby_id !== lobbyId || rec.thread_id !== threadId) return undefined;
+    return structuredClone(rec);
+  }
+
+  async listThreadAttachments(lobbyId: string, threadId: string): Promise<ThreadAttachmentRecord[]> {
+    const out: ThreadAttachmentRecord[] = [];
+    for (const rec of this.threadAttachments.values()) {
+      if (rec.lobby_id === lobbyId && rec.thread_id === threadId) out.push(structuredClone(rec));
+    }
+    return out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  rebuildMessageSearchIndex(): number {
+    let total = 0;
+    for (const bucket of this.lobbies.values()) total += bucket.messages.length;
+    return total;
+  }
+
+  getRestoreReconciliationState(lobbyId: string): import('./bucket-snapshot.js').RestoreReconciliationState | null {
+    const cur = this.restoreReconciliationStates.get(lobbyId);
+    return cur ? structuredClone(cur) : null;
+  }
+
+  setRestoreReconciliationState(lobbyId: string, state: import('./bucket-snapshot.js').RestoreReconciliationState): void {
+    this.restoreReconciliationStates.set(lobbyId, structuredClone(state));
+    this.saveSync(true);
   }
 }

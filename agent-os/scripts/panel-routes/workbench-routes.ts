@@ -113,6 +113,7 @@ import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-aut
 import { paused as desktopPaused } from './desktop-execution.js';
 import { resolveProjectEditor } from './project-editor-profile.js';
 import { handleDesktopProjectRoutes } from './desktop-project-routes.js';
+import { handleDesktopCollaborationRoutes } from './desktop-collaboration-routes.js';
 import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
 import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
@@ -802,6 +803,7 @@ export async function handleWorkbenchRoutes(
     || path === '/api/workbench/decision-summary'
     || path.startsWith('/api/workbench/phase54/')
     || path.startsWith('/api/workbench/phase55/')
+    || path.startsWith('/api/workbench/collaboration/')
     || path.startsWith('/api/workbench/event-history/')
     || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
   if (isThreadRoute && surface === 'hosted') {
@@ -989,6 +991,29 @@ export async function handleWorkbenchRoutes(
     }
   }
 
+  // ── Phase 57 / Sprint 57.0.2 — Desktop Async Collaboration & Rich Artifact Preview Routes ──
+  if (
+    path.startsWith('/api/workbench/collaboration/') ||
+    /^\/api\/workbench\/threads\/[^/]+\/(?:reactions|turns\/[^/]+\/reactions(?:\/[^/]+)?|saved|notifications|attachments(?:\/[^/]+(?:\/content)?)?)$/.test(path)
+  ) {
+    const collabStateDir = deps.mcpGatewayStateDir ?? deps.projectDraftRuntime?.stateDir;
+    if (collabStateDir) {
+      if (
+        await handleDesktopCollaborationRoutes(ctx, {
+          manager: deps.manager,
+          projectStore: deps.projectStore,
+          stateDir: collabStateDir,
+          getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+          operator: deps.operator,
+          getOperatorIdentity: deps.getOperatorIdentity ? () => deps.getOperatorIdentity!() : undefined,
+          nowMs: deps.nowMs,
+        })
+      ) {
+        return true;
+      }
+    }
+  }
+
   // ── Phase 47 / Sprint 47.0.0 WP-A — Desktop Workbench Projects (`/api/workbench/projects*`) ──
   if ((path === '/api/workbench/projects' || path.startsWith('/api/workbench/projects/')) && deps.projectStore) {
     if (
@@ -1007,6 +1032,7 @@ export async function handleWorkbenchRoutes(
         publisher: deps.publisher,
         processFlowSeenStore: deps.processFlowSeenStore,
         processFlowStreamHub: resolveDesktopProcessFlowStreamHub(deps),
+        stateDir: deps.mcpGatewayStateDir ?? deps.projectDraftRuntime?.stateDir,
         nowMs: deps.nowMs,
         onEvent: deps.onEvent,
       })

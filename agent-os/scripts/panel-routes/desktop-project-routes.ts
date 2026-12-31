@@ -113,6 +113,7 @@ import {
   type DesktopProcessFlowStreamHub,
 } from './process-flow-routes.js';
 import type { ProcessFlowSeenStore } from '@agent-os-protocol/protocol-core';
+import { appendDesktopClarificationReplyTurn } from './desktop-collaboration-routes.js';
 
 export interface DesktopProjectRouteDeps {
   /** Trusted operator policy only. Never populate from a request or checkout. */
@@ -146,6 +147,7 @@ export interface DesktopProjectRouteDeps {
   publisher?: WorkbenchPublicationCoordinator;
   processFlowSeenStore?: ProcessFlowSeenStore;
   processFlowStreamHub?: DesktopProcessFlowStreamHub;
+  stateDir?: string;
   nowMs?: () => number;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
@@ -1813,6 +1815,15 @@ export async function handleDesktopProjectRoutes(
         nowMs,
       });
       if (!result.replayed) {
+        appendDesktopClarificationReplyTurn(deps.stateDir, {
+          threadId: result.threadId,
+          replyId: result.replyId,
+          requestId: result.requestId,
+          projectId,
+          actorId,
+          answer: typeof body.answer === 'string' ? body.answer.trim() : '',
+          answeredAt: result.answeredAt,
+        });
         deps.processFlowStreamHub?.notify(activeWs, 'request_answered', nowMs, projectId);
         deps.onEvent?.('process_flow_updated', {
           projectId,
@@ -1825,6 +1836,7 @@ export async function handleDesktopProjectRoutes(
         {
           requestId: result.requestId,
           replyId: result.replyId,
+          threadId: result.threadId,
           answeredAt: result.answeredAt,
         },
         200,

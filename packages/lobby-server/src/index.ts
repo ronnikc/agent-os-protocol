@@ -61,3 +61,6 @@ export * from './routes/project-routes.js';
 export * from './hosted/project-orchestrator.js';
 export * from './routes/event-history-routes.js';
 export * from './routes/project-orchestration-routes.js';
+export * from './routes/agent-cursor-routes.js';
+export * from './routes/collaboration-preview-routes.js';
+export * from './bucket-snapshot.js';

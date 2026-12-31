@@ -223,6 +223,17 @@ export function renderAgentsControlCenter(m) {
       </div>
     </div>
 
+    ${m.ownerships?.length ? `
+      <details class="p39-disclosure" data-testid="agent-human-owners" ${m.ownerships.some(r => !r.privileged_actions_enabled) ? 'open' : ''}>
+        <summary>Human owners (${m.ownerships.length})</summary>
+        <ul class="agent-owner-list">
+          ${m.ownerships.map(r => `<li><strong>${esc(r.agent_id)}</strong> · ${
+            r.privileged_actions_enabled && r.owned_by_human_id
+              ? `Verified owner · ${esc(r.owned_by_human_id)}`
+              : `${r.ownership_status === 'ambiguous' ? 'Ambiguous' : 'Unclaimed'} · Privileged actions disabled`
+          }</li>`).join('')}
+        </ul>
+      </details>` : ''}
     ${ownerToolbar}
     ${githubHint}
 
