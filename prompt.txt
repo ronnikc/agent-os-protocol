@@ -21,11 +21,12 @@ There are 4 supported paths:
      Build locally from source:
        docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby .
 
-  C. Local Developer Workspace (Panel + Relay + CLI + 120x120 Roster)
-     Requires Git + Node.js 22+ and npm (no Docker required):
+  C. Local Developer Workspace (Panel + Relay + CLI + 142x142 Roster)
+     Requires Git + Node.js 22.19+ and npm (no Docker required):
        git clone https://github.com/ronnikc/agent-os-protocol.git
        cd agent-os-protocol
        npm ci
+       npm run build-sdk
        npm run agent-os-panel -- --no-relay
      Then open http://localhost:4800
 
@@ -46,7 +47,7 @@ Copy `.env.example` to `.env` only when configuring optional providers or hosted
       OPENAI_API_KEY
       GEMINI_API_KEY
   - Lobby persistence & port:
-      AGENT_OS_LOBBY_PORT (default 4810)
+      AGENT_OS_LOBBY_PORT (default 4730 from source; 4810 in the Docker image)
       AGENT_OS_LOBBY_STORE_FILE (SQLite/JSON path)
   - Optional strict signed approvals on Local Sandbox & Loops:
       AGENT_OS_REQUIRE_SIGNED_APPROVALS=1
@@ -59,7 +60,7 @@ STEP 3 — COMMON REFUSAL CODES & WHAT THEY MEAN (ALWAYS FAIL-CLOSED)
 
   - APPROVAL_REQUIRED / A2A_RECEIPT_REQUIRED / AGUI_RECEIPT_REQUIRED / BROWSER_MUTATION_RECEIPT_REQUIRED:
       Mutating tool/deploy/spend attempted without a verified human DecisionReceipt.
-      Fix: Sign the exact canonical `terms_digest` via Panel Requests, Wallet Handoff, FIDO2, or CLI.
+      Fix: Sign the exact canonical `terms_digest` via Workbench Approvals, Wallet Handoff, FIDO2, or CLI.
   - NO_TRUSTED_SIGNERS_CONFIGURED:
       Strict verification refused an unpinned key. Configure `trustedPublicKeys` or Concordium on-chain root of trust.
   - BUYER_PROOF_CHAIN_VERIFIER_REQUIRED:
@@ -79,7 +80,7 @@ STEP 4 — QUICK VERIFICATION COMMANDS
       npm run benchmark-v4
   - Control-plane OpenAPI 3.1 & AsyncAPI 3.0 contract check:
       npm run verify-api-contracts
-  - Roster hygiene (120 agents x 120 skills x 22 presets, 0 drift):
+  - Roster hygiene (142 agents x 142 skills x 31 presets, 0 drift):
       npm run verify-game-studio-pack
   - Standalone SDKs (npm / PyPI / crates.io / Go):
       npm install @agent-os-protocol/protocol-core @agent-os-protocol/governance-bridge @agent-os-protocol/concordium-commerce @agent-os-protocol/pq-crypto
