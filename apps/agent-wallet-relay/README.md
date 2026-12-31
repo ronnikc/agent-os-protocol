@@ -11,8 +11,8 @@ The relay passes messages on. The keys, the limits and the payment history stay 
 request itself. The owner approves every payment there, and names the accounts that may be paid.
 
 **Status:** a public test relay runs at `https://relay.agent-os-protocol.com` (MCP address: `https://relay.agent-os-protocol.com/mcp`).
-It has been tested on Concordium Testnet only, with Claude Code and a scripted client. Claude and ChatGPT in a browser are not
-tested yet.
+It serves Testnet and Mainnet. Real payments have been tested on Testnet only, with Claude Code and a scripted client. Claude and
+ChatGPT in a browser are not tested yet.
 
 ## Try it on your computer
 

@@ -180,6 +180,7 @@
           <tr><td>Automatic payments</td><td>12 real Testnet payments without a click on 31 December 2026, one of them to the x402 test service with the wallet window closed. Requests above the limits, to other accounts and after a pause were refused. Nothing was paid twice after a lost reply or a restart. Payments on CCDScan: <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=ab94b6045cd6bb69c4378e4a02d7425b008551d29dda3b96c857d49c920d65de" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 1 on CCDScan">1</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=9de266df975d77d03acace795f90bb1f4c9eaf993b5ae2405cf28a0a153cc1ad" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 2 on CCDScan">2</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=dce017eb497faf5017e5c9202e2159dfb1cac81f02ef678300e7519b96b58c36" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 3 on CCDScan">3</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=483c315a647e767ea026a16209ca0037c76d9453e06f0f8e5576bb7e45336f1b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 4 on CCDScan">4</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=18eea57c1dc3d1cf4f066b982288d5f9dce946a4b473e8131191c3fcc4fa9d96" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 5 on CCDScan">5</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=a8e400ecc255fc17341bafeb2025df5de84b722e0db2f216fd2ef82947d822d6" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 6 on CCDScan">6</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=dcd6830d33e6f79ed466da4bdce213f2d77511ceef7fb45180a3e4fbf7de57de" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 7 on CCDScan">7</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=3010aa1bcaa665bd1c1def489928b485287e3f1266164d9f69b088a25a93144e" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 8 on CCDScan">8</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=bb23e912a8b56a47323b75e421e9615f94c0f9a245d547310b0dfb55142f2d4b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 9 on CCDScan">9</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=5d593270bb60366d4c72a74922bc663a1d67149c3e60999deee5ece329696934" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 10 on CCDScan">10</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=00b11fdf6705a49b84845e698776d49f01cb44f765f739cb26dd620e943bff84" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 11 on CCDScan">11</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=1dc43e8255e983c7a37ac36ffccd883c9320668ef2f45be334e11112d309da1b" target="_blank" rel="noopener noreferrer" aria-label="Automatic Testnet payment 12 on CCDScan">12</a>.</td></tr>
           <tr><td>Relay code</td><td>24 of 24 checks passed. They cover forged keys, guessed and used codes, stolen tokens, floods and restarts.</td></tr>
           <tr><td>Agent through the relay</td><td>Claude Code signed in through the public relay on 31 December 2026, asked for <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=d7732a6f8e3bcc11b1c7774d746847a7f42f06e650f7a87a33009be57144e150" target="_blank" rel="noopener noreferrer">1.25 CCD on Testnet</a> and saw it finalized after the owner approved it. With a small test program we also checked a <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=91c0b89cf23f84d40debaa1c646605666e3ca5714f3658fd0115cf3ab2196de9" target="_blank" rel="noopener noreferrer">second payment</a>, refused requests, pause, a restart of Chrome and revoked access.</td></tr>
+          <tr><td>Relay on Mainnet</td><td><strong>Open to testers.</strong> 12 of 12 browser checks passed through the public relay with a simulated Mainnet node. No real Mainnet payment has been made this way yet.</td></tr>
           <tr><td>Claude and ChatGPT on the web</td><td><strong>Open to testers.</strong> The relay accepts both and shows them the sign-in code. No payment has been made from a browser chat yet. See <a href="#relay">Agents on the web</a>.</td></tr>
           <tr><td>Direct node connection</td><td><strong>Not done yet.</strong> The test computer could not open the port of the Testnet node. The wallet reached the chain through a local adapter to Concordium’s public services. The adapter cannot do the trial run that the wallet makes before a Testnet mint.</td></tr>
           <tr><td>Real token payment</td><td><strong>Not done yet.</strong> Token payments passed only against the simulated node.</td></tr>
@@ -231,7 +232,7 @@
           </div>
         <div class="caw-code">
             <div class="caw-code-bar"><span>Expected SHA-256</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-3" aria-label="Copy: Expected SHA-256">Copy</button></div>
-            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>6c6dc1ea480702b0ba3cf052a84188813ad51d30ba66b332ed8dcb9d76433a26</code></pre>
+            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>b87d9c5885797240cd4ceb2bfd291c0455ee8ca3e0c3c9b55c31dc183e98108e</code></pre>
           </div>
       </details>
     </section>
@@ -313,7 +314,7 @@
           <tr><td>Path</td><td>Stays on your computer</td><td>Through the Agent OS Protocol relay</td></tr>
           <tr><td>Approval</td><td>Each payment, or automatic within your limits</td><td>Each payment</td></tr>
           <tr><td>Recipients</td><td>Any account, or only those you name</td><td>Only accounts you name</td></tr>
-          <tr><td>Networks</td><td>Testnet and Mainnet</td><td>Testnet for now</td></tr>
+          <tr><td>Networks</td><td>Testnet and Mainnet</td><td>Testnet and Mainnet</td></tr>
         </tbody>
       </table></div>
       <h3 id="local" class="p38-h3 caw-chapter">Agent on this computer</h3>
@@ -395,17 +396,23 @@ Rules from now on: payments are real. Propose one only for something I asked you
         <pre id="caw-relay-url" class="p41-pre" tabindex="0"><code>https://relay.agent-os-protocol.com/mcp</code></pre>
       </div>
       <ol class="caw-list">
-        <li>Set the wallet to Testnet and fund the account the agent pays from.</li>
+        <li>Choose the network in the wallet and fund the account the agent pays from. Start on Testnet.</li>
         <li>In the settings of Claude or ChatGPT, add a custom connector with the address above. ChatGPT may ask you to turn on developer mode first, and your plan may not include it.</li>
         <li>Connect it. A page opens and shows a code.</li>
         <li>In the wallet, select the robot icon and <strong>My agent is in a browser tab or on a phone</strong>. Type the code within five minutes.</li>
         <li>Set the limits and enter the accounts the agent may pay. Select <strong>Continue</strong>, then <strong>Approve connection</strong>.</li>
-        <li>Turn on the connector in a new chat and paste the message below. Put in an account that you allowed.</li>
+        <li>Turn on the connector in a new chat and paste one of the messages below.</li>
       </ol>
       <div class="caw-code">
         <div class="caw-code-bar"><span>Paste into your agent (Testnet)</span><button type="button" class="caw-copy" data-copy-target="caw-relay-prompt" aria-label="Copy: Paste into your agent on the web">Copy</button></div>
         <pre id="caw-relay-prompt" class="p41-pre caw-wrap" tabindex="0"><code>Read my Concordium Agent Wallet budget. Stop if the network is not testnet. Then propose one payment of 1 CCD to MY_OTHER_ADDRESS with https://agent-os-protocol.com as the origin. I approve it in my wallet. Check payment_status until it is finalized and show me the transaction hash. Never propose a second payment.</code></pre>
       </div>
+      <p>For Testnet, replace <code>MY_OTHER_ADDRESS</code> with an account that you allowed. For Mainnet, allow only the Agent OS Protocol account in this message, with 2 CCD per payment and 20 CCD per day. You need about 9 CCD, including the network fee.</p>
+      <div class="caw-code">
+        <div class="caw-code-bar"><span>Paste into your agent (Mainnet, real CCD)</span><button type="button" class="caw-copy" data-copy-target="caw-relay-prompt-main" aria-label="Copy: Paste into your agent on the web, Mainnet">Copy</button></div>
+        <pre id="caw-relay-prompt-main" class="p41-pre caw-wrap" tabindex="0"><code>Read my Concordium Agent Wallet budget. Stop if the network is not mainnet. I pay with real CCD. Then propose one payment of 1.405 CCD (amount "1405000") to 34FABpiTky5AW1t2wk8CgkVDTZxmftSCMjpo8gjJizhuGG5JcJ with https://agent-os-protocol.com as the origin. I approve it in my wallet. Check payment_status until it is finalized and show me the transaction hash. Never propose a second payment.</code></pre>
+      </div>
+      <p>The Mainnet payment appears under <a href="#testers">Mainnet testers</a> within a minute.</p>
       <div class="caw-shots">
         <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/web-code.webp" width="840" height="744" loading="lazy" decoding="async" alt="Page with a code of eight characters for claude.ai and a warning never to share it"><figcaption>The app opens a page with a code.</figcaption></figure>
         <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/web-type.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent Wallet with the relay address and the code typed in"><figcaption>Type the code into the wallet.</figcaption></figure>
@@ -414,13 +421,13 @@ Rules from now on: payments are real. Propose one only for something I asked you
       </div>
       <h3 class="p38-h3 caw-chapter">What the relay can and cannot do</h3>
       <ul class="caw-list">
-        <li>It sees each request with its amount and recipient, your account address and your limits. It does not store payment data.</li>
+        <li>It sees each request with its amount and recipient, your account address and your limits. It does not store payment data. It stores a relay key for your wallet, the name of the app, hashed sign-in tokens and dates, and deletes a connection after 90 days without use.</li>
         <li>It never gets a key, passcode or recovery phrase. It cannot pay, approve or change a limit.</li>
         <li>It could change a request or invent one. That is why you name the recipients and approve every payment, and why at most 30 requests an hour are accepted.</li>
         <li>Never type a code that someone sent you. Whoever sends you a code wants to spend your money.</li>
         <li>If Chrome is closed, the agent is told that the wallet is offline. The relay keeps nothing for later.</li>
       </ul>
-      <p>The relay is a free test service with room for a limited number of wallets. Agent OS Protocol runs it, not Concordium. Use it on Testnet for now.</p>
+      <p>The relay is a free test service with room for a limited number of wallets. Agent OS Protocol runs it, not Concordium. It has not been audited. On Mainnet you pay with real CCD, so use small amounts.</p>
       <h3 class="p38-h3 caw-chapter">Which agents work</h3>
       <p>Claude and ChatGPT on the web, and any app on your own computer that supports remote MCP servers with sign-in. Claude Code has been tested. For safety the relay gives access to no other website. If you want another agent on the web, <a href="https://github.com/ronnikc/agent-os-protocol/issues" target="_blank" rel="noopener noreferrer">ask for it on GitHub</a>. The relay is open source, so you can also run your own and enter it under <strong>Use another relay</strong>.</p>
     </section>
@@ -474,7 +481,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
 
     <section id="mainnet" class="caw-gap" aria-labelledby="caw-mainnet">
       <h2 id="caw-mainnet" class="p38-h2">Test on Mainnet</h2>
-      <p>You create a real Agent ID for 0 CCD. Your agent then makes one real x402 payment of about 1.40 CCD to Agent OS Protocol. With the network fee you need about 9 CCD, worth a few cents. Use an agent on this computer for this test, because the relay is for Testnet for now.</p>
+      <p>You create a real Agent ID for 0 CCD. Your agent then makes one real x402 payment of about 1.40 CCD to Agent OS Protocol. With the network fee you need about 9 CCD, worth a few cents. This test is for an agent on this computer. If your agent runs on the web, do steps 1 to 3 and then use <a href="#relay">its Mainnet message</a>.</p>
       <div class="p41-card caw-payee"><span>Agent OS Protocol account on Concordium Mainnet</span><code id="caw-payee">34FABpiTky5AW1t2wk8CgkVDTZxmftSCMjpo8gjJizhuGG5JcJ</code><button type="button" class="caw-copy" data-copy-target="caw-payee" aria-label="Copy the Agent OS Protocol account">Copy</button></div>
       <ol class="p41-steps caw-steps">
         <li>
@@ -664,7 +671,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
       <details class="caw-details"><summary>Automatic payments are off</summary><p>They stop after a pause or a restart of Chrome. Open the Agent Wallet, select <strong>Turn on automatic payments</strong> and enter your passcode. Until then requests wait for your click.</p></details>
       <details class="caw-details"><summary>Update to a new version</summary><p>Chrome does not update an extension you loaded yourself. Replace the contents of the same folder with the new download, then select the reload arrow on the extension card. Restarting Chrome is not enough. Your accounts stay. If your agent runs on this computer, copy the instructions again and paste them into it.</p></details>
       <details class="caw-details"><summary>Remove everything</summary><p>Move your funds out first. Select <strong>Remove</strong> on the extension card, and ask your agent to remove the <code>concordium-agent-wallet</code> MCP server. Restart the computer, then delete <code>.concordium-agent-wallet</code> in your home folder and the unzipped folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.</p></details>
-      <details class="caw-details"><summary>Build it yourself</summary><p>Check out the <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">test branch</a> at commit <code>e49683b</code> with Node.js 18 and follow the repository README. In <code>packages/browser-wallet</code> run <code>yarn build:prod</code>, then <code>node agent-companion/package.cjs OUTPUT_DIRECTORY</code>.</p></details>
+      <details class="caw-details"><summary>Build it yourself</summary><p>Check out the <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">test branch</a> at commit <code>5348579</code> with Node.js 18 and follow the repository README. In <code>packages/browser-wallet</code> run <code>yarn build:prod</code>, then <code>node agent-companion/package.cjs OUTPUT_DIRECTORY</code>.</p></details>
       <p id="p41-qs-copy-status" class="p38-muted" role="status" aria-live="polite"></p>
     </section>
 
