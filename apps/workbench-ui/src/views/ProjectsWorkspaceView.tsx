@@ -36,6 +36,7 @@ import {
   fetchJson,
   triageWorkbenchProjectRequest,
   type ProcessFlowNodeView,
+  type ProcessFlowReviewView,
   type WorkspaceInfo,
 } from '../api';
 import { ProcessFlowCanvas } from './ProcessFlowCanvas';
@@ -1103,6 +1104,8 @@ export function ProjectsWorkspaceView({
   const [newRoster, setNewRoster] = useState<string[]>([]);
   const [newBoss, setNewBoss] = useState('');
   const [reviewUnit, setReviewUnit] = useState('');
+  const [flowReview, setFlowReview] = useState<ProcessFlowReviewView | null>(null);
+  const flowReviewRef = useRef<HTMLDivElement>(null);
   const [unitPaths, setUnitPaths] = useState('');
   const [unitChecks, setUnitChecks] = useState('');
   const reviewStatus = useCallback((message: string) => onStatus?.(message), [onStatus]);
@@ -1168,6 +1171,7 @@ export function ProjectsWorkspaceView({
     setUnitAssignee('');
     setUnitReviewer('');
     setReviewUnit('');
+    setFlowReview(null);
     setUnitPaths('');
     setUnitChecks('');
     setDispatchOpen(false);
@@ -1689,11 +1693,34 @@ export function ProjectsWorkspaceView({
   const activeWorkers = (board?.outbox ?? []).filter((o) => o.status === 'active' || o.status === 'in_review').length;
   const pendingReqs = (board?.requests ?? []).filter((r) => r.status === 'pending' || r.status === 'deferred').length;
 
-  const handleOpenFlowDiff = (node: ProcessFlowNodeView) => {
+  const selectedReview = flowReview && board?.outbox.find((op) => op.operation_id === flowReview.operationId);
+  const sameSelection = !!(flowReview && selectedReview &&
+    selectedReview.child_thread_id === flowReview.threadId &&
+    selectedReview.assignment_revision === flowReview.assignmentRevision &&
+    selectedReview.assignee_agent_id === flowReview.assigneeId &&
+    (selectedReview.reviewed_selection_digest ?? null) === flowReview.selectionDigest &&
+    (selectedReview.tested_tree_sha256 ?? null) === flowReview.testedTree &&
+    (selectedReview.evidence?.output_digest ?? null) === flowReview.outputDigest);
+  const hasReviewBoard = !!board && surfaceView === 'workspace' && subTab === 'outbox';
+  useEffect(() => {
+    if (flowReview && hasReviewBoard) {
+      if (!sameSelection) {
+        setReviewUnit('');
+        setFlowReview(null);
+        setLocalError('The selected assignment changed. Reopen its current revision from Process Flow.');
+      } else {
+        flowReviewRef.current?.focus();
+      }
+    }
+  }, [flowReview, hasReviewBoard, sameSelection]);
+
+  const handleOpenFlowDiff = (node: ProcessFlowNodeView, target: ProcessFlowReviewView) => {
     if (!node.projectId || !node.operationId) return;
     selectProject(node.projectId);
     setSurfaceView('workspace');
     setSubTab('outbox');
+    setBoard(null);
+    setFlowReview(target);
     setReviewUnit(node.operationId);
     void loadBoard(node.projectId);
   };
@@ -2144,6 +2171,13 @@ export function ProjectsWorkspaceView({
                             : null;
                     return (
                     <div key={o.operation_id} className="wb-panel border rounded-xl p-3 space-y-1.5 text-xs">
+                      {sameSelection && flowReview?.operationId === o.operation_id && (
+                        <div ref={flowReviewRef} tabIndex={-1} data-testid="desktop-flow-review-target" className="break-all">
+                          <strong>Selected assignment {o.work_unit_id} · Revision {o.assignment_revision}</strong>
+                          {flowReview.selectionDigest && <p>Reviewed selection <code>{flowReview.selectionDigest}</code></p>}
+                          {o.execution_mode !== 'isolated_worktree' && !draft && <p>No local worktree or draft is available for this assignment.</p>}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong>{o.work_unit_id}</strong>
                         <div className="flex flex-wrap gap-1">
@@ -2195,11 +2229,13 @@ export function ProjectsWorkspaceView({
                             finally { setBusy(false); }
                           }}>Reconcile approved draft</button>
                           : <>
-                            <button type="button" className="wb-btn text-xs" onClick={() => setReviewUnit(
-                              reviewUnit === o.operation_id ? '' : o.operation_id)}>
+                            <button type="button" className="wb-btn text-xs" onClick={() => {
+                              setFlowReview(null);
+                              setReviewUnit(reviewUnit === o.operation_id ? '' : o.operation_id);
+                            }}>
                               {reviewUnit === o.operation_id ? 'Close review' : 'Review changes and prepare draft PR'}
                             </button>
-                            {reviewUnit === o.operation_id && <WorktreeReviewPane
+                            {reviewUnit === o.operation_id && (!flowReview || sameSelection) && <WorktreeReviewPane
                               key={o.operation_id + '-' + o.assignment_revision} threadId={o.child_thread_id} thread={null}
                               projectUnit={{ endpoint, operationId: o.operation_id, revision: o.assignment_revision,
                                 refresh: () => loadBoard(activeProject.project_id) }}

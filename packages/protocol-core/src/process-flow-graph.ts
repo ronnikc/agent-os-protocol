@@ -205,6 +205,18 @@ export interface ProcessFlowRequestInput {
 }
 
 // Returned only by the authenticated per-node actions read. The closed v1 graph stays unchanged.
+export interface ProcessFlowReviewTarget {
+  operationId: string;
+  threadId: string;
+  assignmentRevision: number;
+  assigneeId: string;
+  outputDigest: string | null;
+  selectionDigest: string | null;
+  testedTree: string | null;
+  draftId: string | null;
+  requiresWorktree: boolean;
+}
+
 export interface ProcessFlowActionItem {
   kind: 'answer' | 'review_and_approve';
   requestId: string;
@@ -284,6 +296,7 @@ export interface ProcessFlowInvalidationEvent {
 export interface BuildProcessFlowInput {
   /** Optional, never serialized into the snapshot. Collected from the exact same authorized projection. */
   actionItems?: Map<string, ProcessFlowActionItem[]>;
+  reviewTargets?: Map<string, ProcessFlowReviewTarget>;
   /** Injected evaluation clock in epoch milliseconds (deterministic). */
   nowMs: number;
   /** Workspace or lobby scope identifier bound into every `revisionDigest`. */
@@ -1191,6 +1204,18 @@ export function buildProcessFlowSnapshot(input: BuildProcessFlowInput): ProcessF
           statusLabel = 'idle';
         }
         if (hasDiff) quickActions.push('open_diff');
+      }
+
+      // Carry only the exact authorized assignment. Never return arbitrary artifact refs or checkout paths.
+      if (input.reviewTargets && !streamDegraded && !isReplay && quickActions.includes('open_diff')) {
+        const draftId = 'draft_' + op.attempt_id;
+        input.reviewTargets.set(nodeId, {
+          operationId: op.operation_id, threadId: op.child_thread_id, assignmentRevision: op.assignment_revision,
+          assigneeId: op.assignee_agent_id, outputDigest: op.evidence?.output_digest ?? null,
+          selectionDigest: op.reviewed_selection_digest ?? null, testedTree: op.tested_tree_sha256 ?? null,
+          draftId: op.evidence?.artifact_refs?.[0] === draftId ? draftId : null,
+          requiresWorktree: op.requires_worktree || op.deliverable_kind === 'code_repo',
+        });
       }
 
       // Multiple requests can share one work unit. A permission ID is never an answer target.

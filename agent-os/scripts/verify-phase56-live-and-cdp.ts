@@ -842,6 +842,12 @@ async function seedHostedAnchorA(
       local_only: false,
     },
   });
+  const draftId = 'draft_' + ha2.outbox.attempt_id;
+  await store.appendMessage(lobbyId, {
+    message_id: draftId, seq: await store.nextSeq(lobbyId), from_agent_id: 'worker-2', to_agent_id: 'boss-a',
+    message_type: 'handoff', content: 'ha2 <reviewed>', created_at: now, delivered: false,
+    room_id: ha2.outbox.child_thread_id, thread_id: ha2.outbox.child_thread_id,
+  });
   await reportProjectOutboxResult(store, projA, {
     operationId: ha2.outbox.operation_id,
     leaseToken: ha2.outbox.lease_token,
@@ -850,7 +856,8 @@ async function seedHostedAnchorA(
     status: 'in_review',
     resultId: 'hres-a2',
     summary: 'A2 hosted output ready',
-    outputDigest: createHash('sha256').update('ha2').digest('hex'),
+    outputDigest: createHash('sha256').update('ha2 <reviewed>').digest('hex'),
+    artifactRefs: [draftId],
   });
   const ha3 = await dispatchProjectWorkUnit(store, projA, {
     actorId: ownerDid,
@@ -1601,6 +1608,16 @@ async function main() {
         const hb2Node = ownerSnap.nodes.find((n: any) => n.operationId === hSeed.hb2.outbox.operation_id);
         const ha2Node = ownerSnap.nodes.find((n: any) => n.operationId === hSeed.ha2.outbox.operation_id);
 
+        const review = await fetch(`${projectBase}/process-flow/nodes/${encodeURIComponent(ha2Node.id)}/actions`,
+          { headers: tok(ownerDid) }).then((r) => r.json());
+        assert.equal(review.review?.operationId, hSeed.ha2.outbox.operation_id, 'Open Diff must bind to the selected assignment');
+        assert.equal(review.review?.draftId, 'draft_' + hSeed.ha2.outbox.attempt_id);
+        assert.equal(review.review?.outputDigest, createHash('sha256').update('ha2 <reviewed>').digest('hex'));
+        assert.equal(JSON.stringify(review).includes(hSeed.ha2.outbox.lease_token), false);
+        const privateReview = await fetch(`${projectBase}/process-flow/nodes/${encodeURIComponent(hb2Node.id)}/actions`,
+          { headers: tok(memberDid) });
+        assert.equal(privateReview.status, 404, 'A hidden node has no review target');
+
         const streamResult = await collectSseEvents(
           `${hBase}/api/v1/agent-lobby/lobbies/${lobbyId}/process-flow/stream`,
           tok(memberDid),
@@ -1687,6 +1704,13 @@ async function main() {
       threadId: seeded.a1.childThread.threadId, taskId: seeded.a1.outbox.task_id,
       operationId: seeded.a1.outbox.operation_id,
     });
+
+    // Simulate a persisted reviewed selection without a local checkout on this device.
+    const stateFile = join(wbDir, 'desktop-projects.json');
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'));
+    const selection = createHash('sha256').update('reviewed-a2').digest('hex');
+    saved.outbox.find((o: any) => o.operation_id === seeded.a2.outbox.operation_id).reviewed_selection_digest = selection;
+    writeFileSync(stateFile, JSON.stringify(saved));
 
     // Seed telemetry with multi-window quotas (including explicit unavailable weekly reset).
     const nowIso = new Date().toISOString();
@@ -1882,6 +1906,28 @@ async function main() {
       await new Promise((r) => setTimeout(r, 150));
       const overflow390 = await cdp.eval<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
       assert.ok(overflow390 <= 0, `Desktop Flow 390px overflow=${overflow390}px`);
+      const openDiff = `[data-testid="pf-action-open-diff-node:${seeded.pA.project_id}:${seeded.a2.outbox.operation_id}"]`;
+      await cdp.eval(`document.querySelector(${JSON.stringify(openDiff)}).click()`);
+      await cdp.waitForSelector('[data-testid="desktop-flow-review-target"]', 5000);
+      const reviewText = await cdp.eval<string>(`document.querySelector('[data-testid="desktop-flow-review-target"]')?.textContent`);
+      assert.ok(reviewText.includes(selection) && reviewText.includes('a2'), 'Open only the selected assignment and selection');
+      await cdp.eval(`document.querySelector('[data-testid="desktop-projects-mode-flow"]').click()`);
+      await cdp.waitForCondition(`document.querySelector(${JSON.stringify(openDiff)})?.disabled === false`);
+      // A later board read must not silently replace the selected assignment with a different revision.
+      await cdp.eval(`(() => {
+        const original = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const res = await original(...args);
+          if (!res.ok || !res.url.includes('/projects/') || !res.url.endsWith('/board')) return res;
+          const board = await res.clone().json();
+          const unit = board.outbox.find(o => o.operation_id === ${JSON.stringify(seeded.a2.outbox.operation_id)});
+          if (unit) unit.assignment_revision++;
+          return new Response(JSON.stringify(board), { headers: { 'Content-Type': 'application/json' } });
+        };
+      })()`);
+      await cdp.eval(`document.querySelector(${JSON.stringify(openDiff)}).click()`);
+      await cdp.waitForCondition(`document.body.innerText.includes('The selected assignment changed.')`, 8000);
+      assert.equal(await cdp.eval(`!!document.querySelector('[data-testid="desktop-flow-review-target"]')`), false);
       assert.equal(cdp.consoleErrors.length, 0, `Desktop console errors: ${cdp.consoleErrors.join(' | ')}`);
       assert.equal(cdp.pageErrors.length, 0, `Desktop page errors: ${cdp.pageErrors.join(' | ')}`);
       assert.equal(cdp.cspViolations.length, 0, `Desktop CSP violations: ${cdp.cspViolations.join(' | ')}`);
@@ -1955,6 +2001,17 @@ async function main() {
 
       const waitBefore = await cdp.eval<string>(`document.querySelector('[data-testid="pf-filter-waiting"]')?.textContent || ''`);
       assert.ok(waitBefore.includes('3 waiting for you'), `Expected 3 waiting (A1, A4 clarif, B1 clarif), got "${waitBefore}"`);
+
+      const diffSel = `[data-testid="pf-action-open-diff-node:${hSeed.projA.project_id}:${hSeed.ha2.outbox.operation_id}"]`;
+      await cdp.eval(`document.querySelector(${JSON.stringify(diffSel)}).focus()`);
+      await cdp.pressKey('Enter');
+      await cdp.waitForSelector('[data-testid="pf-artifact-review"][open]', 5000);
+      assert.equal(await cdp.eval(`document.querySelector('[data-pf-artifact-text]')?.textContent`), 'ha2 <reviewed>');
+      assert.equal(await cdp.eval(`document.querySelector('[data-pf-artifact-text]')?.childElementCount`), 0);
+      assert.equal(await cdp.eval(`!!document.querySelector('[data-pf-dialog] [data-accept-draft]')`), false);
+      await cdp.pressKey('Escape');
+      await cdp.waitForCondition(`document.activeElement === document.querySelector(${JSON.stringify(diffSel)})`);
+      await cdp.waitForSelector('[data-testid="hosted-process-flow-canvas"]');
 
       // Approve A1 via inline DecisionReceipt modal -> waiting drops from 3 to 2!
       const a1Req = hSeed.ha1.blockingRequest!;

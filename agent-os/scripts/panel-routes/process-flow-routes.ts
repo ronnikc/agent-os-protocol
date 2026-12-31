@@ -32,6 +32,7 @@ import {
   type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
   type ProcessFlowActionItem,
+  type ProcessFlowReviewTarget,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
   type ProcessFlowStreamFreshness,
@@ -299,7 +300,7 @@ function buildDesktopProcessFlowSnapshot(
   activeWs: string,
   actorId: string,
   nowMs: number,
-): { snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; lobbyId: string } {
+): { snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; reviewTargets: Map<string, ProcessFlowReviewTarget>; lobbyId: string } {
   const inputs = deps.projectStore.getWorkspaceProcessFlowInputs(activeWs);
   const allThreads = deps.threadManager.listThreads().filter((t) => samePath(t.projectDir, activeWs));
   const streamState = deps.getStreamState?.(activeWs);
@@ -448,8 +449,9 @@ function buildDesktopProcessFlowSnapshot(
   };
 
   const actionItems = new Map<string, ProcessFlowActionItem[]>();
+  const reviewTargets = new Map<string, ProcessFlowReviewTarget>();
   const snapshot = buildProcessFlowSnapshot({
-    actionItems,
+    actionItems, reviewTargets,
     nowMs,
     scopeId: inputs.lobbyId,
     streamFreshness: streamState?.freshness ?? 'live',
@@ -464,7 +466,7 @@ function buildDesktopProcessFlowSnapshot(
     operatorCanViewMetrics: true,
   });
 
-  return { snapshot, actionItems, lobbyId: inputs.lobbyId };
+  return { snapshot, actionItems, reviewTargets, lobbyId: inputs.lobbyId };
 }
 
 /**
@@ -595,11 +597,11 @@ export async function handleDesktopProcessFlowRoutes(
     }
     if (!requirePairedOperatorRead('workbench.process-flow.read')) return true;
     try {
-      const { snapshot, actionItems } = buildDesktopProcessFlowSnapshot(deps, activeWs, actorId, nowMs);
+      const { snapshot, actionItems, reviewTargets } = buildDesktopProcessFlowSnapshot(deps, activeWs, actorId, nowMs);
       if (nodeId) {
         const node = snapshot.nodes.find((n) => n.id === nodeId);
         const data = node
-          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [] }
+          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [], review: reviewTargets.get(nodeId) ?? null }
           : { error: 'Process flow node not found.', code: 'PROCESS_FLOW_NODE_NOT_FOUND' };
         sendJson(res, data, node ? 200 : 404, req);
         return true;

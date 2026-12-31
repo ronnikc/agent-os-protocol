@@ -357,7 +357,7 @@ function renderNodeHtml(node, computed, uiState, streamDegraded, showAncestry) {
     : '';
 
   const openDiffBtn = actions.includes('open_diff')
-    ? `<button type="button" class="p39-btn-secondary p39-btn-sm pf-action-btn" data-action="pf-open-diff" data-node-id="${esc(node.id)}" data-project-id="${esc(node.projectId)}" data-thread-id="${esc(node.threadId || '')}" aria-label="${esc(`Open diff for ${node.title}`)}" data-testid="pf-action-open-diff-${esc(node.id)}">Open Diff</button>`
+    ? `<button type="button" class="p39-btn-secondary p39-btn-sm pf-action-btn" data-action="pf-open-diff" data-node-id="${esc(node.id)}" data-project-id="${esc(node.projectId)}" data-thread-id="${esc(node.threadId || '')}" aria-label="${esc(`Open diff for ${node.title}`)}" data-testid="pf-action-open-diff-${esc(node.id)}"${streamDegraded ? ' disabled' : ''}>Open Diff</button>`
     : '';
 
   const answerBtn = actions.includes('answer')
@@ -909,4 +909,34 @@ export function openHostedProcessFlowPreflightDialog(
   root.appendChild(dlg);
   dlg.showModal();
   return dlg;
+}
+
+// Read-only. Review and publication stay on their dedicated surfaces.
+export function openFlowArtifact(root, node, target, draft) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'pf-dialog';
+  Object.assign(dlg.dataset, { pfDialog: 'true', testid: 'pf-artifact-review', pfNodeId: node.id,
+    revision: node.revisionDigest, kind: 'open_diff' });
+  dlg.setAttribute('aria-labelledby', 'pf-artifact-title');
+  const unavailable = target.requiresWorktree
+    ? 'Open this assignment in Desktop to inspect its local worktree. Hosted cannot read a local checkout.'
+    : 'No draft is available for this assignment on Hosted.';
+  dlg.innerHTML = `<div class="pf-dialog-form">
+    <h2 id="pf-artifact-title" class="pf-dialog-title">${esc(node.title)}</h2>
+    <p>${esc(target.assigneeId)} · Assignment ${esc(target.assignmentRevision)} · Read only</p>
+    <p class="p39-mono">${esc(target.operationId)}</p>
+    ${target.selectionDigest ? `<p>Reviewed selection <code>${esc(target.selectionDigest)}</code></p>` : ''}
+    ${target.outputDigest ? `<p>Output <code>${esc(target.outputDigest)}</code></p>` : ''}
+    <pre class="p39-output" data-pf-artifact-text></pre>
+    <div class="pf-dialog-actions"><button type="button" class="p39-btn-secondary">Close</button></div>
+  </div>`;
+  dlg.querySelector('[data-pf-artifact-text]').textContent = draft?.content ?? unavailable;
+  dlg.querySelector('button').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', () => {
+    if (!dlg.isConnected) return;
+    dlg.remove();
+    root.querySelector(`[data-action="pf-open-diff"][data-node-id="${CSS.escape(node.id)}"]`)?.focus();
+  }, { once: true });
+  root.append(dlg);
+  dlg.showModal();
 }

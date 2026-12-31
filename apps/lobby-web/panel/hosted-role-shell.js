@@ -32,6 +32,7 @@ import {
   openCreateProjectDatasetDialog,
   openDispatchProjectUnitDialog,
   handleHostedDraftAction,
+  readHostedDraft,
   openHostedMachines,
   openHostedLearning,
   openNewProjectChildThreadDialog,
@@ -43,6 +44,7 @@ import {
   createHostedProcessFlowState,
   formatHostedProcessFlowError,
   openHostedProcessFlowPreflightDialog,
+  openFlowArtifact,
   renderHostedProcessFlow,
   subscribeHostedProcessFlowStream,
   validateHostedProcessFlowSnapshot,
@@ -2761,23 +2763,7 @@ export async function initHostedRolePanelShell(readSession) {
         });
       return;
     }
-    if (model && action === 'pf-open-diff') {
-      const pid = btn.getAttribute('data-project-id');
-      const tid = btn.getAttribute('data-thread-id');
-      if (pid) {
-        activeProjectIdState = pid;
-        projectSubViewState = 'dag';
-        threadsModeState = 'projects';
-        stopHostedProcessFlowStream();
-        void refresh(
-          tid
-            ? `Opened authorized Hosted artifacts for thread ${tid}. Local-only Desktop checkouts remain on the Desktop app.`
-            : 'Opened authorized Hosted project board. Local-only Desktop checkouts remain on the Desktop app.',
-        );
-      }
-      return;
-    }
-    if (model && (action === 'pf-preview-answer' || action === 'pf-preview-approve')) {
+    if (model && (action === 'pf-open-diff' || action === 'pf-preview-answer' || action === 'pf-preview-approve')) {
       const prior = model;
       const nid = btn.getAttribute('data-node-id');
       const node = prior.processFlowSnapshot?.nodes?.find((n) => n.id === nid);
@@ -2787,13 +2773,24 @@ export async function initHostedRolePanelShell(readSession) {
       const gen = pfStreamGen;
       if (!canAct(prior, gen)) return;
       const seq = ++pfActionSeq;
-      const kind = isAnswer ? 'answer' : 'review_and_approve';
+      const kind = action === 'pf-open-diff' ? 'open_diff' : isAnswer ? 'answer' : 'review_and_approve';
       const valid = () => seq === pfActionSeq && canAct(prior, gen) &&
         prior.processFlowSnapshot.nodes.some((n) => n.id === nid && n.revisionDigest === node.revisionDigest &&
           n.quickActions.includes(kind));
       void request(`${prior.base}process-flow/nodes/${encodeURIComponent(nid)}/actions`,
-        prior.session, AbortSignal.timeout(12000)).then((data) => {
+        prior.session, AbortSignal.timeout(12000)).then(async (data) => {
         if (!valid()) return;
+        if (kind === 'open_diff') {
+          const target = data.review;
+          if (data.nodeId !== nid || data.revisionDigest !== node.revisionDigest ||
+              !target || target.operationId !== node.operationId || target.threadId !== node.threadId) {
+            throw new Error('This assignment changed. Refresh and open the current selection.');
+          }
+          const draft = target.draftId ? await readHostedDraft(prior, request, valid, target.threadId,
+            target.draftId, target.assigneeId, target.outputDigest) : null;
+          if (valid()) openFlowArtifact(root, node, target, draft);
+          return;
+        }
         const choices = data.items?.filter((item) => item.kind === kind && item.requestId);
         if (data.nodeId !== nid || data.revisionDigest !== node.revisionDigest || !choices?.length) {
           throw new Error('The available requests changed. Refresh and select the request again.');

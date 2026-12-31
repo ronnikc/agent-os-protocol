@@ -2696,6 +2696,28 @@ export async function fetchWorkbenchProcessFlow(signal?: AbortSignal): Promise<P
   return raw;
 }
 
+export interface ProcessFlowReviewView {
+  operationId: string;
+  threadId: string;
+  assignmentRevision: number;
+  assigneeId: string;
+  outputDigest: string | null;
+  selectionDigest: string | null;
+  testedTree: string | null;
+}
+
+export async function fetchProcessFlowReview(node: ProcessFlowNodeView) {
+  const result = await fetchJson<{ nodeId: string; revisionDigest: string; review: ProcessFlowReviewView | null }>(
+    `/api/workbench/process-flow/nodes/${encodeURIComponent(node.id)}/actions`,
+    { signal: AbortSignal.timeout(12000), cache: 'no-store' },
+  );
+  if (result.nodeId !== node.id || result.revisionDigest !== node.revisionDigest ||
+      !result.review || result.review.operationId !== node.operationId || result.review.threadId !== node.threadId) {
+    throw new Error('This assignment changed. Refresh and open the current selection.');
+  }
+  return result.review;
+}
+
 export interface ProcessFlowActionView {
   kind: 'answer' | 'review_and_approve';
   requestId: string;

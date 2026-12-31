@@ -32,6 +32,8 @@ import {
   extractErrorMessage,
   fetchWorkbenchProcessFlow,
   fetchProcessFlowActions,
+  fetchProcessFlowReview,
+  type ProcessFlowReviewView,
   type ProcessFlowActionView,
   markWorkbenchProcessFlowNodeSeen,
   subscribeWorkbenchProcessFlowStream,
@@ -56,7 +58,7 @@ export interface ProcessFlowCanvasProps {
   /** Whether background execution is currently paused (for footer Emergency Pause control). */
   backgroundPaused?: boolean;
   /** Callback to open an authorized diff/thread target. */
-  onOpenDiff?: (node: ProcessFlowNodeView) => void;
+  onOpenDiff?: (node: ProcessFlowNodeView, target: ProcessFlowReviewView) => void;
   /** Callback to open Wallet / spend limits (`Browse only · $0`). */
   onOpenWallet?: () => void;
   /** Callback for Emergency Pause control in footer. */
@@ -953,9 +955,21 @@ export function ProcessFlowCanvas({
               className="wb-btn pf-action-btn"
               aria-label={`Open diff for ${node.title}`}
               data-testid={`pf-action-open-diff-${node.id}`}
-              onClick={(ev) => {
+              disabled={!onOpenDiff || transportOffline || streamDegraded || isControlled}
+              onClick={async (ev) => {
                 ev.stopPropagation();
-                onOpenDiff?.(node);
+                const seq = ++dialogSeq.current;
+                try {
+                  const target = await fetchProcessFlowReview(node);
+                  if (seq === dialogSeq.current && latest.current?.streamFreshness === 'live' &&
+                      latest.current.nodes.some((n) => n.id === node.id && n.revisionDigest === node.revisionDigest &&
+                        n.quickActions.includes('open_diff'))) onOpenDiff?.(node, target);
+                } catch (err) {
+                  if (seq !== dialogSeq.current) return;
+                  const formatted = formatSafeProcessFlowError(err);
+                  if (formatted.accessLost) purgePrivateState(formatted.message);
+                  else setErrorText(formatted.message);
+                }
               }}
             >
               <FileDiff size={12} aria-hidden="true" />

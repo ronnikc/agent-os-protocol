@@ -27,6 +27,7 @@ import {
   type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
   type ProcessFlowActionItem,
+  type ProcessFlowReviewTarget,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
   type ProcessFlowStreamFreshness,
@@ -369,7 +370,7 @@ async function resolveHostedSnapshotForActor(
   actor: ProjectScopeActor,
   scopeCtx: ProjectScopeResolverContext,
   nowMs: number,
-): Promise<{ snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; visibleProjectIds: Set<string> }> {
+): Promise<{ snapshot: ProcessFlowSnapshot; actionItems: Map<string, ProcessFlowActionItem[]>; reviewTargets: Map<string, ProcessFlowReviewTarget>; visibleProjectIds: Set<string> }> {
   const lobbyId = lobby.lobby_id;
   const streamState = deps.getStreamState?.(lobbyId);
   const visibleProjectIds = new Set<string>();
@@ -387,7 +388,7 @@ async function resolveHostedSnapshotForActor(
       seenMarkers: [],
       operatorCanViewMetrics: false,
     });
-    return { snapshot: emptySnapshot, actionItems: new Map(), visibleProjectIds };
+    return { snapshot: emptySnapshot, actionItems: new Map(), reviewTargets: new Map(), visibleProjectIds };
   }
 
   const allProjects = await deps.store.listProjects(lobbyId);
@@ -597,8 +598,9 @@ async function resolveHostedSnapshotForActor(
   };
 
   const actionItems = new Map<string, ProcessFlowActionItem[]>();
+  const reviewTargets = new Map<string, ProcessFlowReviewTarget>();
   const snapshot = buildProcessFlowSnapshot({
-    actionItems,
+    actionItems, reviewTargets,
     nowMs,
     scopeId: `hosted:${lobbyId}`,
     streamFreshness: streamState?.freshness ?? 'live',
@@ -626,7 +628,7 @@ async function resolveHostedSnapshotForActor(
       throw new ProcessFlowError('REVISION_MISMATCH', 'Project changed during refresh.', 409);
     }
   }
-  return { snapshot, actionItems, visibleProjectIds };
+  return { snapshot, actionItems, reviewTargets, visibleProjectIds };
 }
 
 export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRouteDeps): Promise<boolean> {
@@ -725,11 +727,11 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
       return true;
     }
     try {
-      const { snapshot, actionItems } = await resolveHostedSnapshotForActor(deps, lobby, actor, scopeCtx, nowMs);
+      const { snapshot, actionItems, reviewTargets } = await resolveHostedSnapshotForActor(deps, lobby, actor, scopeCtx, nowMs);
       if (nodeId) {
         const node = snapshot.nodes.find((n) => n.id === nodeId);
         const data = node
-          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [] }
+          ? { nodeId, revisionDigest: node.revisionDigest, items: actionItems.get(nodeId) ?? [], review: reviewTargets.get(nodeId) ?? null }
           : { error: 'Process flow node not found.', code: 'PROCESS_FLOW_NODE_NOT_FOUND' };
         json(data, node ? 200 : 404);
         return true;
