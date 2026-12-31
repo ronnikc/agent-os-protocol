@@ -44,6 +44,7 @@ import {
   formatHostedProcessFlowError,
   openHostedProcessFlowPreflightDialog,
   renderHostedProcessFlow,
+  subscribeHostedProcessFlowStream,
   validateHostedProcessFlowSnapshot,
 } from './hosted-process-flow.js';
 import {
@@ -471,6 +472,8 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
           }
           pfUiState.error = null;
           pfUiState.accessLost = false;
+          pfUiState.transportOffline = false;
+          if (snap.observedAt) pfUiState.lastObservedAt = snap.observedAt;
           return {
             threadsMode: 'flow',
             processFlowSnapshot: snap,
@@ -1520,6 +1523,221 @@ export async function initHostedRolePanelShell(readSession) {
   let activeThreadIdState = 'general';
   let threadsModeState = 'threads';
   let processFlowUiState = createHostedProcessFlowState();
+  let pfStreamCtrl = null;
+  let pfFetchCtrl = null;
+  let pfStreamGen = 0;
+  let pfFetchSeq = 0;
+  let pfLastEventSeq = 0;
+  let pfInFlight = false;
+  let pfDirtyDuringFetch = false;
+  let pfCoalesceTimer = null;
+  let pfReconnectTimer = null;
+  let pfRecheckTimer = null;
+
+  function stopHostedProcessFlowStream() {
+    pfStreamGen += 1;
+    pfStreamCtrl?.abort();
+    pfStreamCtrl = null;
+    pfFetchCtrl?.abort();
+    pfFetchCtrl = null;
+    if (pfCoalesceTimer !== null) { clearTimeout(pfCoalesceTimer); pfCoalesceTimer = null; }
+    if (pfReconnectTimer !== null) { clearTimeout(pfReconnectTimer); pfReconnectTimer = null; }
+    if (pfRecheckTimer !== null) { clearInterval(pfRecheckTimer); pfRecheckTimer = null; }
+  }
+
+  function rerenderHostedProcessFlowInPlace(focusSelector = null) {
+    if (!model) return;
+    const hostEl = root.querySelector('[data-testid="hosted-process-flow-canvas"]');
+    if (!hostEl) return;
+    hostEl.outerHTML = renderHostedProcessFlow(model.processFlowSnapshot, processFlowUiState, {
+      canStopAll: Boolean(model.permissions?.canStopAll),
+    });
+    if (focusSelector) {
+      const target = root.querySelector(focusSelector);
+      if (target instanceof HTMLElement) {
+        target.focus();
+      } else {
+        const fallback = root.querySelector('[data-testid="pf-filter-waiting"]');
+        if (fallback instanceof HTMLElement) fallback.focus();
+      }
+    }
+  }
+
+  function purgeHostedProcessFlowPrivateState(reasonMessage) {
+    stopHostedProcessFlowStream();
+    const openDlg = root.querySelector('dialog[data-pf-dialog]');
+    if (openDlg) {
+      openDlg.querySelectorAll('textarea, input').forEach((el) => {
+        if ('value' in el) el.value = '';
+      });
+      if (typeof openDlg.close === 'function' && openDlg.open) openDlg.close();
+      openDlg.remove();
+    }
+    drafts.clear();
+    processFlowUiState = createHostedProcessFlowState();
+    processFlowUiState.accessLost = true;
+    processFlowUiState.error = reasonMessage || 'Your access to this workspace process flow changed or was revoked. Private data and drafts were cleared.';
+    processFlowUiState.announcement = processFlowUiState.error;
+    if (model) {
+      model.processFlowSnapshot = null;
+    }
+    rerenderHostedProcessFlowInPlace();
+  }
+
+  async function refreshHostedProcessFlowInPlace(expectedGen = pfStreamGen) {
+    if (!model || threadsModeState !== 'flow' || expectedGen !== pfStreamGen) return null;
+    const prior = model;
+    const expectedToken = prior.session?.token || null;
+    pfFetchCtrl?.abort();
+    const ctrl = new AbortController();
+    pfFetchCtrl = ctrl;
+    const reqSeq = ++pfFetchSeq;
+    pfInFlight = true;
+    pfDirtyDuringFetch = false;
+    try {
+      const fresh = await request(`${prior.base}process-flow`, prior.session, ctrl.signal);
+      if (
+        expectedGen !== pfStreamGen ||
+        reqSeq !== pfFetchSeq ||
+        model !== prior ||
+        (readSession()?.token || null) !== expectedToken ||
+        ctrl.signal.aborted
+      ) {
+        return null;
+      }
+      if (!validateHostedProcessFlowSnapshot(fresh)) {
+        throw new Error('Incompatible process flow snapshot received from Hosted server.');
+      }
+      prior.processFlowSnapshot = fresh;
+      processFlowUiState.error = null;
+      processFlowUiState.accessLost = false;
+      processFlowUiState.transportOffline = false;
+      if (fresh.observedAt) processFlowUiState.lastObservedAt = fresh.observedAt;
+      // Close open preflight dialog if its target node disappeared on the server.
+      const openDlg = root.querySelector('dialog[data-pf-dialog]');
+      if (openDlg) {
+        const boundNodeId = openDlg.getAttribute('data-pf-node-id');
+        if (boundNodeId && !fresh.nodes.some((n) => n.id === boundNodeId)) {
+          openDlg.close();
+        }
+      }
+      rerenderHostedProcessFlowInPlace();
+      return fresh;
+    } catch (err) {
+      if (expectedGen !== pfStreamGen || reqSeq !== pfFetchSeq || model !== prior || ctrl.signal.aborted) {
+        return null;
+      }
+      const formatted = formatHostedProcessFlowError(err);
+      if (formatted.accessLost) {
+        purgeHostedProcessFlowPrivateState(formatted.message);
+      } else {
+        processFlowUiState.error = formatted.message;
+        processFlowUiState.announcement = formatted.message;
+        rerenderHostedProcessFlowInPlace();
+      }
+      return null;
+    } finally {
+      if (reqSeq === pfFetchSeq) {
+        pfInFlight = false;
+        if (pfDirtyDuringFetch && expectedGen === pfStreamGen && model === prior) {
+          pfDirtyDuringFetch = false;
+          void refreshHostedProcessFlowInPlace(expectedGen);
+        }
+      }
+    }
+  }
+
+  function startHostedProcessFlowLiveStream(activeModel) {
+    stopHostedProcessFlowStream();
+    if (!activeModel || activeModel.tab !== 'threads' || threadsModeState !== 'flow') return;
+    if (!activeModel.session?.token || ['guest', 'visitor', 'invited'].includes(activeModel.role)) return;
+    const gen = ++pfStreamGen;
+    const streamUrl = `${api}${activeModel.base}process-flow/stream`;
+    let backoffMs = 1500;
+    if (activeModel.processFlowSnapshot?.observedAt) {
+      processFlowUiState.lastObservedAt = activeModel.processFlowSnapshot.observedAt;
+    }
+
+    const scheduleRefresh = () => {
+      if (gen !== pfStreamGen || model !== activeModel) return;
+      if (pfInFlight) {
+        pfDirtyDuringFetch = true;
+        return;
+      }
+      if (pfCoalesceTimer !== null) return;
+      pfCoalesceTimer = setTimeout(() => {
+        pfCoalesceTimer = null;
+        void refreshHostedProcessFlowInPlace(gen);
+      }, 120);
+    };
+
+    const connect = () => {
+      if (gen !== pfStreamGen || model !== activeModel) return;
+      pfStreamCtrl?.abort();
+      const ctrl = new AbortController();
+      pfStreamCtrl = ctrl;
+      pfLastEventSeq = 0;
+
+      void subscribeHostedProcessFlowStream(
+        streamUrl,
+        activeModel.session,
+        {
+          onConnected: (frame) => {
+            if (gen !== pfStreamGen || model !== activeModel) return;
+            backoffMs = 1500;
+            pfLastEventSeq = frame.seq;
+            if (processFlowUiState.transportOffline) {
+              // Resume live ONLY after an authorized snapshot GET succeeds!
+              scheduleRefresh();
+            }
+          },
+          onInvalidate: (frame) => {
+            if (gen !== pfStreamGen || model !== activeModel) return;
+            const prev = pfLastEventSeq;
+            if (prev > 0 && frame.seq <= prev) return;
+            const hasGap = prev > 0 && frame.seq > prev + 1;
+            pfLastEventSeq = frame.seq;
+            if (hasGap) void refreshHostedProcessFlowInPlace(gen);
+            else scheduleRefresh();
+          },
+          onAccessChanged: () => {
+            if (gen !== pfStreamGen || model !== activeModel) return;
+            purgeHostedProcessFlowPrivateState(
+              'Access to this workspace process flow changed or was revoked. Private workspace data and drafts have been cleared.',
+            );
+          },
+          onDisconnect: () => {
+            if (gen !== pfStreamGen || model !== activeModel) return;
+            if (pfCoalesceTimer !== null) {
+              clearTimeout(pfCoalesceTimer);
+              pfCoalesceTimer = null;
+            }
+            pfDirtyDuringFetch = false;
+            pfFetchCtrl?.abort();
+            processFlowUiState.transportOffline = true;
+            processFlowUiState.announcement = 'Live Process Flow stream disconnected. Animations paused and inline mutations disabled.';
+            rerenderHostedProcessFlowInPlace();
+            if (pfReconnectTimer !== null) clearTimeout(pfReconnectTimer);
+            const delay = backoffMs;
+            backoffMs = Math.min(8000, Math.round(backoffMs * 1.6));
+            pfReconnectTimer = setTimeout(() => {
+              pfReconnectTimer = null;
+              connect();
+            }, delay);
+          },
+        },
+        ctrl.signal,
+      );
+    };
+
+    // Subscribe and schedule a coalesced resync to catch any change between initial render and subscription!
+    connect();
+    pfRecheckTimer = setInterval(() => {
+      if (gen === pfStreamGen && model === activeModel && threadsModeState === 'flow') {
+        void refreshHostedProcessFlowInPlace(gen);
+      }
+    }, 30_000);
+  }
   let activeProjectIdState = null;
   let projectSubViewState = 'root';
   let projectSearchState = '';
@@ -2411,7 +2629,11 @@ export async function initHostedRolePanelShell(readSession) {
       return;
     }
     if (model && action === 'pf-refresh') {
-      void refresh();
+      if (model.tab === 'threads' && threadsModeState === 'flow') {
+        void refreshHostedProcessFlowInPlace(pfStreamGen);
+      } else {
+        void refresh();
+      }
       return;
     }
     if (model && (action === 'pf-filter' || action === 'pf-mode' || action === 'pf-cluster-toggle')) {
@@ -2516,21 +2738,83 @@ export async function initHostedRolePanelShell(readSession) {
         activeProjectIdState = pid;
         projectSubViewState = 'dag';
         threadsModeState = 'projects';
-        void refresh(tid ? `Opened authorized task context for thread ${tid}.` : 'Opened authorized project board.');
+        stopHostedProcessFlowStream();
+        void refresh(
+          tid
+            ? `Opened authorized Hosted artifacts for thread ${tid}. Local-only Desktop checkouts remain on the Desktop app.`
+            : 'Opened authorized Hosted project board. Local-only Desktop checkouts remain on the Desktop app.',
+        );
       }
       return;
     }
     if (model && (action === 'pf-preview-answer' || action === 'pf-preview-approve')) {
+      const prior = model;
       const nid = btn.getAttribute('data-node-id');
-      const node = model.processFlowSnapshot?.nodes?.find((n) => n.id === nid);
+      const node = prior.processFlowSnapshot?.nodes?.find((n) => n.id === nid);
       if (!node) return;
-      const coord = model.processFlowSnapshot?.coordinators?.find((c) => c.id === node.coordinatorId);
-      openHostedProcessFlowPreflightDialog(root, {
-        kind: action === 'pf-preview-answer' ? 'answer' : 'review_and_approve',
+      const coord = prior.processFlowSnapshot?.coordinators?.find((c) => c.id === node.coordinatorId);
+      const isAnswer = action === 'pf-preview-answer';
+      const dlg = openHostedProcessFlowPreflightDialog(root, {
+        kind: isAnswer ? 'answer' : 'review_and_approve',
         node,
         projectLabel: coord?.label || node.projectId,
-        actorLabel: model.caps?.identityRef || model.role || 'Authenticated member',
+        actorLabel: prior.caps?.identityRef || prior.role || 'Authenticated member',
+        triggerEl: btn,
+        onAccessLost: (msg) => purgeHostedProcessFlowPrivateState(msg),
+        onReloadFreshTerms: async (nodeId) => {
+          const fresh = await refreshHostedProcessFlowInPlace(pfStreamGen);
+          return fresh?.nodes?.find((n) => n.id === nodeId) || null;
+        },
+        onSubmit: async (rawVal, ctxMeta) => {
+          if (model !== prior) throw new Error('Workspace session changed before submitting.');
+          const targetNode = ctxMeta?.node || node;
+          if (!targetNode.requestId) {
+            throw new Error('No pending request is bound to this work unit.');
+          }
+          if (isAnswer) {
+            const threadId = targetNode.threadId || '';
+            if (!threadId) {
+              throw new Error('Bound thread could not be resolved for this clarification request.');
+            }
+            await request(
+              `${prior.base}projects/${encodeURIComponent(targetNode.projectId)}/requests/${encodeURIComponent(targetNode.requestId)}/answer`,
+              prior.session,
+              undefined,
+              {
+                threadId,
+                revisionDigest: targetNode.revisionDigest,
+                answer: rawVal,
+                clientRequestId: ctxMeta?.clientRequestId || `pf_hans_${Date.now()}`,
+              },
+              'POST',
+            );
+            processFlowUiState.announcement = `Clarification answer committed for "${targetNode.title}". Refreshed authoritative state.`;
+            await refreshHostedProcessFlowInPlace(pfStreamGen);
+          } else {
+            const parsedReceipt = JSON.parse(rawVal);
+            const resTriage = await request(
+              `${prior.base}projects/${encodeURIComponent(targetNode.projectId)}/requests/${encodeURIComponent(targetNode.requestId)}/triage`,
+              prior.session,
+              undefined,
+              {
+                actor_kind: 'human',
+                decision: 'approved',
+                decision_receipt: parsedReceipt,
+                ...(targetNode.threadId ? { expected_thread_id: targetNode.threadId } : {}),
+                expected_revision_digest: targetNode.revisionDigest,
+              },
+              'POST',
+            );
+            const resumedId = resTriage?.resumed_operation_id ?? resTriage?.resumedOperationId ?? null;
+            const fresh = await refreshHostedProcessFlowInPlace(pfStreamGen);
+            const updatedNode = fresh?.nodes?.find((n) => n.id === targetNode.id);
+            const statusText = updatedNode ? updatedNode.statusLabel : (resumedId ? 'resumed' : 'recorded');
+            processFlowUiState.announcement = `DecisionReceipt accepted for "${targetNode.title}". Current authoritative state: ${statusText}.`;
+            rerenderHostedProcessFlowInPlace();
+          }
+        },
       });
+      if (dlg) dlg.setAttribute('data-pf-node-id', node.id);
       return;
     }
     if (model && action === 'select-project') {
@@ -3358,6 +3642,7 @@ export async function initHostedRolePanelShell(readSession) {
        focused.matches('[data-memory-search]') ? '[data-memory-search]' : null);
     const caret = restoreSearch ? focused.selectionStart : null;
     const seq = ++revision;
+    stopHostedProcessFlowStream();
     pending?.abort();
     const controller = new AbortController();
     pending = controller;
@@ -3596,6 +3881,8 @@ export async function initHostedRolePanelShell(readSession) {
       } else if (tab === 'files' && model.github?.connected) {
         const explorerBox = root.querySelector('[data-repo-explorer]');
         if (explorerBox) void renderRepoBrowserInto(explorerBox, model, request, '');
+      } else if (tab === 'threads' && threadsModeState === 'flow') {
+        startHostedProcessFlowLiveStream(model);
       } else if (!['threads', 'memory', 'plan', 'files'].includes(tab)) {
         installList(root, model);
       }
@@ -3632,5 +3919,15 @@ export async function initHostedRolePanelShell(readSession) {
     if (event.key === null || event.key === 'agentos.hosted.session') void refresh();
   });
   window.addEventListener('hashchange', () => void refresh());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && model?.tab === 'threads' && threadsModeState === 'flow') {
+      void refreshHostedProcessFlowInPlace(pfStreamGen);
+    }
+  });
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted && model?.tab === 'threads' && threadsModeState === 'flow') {
+      void refreshHostedProcessFlowInPlace(pfStreamGen);
+    }
+  });
   await refresh();
 }

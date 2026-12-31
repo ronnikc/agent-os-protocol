@@ -85,6 +85,10 @@ import {
 import type { VerificationVerdict } from './task-verifiers.js';
 import { buildProjectDispatchContext, type ProjectContextItem } from './project-context.js';
 import type { ThreadWorkbenchManager, WorkbenchThread } from './thread-workbench.js';
+import {
+  isClarificationCategory,
+  type ProjectClarificationReplyRecord,
+} from './process-flow-graph.js';
 
 export const DESKTOP_PROJECT_STORE_SCHEMA_VERSION = 3 as const;
 
@@ -114,11 +118,14 @@ export interface DesktopProjectRequestRecord {
   category: string;
   title: string;
   description: string;
-  status: 'pending' | 'approved' | 'rejected' | 'deferred';
+  status: 'pending' | 'approved' | 'rejected' | 'deferred' | 'answered';
   terms_digest: string;
   decided_by?: string;
   decided_at?: string;
   decision_notes?: string;
+  reply_id?: string;
+  answered_by?: string;
+  answered_at?: string;
   decision_receipt?: DecisionReceipt | null;
   created_at: string;
   updated_at: string;
@@ -132,6 +139,7 @@ interface DesktopProjectStoreFile {
   plans?: ProjectPlanSpec[];
   outbox?: ProjectOutboxRecord[];
   requests?: DesktopProjectRequestRecord[];
+  clarificationReplies?: ProjectClarificationReplyRecord[];
   consumedReceiptDigests?: string[];
   contextItems?: ProjectContextItem[];
   forgeState?: Record<string, unknown> | null;
@@ -207,6 +215,7 @@ export class DesktopProjectStore {
   private plans = new Map<string, ProjectPlanSpec>();
   private outbox = new Map<string, ProjectOutboxRecord>();
   private requests = new Map<string, DesktopProjectRequestRecord>();
+  private clarificationReplies = new Map<string, ProjectClarificationReplyRecord>();
   private consumedReceiptDigests = new Set<string>();
   private contextItems = new Map<string, ProjectContextItem>();
   private forgeState: Record<string, unknown> | null = null;
@@ -322,6 +331,23 @@ export class DesktopProjectStore {
         if (r && typeof r.request_id === 'string') this.requests.set(r.request_id, structuredClone(r));
       }
     }
+    this.clarificationReplies.clear();
+    if (Array.isArray(parsed.clarificationReplies)) {
+      for (const rep of parsed.clarificationReplies) {
+        if (
+          rep &&
+          typeof rep.scopeId === 'string' &&
+          typeof rep.projectId === 'string' &&
+          typeof rep.requestId === 'string' &&
+          typeof rep.clientRequestId === 'string'
+        ) {
+          this.clarificationReplies.set(
+            this.clarificationReplyKey(rep.scopeId, rep.projectId, rep.requestId, rep.clientRequestId),
+            structuredClone(rep),
+          );
+        }
+      }
+    }
     this.consumedReceiptDigests.clear();
     if (Array.isArray(parsed.consumedReceiptDigests)) {
       for (const d of parsed.consumedReceiptDigests) {
@@ -377,6 +403,7 @@ export class DesktopProjectStore {
       plans: [...this.plans.values()],
       outbox: [...this.outbox.values()],
       requests: [...this.requests.values()],
+      clarificationReplies: [...this.clarificationReplies.values()],
       consumedReceiptDigests: [...this.consumedReceiptDigests],
       contextItems: [...this.contextItems.values()],
       forgeState: this.forgeState,
@@ -2424,6 +2451,10 @@ export class DesktopProjectStore {
       decision: 'approved' | 'rejected' | 'deferred';
       notes?: string;
       bulkApproveAll?: boolean;
+      voiceSigned?: boolean;
+      expectedThreadId?: string;
+      expectedRevisionDigest?: string;
+      liveRevisionDigest?: string;
       receipt?: DecisionReceipt | null;
       trustedPublicKeysPem?: readonly string[];
       revokedSignerIds?: ReadonlySet<string>;
@@ -2432,6 +2463,13 @@ export class DesktopProjectStore {
   ): { request: DesktopProjectRequestRecord; resumedOperationId: string | null } {
     return this.withLock(() => {
       this.reloadIfBacked();
+      if (input.voiceSigned) {
+        throw new DesktopProjectError(
+          'VOICE_CANNOT_SIGN',
+          'Voice input cannot sign or approve project requests; explicit verified human confirmation is required.',
+          403,
+        );
+      }
       if (input.bulkApproveAll) {
         throw new DesktopProjectError('BULK_APPROVAL_FORBIDDEN', 'Bulk approve-all is forbidden.', 400);
       }
@@ -2455,6 +2493,32 @@ export class DesktopProjectStore {
       }
       if (reqItem.status !== 'pending' && reqItem.status !== 'deferred') {
         throw new DesktopProjectError('REQUEST_ALREADY_DECIDED', `Request already ${reqItem.status}.`, 409);
+      }
+      const boundThreadId = reqItem.child_thread_id || reqItem.root_thread_id;
+      if (input.expectedThreadId && input.expectedThreadId.trim() !== boundThreadId) {
+        throw new DesktopProjectError(
+          'SCOPE_TUPLE_MISMATCH',
+          `Request "${reqItem.request_id}" does not match thread "${input.expectedThreadId}".`,
+          409,
+        );
+      }
+      if (
+        input.expectedRevisionDigest &&
+        input.liveRevisionDigest &&
+        input.expectedRevisionDigest.trim() !== input.liveRevisionDigest
+      ) {
+        throw new DesktopProjectError(
+          'REVISION_MISMATCH',
+          'Node revision digest changed before approval; refresh before approving.',
+          409,
+        );
+      }
+      if (input.decision === 'approved' && reqItem.agent_id === input.actorId) {
+        throw new DesktopProjectError(
+          'SELF_REVIEW_FORBIDDEN',
+          'An actor cannot self-approve a request they originated.',
+          403,
+        );
       }
       if (reqItem.operation_id && input.decision === 'approved') {
         const op = this.outbox.get(reqItem.operation_id);
@@ -2483,13 +2547,14 @@ export class DesktopProjectStore {
           receipt: input.receipt,
           expectedLobbyId: lobbyId,
           expectedProjectId: projectId,
-          expectedThreadId: reqItem.child_thread_id || reqItem.root_thread_id,
+          expectedThreadId: boundThreadId,
           expectedTaskId: reqItem.task_id ?? '',
           expectedRequestId: reqItem.request_id,
           expectedCategory: reqItem.category,
           expectedProjectRevision: project.revision,
           expectedOperationDigest: reqItem.operation_digest ?? '',
           expectedAgentId: reqItem.agent_id,
+          expectedDecidedBy: input.actorId,
           expectedDecision: 'approved',
           trustedPublicKeysPem: input.trustedPublicKeysPem ?? [],
           revokedSignerIds: input.revokedSignerIds,
@@ -3305,6 +3370,205 @@ export class DesktopProjectStore {
       this.requests.set(reqId, rec);
       this.persistNoLock();
       return structuredClone(rec);
+    });
+  }
+
+  private clarificationReplyKey(
+    scopeId: string,
+    projectId: string,
+    requestId: string,
+    clientRequestId: string,
+  ): string {
+    return JSON.stringify([scopeId, projectId, requestId, clientRequestId]);
+  }
+
+  /**
+   * Phase 56 / Sprint 56.0.3 — Atomically commits a bounded non-authorizing clarification answer
+   * with durable `(scopeId, projectId, requestId, clientRequestId)` idempotency.
+   *
+   * Security invariants:
+   * - Rejects non-questions / human-only permission categories (`400 CLARIFICATION_REQUIRED`).
+   * - Never sets `status: 'approved'`, never creates a `DecisionReceipt`, and never clears any
+   *   concurrent permission, spend, or review blocker on the operation.
+   * - Identical authorized retry returns the exact original `{ requestId, replyId, answeredAt }`
+   *   even across restart; conflicting payload or cross-principal reuse fails closed (`409`/`403`).
+   */
+  answerClarificationRequest(
+    workspaceDir: string,
+    projectId: string,
+    input: {
+      requestId: string;
+      threadId: string;
+      revisionDigest: string;
+      expectedLiveRevisionDigest: string | null;
+      answer: string;
+      clientRequestId: string;
+      actorId: string;
+      nowMs?: number;
+    },
+  ): { requestId: string; replyId: string; answeredAt: string; replayed: boolean } {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const wsDir = normalizeWorkspaceScope(workspaceDir);
+      const lobbyId = canonicalWorkspaceLobbyId(wsDir);
+      const project = this.projects.get(projectId);
+      if (!project || project.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('PROJECT_NOT_FOUND', `Project "${projectId}" not found.`, 404);
+      }
+      if (project.status === 'archived') {
+        throw new DesktopProjectError('PROJECT_ARCHIVED', `Project "${projectId}" is archived.`, 409);
+      }
+
+      const actorId = String(input.actorId ?? '').trim();
+      const isOwner = actorId === project.owner_id;
+      const member = project.members.find((m) => m.principalId === actorId) ?? null;
+      if (!isOwner) {
+        if (!member || member.status !== 'active') {
+          throw new DesktopProjectError('PROJECT_ACCESS_DENIED', 'Active project membership required.', 403);
+        }
+        if (member.role === 'viewer') {
+          throw new DesktopProjectError('PROJECT_WRITE_FORBIDDEN', 'Viewers cannot answer clarification requests.', 403);
+        }
+      }
+
+      const reqItem = this.requests.get(input.requestId);
+      if (!reqItem || reqItem.project_id !== projectId || reqItem.lobby_id !== lobbyId) {
+        throw new DesktopProjectError('SCOPE_TUPLE_MISMATCH', `Request "${input.requestId}" not found in project.`, 404);
+      }
+
+      const threadId = String(input.threadId ?? '').trim();
+      const revisionDigest = String(input.revisionDigest ?? '').trim();
+      const clientRequestId = String(input.clientRequestId ?? '').trim();
+      const answer = String(input.answer ?? '').trim();
+
+      if (!threadId || threadId.length > 160) {
+        throw new DesktopProjectError('INVALID_REQUEST', 'threadId is required.', 400);
+      }
+      if (!revisionDigest || revisionDigest.length > 128) {
+        throw new DesktopProjectError('INVALID_REQUEST', 'revisionDigest is required.', 400);
+      }
+      if (!clientRequestId || clientRequestId.length > 128 || /[\r\n\0]/.test(clientRequestId)) {
+        throw new DesktopProjectError('INVALID_REQUEST', 'clientRequestId must be a non-empty bounded identifier.', 400);
+      }
+      if (!answer || answer.length > 4000) {
+        throw new DesktopProjectError('INVALID_ANSWER', 'Answer must be non-empty and at most 4000 characters.', 400);
+      }
+      assertNoSecretMaterial({ answer }, 'clarification_answer');
+
+      const boundThreadId = reqItem.child_thread_id || reqItem.root_thread_id;
+      if (threadId !== boundThreadId) {
+        throw new DesktopProjectError(
+          'SCOPE_TUPLE_MISMATCH',
+          `threadId "${threadId}" does not match request thread "${boundThreadId}".`,
+          409,
+        );
+      }
+
+      const answerHash = createHash('sha256').update(answer, 'utf8').digest('hex');
+      const idemKey = this.clarificationReplyKey(lobbyId, projectId, reqItem.request_id, clientRequestId);
+      const existingReply = this.clarificationReplies.get(idemKey);
+      if (existingReply) {
+        if (existingReply.actorId !== actorId) {
+          throw new DesktopProjectError(
+            'CROSS_PRINCIPAL_IDEMPOTENCY_FORBIDDEN',
+            'Cannot reuse another principal clientRequestId.',
+            403,
+          );
+        }
+        if (
+          existingReply.threadId === threadId &&
+          existingReply.revisionDigest === revisionDigest &&
+          existingReply.answerHash === answerHash
+        ) {
+          return {
+            requestId: existingReply.requestId,
+            replyId: existingReply.replyId,
+            answeredAt: existingReply.answeredAt,
+            replayed: true,
+          };
+        }
+        throw new DesktopProjectError(
+          'IDEMPOTENCY_CONFLICT',
+          'clientRequestId was already used with a different clarification payload.',
+          409,
+        );
+      }
+
+      if (isHumanOnlyProjectCategory(reqItem.category) || !isClarificationCategory(reqItem.category)) {
+        throw new DesktopProjectError(
+          'CLARIFICATION_REQUIRED',
+          `Category "${reqItem.category}" is not a clarification question; permission requests require explicit human triage.`,
+          400,
+        );
+      }
+      if (reqItem.status !== 'pending') {
+        throw new DesktopProjectError(
+          'REQUEST_ALREADY_DECIDED',
+          `Clarification request "${reqItem.request_id}" is already ${reqItem.status}.`,
+          409,
+        );
+      }
+      if (!input.expectedLiveRevisionDigest || input.expectedLiveRevisionDigest !== revisionDigest) {
+        throw new DesktopProjectError(
+          'REVISION_MISMATCH',
+          'Node revision digest changed; refresh before answering.',
+          409,
+        );
+      }
+
+      const answeredAt = new Date(input.nowMs ?? Date.now()).toISOString();
+      const replyId = `reply_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const replyRec: ProjectClarificationReplyRecord = {
+        replyId,
+        scopeId: lobbyId,
+        projectId,
+        requestId: reqItem.request_id,
+        threadId: boundThreadId,
+        operationId: reqItem.operation_id ?? null,
+        revisionDigest,
+        actorId,
+        answer,
+        answerHash,
+        clientRequestId,
+        answeredAt,
+      };
+      const updatedReq: DesktopProjectRequestRecord = {
+        ...reqItem,
+        status: 'answered',
+        reply_id: replyId,
+        answered_by: actorId,
+        answered_at: answeredAt,
+        decision_notes: answer,
+        updated_at: answeredAt,
+      };
+      this.clarificationReplies.set(idemKey, replyRec);
+      this.requests.set(reqItem.request_id, updatedReq);
+      // Bounded retention (max 5000 replies).
+      if (this.clarificationReplies.size > 5000) {
+        const oldest = [...this.clarificationReplies.entries()].sort((a, b) =>
+          a[1].answeredAt.localeCompare(b[1].answeredAt),
+        );
+        for (const [k] of oldest.slice(0, oldest.length - 5000)) {
+          this.clarificationReplies.delete(k);
+        }
+      }
+      this.persistNoLock();
+      return {
+        requestId: reqItem.request_id,
+        replyId,
+        answeredAt,
+        replayed: false,
+      };
+    });
+  }
+
+  listClarificationReplies(workspaceDir: string, projectId?: string): ProjectClarificationReplyRecord[] {
+    return this.withLock(() => {
+      this.reloadIfBacked();
+      const lobbyId = canonicalWorkspaceLobbyId(workspaceDir);
+      return [...this.clarificationReplies.values()]
+        .filter((r) => r.scopeId === lobbyId && (!projectId || r.projectId === projectId))
+        .map((r) => structuredClone(r));
     });
   }
 

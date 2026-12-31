@@ -591,12 +591,12 @@ async function main() {
         const reviewAfterSeen = await cdp.eval<string>(`document.querySelector('[data-testid="pf-filter-review"]')?.textContent || ''`);
         assert.ok(reviewAfterSeen.includes('2 to review'), 'Mark seen must NEVER change review gate total');
 
-        // Preflight preview modal for Review & Approve on A1 -> disabled submit in 56.0.2 & closes cleanly via Cancel!
+        // Preflight modal for Review & Approve on A1 -> submit starts disabled (unchecked confirmation) & closes cleanly via Cancel!
         const a1ApproveSel = `[data-testid="pf-action-approve-node:${pA.project_id}:${a1.outbox.operation_id}"]`;
         await cdp.eval(`document.querySelector(${JSON.stringify(a1ApproveSel)}).click()`);
-        await cdp.waitForSelector('[data-testid="pf-preview-only-notice"]');
+        await cdp.waitForSelector('[data-testid="pf-preflight-dialog"][open]');
         const submitDisabled = await cdp.eval<boolean>(`Boolean(document.querySelector('[data-testid="pf-dialog-submit"]')?.disabled)`);
-        assert.equal(submitDisabled, true, 'Preview-only Approve submit must stay disabled in Sprint 56.0.2');
+        assert.equal(submitDisabled, true, 'Approve submit must stay disabled until explicit confirmation');
         await cdp.eval(`document.querySelector('[data-testid="pf-dialog-cancel"]').click()`);
         await cdp.waitForCondition(`!document.querySelector('[data-testid="pf-preflight-dialog"]')?.open`);
 
@@ -841,10 +841,10 @@ async function main() {
         await cdp.eval(`document.querySelector(${JSON.stringify(hSeenSel)}).click()`);
         await cdp.waitForSelector(`[data-testid="pf-seen-badge-node:${projA.project_id}:${ha2.outbox.operation_id}"]`, 10_000);
 
-        // Native <dialog> preview for Review & Approve on Hosted
+        // Native <dialog> preflight for Review & Approve on Hosted (submit stays disabled until explicit confirmation)
         const hAppSel = `[data-testid="pf-action-approve-node:${projA.project_id}:${ha1.outbox.operation_id}"]`;
         await cdp.eval(`document.querySelector(${JSON.stringify(hAppSel)}).click()`);
-        await cdp.waitForSelector('[data-testid="pf-preview-only-notice"]');
+        await cdp.waitForSelector('[data-testid="pf-preflight-dialog"][open]');
         const hDisabled = await cdp.eval<boolean>(`Boolean(document.querySelector('[data-testid="pf-dialog-submit"]')?.disabled)`);
         assert.equal(hDisabled, true);
         await cdp.eval(`document.querySelector('[data-testid="pf-dialog-cancel"]').click()`);

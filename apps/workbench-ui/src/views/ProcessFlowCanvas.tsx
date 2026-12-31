@@ -32,6 +32,7 @@ import {
   extractErrorMessage,
   fetchWorkbenchProcessFlow,
   markWorkbenchProcessFlowNodeSeen,
+  subscribeWorkbenchProcessFlowStream,
   type ApiError,
   type ProcessFlowCoordinatorView,
   type ProcessFlowMetricView,
@@ -61,11 +62,18 @@ export interface ProcessFlowCanvasProps {
   /** Optional Sprint 56.0.3 live action handler for clarification answers. */
   onSubmitAnswer?: (node: ProcessFlowNodeView, answer: string, clientRequestId: string) => Promise<void>;
   /** Optional Sprint 56.0.3 live action handler for signed human permission approvals. */
-  onSubmitApproval?: (node: ProcessFlowNodeView, receiptJson: string) => Promise<void>;
+  onSubmitApproval?: (
+    node: ProcessFlowNodeView,
+    receiptJson: string,
+  ) => Promise<{ resumedOperationId?: string | null; requestStatus?: string } | void>;
   /** Optional Sprint 56.0.3 custom `Mark seen` handler (used by offline replay in memory). */
   onMarkSeenOverride?: (node: ProcessFlowNodeView) => Promise<void>;
   /** Optional callback to refresh snapshot when overridden externally. */
   onRefreshOverride?: () => Promise<void>;
+  /** Optional bounded periodic recheck interval in ms (default 30000ms). */
+  recheckIntervalMs?: number;
+  /** Disable live SSE stream subscription (true automatically when controlled/replay). */
+  disableLiveStream?: boolean;
   /** Optional external status notification callback. */
   onStatus?: (msg: string) => void;
 }
@@ -194,6 +202,8 @@ export function ProcessFlowCanvas({
   onSubmitApproval,
   onMarkSeenOverride,
   onRefreshOverride,
+  recheckIntervalMs = 30_000,
+  disableLiveStream = false,
   onStatus,
 }: ProcessFlowCanvasProps) {
   const isControlled = snapshotOverride !== undefined;
@@ -201,6 +211,8 @@ export function ProcessFlowCanvas({
   const [loading, setLoading] = useState<boolean>(!isControlled);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [accessLost, setAccessLost] = useState<boolean>(false);
+  const [transportOffline, setTransportOffline] = useState<boolean>(false);
+  const [lastObservedAt, setLastObservedAt] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<ProcessFlowViewMode>('flow');
   const [filter, setFilter] = useState<ProcessFlowFilterId>('all');
@@ -212,73 +224,281 @@ export function ProcessFlowCanvas({
   // Native <dialog> preflight modal state (for Answer & Review/Approve)
   const [preflight, setPreflight] = useState<PreflightModalState | null>(null);
   const [answerDraft, setAnswerDraft] = useState<string>('');
+  const [answerClientRequestId, setAnswerClientRequestId] = useState<string>('');
   const [receiptDraft, setReceiptDraft] = useState<string>('');
+  const [approvalConfirmed, setApprovalConfirmed] = useState<boolean>(false);
   const [dialogBusy, setDialogBusy] = useState<boolean>(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [dialogNeedsFreshTerms, setDialogNeedsFreshTerms] = useState<boolean>(false);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const regionFocusFallbackRef = useRef<HTMLButtonElement | null>(null);
+  const lastTriggerElRef = useRef<HTMLElement | null>(null);
   const dialogTitleId = useId();
   const requestSeqRef = useRef(0);
+  const generationRef = useRef(0);
+  const lastStreamSeqRef = useRef(0);
+  const activeScopeIdRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const dirtyDuringFetchRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const coalesceTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
 
-  const snapshot = isControlled ? snapshotOverride : liveSnapshot;
+  const rawSnapshot = isControlled ? snapshotOverride : liveSnapshot;
+  const snapshot: ProcessFlowSnapshotView | null = useMemo(() => {
+    if (!rawSnapshot) return null;
+    if (!isControlled && transportOffline) {
+      return {
+        ...rawSnapshot,
+        streamFreshness: 'offline',
+        observedAt: rawSnapshot.observedAt ?? lastObservedAt,
+      };
+    }
+    return rawSnapshot;
+  }, [rawSnapshot, isControlled, transportOffline, lastObservedAt]);
 
   const announceOnce = useCallback((text: string) => {
     setAnnouncement(text);
     onStatus?.(text);
   }, [onStatus]);
 
-  const loadSnapshot = useCallback(async () => {
+  const restoreFocusSafely = useCallback((el?: HTMLElement | null) => {
+    const candidate = el ?? lastTriggerElRef.current;
+    if (candidate && candidate.isConnected && !candidate.hasAttribute('disabled')) {
+      candidate.focus();
+      return;
+    }
+    regionFocusFallbackRef.current?.focus();
+  }, []);
+
+  const purgePrivateState = useCallback((reasonMessage?: string) => {
+    generationRef.current += 1;
+    abortRef.current?.abort();
+    streamAbortRef.current?.abort();
+    if (coalesceTimerRef.current !== null) {
+      window.clearTimeout(coalesceTimerRef.current);
+      coalesceTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    setAccessLost(true);
+    setTransportOffline(false);
+    setLiveSnapshot(null);
+    setSelectedNodeId(null);
+    setExpandedClusters({});
+    setFilter('all');
+    setPreflight(null);
+    setAnswerDraft('');
+    setAnswerClientRequestId('');
+    setReceiptDraft('');
+    setApprovalConfirmed(false);
+    setDialogError(null);
+    setDialogNeedsFreshTerms(false);
+    setDialogBusy(false);
+    const dlg = dialogRef.current;
+    if (dlg?.open) dlg.close();
+    if (reasonMessage) {
+      setErrorText(reasonMessage);
+      announceOnce(reasonMessage);
+    }
+  }, [announceOnce]);
+
+  const loadSnapshot = useCallback(async (opts: { silent?: boolean } = {}): Promise<ProcessFlowSnapshotView | null> => {
     if (isControlled) {
       if (onRefreshOverride) {
-        setLoading(true);
+        if (!opts.silent) setLoading(true);
         try {
           await onRefreshOverride();
         } finally {
-          setLoading(false);
+          if (!opts.silent) setLoading(false);
         }
       }
-      return;
+      return snapshotOverride ?? null;
     }
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const gen = generationRef.current;
     const seq = ++requestSeqRef.current;
-    setLoading(true);
+    inFlightRef.current = true;
+    dirtyDuringFetchRef.current = false;
+    if (!opts.silent) setLoading(true);
     setErrorText(null);
     try {
       const next = await fetchWorkbenchProcessFlow(ctrl.signal);
-      if (seq !== requestSeqRef.current || ctrl.signal.aborted) return;
-      setAccessLost(false);
-      setLiveSnapshot(next);
-    } catch (err) {
-      if (seq !== requestSeqRef.current || ctrl.signal.aborted) return;
-      const formatted = formatSafeProcessFlowError(err);
-      setErrorText(formatted.message);
-      if (formatted.accessLost) {
-        // Clear all private derived state immediately on permission loss!
-        setAccessLost(true);
-        setLiveSnapshot(null);
-        setSelectedNodeId(null);
-        setPreflight(null);
-        setAnswerDraft('');
-        setReceiptDraft('');
-        setFilter('all');
+      if (gen !== generationRef.current || seq !== requestSeqRef.current || ctrl.signal.aborted) {
+        return null;
       }
-      announceOnce(formatted.message);
+      setAccessLost(false);
+      setTransportOffline(false);
+      if (next.observedAt) setLastObservedAt(next.observedAt);
+      setLiveSnapshot(next);
+      // If currently opened preflight node disappeared after live update, close dialog & fallback focus safely.
+      setPreflight((cur) => {
+        if (!cur) return null;
+        const stillThere = next.nodes.find((n) => n.id === cur.node.id);
+        if (!stillThere) {
+          queueMicrotask(() => restoreFocusSafely(null));
+          return null;
+        }
+        return cur;
+      });
+      return next;
+    } catch (err) {
+      if (gen !== generationRef.current || seq !== requestSeqRef.current || ctrl.signal.aborted) {
+        return null;
+      }
+      const formatted = formatSafeProcessFlowError(err);
+      if (formatted.accessLost) {
+        purgePrivateState(formatted.message);
+      } else {
+        setErrorText(formatted.message);
+        announceOnce(formatted.message);
+      }
+      return null;
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+        if (!opts.silent) setLoading(false);
+        if (dirtyDuringFetchRef.current && gen === generationRef.current) {
+          dirtyDuringFetchRef.current = false;
+          void loadSnapshot({ silent: true });
+        }
+      }
     }
-  }, [isControlled, onRefreshOverride, announceOnce]);
+  }, [isControlled, onRefreshOverride, snapshotOverride, announceOnce, purgePrivateState, restoreFocusSafely]);
 
-  useEffect(() => {
-    if (!isControlled) {
-      void loadSnapshot();
+  const scheduleCoalescedRefresh = useCallback(() => {
+    if (isControlled) return;
+    if (inFlightRef.current) {
+      dirtyDuringFetchRef.current = true;
+      return;
     }
-    return () => {
-      abortRef.current?.abort();
-    };
+    if (coalesceTimerRef.current !== null) return;
+    coalesceTimerRef.current = window.setTimeout(() => {
+      coalesceTimerRef.current = null;
+      void loadSnapshot({ silent: true });
+    }, 120);
   }, [isControlled, loadSnapshot]);
+
+  // Subscribe to authenticated scoped SSE stream BEFORE initial GET, with bounded reconnect & periodic recheck.
+  useEffect(() => {
+    if (isControlled) return;
+    const gen = ++generationRef.current;
+    let disposed = false;
+    let backoffMs = 1500;
+
+    const connectStream = () => {
+      if (disposed || disableLiveStream || gen !== generationRef.current) return;
+      streamAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      streamAbortRef.current = ctrl;
+      lastStreamSeqRef.current = 0;
+
+      void subscribeWorkbenchProcessFlowStream(
+        {
+          onConnected: (frame) => {
+            if (disposed || gen !== generationRef.current) return;
+            backoffMs = 1500;
+            lastStreamSeqRef.current = frame.seq;
+            if (activeScopeIdRef.current && activeScopeIdRef.current !== frame.scopeId) {
+              // Scope switched — force clean resync.
+              activeScopeIdRef.current = frame.scopeId;
+              scheduleCoalescedRefresh();
+            } else {
+              activeScopeIdRef.current = frame.scopeId;
+              if (transportOffline) {
+                // Only resume live AFTER an authorized snapshot GET succeeds!
+                scheduleCoalescedRefresh();
+              }
+            }
+          },
+          onInvalidate: (frame) => {
+            if (disposed || gen !== generationRef.current) return;
+            const prevSeq = lastStreamSeqRef.current;
+            if (prevSeq > 0 && frame.seq <= prevSeq) return; // Ignore duplicate or out-of-order frames.
+            const hasGap = prevSeq > 0 && frame.seq > prevSeq + 1;
+            lastStreamSeqRef.current = frame.seq;
+            if (hasGap) {
+              // Sequence gap -> resync immediately from authoritative GET.
+              void loadSnapshot({ silent: true });
+            } else {
+              scheduleCoalescedRefresh();
+            }
+          },
+          onAccessChanged: () => {
+            if (disposed || gen !== generationRef.current) return;
+            purgePrivateState(
+              'Access to Process Flow changed or was revoked. Private workspace details and drafts have been cleared.',
+            );
+          },
+          onDisconnect: () => {
+            if (disposed || gen !== generationRef.current) return;
+            if (coalesceTimerRef.current !== null) {
+              window.clearTimeout(coalesceTimerRef.current);
+              coalesceTimerRef.current = null;
+            }
+            dirtyDuringFetchRef.current = false;
+            abortRef.current?.abort();
+            setTransportOffline(true);
+            announceOnce('Live Process Flow stream disconnected. Animations paused and inline mutations disabled.');
+            if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+            const delay = backoffMs;
+            backoffMs = Math.min(8000, Math.round(backoffMs * 1.6));
+            reconnectTimerRef.current = window.setTimeout(() => {
+              reconnectTimerRef.current = null;
+              connectStream();
+            }, delay);
+          },
+        },
+        ctrl.signal,
+      );
+    };
+
+    // Subscribe BEFORE initial GET so invalidations during initial read are never missed.
+    connectStream();
+    void loadSnapshot();
+
+    const recheckTimer =
+      recheckIntervalMs > 0
+        ? window.setInterval(() => {
+            if (!disposed && gen === generationRef.current) {
+              void loadSnapshot({ silent: true });
+            }
+          }, Math.max(2000, recheckIntervalMs))
+        : null;
+
+    const handleVisibilityOrRestore = () => {
+      if (disposed || gen !== generationRef.current) return;
+      if (document.visibilityState === 'visible') {
+        void loadSnapshot({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrRestore);
+    window.addEventListener('pageshow', handleVisibilityOrRestore);
+
+    return () => {
+      disposed = true;
+      abortRef.current?.abort();
+      streamAbortRef.current?.abort();
+      if (coalesceTimerRef.current !== null) {
+        window.clearTimeout(coalesceTimerRef.current);
+        coalesceTimerRef.current = null;
+      }
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (recheckTimer !== null) window.clearInterval(recheckTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrRestore);
+      window.removeEventListener('pageshow', handleVisibilityOrRestore);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isControlled, disableLiveStream, recheckIntervalMs]);
 
   // Open/close native <dialog> via showModal() so browser handles top-layer, Esc, and focus restoration.
   useEffect(() => {
@@ -460,17 +680,62 @@ export function ProcessFlowCanvas({
     }
   };
 
-  const handleOpenPreflight = (kind: 'answer' | 'review_and_approve', node: ProcessFlowNodeView) => {
+  const handleOpenPreflight = (
+    kind: 'answer' | 'review_and_approve',
+    node: ProcessFlowNodeView,
+    triggerEl?: HTMLElement | null,
+  ) => {
+    lastTriggerElRef.current = triggerEl ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setDialogError(null);
+    setDialogNeedsFreshTerms(false);
     setAnswerDraft('');
+    setAnswerClientRequestId(`pf_ans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
     setReceiptDraft('');
+    setApprovalConfirmed(false);
     setPreflight({ kind, node });
   };
 
-  const handleClosePreflight = () => {
-    setPreflight(null);
+  const handleClosePreflight = (onlyIf?: { kind: 'answer' | 'review_and_approve'; nodeId: string }) => {
+    const trigger = lastTriggerElRef.current;
+    let shouldReset = true;
+    setPreflight((cur) => {
+      if (onlyIf && (!cur || cur.kind !== onlyIf.kind || cur.node.id !== onlyIf.nodeId)) {
+        shouldReset = false;
+        return cur;
+      }
+      return null;
+    });
+    if (!shouldReset) return;
     setDialogError(null);
+    setDialogNeedsFreshTerms(false);
     setDialogBusy(false);
+    setAnswerDraft('');
+    setAnswerClientRequestId('');
+    setReceiptDraft('');
+    setApprovalConfirmed(false);
+    queueMicrotask(() => restoreFocusSafely(trigger));
+  };
+
+  const handleReloadFreshTerms = async () => {
+    if (!preflight || dialogBusy) return;
+    setDialogBusy(true);
+    setDialogError(null);
+    try {
+      const fresh = await loadSnapshot({ silent: true });
+      const refreshedNode = fresh?.nodes.find((n) => n.id === preflight.node.id);
+      if (!refreshedNode) {
+        handleClosePreflight();
+        announceOnce('This item is no longer awaiting your action after refresh.');
+        return;
+      }
+      setPreflight({ kind: preflight.kind, node: refreshedNode });
+      setAnswerClientRequestId(`pf_ans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+      setApprovalConfirmed(false);
+      setDialogNeedsFreshTerms(false);
+      announceOnce(`Loaded fresh terms for "${refreshedNode.title}".`);
+    } finally {
+      setDialogBusy(false);
+    }
   };
 
   const handleDialogSubmit = async (e: React.FormEvent) => {
@@ -480,37 +745,86 @@ export function ProcessFlowCanvas({
       if (!onSubmitAnswer) return;
       const trimmed = answerDraft.trim();
       if (!trimmed) {
-        setDialogError('Please enter an answer before submitting.');
+        setDialogError('Please enter a clarification answer before submitting.');
+        return;
+      }
+      if (trimmed.length > 4000) {
+        setDialogError('Clarification answer must be 4000 characters or fewer.');
         return;
       }
       setDialogBusy(true);
       setDialogError(null);
+      setDialogNeedsFreshTerms(false);
+      const clientReqId =
+        answerClientRequestId || `pf_ans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       try {
-        const clientReqId = `pf_ans_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const submitted = { kind: 'answer' as const, nodeId: preflight.node.id };
         await onSubmitAnswer(preflight.node, trimmed, clientReqId);
-        handleClosePreflight();
-        announceOnce(`Clarification answer submitted for "${preflight.node.title}".`);
+        const targetTitle = preflight.node.title;
+        handleClosePreflight(submitted);
+        await loadSnapshot({ silent: true });
+        announceOnce(`Clarification answer committed for "${targetTitle}". Refreshed authoritative state.`);
       } catch (err) {
-        setDialogError(formatSafeProcessFlowError(err).message);
+        const apiErr = err as ApiError | undefined;
+        const formatted = formatSafeProcessFlowError(err);
+        if (formatted.accessLost) {
+          purgePrivateState(formatted.message);
+          return;
+        }
+        if (apiErr?.status === 409 || apiErr?.code === 'REVISION_MISMATCH') {
+          setDialogNeedsFreshTerms(true);
+        }
+        setDialogError(formatted.message);
       } finally {
         setDialogBusy(false);
       }
       return;
     }
     if (!onSubmitApproval) return;
+    if (!approvalConfirmed) {
+      setDialogError('Confirm that you reviewed the exact scope and signed terms before submitting.');
+      return;
+    }
     const trimmed = receiptDraft.trim();
     if (!trimmed) {
       setDialogError('Paste a signed Ed25519 DecisionReceipt JSON payload before submitting.');
       return;
     }
+    try {
+      JSON.parse(trimmed);
+    } catch {
+      setDialogError('DecisionReceipt must be valid JSON.');
+      return;
+    }
     setDialogBusy(true);
     setDialogError(null);
+    setDialogNeedsFreshTerms(false);
     try {
-      await onSubmitApproval(preflight.node, trimmed);
-      handleClosePreflight();
-      announceOnce(`Signed permission receipt submitted for "${preflight.node.title}".`);
+      const submitted = { kind: 'review_and_approve' as const, nodeId: preflight.node.id };
+      const result = await onSubmitApproval(preflight.node, trimmed);
+      const targetId = preflight.node.id;
+      const targetTitle = preflight.node.title;
+      handleClosePreflight(submitted);
+      // Never assume `working` from HTTP 200 alone — always refresh authoritative server state!
+      const fresh = await loadSnapshot({ silent: true });
+      const updatedNode = fresh?.nodes.find((n) => n.id === targetId);
+      const observedState = updatedNode ? updatedNode.statusLabel : result?.requestStatus ?? 'updated';
+      announceOnce(`DecisionReceipt accepted for "${targetTitle}". Current authoritative state: ${observedState}.`);
     } catch (err) {
-      setDialogError(formatSafeProcessFlowError(err).message);
+      const apiErr = err as ApiError | undefined;
+      const formatted = formatSafeProcessFlowError(err);
+      if (formatted.accessLost) {
+        purgePrivateState(formatted.message);
+        return;
+      }
+      if (
+        apiErr?.status === 409 ||
+        apiErr?.code === 'REVISION_MISMATCH' ||
+        apiErr?.code === 'RECEIPT_STALE_REVISION'
+      ) {
+        setDialogNeedsFreshTerms(true);
+      }
+      setDialogError(formatted.message);
     } finally {
       setDialogBusy(false);
     }
@@ -633,7 +947,7 @@ export function ProcessFlowCanvas({
               data-testid={`pf-action-answer-${node.id}`}
               onClick={(ev) => {
                 ev.stopPropagation();
-                handleOpenPreflight('answer', node);
+                handleOpenPreflight('answer', node, ev.currentTarget);
               }}
             >
               <MessageCircleQuestion size={12} aria-hidden="true" />
@@ -650,7 +964,7 @@ export function ProcessFlowCanvas({
               data-testid={`pf-action-approve-${node.id}`}
               onClick={(ev) => {
                 ev.stopPropagation();
-                handleOpenPreflight('review_and_approve', node);
+                handleOpenPreflight('review_and_approve', node, ev.currentTarget);
               }}
             >
               <ShieldCheck size={12} aria-hidden="true" />
@@ -712,6 +1026,7 @@ export function ProcessFlowCanvas({
 
           <div className="pf-filters" role="group" aria-label="Exception filters">
             <button
+              ref={regionFocusFallbackRef}
               type="button"
               className={`pf-filter-pill pf-pill-waiting${filter === 'waiting_for_user' ? ' is-active' : ''}`}
               aria-pressed={filter === 'waiting_for_user'}
@@ -1078,13 +1393,17 @@ export function ProcessFlowCanvas({
               <dd>{computed.coordById.get(preflight.node.coordinatorId)?.label ?? preflight.node.projectId}</dd>
               <dt>Target Work Unit</dt>
               <dd>{preflight.node.title}</dd>
+              <dt>Bound Scope (Read-Only)</dt>
+              <dd className="font-mono">
+                agent={preflight.node.agentId ?? 'unassigned'} · thread={preflight.node.threadId ?? 'project-root'}
+              </dd>
               <dt>Pending Request</dt>
               <dd>{preflight.node.requestId ?? 'Unbound request'} ({preflight.node.blockerLabel ?? preflight.node.statusLabel})</dd>
               <dt>Cost / Spend Boundary</dt>
               <dd>
                 {preflight.kind === 'answer'
-                  ? '$0 — Clarification replies NEVER create approvals, receipts, or spend authority.'
-                  : 'Exact cost bound to signed DecisionReceipt terms_digest (or unknown if not reported).'}
+                  ? '$0 — Clarification replies NEVER create approvals, receipts, or spend authority and preserve any concurrent permission blocker.'
+                  : 'Exact cost & consequences bound to signed DecisionReceipt terms_digest. Merge, publication, payment, and independent code review stay on their dedicated surfaces.'}
               </dd>
               <dt>Revision Pin</dt>
               <dd className="font-mono">{preflight.node.revisionDigest.slice(0, 16)}…</dd>
@@ -1093,12 +1412,12 @@ export function ProcessFlowCanvas({
             {preflight.kind === 'answer' ? (
               onSubmitAnswer ? (
                 <div className="pf-field">
-                  <label htmlFor="pf-answer-input">Your clarification reply</label>
+                  <label htmlFor="pf-answer-input">Your clarification reply (max 4,000 characters)</label>
                   <textarea
                     id="pf-answer-input"
                     rows={3}
                     required
-                    maxLength={2000}
+                    maxLength={4000}
                     value={answerDraft}
                     onChange={(e) => setAnswerDraft(e.target.value)}
                     placeholder="Provide the clarification needed to unblock this task…"
@@ -1108,27 +1427,55 @@ export function ProcessFlowCanvas({
                 </div>
               ) : (
                 <p className="pf-preview-notice" data-testid="pf-preview-only-notice">
-                  Preview only — live clarification dispatch wires in Sprint 56.0.3. No state will be modified from this preview.
+                  Preview only — no state will be modified from this preview.
                 </p>
               )
             ) : onSubmitApproval ? (
-              <div className="pf-field">
-                <label htmlFor="pf-receipt-input">Signed Ed25519 DecisionReceipt JSON (never enter private keys)</label>
-                <textarea
-                  id="pf-receipt-input"
-                  rows={4}
-                  required
-                  value={receiptDraft}
-                  onChange={(e) => setReceiptDraft(e.target.value)}
-                  placeholder='{"payload": {...}, "payload_digest": "...", "signature_b64": "...", "signer": {...}}'
-                  className="wb-input w-full font-mono"
-                  data-testid="pf-receipt-textarea"
-                />
-              </div>
+              <>
+                <div className="pf-field">
+                  <label htmlFor="pf-receipt-input">Signed Ed25519 DecisionReceipt JSON (never enter private keys)</label>
+                  <textarea
+                    id="pf-receipt-input"
+                    rows={4}
+                    required
+                    value={receiptDraft}
+                    onChange={(e) => setReceiptDraft(e.target.value)}
+                    placeholder='{"payload": {...}, "payload_digest": "...", "signature_b64": "...", "signer": {...}}'
+                    className="wb-input w-full font-mono"
+                    data-testid="pf-receipt-textarea"
+                  />
+                </div>
+                <label className="pf-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={approvalConfirmed}
+                    onChange={(e) => setApprovalConfirmed(e.target.checked)}
+                    data-testid="pf-approval-confirm-checkbox"
+                  />
+                  <span>
+                    I reviewed the exact project, agent, thread, revision, and signed receipt terms above.
+                  </span>
+                </label>
+              </>
             ) : (
               <p className="pf-preview-notice" data-testid="pf-preview-only-notice">
-                Preview only — live signed DecisionReceipt execution wires in Sprint 56.0.3. Use Approvals or Projects Requests for live signing today.
+                Preview only — use Approvals or Projects Requests for live signing.
               </p>
+            )}
+
+            {dialogNeedsFreshTerms && (
+              <div className="pf-drift-bar" data-testid="pf-dialog-drift-bar">
+                <span>This item changed on the server. Reload fresh terms before submitting again.</span>
+                <button
+                  type="button"
+                  className="wb-btn"
+                  disabled={dialogBusy}
+                  data-testid="pf-dialog-reload-terms"
+                  onClick={() => void handleReloadFreshTerms()}
+                >
+                  Reload fresh terms
+                </button>
+              </div>
             )}
 
             {dialogError && (
@@ -1142,7 +1489,7 @@ export function ProcessFlowCanvas({
                 type="button"
                 className="wb-btn"
                 data-testid="pf-dialog-cancel"
-                onClick={handleClosePreflight}
+                onClick={() => handleClosePreflight()}
               >
                 Cancel
               </button>
@@ -1151,7 +1498,8 @@ export function ProcessFlowCanvas({
                 className="wb-btn wb-btn-accent"
                 disabled={
                   dialogBusy ||
-                  (preflight.kind === 'answer' ? !onSubmitAnswer : !onSubmitApproval)
+                  dialogNeedsFreshTerms ||
+                  (preflight.kind === 'answer' ? !onSubmitAnswer : !onSubmitApproval || !approvalConfirmed)
                 }
                 aria-busy={dialogBusy}
                 data-testid="pf-dialog-submit"
@@ -1163,10 +1511,10 @@ export function ProcessFlowCanvas({
                     : preflight.kind === 'answer'
                       ? onSubmitAnswer
                         ? 'Send Clarification Answer'
-                        : 'Answer (Available in 56.0.3)'
+                        : 'Answer (Preview only)'
                       : onSubmitApproval
                         ? 'Submit Signed DecisionReceipt'
-                        : 'Approve (Available in 56.0.3)'}
+                        : 'Approve (Preview only)'}
                 </span>
               </button>
             </div>

@@ -2708,3 +2708,199 @@ export async function markWorkbenchProcessFlowNodeSeen(
     },
   );
 }
+
+export interface ProcessFlowClarificationReplyResult {
+  requestId: string;
+  replyId: string;
+  answeredAt: string;
+}
+
+export async function answerWorkbenchProjectRequest(
+  projectId: string,
+  requestId: string,
+  payload: {
+    threadId: string;
+    revisionDigest: string;
+    answer: string;
+    clientRequestId: string;
+  },
+): Promise<ProcessFlowClarificationReplyResult> {
+  return fetchJson<ProcessFlowClarificationReplyResult>(
+    `/api/workbench/projects/${encodeURIComponent(projectId)}/requests/${encodeURIComponent(requestId)}/answer`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        threadId: payload.threadId,
+        revisionDigest: payload.revisionDigest,
+        answer: payload.answer,
+        clientRequestId: payload.clientRequestId,
+      }),
+    },
+  );
+}
+
+export interface ProcessFlowTriageResult {
+  request: {
+    request_id: string;
+    status: string;
+    decided_at?: string;
+    decided_by?: string;
+  };
+  resumedOperationId: string | null;
+}
+
+export async function triageWorkbenchProjectRequest(
+  projectId: string,
+  requestId: string,
+  payload: {
+    decision: 'approved' | 'rejected' | 'deferred';
+    decision_receipt?: unknown;
+    notes?: string;
+    expected_thread_id?: string;
+    expected_revision_digest?: string;
+  },
+): Promise<ProcessFlowTriageResult> {
+  const raw = await fetchJson<{
+    ok?: boolean;
+    request: ProcessFlowTriageResult['request'];
+    resumedOperationId?: string | null;
+    resumed_operation_id?: string | null;
+  }>(
+    `/api/workbench/projects/${encodeURIComponent(projectId)}/requests/${encodeURIComponent(requestId)}/triage`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        actor_kind: 'human',
+        decision: payload.decision,
+        ...(payload.decision_receipt !== undefined ? { decision_receipt: payload.decision_receipt } : {}),
+        ...(payload.notes ? { notes: payload.notes } : {}),
+        ...(payload.expected_thread_id ? { expected_thread_id: payload.expected_thread_id } : {}),
+        ...(payload.expected_revision_digest ? { expected_revision_digest: payload.expected_revision_digest } : {}),
+      }),
+    },
+  );
+  return {
+    request: raw.request,
+    resumedOperationId: raw.resumedOperationId ?? raw.resumed_operation_id ?? null,
+  };
+}
+
+export interface ProcessFlowStreamFrame {
+  seq: number;
+  scopeId: string;
+  reason: string;
+  observedAt: string;
+}
+
+export async function subscribeWorkbenchProcessFlowStream(
+  handlers: {
+    onConnected?: (frame: ProcessFlowStreamFrame) => void;
+    onInvalidate?: (frame: ProcessFlowStreamFrame) => void;
+    onAccessChanged?: (frame: ProcessFlowStreamFrame | null) => void;
+    onDisconnect?: (reason: string) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
+  const streamUrl = '/api/workbench/process-flow/stream';
+  let res: Response;
+  try {
+    res = await fetch(streamUrl, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'text/event-stream',
+        ...operatorHeaders(streamUrl),
+      },
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) return;
+    handlers.onDisconnect?.(err instanceof Error ? err.message : 'stream_connect_failed');
+    return;
+  }
+
+  if (signal.aborted) return;
+  if (res.status === 401 || res.status === 403) {
+    handlers.onAccessChanged?.(null);
+    return;
+  }
+  if (!res.ok || !res.body) {
+    handlers.onDisconnect?.(`HTTP ${res.status}`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue; // Keepalive comments never advance state.
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: ProcessFlowStreamFrame | null = null;
+    try {
+      const obj = JSON.parse(dataLines.join('\n')) as Partial<ProcessFlowStreamFrame>;
+      if (
+        obj &&
+        typeof obj === 'object' &&
+        typeof obj.seq === 'number' &&
+        typeof obj.scopeId === 'string' &&
+        typeof obj.reason === 'string'
+      ) {
+        parsed = {
+          seq: obj.seq,
+          scopeId: obj.scopeId,
+          reason: obj.reason,
+          observedAt: typeof obj.observedAt === 'string' ? obj.observedAt : '',
+        };
+      }
+    } catch {
+      return;
+    }
+    if (!parsed) return;
+    if (eventName === 'access_changed' || parsed.reason === 'access_changed') {
+      handlers.onAccessChanged?.(parsed);
+    } else if (eventName === 'connected') {
+      handlers.onConnected?.(parsed);
+    } else {
+      handlers.onInvalidate?.(parsed);
+    }
+  };
+
+  try {
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx >= 0) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        dispatchBlock(block);
+        sepIdx = buffer.indexOf('\n\n');
+      }
+    }
+    if (!signal.aborted) {
+      handlers.onDisconnect?.('stream_ended');
+    }
+  } catch (err) {
+    if (!signal.aborted) {
+      handlers.onDisconnect?.(err instanceof Error ? err.message : 'stream_read_error');
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}

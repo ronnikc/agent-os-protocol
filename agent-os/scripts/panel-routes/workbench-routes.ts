@@ -118,9 +118,25 @@ import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments
 import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
 import { handleDesktopPhase55ProofRoutes } from './phase55-proof-routes.js';
 import {
+  DesktopProcessFlowStreamHub,
   handleDesktopProcessFlowRoutes,
   type DesktopCoordinatorObservation,
 } from './process-flow-routes.js';
+
+const defaultDesktopProcessFlowHubs = new WeakMap<DesktopProjectStore, DesktopProcessFlowStreamHub>();
+
+function resolveDesktopProcessFlowStreamHub(
+  deps: WorkbenchRouteDeps,
+): DesktopProcessFlowStreamHub | undefined {
+  if (deps.processFlowStreamHub) return deps.processFlowStreamHub;
+  if (!deps.projectStore) return undefined;
+  let hub = defaultDesktopProcessFlowHubs.get(deps.projectStore);
+  if (!hub) {
+    hub = new DesktopProcessFlowStreamHub();
+    defaultDesktopProcessFlowHubs.set(deps.projectStore, hub);
+  }
+  return hub;
+}
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -227,6 +243,8 @@ export interface WorkbenchRouteDeps {
   };
   /** Phase 56 / Sprint 56.0.1 — Out-of-checkout private atomic store for personal `Mark seen` markers. */
   processFlowSeenStore?: ProcessFlowSeenStore;
+  /** Phase 56 / Sprint 56.0.3 — Authenticated scoped SSE invalidation hub for Process Flow. */
+  processFlowStreamHub?: DesktopProcessFlowStreamHub;
   getProcessFlowStreamState?: (workspaceDir: string) => {
     freshness?: ProcessFlowStreamFreshness;
     disconnected?: boolean;
@@ -809,6 +827,7 @@ export async function handleWorkbenchRoutes(
         getStreamState: deps.getProcessFlowStreamState,
         getCoordinatorObservation: deps.getProcessFlowCoordinatorObservation,
         getDecisionSpendAndQuotas: deps.getDecisionSpendAndQuotas,
+        streamHub: resolveDesktopProcessFlowStreamHub(deps),
         onEvent: deps.onEvent,
       })
     ) {
@@ -986,6 +1005,9 @@ export async function handleWorkbenchRoutes(
         contextIndex: deps.projectContextIndex,
         forgeController: deps.projectForgeController,
         publisher: deps.publisher,
+        processFlowSeenStore: deps.processFlowSeenStore,
+        processFlowStreamHub: resolveDesktopProcessFlowStreamHub(deps),
+        nowMs: deps.nowMs,
         onEvent: deps.onEvent,
       })
     ) {

@@ -45,8 +45,105 @@ export function createHostedProcessFlowState() {
     busyNodeIds: {},
     error: null,
     accessLost: false,
+    transportOffline: false,
+    lastObservedAt: null,
     announcement: '',
   };
+}
+
+/**
+ * Authenticated scoped SSE invalidation subscriber for Hosted Process Flow (`Sprint 56.0.3`).
+ * Uses same-origin `fetch()` + `ReadableStream` so Bearer tokens never appear in URLs and
+ * comment keepalives never advance observed work.
+ */
+export async function subscribeHostedProcessFlowStream(streamUrl, session, handlers, signal) {
+  const headers = { Accept: 'text/event-stream' };
+  if (session?.token) headers.Authorization = 'Bearer ' + session.token;
+  let res;
+  try {
+    res = await fetch(streamUrl, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers,
+      signal,
+      cache: 'no-store',
+    });
+  } catch (err) {
+    if (signal?.aborted) return;
+    handlers?.onDisconnect?.(err instanceof Error ? err.message : 'stream_connect_failed');
+    return;
+  }
+
+  if (signal?.aborted) return;
+  if (res.status === 401 || res.status === 403) {
+    handlers?.onAccessChanged?.(null);
+    return;
+  }
+  if (!res.ok || !res.body) {
+    handlers?.onDisconnect?.(`HTTP ${res.status}`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchBlock = (block) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    let parsed = null;
+    try {
+      const obj = JSON.parse(dataLines.join('\n'));
+      if (obj && typeof obj === 'object' && typeof obj.seq === 'number' && typeof obj.scopeId === 'string') {
+        parsed = obj;
+      }
+    } catch {
+      return;
+    }
+    if (!parsed) return;
+    if (eventName === 'access_changed' || parsed.reason === 'access_changed') {
+      handlers?.onAccessChanged?.(parsed);
+    } else if (eventName === 'connected') {
+      handlers?.onConnected?.(parsed);
+    } else {
+      handlers?.onInvalidate?.(parsed);
+    }
+  };
+
+  try {
+    while (!signal?.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sep = buffer.indexOf('\n\n');
+      while (sep >= 0) {
+        const block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        dispatchBlock(block);
+        sep = buffer.indexOf('\n\n');
+      }
+    }
+    if (!signal?.aborted) {
+      handlers?.onDisconnect?.('stream_ended');
+    }
+  } catch (err) {
+    if (!signal?.aborted) {
+      handlers?.onDisconnect?.(err instanceof Error ? err.message : 'stream_read_error');
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function formatHostedProcessFlowError(err) {
@@ -296,11 +393,22 @@ function renderNodeHtml(node, computed, uiState, streamDegraded, showAncestry) {
 
 export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessFlowState(), opts = {}) {
   const valid = validateHostedProcessFlowSnapshot(snapshot);
-  const safeSnap = valid ? snapshot : null;
+  const rawSnap = valid ? snapshot : null;
+  const safeSnap =
+    rawSnap && uiState.transportOffline
+      ? {
+          ...rawSnap,
+          streamFreshness: 'offline',
+          observedAt: rawSnap.observedAt || uiState.lastObservedAt || null,
+        }
+      : rawSnap;
   const mode = uiState.mode === 'board' ? 'board' : 'flow';
   const filter = uiState.filter || 'all';
   const summary = safeSnap?.summary || { waitingForYou: 0, toReview: 0, working: 0, idle: 0, fencedOrStale: 0 };
-  const isStaleOrOffline = safeSnap && (safeSnap.streamFreshness === 'stale' || safeSnap.streamFreshness === 'offline');
+  const isStaleOrOffline = Boolean(
+    uiState.transportOffline ||
+      (safeSnap && (safeSnap.streamFreshness === 'stale' || safeSnap.streamFreshness === 'offline')),
+  );
   const isReplay = Boolean(opts.replayBanner || safeSnap?.streamFreshness === 'replay');
   const computed = safeSnap ? computeVisibleGraph(safeSnap, uiState) : null;
 
@@ -308,8 +416,9 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
     ? `<div class="pf-banner pf-banner-replay" data-testid="pf-replay-banner">${esc(opts.replayBanner || 'Replay Fixture · Zero Network · No Live Models — simulated in memory only.')}</div>`
     : '';
 
+  const observedAtFallback = safeSnap?.observedAt || uiState.lastObservedAt || 'unavailable';
   const staleBannerHtml = isStaleOrOffline
-    ? `<div class="pf-banner pf-banner-stale" role="alert" data-testid="pf-stale-banner">${esc(safeSnap.streamFreshness === 'offline' ? 'Stream disconnected.' : 'Stream stale.')} Last observed at ${esc(safeSnap.observedAt || 'unavailable')}. Animations paused and inline mutations disabled until an authorized refresh succeeds.</div>`
+    ? `<div class="pf-banner pf-banner-stale" role="alert" data-testid="pf-stale-banner">${esc(uiState.transportOffline || safeSnap?.streamFreshness === 'offline' ? 'Stream disconnected.' : 'Stream stale.')} Last observed at ${esc(observedAtFallback)}. Animations paused and inline mutations disabled until an authorized refresh succeeds.</div>`
     : '';
 
   const errorBannerHtml = uiState.error
@@ -494,12 +603,20 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
 }
 
 /**
- * Opens a strict-CSP native modal `<dialog>` for Answer / Review & Approve preflight.
- * In Sprint 56.0.2, commit controls remain explicitly preview-only when `onSubmit` is omitted.
+ * Opens a strict-CSP native modal `<dialog>` for Answer / Review & Approve preflight (`Sprint 56.0.3` §C.2).
+ * Enforces read-only bound IDs, explicit unchecked confirmation for signed receipts, stable
+ * `clientRequestId` for clarifications, revision-drift reload, focus return, and instant purge on access loss.
  */
-export function openHostedProcessFlowPreflightDialog(root, { kind, node, projectLabel, actorLabel, onSubmit }) {
+export function openHostedProcessFlowPreflightDialog(
+  root,
+  { kind, node, projectLabel, actorLabel, triggerEl, onSubmit, onReloadFreshTerms, onAccessLost },
+) {
   const existing = root.querySelector('dialog[data-pf-dialog]');
   if (existing) existing.remove();
+
+  let currentNode = node;
+  let clientRequestId = `pf_hans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  let needsFreshTerms = false;
 
   const dlg = document.createElement('dialog');
   dlg.className = 'pf-dialog';
@@ -522,30 +639,36 @@ export function openHostedProcessFlowPreflightDialog(root, { kind, node, project
 
   const dl = document.createElement('dl');
   dl.className = 'pf-preflight-dl';
-  const rows = [
-    ['Acting Principal', actorLabel || 'Authenticated member'],
-    ['Project', projectLabel || node.projectId],
-    ['Target Work Unit', node.title],
-    ['Pending Request', `${node.requestId || 'Unbound request'} (${node.blockerLabel || node.statusLabel})`],
-    [
-      'Cost / Spend Boundary',
-      isAnswer
-        ? '$0 — Clarification replies NEVER grant permissions, receipts, or spend authority.'
-        : 'Bound strictly to signed DecisionReceipt terms_digest (or unknown if not reported).',
-    ],
-    ['Revision Pin', `${String(node.revisionDigest || '').slice(0, 16)}…`],
-  ];
-  for (const [label, val] of rows) {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    dd.textContent = val;
-    dl.appendChild(dt);
-    dl.appendChild(dd);
-  }
+  const populateDl = (targetNode) => {
+    dl.innerHTML = '';
+    const rows = [
+      ['Acting Principal', actorLabel || 'Authenticated member'],
+      ['Project', projectLabel || targetNode.projectId],
+      ['Target Work Unit', targetNode.title],
+      ['Bound Scope (Read-Only)', `agent=${targetNode.agentId || 'unassigned'} · thread=${targetNode.threadId || 'project-root'}`],
+      ['Pending Request', `${targetNode.requestId || 'Unbound request'} (${targetNode.blockerLabel || targetNode.statusLabel})`],
+      [
+        'Cost / Spend Boundary',
+        isAnswer
+          ? '$0 — Clarification replies NEVER grant permissions, receipts, or spend authority and preserve any concurrent permission blocker.'
+          : 'Bound strictly to signed DecisionReceipt terms_digest. Merge, publication, payment, and independent code review stay on their dedicated surfaces.',
+      ],
+      ['Revision Pin', `${String(targetNode.revisionDigest || '').slice(0, 16)}…`],
+    ];
+    for (const [label, val] of rows) {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = val;
+      dl.appendChild(dt);
+      dl.appendChild(dd);
+    }
+  };
+  populateDl(currentNode);
   form.appendChild(dl);
 
   let textarea = null;
+  let confirmCheckbox = null;
   if (hasLiveSubmit) {
     const field = document.createElement('div');
     field.className = 'pf-field';
@@ -553,11 +676,12 @@ export function openHostedProcessFlowPreflightDialog(root, { kind, node, project
     const inputId = isAnswer ? 'pf-hosted-answer-input' : 'pf-hosted-receipt-input';
     lbl.setAttribute('for', inputId);
     lbl.textContent = isAnswer
-      ? 'Your clarification reply'
+      ? 'Your clarification reply (max 4,000 characters)'
       : 'Signed Ed25519 DecisionReceipt JSON (never enter private keys)';
     textarea = document.createElement('textarea');
     textarea.id = inputId;
     textarea.rows = isAnswer ? 3 : 4;
+    if (isAnswer) textarea.maxLength = 4000;
     textarea.required = true;
     textarea.setAttribute('data-testid', isAnswer ? 'pf-answer-textarea' : 'pf-receipt-textarea');
     textarea.placeholder = isAnswer
@@ -566,15 +690,44 @@ export function openHostedProcessFlowPreflightDialog(root, { kind, node, project
     field.appendChild(lbl);
     field.appendChild(textarea);
     form.appendChild(field);
+
+    if (!isAnswer) {
+      const checkRow = document.createElement('label');
+      checkRow.className = 'pf-checkbox-row';
+      confirmCheckbox = document.createElement('input');
+      confirmCheckbox.type = 'checkbox';
+      confirmCheckbox.checked = false; // Never preselected.
+      confirmCheckbox.setAttribute('data-testid', 'pf-approval-confirm-checkbox');
+      const checkText = document.createElement('span');
+      checkText.textContent = 'I reviewed the exact project, agent, thread, revision, and signed receipt terms above.';
+      checkRow.appendChild(confirmCheckbox);
+      checkRow.appendChild(checkText);
+      form.appendChild(checkRow);
+    }
   } else {
     const notice = document.createElement('p');
     notice.className = 'pf-preview-notice';
     notice.setAttribute('data-testid', 'pf-preview-only-notice');
     notice.textContent = isAnswer
-      ? 'Preview only — live clarification dispatch wires in Sprint 56.0.3. No state will be modified from this preview.'
-      : 'Preview only — live signed DecisionReceipt execution wires in Sprint 56.0.3. Use Approvals or Project Requests for live signing today.';
+      ? 'Preview only — no state will be modified from this preview.'
+      : 'Preview only — use Approvals or Project Requests for live signing.';
     form.appendChild(notice);
   }
+
+  const driftBar = document.createElement('div');
+  driftBar.className = 'pf-drift-bar';
+  driftBar.setAttribute('data-testid', 'pf-dialog-drift-bar');
+  driftBar.hidden = true;
+  const driftText = document.createElement('span');
+  driftText.textContent = 'This item changed on the server. Reload fresh terms before submitting again.';
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.className = 'p39-btn-secondary p39-btn-sm';
+  reloadBtn.setAttribute('data-testid', 'pf-dialog-reload-terms');
+  reloadBtn.textContent = 'Reload fresh terms';
+  driftBar.appendChild(driftText);
+  driftBar.appendChild(reloadBtn);
+  form.appendChild(driftBar);
 
   const errEl = document.createElement('p');
   errEl.className = 'pf-dialog-error';
@@ -591,22 +744,79 @@ export function openHostedProcessFlowPreflightDialog(root, { kind, node, project
   cancelBtn.className = 'p39-btn-secondary p39-btn-sm';
   cancelBtn.setAttribute('data-testid', 'pf-dialog-cancel');
   cancelBtn.textContent = 'Cancel';
-  cancelBtn.addEventListener('click', () => {
-    dlg.close();
-  });
 
   const submitBtn = document.createElement('button');
   submitBtn.type = 'submit';
   submitBtn.className = 'p39-btn-primary p39-btn-sm';
   submitBtn.setAttribute('data-testid', 'pf-dialog-submit');
-  submitBtn.disabled = !hasLiveSubmit;
-  submitBtn.textContent = isAnswer
-    ? hasLiveSubmit
-      ? 'Send Clarification Answer'
-      : 'Answer (Available in 56.0.3)'
-    : hasLiveSubmit
-      ? 'Submit Signed DecisionReceipt'
-      : 'Approve (Available in 56.0.3)';
+
+  const syncSubmitState = (busy = false) => {
+    submitBtn.disabled =
+      busy ||
+      needsFreshTerms ||
+      !hasLiveSubmit ||
+      (!isAnswer && confirmCheckbox ? !confirmCheckbox.checked : false);
+    submitBtn.textContent = busy
+      ? 'Submitting…'
+      : isAnswer
+        ? hasLiveSubmit
+          ? 'Send Clarification Answer'
+          : 'Answer (Preview only)'
+        : hasLiveSubmit
+          ? 'Submit Signed DecisionReceipt'
+          : 'Approve (Preview only)';
+  };
+  syncSubmitState(false);
+
+  if (confirmCheckbox) {
+    confirmCheckbox.addEventListener('change', () => syncSubmitState(false));
+  }
+
+  const restoreFocus = () => {
+    if (triggerEl && triggerEl.isConnected && !triggerEl.hasAttribute('disabled')) {
+      triggerEl.focus();
+      return;
+    }
+    const fallback = root.querySelector('[data-testid="pf-filter-waiting"]');
+    if (fallback instanceof HTMLElement) fallback.focus();
+  };
+
+  cancelBtn.addEventListener('click', () => {
+    if (textarea) textarea.value = '';
+    dlg.close();
+  });
+
+  reloadBtn.addEventListener('click', async () => {
+    if (typeof onReloadFreshTerms !== 'function') return;
+    reloadBtn.disabled = true;
+    errEl.hidden = true;
+    try {
+      const freshNode = await onReloadFreshTerms(currentNode.id);
+      if (!freshNode) {
+        dlg.close();
+        return;
+      }
+      currentNode = freshNode;
+      clientRequestId = `pf_hans_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      needsFreshTerms = false;
+      driftBar.hidden = true;
+      if (confirmCheckbox) confirmCheckbox.checked = false;
+      populateDl(currentNode);
+      syncSubmitState(false);
+    } catch (err) {
+      const formatted = formatHostedProcessFlowError(err);
+      if (formatted.accessLost) {
+        if (textarea) textarea.value = '';
+        dlg.close();
+        onAccessLost?.(formatted.message);
+        return;
+      }
+      errEl.textContent = formatted.message;
+      errEl.hidden = false;
+    } finally {
+      reloadBtn.disabled = false;
+    }
+  });
 
   actions.appendChild(cancelBtn);
   actions.appendChild(submitBtn);
@@ -623,20 +833,48 @@ export function openHostedProcessFlowPreflightDialog(root, { kind, node, project
       errEl.hidden = false;
       return;
     }
-    submitBtn.disabled = true;
+    if (!isAnswer) {
+      if (confirmCheckbox && !confirmCheckbox.checked) {
+        errEl.textContent = 'Confirm that you reviewed the exact scope and signed terms before submitting.';
+        errEl.hidden = false;
+        return;
+      }
+      try {
+        JSON.parse(val);
+      } catch {
+        errEl.textContent = 'DecisionReceipt must be valid JSON.';
+        errEl.hidden = false;
+        return;
+      }
+    }
+    syncSubmitState(true);
     errEl.hidden = true;
     try {
-      await onSubmit(val);
+      await onSubmit(val, { node: currentNode, clientRequestId });
+      textarea.value = '';
       dlg.close();
     } catch (err) {
-      errEl.textContent = formatHostedProcessFlowError(err).message;
+      const formatted = formatHostedProcessFlowError(err);
+      if (formatted.accessLost) {
+        textarea.value = '';
+        dlg.close();
+        onAccessLost?.(formatted.message);
+        return;
+      }
+      const code = err?.code || err?.data?.code || '';
+      if (err?.status === 409 || code === 'REVISION_MISMATCH' || code === 'RECEIPT_STALE_REVISION') {
+        needsFreshTerms = true;
+        driftBar.hidden = false;
+      }
+      errEl.textContent = formatted.message;
       errEl.hidden = false;
-      submitBtn.disabled = false;
+      syncSubmitState(false);
     }
   });
 
   dlg.addEventListener('close', () => {
     dlg.remove();
+    restoreFocus();
   });
 
   dlg.appendChild(form);

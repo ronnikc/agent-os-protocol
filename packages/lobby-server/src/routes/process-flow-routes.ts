@@ -20,9 +20,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildProcessFlowSnapshot,
+  computeNodeRevisionDigest,
   isStrictUtcIsoTimestamp,
   ProcessFlowError,
   redactOutboxForBoard,
+  type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
@@ -98,6 +100,278 @@ export interface HostedProcessFlowRouteDeps {
     | { confirmedSpendUsd?: TaggedMetricInput<number>; reservedSpendUsd?: TaggedMetricInput<number> }
     | null;
   onMarkerUpdated?: (lobbyId: string, projectId: string, nodeId: string, operatorId: string) => void;
+  streamHub?: HostedProcessFlowStreamHub;
+}
+
+interface HostedProcessFlowSubscriber {
+  req: IncomingMessage;
+  res: ServerResponse;
+  lobbyId: string;
+  actorIdentity: string;
+  scopeId: string;
+  seq: number;
+  scopeCtx: ProjectScopeResolverContext;
+}
+
+/**
+ * Authenticated scoped SSE invalidation hub for Hosted Process Flow (`Sprint 56.0.3`).
+ * - Performs a fresh live `resolveLiveLobbyActor` and optional `resolveAndAuthorizeProjectScope`
+ *   check before EVERY delivery.
+ * - Maintains a per-subscriber `seq` counter so hidden-project mutations emit zero events and
+ *   zero sequence gaps to unauthorized subscribers.
+ * - Immediately emits `event: access_changed` and closes the stream on revocation/expiry.
+ */
+export class HostedProcessFlowStreamHub {
+  private readonly subscribers = new Set<HostedProcessFlowSubscriber>();
+  private keepaliveTimer: NodeJS.Timeout | null = null;
+
+  subscribe(input: {
+    req: IncomingMessage;
+    res: ServerResponse;
+    lobbyId: string;
+    actorIdentity: string;
+    scopeCtx: ProjectScopeResolverContext;
+    observedAt: string;
+  }): void {
+    const { req, res, lobbyId, actorIdentity, scopeCtx, observedAt } = input;
+    const scopeId = `hosted:${lobbyId}`;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const sub: HostedProcessFlowSubscriber = {
+      req,
+      res,
+      lobbyId,
+      actorIdentity,
+      scopeId,
+      seq: 1,
+      scopeCtx,
+    };
+    const connectedPayload: ProcessFlowInvalidationEvent = {
+      seq: sub.seq,
+      scopeId,
+      reason: 'connected',
+      observedAt,
+    };
+    res.write(`id: ${sub.seq}\nevent: connected\ndata: ${JSON.stringify(connectedPayload)}\n\n`);
+    this.subscribers.add(sub);
+
+    if (!this.keepaliveTimer) {
+      this.keepaliveTimer = setInterval(() => {
+        void this.sendKeepalives();
+      }, 20_000);
+      this.keepaliveTimer.unref();
+    }
+
+    req.on('close', () => {
+      this.subscribers.delete(sub);
+    });
+  }
+
+  private async sendKeepalives(): Promise<void> {
+    for (const sub of [...this.subscribers]) {
+      if (sub.res.writableEnded || sub.res.destroyed) {
+        this.subscribers.delete(sub);
+        continue;
+      }
+      const liveLobby = await sub.scopeCtx.store.getLobby(sub.lobbyId);
+      if (!liveLobby) {
+        this.revokeSubscriber(sub);
+        continue;
+      }
+      const liveActor = await resolveLiveLobbyActor(
+        { ...sub.scopeCtx, scopedLobby: liveLobby },
+        liveLobby,
+      );
+      if (!liveActor.isMember && !liveActor.isManager) {
+        this.revokeSubscriber(sub);
+        continue;
+      }
+      try {
+        // Comment keepalive NEVER advances observed work.
+        sub.res.write(': keepalive\n\n');
+      } catch {
+        this.subscribers.delete(sub);
+      }
+    }
+    if (this.subscribers.size === 0 && this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+
+  private revokeSubscriber(sub: HostedProcessFlowSubscriber, nowMs?: number): void {
+    this.subscribers.delete(sub);
+    try {
+      if (!sub.res.writableEnded && !sub.res.destroyed) {
+        sub.seq += 1;
+        const payload: ProcessFlowInvalidationEvent = {
+          seq: sub.seq,
+          scopeId: sub.scopeId,
+          reason: 'access_changed',
+          observedAt: new Date(nowMs ?? Date.now()).toISOString(),
+        };
+        sub.res.write(`id: ${sub.seq}\nevent: access_changed\ndata: ${JSON.stringify(payload)}\n\n`);
+        sub.res.end();
+      }
+    } catch {
+      // ignore closed socket
+    }
+  }
+
+  async notify(
+    lobbyId: string,
+    reason: Exclude<ProcessFlowInvalidationEvent['reason'], 'connected'>,
+    opts: { projectId?: string; revokedPrincipalId?: string; nowMs?: number } = {},
+  ): Promise<void> {
+    const observedAt = new Date(opts.nowMs ?? Date.now()).toISOString();
+    for (const sub of [...this.subscribers]) {
+      if (sub.lobbyId !== lobbyId) continue;
+      if (sub.res.writableEnded || sub.res.destroyed) {
+        this.subscribers.delete(sub);
+        continue;
+      }
+      const liveLobby = await sub.scopeCtx.store.getLobby(lobbyId);
+      if (!liveLobby) {
+        this.revokeSubscriber(sub, opts.nowMs);
+        continue;
+      }
+      const freshCtx: ProjectScopeResolverContext = { ...sub.scopeCtx, scopedLobby: liveLobby };
+      const liveActor = await resolveLiveLobbyActor(freshCtx, liveLobby);
+      if (
+        (!liveActor.isMember && !liveActor.isManager) ||
+        liveActor.role === 'revoked' ||
+        liveActor.role === 'expired'
+      ) {
+        this.revokeSubscriber(sub, opts.nowMs);
+        continue;
+      }
+      if (
+        reason === 'access_changed' &&
+        (!opts.revokedPrincipalId || opts.revokedPrincipalId === sub.actorIdentity)
+      ) {
+        this.revokeSubscriber(sub, opts.nowMs);
+        continue;
+      }
+      if (opts.projectId) {
+        const projScope = await resolveAndAuthorizeProjectScope(freshCtx, {
+          lobbyId,
+          projectId: opts.projectId,
+          action: 'read',
+        });
+        // Hidden project mutation: emit ZERO events and ZERO sequence gaps to unauthorized callers.
+        if (!projScope.ok || projScope.redacted) {
+          continue;
+        }
+      }
+      try {
+        sub.seq += 1;
+        const payload: ProcessFlowInvalidationEvent = {
+          seq: sub.seq,
+          scopeId: sub.scopeId,
+          reason,
+          observedAt,
+        };
+        sub.res.write(`id: ${sub.seq}\nevent: invalidate\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        this.subscribers.delete(sub);
+      }
+    }
+  }
+
+  disconnectLobby(lobbyId?: string): void {
+    for (const sub of [...this.subscribers]) {
+      if (lobbyId && sub.lobbyId !== lobbyId) continue;
+      this.subscribers.delete(sub);
+      try {
+        if (!sub.res.writableEnded && !sub.res.destroyed) sub.res.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  closeAll(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    this.disconnectLobby();
+  }
+
+  subscriberCount(lobbyId?: string): number {
+    if (!lobbyId) return this.subscribers.size;
+    let count = 0;
+    for (const s of this.subscribers) {
+      if (s.lobbyId === lobbyId) count += 1;
+    }
+    return count;
+  }
+}
+
+/**
+ * Resolves the authoritative live Process Flow `revisionDigest` for a Hosted project request's
+ * bound node so `POST .../requests/:reqId/answer` and `.../triage` enforce exact optimistic concurrency.
+ */
+export async function resolveHostedRequestLiveRevisionDigest(
+  deps: Pick<
+    HostedProcessFlowRouteDeps,
+    'store' | 'isVerifiedPlatformAdminReq' | 'verifiedAdminIdentity' | 'sessionIdentity' | 'isLobbyManager' | 'nowMs'
+  >,
+  lobby: LobbySession,
+  projectId: string,
+  requestId: string,
+): Promise<string | null> {
+  const scopeCtx: ProjectScopeResolverContext = {
+    store: deps.store,
+    scopedLobby: lobby,
+    isVerifiedPlatformAdminReq: deps.isVerifiedPlatformAdminReq,
+    verifiedAdminIdentity: deps.verifiedAdminIdentity,
+    sessionIdentity: deps.sessionIdentity,
+    isLobbyManager: deps.isLobbyManager,
+  };
+  const actor = await resolveLiveLobbyActor(scopeCtx, lobby);
+  const nowMs = deps.nowMs?.() ?? Date.now();
+  const reqItem = await deps.store.getLobbyRequest(lobby.lobby_id, requestId);
+  if (!reqItem || reqItem.project_id !== projectId) return null;
+  const { snapshot } = await resolveHostedSnapshotForActor(
+    deps as HostedProcessFlowRouteDeps,
+    lobby,
+    actor,
+    scopeCtx,
+    nowMs,
+  );
+  const opId = typeof reqItem.context?.operation_id === 'string' ? reqItem.context.operation_id : null;
+  const boundThreadId =
+    reqItem.child_thread_id ||
+    (typeof reqItem.context?.room_id === 'string' ? reqItem.context.room_id : null);
+  const matched =
+    snapshot.nodes.find((n) => n.requestId === requestId && n.projectId === projectId) ??
+    (opId ? snapshot.nodes.find((n) => n.operationId === opId && n.projectId === projectId) : undefined) ??
+    (boundThreadId
+      ? snapshot.nodes.find((n) => n.threadId === boundThreadId && n.projectId === projectId)
+      : undefined);
+  if (matched) return matched.revisionDigest;
+
+  const project = await deps.store.getProject(lobby.lobby_id, projectId);
+  if (!project) return null;
+  return computeNodeRevisionDigest({
+    scopeId: `hosted:${lobby.lobby_id}`,
+    projectId,
+    projectRevision: project.revision,
+    nodeId: `coord:${projectId}`,
+    operationId: requestId,
+    assignmentRevision: project.revision,
+    activeRequestId: requestId,
+    outputDigest: null,
+    reviewedSelectionDigest: null,
+    reviewVerdict: null,
+    status: reqItem.status,
+  });
 }
 
 const SEEN_ALLOWED_KEYS = new Set(['revisionDigest']);
@@ -366,16 +640,17 @@ async function resolveHostedSnapshotForActor(
 
 export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRouteDeps): Promise<boolean> {
   const { path, url, req, res, store, scopedLobby, json, readBody } = deps;
-  const match = path.match(
-    /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/,
-  );
-  if (!match) return false;
+  const streamMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow\/stream$/);
+  const match = streamMatch
+    ? null
+    : path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/);
+  if (!streamMatch && !match) return false;
 
   res.setHeader('Cache-Control', 'no-store');
 
-  const lobbyId = decodeURIComponent(match[1]!);
-  const nodeId = match[2] ? decodeURIComponent(match[2]) : undefined;
-  const action = match[3];
+  const lobbyId = decodeURIComponent((streamMatch?.[1] ?? match?.[1])!);
+  const nodeId = match?.[2] ? decodeURIComponent(match[2]) : undefined;
+  const action = match?.[3];
 
   if (hasForbiddenQueryOverrides(url)) {
     json({ error: 'Caller-supplied scope or identity overrides are forbidden.', code: 'INVALID_REQUEST' }, 400);
@@ -419,6 +694,38 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
   }
 
   const nowMs = deps.nowMs?.() ?? Date.now();
+
+  // ── GET /api/v1/agent-lobby/lobbies/:lobbyId/process-flow/stream ──
+  if (streamMatch) {
+    if (req.method !== 'GET') {
+      json({ error: 'Method not allowed.', code: 'METHOD_NOT_ALLOWED' }, 405);
+      return true;
+    }
+    if (!actor.identity || (!actor.isMember && !actor.isManager)) {
+      const status = actor.role === 'visitor' ? 401 : 403;
+      json(
+        {
+          error: status === 401 ? 'Authentication required.' : 'Active lobby member access required for live stream.',
+          code: status === 401 ? 'AUTH_REQUIRED' : 'ROLE_FORBIDDEN',
+        },
+        status,
+      );
+      return true;
+    }
+    if (!deps.streamHub) {
+      json({ error: 'Process flow stream unavailable.', code: 'STREAM_UNAVAILABLE' }, 503);
+      return true;
+    }
+    deps.streamHub.subscribe({
+      req,
+      res,
+      lobbyId,
+      actorIdentity: actor.identity,
+      scopeCtx,
+      observedAt: new Date(nowMs).toISOString(),
+    });
+    return true;
+  }
 
   // ── GET /api/v1/agent-lobby/lobbies/:lobbyId/process-flow ──
   if (!nodeId && !action) {
@@ -542,6 +849,7 @@ export async function handleHostedProcessFlowRoutes(deps: HostedProcessFlowRoute
         revision_digest: target.revisionDigest,
         seen_at: new Date(nowMs).toISOString(),
       });
+      await deps.streamHub?.notify(lobbyId, 'mark_seen', { projectId: target.projectId, nowMs });
       deps.onMarkerUpdated?.(lobbyId, target.projectId, target.id, actor.identity);
       json(
         {

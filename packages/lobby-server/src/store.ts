@@ -110,6 +110,21 @@ export interface HostedProcessFlowSeenMarker {
   seen_at: string;
 }
 
+export interface HostedClarificationReply {
+  lobby_id: string;
+  project_id: string;
+  request_id: string;
+  client_request_id: string;
+  reply_id: string;
+  thread_id: string;
+  operation_id: string | null;
+  revision_digest: string;
+  actor_id: string;
+  answer: string;
+  answer_hash: string;
+  answered_at: string;
+}
+
 export interface LobbyStore {
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
@@ -304,6 +319,18 @@ export interface LobbyStore {
     lobbyId: string,
     filter?: { projectId?: string; operatorId?: string; nodeId?: string },
   ): Promise<number>;
+  // Phase 56 / Sprint 56.0.3 — Immutable Scoped Clarification Replies with Atomic Idempotency
+  commitProjectClarificationReplyAtomic(
+    reply: HostedClarificationReply,
+    updatedRequest: LobbyRequest,
+  ): Promise<{ reply: HostedClarificationReply; replayed: boolean }>;
+  getProjectClarificationReply(
+    lobbyId: string,
+    projectId: string,
+    requestId: string,
+    clientRequestId: string,
+  ): Promise<HostedClarificationReply | undefined>;
+  listProjectClarificationReplies(lobbyId: string, projectId?: string): Promise<HostedClarificationReply[]>;
 }
 
 interface LobbyBucket {
@@ -368,7 +395,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   private bids = new Map<string, TaskBid[]>(); // taskId -> TaskBid[]
   private issuers = new Map<string, ConcordiumIssuerRecord>(); // issuerDid -> ConcordiumIssuerRecord
   protected companionDecisions = new Set<string>();
-  private requests = new Map<string, LobbyRequest>(); // requestId -> LobbyRequest
+  protected requests = new Map<string, LobbyRequest>(); // requestId -> LobbyRequest
   private passkeyCredentials = new Map<string, PasskeyCredentialRecord>(); // credentialId -> PasskeyCredentialRecord
   protected projects = new Map<string, ProjectRecord>(); // projectId -> ProjectRecord
   protected projectIdempotency = new Map<string, { projectId: string; createdAt: string }>(); // `${lobbyId}::${scope}::${key}` -> entry
@@ -379,6 +406,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected projectForgeState: Record<string, unknown> | null = null;
   protected eventObservations = new Map<string, { lobbyId: string; observation: CheckObservationRecord }>(); // `${lobbyId}::${observationId}` -> entry
   protected processFlowSeenMarkers = new Map<string, HostedProcessFlowSeenMarker>(); // JSON([lobby_id, project_id, operator_id, node_id]) -> marker
+  protected projectClarificationReplies = new Map<string, HostedClarificationReply>(); // JSON([lobby_id, project_id, request_id, client_request_id]) -> reply
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -482,6 +510,7 @@ export class InMemoryLobbyStore implements LobbyStore {
       projectForgeState: this.projectForgeState,
       eventObservations: Array.from(this.eventObservations.entries()),
       processFlowSeenMarkers: Array.from(this.processFlowSeenMarkers.entries()),
+      projectClarificationReplies: Array.from(this.projectClarificationReplies.entries()),
     };
   }
 
@@ -563,6 +592,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.processFlowSeenMarkers)) {
       this.processFlowSeenMarkers = new Map(data.processFlowSeenMarkers);
+    }
+    if (Array.isArray(data.projectClarificationReplies)) {
+      this.projectClarificationReplies = new Map(data.projectClarificationReplies);
     }
     return migratedLegacyThreads;
   }
@@ -698,6 +730,9 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     for (const [k, m] of this.processFlowSeenMarkers) {
       if (m.lobby_id === lobbyId) this.processFlowSeenMarkers.delete(k);
+    }
+    for (const [k, rep] of this.projectClarificationReplies) {
+      if (rep.lobby_id === lobbyId) this.projectClarificationReplies.delete(k);
     }
     const removedIntegrationIds = new Set<string>();
     for (const [id, i] of this.integrations) {
@@ -1799,5 +1834,62 @@ export class InMemoryLobbyStore implements LobbyStore {
       }
     }
     return removedEntries.length;
+  }
+
+  protected clarificationReplyKey(
+    r: Pick<HostedClarificationReply, 'lobby_id' | 'project_id' | 'request_id' | 'client_request_id'>,
+  ): string {
+    return JSON.stringify([r.lobby_id, r.project_id, r.request_id, r.client_request_id]);
+  }
+
+  async getProjectClarificationReply(
+    lobbyId: string,
+    projectId: string,
+    requestId: string,
+    clientRequestId: string,
+  ): Promise<HostedClarificationReply | undefined> {
+    const key = this.clarificationReplyKey({
+      lobby_id: lobbyId,
+      project_id: projectId,
+      request_id: requestId,
+      client_request_id: clientRequestId,
+    });
+    const rec = this.projectClarificationReplies.get(key);
+    return rec ? structuredClone(rec) : undefined;
+  }
+
+  async listProjectClarificationReplies(lobbyId: string, projectId?: string): Promise<HostedClarificationReply[]> {
+    const out: HostedClarificationReply[] = [];
+    for (const rep of this.projectClarificationReplies.values()) {
+      if (rep.lobby_id !== lobbyId) continue;
+      if (projectId && rep.project_id !== projectId) continue;
+      out.push(structuredClone(rep));
+    }
+    return out.sort((a, b) => a.answered_at.localeCompare(b.answered_at));
+  }
+
+  async commitProjectClarificationReplyAtomic(
+    reply: HostedClarificationReply,
+    updatedRequest: LobbyRequest,
+  ): Promise<{ reply: HostedClarificationReply; replayed: boolean }> {
+    const key = this.clarificationReplyKey(reply);
+    const existing = this.projectClarificationReplies.get(key);
+    if (existing) {
+      return { reply: structuredClone(existing), replayed: true };
+    }
+    const prevReq = this.requests.get(updatedRequest.request_id);
+    const cloneReply = structuredClone(reply);
+    const cloneReq = structuredClone(updatedRequest);
+    this.projectClarificationReplies.set(key, cloneReply);
+    this.requests.set(cloneReq.request_id, cloneReq);
+    try {
+      this.saveSync(true);
+    } catch (err) {
+      this.projectClarificationReplies.delete(key);
+      if (prevReq) this.requests.set(cloneReq.request_id, prevReq);
+      else this.requests.delete(cloneReq.request_id);
+      throw err;
+    }
+    return { reply: structuredClone(cloneReply), replayed: false };
   }
 }

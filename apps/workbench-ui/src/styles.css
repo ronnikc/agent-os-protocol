@@ -1028,6 +1028,36 @@ pre,
   color: var(--wb-danger);
 }
 
+.pf-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--wb-text);
+  line-height: 1.4;
+}
+
+.pf-checkbox-row input[type="checkbox"] {
+  margin-top: 0.15rem;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  accent-color: var(--wb-accent);
+}
+
+.pf-drift-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface-2);
+  font-size: 0.78rem;
+}
+
 .pf-dialog-actions {
   display: flex;
   flex-wrap: wrap;

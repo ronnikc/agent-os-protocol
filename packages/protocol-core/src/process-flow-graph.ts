@@ -238,6 +238,38 @@ export interface ProcessFlowSeenRecord {
   seenAt: string;
 }
 
+/** Immutable non-authorizing clarification reply bound to a scoped project request (Phase 56/57). */
+export interface ProjectClarificationReplyRecord {
+  replyId: string;
+  scopeId: string;
+  projectId: string;
+  requestId: string;
+  threadId: string;
+  operationId: string | null;
+  revisionDigest: string;
+  actorId: string;
+  answer: string;
+  answerHash: string;
+  clientRequestId: string;
+  answeredAt: string;
+}
+
+/** Minimal opaque invalidation event emitted on authenticated scoped Process Flow streams. */
+export interface ProcessFlowInvalidationEvent {
+  seq: number;
+  scopeId: string;
+  reason:
+    | 'connected'
+    | 'mark_seen'
+    | 'request_answered'
+    | 'request_triaged'
+    | 'request_created'
+    | 'outbox_updated'
+    | 'project_updated'
+    | 'access_changed';
+  observedAt: string;
+}
+
 export interface BuildProcessFlowInput {
   /** Injected evaluation clock in epoch milliseconds (deterministic). */
   nowMs: number;
@@ -359,7 +391,7 @@ export function processFlowNodeId(projectId: string, operationId: string): strin
   return `node:${projectId}:${operationId}`;
 }
 
-function computeNodeRevisionDigest(input: {
+export function computeNodeRevisionDigest(input: {
   scopeId: string;
   projectId: string;
   projectRevision: number;
@@ -623,7 +655,22 @@ function summarizeClusterState(states: readonly ProcessFlowState[]): ProcessFlow
   return best;
 }
 
-function isRequestClarification(req: ProcessFlowRequestInput): boolean {
+const CLARIFICATION_CATEGORIES = new Set([
+  'clarification',
+  'hand_raise',
+  'question',
+  'info_request',
+  'input_required',
+  'general',
+]);
+
+export function isClarificationCategory(category: string): boolean {
+  const cat = String(category ?? '').trim().toLowerCase();
+  if (!cat || isHumanOnlyProjectCategory(cat)) return false;
+  return CLARIFICATION_CATEGORIES.has(cat);
+}
+
+export function isRequestClarification(req: ProcessFlowRequestInput): boolean {
   if (typeof req.isClarification === 'boolean') return req.isClarification;
   const cat = String(req.category ?? '').trim().toLowerCase();
   return cat === 'clarification' || cat === 'hand_raise' || !isHumanOnlyProjectCategory(cat);

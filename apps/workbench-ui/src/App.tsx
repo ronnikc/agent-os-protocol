@@ -225,8 +225,12 @@ function WorkbenchApp() {
     }
   });
   const [savingPrefs, setSavingPrefs] = useState(false);
-  const navigated = useRef(false);
-  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
+  const navigated = useRef(new URLSearchParams(window.location.search).get('view') === 'flow');
+  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'flow') return 'work';
+    return preferences.preferredStartWorkspace;
+  });
   const setActiveWorkspace = useCallback((id: DesktopWorkspaceId) => {
     navigated.current = true;
     showWorkspace(id);

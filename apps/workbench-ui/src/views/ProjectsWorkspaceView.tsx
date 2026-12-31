@@ -30,7 +30,14 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
-import { extractErrorMessage, fetchJson, type ProcessFlowNodeView, type WorkspaceInfo } from '../api';
+import {
+  answerWorkbenchProjectRequest,
+  extractErrorMessage,
+  fetchJson,
+  triageWorkbenchProjectRequest,
+  type ProcessFlowNodeView,
+  type WorkspaceInfo,
+} from '../api';
 import { ProcessFlowCanvas } from './ProcessFlowCanvas';
 
 export interface DesktopProjectSummary {
@@ -1728,10 +1735,47 @@ export function ProjectsWorkspaceView({
 
       {surfaceView === 'flow' ? (
         <ProcessFlowCanvas
+          operatorLabel={workspace?.name ? `Desktop Operator (${workspace.name})` : 'Desktop Operator'}
           backgroundPaused={backgroundPaused}
           onOpenDiff={handleOpenFlowDiff}
           onOpenWallet={onOpenWallet}
           onEmergencyPause={onEmergencyPause}
+          onSubmitAnswer={async (node, answer, clientRequestId) => {
+            if (!node.requestId) {
+              throw new Error('No pending clarification request is bound to this work unit.');
+            }
+            const threadId = node.threadId || projects.find((p) => p.project_id === node.projectId)?.root_thread_id || '';
+            if (!threadId) {
+              throw new Error('Bound thread could not be resolved for this clarification request.');
+            }
+            await answerWorkbenchProjectRequest(node.projectId, node.requestId, {
+              threadId,
+              revisionDigest: node.revisionDigest,
+              answer,
+              clientRequestId,
+            });
+          }}
+          onSubmitApproval={async (node, receiptJson) => {
+            if (!node.requestId) {
+              throw new Error('No pending permission request is bound to this work unit.');
+            }
+            let parsedReceipt: unknown;
+            try {
+              parsedReceipt = JSON.parse(receiptJson);
+            } catch {
+              throw new Error('Signed DecisionReceipt must be valid JSON.');
+            }
+            const res = await triageWorkbenchProjectRequest(node.projectId, node.requestId, {
+              decision: 'approved',
+              decision_receipt: parsedReceipt,
+              ...(node.threadId ? { expected_thread_id: node.threadId } : {}),
+              expected_revision_digest: node.revisionDigest,
+            });
+            return {
+              resumedOperationId: res.resumedOperationId,
+              requestStatus: res.request?.status ?? 'approved',
+            };
+          }}
           onStatus={onStatus}
         />
       ) : (

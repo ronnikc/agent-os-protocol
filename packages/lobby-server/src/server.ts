@@ -132,6 +132,7 @@ import { handleProjectRoutes } from './routes/project-routes.js';
 import { handleProjectOrchestrationRoutes } from './routes/project-orchestration-routes.js';
 import {
   handleHostedProcessFlowRoutes,
+  HostedProcessFlowStreamHub,
   type HostedCoordinatorObservation,
   type HostedScopedProviderQuota,
 } from './routes/process-flow-routes.js';
@@ -881,6 +882,7 @@ export interface RunningLobbyServer {
   httpServer: Server;
   moderationStore: PublisherModerationStore;
   alertsStore: PublicationAlertsStore;
+  processFlowStreamHub: HostedProcessFlowStreamHub;
   close(): Promise<void>;
 }
 
@@ -910,6 +912,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
+  const processFlowStreamHub = new HostedProcessFlowStreamHub();
   const syncBlobStore = options.syncBlobStore ?? new E2eeSyncBlobStore();
   const marketplaceRegistry =
     options.marketplaceRegistry ??
@@ -10410,6 +10413,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           getStreamState: options.getProcessFlowStreamState,
           getCoordinatorObservation: options.getProcessFlowCoordinatorObservation,
           getProviderQuotas: options.getProcessFlowProviderQuotas,
+          streamHub: processFlowStreamHub,
         })
       ) {
         return;
@@ -10454,6 +10458,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               .filter(Boolean),
           ),
         dispatchHooks: projectDispatchHooks,
+        processFlowStreamHub,
+        processFlowNowMs: options.processFlowNowMs,
       })
     ) {
       return;
@@ -10489,6 +10495,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           for (const pr of projectRooms) {
             await watercoolerBus.reevaluate(lobbyId, pr.room_id);
           }
+          await processFlowStreamHub.notify(lobbyId, 'access_changed', {
+            projectId,
+            revokedPrincipalId: principalId,
+            nowMs: options.processFlowNowMs?.(),
+          });
         },
         onProjectArchived: async (lobbyId, projectId) => {
           projectContextIndex.invalidateProjectCache(lobbyId, projectId);
@@ -10501,6 +10512,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           for (const pr of projectRooms) {
             await watercoolerBus.reevaluate(lobbyId, pr.room_id);
           }
+          await processFlowStreamHub.notify(lobbyId, 'project_updated', {
+            projectId,
+            nowMs: options.processFlowNowMs?.(),
+          });
         },
         onProjectThreadAttached: async (lobbyId, projectId, threadId) => {
           const proj = await store.getProject(lobbyId, projectId);
@@ -11080,6 +11095,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         for (const p of lobbyProjects) {
           projectContextIndex.evictPrincipal(lobbyId, p.project_id, updated.identity_ref);
         }
+        await processFlowStreamHub.notify(lobbyId, 'access_changed', {
+          revokedPrincipalId: updated.identity_ref,
+          nowMs: options.processFlowNowMs?.(),
+        });
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
@@ -13424,6 +13443,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     httpServer,
     moderationStore,
     alertsStore,
+    processFlowStreamHub,
     close: () =>
       new Promise<void>((resolve, reject) => {
         clearInterval(sweeper);
@@ -13431,15 +13451,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         clearInterval(hostedRecovery);
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
+        processFlowStreamHub.closeAll();
         shuttingDown = true;
         for (const s of sockets.values()) s.terminate();
-        wss.close(() => httpServer.close(async () => {
-          try {
-            await alertsStore.stopBackgroundLoops();
-            if (store instanceof SqliteLobbyStore) store.close();
-            else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
-            if (ownsOrderEngine) orderEngine.close();
-            hostedTreasuryWorker.close();
+        wss.close(() => {
+          httpServer.close(async () => {
+            try {
+              await alertsStore.stopBackgroundLoops();
+              if (store instanceof SqliteLobbyStore) store.close();
+              else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();
+              if (ownsOrderEngine) orderEngine.close();
+              hostedTreasuryWorker.close();
             if (x402ServiceMarketplace.getPublisherModerationPolicy() === moderationStore) {
               x402ServiceMarketplace.setPublisherModerationPolicy(prevX402ModerationPolicy);
               x402ServiceMarketplace.setPromotionValidator(priorPromotionValidator);
@@ -13474,7 +13496,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           } catch (error) {
             reject(error);
           }
-        }));
+          });
+          httpServer.closeIdleConnections?.();
+        });
       }),
   };
 }

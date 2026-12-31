@@ -19,14 +19,17 @@
  *   non-reviewable nodes; `409 REVISION_MISMATCH` on stale digest; never approves).
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, resolve } from 'node:path';
 import {
   buildProcessFlowSnapshot,
+  computeNodeRevisionDigest,
   DesktopProjectStore,
   ProcessFlowError,
   ProcessFlowSeenStorageError,
   ProcessFlowSeenStore,
   ThreadWorkbenchManager,
+  type ProcessFlowInvalidationEvent,
   type ProcessFlowProjectInput,
   type ProcessFlowRequestInput,
   type ProcessFlowSnapshot,
@@ -39,6 +42,167 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+
+interface DesktopProcessFlowSubscriber {
+  req: IncomingMessage;
+  res: ServerResponse;
+  workspaceDir: string;
+  actorId: string;
+  scopeId: string;
+  seq: number;
+  checkAccess: () => boolean;
+}
+
+/**
+ * Authenticated scoped SSE invalidation hub for Desktop Process Flow (`Sprint 56.0.3`).
+ * Emits ONLY minimal opaque invalidation descriptors (`{ seq, scopeId, reason, observedAt }`) —
+ * zero raw payloads, credentials, node titles, or cross-workspace IDs.
+ */
+export class DesktopProcessFlowStreamHub {
+  private readonly subscribers = new Set<DesktopProcessFlowSubscriber>();
+  private keepaliveTimer: NodeJS.Timeout | null = null;
+
+  subscribe(input: {
+    req: IncomingMessage;
+    res: ServerResponse;
+    workspaceDir: string;
+    actorId: string;
+    scopeId: string;
+    observedAt: string;
+    checkAccess: () => boolean;
+  }): void {
+    const { req, res, workspaceDir, actorId, scopeId, observedAt, checkAccess } = input;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const sub: DesktopProcessFlowSubscriber = {
+      req,
+      res,
+      workspaceDir,
+      actorId,
+      scopeId,
+      seq: 1,
+      checkAccess,
+    };
+    const connectedPayload: ProcessFlowInvalidationEvent = {
+      seq: sub.seq,
+      scopeId,
+      reason: 'connected',
+      observedAt,
+    };
+    res.write(`id: ${sub.seq}\nevent: connected\ndata: ${JSON.stringify(connectedPayload)}\n\n`);
+    this.subscribers.add(sub);
+
+    if (!this.keepaliveTimer) {
+      this.keepaliveTimer = setInterval(() => {
+        for (const s of [...this.subscribers]) {
+          if (s.res.writableEnded || s.res.destroyed) {
+            this.subscribers.delete(s);
+            continue;
+          }
+          if (!s.checkAccess()) {
+            this.revokeSubscriber(s);
+            continue;
+          }
+          try {
+            // Comment keepalive NEVER advances observed work or state.
+            s.res.write(': keepalive\n\n');
+          } catch {
+            this.subscribers.delete(s);
+          }
+        }
+        if (this.subscribers.size === 0 && this.keepaliveTimer) {
+          clearInterval(this.keepaliveTimer);
+          this.keepaliveTimer = null;
+        }
+      }, 20_000);
+      this.keepaliveTimer.unref();
+    }
+
+    req.on('close', () => {
+      this.subscribers.delete(sub);
+    });
+  }
+
+  private revokeSubscriber(sub: DesktopProcessFlowSubscriber): void {
+    this.subscribers.delete(sub);
+    try {
+      if (!sub.res.writableEnded && !sub.res.destroyed) {
+        sub.seq += 1;
+        const payload: ProcessFlowInvalidationEvent = {
+          seq: sub.seq,
+          scopeId: sub.scopeId,
+          reason: 'access_changed',
+          observedAt: new Date().toISOString(),
+        };
+        sub.res.write(`id: ${sub.seq}\nevent: access_changed\ndata: ${JSON.stringify(payload)}\n\n`);
+        sub.res.end();
+      }
+    } catch {
+      // ignore closed socket
+    }
+  }
+
+  notify(
+    workspaceDir: string,
+    reason: Exclude<ProcessFlowInvalidationEvent['reason'], 'connected'>,
+    nowMs?: number,
+  ): void {
+    const observedAt = new Date(nowMs ?? Date.now()).toISOString();
+    for (const sub of [...this.subscribers]) {
+      if (sub.res.writableEnded || sub.res.destroyed) {
+        this.subscribers.delete(sub);
+        continue;
+      }
+      if (!samePath(sub.workspaceDir, workspaceDir)) continue;
+      if (!sub.checkAccess() || reason === 'access_changed') {
+        this.revokeSubscriber(sub);
+        continue;
+      }
+      try {
+        sub.seq += 1;
+        const payload: ProcessFlowInvalidationEvent = {
+          seq: sub.seq,
+          scopeId: sub.scopeId,
+          reason,
+          observedAt,
+        };
+        sub.res.write(`id: ${sub.seq}\nevent: invalidate\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        this.subscribers.delete(sub);
+      }
+    }
+  }
+
+  /** Forcefully disconnects active streams for a workspace (used for shutdown & disconnect tests). */
+  disconnectWorkspace(workspaceDir?: string): void {
+    for (const sub of [...this.subscribers]) {
+      if (workspaceDir && !samePath(sub.workspaceDir, workspaceDir)) continue;
+      this.subscribers.delete(sub);
+      try {
+        if (!sub.res.writableEnded && !sub.res.destroyed) sub.res.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  closeAll(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    this.disconnectWorkspace();
+  }
+
+  subscriberCount(): number {
+    return this.subscribers.size;
+  }
+}
 
 export interface DesktopCoordinatorObservation {
   active: boolean;
@@ -74,6 +238,7 @@ export interface DesktopProcessFlowRouteDeps {
     providerQuotas?: ProviderQuotaInput[];
     stalledThresholdMs?: number;
   };
+  streamHub?: DesktopProcessFlowStreamHub;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
@@ -291,18 +456,93 @@ function buildDesktopProcessFlowSnapshot(
   return { snapshot, lobbyId: inputs.lobbyId };
 }
 
+/**
+ * Computes the live Process Flow `revisionDigest` for a Desktop project request's bound node
+ * so `POST .../requests/:requestId/answer` and `.../triage` enforce exact optimistic concurrency.
+ */
+export function resolveDesktopRequestLiveRevisionDigest(
+  deps: Pick<DesktopProcessFlowRouteDeps, 'projectStore' | 'threadManager' | 'getStreamState' | 'getCoordinatorObservation' | 'getDecisionSpendAndQuotas' | 'staleThresholdMs'> & {
+    seenStore?: ProcessFlowSeenStore;
+  },
+  activeWs: string,
+  actorId: string,
+  projectId: string,
+  requestId: string,
+  nowMs: number,
+): string | null {
+  const inputs = deps.projectStore.getWorkspaceProcessFlowInputs(activeWs);
+  const reqItem = inputs.requests.find((r) => r.request_id === requestId && r.project_id === projectId);
+  if (!reqItem) return null;
+  const project = inputs.projects.find((p) => p.project_id === projectId);
+  if (!project) return null;
+  if (deps.seenStore) {
+    const { snapshot } = buildDesktopProcessFlowSnapshot(
+      {
+        ...deps,
+        getActiveWorkspaceDir: () => activeWs,
+      } as DesktopProcessFlowRouteDeps,
+      activeWs,
+      actorId,
+      nowMs,
+    );
+    const matched =
+      snapshot.nodes.find((n) => n.requestId === requestId && n.projectId === projectId) ??
+      (reqItem.operation_id
+        ? snapshot.nodes.find((n) => n.operationId === reqItem.operation_id && n.projectId === projectId)
+        : undefined) ??
+      (reqItem.child_thread_id
+        ? snapshot.nodes.find((n) => n.threadId === reqItem.child_thread_id && n.projectId === projectId)
+        : undefined);
+    if (matched) return matched.revisionDigest;
+  }
+  const op = reqItem.operation_id
+    ? inputs.outbox.find((o) => o.operation_id === reqItem.operation_id && o.project_id === projectId)
+    : undefined;
+  if (op) {
+    return computeNodeRevisionDigest({
+      scopeId: inputs.lobbyId,
+      projectId,
+      projectRevision: project.revision,
+      nodeId: `node:${projectId}:${op.operation_id}`,
+      operationId: op.operation_id,
+      assignmentRevision: op.assignment_revision,
+      activeRequestId: requestId,
+      outputDigest: op.evidence?.output_digest ?? null,
+      reviewedSelectionDigest: op.reviewed_selection_digest ?? null,
+      reviewVerdict: op.evidence?.review_verdict ?? null,
+      status: op.status,
+    });
+  }
+  return computeNodeRevisionDigest({
+    scopeId: inputs.lobbyId,
+    projectId,
+    projectRevision: project.revision,
+    nodeId: `coord:${projectId}`,
+    operationId: requestId,
+    assignmentRevision: project.revision,
+    activeRequestId: requestId,
+    outputDigest: null,
+    reviewedSelectionDigest: null,
+    reviewVerdict: null,
+    status: reqItem.status,
+  });
+}
+
 export async function handleDesktopProcessFlowRoutes(
   ctx: PanelRouteContext,
   deps: DesktopProcessFlowRouteDeps,
 ): Promise<boolean> {
   const { req, res, path, method, url, parseBody, sendJson } = ctx;
-  const match = path.match(/^\/api\/workbench\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/);
-  if (!match) return false;
+  const isStreamRoute = path === '/api/workbench/process-flow/stream';
+  const match = isStreamRoute
+    ? null
+    : path.match(/^\/api\/workbench\/process-flow(?:\/nodes\/([^/]+)\/(seen))?$/);
+  if (!isStreamRoute && !match) return false;
 
   res.setHeader('Cache-Control', 'no-store');
 
-  const nodeId = match[1] ? decodeURIComponent(match[1]) : undefined;
-  const action = match[2];
+  const nodeId = match?.[1] ? decodeURIComponent(match[1]) : undefined;
+  const action = match?.[2];
   const activeWs = deps.getActiveWorkspaceDir();
 
   // Enforce active workspace pinning & refuse identity/scope overrides.
@@ -338,6 +578,37 @@ export async function handleDesktopProcessFlowRoutes(
 
   const actorId = deps.getOperatorIdentity?.() || 'desktop-operator';
   const nowMs = deps.nowMs?.() ?? Date.now();
+
+  // ── GET /api/workbench/process-flow/stream (Authenticated scoped SSE invalidation) ──
+  if (isStreamRoute) {
+    if (method !== 'GET') {
+      sendJson(res, { ok: false, error: 'Method not allowed.', code: 'METHOD_NOT_ALLOWED' }, 405, req);
+      return true;
+    }
+    if (!requirePairedOperatorRead('workbench.process-flow.stream')) return true;
+    if (!deps.streamHub) {
+      sendJson(res, { ok: false, error: 'Process flow stream unavailable.', code: 'STREAM_UNAVAILABLE' }, 503, req);
+      return true;
+    }
+    const inputs = deps.projectStore.getWorkspaceProcessFlowInputs(activeWs);
+    deps.streamHub.subscribe({
+      req,
+      res,
+      workspaceDir: activeWs,
+      actorId,
+      scopeId: inputs.lobbyId,
+      observedAt: new Date(nowMs).toISOString(),
+      checkAccess: () => {
+        if (!samePath(deps.getActiveWorkspaceDir(), activeWs)) return false;
+        const currentActor = deps.getOperatorIdentity?.() || 'desktop-operator';
+        if (currentActor !== actorId) return false;
+        return Boolean(
+          deps.operator?.isOperatorBrowserRequest(req) || deps.operator?.hasOperatorSession?.(req),
+        );
+      },
+    });
+    return true;
+  }
 
   // ── GET /api/workbench/process-flow ──
   if (!nodeId && !action) {
@@ -457,6 +728,7 @@ export async function handleDesktopProcessFlowRoutes(
         revisionDigest: target.revisionDigest,
         seenAt: new Date(nowMs).toISOString(),
       });
+      deps.streamHub?.notify(activeWs, 'mark_seen', nowMs);
       deps.onEvent?.('process_flow_updated', {
         projectId: target.projectId,
         nodeId: target.id,
