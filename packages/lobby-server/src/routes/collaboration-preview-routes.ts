@@ -613,6 +613,17 @@ export async function handleHostedCollaborationPreviewRoutes(
   // ── B. Thread-Scoped Collaboration & Rich Artifact Preview Routes ──
   const threadId = decodeURIComponent(threadSubMatch![2]!);
   const tail = threadSubMatch![3]!;
+  // Body reads can outlive membership, so authorize again immediately before committing.
+  const stillAllowed = async (action: 'read' | 'write') => {
+    const current = await store.getLobby(lobbyId);
+    if (current) {
+      const ctx = { ...scopeCtx, scopedLobby: current };
+      const fresh = await resolveLiveLobbyActor(ctx, current);
+      if (fresh.identity === actor.identity && (await authorizeThreadForActor(ctx, current, fresh, threadId, action)).ok) return true;
+    }
+    json({ ok: false, code: 'ACCESS_REVOKED', error: 'Thread access changed.' }, 403);
+    return false;
+  };
 
   // B1. Thread Reactions (`GET /threads/:tid/reactions`, `POST/DELETE /threads/:tid/messages/:mid/reactions`)
   if (tail === 'reactions' && req.method === 'GET') {
@@ -658,6 +669,7 @@ export async function handleHostedCollaborationPreviewRoutes(
         return true;
       }
     }
+    if (!await stillAllowed('write')) return true;
     const updated = await store.toggleMessageReaction({
       lobbyId,
       threadId,
@@ -684,6 +696,7 @@ export async function handleHostedCollaborationPreviewRoutes(
       const body = await readBody(req);
       if (typeof body.saved === 'boolean') saved = body.saved;
     }
+    if (!await stillAllowed('read')) return true;
     const nextSaved = await store.setThreadSaved(lobbyId, threadId, actor.identity, saved, nowIso());
     const pref = await store.getThreadNotificationPref(lobbyId, threadId, actor.identity);
     json(
@@ -711,6 +724,7 @@ export async function handleHostedCollaborationPreviewRoutes(
       json({ ok: false, code: 'INVALID_NOTIFICATION_MODE', error: 'mode must be follow, mentions_only, or mute.' }, 400);
       return true;
     }
+    if (!await stillAllowed('read')) return true;
     const pref = await store.setThreadNotificationPref(lobbyId, threadId, actor.identity, mode, nowIso());
     const savedList = await store.listSavedThreadsForActor(lobbyId, actor.identity);
     json(
@@ -792,6 +806,7 @@ export async function handleHostedCollaborationPreviewRoutes(
         created_by: actor.identity,
         created_at: nowIso(),
       };
+      if (!await stillAllowed('write')) return true;
       const saved = await store.upsertThreadAttachment(record);
       json({ ok: true, attachment: sanitizeAttachmentMeta(saved) }, 201);
       return true;

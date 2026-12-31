@@ -2366,3 +2366,6 @@ body.p39-role-panel {
   width: 100%;
   box-sizing: border-box;
 }
+
+.agent-owner-list { overflow-wrap: anywhere; padding-inline-start: 1.5rem; }
+.agent-owner-list li + li { margin-top: .4rem; }

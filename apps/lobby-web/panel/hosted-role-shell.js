@@ -562,7 +562,7 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       return { ...ws, threadsMode: 'threads' };
     }
     case 'agents': {
-      const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes] = await Promise.all([
+      const [agents, catalogRes, hostedRes, pkRes, draftsRes, ghRes, skillsRes, ownershipRes] = await Promise.all([
         load('roster', 'agents'),
         softGet(get, base + 'agent-definitions?summary=1', { agents: [] }),
         canManage ? softGet(get, base + 'hosted-agents', { hosted_agents: [] }) : { hosted_agents: [] },
@@ -570,9 +570,11 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
         canManage ? softGet(get, base + 'roster-drafts', { drafts: [] }) : { drafts: [] },
         canManage ? softGet(get, base + 'integrations/github', {}) : {},
         canManage ? softGet(get, base + 'skills', { skills: [], bundled: [] }) : { skills: [], bundled: [] },
+        canReadAuth ? softGet(get, base + 'agents/ownership', { agents: [] }) : { agents: [] },
       ]);
       return {
         agents,
+        ownerships: Array.isArray(ownershipRes?.agents) ? ownershipRes.agents : [],
         catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
         hostedAgents: Array.isArray(hostedRes?.hosted_agents) ? hostedRes.hosted_agents : [],
         providerKeys: Array.isArray(pkRes?.provider_keys) ? pkRes.provider_keys : [],
@@ -1237,8 +1239,11 @@ function renderSection(m) {
         ? `<section class="p57-collab-panel" data-testid="hosted-snapshot-status-card">
             <div class="p39-hosted-banner">
               <h3>Periodic Encrypted Bucket Snapshots (Opt-In)</h3>
-              ${badge(snap.opt_in_enabled ? `Opt-in active · RPO ${snap.periodic_rpo_seconds}s` : 'Opt-in disabled by default', snap.opt_in_enabled ? 'p39-pill-ok' : 'p39-hosted-status')}
+              ${badge(snap.last_error_code ? 'Backup failed' : snap.opt_in_enabled ? `Scheduled every ${esc(String(snap.periodic_rpo_seconds))}s` : 'Disabled', snap.opt_in_enabled && !snap.last_error_code ? 'p39-pill-ok' : 'p39-hosted-status')}
             </div>
+            ${snap.opt_in_enabled ? `<p role="status">${snap.last_successful_snapshot
+              ? `Last successful backup in this session · generation ${esc(String(snap.last_successful_snapshot.generation))} · ${esc(snap.last_successful_snapshot.created_at)}`
+              : 'No successful backup in this session'}${snap.last_error_code ? ` · ${esc(snap.last_error_code)}` : ''}</p>` : ''}
             <p>Snapshots exclude runtime secrets and <code>local_only</code> payloads, encrypt with AES-256-GCM, and verify Ed25519 manifests against independently provisioned keys.</p>
             <p class="p39-mono">Last verified recovery point: ${snap.last_verified_recovery_point ? `gen ${esc(String(snap.last_verified_recovery_point.generation))} (${esc(snap.last_verified_recovery_point.snapshot_created_at)})` : 'None restored'} · Execution epoch: ${esc(String(snap.execution_epoch ?? 1))} · Reconciliation required: ${snap.reconciliation_required ? 'YES (409 fenced)' : 'No'}</p>
             <p role="note"><strong>Honest recovery disclosure:</strong> Restoring a periodic database snapshot does <em>not</em> reverse external actions (payments, PRs, messages, or revocations committed after the snapshot).</p>

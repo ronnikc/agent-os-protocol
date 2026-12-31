@@ -127,6 +127,8 @@ export interface HostedClarificationReply {
 }
 
 export interface LobbyStore {
+  /** The database-wide session epoch advances on cold restore. */
+  readonly sessionEpoch?: number;
   readHostedState(lobbyId: string): HostedState;
   readMarketplaceState(lobbyId: string): MarketplaceState;
   mutateMarketplaceState<T>(lobbyId: string, update: (state: MarketplaceState) => T): T;

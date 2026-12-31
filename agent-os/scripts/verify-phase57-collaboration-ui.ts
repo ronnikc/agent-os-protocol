@@ -32,6 +32,7 @@ import {
   ProcessFlowSeenStore,
   ThreadWorkbenchManager,
   type LobbySession,
+  type LobbyAgent,
   type ProjectRecord,
 } from '@agent-os-protocol/protocol-core';
 import { SqliteLobbyStore, startLobbyServer } from '../../packages/lobby-server/src/index.js';
@@ -355,6 +356,13 @@ async function main(): Promise<void> {
   await hostedStore.addMember({ id: 'm-alice', lobby_id: lobbyId, identity_ref: aliceDid, role: 'contributor', status: 'active' });
   await hostedStore.addMember({ id: 'm-bob', lobby_id: lobbyId, identity_ref: bobDid, role: 'contributor', status: 'active' });
 
+  for (const agent_id of ['verified-worker', 'unclaimed-worker']) {
+    await hostedStore.addAgent(lobbyId, {
+      agent_id, display_name: agent_id, runtime: 'api', role: 'worker', agent_role: 'backend',
+      participant_type: 'agent', status: 'idle', current_work: null, registered_at: createdAt, last_seen: createdAt,
+      ...(agent_id === 'verified-worker' ? { owned_by_human_id: ownerDid } : {}),
+    } as unknown as LobbyAgent);
+  }
   const hostedServer = await startLobbyServer({ port: 0, store: hostedStore, autoDefaultLobby: false });
   const hostedBase = `http://127.0.0.1:${hostedServer.port}`;
   const ownerToken = issueSessionToken(ownerDid, lobbyId);
@@ -947,6 +955,9 @@ async function main(): Promise<void> {
       assert.equal(/onerror/i.test(htmlPrev.text), false, 'HTML preview must strip onerror');
       assert.equal(/evil\.example/i.test(htmlPrev.text), false, 'HTML preview must strip remote subresource URLs');
       assert.match(String(htmlPrev.headers.get('content-security-policy') ?? ''), /script-src 'none'/);
+      assert.match(String(htmlPrev.headers.get('content-security-policy') ?? ''), /frame-ancestors 'self'/);
+      assert.doesNotMatch(htmlPrev.text, /<meta[^>]*frame-ancestors|<style\b|\sstyle\s*=/i);
+      assert.match(htmlPrev.text, /<meta[^>]*script-src 'none'/i);
       assert.match(String(htmlPrev.headers.get('content-security-policy') ?? ''), /img-src 'none'/);
 
       // Thumbnail authorized read (200) vs revoked Bob (403)
@@ -1283,9 +1294,19 @@ async function main(): Promise<void> {
         url: `${hostedBase}/panel/approvals?lobby=${encodeURIComponent(lobbyId)}`,
       });
       await cdp!.waitForSelector('[data-testid="hosted-decisions-clarifications"]');
+      await cdp!.send('Page.navigate', { url: `${hostedBase}/panel/agents?lobby=${encodeURIComponent(lobbyId)}` });
+      await cdp!.waitForSelector('[data-testid="agent-human-owners"]');
+      const owners = await cdp!.eval<string>(`document.querySelector('[data-testid="agent-human-owners"]').textContent`);
+      assert.ok(owners.includes(ownerDid) && owners.includes('unclaimed-worker') && owners.includes('Privileged actions disabled'), owners);
+      for (const [w, h] of [[1440, 900], [390, 844]] as const) {
+        await cdp!.setViewport(w, h);
+        assert.ok(await cdp!.eval(`document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`),
+          `Hosted agent ownership overflow at ${w}×${h}`);
+      }
       const evilReqs = cdp!.networkRequests.filter((r) => /evil\.example/i.test(r.url));
       assert.equal(evilReqs.length, 0, 'Untrusted HTML preview must trigger ZERO remote subresource requests');
       assert.equal(cdp!.cspViolations.length, 0, `Unexpected CSP violations: ${cdp!.cspViolations.join('; ')}`);
+      assert.equal(cdp!.consoleErrors.length, 0, cdp!.consoleErrors.join(' | '));
       assert.equal(cdp!.pageErrors.length, 0, `Unexpected page errors: ${cdp!.pageErrors.join('; ')}`);
     });
 
@@ -1345,6 +1366,7 @@ async function main(): Promise<void> {
       const evilReqs = cdp!.networkRequests.filter((r) => /evil\.example/i.test(r.url));
       assert.equal(evilReqs.length, 0, 'Desktop sandboxed HTML preview must trigger ZERO remote requests');
       assert.equal(cdp!.cspViolations.length, 0, `Unexpected Desktop CSP violations: ${cdp!.cspViolations.join('; ')}`);
+      assert.equal(cdp!.consoleErrors.length, 0, cdp!.consoleErrors.join(' | '));
       assert.equal(cdp!.pageErrors.length, 0, `Unexpected Desktop page errors: ${cdp!.pageErrors.join('; ')}`);
     });
   } finally {

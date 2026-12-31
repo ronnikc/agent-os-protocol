@@ -44,7 +44,7 @@ import {
 } from 'node:crypto';
 import {
   closeSync,
-  copyFileSync,
+  linkSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -266,7 +266,25 @@ export class TrustedRecoveryJournal {
         403,
       );
     }
+    if (parsed.version !== 1 || ![parsed.highest_published_generation, parsed.highest_restored_generation, parsed.execution_epoch]
+        .every(n => Number.isSafeInteger(n) && n >= 0) || parsed.execution_epoch < 1 || !parsed.revoked_principals ||
+        !parsed.consumed_invites || !Array.isArray(parsed.committed_external_ops)) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_JOURNAL_REQUIRED', 'Incomplete external recovery journal.', 409);
+    }
     return parsed;
+  }
+
+  async exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    mkdirSync(dirname(this.journalFilePath), { recursive: true, mode: 0o700 });
+    const path = `${this.journalFilePath}.snapshot.lock`;
+    let fd: number;
+    try { fd = openSync(path, 'wx', 0o600); }
+    catch (error: any) {
+      if (error?.code !== 'EEXIST') throw error;
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_CONCURRENT_RECOVERY', 'Another snapshot operation is in progress.', 409);
+    }
+    try { return await operation(); }
+    finally { closeSync(fd); unlinkSync(path); }
   }
 
   private write(data: TrustedRecoveryJournalData): void {
@@ -312,7 +330,7 @@ export class TrustedRecoveryJournal {
     return cur;
   }
 
-  recordRestoredGeneration(input: {
+  previewRestore(input: {
     generation: number;
     snapshotCreatedAt: string;
     restoredAt: string;
@@ -329,8 +347,14 @@ export class TrustedRecoveryJournal {
       periodic_rpo_seconds: input.periodicRpoSeconds,
       dbRestoreDoesNotReverseExternalActions: true,
     };
-    this.write(cur);
     return cur;
+  }
+
+  commitRestore(before: TrustedRecoveryJournalData, after: TrustedRecoveryJournalData): void {
+    if (JSON.stringify(this.read()) !== JSON.stringify(before)) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_JOURNAL_CHANGED', 'Recovery history changed during staging.', 409);
+    }
+    this.write(after);
   }
 
   markReconciled(): TrustedRecoveryJournalData {
@@ -382,8 +406,9 @@ function snapshotAad(input: {
 }
 
 function keyPrefix(tenantId: string, lobbyId: string): string {
-  const safeTenant = tenantId.replace(/[^A-Za-z0-9._-]/g, '_');
-  const safeLobby = lobbyId.replace(/[^A-Za-z0-9._-]/g, '_');
+  const segment = (value: string) => encodeURIComponent(value).replace(/\.{2,}/g, dots => '%2E'.repeat(dots.length));
+  const safeTenant = segment(tenantId);
+  const safeLobby = segment(lobbyId);
   return `tenants/${safeTenant}/lobbies/${safeLobby}`;
 }
 
@@ -400,7 +425,33 @@ function escapeSqlSingleQuoted(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-function scrubStagedSnapshotDatabase(stagedDbPath: string): { schemaVersion: number; strippedCategories: string[] } {
+function snapshotState(db: DatabaseSyncLike, tenantId: string, lobbyId: string) {
+  const row = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('state');
+  const state = JSON.parse(String(row?.json ?? 'null'));
+  // This format is a whole database image. Do not relabel a shared database as a single lobby.
+  if (!Array.isArray(state?.lobbies) || state.lobbies.length !== 1 || state.lobbies[0].id !== lobbyId ||
+      state.lobbies[0].lobby?.lobby_id !== lobbyId || state.lobbies[0].lobby?.org_id !== tenantId) {
+    throw new BucketSnapshotError('BUCKET_SNAPSHOT_TENANT_MISMATCH',
+      'Snapshot requires a dedicated database for the requested organization and lobby.', 403);
+  }
+  const other = db.prepare(`SELECT DISTINCT m.name FROM sqlite_master m, pragma_table_info(m.name) t
+    WHERE m.type='table' AND t.name='lobby_id' AND m.name != 'messages_fts'`).all();
+  for (const { name } of other) {
+    if (!/^[a-z_]+$/.test(String(name)) ||
+        db.prepare(`SELECT 1 FROM "${name}" WHERE lobby_id IS NOT ? LIMIT 1`).get(lobbyId)) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TENANT_MISMATCH', 'Mixed lobby database refused.', 403);
+    }
+  }
+  for (const entries of Object.values(state)) {
+    if (Array.isArray(entries) && entries.some(entry => Array.isArray(entry) && entry[1]?.lobby_id &&
+        entry[1].lobby_id !== lobbyId)) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TENANT_MISMATCH', 'Mixed lobby state refused.', 403);
+    }
+  }
+  return state;
+}
+
+function scrubStagedSnapshotDatabase(stagedDbPath: string, tenantId: string, lobbyId: string): { schemaVersion: number; strippedCategories: string[] } {
   const db = openSqliteSync(stagedDbPath);
   const strippedCategories = [
     'agent_cursor_tokens',
@@ -410,6 +461,7 @@ function scrubStagedSnapshotDatabase(stagedDbPath: string): { schemaVersion: num
     'provider_keys',
     'nonces',
     'local_only_payloads',
+    'session_and_lease_credentials',
   ];
   try {
     db.exec('PRAGMA journal_mode = DELETE');
@@ -425,158 +477,97 @@ function scrubStagedSnapshotDatabase(stagedDbPath: string): { schemaVersion: num
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      // 1. Strip transient credential verifiers and MAC keys
-      for (const tbl of ['agent_cursor_tokens', 'agent_owner_claim_invites']) {
-        try {
-          db.exec(`DELETE FROM ${tbl}`);
-        } catch {
-          // table may not exist in older fixture
-        }
+      const state = snapshotState(db, tenantId, lobbyId);
+      const bucket = state.lobbies[0];
+      const hasTable = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+      // Do not publish partially scrubbed snapshots on a schema or write error.
+      for (const table of ['agent_cursor_tokens', 'agent_owner_claim_invites', 'message_thread_conflicts', 'messages_fts']) {
+        if (hasTable(table)) db.exec(`DELETE FROM ${table}`);
       }
-      db.prepare('DELETE FROM kv_snapshots WHERE key = ?').run('cursor_mac_key');
-
-      // 2. Identify local_only projects and scrub them + secrets/providerKeys/nonces from kv_snapshots('state')
-      const localOnlyProjectIds = new Set<string>();
-      const localOnlyRoomIds = new Set<string>();
-      const stateRow = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('state');
-      if (stateRow && typeof stateRow.json === 'string') {
-        const parsed = JSON.parse(stateRow.json) as Record<string, any>;
-        parsed.secrets = [];
-        parsed.providerKeys = [];
-        parsed.agentOwnerClaimInvites = [];
-        parsed.agentCursorTokens = [];
-        parsed.nonces = [];
-
-        if (Array.isArray(parsed.projects)) {
-          parsed.projects = parsed.projects.filter((entry: [string, any]) => {
-            const p = entry?.[1];
-            const isLocalOnly = Boolean(
-              p?.local_only === true ||
-              p?.data_boundary === 'local_only' ||
-              p?.storage_boundary === 'local_only',
-            );
-            if (isLocalOnly && p?.project_id) {
-              localOnlyProjectIds.add(String(p.project_id));
-              if (p.root_thread_id) localOnlyRoomIds.add(String(p.root_thread_id));
-              return false;
-            }
-            return true;
-          });
+      db.prepare('DELETE FROM kv_snapshots WHERE key NOT IN (?, ?, ?)').run('state', 'schema_version', 'cursor_seq:' + lobbyId);
+      for (const field of ['secrets', 'providerKeys', 'agentOwnerClaimInvites', 'agentCursorTokens', 'nonces',
+          'lobbySessions', 'passkeyCredentials', 'agentCursorEvents', 'agentCursorIdempotency']) state[field] = [];
+      bucket.lobby.connected_agent_ids = [];
+      const excluded = new Set<string>();
+      const mark = (...values: unknown[]) => {
+        for (const value of values) if (typeof value === 'string' && value) excluded.add(value);
+      };
+      const isLocal = (v: any) => v?.local_only === true || v?.localOnly === true ||
+        v?.data_boundary === 'local_only' || v?.storage_boundary === 'local_only';
+      const blocked = (v: any): boolean => {
+        if (typeof v === 'string') return excluded.has(v);
+        if (!v || typeof v !== 'object') return false;
+        return isLocal(v) || Object.values(v).some(blocked);
+      };
+      const records = (table: string) => db.prepare(`SELECT payload FROM ${table}`).all()
+        .map(row => JSON.parse(String(row.payload)));
+      const pairs = (entries: any[]) => (entries ?? []).map(entry => entry[1]);
+      for (const project of [...records('projects'), ...pairs(state.projects)]) {
+        if (isLocal(project)) mark(project.project_id, project.root_thread_id);
+      }
+      const rooms = [...records('project_rooms'), ...pairs(bucket.rooms)];
+      const ops = [...records('project_dispatch_outbox'), ...pairs(state.projectOutbox)];
+      // Close over descendants regardless of row order before dropping messages, event copies and indexes.
+      let priorSize: number;
+      do {
+        priorSize = excluded.size;
+        for (const room of rooms) {
+          if (isLocal(room) || excluded.has(room.project_id) || excluded.has(room.parent_thread_id))
+            mark(room.thread_id, room.room_id);
         }
-        if (Array.isArray(parsed.projectOutbox)) {
-          parsed.projectOutbox = parsed.projectOutbox.filter((entry: [string, any]) => {
-            const o = entry?.[1];
-            if (!o) return false;
-            if (o.local_only === true || localOnlyProjectIds.has(String(o.project_id ?? ''))) {
-              if (o.child_thread_id) localOnlyRoomIds.add(String(o.child_thread_id));
-              return false;
-            }
-            return true;
-          });
+        for (const op of ops) {
+          if (isLocal(op) || excluded.has(op.project_id) || excluded.has(op.child_thread_id))
+            mark(op.child_thread_id, op.task_id, op.operation_id);
         }
-        if (Array.isArray(parsed.projectContextItems)) {
-          parsed.projectContextItems = parsed.projectContextItems.filter((entry: [string, any]) => {
-            const ci = entry?.[1];
-            return !localOnlyProjectIds.has(String(ci?.project_id ?? ''));
-          });
-        }
-        if (Array.isArray(parsed.projectPlans)) {
-          parsed.projectPlans = parsed.projectPlans.filter((entry: [string, any]) => {
-            const pl = entry?.[1];
-            return !localOnlyProjectIds.has(String(pl?.project_id ?? ''));
-          });
-        }
-        if (Array.isArray(parsed.lobbies)) {
-          for (const lob of parsed.lobbies) {
-            if (Array.isArray(lob.rooms)) {
-              lob.rooms = lob.rooms.filter((entry: [string, any]) => {
-                const rm = entry?.[1];
-                const isLocal = Boolean(
-                  localOnlyProjectIds.has(String(rm?.project_id ?? '')) ||
-                  localOnlyRoomIds.has(String(rm?.room_id ?? entry?.[0] ?? '')),
-                );
-                if (isLocal && rm?.room_id) localOnlyRoomIds.add(String(rm.room_id));
-                return !isLocal;
-              });
-            }
-            if (Array.isArray(lob.messages)) {
-              lob.messages = lob.messages.filter((m: any) => !localOnlyRoomIds.has(String(m?.thread_id ?? m?.room_id ?? '')));
-            }
-          }
-        }
-        db.prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)').run(
-          'state',
-          JSON.stringify(parsed),
-          new Date().toISOString(),
-        );
+      } while (excluded.size !== priorSize);
+      for (const item of [...records('project_context_items'), ...pairs(state.projectContextItems)]) {
+        if (isLocal(item) || excluded.has(item.project_id)) mark(item.item_id);
       }
 
-      // Also scrub local_only rows from indexed tables
-      try {
-        const projRows = db.prepare('SELECT project_id, payload FROM projects').all();
-        for (const row of projRows) {
-          const p = JSON.parse(String(row.payload));
-          if (p?.local_only === true || p?.data_boundary === 'local_only' || p?.storage_boundary === 'local_only') {
-            localOnlyProjectIds.add(String(row.project_id));
-            if (p.root_thread_id) localOnlyRoomIds.add(String(p.root_thread_id));
-          }
-        }
-      } catch {
-        // ignore if table absent
+      const clearRun = (op: any) => {
+        op.lease_token = '';
+        delete op.runtime_session_id;
+        delete op.runtime_started_by;
+        delete op.approved_request_id;
+      };
+      for (const name of ['projects', 'projectIdempotency', 'projectOutbox', 'projectContextItems', 'requests',
+          'processFlowSeenMarkers', 'projectClarificationReplies', 'eventObservations', 'projectPlans',
+          'threadReactions', 'threadMentions', 'threadSavedPins', 'threadNotificationPrefs', 'threadAttachments',
+          'hosted', 'marketplace', 'knowledgeBases', 'hostedAgentSpecs', 'syncJobs', 'marketplaceTasks', 'companionDecisions']) {
+        if (Array.isArray(state[name])) state[name] = state[name].filter((entry: unknown) => !blocked(entry));
       }
-      for (const pid of localOnlyProjectIds) {
-        for (const sql of [
-          'DELETE FROM projects WHERE project_id = ?',
-          'DELETE FROM project_members WHERE project_id = ?',
-          'DELETE FROM project_context_items WHERE project_id = ?',
-          'DELETE FROM project_dispatch_outbox WHERE project_id = ?',
-          'DELETE FROM project_rooms WHERE project_id = ?',
-          'DELETE FROM tasks WHERE project_id = ?',
-          'DELETE FROM lobby_requests WHERE project_id = ?',
-        ]) {
-          try {
-            db.prepare(sql).run(pid);
-          } catch {
-            // ignore
-          }
-        }
+      for (const op of pairs(state.projectOutbox)) clearRun(op);
+      if (blocked(state.projectForgeState)) state.projectForgeState = null;
+      for (const name of ['rooms', 'messages', 'tasks', 'events']) {
+        if (Array.isArray(bucket[name])) bucket[name] = bucket[name].filter((entry: unknown) => !blocked(entry));
       }
-      try {
-        // Scrub any individual outbox rows marked local_only=true
-        const obRows = db.prepare('SELECT operation_id, payload FROM project_dispatch_outbox').all();
-        for (const row of obRows) {
-          const o = JSON.parse(String(row.payload));
-          if (o?.local_only === true) {
-            if (o.child_thread_id) localOnlyRoomIds.add(String(o.child_thread_id));
-            db.prepare('DELETE FROM project_dispatch_outbox WHERE operation_id = ?').run(String(row.operation_id));
-          }
-        }
-      } catch {
-        // ignore
-      }
-      for (const rid of localOnlyRoomIds) {
-        for (const sql of [
-          'DELETE FROM messages WHERE room_id = ?',
-          'DELETE FROM agent_cursor_events WHERE room_id = ?',
-          'DELETE FROM thread_reactions WHERE thread_id = ?',
-          'DELETE FROM thread_mentions WHERE thread_id = ?',
-          'DELETE FROM thread_saved_pins WHERE thread_id = ?',
-          'DELETE FROM thread_notification_prefs WHERE thread_id = ?',
-          'DELETE FROM thread_attachments WHERE thread_id = ?',
-        ]) {
-          try {
-            db.prepare(sql).run(rid);
-          } catch {
-            // ignore
+      // The same payload may exist in more than one table, including the idempotent write response.
+      for (const table of ['projects','project_rooms','project_context_items','project_dispatch_outbox',
+          'project_idempotency_keys','lobby_requests','tasks','events','reconciled_event_observations']) {
+        if (!hasTable(table)) continue;
+        const remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`);
+        for (const row of db.prepare(`SELECT rowid AS rid,* FROM ${table}`).all()) {
+          const data = JSON.parse(String(row.payload));
+          if (blocked(row) || blocked(data)) remove.run(row.rid);
+          else if (table === 'project_dispatch_outbox') {
+            clearRun(data);
+            db.prepare('UPDATE project_dispatch_outbox SET payload = ? WHERE rowid=?').run(JSON.stringify(data), row.rid);
           }
         }
       }
-      // Drop FTS5 shadow data before snapshotting (always rebuilt cleanly on cold-start restore!)
-      try {
-        db.exec('DELETE FROM messages_fts');
-      } catch {
-        // ignore if FTS not present
+      for (const [table, column] of [
+        ['project_members','project_id'], ['project_clarification_replies','project_id'],
+        ['project_clarification_replies','thread_id'], ['process_flow_seen_markers','project_id'],
+        ['messages','room_id'], ['agent_cursor_events','room_id'], ['agent_cursor_idempotency','target_id'],
+        ['thread_reactions','thread_id'], ['thread_mentions','thread_id'], ['thread_saved_pins','thread_id'],
+        ['thread_notification_prefs','thread_id'], ['thread_attachments','thread_id'],
+      ] as const) {
+        if (!hasTable(table)) continue;
+        const remove = db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`);
+        for (const id of excluded) remove.run(id);
       }
+      db.prepare('UPDATE kv_snapshots SET json=?, updated_at=? WHERE key=?')
+        .run(JSON.stringify(state), new Date().toISOString(), 'state');
 
       db.exec('COMMIT');
     } catch (err) {
@@ -640,6 +631,10 @@ export async function exportEncryptedBucketSnapshot(
       403,
     );
   }
+  return opts.journal.exclusive(() => publishSnapshot(opts));
+}
+
+async function publishSnapshot(opts: ExportBucketSnapshotOptions): Promise<ExportBucketSnapshotResult> {
   if (!Buffer.isBuffer(opts.encryptionKey) || opts.encryptionKey.byteLength !== 32) {
     throw new BucketSnapshotError(
       'BUCKET_SNAPSHOT_KEY_INVALID',
@@ -651,34 +646,41 @@ export async function exportEncryptedBucketSnapshot(
     throw new BucketSnapshotError('SOURCE_DB_MISSING', `SQLite source database not found at ${opts.sourceDbPath}.`, 404);
   }
 
-  mkdirSync(opts.stagingDir, { recursive: true });
+  mkdirSync(opts.stagingDir, { recursive: true, mode: 0o700 });
   const stagedPath = join(opts.stagingDir, `stage-${Date.now()}-${randomUUID().slice(0, 8)}.sqlite`);
 
   try {
+    const createdAt = new Date(opts.nowMs ?? Date.now()).toISOString();
     // 1. Consistent SQLite copy capturing all committed WAL writes via VACUUM INTO.
     const srcDb = openSqliteSync(opts.sourceDbPath);
     try {
       srcDb.exec('PRAGMA busy_timeout = 5000');
-      try {
-        srcDb.exec(`VACUUM INTO '${escapeSqlSingleQuoted(stagedPath)}'`);
-      } catch {
-        srcDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-        copyFileSync(opts.sourceDbPath, stagedPath);
-      }
+      // A raw file copy after an unsuccessful checkpoint can silently miss committed WAL data.
+      closeSync(openSync(stagedPath, 'wx', 0o600));
+      srcDb.exec(`VACUUM INTO '${escapeSqlSingleQuoted(stagedPath)}'`);
     } finally {
       srcDb.close();
     }
 
     // 2. Scrub runtime secrets & local_only payloads BEFORE encryption!
-    const { schemaVersion, strippedCategories } = scrubStagedSnapshotDatabase(stagedPath);
+    const { schemaVersion, strippedCategories } = scrubStagedSnapshotDatabase(stagedPath, opts.tenantId, opts.lobbyId);
     const plaintext = readFileSync(stagedPath);
     const plaintextSha256 = sha256Buf(plaintext);
 
     // 3. Determine monotonic next generation
     const journalState = opts.journal.read();
+    if (journalState.tenant_id !== opts.tenantId || journalState.lobby_id !== opts.lobbyId) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TENANT_MISMATCH', 'Incorrect journal scope.', 403);
+    }
+    if (journalState.reconciliation_required) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_RECONCILIATION_REQUIRED', 'Review restored authority before export.', 409);
+    }
     const latestPointerKey = `${keyPrefix(opts.tenantId, opts.lobbyId)}/latest.json`;
     const latestRaw = await opts.bucket.getObject(latestPointerKey);
     const prevBucketGen = latestRaw ? Number((JSON.parse(latestRaw.toString('utf8')) as { generation?: number }).generation ?? 0) : 0;
+    if (!Number.isSafeInteger(prevBucketGen) || prevBucketGen < 0 || (latestRaw && !journalState.highest_published_generation)) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_JOURNAL_REQUIRED', 'Check the external generation history before publishing.', 409);
+    }
     const prevGen = Math.max(journalState.highest_published_generation, prevBucketGen);
     const generation = prevGen + 1;
 
@@ -697,7 +699,6 @@ export async function exportEncryptedBucketSnapshot(
     const authTag = cipher.getAuthTag();
     const ciphertextSha256 = sha256Buf(ciphertext);
 
-    const createdAt = new Date(opts.nowMs ?? Date.now()).toISOString();
     const unsignedManifest: Omit<BucketSnapshotManifest, 'signature_b64'> = {
       format: BUCKET_SNAPSHOT_FORMAT,
       tenant_id: opts.tenantId,
@@ -795,6 +796,41 @@ export async function exportEncryptedBucketSnapshot(
   }
 }
 
+export type PeriodicSnapshotOptions = Omit<ExportBucketSnapshotOptions, 'sourceDbPath' | 'injectFault' | 'nowMs'>;
+
+export function startPeriodicBucketSnapshots(store: SqliteLobbyStore, options: PeriodicSnapshotOptions) {
+  const seconds = options.periodicRpoSeconds ?? 300;
+  if (!options.optIn || !Number.isSafeInteger(seconds) || seconds < 10 || seconds > 86400) {
+    throw new BucketSnapshotError('BUCKET_SNAPSHOT_CONFIG_INVALID', 'Choose a snapshot interval from 10 to 86400 seconds.');
+  }
+  const config = { ...options, sourceDbPath: store.snapshotSourcePath, periodicRpoSeconds: seconds };
+  let inFlight: Promise<void> | undefined;
+  let lastSuccess: Pick<BucketSnapshotManifest, 'generation' | 'created_at'> | null = null;
+  let lastError: string | null = null;
+  const tick = () => {
+    if (inFlight || store.isRecoveryPending) return;
+    inFlight = exportEncryptedBucketSnapshot(config)
+      .then(({ manifest }) => {
+        lastSuccess = { generation: manifest.generation, created_at: manifest.created_at };
+        lastError = null;
+      })
+      .catch(error => {
+        lastError = error instanceof BucketSnapshotError ? error.code : 'BUCKET_SNAPSHOT_EXPORT_FAILED';
+        console.warn('[lobby-server] scheduled snapshot failed', lastError);
+      })
+      .finally(() => { inFlight = undefined; });
+  };
+  const timer = setInterval(tick, seconds * 1000);
+  timer.unref();
+  tick();
+  return {
+    lobbyId: config.lobbyId,
+    seconds,
+    status: () => ({ last_successful_snapshot: lastSuccess, last_error_code: lastError, export_in_progress: Boolean(inFlight) }),
+    stop: async () => { clearInterval(timer); await inFlight; },
+  };
+}
+
 export interface RestoreBucketSnapshotOptions {
   targetDbPath: string;
   stagingDir: string;
@@ -824,11 +860,15 @@ export interface RestoreBucketSnapshotResult {
 export async function restoreEncryptedBucketSnapshot(
   opts: RestoreBucketSnapshotOptions,
 ): Promise<RestoreBucketSnapshotResult> {
+  return opts.journal.exclusive(() => restoreSnapshot(opts));
+}
+
+async function restoreSnapshot(opts: RestoreBucketSnapshotOptions): Promise<RestoreBucketSnapshotResult> {
   if (!Buffer.isBuffer(opts.encryptionKey) || opts.encryptionKey.byteLength !== 32) {
     throw new BucketSnapshotError('BUCKET_SNAPSHOT_KEY_INVALID', 'AES-256-GCM decryption key must be 32 bytes.', 400);
   }
   mkdirSync(dirname(opts.targetDbPath), { recursive: true });
-  mkdirSync(opts.stagingDir, { recursive: true });
+  mkdirSync(opts.stagingDir, { recursive: true, mode: 0o700 });
 
   // Acquire exclusive cross-process/concurrent recovery lock!
   const lockPath = `${opts.targetDbPath}.restore.lock`;
@@ -847,8 +887,12 @@ export async function restoreEncryptedBucketSnapshot(
     throw err;
   }
 
-  const stagedRestorePath = join(opts.stagingDir, `restore-${Date.now()}-${randomUUID().slice(0, 8)}.sqlite`);
+  // Install from the same volume with no replacement, even if another process creates the target.
+  const stagedRestorePath = join(dirname(opts.targetDbPath), `restore-${Date.now()}-${randomUUID().slice(0, 8)}.sqlite`);
   try {
+    if (['', '-wal', '-shm', '-journal'].some(suffix => existsSync(opts.targetDbPath + suffix))) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TARGET_NOT_EMPTY', 'Cold restore requires a new database path.', 409);
+    }
     if (opts.holdLockMs && opts.holdLockMs > 0) {
       await new Promise((r) => setTimeout(r, opts.holdLockMs));
     }
@@ -924,6 +968,12 @@ export async function restoreEncryptedBucketSnapshot(
       );
     }
     const journalBefore = opts.journal.read();
+    if (journalBefore.tenant_id !== opts.expectedTenantId || journalBefore.lobby_id !== opts.expectedLobbyId) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TENANT_MISMATCH', 'Incorrect journal scope.', 403);
+    }
+    if (!journalBefore.highest_published_generation) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_JOURNAL_REQUIRED', 'Recovery requires an independent generation history.', 409);
+    }
     const minAcceptableGen = Math.max(journalBefore.highest_published_generation, journalBefore.highest_restored_generation);
     if (manifest.generation < minAcceptableGen) {
       throw new BucketSnapshotError(
@@ -972,9 +1022,9 @@ export async function restoreEncryptedBucketSnapshot(
     }
 
     // 5. Stage restored SQLite DB and apply Section 7.2 post-restore fencing BEFORE swapping live!
-    writeFileSync(stagedRestorePath, plaintext);
+    writeFileSync(stagedRestorePath, plaintext, { flag: 'wx', mode: 0o600 });
     const restoredAt = new Date(opts.nowMs ?? Date.now()).toISOString();
-    const journalAfter = opts.journal.recordRestoredGeneration({
+    const journalAfter = opts.journal.previewRestore({
       generation: manifest.generation,
       snapshotCreatedAt: manifest.created_at,
       restoredAt,
@@ -989,6 +1039,7 @@ export async function restoreEncryptedBucketSnapshot(
     // 5a. Low-level SQL fencing (rotate epoch/keys, clear old sessions/tokens/invites, bump ownership epochs, fence outbox, reapply revocations)
     const rawDb = openSqliteSync(stagedRestorePath);
     try {
+      snapshotState(rawDb, opts.expectedTenantId, opts.expectedLobbyId);
       const actualVerRow = rawDb.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('schema_version');
       const actualSchemaVer = actualVerRow ? Number.parseInt(String(actualVerRow.json), 10) : 3;
       if (actualSchemaVer !== manifest.schema_version) {
@@ -1001,8 +1052,8 @@ export async function restoreEncryptedBucketSnapshot(
       rawDb.exec('BEGIN IMMEDIATE');
       try {
         // Invalidate ALL pre-restore tokens, claim invites, and cursor MAC key
-        try { rawDb.exec('DELETE FROM agent_cursor_tokens'); } catch { /* ignore */ }
-        try { rawDb.exec('DELETE FROM agent_owner_claim_invites'); } catch { /* ignore */ }
+        rawDb.exec('DELETE FROM agent_cursor_tokens');
+        rawDb.exec('DELETE FROM agent_owner_claim_invites');
         rawDb.prepare('DELETE FROM kv_snapshots WHERE key = ?').run('cursor_mac_key');
         rawDb
           .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
@@ -1012,7 +1063,7 @@ export async function restoreEncryptedBucketSnapshot(
           .run('session_epoch', String(journalAfter.execution_epoch), restoredAt);
 
         // Bump ownership_epoch on all agent ownership records so pre-restore cursors/tokens can never match
-        try {
+        {
           const ownRows = rawDb.prepare('SELECT lobby_id, agent_id, payload FROM agent_human_ownership').all();
           for (const row of ownRows) {
             const rec = JSON.parse(String(row.payload));
@@ -1023,8 +1074,6 @@ export async function restoreEncryptedBucketSnapshot(
               .prepare('UPDATE agent_human_ownership SET ownership_epoch = ?, updated_at = ?, payload = ? WHERE lobby_id = ? AND agent_id = ?')
               .run(nextEp, restoredAt, JSON.stringify(rec), String(row.lobby_id), String(row.agent_id));
           }
-        } catch {
-          // ignore
         }
 
         // Fence every non-terminal outbox operation (rotate lease_token, increment revision, mark reconciliation_required)
@@ -1096,7 +1145,7 @@ export async function restoreEncryptedBucketSnapshot(
               .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
               .run('state', JSON.stringify(st), restoredAt);
           }
-          try {
+          {
             const projRows = rawDb.prepare('SELECT project_id, payload FROM projects WHERE lobby_id = ?').all(opts.expectedLobbyId);
             for (const pr of projRows) {
               const proj = JSON.parse(String(pr.payload));
@@ -1116,8 +1165,6 @@ export async function restoreEncryptedBucketSnapshot(
                 }
               }
             }
-          } catch {
-            // ignore
           }
         }
 
@@ -1177,26 +1224,17 @@ export async function restoreEncryptedBucketSnapshot(
       verifyStore.close();
     }
 
-    // 6. Atomically install restored DB into targetDbPath (cleaning any old WAL/SHM sidecars first)
-    for (const suffix of ['-wal', '-shm']) {
-      const sidecar = `${opts.targetDbPath}${suffix}`;
-      if (existsSync(sidecar)) {
-        try {
-          rmSync(sidecar, { force: true });
-        } catch {
-          // ignore
-        }
-      }
-      const stagedSidecar = `${stagedRestorePath}${suffix}`;
-      if (existsSync(stagedSidecar)) {
-        try {
-          rmSync(stagedSidecar, { force: true });
-        } catch {
-          // ignore
-        }
-      }
+    // A nonempty WAL here means some staged changes have yet to reach the main file.
+    const checkDb = openSqliteSync(stagedRestorePath);
+    try {
+      const result = checkDb.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      if (Number(result?.busy) !== 0) throw new BucketSnapshotError('BUCKET_SNAPSHOT_CHECKPOINT', 'Staged database is busy.', 409);
+    } finally { checkDb.close(); }
+    if (['-wal', '-shm', '-journal'].some(suffix => existsSync(opts.targetDbPath + suffix))) {
+      throw new BucketSnapshotError('BUCKET_SNAPSHOT_TARGET_NOT_EMPTY', 'Cold restore found an existing database sidecar.', 409);
     }
-    renameSync(stagedRestorePath, opts.targetDbPath);
+    opts.journal.commitRestore(journalBefore, journalAfter);
+    linkSync(stagedRestorePath, opts.targetDbPath);
 
     const finalState: RestoreReconciliationState = {
       reconciliation_required: true,
@@ -1216,12 +1254,8 @@ export async function restoreEncryptedBucketSnapshot(
       dbRestoreDoesNotReverseExternalActions: true,
     };
   } finally {
-    if (existsSync(stagedRestorePath)) {
-      try {
-        rmSync(stagedRestorePath, { force: true });
-      } catch {
-        // ignore
-      }
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      try { rmSync(stagedRestorePath + suffix, { force: true }); } catch { /* best effort */ }
     }
     if (lockFd !== null) {
       try {

@@ -113,7 +113,6 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
   const journal = new TrustedRecoveryJournal(journalPath, tenantId, lobbyId);
 
   const ownerToken = issueSessionToken(ownerDid, lobbyId);
-  const bobToken = issueSessionToken(bobDid, lobbyId);
 
   let preRestoreAgentToken = '';
   let preRestoreCursor = '';
@@ -235,6 +234,12 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
           thread_id: 'thread-local-only',
         });
 
+        await seed.appendEvent({
+          lobby_id: lobbyId, seq: await seed.nextSeq(lobbyId), event_id: 'event-local-only',
+          type: 'message_sent', actor_id: ownerDid, at: now,
+          detail: { thread_id: 'thread-local-only', content: 'LOCAL_EVENT_NEVER_UPLOAD_3381' },
+        });
+
         // Add normal cloud project + in-flight outbox work unit that MUST be fenced on restore
         cloudProjectId = 'proj-cloud-sync';
         cloudRootThreadId = 'thread-cloud-root';
@@ -316,6 +321,8 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
     const srcSrv = await startLobbyServer({ port: 0, store: srcStore, autoDefaultLobby: false });
     const srcBase = `http://127.0.0.1:${srcSrv.port}`;
     try {
+      const disabled = await reqJson(srcBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/status`, { token: ownerToken });
+      assert.equal(disabled.json.opt_in_enabled, false);
       const own = await reqJson(srcBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/agents/ownership`, { token: ownerToken });
       assert.equal(own.status, 200);
       const mint = await reqJson(srcBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/agents/agent-snap-1/tokens`, {
@@ -357,6 +364,11 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
       );
 
       // 3. Export generation 1 WHILE server has SQLite WAL open (tests consistent WAL capture + secret/local_only scrub!)
+      const wrongScope = { optIn: true, sourceDbPath: srcDbPath, stagingDir, bucket,
+        journal: new TrustedRecoveryJournal(join(root, 'unrelated-journal.json'), 'another-org', lobbyId),
+        tenantId: 'another-org', lobbyId, encryptionKey: encKey, signingPrivateKeyPem: trustedPrivPem, signerKeyId };
+      await assert.rejects(exportEncryptedBucketSnapshot(wrongScope),
+        (err: any) => err.code === 'BUCKET_SNAPSHOT_TENANT_MISMATCH', 'A bucket label cannot change the source organization');
       const gen1 = await exportEncryptedBucketSnapshot({
         optIn: true,
         sourceDbPath: srcDbPath,
@@ -390,6 +402,9 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
       assert.equal(plainBytes.includes(Buffer.from('LOCAL_ONLY_NEVER_UPLOAD_8842')), false, 'local_only payload MUST be stripped before encryption');
       assert.equal(plainBytes.includes(Buffer.from('SUPER_SECRET_PROVIDER_SEAL_9911')), false, 'provider keys MUST be stripped');
       assert.equal(plainBytes.includes(Buffer.from('SUPER_SECRET_OAUTH_VALUE_7722')), false, 'integration secrets MUST be stripped');
+      for (const excluded of ['LOCAL_EVENT_NEVER_UPLOAD_3381', 'pre-restore-lease-secret']) {
+        assert.equal(plainBytes.includes(Buffer.from(excluded)), false, `Snapshot must exclude ${excluded}`);
+      }
       assert.equal(plainBytes.includes(Buffer.from('pre-restore-tok')), false, 'cursor tokens MUST be stripped');
       assert.equal(plainBytes.includes(Buffer.from('cursor_mac_key')), false, 'cursor_mac_key MUST be stripped');
 
@@ -452,6 +467,12 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
 
     // 5. Negative restore gates BEFORE performing valid restore
     const trustedKeys = { [signerKeyId]: trustedPubPem };
+
+    await assert.rejects(restoreEncryptedBucketSnapshot({
+      targetDbPath: emptyHostDbPath, stagingDir, bucket, expectedTenantId: tenantId, expectedLobbyId: lobbyId,
+      journal: new TrustedRecoveryJournal(join(root, 'missing-floor.json'), tenantId, lobbyId),
+      encryptionKey: encKey, trustedPublicKeysById: trustedKeys,
+    }), (err: any) => err.code === 'BUCKET_SNAPSHOT_JOURNAL_REQUIRED', 'Cannot trust rollback history from the bucket alone');
 
     // 5a. Stale but VALIDLY signed snapshot (gen 2 < external journal floor 3) -> 409 BUCKET_SNAPSHOT_STALE_GENERATION!
     await assert.rejects(
@@ -712,6 +733,18 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
     assert.ok(restored.fencedOutboxCount >= 1, 'in-flight outbox operations must be fenced');
     assert.equal(restored.revalidatedRevokedPrincipals.includes(bobDid), true, 'post-snapshot revocation must be reapplied');
 
+    const priorOwnerToken = ownerToken;
+    const sessionEpoch = restored.reconciliationState.execution_epoch;
+    const freshOwnerToken = issueSessionToken(ownerDid, lobbyId, { sessionEpoch });
+    const freshBobToken = issueSessionToken(bobDid, lobbyId, { sessionEpoch });
+    const restoreAgain = () => restoreEncryptedBucketSnapshot({
+      targetDbPath: emptyHostDbPath, stagingDir, bucket, journal, expectedTenantId: tenantId, expectedLobbyId: lobbyId,
+      encryptionKey: encKey, trustedPublicKeysById: trustedKeys,
+    });
+    await assert.rejects(restoreAgain(), (err: any) => err.code === 'BUCKET_SNAPSHOT_TARGET_NOT_EMPTY',
+      'A second restore cannot overwrite the current host');
+    assert.equal(journal.read().execution_epoch, sessionEpoch);
+
     // 8. Boot live server on restored empty-host DB and verify EVERY §7.2 runtime invariant + restart persistence!
     const verifyRestoredServer = async (expectReconciled: boolean) => {
       const rStore = new SqliteLobbyStore(emptyHostDbPath);
@@ -719,18 +752,21 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
       const rSrv = await startLobbyServer({ port: 0, store: rStore, autoDefaultLobby: false });
       const rBase = `http://127.0.0.1:${rSrv.port}`;
       try {
+        const staleSession = await reqJson(rBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/status`,
+          { token: priorOwnerToken });
+        assert.equal(staleSession.status, 401, 'An owner session issued before restore must be invalidated across restarts');
         // Rebuilt FTS5 search finds cloud message immediately & zero local_only data exists!
         const searchOk = await reqJson(
           rBase,
           `/api/v1/agent-lobby/lobbies/${lobbyId}/collaboration/search?q=searchable-cloud-omega-9021`,
-          { token: ownerToken },
+          { token: freshOwnerToken },
         );
         assert.equal(searchOk.status, 200);
         assert.equal(searchOk.json.total, 1, 'rebuilt FTS index must find restored cloud message');
         const searchLocal = await reqJson(
           rBase,
           `/api/v1/agent-lobby/lobbies/${lobbyId}/collaboration/search?q=LOCAL_ONLY_NEVER_UPLOAD_8842`,
-          { token: ownerToken },
+          { token: freshOwnerToken },
         );
         assert.equal(searchLocal.json.total, 0, 'local_only payload must NOT exist on restored host');
 
@@ -746,19 +782,19 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
         const bobSearch = await reqJson(
           rBase,
           `/api/v1/agent-lobby/lobbies/${lobbyId}/collaboration/search?q=searchable-cloud-omega-9021`,
-          { token: bobToken },
+          { token: freshBobToken },
         );
         assert.equal(bobSearch.status, 403, 'revoked operator must NOT regain access from stale snapshot rows');
         const bobReconcile = await reqJson(
           rBase,
           `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/reconcile`,
-          { token: bobToken, body: { resolution: 'Unauthorized reconcile' } },
+          { token: freshBobToken, body: { resolution: 'Unauthorized reconcile' } },
         );
         assert.equal(bobReconcile.status, 403, 'revoked operator must be refused reconciliation');
 
         // Snapshot status disclosure exposes last_verified_recovery_point & dbRestoreDoesNotReverseExternalActions
         const snapStatus = await reqJson(rBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/status`, {
-          token: ownerToken,
+          token: freshOwnerToken,
         });
         assert.equal(snapStatus.status, 200);
         assert.equal(snapStatus.json.dbRestoreDoesNotReverseExternalActions, true);
@@ -773,11 +809,17 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
           assert.ok(kinds.has('in_flight_outbox'));
           assert.ok(kinds.has('restored_authority'));
 
+          const blockedPost = await reqJson(rBase,
+            `/api/v1/agent-lobby/lobbies/${lobbyId}/threads/${cloudRootThreadId}/messages`,
+            { token: freshOwnerToken, body: { content: 'No work while reconciliation is pending' } });
+          assert.equal(blockedPost.status, 409);
+          assert.equal(blockedPost.json.code, 'RECONCILIATION_REQUIRED');
+
           // Restored authority (minting new tokens) and project dispatch MUST be fenced with 409 RECONCILIATION_REQUIRED!
           const mintBlocked = await reqJson(
             rBase,
             `/api/v1/agent-lobby/lobbies/${lobbyId}/agents/agent-snap-1/tokens`,
-            { token: ownerToken, body: { label: 'should-block' } },
+            { token: freshOwnerToken, body: { label: 'should-block' } },
           );
           assert.equal(mintBlocked.status, 409);
           assert.equal(mintBlocked.json.code, 'RECONCILIATION_REQUIRED');
@@ -787,7 +829,7 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
             rBase,
             `/api/v1/agent-lobby/lobbies/${lobbyId}/projects/${cloudProjectId}/dispatch`,
             {
-              token: ownerToken,
+              token: freshOwnerToken,
               body: {
                 idempotency_key: 'disp-blocked-1',
                 node: { work_unit_id: 'wu-new', title: 'Should block', assigned_agent_id: 'agent-snap-1', depends_on: [] },
@@ -801,7 +843,7 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
           const mintOk = await reqJson(
             rBase,
             `/api/v1/agent-lobby/lobbies/${lobbyId}/agents/agent-snap-1/tokens`,
-            { token: ownerToken, body: { label: 'post-reconcile-tok' } },
+            { token: freshOwnerToken, body: { label: 'post-reconcile-tok' } },
           );
           assert.equal(mintOk.status, 201);
         }
@@ -823,7 +865,7 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
         `http://127.0.0.1:${rSrv3.port}`,
         `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/reconcile`,
         {
-          token: ownerToken,
+          token: freshOwnerToken,
           body: { resolution: 'Verified external charge tx:ccd:0xdeadbeef1234 and provider timeout out-of-band; zero retries.' },
         },
       );
@@ -837,6 +879,30 @@ async function runRestoreLifecycleSuite(schemaMode: 'v3' | 'v4'): Promise<void> 
 
     // Pass 3: after reconciliation + restart -> operations succeed cleanly!
     await verifyRestoredServer(true);
+
+    const scheduleJournal = new TrustedRecoveryJournal(join(root, 'scheduled.json'), tenantId, lobbyId);
+    const periodic = await startLobbyServer({
+      port: 0, store: new SqliteLobbyStore(srcDbPath), autoDefaultLobby: false,
+      bucketSnapshot: { optIn: true, stagingDir, tenantId, lobbyId, journal: scheduleJournal,
+        bucket: new FilesystemSnapshotBucket(join(root, 'periodic')), encryptionKey: encKey,
+        signingPrivateKeyPem: trustedPrivPem, signerKeyId, periodicRpoSeconds: 10 },
+    });
+    try {
+      const scheduledBase = `http://127.0.0.1:${periodic.port}`;
+      const expected = schemaMode === 'v4' ? 2 : 1;
+      const deadline = Date.now() + 20_000;
+      while (scheduleJournal.read().highest_published_generation < expected && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const status = await reqJson(scheduledBase, `/api/v1/agent-lobby/lobbies/${lobbyId}/snapshots/status`, { token: ownerToken });
+      assert.equal(status.json.opt_in_enabled, true);
+      assert.equal(status.json.periodic_rpo_seconds, 10);
+      assert.equal(status.json.last_error_code, null);
+      assert.ok(status.json.last_successful_snapshot.generation >= expected);
+      assert.equal(status.json.last_successful_snapshot.generation, scheduleJournal.read().highest_published_generation);
+    } finally {
+      await periodic.close();
+    }
   } finally {
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });

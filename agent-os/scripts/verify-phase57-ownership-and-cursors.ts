@@ -449,6 +449,24 @@ async function runSuiteForSchemaMode(mode: 'v3' | 'v4'): Promise<void> {
       assert.equal(ownerMint.status, 201);
       ownerAgentToken = ownerMint.json.token;
 
+      const agentsPath = `/api/v1/agent-lobby/lobbies/${lobbyId}/agents`;
+      const limitedToken = (body: Record<string, unknown>) =>
+        reqJson(base1, agentsPath + '/agent-unclaimed/tokens', { token: aliceToken, body });
+      const reader = await limitedToken({ scopes: ['poll'], room_ids: ['room-alpha'] });
+      assert.equal(reader.status, 201);
+      const readOnlyWrite = await reqJson(base1, agentsPath + '/messages', {
+        token: reader.json.token, body: { request_id: 'read-only', room_id: 'room-alpha', content: 'Not committed' },
+      });
+      assert.equal(readOnlyWrite.status, 403, 'A poll-only token must never write');
+      assert.equal(readOnlyWrite.json.code, 'AGENT_SCOPE_DENIED');
+      assert.equal((await reqJson(base1, agentsPath + '/poll?room_id=room-alpha', {token: reader.json.token})).status, 200);
+      const writer = await limitedToken({ scopes: ['messages:write'] });
+      assert.equal(writer.status, 201);
+      assert.equal((await reqJson(base1, agentsPath + '/poll', {token: writer.json.token})).status, 403);
+      for (const invalid of [{ scopes: [] }, { scopes: 'poll' }, { scopes: ['unknown'] }, {room_ids: [' ']}, {room_ids: 'room-alpha'}]) {
+        assert.equal((await limitedToken(invalid)).status, 400, 'Malformed scope must not default to unrestricted');
+      }
+
       // ── 5. Opaque cursor polling, bounds, scope isolation & live wakeup ──
       const qTok = await reqJson(
         base1,

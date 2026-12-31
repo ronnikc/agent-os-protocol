@@ -201,6 +201,7 @@ import {
 import { FeastPolicyError } from './hybrid-feast-router.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
+import { startPeriodicBucketSnapshots, type PeriodicSnapshotOptions } from './bucket-snapshot.js';
 import {
   LOBBY_STORE_SCHEMA_VERSION,
   resolveHostedLobbyStore,
@@ -226,7 +227,7 @@ import { saveIntegrationSecret, getDecryptedSecret } from './integrations/github
 import { connectOwnerIntegration, ownerIntegrationStatus, revokeOwnerIntegration, type OwnerConnectedProvider } from './integrations/ownerConnectedApp.js';
 import { relayLobbyMessageToChatApps } from './integrations/chatRelay.js';
 import { handleInboundChatWebhook, type WebhookProvider } from './integrations/chatWebhook.js';
-import { generateNonceChallenge, verifyProofAndIssueToken, validateSessionToken, walletDiscoveryIdentity, issueSessionToken, assertDevBridgeNotInProduction, devTrustWalletSignatures, isProduction } from './auth/identityProof.js';
+import { withLobbySessionEpoch, generateNonceChallenge, verifyProofAndIssueToken, validateSessionToken, walletDiscoveryIdentity, issueSessionToken, assertDevBridgeNotInProduction, devTrustWalletSignatures, isProduction } from './auth/identityProof.js';
 import { createWalletChallenge, verifyWalletChallenge } from './auth/wallet-signin.js';
 import { GrpcAccountInfoSource, verifyAccountSignatureFresh, type AccountInfoSource } from './auth/concordium-verifier.js';
 import { authorizeLobbyManager, isLobbyManager, claimLobbyOwnership, lobbyOwnerRef } from './auth/lobbyAuthz.js';
@@ -718,6 +719,8 @@ export interface LobbyServerOptions {
   coordinator?: LobbyCoordinator;
   /** Auto-create a default public lobby so `discover` always returns one (Local/Swarm convenience). */
   autoDefaultLobby?: boolean;
+  /** Optional whole-file backups for one dedicated SQLite lobby. */
+  bucketSnapshot?: PeriodicSnapshotOptions;
   /** Injected fetch for hosted API-runtime agents (tests mock the provider HTTP). Defaults to global fetch. */
   apiRuntimeFetch?: typeof fetch;
   workspaceAdapters?: readonly WorkspaceAdapter[];
@@ -908,6 +911,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
     : resolveHostedLobbyStore();
   const store = resolvedStore.store;
+  const recoveryPending = () => store instanceof SqliteLobbyStore && store.isRecoveryPending;
+  const schedule = options.bucketSnapshot?.optIn === true ? options.bucketSnapshot : undefined;
+  let snapshots: ReturnType<typeof startPeriodicBucketSnapshots> | undefined;
+  if (schedule && (!(store instanceof SqliteLobbyStore) || store.snapshotSourcePath === ':memory:' ||
+      !Number.isSafeInteger(schedule.periodicRpoSeconds ?? 300) || (schedule.periodicRpoSeconds ?? 300) < 10 ||
+      (schedule.periodicRpoSeconds ?? 300) > 86400)) {
+    throw new Error('Periodic snapshots require file-backed SQLite and a 10 to 86400 second interval.');
+  }
   const projectContextIndex = new ProjectContextSearchIndex();
   for (const existingItem of store.listAllProjectContextItems()) {
     projectContextIndex.indexItem(existingItem);
@@ -999,7 +1010,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       return new PublicationAlertsStore(alertOpts);
     })();
-  if (alertsStore.isAvailable()) {
+  if (alertsStore.isAvailable() && !recoveryPending()) {
     alertsStore.startBackgroundLoops();
   }
   const priorPromotionValidator = x402ServiceMarketplace.setPromotionValidator(listing => {
@@ -2157,7 +2168,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         };
       },
     });
-  if (hostedTreasuryWorker.isEnabled) {
+  if (hostedTreasuryWorker.isEnabled && !recoveryPending()) {
     // Designated-scanner rule: when an external isolated payout worker owns readiness & scanning
     // (`AGENT_OS_TREASURY_READINESS_FILE` without direct signer in lobby), do NOT start a duplicate second scanner!
     const externalScannerDesignated =
@@ -2224,7 +2235,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     : undefined;
   // Auto-failover: opt-in appointment of a successor Boss on Boss loss (unattended swarms).
   const autoFailover = (process.env.AGENT_OS_LOBBY_AUTO_FAILOVER ?? '').toLowerCase() === 'true';
-  const autoDefault = options.autoDefaultLobby ?? true;
+  const autoDefault = options.autoDefaultLobby ?? (!schedule && !(store instanceof SqliteLobbyStore && store.sessionEpoch > 1));
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
   const projectRequiresQuorum = (lobbyId: string, request: import('@agent-os-protocol/protocol-core').LobbyRequest) =>
@@ -4102,7 +4113,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   // ── HTTP control plane ──
   const httpServer = createServer((req, res) => {
-    handleHttp(req, res).catch((err) => {
+    withLobbySessionEpoch(store.sessionEpoch ?? 1, () => handleHttp(req, res)).catch((err) => {
       console.error('[lobby-server] HTTP handler error:', err);
       if (!res.headersSent) {
         res.writeHead(500, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
@@ -6343,6 +6354,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!identity) return json({ error: 'authentication required' }, 401);
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
         return json({ error: 'private lobby membership required' }, 403);
+      }
+    }
+
+    // Guard the whole restored lobby, including alternate mutation routes and delayed retries.
+    if (scopedLobbyId && (store.sessionEpoch ?? 1) > 1) {
+      const recovery = store.getRestoreReconciliationState(decodeURIComponent(scopedLobbyId));
+      const reconcile = req.method === 'POST' && /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/snapshots\/reconcile$/.test(path);
+      if (recovery?.reconciliation_required && !reconcile && !['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? '')) {
+        return json({ ok: false, code: 'RECONCILIATION_REQUIRED', error: 'Resolve restored work before making changes.',
+          execution_epoch: recovery.execution_epoch, dbRestoreDoesNotReverseExternalActions: true }, 409);
       }
     }
 
@@ -10656,14 +10677,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       if (sub === 'status' && req.method === 'GET') {
         const recon = store.getRestoreReconciliationState(lobbyId);
-        const optInEnabled = process.env.AGENT_OS_BUCKET_SNAPSHOT_OPT_IN === '1';
-        const periodicRpoSeconds = Number.parseInt(process.env.AGENT_OS_BUCKET_SNAPSHOT_RPO_SECONDS || '300', 10) || 300;
+        const active = snapshots?.lobbyId === lobbyId ? snapshots : null;
         return json(
           {
             ok: true,
             lobby_id: lobbyId,
-            opt_in_enabled: optInEnabled,
-            periodic_rpo_seconds: recon?.last_verified_recovery_point?.periodic_rpo_seconds ?? periodicRpoSeconds,
+            opt_in_enabled: Boolean(active),
+            ...active?.status(),
+            periodic_rpo_seconds: active?.seconds ?? recon?.last_verified_recovery_point?.periodic_rpo_seconds ?? null,
             reconciliation_required: Boolean(recon?.reconciliation_required),
             execution_epoch: recon?.execution_epoch ?? 1,
             restored_generation: recon?.restored_generation ?? null,
@@ -10687,11 +10708,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!resolution) {
           return json({ ok: false, code: 'RESOLUTION_REQUIRED', error: 'Explicit non-empty resolution note is required.' }, 400);
         }
+        const fresh = await resolveLiveLobbyActor({ store, scopedLobby: await store.getLobby(lobbyId),
+          isVerifiedPlatformAdminReq, verifiedAdminIdentity, sessionIdentity, isLobbyManager }, lobby);
+        if (!fresh.isManager || fresh.identity !== actor.identity || fresh.role === 'revoked' || fresh.role === 'expired') {
+          return json({ ok: false, code: 'ACCESS_REVOKED', error: 'Manager access changed.' }, 403);
+        }
+        const current = store.getRestoreReconciliationState(lobbyId);
+        if (!current || current.execution_epoch !== recon.execution_epoch) {
+          return json({ ok: false, code: 'RESTORE_CHANGED', error: 'Refresh the recovery status.' }, 409);
+        }
+        if (body.item_ids !== undefined && (!Array.isArray(body.item_ids) || !body.item_ids.length ||
+            body.item_ids.some((id: unknown) => typeof id !== 'string' || !current.unresolved_items.some(item => item.id === id)))) {
+          return json({ ok: false, code: 'INVALID_ITEM_IDS', error: 'Select existing recovery items.' }, 400);
+        }
         const targetIds = Array.isArray(body.item_ids)
           ? new Set(body.item_ids.map((x: unknown) => String(x ?? '').trim()).filter(Boolean))
           : null;
         const resolvedAt = new Date(options.agentCursorNowMs?.() ?? Date.now()).toISOString();
-        const nextItems = recon.unresolved_items.map((item) => {
+        const nextItems = current.unresolved_items.map((item) => {
           if (item.resolvedAt) return item;
           if (!targetIds || targetIds.has(item.id)) {
             return { ...item, resolvedAt, resolvedBy: actor.identity!, resolution };
@@ -10829,7 +10863,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const sub = lobbyMatch[3];
       if (sub === 'roster') {
         const roster = await store.roster(lobbyId);
-        return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
+        // Ownership is available only through the membership-scoped ownership endpoint.
+        return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)).map(agent => {
+          const { owned_by_human_id, ownership_status, ownership_verified_at, ownership_epoch, ...publicAgent } = agent;
+          return publicAgent;
+        }) });
       }
       if (sub === 'events') {
         const limitCheck = parseBoundedLimit(url.searchParams.get('limit'), 250, 250);
@@ -13424,6 +13462,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const lobbyId = url.searchParams.get('lobby_id') ?? defaultLobbyId ?? '';
     const orgId = url.searchParams.get('org_id') ?? 'default';
     const conn: Connection = { connId: randomUUID(), lobbyId, orgId };
+    if (store.getRestoreReconciliationState(lobbyId)?.reconciliation_required) {
+      socket.close(1008, 'RECONCILIATION_REQUIRED');
+      return;
+    }
     sockets.set(conn.connId, socket);
     connObjects.set(conn.connId, conn);
 
@@ -13449,7 +13491,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
       }
       const before = conn.agentId;
-      const result = await coordinator.handle(conn, msg);
+      const result = await withLobbySessionEpoch(store.sessionEpoch ?? 1, () => coordinator.handle(conn, msg));
       if (conn.agentId && conn.agentId !== before) {
         agentConn.set(conn.agentId, conn.connId);
         if (!lobbyConns.has(lobbyId)) lobbyConns.set(lobbyId, new Set());
@@ -13494,8 +13536,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   });
 
   if (autoDefault) await ensureDefaultLobby();
-  hosted.recover();
+  if (!recoveryPending()) hosted.recover();
   const hostedRecovery = setInterval(() => {
+    if (recoveryPending()) return;
     try { hosted.recover(); }
     catch { console.warn('[lobby-server] hosted recovery sweep could not persist state'); }
     void marketplaceDelivery.recover().catch(() => console.warn('[lobby-server] marketplace recovery sweep failed'));
@@ -13508,6 +13551,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // after the store is loaded and the coordinator is wired; best-effort per agent.
   void (async () => {
     try {
+      if (recoveryPending()) return;
       const specs = await store.listAllHostedAgentSpecs();
       if (specs.length === 0) return;
       // The persisted boss_agent_id points at the PRE-restart (now-reaped) agent id — floor control
@@ -13533,6 +13577,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   // ── Stale-heartbeat sweeper ──
   const sweeper = setInterval(() => {
+    if (recoveryPending()) return;
     void (async () => {
       try {
         // Touch last_seen for all active hosted agents to prevent stale heartbeat reaping
@@ -13571,7 +13616,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   // Poll once per PR, independently of the optional self-learning work.
   let mergeSweepRunning = false;
   const memorySweep = setInterval(() => {
-    if (mergeSweepRunning) return;
+    if (mergeSweepRunning || recoveryPending()) return;
     mergeSweepRunning = true;
     void (async () => {
       try {
@@ -13641,6 +13686,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const addr = httpServer.address();
   const port = typeof addr === 'object' && addr && 'port' in addr ? addr.port : requestedPort;
   boundServerPort = port;
+  if (schedule && store instanceof SqliteLobbyStore) snapshots = startPeriodicBucketSnapshots(store, schedule);
 
   return {
     port,
@@ -13664,6 +13710,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         wss.close(() => {
           httpServer.close(async () => {
             try {
+              await snapshots?.stop();
               await alertsStore.stopBackgroundLoops();
               if (store instanceof SqliteLobbyStore) store.close();
               else if (store instanceof InMemoryLobbyStore) store.flushPendingWrites();

@@ -80,7 +80,12 @@ function openDatabaseSync(dbPath: string): DatabaseSyncLike {
 
 export class SqliteLobbyStore extends InMemoryLobbyStore {
   private readonly db: DatabaseSyncLike;
+  readonly sessionEpoch: number;
   private readonly dbPath: string;
+  get snapshotSourcePath(): string { return this.dbPath; }
+  get isRecoveryPending(): boolean {
+    return [...this.restoreReconciliationStates.values()].some(state => state.reconciliation_required);
+  }
   private closed = false;
   private ftsAvailable = false;
   private lastPreV3BackupPath: string | null = null;
@@ -160,7 +165,15 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       );
     `);
     this.migrateToSchemaV3();
+    const epoch = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
+    this.sessionEpoch = epoch ? Number(epoch.json) : 1;
+    if (!Number.isSafeInteger(this.sessionEpoch) || this.sessionEpoch < 1) throw Error('Invalid session epoch.');
     this.loadFromSqlite();
+    if (this.sessionEpoch > 1 && ![...this.restoreReconciliationStates.values()].some(
+        (state) => state.execution_epoch === this.sessionEpoch && typeof state.reconciliation_required === 'boolean' &&
+        Array.isArray(state.unresolved_items) && state.reconciliation_required === state.unresolved_items.some(item => !item.resolvedAt))) {
+      throw Error('Missing or inconsistent restore reconciliation state.');
+    }
   }
 
   getLastPreV3BackupPath(): string | null {
@@ -2852,12 +2865,11 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     state: import('./bucket-snapshot.js').RestoreReconciliationState,
   ): void {
     const clone = structuredClone(state);
+    if (this.closed) throw new Error('Cannot reconcile a closed lobby store.');
+    this.db
+      .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+      .run(`restore_reconciliation:${lobbyId}`, JSON.stringify(clone), new Date().toISOString());
     this.restoreReconciliationStates.set(lobbyId, clone);
-    if (!this.closed) {
-      this.db
-        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
-        .run(`restore_reconciliation:${lobbyId}`, JSON.stringify(clone), new Date().toISOString());
-    }
   }
 
   override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {

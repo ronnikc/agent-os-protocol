@@ -115,8 +115,10 @@ export function classifyArtifactPreview(
   };
 }
 
-export const SANDBOXED_HTML_PREVIEW_CSP =
-  "default-src 'none'; script-src 'none'; connect-src 'none'; img-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; font-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+// frame-ancestors is a response-header directive. Browsers reject it in a meta policy.
+const SANDBOXED_HTML_DOCUMENT_CSP =
+  "default-src 'none'; script-src 'none'; connect-src 'none'; img-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; font-src 'none'; style-src 'none'; base-uri 'none'; form-action 'none'";
+export const SANDBOXED_HTML_PREVIEW_CSP = SANDBOXED_HTML_DOCUMENT_CSP + "; frame-ancestors 'self'";
 
 /**
  * Defense-in-depth HTML sanitizer for isolated `<iframe sandbox="">` artifact previews.
@@ -131,26 +133,15 @@ export function sanitizeHtmlForSandboxedPreview(rawHtml: string, maxBytes = MAX_
   const inputBuf = Buffer.from(String(rawHtml ?? ''), 'utf8');
   const sliced = inputBuf.byteLength > maxBytes ? inputBuf.subarray(0, maxBytes).toString('utf8') : inputBuf.toString('utf8');
 
-  let cleaned = sliced
+  const cleaned = sliced
     // Strip dangerous container tags together with their contents
-    .replace(/<(script|iframe|frame|frameset|object|embed|applet|noscript|template|svg|math|form|textarea|select|button|input)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(script|style|iframe|frame|frameset|object|embed|applet|noscript|template|svg|math|form|textarea|select|button|input)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     // Strip self-closing or unclosed dangerous tags
-    .replace(/<\/?(script|iframe|frame|frameset|object|embed|applet|link|base|meta|svg|math|form|input|button|textarea|select)\b[^>]*>/gi, '')
-    // Strip external CSS @import and url(...) references inside <style> blocks
-    .replace(/@import\b[^;]*;?/gi, '')
-    .replace(/url\s*\(\s*['"]?\s*(?:https?:|\/\/|data:|javascript:|vbscript:)[^)]*\)/gi, 'none')
-    // Strip all inline event handlers (quoted and unquoted)
-    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    // Strip srcdoc / srcset / ping / poster / action / formaction attributes unconditionally
-    .replace(/\s+(?:srcdoc|srcset|ping|poster|action|formaction|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    // Neutralize src and href pointing to scripts, data, or any remote origin (zero remote subresources!)
-    .replace(/\s+(src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (_m, attr: string, d?: string, s?: string, u?: string) => {
-      const val = (d ?? s ?? u ?? '').trim();
-      if (attr.toLowerCase() === 'href' && /^#[A-Za-z0-9_.:-]+$/.test(val)) {
-        return ` href="${val}"`;
-      }
-      return '';
-    });
+    .replace(/<\/?(script|style|iframe|frame|frameset|object|embed|applet|link|base|meta|svg|math|form|input|button|textarea|select)\b[^>]*>/gi, '')
+    // Emit only structural tags. Discard all supplied attributes and active resources, including style.
+    .replace(/<(\/?)([a-z][a-z0-9-]*)\b[^>]*>/gi, (_whole, end: string, name: string) =>
+      /^(?:html|head|body|main|section|article|aside|header|footer|div|span|p|br|hr|h[1-6]|strong|b|em|i|u|s|sub|sup|small|code|pre|kbd|blockquote|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|figure|figcaption|details|summary)$/i.test(name)
+        ? `<${end}${name}>` : '');
 
   // Extract body if full document, otherwise wrap fragment cleanly
   const bodyMatch = cleaned.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
@@ -161,8 +152,7 @@ export function sanitizeHtmlForSandboxedPreview(rawHtml: string, maxBytes = MAX_
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_PREVIEW_CSP}">`,
-    '<style>html,body{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;font:14px/1.55 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere;}pre,code{font-family:ui-monospace,monospace;background:#1e293b;padding:2px 5px;border-radius:4px;}table{border-collapse:collapse;max-width:100%;}th,td{border:1px solid #334155;padding:6px 8px;text-align:left;}</style>',
+    `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_DOCUMENT_CSP}">`,
     '</head>',
     '<body>',
     inner,

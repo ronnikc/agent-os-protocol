@@ -1,7 +1,7 @@
 # Agent OS Protocol — Project Context (CLAUDE.md)
 
 > **Purpose:** How to work in this repository — structure, run commands, governance map, conventions.
-> **Status:** v1.1.0+ (`main` active development). See [`agent-os/STATE.md`](agent-os/STATE.md) for current state.
+> **Status:** v8.1.0 (`main` active development). See [`agent-os/STATE.md`](agent-os/STATE.md) for current state.
 > **License:** Apache-2.0 · © 2026 R Digital.
 
 ## What this is
@@ -12,24 +12,24 @@ and ships **no domain knowledge** by default (agents are taught via `/train`). S
 [`README.md`](README.md) for the product overview and [`agent-os/ARCHITECTURE.md`](agent-os/ARCHITECTURE.md)
 for the four-layer architecture.
 
-Sprint 2.1.0 introduces the hosted limits and workspace contract. The hosted, lobby and UI verification scripts exercise the foundation and fake-provider recovery path. See [current implementation state](agent-os/STATE.md#phase-2-implementation).
+The latest release is `v8.1.0` (Phase 56, Live Agent Process Flow Canvas). See [`docs/release-history.md`](docs/release-history.md) for past phases and [`docs/roadmap-v8.1-to-v9.0.md`](docs/roadmap-v8.1-to-v9.0.md) for what comes next.
 
 ## Repository structure
 
 ```
 agent-os-protocol/
-  README.md  CLAUDE.md  planning.md  CHANGELOG.md  RELEASING.md
+  README.md  CLAUDE.md  DESIGN.md  THREAT_MODEL.md  planning.md  CHANGELOG.md  RELEASING.md  prompt.txt
   LICENSE  NOTICE  .env.example  package.json
   agent-os/                       # Layer 1 — Protocol Core
     RULES.md SPRINTS.md SUB-AGENTS.md ARCHITECTURE.md MEMORY.md
     LOBBY-PROTOCOL.md UI-ASSIST.md UI-ASSIST-GUIDE.md ETHICS.md SOUL.md
     HOUSEKEEPING.md sprints-reference.md whisper-rules.md STATE.md
     scripts/                      # panel server, panel-local-skills.ts, panel-local-training.ts, tray, verify-* suites
-    sub-agents/                   # generic agent roster (69 bundled roles + 96 bundled skills)
+    sub-agents/                   # generic agent roster (142 bundled roles + 142 bundled skills + 31 team presets)
     scheduled/                    # recurring-task engine (budget-metered)
     observations/ shared-memory/ logs/ training/   # runtime state (regenerated; training/skills/ & training/agents/ gitignored)
-  agent-os-panel/                 # Layer 2 — local control-plane UI (vanilla JS SPA)
-    index.html app.js styles.css presets.json tabs/ (incl. skills.js Skill Studio) lib/
+  apps/workbench-ui/              # Layer 2 — local control-plane UI (React Workbench, 11 workspaces; built to dist/workbench-ui/)
+  apps/desktop/                   # Tauri v2 desktop shell around the Workbench, plus wallet-only mode
   packages/                       # Layers 3 & 4
     protocol-core/src/            # canonical shared types (runtime-adapter + gemini-cli + mcpServers, model-provider + gemini-compatible + tiering, skills.ts, work-items, lobby + rooms/ACLs + Task DAG, guardrails, agent-identity) + .env loader
     adapters/src/                 # runtime adapters + registry (claude-cli, codex-cli, gemini-cli, api-runtime with tool/path scopes, Boss tools & automatic provider failover)
@@ -42,6 +42,10 @@ agent-os-protocol/
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
+    browser-tools/ local-sandbox/ # policy-scoped browser sandbox; snapshot sandbox + OS-native confinement
+    forge/ memory/ knowledge-engine/  # local training; SQLite WAL living memory; knowledge base engine
+    governance-bridge/ pq-crypto/ local-wallet/  # govern() + receipts bridge; hybrid post-quantum crypto; local HD wallet
+    consent-negotiation/ aesirx-cmp-mcp/ registry-identity/ slack-relay/  # consent engine, CMP MCP server, registry identity, Slack relay
     relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (14-tool JSON-RPC 2.0 MCP incl. request_approval, get_decision_receipt & watercooler_recall), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
   bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402|--full], setup, panel, lobby, relay, eval [replay|ablate], harness [audit], facilitator, wallet, audit [export|verify|attacks], marketplace, compliance, mcp-proxy, airgap, acp, run, replay, install, list, remove, models, verify-receipt)
   spec/v1/                        # Open Protocol v1.0 normative RFC specs, 6 Draft 2020-12 JSON Schemas & 18 golden conformance vectors
@@ -50,18 +54,20 @@ agent-os-protocol/
   deploy/enterprise/              # hardened rootless Dockerfiles + Compose (Lobby + Postgres 16 + Redis 7 + OTel)
   deploy/helm/agent-os-lobby/     # production Kubernetes Helm Chart (restricted PodSecurity, HPA, PDB, NetworkPolicy)
   apps/auditor-portal/            # zero-install offline W3C WebCrypto Browser Auditor Portal (connect-src 'none')
-  apps/lobby-web/                 # hosted swarm lobby (Vercel + Upstash) — planned increment
+  apps/lobby-web/                 # hosted lobby dashboard + role-aware Hosted Panel (panel/)
+  apps/wallet-signer/             # isolated web Agent Wallet signer
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
     adapters/ providers/ lobby/ identity/ ui-assist/  # capability references: contracts, spikes, matrices
   scripts/                        # repo-level scripts (smoke.sh — fresh-clone boot smoke)
-  design-specs/                   # panel design mockups
+  examples/  actions/  services/  # starter kits, GitHub Actions, Concordium identity bridge
 ```
 
 ## Run commands
 
 ```bash
-npm install                                      # install deps (Node >= 20)
+npm install                                      # install deps (Node >= 22.19.0)
+npm run build-sdk                                # compile workspace packages (required once per clone, and after packages/ changes)
 
 # Local Mode — Panel + relay + built-in local lobby
 npm run agent-os-panel                            # http://localhost:4800
@@ -91,7 +97,7 @@ npm run loop -- --list
 npm run loop -- --preset continuous-quality [--unattended]
 
 # Standalone CLI, Self-Hosted x402 Facilitator & A/B Evals
-node bin/agent-os.mjs doctor                      # check Node, Git, SQLite, Claude/Codex/Gemini CLI & BYOK env readiness
+node bin/agent-os.mjs doctor                      # check Node, Git, SQLite, Claude/Codex/Gemini/Antigravity CLI & BYOK env readiness
 node bin/agent-os.mjs doctor --x402 <url>         # preflight a paid x402/x401 endpoint (quotes, PLT, seller identity)
 node bin/agent-os.mjs init /path/to/repo          # bootstrap .env, training dirs & .gitignore in any repo
 node bin/agent-os.mjs facilitator --port 4739     # run self-hosted Concordium x402 facilitator (CCD & PLT)
@@ -148,6 +154,8 @@ npm run verify-eudi-oid4vp         # Phase 14.2 live EUDI OID4VP verifier (zero 
 npm run verify-background-agents   # Phase 14.3 SQLite WAL background runner, 4 triggers, spend cap & kill switch
 npm run verify-voice-interface     # Phase 14.4 local voice loopback SSRF guard & 403 VOICE_CANNOT_SIGN
 npm run verify-phase14-e2e         # full Phase 14 integrated E2E gate
+npm run verify-phase43             # Phases 43–56 each have a gate: verify-phase43 … verify-phase56 (v6.6.0 → v8.1.0)
+npm run verify-prompt-and-readme   # README + prompt.txt version, roster counts, paths & install steps
 npm run verify-testnet-live        # opt-in live Concordium Testnet smoke suite (manual / not in verify-all)
 npm run verify-all        # all verification suites in one chain
 npm run smoke             # fresh-clone boot smoke: install → verify-all → boot Panel/Lobby/Relay → probe
@@ -194,7 +202,9 @@ Concordium pays the energy; set it empty to force the self-paid path.
 
 ## Conventions
 
-- **TypeScript, ESM, run via `tsx`.** Node ≥ 20. No build step for the panel/relay (run directly).
+- **TypeScript, ESM, run via `tsx`.** Node ≥ 22.19.0. The panel, relay, and lobby run from source, but
+  import workspace packages from `dist/`, so run `npm run build-sdk` first. The Workbench UI is
+  compiled on the first `npm run agent-os-panel`.
 - **Keep the platform product-neutral.** No domain-specific branding or content in the core —
   domain knowledge belongs in optional, `/train`-able packs (see `agent-os/training/`).
 - **Runtime state is regenerated, never committed** (observations, shared-memory state, logs,

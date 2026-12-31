@@ -604,7 +604,11 @@ async function authenticateAgentBearerToken(
       error: `Agent bearer token has been revoked (${token.revoked_reason ?? 'revoked'}).`,
     };
   }
-  if (token.expires_at && Date.parse(token.expires_at) <= nowMs) {
+  const requiredScope = deps.req.method === 'GET' ? 'poll' : 'messages:write';
+  if (!Array.isArray(token.scopes) || !token.scopes.includes(requiredScope)) {
+    return { ok: false, status: 403, code: 'AGENT_SCOPE_DENIED', error: `Agent token requires ${requiredScope} scope.` };
+  }
+  if (token.expires_at && !(Date.parse(token.expires_at) > nowMs)) {
     return { ok: false, status: 401, code: 'AGENT_TOKEN_EXPIRED', error: 'Agent bearer token has expired.' };
   }
   const lobby = await deps.store.getLobby(lobbyId);
@@ -957,6 +961,19 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
     }
 
     bounds = await store.getAgentCursorEventBounds(lobbyId);
+    const finalAuth = await authenticateAgentBearerToken(deps, lobbyId, nowMs());
+    if (!finalAuth.ok) {
+      json({ ok: false, code: finalAuth.code, error: finalAuth.error }, finalAuth.status);
+      return true;
+    }
+    for (const roomId of new Set([...collected.events.map((event) => event.room_id), ...(roomFilter ? [roomFilter] : [])])) {
+      const room = await store.getRoom(lobbyId, roomId);
+      if (!room || !(await canAgentTokenAccessRoom({ store, lobbyId, room, token: finalAuth.token,
+          ownerActor: finalAuth.ownerActor, action: 'read' })).ok) {
+        json({ ok: false, code: 'ROOM_ACCESS_DENIED', error: 'Room access changed during delivery.' }, 403);
+        return true;
+      }
+    }
     const nextCursor = encodeOpaqueCursor(store.getOrCreateCursorMacKey(), {
       l: lobbyId,
       t: auth.token.token_id,
@@ -1013,6 +1030,12 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
       return true;
     }
     const body = await readBody(req);
+    // An upload can pause for longer than the validity of the credentials.
+    const current = await authenticateAgentBearerToken(deps, lobbyId, nowMs());
+    if (!current.ok) {
+      json({ ok: false, code: current.code, error: current.error }, current.status);
+      return true;
+    }
     const requestId = typeof body.request_id === 'string' ? body.request_id.trim() : '';
     if (!requestId || requestId.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(requestId)) {
       json(
@@ -1041,8 +1064,8 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
     const acl = await canAgentTokenAccessRoom({
       store,
       lobbyId,
-      token: auth.token,
-      ownerActor: auth.ownerActor,
+      token: current.token,
+      ownerActor: current.ownerActor,
       room,
       action: 'write',
     });
@@ -1178,6 +1201,11 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
       return true;
     }
     const body = await readBody(req);
+    const currentActor = await resolveLiveLobbyActor(scopeCtx, lobby);
+    if (currentActor.identity !== actor.identity || !isEligibleHumanOwnerActor(currentActor)) {
+      json({ ok: false, code: 'CLAIMANT_NOT_ELIGIBLE', error: 'Claimant membership changed.' }, 403);
+      return true;
+    }
     if (body.confirm_claim !== true) {
       json(
         {
@@ -1654,6 +1682,16 @@ export async function handleAgentCursorRoutes(deps: AgentCursorRouteDeps): Promi
         },
         400,
       );
+      return true;
+    }
+    if (body.scopes !== undefined && (!Array.isArray(body.scopes) || !body.scopes.length ||
+        body.scopes.some((v: unknown) => v !== 'poll' && v !== 'messages:write'))) {
+      json({ ok: false, code: 'INVALID_AGENT_SCOPES', error: 'Specify poll, messages:write, or both.' }, 400);
+      return true;
+    }
+    if (body.room_ids !== undefined && (!Array.isArray(body.room_ids) || !body.room_ids.length ||
+        body.room_ids.some((r: unknown) => typeof r !== 'string' || !r.trim()))) {
+      json({ ok: false, code: 'INVALID_ROOM_IDS', error: 'Provide a nonempty list of room IDs or omit room_ids.' }, 400);
       return true;
     }
     const allowedRoomIds = Array.isArray(body.room_ids)
