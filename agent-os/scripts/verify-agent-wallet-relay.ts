@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -140,6 +140,18 @@ try {
     assert.equal(await new Wallet().connect(false, base, { origin: 'https://evil.example' }), 'refused');
     assert.equal(await new Wallet().connect(true), 'gone');
     assert.equal(await new Wallet().connect(false, base, { origin: 'chrome-extension://majjgkbdfobenmeiaagildpbhagofmgc' }), 'ready');
+  });
+  await check('visitors that hang up in the middle do not stop the relay', async () => {
+    for (const [path, origin] of [['/wallet', 'https://evil.example'], ['/other', ''], ['/wallet', '']])
+      await Promise.all(Array.from({ length: 15 }, () => new Promise<void>((done) => {
+        const socket = connect(port, '127.0.0.1', () => {
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n${origin && `Origin: ${origin}\r\n`}\r\nxxxxxxxx`);
+          setTimeout(() => { socket.resetAndDestroy(); done(); }, Math.random() * 6);
+        });
+        socket.on('error', () => undefined);
+      })));
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal((await fetch(`${base}/health`)).status, 200);
   });
   await check('wrong, used and expired codes never connect, and guessing is stopped', async () => {
     const wallet = new Wallet(); await wallet.connect();

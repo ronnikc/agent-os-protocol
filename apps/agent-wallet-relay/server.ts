@@ -117,6 +117,8 @@ export function createRelay({ origin, database, behindProxy = false, now = Date.
   // Longer than a reverse proxy keeps an idle connection, so that it never reuses one that is closing.
   server.keepAliveTimeout = 75_000;
   server.on('upgrade', (req, socket, head) => {
+    // Without a listener, a visitor who hangs up now would stop the whole process.
+    socket.on('error', () => socket.destroy());
     if (req.url === '/wallet') hub.upgrade(req, socket, head, addressOf(req));
     else socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
   });
