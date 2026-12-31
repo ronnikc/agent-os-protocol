@@ -1,0 +1,81 @@
+# Agent Wallet relay
+
+Connects an agent in a browser tab or on a phone, for example Claude or ChatGPT, to the Concordium Agent Wallet in the
+owner's Chrome. An agent on the same computer does not need it.
+
+```
+agent app ──HTTPS, MCP, OAuth──▶ relay ◀──WebSocket, opened by the wallet── Agent Wallet
+```
+
+The relay passes messages on. The keys, the limits and the payment history stay in the wallet, and the wallet checks each
+request itself. The owner approves every payment there, and names the accounts that may be paid.
+
+**Status:** tested on Concordium Testnet only. There is no public relay yet.
+
+## Try it on your computer
+
+```bash
+npm run agent-wallet-relay
+```
+
+1. Add `http://localhost:4804/mcp` to your agent app. For Claude Code:
+   `claude mcp add --transport http agent-wallet http://localhost:4804/mcp`, then `claude mcp login agent-wallet`.
+2. A page opens and shows a code.
+3. In the wallet, select the robot icon, then **My agent is in a browser tab or on a phone**. Under **Use another relay** enter
+   `http://localhost:4804`, and type the code.
+4. Set the limits and approve the connection.
+
+Apps in the cloud need a public HTTPS address.
+
+## What it knows
+
+| | |
+| --- | --- |
+| On disk | The public relay key of each wallet, the app it belongs to, dates, registered apps, hashes of access tokens |
+| In memory, while a message passes | The request with its amount, account and merchant, and the answer of the wallet with its limits |
+| Never | Keys, seed phrases, passcodes |
+
+Whoever runs a relay can read the messages that pass, and could change them or invent requests. The wallet shows what it
+will really pay, so the owner must check the amount and the recipient. It refuses accounts that the owner did not name and
+everything above the limits. A relay cannot approve a payment or change a limit.
+
+## Rules
+
+- A code has eight characters, works once and lasts five minutes. Ten wrong codes in ten minutes block an address.
+- Only known addresses may receive access: `claude.ai`, `claude.com`, `chatgpt.com` and programs on the owner's own computer.
+  See `callbacks` in `oauth.ts`.
+- Access tokens last 15 minutes. A refresh token works once. If it is used again later, the connection ends.
+- A connection ends when the owner revokes it, on the date the owner chose, or after 90 days without use.
+- 120 requests a minute for each connection. The wallet itself takes 30 payment requests an hour.
+- If Chrome is closed, the agent gets `wallet_offline`. Requests are not kept for later.
+
+## Settings
+
+| Variable | Default | |
+| --- | --- | --- |
+| `AGENT_WALLET_RELAY_ORIGIN` | `http://localhost:4804` | Public address, without a path. Wallets sign it, so it must be exact |
+| `AGENT_WALLET_RELAY_HOST` | `127.0.0.1` | |
+| `AGENT_WALLET_RELAY_PORT` | `4804` | |
+| `AGENT_WALLET_RELAY_DB` | `~/.agent-wallet-relay/relay.sqlite` | |
+| `AGENT_WALLET_RELAY_PROXY` | | `1` behind a reverse proxy, which must set `X-Forwarded-For` |
+
+## Run it on a server
+
+Run one process. Two processes would not see each other's wallets. The deployment workflow does not start the relay, and
+that is on purpose. `deploy/apache-agent-wallet-relay.conf` is an example for Apache.
+
+```bash
+AGENT_WALLET_RELAY_ORIGIN=https://relay.agent-os-protocol.com AGENT_WALLET_RELAY_PROXY=1 pm2 start npm --name agent-wallet-relay -- run agent-wallet-relay
+```
+
+`GET /health` answers `{"ok":true}`.
+
+## Tests
+
+```bash
+npm run verify-agent-wallet-relay
+```
+
+It connects the official MCP client and scripted wallets, and tries forged keys, guessed, used and expired codes, stolen
+tokens, foreign addresses and web pages, malformed requests, floods, and restarts. It also checks that no payment data
+reaches the disk or the log.

@@ -56,6 +56,7 @@ agent-os-protocol/
   apps/auditor-portal/            # zero-install offline W3C WebCrypto Browser Auditor Portal (connect-src 'none')
   apps/lobby-web/                 # hosted lobby dashboard + role-aware Hosted Panel (panel/)
   apps/wallet-signer/             # isolated web Agent Wallet signer
+  apps/agent-wallet-relay/        # MCP relay between agents in the cloud and the Concordium Agent Wallet
   apps/website/                   # Layer 2 cont. — public landing site (vanilla HTML/CSS)
   docs/                           # launch guides: getting-started, examples, security, lobby-hosting, training-agents (+ index)
     adapters/ providers/ lobby/ identity/ ui-assist/  # capability references: contracts, spikes, matrices
