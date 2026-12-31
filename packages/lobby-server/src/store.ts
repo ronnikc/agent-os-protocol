@@ -8,8 +8,8 @@
  * store drops in unchanged.
  */
 
-import { DEFAULT_ROOM_ID, normalizeLobbyThread, type AgentCursorEventRecord, type AgentCursorIdempotencyRecord, type AgentCursorTokenRecord, type AgentHumanOwnershipRecord, type AgentOwnerClaimInviteRecord, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord, type CheckObservationRecord } from '@agent-os-protocol/protocol-core';
-import { randomBytes } from 'node:crypto';
+import { DEFAULT_ROOM_ID, extractMentionTokens, normalizeLobbyThread, type AgentCursorEventRecord, type AgentCursorIdempotencyRecord, type AgentCursorTokenRecord, type AgentHumanOwnershipRecord, type AgentOwnerClaimInviteRecord, type LobbySession, type LobbyAgent, type LobbyMessage, type LobbyTask, type LobbyEvent, type LobbyRequest, type LobbyRoom, type LobbyThread, type LobbyVisibility, type ProjectContextItem, type ProjectOutboxRecord, type ProjectPlanSpec, type ProjectRecord, type CheckObservationRecord, type ThreadAttachmentRecord, type ThreadMentionRecord, type ThreadNotificationMode, type ThreadNotificationPrefRecord, type ThreadReactionRecord, type ThreadSavedPinRecord } from '@agent-os-protocol/protocol-core';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { Lobby, LobbyMember, LobbyIntegration, IntegrationSecret, ExternalIdentityLink, KnowledgeBase, KnowledgeSyncJob, MarketplaceTask, ConcordiumIssuerRecord, TaskBid, ProviderKeyConfig, WalletChallenge, PasskeyCredentialRecord, PasskeyChallenge } from './models.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -409,6 +409,35 @@ export interface LobbyStore {
   }): Promise<{ message: LobbyMessage; eventSeq: number; replayed: boolean }>;
   getOrCreateCursorMacKey(): string;
   rotateCursorMacKey(): string;
+
+  // Phase 57 (`V9-09`, `V9-11`): Async collaboration & scoped rich artifact attachments
+  toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]>;
+  listThreadReactions(lobbyId: string, threadId: string): Promise<ThreadReactionRecord[]>;
+  listMentionsForLobby(lobbyId: string, limit?: number): Promise<ThreadMentionRecord[]>;
+  setThreadSaved(lobbyId: string, threadId: string, actorId: string, saved: boolean, nowIso?: string): Promise<boolean>;
+  listSavedThreadsForActor(lobbyId: string, actorId: string): Promise<ThreadSavedPinRecord[]>;
+  setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso?: string,
+  ): Promise<ThreadNotificationPrefRecord>;
+  getThreadNotificationPref(lobbyId: string, threadId: string, actorId: string): Promise<ThreadNotificationPrefRecord | undefined>;
+  listThreadNotificationPrefsForActor(lobbyId: string, actorId: string): Promise<ThreadNotificationPrefRecord[]>;
+  searchLobbyMessages(lobbyId: string, query: string, limit?: number): Promise<LobbyMessage[]>;
+  upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord>;
+  getThreadAttachment(lobbyId: string, threadId: string, attachmentId: string): Promise<ThreadAttachmentRecord | undefined>;
+  listThreadAttachments(lobbyId: string, threadId: string): Promise<ThreadAttachmentRecord[]>;
+  rebuildMessageSearchIndex(): number;
 }
 
 interface LobbyBucket {
@@ -492,6 +521,11 @@ export class InMemoryLobbyStore implements LobbyStore {
   protected agentCursorEventNextSeq = new Map<string, number>(); // lobby_id -> latest seq
   protected agentCursorIdempotency = new Map<string, AgentCursorIdempotencyRecord>(); // JSON([lobby_id, agent_id, target_id, operation, request_id]) -> record
   protected cursorMacKey: string | null = null;
+  protected threadReactions = new Map<string, ThreadReactionRecord>(); // JSON([lobby_id, message_id, emoji, actor_id]) -> record
+  protected threadMentions = new Map<string, ThreadMentionRecord>(); // mention_id -> record
+  protected threadSavedPins = new Map<string, ThreadSavedPinRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
+  protected threadNotificationPrefs = new Map<string, ThreadNotificationPrefRecord>(); // JSON([lobby_id, thread_id, actor_id]) -> record
+  protected threadAttachments = new Map<string, ThreadAttachmentRecord>(); // attachment_id -> record
 
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -602,6 +636,11 @@ export class InMemoryLobbyStore implements LobbyStore {
       agentCursorEvents: Array.from(this.agentCursorEvents.entries()),
       agentCursorEventNextSeq: Array.from(this.agentCursorEventNextSeq.entries()),
       agentCursorIdempotency: Array.from(this.agentCursorIdempotency.entries()),
+      threadReactions: Array.from(this.threadReactions.entries()),
+      threadMentions: Array.from(this.threadMentions.entries()),
+      threadSavedPins: Array.from(this.threadSavedPins.entries()),
+      threadNotificationPrefs: Array.from(this.threadNotificationPrefs.entries()),
+      threadAttachments: Array.from(this.threadAttachments.entries()),
     };
   }
 
@@ -704,6 +743,21 @@ export class InMemoryLobbyStore implements LobbyStore {
     }
     if (Array.isArray(data.agentCursorIdempotency)) {
       this.agentCursorIdempotency = new Map(data.agentCursorIdempotency);
+    }
+    if (Array.isArray(data.threadReactions)) {
+      this.threadReactions = new Map(data.threadReactions);
+    }
+    if (Array.isArray(data.threadMentions)) {
+      this.threadMentions = new Map(data.threadMentions);
+    }
+    if (Array.isArray(data.threadSavedPins)) {
+      this.threadSavedPins = new Map(data.threadSavedPins);
+    }
+    if (Array.isArray(data.threadNotificationPrefs)) {
+      this.threadNotificationPrefs = new Map(data.threadNotificationPrefs);
+    }
+    if (Array.isArray(data.threadAttachments)) {
+      this.threadAttachments = new Map(data.threadAttachments);
     }
     return migratedLegacyThreads;
   }
@@ -857,6 +911,21 @@ export class InMemoryLobbyStore implements LobbyStore {
     for (const [k, idem] of this.agentCursorIdempotency) {
       if (idem.lobby_id === lobbyId) this.agentCursorIdempotency.delete(k);
     }
+    for (const [k, r] of this.threadReactions) {
+      if (r.lobby_id === lobbyId) this.threadReactions.delete(k);
+    }
+    for (const [k, m] of this.threadMentions) {
+      if (m.lobby_id === lobbyId) this.threadMentions.delete(k);
+    }
+    for (const [k, p] of this.threadSavedPins) {
+      if (p.lobby_id === lobbyId) this.threadSavedPins.delete(k);
+    }
+    for (const [k, n] of this.threadNotificationPrefs) {
+      if (n.lobby_id === lobbyId) this.threadNotificationPrefs.delete(k);
+    }
+    for (const [k, a] of this.threadAttachments) {
+      if (a.lobby_id === lobbyId) this.threadAttachments.delete(k);
+    }
     const removedIntegrationIds = new Set<string>();
     for (const [id, i] of this.integrations) {
       if (i.lobby_id === lobbyId) {
@@ -995,6 +1064,29 @@ export class InMemoryLobbyStore implements LobbyStore {
     this.agentCursorEvents.set(lobbyId, list);
   }
 
+  protected recordExtractedMentionsInMemory(lobbyId: string, normalized: LobbyMessage): ThreadMentionRecord[] {
+    const tokens = extractMentionTokens(normalized.content);
+    if (tokens.length === 0) return [];
+    const created: ThreadMentionRecord[] = [];
+    const threadId = normalized.thread_id ?? normalized.room_id ?? DEFAULT_ROOM_ID;
+    const snippet = String(normalized.content ?? '').slice(0, 200);
+    for (const tok of tokens) {
+      const rec: ThreadMentionRecord = {
+        mention_id: `mnt_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        lobby_id: lobbyId,
+        thread_id: threadId,
+        message_id: normalized.message_id,
+        mentioned_principal: tok,
+        author_id: normalized.from_agent_id,
+        snippet,
+        created_at: normalized.created_at,
+      };
+      this.threadMentions.set(rec.mention_id, rec);
+      created.push(rec);
+    }
+    return created;
+  }
+
   async appendMessage(lobbyId: string, message: LobbyMessage): Promise<void> {
     const res = resolveCanonicalMessageThreadId(message);
     if (res.conflict) {
@@ -1006,6 +1098,7 @@ export class InMemoryLobbyStore implements LobbyStore {
     const normalized: LobbyMessage = { ...message, room_id: scope, thread_id: scope };
     this.bucket(lobbyId)?.messages.push(normalized);
     this.recordAppendedMessageCursorEvent(lobbyId, normalized);
+    this.recordExtractedMentionsInMemory(lobbyId, normalized);
     this.queueSave();
   }
 
@@ -2568,5 +2661,170 @@ export class InMemoryLobbyStore implements LobbyStore {
   rotateCursorMacKey(): string {
     this.cursorMacKey = randomBytes(32).toString('hex');
     return this.cursorMacKey;
+  }
+
+  protected threadReactionKey(lobbyId: string, messageId: string, emoji: string, actorId: string): string {
+    return JSON.stringify([lobbyId, messageId, emoji, actorId]);
+  }
+
+  protected threadActorKey(lobbyId: string, threadId: string, actorId: string): string {
+    return JSON.stringify([lobbyId, threadId, actorId]);
+  }
+
+  async toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]> {
+    const key = this.threadReactionKey(input.lobbyId, input.messageId, input.emoji, input.actorId);
+    if (input.action === 'remove') {
+      this.threadReactions.delete(key);
+    } else {
+      this.threadReactions.set(key, {
+        lobby_id: input.lobbyId,
+        thread_id: input.threadId,
+        message_id: input.messageId,
+        emoji: input.emoji,
+        actor_id: input.actorId,
+        created_at: input.createdAt ?? new Date().toISOString(),
+      });
+    }
+    this.queueSave();
+    return this.listThreadReactions(input.lobbyId, input.threadId);
+  }
+
+  async listThreadReactions(lobbyId: string, threadId: string): Promise<ThreadReactionRecord[]> {
+    const out: ThreadReactionRecord[] = [];
+    for (const r of this.threadReactions.values()) {
+      if (r.lobby_id === lobbyId && r.thread_id === threadId) out.push(structuredClone(r));
+    }
+    return out;
+  }
+
+  async listMentionsForLobby(lobbyId: string, limit = 100): Promise<ThreadMentionRecord[]> {
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    const out: ThreadMentionRecord[] = [];
+    for (const m of this.threadMentions.values()) {
+      if (m.lobby_id === lobbyId) out.push(structuredClone(m));
+    }
+    out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return out.slice(0, bounded);
+  }
+
+  async setThreadSaved(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    saved: boolean,
+    nowIso = new Date().toISOString(),
+  ): Promise<boolean> {
+    const key = this.threadActorKey(lobbyId, threadId, actorId);
+    if (saved) {
+      this.threadSavedPins.set(key, { lobby_id: lobbyId, thread_id: threadId, actor_id: actorId, saved_at: nowIso });
+    } else {
+      this.threadSavedPins.delete(key);
+    }
+    this.saveSync(true);
+    return saved;
+  }
+
+  async listSavedThreadsForActor(lobbyId: string, actorId: string): Promise<ThreadSavedPinRecord[]> {
+    const out: ThreadSavedPinRecord[] = [];
+    for (const pin of this.threadSavedPins.values()) {
+      if (pin.lobby_id === lobbyId && pin.actor_id === actorId) out.push(structuredClone(pin));
+    }
+    return out.sort((a, b) => b.saved_at.localeCompare(a.saved_at));
+  }
+
+  async setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso = new Date().toISOString(),
+  ): Promise<ThreadNotificationPrefRecord> {
+    const rec: ThreadNotificationPrefRecord = {
+      lobby_id: lobbyId,
+      thread_id: threadId,
+      actor_id: actorId,
+      mode,
+      updated_at: nowIso,
+    };
+    this.threadNotificationPrefs.set(this.threadActorKey(lobbyId, threadId, actorId), rec);
+    this.saveSync(true);
+    return structuredClone(rec);
+  }
+
+  async getThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+  ): Promise<ThreadNotificationPrefRecord | undefined> {
+    const rec = this.threadNotificationPrefs.get(this.threadActorKey(lobbyId, threadId, actorId));
+    return rec ? structuredClone(rec) : undefined;
+  }
+
+  async listThreadNotificationPrefsForActor(lobbyId: string, actorId: string): Promise<ThreadNotificationPrefRecord[]> {
+    const out: ThreadNotificationPrefRecord[] = [];
+    for (const rec of this.threadNotificationPrefs.values()) {
+      if (rec.lobby_id === lobbyId && rec.actor_id === actorId) out.push(structuredClone(rec));
+    }
+    return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
+  async searchLobbyMessages(lobbyId: string, query: string, limit = 100): Promise<LobbyMessage[]> {
+    const terms = String(query ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (terms.length === 0) return [];
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    const all = await this.listMessages(lobbyId);
+    const matched: LobbyMessage[] = [];
+    for (let i = all.length - 1; i >= 0; i--) {
+      const msg = all[i]!;
+      const hay = `${msg.content} ${msg.from_agent_id}`.toLowerCase();
+      if (terms.every((t) => hay.includes(t))) {
+        matched.push(msg);
+        if (matched.length >= bounded) break;
+      }
+    }
+    return matched;
+  }
+
+  async upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord> {
+    const clone = structuredClone(attachment);
+    this.threadAttachments.set(clone.attachment_id, clone);
+    this.saveSync(true);
+    return structuredClone(clone);
+  }
+
+  async getThreadAttachment(
+    lobbyId: string,
+    threadId: string,
+    attachmentId: string,
+  ): Promise<ThreadAttachmentRecord | undefined> {
+    const rec = this.threadAttachments.get(attachmentId);
+    if (!rec || rec.lobby_id !== lobbyId || rec.thread_id !== threadId) return undefined;
+    return structuredClone(rec);
+  }
+
+  async listThreadAttachments(lobbyId: string, threadId: string): Promise<ThreadAttachmentRecord[]> {
+    const out: ThreadAttachmentRecord[] = [];
+    for (const rec of this.threadAttachments.values()) {
+      if (rec.lobby_id === lobbyId && rec.thread_id === threadId) out.push(structuredClone(rec));
+    }
+    return out.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  rebuildMessageSearchIndex(): number {
+    let total = 0;
+    for (const bucket of this.lobbies.values()) total += bucket.messages.length;
+    return total;
   }
 }

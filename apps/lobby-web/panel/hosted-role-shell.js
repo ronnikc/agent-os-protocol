@@ -404,7 +404,7 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     (threadCtx.activeThreadId && threads.some((t) => t.thread_id === threadCtx.activeThreadId))
       ? threadCtx.activeThreadId
       : (threads[0]?.thread_id || 'general');
-  const [msgRes, wcRes, bbRes] = await Promise.all([
+  const [msgRes, wcRes, bbRes, reactRes, attRes, savedRes, mentionsRes, notifRes] = await Promise.all([
     threads.length
       ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/messages?limit=100', { messages: [], next_before_seq: null })
       : { messages: [], next_before_seq: null },
@@ -414,6 +414,15 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     threadCtx.subView === 'blackboard'
       ? softGet(get, base + 'blackboard?threadId=' + encodeURIComponent(activeThreadId), { blackboard: null, deadEndEvaluation: { active: [], historical: [] } })
       : { blackboard: null, deadEndEvaluation: { active: [], historical: [] } },
+    threads.length
+      ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/reactions', { by_message: {} })
+      : { by_message: {} },
+    threads.length
+      ? softGet(get, base + 'threads/' + encodeURIComponent(activeThreadId) + '/attachments', { attachments: [] })
+      : { attachments: [] },
+    softGet(get, base + 'collaboration/saved-threads', { saved_threads: [] }),
+    softGet(get, base + 'collaboration/mentions', { mentions: [] }),
+    softGet(get, base + 'collaboration/notifications', { preferences: [] }),
   ]);
   return {
     threads,
@@ -427,6 +436,11 @@ export async function loadThreadWorkspace(get, load, base, threadCtx) {
     watercoolerItems: Array.isArray(wcRes?.data) ? wcRes.data : Array.isArray(wcRes?.items) ? wcRes.items : [],
     threadBlackboard: bbRes?.blackboard || null,
     threadDeadEndEvaluation: bbRes?.deadEndEvaluation || { active: [], historical: [] },
+    threadReactionsByMessage: reactRes?.by_message || {},
+    threadAttachments: Array.isArray(attRes?.attachments) ? attRes.attachments : [],
+    savedThreads: Array.isArray(savedRes?.saved_threads) ? savedRes.saved_threads : [],
+    collabMentions: Array.isArray(mentionsRes?.mentions) ? mentionsRes.mentions : [],
+    threadNotificationPrefs: Array.isArray(notifRes?.preferences) ? notifRes.preferences : [],
     presets: Array.isArray(presetsRes?.presets) ? presetsRes.presets : [],
     agents,
     catalog: Array.isArray(catalogRes?.agents) ? catalogRes.agents : [],
@@ -643,12 +657,18 @@ async function dataFor(section, load, get, base, permissions, role, threadCtx = 
       };
     }
     case 'approvals': {
-      const [rows, policyRes, budgetRes] = await Promise.all([
+      const [rows, policyRes, budgetRes, decisionsRes] = await Promise.all([
         load('requests/pending', 'requests'),
         softGet(get, base + 'org/quorum-policy', null),
         softGet(get, base + 'org/budget', null),
+        softGet(get, base + 'collaboration/decisions', { decisions: [] }),
       ]);
-      return { rows, orgPolicy: policyRes?.policy || null, orgBudget: budgetRes?.budget || null };
+      return {
+        rows,
+        orgPolicy: policyRes?.policy || null,
+        orgBudget: budgetRes?.budget || null,
+        clarificationDecisions: Array.isArray(decisionsRes?.decisions) ? decisionsRes.decisions : [],
+      };
     }
     case 'team': {
       const [rows, lwRes, locksRes] = await Promise.all([
@@ -1168,14 +1188,34 @@ function renderSection(m) {
       const qBudget = m.orgBudget;
       const govBar = qPolicy || qBudget
         ? `<div class="p39-kpi-grid">
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Quorum Policy</span><span class="p39-kpi-value" style="font-size:19px;">${qPolicy?.enabled && qPolicy.requiredSignatures >= 2 ? `${qPolicy.requiredSignatures}-of-N Active` : '1-of-1 Owner'}</span><span class="p39-kpi-sub">Multi-user approval threshold</span></div>
-            <div class="p39-kpi-card"><span class="p39-kpi-label">Workspace Budget</span><span class="p39-kpi-value" style="font-size:19px;">${qBudget ? `$${Number(qBudget.spent_usd || 0).toFixed(2)} / $${Number(qBudget.monthly_limit_usd || 0).toFixed(2)}` : 'Browse only · $0'}</span><span class="p39-kpi-sub">Tracked spend cap</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Quorum Policy</span><span class="p39-kpi-value p57-kpi-value-compact">${qPolicy?.enabled && qPolicy.requiredSignatures >= 2 ? `${qPolicy.requiredSignatures}-of-N Active` : '1-of-1 Owner'}</span><span class="p39-kpi-sub">Multi-user approval threshold</span></div>
+            <div class="p39-kpi-card"><span class="p39-kpi-label">Workspace Budget</span><span class="p39-kpi-value p57-kpi-value-compact">${qBudget ? `$${Number(qBudget.spent_usd || 0).toFixed(2)} / $${Number(qBudget.monthly_limit_usd || 0).toFixed(2)}` : 'Browse only · $0'}</span><span class="p39-kpi-sub">Tracked spend cap</span></div>
           </div>`
+        : '';
+      const clarifs = Array.isArray(m.clarificationDecisions) ? m.clarificationDecisions : [];
+      const clarifSection = clarifs.length
+        ? `<section class="p57-collab-panel" data-testid="hosted-decisions-clarifications">
+            <h3>Clarification Questions (Reply Routes Back to Originating Thread)</h3>
+            ${clarifs
+              .map(
+                (cl) => `<article class="p57-collab-hit" data-testid="hosted-clarif-item-${esc(cl.request_id)}">
+                  <div class="p39-hosted-banner"><strong>${esc(cl.title)}</strong>${badge('Clarification · No Approval Escalation', 'p39-pill-info')}</div>
+                  <p>${esc(cl.description || '')}</p>
+                  <p class="p39-mono">Originating thread: ${esc(cl.thread_id)} · Project: ${esc(cl.project_name || cl.project_id)} · Request: ${esc(cl.request_id)}</p>
+                  <form class="p57-clarif-reply-form" data-clarif-decision-form data-request-id="${esc(cl.request_id)}" data-thread-id="${esc(cl.thread_id)}" data-revision-digest="${esc(cl.revision_digest || '')}">
+                    <label><span class="p39-sr-only">Clarification answer</span><textarea name="answer" rows="2" required placeholder="Answer this clarification (posts one verified reply to originating thread)…"></textarea></label>
+                    <p role="alert" data-clarif-err></p>
+                    <div class="p39-hosted-actions"><button type="submit" class="p39-btn-primary p39-btn-sm">Reply to Originating Thread</button></div>
+                  </form>
+                </article>`,
+              )
+              .join('')}
+          </section>`
         : '';
       return `<h2>Approvals</h2><p>Review each request and its terms below before approving or rejecting. Wallet signing uses the isolated Agent Wallet origin.</p>
         ${govBar}
         <div class="p39-hosted-actions">${grants.canStopAll ? button('stop-all', 'Pause workspace agents') : ''}
-        <a class="p39-btn-secondary" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Open Isolated Agent Wallet</a></div>${list}`;
+        <a class="p39-btn-secondary" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Open Isolated Agent Wallet</a></div>${clarifSection}${list}`;
     }
     case 'team':
       return `
@@ -1813,6 +1853,65 @@ export async function initHostedRolePanelShell(readSession) {
   }
 
   root.addEventListener('submit', (event) => {
+    const collabSearchForm = event.target.closest('form[data-collab-search-form]');
+    if (collabSearchForm && model) {
+      event.preventDefault();
+      const q = String(new FormData(collabSearchForm).get('q') || '').trim();
+      model.collabSearchQuery = q;
+      if (!q) {
+        model.collabSearchResults = null;
+        const main = root.querySelector('main');
+        if (main) main.innerHTML = renderSection(model);
+        return;
+      }
+      const requestedModel = model;
+      void request(
+        model.base + 'collaboration/search?q=' + encodeURIComponent(q) + '&limit=25',
+        model.session,
+        AbortSignal.timeout(12000),
+      )
+        .then((res) => {
+          if (model !== requestedModel) return;
+          model.collabSearchResults = res;
+          const main = root.querySelector('main');
+          if (main) main.innerHTML = renderSection(model);
+        })
+        .catch((err) => ([401, 403].includes(err.status) ? accessChanged(model.session) : null));
+      return;
+    }
+
+    const clarifDecisionForm = event.target.closest('form[data-clarif-decision-form]');
+    if (clarifDecisionForm && model) {
+      event.preventDefault();
+      const reqId = clarifDecisionForm.getAttribute('data-request-id') || '';
+      const threadId = clarifDecisionForm.getAttribute('data-thread-id') || '';
+      const revisionDigest = clarifDecisionForm.getAttribute('data-revision-digest') || '';
+      const submitBtn = clarifDecisionForm.querySelector('[type="submit"]');
+      const errEl = clarifDecisionForm.querySelector('[data-clarif-err]');
+      const answer = String(new FormData(clarifDecisionForm).get('answer') || '').trim();
+      if (!reqId || !answer || !submitBtn || submitBtn.disabled) return;
+      submitBtn.disabled = true;
+      if (errEl) errEl.textContent = '';
+      void request(
+        model.base + 'collaboration/decisions/' + encodeURIComponent(reqId) + '/reply',
+        model.session,
+        AbortSignal.timeout(12000),
+        {
+          answer,
+          thread_id: threadId,
+          revision_digest: revisionDigest,
+          client_request_id: `hdec_${reqId}_${Date.now().toString(36)}`,
+        },
+      )
+        .then((res) => refresh(`Reply committed (${res?.reply_id || 'verified'}) to originating thread ${res?.thread_id || threadId}.`))
+        .catch((err) => {
+          submitBtn.disabled = false;
+          if ([401, 403].includes(err.status)) return accessChanged(model.session);
+          if (errEl) errEl.textContent = err.serverError || err.message || 'Could not commit clarification reply.';
+        });
+      return;
+    }
+
     const projRootForm = event.target.closest('form[data-project-root-composer]');
     if (projRootForm && model) {
       event.preventDefault();
@@ -3421,6 +3520,166 @@ export async function initHostedRolePanelShell(readSession) {
       }
       return;
     }
+    if (model && action === 'toggle-save-thread') {
+      const tid = btn.getAttribute('data-thread-id');
+      const nextSaved = btn.getAttribute('data-saved') === 'true';
+      if (tid) {
+        btn.disabled = true;
+        void request(
+          model.base + 'threads/' + encodeURIComponent(tid) + '/saved',
+          model.session,
+          AbortSignal.timeout(10000),
+          { saved: nextSaved },
+          'PUT',
+        )
+          .then(() => refresh(nextSaved ? 'Thread saved / pinned (notifications unchanged).' : 'Thread removed from saved pins.'))
+          .catch((err) => ([401, 403].includes(err.status) ? accessChanged(model.session) : refresh('Could not update saved thread.')));
+      }
+      return;
+    }
+    if (model && action === 'toggle-collab-drawer') {
+      const which = btn.getAttribute('data-drawer') || 'none';
+      model.collabDrawer = model.collabDrawer === which ? 'none' : which;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
+    if (model && action === 'clear-collab-search') {
+      model.collabSearchQuery = '';
+      model.collabSearchResults = null;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
+    if (model && action === 'toggle-reaction') {
+      const tid = btn.getAttribute('data-thread-id');
+      const mid = btn.getAttribute('data-message-id');
+      const emoji = btn.getAttribute('data-emoji');
+      const reactMode = btn.getAttribute('data-react-mode') === 'remove' ? 'remove' : 'add';
+      if (tid && mid && emoji) {
+        const requestedModel = model;
+        btn.disabled = true;
+        void request(
+          model.base + 'threads/' + encodeURIComponent(tid) + '/messages/' + encodeURIComponent(mid) + '/reactions',
+          model.session,
+          AbortSignal.timeout(10000),
+          { emoji, action: reactMode },
+          'POST',
+        )
+          .then((res) => {
+            if (model !== requestedModel) return;
+            model.threadReactionsByMessage = {
+              ...(model.threadReactionsByMessage || {}),
+              [mid]: Array.isArray(res?.reactions) ? res.reactions : [],
+            };
+            const main = root.querySelector('main');
+            if (main) main.innerHTML = renderSection(model);
+          })
+          .catch((err) => ([401, 403].includes(err.status) ? accessChanged(model.session) : null));
+      }
+      return;
+    }
+    if (model && action === 'close-attachment-preview') {
+      if (model.activeAttachmentPreview?.blobUrl) {
+        URL.revokeObjectURL(model.activeAttachmentPreview.blobUrl);
+      }
+      model.activeAttachmentPreview = null;
+      const main = root.querySelector('main');
+      if (main) main.innerHTML = renderSection(model);
+      return;
+    }
+    if (model && action === 'open-attachment-preview') {
+      const tid = btn.getAttribute('data-thread-id');
+      const attId = btn.getAttribute('data-attachment-id');
+      const att = (model.threadAttachments || []).find((a) => a.attachment_id === attId);
+      if (tid && att) {
+        if (model.activeAttachmentPreview?.blobUrl) {
+          URL.revokeObjectURL(model.activeAttachmentPreview.blobUrl);
+        }
+        const requestedModel = model;
+        const headers = model.session?.token ? { Authorization: `Bearer ${model.session.token}` } : {};
+        if (att.safe_download_only || att.preview_kind === 'unsupported') {
+          model.activeAttachmentPreview = { attachment: att, loading: false, error: null, textContent: null, blobUrl: null };
+          const main = root.querySelector('main');
+          if (main) main.innerHTML = renderSection(model);
+          return;
+        }
+        model.activeAttachmentPreview = { attachment: att, loading: true, error: null, textContent: null, blobUrl: null };
+        const main0 = root.querySelector('main');
+        if (main0) main0.innerHTML = renderSection(model);
+        const contentPath =
+          api +
+          model.base +
+          'threads/' +
+          encodeURIComponent(tid) +
+          '/attachments/' +
+          encodeURIComponent(att.attachment_id) +
+          '/content' +
+          (att.preview_kind === 'html' ? '?variant=preview' : '');
+        void fetch(contentPath, { headers })
+          .then(async (res) => {
+            if ([401, 403].includes(res.status)) {
+              accessChanged(model.session);
+              return;
+            }
+            if (!res.ok) throw new Error(`Preview unavailable (${res.status}).`);
+            if (att.preview_kind === 'markdown' || att.preview_kind === 'html') {
+              const txt = await res.text();
+              if (model !== requestedModel) return;
+              model.activeAttachmentPreview = { attachment: att, loading: false, error: null, textContent: txt, blobUrl: null };
+            } else {
+              const blob = await res.blob();
+              const objUrl = URL.createObjectURL(blob);
+              if (model !== requestedModel) {
+                URL.revokeObjectURL(objUrl);
+                return;
+              }
+              model.activeAttachmentPreview = { attachment: att, loading: false, error: null, textContent: null, blobUrl: objUrl };
+            }
+            const main1 = root.querySelector('main');
+            if (main1) main1.innerHTML = renderSection(model);
+          })
+          .catch((err) => {
+            if (model !== requestedModel) return;
+            model.activeAttachmentPreview = { attachment: att, loading: false, error: err?.message || 'Preview failed.', textContent: null, blobUrl: null };
+            const main1 = root.querySelector('main');
+            if (main1) main1.innerHTML = renderSection(model);
+          });
+      }
+      return;
+    }
+    if (model && action === 'download-attachment-safe') {
+      const tid = btn.getAttribute('data-thread-id');
+      const attId = btn.getAttribute('data-attachment-id');
+      const fileName = btn.getAttribute('data-file-name') || 'artifact';
+      if (tid && attId) {
+        const headers = model.session?.token ? { Authorization: `Bearer ${model.session.token}` } : {};
+        const dlUrl =
+          api +
+          model.base +
+          'threads/' +
+          encodeURIComponent(tid) +
+          '/attachments/' +
+          encodeURIComponent(attId) +
+          '/content?download=1';
+        void fetch(dlUrl, { headers })
+          .then(async (res) => {
+            if ([401, 403].includes(res.status)) return accessChanged(model.session);
+            if (!res.ok) return;
+            const blob = await res.blob();
+            const obj = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = obj;
+            link.download = fileName;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(obj), 5000);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (model && action === 'export-thread') {
       const tid = btn.getAttribute('data-thread-id');
       if (tid) {
@@ -3670,6 +3929,25 @@ export async function initHostedRolePanelShell(readSession) {
   });
 
   let searchTimer;
+  root.addEventListener('change', (event) => {
+    if (!model) return;
+    const notifSel = event.target?.closest?.('[data-thread-notif-select]');
+    if (notifSel) {
+      const tid = notifSel.getAttribute('data-thread-id');
+      const mode = notifSel.value;
+      if (tid && ['follow', 'mentions_only', 'mute'].includes(mode)) {
+        void request(
+          model.base + 'threads/' + encodeURIComponent(tid) + '/notifications',
+          model.session,
+          AbortSignal.timeout(10000),
+          { mode },
+          'PUT',
+        )
+          .then(() => refresh(`Updated notifications for thread to "${mode}" (saved pin unchanged).`))
+          .catch((err) => ([401, 403].includes(err.status) ? accessChanged(model.session) : null));
+      }
+    }
+  });
   root.addEventListener('input', (event) => {
     if (!model) return;
     const el = event.target;

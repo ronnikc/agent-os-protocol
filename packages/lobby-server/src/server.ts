@@ -140,6 +140,7 @@ import {
   AgentCursorLongPollHub,
   handleAgentCursorRoutes,
 } from './routes/agent-cursor-routes.js';
+import { handleHostedCollaborationPreviewRoutes } from './routes/collaboration-preview-routes.js';
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
@@ -10607,6 +10608,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
 
+    // Phase 57 / Sprint 57.0.2 — Hosted Async Collaboration, Personal Decisions Reply-Back & Rich Artifact Previews
+    if (
+      await handleHostedCollaborationPreviewRoutes({
+        path,
+        url,
+        req,
+        res,
+        store,
+        scopedLobby,
+        isVerifiedPlatformAdminReq,
+        verifiedAdminIdentity,
+        sessionIdentity,
+        isLobbyManager,
+        readBody,
+        json,
+        processFlowStreamHub,
+        nowMs: options.processFlowNowMs,
+        onMessageAppended: (lid, rid) => agentCursorHub.notifyEvent(lid, rid),
+      })
+    ) {
+      return;
+    }
+
     // Phase 43 / Sprint 43.0.1 — Unified Threads, Per-Thread Boss, Bounded Export & Canonical Team Presets
     if (
       await handleThreadRoutes({
@@ -13244,8 +13268,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self'",
         "img-src 'self' data: blob: https:",
+        "media-src 'self' blob:",
         "connect-src 'self' https: wss:",
-        "frame-src 'none'",
+        "frame-src 'self' blob:",
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'self' https://github.com/settings/apps/new",

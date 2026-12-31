@@ -16,7 +16,7 @@
 
 import { computeRequestTermsDigest } from './decision-receipts.js';
 
-export type UnifiedApprovalSource = 'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops' | 'job_trial';
+export type UnifiedApprovalSource = 'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops' | 'job_trial' | 'clarification';
 
 export interface UnifiedApprovalItem {
   id: string;
@@ -122,6 +122,18 @@ export interface UnifiedApprovalsInput {
     reason: string;
     actualOutputSummary: string;
     proposedNextStep: string;
+    createdAt?: string;
+  }>;
+  /** Phase 57 (`V9-10`): Pending project clarification requests carried into Personal Decisions. */
+  clarifications?: Array<{
+    requestId: string;
+    projectId: string;
+    threadId: string;
+    title: string;
+    summary: string;
+    agent: string;
+    category: string;
+    revisionDigest: string;
     createdAt?: string;
   }>;
 }
@@ -361,6 +373,43 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
       metadata: { ...metadata, terms_digest: digest },
     });
     countsBySource.job_trial = (countsBySource.job_trial ?? 0) + 1;
+  }
+
+  for (const cl of input.clarifications ?? []) {
+    if (!cl.requestId || !cl.projectId || !cl.threadId) continue;
+    const title = cl.title || `Clarification: ${cl.requestId}`;
+    const summary = String(cl.summary || '').slice(0, 400);
+    const metadata = {
+      requestId: cl.requestId,
+      projectId: cl.projectId,
+      threadId: cl.threadId,
+      category: cl.category,
+      revisionDigest: cl.revisionDigest,
+      clarificationOnly: true,
+    };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'clarification',
+      sourceId: cl.requestId,
+      title,
+      summary,
+      agent: cl.agent || 'agent',
+      actionLabel: 'answer_clarification',
+      metadata,
+    });
+    items.push({
+      id: `clarification:${cl.requestId}`,
+      source: 'clarification',
+      sourceId: cl.requestId,
+      title,
+      summary,
+      agent: cl.agent || 'agent',
+      actionLabel: 'answer_clarification',
+      createdAt: cl.createdAt || new Date().toISOString(),
+      priority: 'normal',
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
+    });
+    countsBySource.clarification = (countsBySource.clarification ?? 0) + 1;
   }
 
   items.sort((a, b) => {

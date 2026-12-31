@@ -109,3 +109,4 @@ export * from './v8-matched-trials.js';
 export * from './v8-proof-catalog.js';
 export * from './v8-upgrade-reconciliation.js';
 export * from './process-flow-graph.js';
+export * from './artifact-preview.js';

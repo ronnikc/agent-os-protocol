@@ -755,6 +755,64 @@ export interface AgentCursorIdempotencyRecord {
   created_at: string;
 }
 
+/** Phase 57 (`V9-09`): Bounded per-actor emoji reaction on a thread message. */
+export interface ThreadReactionRecord {
+  lobby_id: string;
+  thread_id: string;
+  message_id: string;
+  emoji: string;
+  actor_id: string;
+  created_at: string;
+}
+
+/** Phase 57 (`V9-09`): Extracted `@mention` notification record filtered by live room ACLs on read. */
+export interface ThreadMentionRecord {
+  mention_id: string;
+  lobby_id: string;
+  thread_id: string;
+  message_id: string;
+  mentioned_principal: string;
+  author_id: string;
+  snippet: string;
+  created_at: string;
+}
+
+/** Phase 57 (`V9-09`): Personal Saved/Pinned thread record (strictly independent of follow/mute notifications). */
+export interface ThreadSavedPinRecord {
+  lobby_id: string;
+  thread_id: string;
+  actor_id: string;
+  saved_at: string;
+}
+
+export type ThreadNotificationMode = 'follow' | 'mentions_only' | 'mute';
+
+/** Phase 57 (`V9-09`): Personal thread notification preference (strictly independent of Saved/Pinned threads). */
+export interface ThreadNotificationPrefRecord {
+  lobby_id: string;
+  thread_id: string;
+  actor_id: string;
+  mode: ThreadNotificationMode;
+  updated_at: string;
+}
+
+/** Phase 57 (`V9-11`): Scoped rich artifact/media attachment persisted with thumbnail & Range support. */
+export interface ThreadAttachmentRecord {
+  attachment_id: string;
+  lobby_id: string;
+  thread_id: string;
+  message_id: string | null;
+  file_name: string;
+  mime_type: string;
+  byte_length: number;
+  sha256: string;
+  content_base64: string;
+  thumbnail_base64: string | null;
+  thumbnail_mime_type: string | null;
+  created_by: string;
+  created_at: string;
+}
+
 /** Tier an agent claims for Hybrid Feast routing. */
 export type LobbyAgentTier = 'frontier' | 'local';
 
@@ -873,6 +931,9 @@ export interface LobbyMessage {
   thread_id?: string;
   /** Optional client-supplied idempotency key to prevent duplicate message posts on retry. */
   idempotency_key?: string;
+  /** Phase 57 (`V9-10`): Durable bidirectional link back to a clarified personal decision request. */
+  reply_to_request_id?: string | null;
+  reply_id?: string | null;
 }
 
 /** A file or image uploaded in the Messages tab, ingested into the Knowledge Base. */

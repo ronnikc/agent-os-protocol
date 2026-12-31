@@ -1083,3 +1083,90 @@ pre,
     align-items: stretch;
   }
 }
+
+/* ── Phase 57 / Sprint 57.0.2: Desktop Async Collaboration, Decisions Reply-Back & Side-by-Side Rich Preview ── */
+.wb-accent-icon {
+  color: var(--wb-accent);
+}
+
+.p57-preview-split {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+@container (min-width: 760px) {
+  .p57-preview-split.has-preview {
+    grid-template-columns: minmax(0, 1.15fr) minmax(280px, 0.85fr);
+    align-items: start;
+  }
+}
+
+.p57-preview-pane {
+  border: 1px solid var(--wb-border);
+  border-radius: 0.75rem;
+  background: var(--wb-surface-2);
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.p57-preview-iframe {
+  width: 100%;
+  min-height: 260px;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.5rem;
+  background: #0f172a;
+}
+
+.p57-preview-markdown {
+  margin: 0;
+  padding: 0.65rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.p57-preview-media {
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  border-radius: 0.5rem;
+  border: 1px solid var(--wb-border);
+  background: #020617;
+}
+
+.p57-preview-audio {
+  width: 100%;
+}
+
+.p57-reaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 26px;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--wb-border);
+  background: transparent;
+  color: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.p57-reaction-pill.is-active {
+  border-color: var(--wb-accent);
+  color: var(--wb-accent);
+}

@@ -47,6 +47,29 @@ export interface ApprovalsRouteDeps {
   getJobTrialExceptions?: () => NonNullable<UnifiedApprovalsInput['jobTrialExceptions']>;
   /** Optional resolver invoked when the paired operator decides a `job_trial` exception. */
   resolveJobTrialException?: (sourceId: string, decision: DecisionOutcome, notes: string) => boolean;
+  /** Phase 57 (`V9-10`): Pending Desktop project clarifications carried into Personal Decisions. */
+  getPendingClarifications?: (req: PanelRouteContext['req']) => NonNullable<UnifiedApprovalsInput['clarifications']>;
+  /** Phase 57 (`V9-10`): Answers a clarification from Decisions and commits one verified reply to the originating thread. */
+  answerClarificationFromDecisions?: (
+    req: PanelRouteContext['req'],
+    input: {
+      requestId: string;
+      threadId?: string;
+      revisionDigest?: string;
+      answer: string;
+      clientRequestId: string;
+    },
+  ) =>
+    | {
+        ok: true;
+        requestId: string;
+        replyId: string;
+        threadId: string;
+        projectId: string;
+        answeredAt: string;
+        replayed: boolean;
+      }
+    | { ok: false; status: number; code: string; error: string };
   operator?: OperatorRequestCheck;
 }
 
@@ -87,8 +110,79 @@ export async function handleApprovalsRoutes(
       handoffs: coordinator.handoffs.list(),
       finopsAlerts,
       jobTrialExceptions: deps.getJobTrialExceptions?.(),
+      clarifications: deps.getPendingClarifications?.(req),
     });
     sendJson(res, { ok: true, ...inbox }, 200, req);
+    return true;
+  }
+
+  // Phase 57 (`V9-10`): Personal Decisions → Originating Thread Clarification Reply-Back
+  const clarifReplyMatch = matchRoute('/api/approvals/unified/clarifications/:requestId/reply', path);
+  if (clarifReplyMatch && method === 'POST') {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, code: 'CROSS_ORIGIN_BLOCKED', error: 'Cross-origin clarification replies are blocked on the local Panel.' }, 403, req);
+      return true;
+    }
+    if (refuseWithoutOperator(ctx, deps.operator, 'Replying to a clarification from Decisions')) {
+      return true;
+    }
+    const body = await parseBody(req);
+    if (body.__invalid_json === true) {
+      sendJson(res, { ok: false, code: 'APPROVAL_INVALID_JSON', error: 'Request body is not valid JSON.' }, 400, req);
+      return true;
+    }
+    const voiceGuard = assertNotVoiceSigned({
+      body,
+      headers: req.headers,
+      actionDescription: 'clarification reply commit',
+    });
+    if (!voiceGuard.allowed) {
+      sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
+      return true;
+    }
+    if (!deps.answerClarificationFromDecisions) {
+      sendJson(res, { ok: false, code: 'CLARIFICATION_REPLY_UNAVAILABLE', error: 'Clarification reply handler unavailable.' }, 503, req);
+      return true;
+    }
+    const requestId = decodeURIComponent(clarifReplyMatch.requestId);
+    const clientRequestId =
+      typeof body.clientRequestId === 'string' && body.clientRequestId.trim()
+        ? body.clientRequestId.trim()
+        : typeof body.client_request_id === 'string' && body.client_request_id.trim()
+          ? body.client_request_id.trim()
+          : `ddec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const outcome = deps.answerClarificationFromDecisions(req, {
+      requestId,
+      threadId: typeof body.threadId === 'string' ? body.threadId : typeof body.thread_id === 'string' ? body.thread_id : undefined,
+      revisionDigest:
+        typeof body.revisionDigest === 'string'
+          ? body.revisionDigest
+          : typeof body.revision_digest === 'string'
+            ? body.revision_digest
+            : undefined,
+      answer: typeof body.answer === 'string' ? body.answer : '',
+      clientRequestId,
+    });
+    if (!outcome.ok) {
+      sendJson(res, { ok: false, code: outcome.code, error: outcome.error }, outcome.status, req);
+      return true;
+    }
+    sendJson(
+      res,
+      {
+        ok: true,
+        requestId: outcome.requestId,
+        replyId: outcome.replyId,
+        threadId: outcome.threadId,
+        projectId: outcome.projectId,
+        answeredAt: outcome.answeredAt,
+        replayed: outcome.replayed,
+        permissionEscalated: false,
+      },
+      200,
+      req,
+    );
     return true;
   }
 

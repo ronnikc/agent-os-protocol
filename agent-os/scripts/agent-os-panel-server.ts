@@ -26,6 +26,12 @@ import { handleLocalTraining } from './panel-local-training.js';
 import { handleLocalSkills } from './panel-local-skills.js';
 import { handleCoordinationRoutes } from './panel-routes/coordination-routes.js';
 import { handleApprovalsRoutes } from './panel-routes/approvals-routes.js';
+import {
+  appendDesktopClarificationReplyTurn,
+  canDesktopActorAccessThread,
+  computeDesktopClarificationFallbackDigest,
+} from './panel-routes/desktop-collaboration-routes.js';
+import { resolveDesktopRequestLiveRevisionDigest } from './panel-routes/process-flow-routes.js';
 import { handleLocalRequestsRoutes } from './panel-routes/local-requests-routes.js';
 import { handleWalletHandoffRoutes } from './panel-routes/wallet-handoff-routes.js';
 import { handleAppsRoutes } from './panel-routes/apps-routes.js';
@@ -3723,6 +3729,152 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         getJobTrialExceptions: () => jobTrialDelegations.listExceptions(activeWorkspaceDir),
         resolveJobTrialException: (sourceId, decision) =>
           jobTrialDelegations.resolveException(sourceId, activeWorkspaceDir, decision),
+        getPendingClarifications: () => {
+          const actorId = 'local-operator';
+          const inputs = desktopProjectStore.getWorkspaceProcessFlowInputs(activeWorkspaceDir);
+          const nowMs = Date.now();
+          const out: Array<{
+            requestId: string;
+            projectId: string;
+            threadId: string;
+            title: string;
+            summary: string;
+            agent: string;
+            category: string;
+            revisionDigest: string;
+            createdAt?: string;
+          }> = [];
+          for (const reqItem of inputs.requests) {
+            if (reqItem.status !== 'pending') continue;
+            if (!['clarification', 'question', 'general', 'hand_raise'].includes(String(reqItem.category))) continue;
+            const boundThreadId = reqItem.child_thread_id || reqItem.root_thread_id;
+            const acl = canDesktopActorAccessThread(
+              { manager: workbenchManager, projectStore: desktopProjectStore, getActiveWorkspaceDir: () => activeWorkspaceDir },
+              boundThreadId,
+              actorId,
+              'read',
+            );
+            if (!acl.ok) continue;
+            const pfDigest = resolveDesktopRequestLiveRevisionDigest(
+              {
+                projectStore: { getWorkspaceProcessFlowInputs: () => inputs },
+                threadManager: workbenchManager,
+                seenStore: desktopProcessFlowSeenStore,
+              },
+              activeWorkspaceDir,
+              actorId,
+              reqItem.project_id,
+              reqItem.request_id,
+              nowMs,
+            );
+            const digest =
+              pfDigest ??
+              computeDesktopClarificationFallbackDigest({
+                requestId: reqItem.request_id,
+                status: reqItem.status,
+                updatedAt: reqItem.updated_at || reqItem.created_at,
+                threadId: boundThreadId,
+                title: reqItem.title,
+                description: reqItem.description,
+              });
+            out.push({
+              requestId: reqItem.request_id,
+              projectId: reqItem.project_id,
+              threadId: boundThreadId,
+              title: reqItem.title,
+              summary: reqItem.description,
+              agent: reqItem.agent_id || 'agent',
+              category: reqItem.category,
+              revisionDigest: digest,
+              createdAt: reqItem.created_at,
+            });
+          }
+          return out;
+        },
+        answerClarificationFromDecisions: (_req, input) => {
+          const actorId = 'local-operator';
+          const nowMs = Date.now();
+          const inputs = desktopProjectStore.getWorkspaceProcessFlowInputs(activeWorkspaceDir);
+          const reqItem = inputs.requests.find((r) => r.request_id === input.requestId);
+          if (!reqItem) {
+            return { ok: false, status: 404, code: 'DECISION_NOT_FOUND', error: `Request "${input.requestId}" not found.` };
+          }
+          const boundThreadId = input.threadId?.trim() || reqItem.child_thread_id || reqItem.root_thread_id;
+          const acl = canDesktopActorAccessThread(
+            { manager: workbenchManager, projectStore: desktopProjectStore, getActiveWorkspaceDir: () => activeWorkspaceDir },
+            boundThreadId,
+            actorId,
+            'write',
+          );
+          if (!acl.ok) {
+            return { ok: false, status: acl.status, code: acl.code, error: acl.error };
+          }
+          const resolveDigestFor = (freshInputs: ReturnType<typeof desktopProjectStore.getWorkspaceProcessFlowInputs>) => {
+            const pf = resolveDesktopRequestLiveRevisionDigest(
+              {
+                projectStore: { getWorkspaceProcessFlowInputs: () => freshInputs },
+                threadManager: workbenchManager,
+                seenStore: desktopProcessFlowSeenStore,
+              },
+              activeWorkspaceDir,
+              actorId,
+              reqItem.project_id,
+              reqItem.request_id,
+              nowMs,
+            );
+            if (pf) return pf;
+            const liveReq = freshInputs.requests.find((r) => r.request_id === reqItem.request_id);
+            if (!liveReq) return null;
+            return computeDesktopClarificationFallbackDigest({
+              requestId: liveReq.request_id,
+              status: liveReq.status,
+              updatedAt: liveReq.updated_at || liveReq.created_at,
+              threadId: boundThreadId,
+              title: liveReq.title,
+              description: liveReq.description,
+            });
+          };
+          const liveDigest = resolveDigestFor(inputs);
+          try {
+            const result = desktopProjectStore.answerClarificationRequest(activeWorkspaceDir, reqItem.project_id, {
+              requestId: reqItem.request_id,
+              threadId: boundThreadId,
+              revisionDigest: input.revisionDigest?.trim() || liveDigest || '',
+              resolveLiveRevisionDigest: resolveDigestFor,
+              answer: input.answer,
+              clientRequestId: input.clientRequestId,
+              actorId,
+              nowMs,
+            });
+            if (!result.replayed) {
+              appendDesktopClarificationReplyTurn(join(USER_DATA_DIR, 'workbench'), {
+                threadId: result.threadId,
+                replyId: result.replyId,
+                requestId: result.requestId,
+                projectId: reqItem.project_id,
+                actorId,
+                answer: input.answer.trim(),
+                answeredAt: result.answeredAt,
+              });
+            }
+            return {
+              ok: true,
+              requestId: result.requestId,
+              replyId: result.replyId,
+              threadId: result.threadId,
+              projectId: reqItem.project_id,
+              answeredAt: result.answeredAt,
+              replayed: result.replayed,
+            };
+          } catch (err: any) {
+            return {
+              ok: false,
+              status: typeof err?.status === 'number' ? err.status : 400,
+              code: typeof err?.code === 'string' ? err.code : 'CLARIFICATION_REPLY_FAILED',
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        },
         operator: operatorAuthority,
       },
     )

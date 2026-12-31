@@ -43,6 +43,12 @@ import { PtyAndCompanionPane } from '../components/PtyAndCompanionPane';
 import { WorktreeReviewPane } from '../components/WorktreeReviewPane';
 import { InlineImageMarkupModal, type MarkedScreenshot } from '../components/InlineImageMarkupModal';
 import { QuickDictateWidget } from '../components/QuickDictateWidget';
+import {
+  DesktopArtifactPreviewPane,
+  DesktopCollaborationToolbar,
+  useDesktopThreadCollaboration,
+  type DesktopAttachmentMeta,
+} from '../components/ThreadCollaborationAndPreview';
 
 interface ThreadTurn {
   id: string;
@@ -54,6 +60,8 @@ interface ThreadTurn {
   provider?: string;
   model?: string;
   createdAt: string;
+  replyId?: string;
+  replyToRequestId?: string;
 }
 
 export interface ThreadWorkspaceViewProps {
@@ -141,6 +149,11 @@ export function ThreadWorkspaceView({
   const [voiceDrafts, setVoiceDrafts] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [detailTab, setDetailTab] = useState<'conversation' | 'terminal' | 'diff'>('conversation');
+  const [activePreviewAttachment, setActivePreviewAttachment] = useState<DesktopAttachmentMeta | null>(null);
+  const collab = useDesktopThreadCollaboration(activeThreadId);
+  useEffect(() => {
+    setActivePreviewAttachment(null);
+  }, [activeThreadId]);
   const [turns, setTurns] = useState<ThreadTurn[]>([]);
   const [loadingTurns, setLoadingTurns] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
@@ -1293,6 +1306,26 @@ export function ThreadWorkspaceView({
             <div className="wb-panel rounded-xl border p-4 space-y-3" data-testid="thread-conversation-panel">
               {turnError && <div role="alert" className="wb-alert wb-alert-danger">{turnError}</div>}
 
+              <DesktopCollaborationToolbar
+                threadId={activeThreadId}
+                isSaved={collab.isSaved}
+                notificationMode={collab.notificationMode}
+                savedThreads={collab.savedThreads}
+                mentions={collab.mentions}
+                searchQuery={collab.searchQuery}
+                searchHits={collab.searchHits}
+                searchTotal={collab.searchTotal}
+                attachments={collab.attachments}
+                activeAttachmentId={activePreviewAttachment?.attachment_id ?? null}
+                onToggleSaved={() => void collab.toggleSaved().catch((err) => onError(extractErrorMessage(err)))}
+                onChangeNotificationMode={(mode) => void collab.updateNotificationMode(mode).catch((err) => onError(extractErrorMessage(err)))}
+                onSearch={(q) => void collab.runMessageSearch(q)}
+                onSelectThread={(tid) => onSelectThread(tid)}
+                onOpenPreview={(att) => setActivePreviewAttachment((prev) => (prev?.attachment_id === att.attachment_id ? null : att))}
+              />
+
+              <div className={`p57-preview-split${activePreviewAttachment ? ' has-preview' : ''}`}>
+                <div className="space-y-3 min-w-0">
               <div className="wb-panel-alt max-h-[360px] min-h-[200px] space-y-2.5 overflow-y-auto rounded-lg border p-3">
                 {nextBefore && (
                   <button type="button" className="wb-btn min-h-[36px]" disabled={loadingTurns || sendingTurn}
@@ -1322,11 +1355,13 @@ export function ThreadWorkspaceView({
                     </div>
                   </div>
                 ) : (
-                  turns.map((turn) => (
+                  turns.map((turn) => {
+                    const turnReactions = collab.reactionsByTurn[turn.id] ?? [];
+                    const quickEmojis = ['👍', '✅', '👀'];
+                    return (
                     <div
                       key={turn.id}
                       className="wb-panel rounded-lg border p-3 text-xs"
-                      style={turn.role === 'user' ? { borderColor: 'var(--wb-accent)' } : undefined}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold">
@@ -1337,6 +1372,11 @@ export function ThreadWorkspaceView({
                         </span>
                       </div>
                       {turn.inputSource === 'voice' && <span className="wb-badge">Voice draft · no signing authority</span>}
+                      {turn.replyToRequestId && (
+                        <span className="wb-badge" data-testid={`desktop-turn-clarif-link-${turn.replyToRequestId}`}>
+                          Decision reply · {turn.replyToRequestId}
+                        </span>
+                      )}
                       <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{turn.content}</p>
                       {turn.inlineMarkup?.threadId === activeThreadId && (
                         <button type="button" className="wb-btn" data-testid="saved-markup" disabled={sendingTurn}
@@ -1345,8 +1385,37 @@ export function ThreadWorkspaceView({
                           Annotate this image
                         </button>
                       )}
+                      {!activeThread?.archived && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1" data-testid={`desktop-turn-reactions-${turn.id}`}>
+                          {quickEmojis.map((em) => {
+                            const match = turnReactions.find((r) => r.emoji === em);
+                            return (
+                              <button
+                                key={em}
+                                type="button"
+                                className={`p57-reaction-pill${match?.reacted_by_me ? ' is-active' : ''}`}
+                                aria-pressed={Boolean(match?.reacted_by_me)}
+                                onClick={() => void collab.toggleReaction(turn.id, em).catch((err) => onError(extractErrorMessage(err)))}
+                              >
+                                <span>{em}</span>
+                                {match && match.count > 0 && <span>{match.count}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  ))
+                    );
+                  })
+                )}
+              </div>
+                </div>
+                {activePreviewAttachment && (
+                  <DesktopArtifactPreviewPane
+                    threadId={activeThreadId}
+                    attachment={activePreviewAttachment}
+                    onClose={() => setActivePreviewAttachment(null)}
+                  />
                 )}
               </div>
 

@@ -3428,7 +3428,7 @@ export class DesktopProjectStore {
       actorId: string;
       nowMs?: number;
     },
-  ): { requestId: string; replyId: string; answeredAt: string; replayed: boolean } {
+  ): { requestId: string; replyId: string; threadId: string; answeredAt: string; replayed: boolean } {
     return this.withLock(() => {
       this.reloadIfBacked();
       const wsDir = normalizeWorkspaceScope(workspaceDir);
@@ -3505,6 +3505,7 @@ export class DesktopProjectStore {
           return {
             requestId: existingReply.requestId,
             replyId: existingReply.replyId,
+            threadId: existingReply.threadId,
             answeredAt: existingReply.answeredAt,
             replayed: true,
           };
@@ -3578,6 +3579,7 @@ export class DesktopProjectStore {
       return {
         requestId: reqItem.request_id,
         replyId,
+        threadId: boundThreadId,
         answeredAt,
         replayed: false,
       };

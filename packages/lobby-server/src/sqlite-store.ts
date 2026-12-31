@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import {
   DEFAULT_ROOM_ID,
+  extractMentionTokens,
   normalizeLobbyThread,
   type AgentCursorEventRecord,
   type AgentCursorIdempotencyRecord,
@@ -33,8 +34,14 @@ import {
   type ProjectPlanSpec,
   type ProjectRecord,
   type CheckObservationRecord,
+  type ThreadAttachmentRecord,
+  type ThreadMentionRecord,
+  type ThreadNotificationMode,
+  type ThreadNotificationPrefRecord,
+  type ThreadReactionRecord,
+  type ThreadSavedPinRecord,
 } from '@agent-os-protocol/protocol-core';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   CONFLICT_ROOM_PREFIX,
   InMemoryLobbyStore,
@@ -75,6 +82,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   private readonly db: DatabaseSyncLike;
   private readonly dbPath: string;
   private closed = false;
+  private ftsAvailable = false;
   private lastPreV3BackupPath: string | null = null;
 
   constructor(dbPath: string) {
@@ -395,7 +403,75 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
           created_at TEXT NOT NULL,
           PRIMARY KEY (lobby_id, agent_id, target_id, operation, request_id)
         );
+
+        CREATE TABLE IF NOT EXISTS thread_reactions (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, message_id, emoji, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_reactions_lobby_thread ON thread_reactions(lobby_id, thread_id);
+
+        CREATE TABLE IF NOT EXISTS thread_mentions (
+          mention_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          mentioned_principal TEXT NOT NULL,
+          author_id TEXT NOT NULL,
+          snippet TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_mentions_lobby_created ON thread_mentions(lobby_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS thread_saved_pins (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          saved_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, thread_id, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_saved_lobby_actor ON thread_saved_pins(lobby_id, actor_id);
+
+        CREATE TABLE IF NOT EXISTS thread_notification_prefs (
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (lobby_id, thread_id, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_notif_lobby_actor ON thread_notification_prefs(lobby_id, actor_id);
+
+        CREATE TABLE IF NOT EXISTS thread_attachments (
+          attachment_id TEXT PRIMARY KEY,
+          lobby_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          message_id TEXT,
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          byte_length INTEGER NOT NULL,
+          sha256 TEXT NOT NULL,
+          content_base64 TEXT NOT NULL,
+          thumbnail_base64 TEXT,
+          thumbnail_mime_type TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_attach_lobby_thread ON thread_attachments(lobby_id, thread_id);
       `);
+
+      try {
+        this.db.exec(
+          `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(lobby_id UNINDEXED, room_id UNINDEXED, message_id UNINDEXED, content)`,
+        );
+        this.ftsAvailable = true;
+      } catch {
+        this.ftsAvailable = false;
+      }
 
       for (const col of ['project_id', 'root_thread_id', 'child_thread_id']) {
         if (!this.hasTableColumn('tasks', col)) {
@@ -701,6 +777,11 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     this.agentCursorEvents.clear();
     this.agentCursorEventNextSeq.clear();
     this.agentCursorIdempotency.clear();
+    this.threadReactions.clear();
+    this.threadMentions.clear();
+    this.threadSavedPins.clear();
+    this.threadNotificationPrefs.clear();
+    this.threadAttachments.clear();
     const ownRows = this.db.prepare('SELECT payload FROM agent_human_ownership ORDER BY lobby_id ASC, agent_id ASC').all();
     for (const row of ownRows) {
       try {
@@ -782,6 +863,67 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     if (macRow && typeof macRow.json === 'string' && macRow.json.length >= 32) {
       this.cursorMacKey = macRow.json;
     }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, message_id, emoji, actor_id, created_at FROM thread_reactions').all()) {
+      const rec: ThreadReactionRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: String(row.message_id),
+        emoji: String(row.emoji),
+        actor_id: String(row.actor_id),
+        created_at: String(row.created_at),
+      };
+      this.threadReactions.set(this.threadReactionKey(rec.lobby_id, rec.message_id, rec.emoji, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT mention_id, lobby_id, thread_id, message_id, mentioned_principal, author_id, snippet, created_at FROM thread_mentions').all()) {
+      const rec: ThreadMentionRecord = {
+        mention_id: String(row.mention_id),
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: String(row.message_id),
+        mentioned_principal: String(row.mentioned_principal),
+        author_id: String(row.author_id),
+        snippet: String(row.snippet),
+        created_at: String(row.created_at),
+      };
+      this.threadMentions.set(rec.mention_id, rec);
+    }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, actor_id, saved_at FROM thread_saved_pins').all()) {
+      const rec: ThreadSavedPinRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        actor_id: String(row.actor_id),
+        saved_at: String(row.saved_at),
+      };
+      this.threadSavedPins.set(this.threadActorKey(rec.lobby_id, rec.thread_id, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT lobby_id, thread_id, actor_id, mode, updated_at FROM thread_notification_prefs').all()) {
+      const rec: ThreadNotificationPrefRecord = {
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        actor_id: String(row.actor_id),
+        mode: String(row.mode) as ThreadNotificationMode,
+        updated_at: String(row.updated_at),
+      };
+      this.threadNotificationPrefs.set(this.threadActorKey(rec.lobby_id, rec.thread_id, rec.actor_id), rec);
+    }
+    for (const row of this.db.prepare('SELECT attachment_id, lobby_id, thread_id, message_id, file_name, mime_type, byte_length, sha256, content_base64, thumbnail_base64, thumbnail_mime_type, created_by, created_at FROM thread_attachments').all()) {
+      const rec: ThreadAttachmentRecord = {
+        attachment_id: String(row.attachment_id),
+        lobby_id: String(row.lobby_id),
+        thread_id: String(row.thread_id),
+        message_id: row.message_id ? String(row.message_id) : null,
+        file_name: String(row.file_name),
+        mime_type: String(row.mime_type),
+        byte_length: Number(row.byte_length),
+        sha256: String(row.sha256),
+        content_base64: String(row.content_base64),
+        thumbnail_base64: row.thumbnail_base64 ? String(row.thumbnail_base64) : null,
+        thumbnail_mime_type: row.thumbnail_mime_type ? String(row.thumbnail_mime_type) : null,
+        created_by: String(row.created_by),
+        created_at: String(row.created_at),
+      };
+      this.threadAttachments.set(rec.attachment_id, rec);
+    }
     const ctxRows = this.db.prepare('SELECT payload FROM project_context_items ORDER BY updated_at ASC').all();
     for (const row of ctxRows) {
       try {
@@ -817,6 +959,11 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       delete data.agentCursorEvents;
       delete data.agentCursorEventNextSeq;
       delete data.agentCursorIdempotency;
+      delete data.threadReactions;
+      delete data.threadMentions;
+      delete data.threadSavedPins;
+      delete data.threadNotificationPrefs;
+      delete data.threadAttachments;
       this.db.prepare(
         'INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)',
       ).run('state', JSON.stringify(data), new Date().toISOString());
@@ -839,6 +986,14 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       this.db.prepare('DELETE FROM agent_cursor_tokens WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM agent_cursor_events WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM agent_cursor_idempotency WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_reactions WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_mentions WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_saved_pins WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_notification_prefs WHERE lobby_id = ?').run(lobbyId);
+      this.db.prepare('DELETE FROM thread_attachments WHERE lobby_id = ?').run(lobbyId);
+      if (this.ftsAvailable) {
+        try { this.db.prepare('DELETE FROM messages_fts WHERE lobby_id = ?').run(lobbyId); } catch { /* ignore */ }
+      }
       this.db.prepare('DELETE FROM kv_snapshots WHERE key = ?').run(`cursor_seq:${lobbyId}`);
       this.db.prepare('DELETE FROM projects WHERE lobby_id = ?').run(lobbyId);
       this.db.prepare('DELETE FROM project_members WHERE lobby_id = ?').run(lobbyId);
@@ -2352,6 +2507,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         this.agentCursorIdempotencyKey(input.lobbyId, input.agentId, input.targetId, input.operation, input.requestId),
         idemRec,
       );
+      this.indexMessageSearchAndMentions(input.lobbyId, scope, message);
       this.saveSync(true);
       this.db.exec('COMMIT');
       return { message: structuredClone(message), eventSeq: ev.event_seq, replayed: false };
@@ -2434,6 +2590,230 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     } catch {
       // keep regular message append resilient if cursor event insert hits transient state
     }
+    this.indexMessageSearchAndMentions(lobbyId, scope, normalized);
+  }
+
+  private indexMessageSearchAndMentions(lobbyId: string, scope: string, normalized: LobbyMessage): void {
+    if (this.closed) return;
+    if (this.ftsAvailable) {
+      try {
+        this.db.prepare('DELETE FROM messages_fts WHERE lobby_id = ? AND message_id = ?').run(lobbyId, normalized.message_id);
+        this.db
+          .prepare('INSERT INTO messages_fts(lobby_id, room_id, message_id, content) VALUES (?, ?, ?, ?)')
+          .run(lobbyId, scope, normalized.message_id, normalized.content);
+      } catch {
+        // fallback search stays available
+      }
+    }
+    const tokens = extractMentionTokens(normalized.content);
+    if (tokens.length > 0) {
+      const snippet = String(normalized.content ?? '').slice(0, 200);
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO thread_mentions(mention_id, lobby_id, thread_id, message_id, mentioned_principal, author_id, snippet, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const tok of tokens) {
+        const mentionId = `mnt_${createHash('sha256').update(`${lobbyId}|${normalized.message_id}|${tok}`).digest('hex').slice(0, 20)}`;
+        const rec: ThreadMentionRecord = {
+          mention_id: mentionId,
+          lobby_id: lobbyId,
+          thread_id: scope,
+          message_id: normalized.message_id,
+          mentioned_principal: tok,
+          author_id: normalized.from_agent_id,
+          snippet,
+          created_at: normalized.created_at,
+        };
+        try {
+          stmt.run(
+            rec.mention_id,
+            rec.lobby_id,
+            rec.thread_id,
+            rec.message_id,
+            rec.mentioned_principal,
+            rec.author_id,
+            rec.snippet,
+            rec.created_at,
+          );
+          this.threadMentions.set(rec.mention_id, rec);
+        } catch {
+          // ignore duplicate mention error
+        }
+      }
+    }
+  }
+
+  protected override recordExtractedMentionsInMemory(_lobbyId: string, _normalized: LobbyMessage): ThreadMentionRecord[] {
+    return [];
+  }
+
+  override async toggleMessageReaction(input: {
+    lobbyId: string;
+    threadId: string;
+    messageId: string;
+    emoji: string;
+    actorId: string;
+    action: 'add' | 'remove';
+    createdAt?: string;
+  }): Promise<ThreadReactionRecord[]> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const key = this.threadReactionKey(input.lobbyId, input.messageId, input.emoji, input.actorId);
+    if (input.action === 'remove') {
+      this.db
+        .prepare('DELETE FROM thread_reactions WHERE lobby_id = ? AND message_id = ? AND emoji = ? AND actor_id = ?')
+        .run(input.lobbyId, input.messageId, input.emoji, input.actorId);
+      this.threadReactions.delete(key);
+    } else {
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const rec: ThreadReactionRecord = {
+        lobby_id: input.lobbyId,
+        thread_id: input.threadId,
+        message_id: input.messageId,
+        emoji: input.emoji,
+        actor_id: input.actorId,
+        created_at: createdAt,
+      };
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO thread_reactions(lobby_id, thread_id, message_id, emoji, actor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(rec.lobby_id, rec.thread_id, rec.message_id, rec.emoji, rec.actor_id, rec.created_at);
+      this.threadReactions.set(key, rec);
+    }
+    return this.listThreadReactions(input.lobbyId, input.threadId);
+  }
+
+  override async setThreadSaved(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    saved: boolean,
+    nowIso = new Date().toISOString(),
+  ): Promise<boolean> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const key = this.threadActorKey(lobbyId, threadId, actorId);
+    if (saved) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO thread_saved_pins(lobby_id, thread_id, actor_id, saved_at) VALUES (?, ?, ?, ?)')
+        .run(lobbyId, threadId, actorId, nowIso);
+      this.threadSavedPins.set(key, { lobby_id: lobbyId, thread_id: threadId, actor_id: actorId, saved_at: nowIso });
+    } else {
+      this.db
+        .prepare('DELETE FROM thread_saved_pins WHERE lobby_id = ? AND thread_id = ? AND actor_id = ?')
+        .run(lobbyId, threadId, actorId);
+      this.threadSavedPins.delete(key);
+    }
+    return saved;
+  }
+
+  override async setThreadNotificationPref(
+    lobbyId: string,
+    threadId: string,
+    actorId: string,
+    mode: ThreadNotificationMode,
+    nowIso = new Date().toISOString(),
+  ): Promise<ThreadNotificationPrefRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const rec: ThreadNotificationPrefRecord = {
+      lobby_id: lobbyId,
+      thread_id: threadId,
+      actor_id: actorId,
+      mode,
+      updated_at: nowIso,
+    };
+    this.db
+      .prepare('INSERT OR REPLACE INTO thread_notification_prefs(lobby_id, thread_id, actor_id, mode, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(rec.lobby_id, rec.thread_id, rec.actor_id, rec.mode, rec.updated_at);
+    this.threadNotificationPrefs.set(this.threadActorKey(lobbyId, threadId, actorId), rec);
+    return structuredClone(rec);
+  }
+
+  override async searchLobbyMessages(lobbyId: string, query: string, limit = 100): Promise<LobbyMessage[]> {
+    if (this.closed) return [];
+    const cleaned = String(query ?? '').trim();
+    if (!cleaned) return [];
+    const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+    if (this.ftsAvailable) {
+      const ftsTokens = cleaned
+        .split(/\s+/)
+        .map((t) => t.replace(/"/g, '').trim())
+        .filter(Boolean);
+      if (ftsTokens.length > 0) {
+        const matchExpr = ftsTokens.map((t) => `"${t}"`).join(' AND ');
+        try {
+          const rows = this.db
+            .prepare(
+              `SELECT m.payload AS payload
+               FROM messages_fts f
+               JOIN messages m ON m.lobby_id = f.lobby_id AND m.message_id = f.message_id
+               WHERE f.lobby_id = ? AND messages_fts MATCH ? AND m.room_id NOT LIKE ?
+               ORDER BY m.seq DESC
+               LIMIT ?`,
+            )
+            .all(lobbyId, matchExpr, `${CONFLICT_ROOM_PREFIX}%`, bounded);
+          if (rows.length > 0) {
+            return rows.map((r) => JSON.parse(String(r.payload)) as LobbyMessage);
+          }
+        } catch {
+          // fall through to case-insensitive substring fallback
+        }
+      }
+    }
+    return super.searchLobbyMessages(lobbyId, cleaned, bounded);
+  }
+
+  override async upsertThreadAttachment(attachment: ThreadAttachmentRecord): Promise<ThreadAttachmentRecord> {
+    if (this.closed) throw new Error('Lobby store closed');
+    const clone = structuredClone(attachment);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO thread_attachments(
+          attachment_id, lobby_id, thread_id, message_id, file_name, mime_type, byte_length, sha256,
+          content_base64, thumbnail_base64, thumbnail_mime_type, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        clone.attachment_id,
+        clone.lobby_id,
+        clone.thread_id,
+        clone.message_id,
+        clone.file_name,
+        clone.mime_type,
+        clone.byte_length,
+        clone.sha256,
+        clone.content_base64,
+        clone.thumbnail_base64,
+        clone.thumbnail_mime_type,
+        clone.created_by,
+        clone.created_at,
+      );
+    this.threadAttachments.set(clone.attachment_id, clone);
+    return structuredClone(clone);
+  }
+
+  override rebuildMessageSearchIndex(): number {
+    if (this.closed) return 0;
+    const rows = this.db
+      .prepare('SELECT message_id, lobby_id, room_id, content FROM messages WHERE room_id NOT LIKE ?')
+      .all(`${CONFLICT_ROOM_PREFIX}%`);
+    if (this.ftsAvailable) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec('DELETE FROM messages_fts');
+        const ins = this.db.prepare(
+          'INSERT INTO messages_fts(lobby_id, room_id, message_id, content) VALUES (?, ?, ?, ?)',
+        );
+        for (const r of rows) {
+          ins.run(String(r.lobby_id), String(r.room_id), String(r.message_id), String(r.content ?? ''));
+        }
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
+      }
+    }
+    return rows.length;
   }
 
   override async getThreadMessageStats(lobbyId: string): Promise<Map<string, ThreadMessageStats>> {
