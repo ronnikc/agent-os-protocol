@@ -73,6 +73,23 @@ async function main() {
     );
   }
 
+  // The Panel imports compiled workspace packages, so a fresh clone must build before launching it.
+  for (const [name, text] of [['prompt.txt', promptTxt], ['README.md', readme]] as const) {
+    const build = text.indexOf('npm run build-sdk');
+    assert.ok(
+      build >= 0 && build < text.indexOf('npm run agent-os-panel'),
+      `${name} must run build-sdk before agent-os-panel`,
+    );
+  }
+  const agentsList = JSON.parse(readFileSync(join(root, 'agent-os/sub-agents/agents-list.json'), 'utf8')) as {
+    agents: unknown[];
+  };
+  const agentCount = agentsList.agents.length;
+  assert.ok(
+    promptTxt.includes(`${agentCount} agents x`) && promptTxt.includes(`${agentCount}x${agentCount} Roster`),
+    `prompt.txt roster counts must match the ${agentCount} bundled agents`,
+  );
+
   // 3. Key env vars documented in prompt.txt exist in .env.example
   for (const envVar of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']) {
     assert.ok(promptTxt.includes(envVar), `prompt.txt missing ${envVar}`);

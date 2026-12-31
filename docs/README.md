@@ -60,13 +60,18 @@ and extend it. Start at the top and follow the links.
 | **Installed Desktop Experience & `6.x` Legacy Retirement (`v6.3.0`, Phase 40)** | [Phase 40 master plan](phase-40/README.md) · [Architecture](phase-40/architecture.md) · [Capability Migration Map](phase-40/capability-migration-map.md) · [Legacy Deletion Register](phase-40/legacy-deletion-register.md) · [Installed Acceptance Matrix (`D01`–`D14`)](phase-40/installed-acceptance-matrix.md) | `bash agent-os/scripts/lint-sprint-spec.sh docs/phase-40/sprint-40.0.*.md` *(planning suite)* |
 | **Public Website, Hosted Lobby Continuity, Root `DESIGN.md` & Final `6.x` Retirement (`v6.4.0`, Phase 41)** | [Phase 41 master plan](phase-41/README.md) · [Root Design System](../DESIGN.md) · [Route & Content Ledger](phase-41/route-ledger.md) · [Testing Matrix (`W64-01`–`W64-20`)](phase-41/testing-matrix.md) · [Retirement Ledger](phase-41/retirement-ledger.md) | `bash agent-os/scripts/lint-sprint-spec.sh docs/phase-41/sprint-41.0.*.md` *(planning suite)* |
 | **Functional Parity, Cross-Product Journeys & Final Review (`v6.5.0`, Phase 42)** | [Phase 42 master plan](phase-42/README.md) · [Execution Order](phase-42/execution.md) · [Capability Register (`104` checks)](phase-42/capability-register.md) · [Acceptance & Testing (`30` added cases + `X01`–`X12`)](phase-42/acceptance-and-testing.md) · [Release Evidence Ledger](phase-42/release-evidence-ledger.md) | `bash agent-os/scripts/lint-sprint-spec.sh docs/phase-42/sprint-42.0.*.md` *(planning suite)* |
+| **Unified Threads & Hosted Workspace Parity (`v6.6.0`, Phase 43)** | [Phase 43 master plan](phase-43/README.md) · [Release Evidence Ledger](phase-43/release-evidence-ledger.md) | `npm run verify-phase43` |
+| **First-Class Projects & Public Proof Pack (`v7.0.0`, Phase 47)** | [Phase 47 master plan](phase-47/README.md) · [Signed Release Engineering](phase-47/signed-release-engineering.md) | `npm run verify-phase47` |
+| **Daily-Use Delivery (`v7.1.0` → `v8.0.0`, Phases 48–55)** | [Roadmap](roadmap-v7.1-to-v8.0.md) · Phases [48](phase-48/README.md) · [49](phase-49/README.md) · [50](phase-50/README.md) · [51](phase-51/README.md) · [52](phase-52/README.md) · [53](phase-53/README.md) · [54](phase-54/README.md) · [55](phase-55/README.md) | `npm run verify-phase48` … `npm run verify-phase55` |
+| **Live Agent Process Flow Canvas (`v8.1.0`, Phase 56, current release)** | [Phase 56 master plan](phase-56/README.md) · [Operator Setup](phase-56/operator-setup.md) · [Evidence Register](phase-56/evidence-register.csv) · [Roadmap to `v9.0.0`](roadmap-v8.1-to-v9.0.md) | `npm run verify-phase56` |
 | **UI Assist** | [`ui-assist/`](ui-assist/README.md) + [framework guides](ui-assist/frameworks.md) | `npm run verify-ui-assist` |
-| **Agent roster, skills & training** | [120-Agent Catalog](../agent-os/sub-agents/README.md) · [120-Skill Registry](../agent-os/sub-agents/skills/README.md) · [Game Studio Swarm Pack Spec (120×120)](game-studio-swarm-pack-spec.md) · [Hosted Create, Import, Train and review](agent-roster-workflows.md) · [Local training](training-agents.md) | `npm run verify-roster-auditor` · `npm run verify-smart-dispatch-100` · `npm run verify-game-studio-pack` · `npm run verify-hosted` · `npm run verify-memory` · `npm run verify-launch` |
+| **Agent roster, skills & training** | [142-Agent Catalog](../agent-os/sub-agents/README.md) · [142-Skill Registry](../agent-os/sub-agents/skills/README.md) · [Game Studio Swarm Pack Spec (120×120)](game-studio-swarm-pack-spec.md) · [Hosted Create, Import, Train and review](agent-roster-workflows.md) · [Local training](training-agents.md) | `npm run verify-roster-auditor` · `npm run verify-smart-dispatch-100` · `npm run verify-game-studio-pack` · `npm run verify-hosted` · `npm run verify-memory` · `npm run verify-launch` |
 
 ## Reference
 
 - **[Phase 2 release evidence](phase-2-release-evidence.md)** — clean-install rehearsal and conditions for publishing the flagship recording and benchmark results.
 
+- **[Release history](release-history.md)** — every release from `v1.0.0` on, by phase; see [`CHANGELOG.md`](../CHANGELOG.md) for details.
 - **[`../README.md`](../README.md)** — product overview, architecture diagram, core concepts.
 - **[`../agent-os/STATE.md`](../agent-os/STATE.md)** — current implementation state and known follow-ups.
 - **[`../agent-os/ARCHITECTURE.md`](../agent-os/ARCHITECTURE.md)** — the four-layer architecture.
@@ -79,6 +84,7 @@ A fresh clone should pass all the layer verifications plus the launch-readiness 
 
 ```bash
 npm install
+npm run build-sdk           # compile the workspace packages first
 npm run verify-all          # adapters + providers + lobby + identity + ui-assist + loop + launch
 ```
 
