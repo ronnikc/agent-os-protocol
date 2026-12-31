@@ -209,6 +209,8 @@
     "agent-os/scripts/verify-phase56.ts",
     "agent-os/scripts/verify-phase57-*.ts",
     "agent-os/scripts/verify-phase57.ts",
+    "agent-os/scripts/verify-phase58-*.ts",
+    "agent-os/scripts/verify-phase58.ts",
     "agent-os/scripts/verify-delivery-cli.ts",
     "agent-os/scripts/paired-node-worker.ts",
     "agent-os/scripts/verify-phase46-harness-migration.ts",

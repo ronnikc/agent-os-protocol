@@ -220,6 +220,7 @@
     "verify-phase57-collaboration-ui": "tsx agent-os/scripts/verify-phase57-collaboration-ui.ts",
     "verify-phase57-bucket-snapshot": "tsx agent-os/scripts/verify-phase57-bucket-snapshot.ts",
     "verify-phase57": "tsx agent-os/scripts/verify-phase57.ts",
+    "verify-phase58-actor-hibernation": "tsx agent-os/scripts/verify-phase58-actor-hibernation.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
