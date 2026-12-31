@@ -479,14 +479,14 @@ var require_runtime = __commonJS({
         let data = Buffer.alloc(0);
         for await (const chunk of process.stdin) {
           data = Buffer.concat([data, chunk]);
-          if (data.length < 4)
-            continue;
-          const size = data.readUInt32LE();
-          requireThat(size <= limit && data.length <= size + 4, "invalid_frame");
-          if (data.length === size + 4) {
+          while (data.length >= 4 && data.length >= data.readUInt32LE() + 4) {
+            const size = data.readUInt32LE();
+            requireThat(size <= limit, "invalid_frame");
+            const frame = data.subarray(4, size + 4);
+            data = data.subarray(size + 4);
             let response;
             try {
-              const { op, args, auth } = JSON.parse(data.subarray(4).toString("utf8"));
+              const { op, args, auth } = JSON.parse(frame.toString("utf8"));
               response = await call({ role: "wallet", op, args, auth });
             } catch {
               response = { error: "companion_unavailable" };
@@ -494,8 +494,8 @@ var require_runtime = __commonJS({
             const payload = Buffer.from(JSON.stringify(response)), prefix = Buffer.alloc(4);
             prefix.writeUInt32LE(payload.length);
             process.stdout.write(Buffer.concat([prefix, payload]));
-            return;
           }
+          requireThat(data.length < 4 || data.readUInt32LE() <= limit, "invalid_frame");
         }
       }
       async function main(mode, arg) {
@@ -548,6 +548,7 @@ var require_live_policy = __commonJS({
     });
     var alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     var reviewTime = 6e5;
+    var longestAutomatic = 31 * 864e5;
     function address(value) {
       requireThat(typeof value === "string" && /^[1-9A-HJ-NP-Za-km-z]{50}$/.test(value), "invalid_address");
       let n = 0n;
@@ -561,8 +562,15 @@ var require_live_policy = __commonJS({
       return hex.slice(2, 66);
     }
     var sameAccount = (a, b) => address(a).slice(0, 58) === address(b).slice(0, 58);
-    function checkRules(rules, now) {
+    function checkRules(input, now) {
+      requireThat(input && typeof input === "object", "invalid_policy");
+      const { automatic = false, ...rules } = input;
       fields(rules, ["assets", "recipients", "expires"]);
+      requireThat(typeof automatic === "boolean", "invalid_policy");
+      requireThat(
+        !automatic || rules.recipients !== null && rules.expires > now && rules.expires <= now + longestAutomatic,
+        "invalid_automatic"
+      );
       requireThat(Number.isSafeInteger(rules.expires) && (rules.expires === 0 || rules.expires > now), "invalid_policy");
       requireThat(
         rules.recipients === null || Array.isArray(rules.recipients) && rules.recipients.length > 0 && rules.recipients.length <= 32,
@@ -585,7 +593,7 @@ var require_live_policy = __commonJS({
           "invalid_caps"
         );
       }
-      return structuredClone(rules);
+      return structuredClone(input);
     }
     var empty = () => ({ version: 1, epoch: 0, last: 0, grant: null, orders: {}, accounts: {} });
     function stop(state) {
@@ -608,7 +616,13 @@ var require_live_policy = __commonJS({
       return b;
     }
     function configure(state, input, now) {
-      fields(input, ["name", "payer", "network", "client", "rules"]);
+      const { agentId, ...required } = input;
+      fields(required, ["name", "payer", "network", "client", "rules"]);
+      if (agentId !== void 0) {
+        fields(agentId, ["token", "contract", "owner"]);
+        requireThat(/^\d{1,20}$/.test(agentId.token) && /^<\d{1,10},0>$/.test(agentId.contract), "invalid_agent_id");
+        address(agentId.owner);
+      }
       requireThat(typeof input.name === "string" && input.name.trim() && input.name.length <= 40, "invalid_name");
       requireThat(typeof input.network === "string" && Object.hasOwn(networks, input.network), "unsupported_network");
       address(input.payer);
@@ -623,7 +637,7 @@ var require_live_policy = __commonJS({
       stop(state);
       state.grant = { ...input, rules, paused: false };
     }
-    function assess(state, o, now) {
+    function assess(state, o, now, fee = 0n) {
       const { grant } = state;
       requireThat(grant && !grant.paused && o.epoch === state.epoch && isOwn(state, o), "inactive");
       requireThat(now < o.expires && (!grant.rules.expires || now < grant.rules.expires), "expired");
@@ -637,6 +651,16 @@ var require_live_policy = __commonJS({
       const value = units(o.amount);
       requireThat(
         value <= units(caps.per) && value + units(b.today) <= units(caps.daily) && value + units(b.spent) <= units(caps.total) && b.count < caps.count,
+        "over_limit"
+      );
+      const ccd = Object.hasOwn(grant.rules.assets, "CCD") && grant.rules.assets.CCD;
+      requireThat(ccd || !fee || !grant.rules.automatic, "over_limit");
+      if (!ccd || !fee)
+        return;
+      const total = fee + (o.asset === "CCD" ? value : 0n);
+      const used = book(state, "CCD", now);
+      requireThat(
+        total + units(used.today) <= units(ccd.daily) && total + units(used.spent) <= units(ccd.total),
         "over_limit"
       );
     }
@@ -678,21 +702,27 @@ var require_live_policy = __commonJS({
       state.orders[o.id] = o;
       return o;
     }
-    function claim(state, o, now) {
+    function move(state, asset, value, date, now) {
+      const b = book(state, asset, now);
+      b.spent = String(units(b.spent) + value);
+      if (b.date === date)
+        b.today = String(units(b.today) + value);
+      return b;
+    }
+    function claim(state, o, fee, now) {
       requireThat(o.status === "pending", "already_handled");
-      assess(state, o, now);
-      const b = book(state, o.asset, now);
-      b.today = String(units(b.today) + units(o.amount));
-      b.spent = String(units(b.spent) + units(o.amount));
+      assess(state, o, now, units(fee));
+      const b = move(state, o.asset, units(o.amount), day(now), now);
+      move(state, "CCD", units(fee), day(now), now);
       b.count += 1;
+      o.fee = fee;
       o.day = b.date;
       o.status = "approved";
     }
     function refund(state, o, now, reason) {
-      const b = book(state, o.asset, now);
-      b.spent = String(units(b.spent) - units(o.amount));
-      if (b.date === o.day)
-        b.today = String(units(b.today) - units(o.amount));
+      move(state, o.asset, -units(o.amount), o.day, now);
+      if (reason !== "rejected")
+        move(state, "CCD", -units(o.fee ?? "0"), o.day, now);
       o.status = "failed";
       o.reason = reason;
     }
@@ -710,6 +740,8 @@ var require_live_service = __commonJS({
     var hash = (value) => createHash("sha256").update(value).digest();
     var holds = (auth, stored) => typeof auth === "string" && Boolean(stored) && timingSafeEqual(hash(auth), Buffer.from(stored, "hex"));
     var unresolved = ["pending", "approved", "submitted"];
+    var refusals = ["over_limit", "insufficient_funds", "unknown_recipient"];
+    var watchTime = 6e3;
     var forAgent = (o) => ({
       id: o.id,
       order: o.order,
@@ -720,6 +752,7 @@ var require_live_service = __commonJS({
       amount: o.amount,
       decimals: o.decimals,
       payTo: o.payTo,
+      ...o.fee ? { networkFee: o.fee } : {},
       ...o.hash ? { transaction: o.hash } : {},
       ...o.block ? { block: o.block } : {},
       ...o.reason ? { reason: o.reason } : {}
@@ -727,6 +760,7 @@ var require_live_service = __commonJS({
     function service({ load, save, client, now = Date.now }) {
       const state = load() || policy.empty();
       let locked = false;
+      let watched = 0;
       function commit() {
         state.last = Math.max(now(), state.last);
         try {
@@ -738,8 +772,8 @@ var require_live_service = __commonJS({
       }
       commit();
       function snapshot() {
-        const own2 = Object.values(state.orders).filter((o) => policy.isOwn(state, o)).reverse();
-        const open = own2.filter((o) => unresolved.includes(o.status));
+        const mine = own().reverse();
+        const open = mine.filter((o) => unresolved.includes(o.status));
         return {
           client,
           epoch: state.epoch,
@@ -747,16 +781,26 @@ var require_live_service = __commonJS({
           books: state.grant ? Object.fromEntries(
             Object.keys(state.grant.rules.assets).map((a) => [a, policy.book(state, a, now())])
           ) : {},
-          orders: [...open, ...own2.filter((o) => !unresolved.includes(o.status)).slice(0, 32)]
+          orders: [...open, ...mine.filter((o) => !unresolved.includes(o.status)).slice(0, 32)]
         };
+      }
+      const own = () => Object.values(state.orders).filter((o) => policy.isOwn(state, o));
+      function approval(time) {
+        if (!state.grant.rules.automatic)
+          return "The owner approves every payment in the wallet.";
+        if (!state.grant.paused && time - watched < watchTime)
+          return "Automatic. The wallet pays requests within these limits without asking the owner.";
+        return "Automatic payments are off now. Requests wait until the owner opens the wallet and approves them or turns automatic payments on.";
       }
       function budget() {
         const { grant } = state;
         return {
           network: policy.networks[grant.network],
           payer: grant.payer,
+          ...grant.agentId ? { agentId: grant.agentId } : {},
           paused: Boolean(grant.paused),
-          approval: "The owner approves every payment in the wallet.",
+          approval: approval(now()),
+          fees: "Network fees are paid in CCD and count towards the daily and total CCD limits.",
           recipients: grant.rules.recipients,
           expires: grant.rules.expires || null,
           assets: Object.entries(grant.rules.assets).map(([asset, caps]) => {
@@ -773,7 +817,7 @@ var require_live_service = __commonJS({
           })
         };
       }
-      function own(args) {
+      function find(args) {
         const o = typeof args.id === "string" && Object.hasOwn(state.orders, args.id) && state.orders[args.id];
         requireThat(o && policy.isOwn(state, o), "not_found");
         return o;
@@ -806,7 +850,7 @@ var require_live_service = __commonJS({
           return forAgent(o2);
         }
         fields(args, ["id"]);
-        const o = own(args);
+        const o = find(args);
         if (op === "cancel_proposal") {
           requireThat(o.status === "pending" || o.status === "cancelled", "already_handled");
           o.status = "cancelled";
@@ -828,7 +872,7 @@ var require_live_service = __commonJS({
         }
         if (op === "settle") {
           fields(args, ["id", "outcome", "block"]);
-          const o = own(args);
+          const o = find(args);
           requireThat(o.status === "submitted", "already_handled");
           if (args.outcome === "finalized") {
             requireThat(/^[a-f0-9]{64}$/.test(args.block), "invalid_block");
@@ -842,7 +886,7 @@ var require_live_service = __commonJS({
         }
         if (op === "release") {
           fields(args, ["id"]);
-          const o = own(args);
+          const o = find(args);
           requireThat(o.status === "approved", "already_handled");
           policy.refund(state, o, time, "not_signed");
           return;
@@ -856,12 +900,12 @@ var require_live_service = __commonJS({
             policy.configure(state, input.profile, time);
             break;
           case "claim":
-            fields(input, ["id"]);
-            policy.claim(state, own(input), time);
+            fields(input, ["id", "fee"]);
+            policy.claim(state, find(input), input.fee, time);
             break;
           case "signed": {
             fields(input, ["id", "hash", "expiry"]);
-            const o = own(input);
+            const o = find(input);
             requireThat(o.status === "approved" && !state.grant.paused, "already_handled");
             requireThat(
               /^[a-f0-9]{64}$/.test(input.hash) && Number.isSafeInteger(input.expiry) && input.expiry > time,
@@ -871,10 +915,14 @@ var require_live_service = __commonJS({
             break;
           }
           case "decline": {
-            fields(input, ["id"]);
-            const o = own(input);
+            const { reason, ...rest } = input;
+            fields(rest, ["id"]);
+            requireThat(reason === void 0 || refusals.includes(reason), "invalid_reason");
+            const o = find(rest);
             requireThat(o.status === "pending", "already_handled");
             o.status = "declined";
+            if (reason)
+              o.reason = reason;
             break;
           }
           case "revoke":
@@ -907,6 +955,15 @@ var require_live_service = __commonJS({
           return { auth: key, ...snapshot() };
         }
         requireThat(holds(auth, state.authority), "unpaired");
+        if (op === "watch") {
+          fields(args, []);
+          watched = time;
+          return {
+            epoch: state.epoch,
+            paused: !state.grant || Boolean(state.grant.paused),
+            open: Boolean(state.grant) && own().some((o) => unresolved.includes(o.status))
+          };
+        }
         const before = structuredClone(state);
         try {
           wallet(op, args, time);
@@ -958,12 +1015,12 @@ var require_live = __commonJS({
     var tools = [
       {
         name: "get_budget",
-        description: "Read the network, the assets with their decimals and the remaining limits. Call this before proposing a payment.",
+        description: "Read the network, your Agent ID, the assets with their decimals and the remaining limits. Call this before proposing a payment.",
         inputSchema: { type: "object", additionalProperties: false, properties: {} }
       },
       {
         name: "propose_payment",
-        description: 'Ask the wallet owner to approve a REAL payment. Nothing is sent until the owner approves it in the wallet. Amount in atomic units, so 1 CCD is "1000000". Reuse the same order ID when retrying the same purchase.',
+        description: 'Ask the wallet for a REAL payment. The owner approves it in the wallet. If the owner turned on automatic payments, the wallet pays within the limits without asking, so propose only what the owner wants to buy. Amount in atomic units, so 1 CCD is "1000000". Reuse the same order ID when retrying the same purchase.',
         inputSchema: {
           type: "object",
           additionalProperties: false,
@@ -981,13 +1038,13 @@ var require_live = __commonJS({
         "payment_status",
         'Read an order. Only "finalized" means paid. "submitted" is not final. Never pay again while an order is pending, approved or submitted.'
       ),
-      byId("cancel_proposal", "Withdraw a proposal that the owner has not approved yet.")
+      byId("cancel_proposal", "Withdraw a proposal that has not been approved or paid yet.")
     ];
     var hints = {
       not_paired: "Ask the owner to open the Concordium wallet in the browser, select the robot icon and approve the connection. Then try again.",
       inactive: "The owner paused the agent. It can be resumed in the wallet.",
       expired: "Access or this request has expired. The owner can renew access in the wallet with Edit limits.",
-      over_limit: "This is above a limit set by the owner. Do not split the payment. The owner can edit the limits.",
+      over_limit: "This is above a limit set by the owner. Network fees count too. Do not split the payment. The owner can edit the limits.",
       recipient_blocked: "The owner has not allowed this recipient.",
       review_pending: "Another payment is still waiting for the owner. Resolve that one first."
     };
@@ -1138,9 +1195,9 @@ args = ${JSON.stringify(args)}
         pipeName: server,
         name,
         description: "Concordium agent wallet companion",
-        server: { name: server, version: "0.2.0" },
-        instructions: "Real payments. The owner approves each one in the Concordium wallet. Never ask for a seed phrase, passcode or private key.",
-        banner: "LIVE payments. Every payment needs your approval in the wallet.",
+        server: { name: server, version: "0.3.0" },
+        instructions: "Real payments. The owner approves each one in the Concordium wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.",
+        banner: "LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.",
         host: launcher,
         tools,
         service,

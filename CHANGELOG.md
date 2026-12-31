@@ -10,7 +10,7 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 ## [Unreleased]
 
 ### Added
-- **Concordium Agent Wallet page (`/concordium-agent-wallet/`).** Test build download, Chrome install guide, one-click agent instructions for local MCP setup, picture gallery, video and the 25 combined wallet pull requests.
+- **Concordium Agent Wallet page (`/concordium-agent-wallet/`).** Test build download, Chrome install guide, one-click agent instructions for local MCP setup, picture gallery, video and the 25 combined wallet pull requests. The wallet can pay automatically within limits the owner confirms with a passcode. It also creates Concordium Agent IDs, with the Agent Card hosted on the lobby.
 - **Agent Wallet x402 test service.** `GET /concordium-agent-wallet/x402` quotes about 1.40 CCD and returns a receipt for a finalized Concordium payment. The page guides a Mainnet test and lists the payments live from the chain. The service holds no key and stores no data.
 
 ## [8.1.0] — 2026-12-31
