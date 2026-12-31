@@ -224,6 +224,8 @@
     "agent-os/scripts/verify-phase48-worktree-execution.ts",
     "agent-os/scripts/verify-phase48-review-and-publish.ts",
     "agent-os/scripts/verify-phase48-decision-surface.ts",
+    "apps/agent-wallet-relay/*.ts",
+    "agent-os/scripts/verify-agent-wallet-relay.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
