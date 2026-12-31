@@ -58,6 +58,7 @@
     "verify-ui-assist": "tsx agent-os/scripts/verify-ui-assist.ts",
     "verify-loop": "tsx agent-os/scripts/verify-loop.ts",
     "verify-ui": "tsx agent-os/scripts/verify-ui.ts",
+    "verify-agent-wallet-x402": "tsx agent-os/scripts/verify-agent-wallet-x402.ts",
     "verify-launch": "tsx agent-os/scripts/verify-launch.ts",
     "verify-memory": "tsx agent-os/scripts/verify-memory.ts",
     "verify-hosted": "tsx agent-os/scripts/verify-hosted.ts",

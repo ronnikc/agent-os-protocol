@@ -63,6 +63,12 @@ main section[id] { scroll-margin-top: 90px; }
 .caw-viewer:not(.is-wide) .caw-viewer-stage img { max-height: calc(100dvh - 250px); width: auto; }
 .caw-viewer-nav { margin-top: 12px; }
 .caw-copy:disabled { opacity: 0.45; cursor: default; }
+.caw-connect { display: grid; gap: 18px; margin: 18px 0; padding: 28px; }
+.caw-connect .p41-cta-row { margin: 0; }
+.caw-main-copy { min-width: 220px; border: 0; cursor: pointer; font: inherit; font-weight: 700; }
+.caw-main-copy:focus-visible { outline: 3px solid var(--focus-ring, #83d4ff); outline-offset: 4px; }
+.caw-wrap { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+.caw-details .caw-list { margin: 0 0 14px; }
 @media (max-width: 762px) {
   .caw-hero { grid-template-columns: minmax(0, 1fr); }
   .caw-video { max-width: 320px; margin: 0 auto; }
@@ -77,3 +83,8 @@ main section[id] { scroll-margin-top: 90px; }
   .caw-steps > li { padding-left: 0; padding-top: 44px; }
   .caw-steps > li::before { top: 0; }
 }
+
+.caw-payee { display: flex; flex-flow: row wrap; justify-content: flex-start; align-items: center; gap: 8px 16px; margin: 16px 0; }
+.caw-payee > span { flex: 1 1 100%; }
+.caw-payee code { flex: 1 1 16rem; overflow-wrap: anywhere; font-size: 1rem; }
+.caw-tester-count { font-size: 1.25rem; font-weight: 600; }

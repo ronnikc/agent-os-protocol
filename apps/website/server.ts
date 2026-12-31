@@ -7,6 +7,7 @@ import { createReadStream, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { createAgentWalletX402 } from './agent-wallet-x402.ts';
 
 const PORT = Number(process.env.AGENT_OS_WEBSITE_PORT) || 4802;
 const LOBBY_UPSTREAM_ORIGIN = String(process.env.AGENT_OS_LOBBY_ORIGIN || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
@@ -99,7 +100,10 @@ function getCachedWebsiteFile(filePath: string, ext: string): CachedWebsiteFile 
   return entry;
 }
 
+const agentWalletX402 = createAgentWalletX402();
+
 const server = createServer((req, res) => {
+  if (agentWalletX402(req, res)) return;
   let urlPath = req.url?.split('?')[0] || '/';
   if (urlPath === '/mainnet-proof' || urlPath === '/mainnet-proof.html') {
     res.writeHead(301, { location: '/mainnet-proof/', 'x-content-type-options': 'nosniff' }).end();
