@@ -315,6 +315,11 @@ async function main(): Promise<void> {
     assert.equal(timeline.capacitySharingOnly, true);
     assert.equal(timeline.replayKind, 'offline_synthetic_replay');
     assert.equal(timeline.networkRequired, false);
+    assert.equal(timeline.frames[4]!.canaryScansPassed, 50, 'Failed cleanup cannot be counted as a pass');
+    assert.equal(timeline.frames.at(-1)!.canaryScansPassed, 130);
+    const invalid = structuredClone(timeline);
+    invalid.frames[10]!.migrations.at(-1)!.fencedOldLeaseEpoch = 0;
+    assert.throws(() => verifyFleetReplayInvariants(invalid), /source lease/);
   });
 
   // 2. Static strict-CSP audit
@@ -570,6 +575,14 @@ async function main(): Promise<void> {
       await cdp!.waitForSelector('[data-testid="fhr-slot-grid"]');
 
       const initialReqCount = cdp!.networkRequests.length;
+      for (const frame of buildFleetHandoffReplayTimeline().frames) {
+        const scans = await cdp!.eval<number>(`(() => {
+          if (${frame.stepIndex} > 0) document.querySelector('[data-testid="fhr-next-btn"]').click();
+          return Number(document.querySelector('[data-testid="fhr-kpi-canaries"]').textContent);
+        })()`);
+        assert.equal(scans, frame.canaryScansPassed, `Cleanup counter mismatch at step ${frame.stepIndex}`);
+      }
+      await cdp!.eval(`document.querySelector('[data-testid="fhr-step-0"]').click()`);
       const initialActive = await cdp!.eval<string>(`document.querySelector('[data-testid="fhr-kpi-active"]').textContent`);
       assert.equal(initialActive.trim(), '20 / 20');
 

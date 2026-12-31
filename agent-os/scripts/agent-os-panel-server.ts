@@ -428,11 +428,15 @@ const desktopProjectForgeController = new ProjectForgeController({
 });
 const swarmBlackboardStore = new SwarmBlackboardStore(join(USER_DATA_DIR, 'workbench', 'swarm-blackboard.json'));
 const desktopAgentSreController = new DesktopAgentSreController(join(USER_DATA_DIR, 'agent-sre'));
-const desktopPhase58HibernationRuntime = new DesktopPhase58HibernationRuntime({
-  userDataDir: USER_DATA_DIR,
-  repoRoot: REPO_ROOT,
-  activeWorkspaceDir,
-});
+const phase58Runtimes = new Map<string, DesktopPhase58HibernationRuntime>();
+function phase58ForWorkspace(): DesktopPhase58HibernationRuntime {
+  let runtime = phase58Runtimes.get(activeWorkspaceDir);
+  if (!runtime) {
+    runtime = new DesktopPhase58HibernationRuntime({ userDataDir: USER_DATA_DIR, repoRoot: REPO_ROOT, activeWorkspaceDir });
+    phase58Runtimes.set(activeWorkspaceDir, runtime);
+  }
+  return runtime;
+}
 /**
  * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
  * key file can be rotated without restarting. Empty => publication fails closed.
@@ -4172,7 +4176,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // Phase 58 / Sprint 58.0.2 (`V9-15`) — Desktop Elastic Actor Hibernation & Worker-Slot Multiplexer
   if (
-    await handleDesktopPhase58HibernationRoutes(wave2RouteCtx, desktopPhase58HibernationRuntime, {
+    wave2RouteCtx.path.startsWith('/api/workbench/phase58/') &&
+    await handleDesktopPhase58HibernationRoutes(wave2RouteCtx, phase58ForWorkspace(), {
       userDataDir: USER_DATA_DIR,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,

@@ -575,6 +575,12 @@ async function main(): Promise<void> {
       });
       assert.equal(g1.bundle.checkpointGeneration, 1);
 
+      const separated = new ActorHibernationStore({ storeDir: join(tmpRoot, 'scoped') });
+      separated.markBundleConsumed('one::two', 'three', 'four', 'consumed', 2);
+      assert.equal(separated.getHighestGeneration('one', 'two::three', 'four'), 0, 'Scope components must stay distinct');
+      assertThrowsCode(() => separated.markBundleConsumed('one::two', 'three', 'four', 'other', 2),
+        'HIBERNATION_REPLAY_DETECTED', 409);
+
       // Generation 2 crashes mid-write -> generation 1 MUST remain latest & intact!
       writeFileSync(join(ws, 'state.txt'), 'generation-2-partial\n', 'utf8');
       assert.throws(() =>

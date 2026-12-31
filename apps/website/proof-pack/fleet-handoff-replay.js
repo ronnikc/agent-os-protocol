@@ -100,14 +100,14 @@
       actor.pendingGate = gate;
     }
 
-    function complete(actorNum) {
+    function complete(actorNum, cleanupPassed = true) {
       const actor = actors[actorNum - 1];
       const slot = slots.find((s) => s.actorId === actor.actorId);
       if (slot) {
         slot.state = 'idle';
         slot.actorId = null;
         counters.fenced += 1;
-        counters.canaries += 1;
+        if (cleanupPassed) counters.canaries += 1;
       }
       actor.state = 'completed';
       actor.slotId = null;
@@ -200,7 +200,7 @@
     );
 
     // Frame 4: Quarantine worker-09
-    complete(49);
+    complete(49, false);
     const slot9 = slots[8];
     slot9.state = 'quarantined';
     slot9.actorId = null;

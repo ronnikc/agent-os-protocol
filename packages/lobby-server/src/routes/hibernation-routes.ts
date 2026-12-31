@@ -19,18 +19,19 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, normalize, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ActorHibernationError,
+  hibernationRuntimeStorage,
   WorkerSlotMultiplexer,
   WorkerSlotMultiplexerError,
   type CoordinatorNodeTransport,
   type HibernationPendingGate,
   type HibernationUnresolvedExternalAttempt,
   type LobbySession,
+  type PairedExecutionNodeRegistry,
 } from '@agent-os-protocol/protocol-core';
 import type { LobbyStore } from '../store.js';
 import { resolveLiveLobbyActor } from './project-scope.js';
@@ -47,6 +48,7 @@ export interface HostedHibernationRouteContext {
   isLobbyManager: (store: LobbyStore, lobbyId: string, identity: string) => Promise<boolean>;
   readBody: (req: IncomingMessage, maxBytes?: number) => Promise<Record<string, any>>;
   json: (data: unknown, status?: number) => void;
+  pairedRegistry?: (lobbyId: string) => PairedExecutionNodeRegistry | undefined;
   multiplexersByLobby: Map<string, WorkerSlotMultiplexer>;
   nowMs?: () => number;
 }
@@ -59,36 +61,26 @@ const VALID_TRANSPORTS = new Set<CoordinatorNodeTransport>([
   'hosted_relay',
 ]);
 
-function isSafeRelativeSlotPath(relPath: string): boolean {
-  if (!relPath || relPath.length > 260) return false;
-  if (relPath.startsWith('/') || relPath.startsWith('\\') || /^[a-zA-Z]:/.test(relPath)) return false;
-  if (relPath.includes('\0') || relPath.includes('\\')) return false;
-  for (const part of relPath.split('/')) {
-    if (!part || part === '.' || part === '..' || part.toLowerCase() === '.git') return false;
-  }
-  return true;
-}
-
 function getOrCreateLobbyMultiplexer(
   map: Map<string, WorkerSlotMultiplexer>,
   lobbyId: string,
+  pairedRegistry: HostedHibernationRouteContext['pairedRegistry'],
   nowMs?: () => number,
 ): WorkerSlotMultiplexer {
   let mux = map.get(lobbyId);
   if (mux) return mux;
 
-  const lobbyHash = createHash('sha256').update(`${lobbyId}:${process.pid}`).digest('hex').slice(0, 16);
-  const root = process.env.AGENT_OS_PHASE58_STATE_DIR?.trim()
-    ? resolve(process.env.AGENT_OS_PHASE58_STATE_DIR.trim(), `lobby-${lobbyHash}`)
-    : join(tmpdir(), 'agent-os-lobby-phase58', `lobby-${lobbyHash}`);
+  const lobbyHash = createHash('sha256').update(lobbyId).digest('hex').slice(0, 24);
+  const storage = hibernationRuntimeStorage(`lobby-${lobbyHash}`, join(tmpdir(), 'agent-os-lobby-phase58'), [process.cwd()]);
 
   const maxActiveSlots = Math.min(
     16,
     Math.max(1, Number.parseInt(process.env.AGENT_OS_PHASE58_MAX_SLOTS ?? '4', 10) || 4),
   );
   mux = new WorkerSlotMultiplexer({
-    hibernationStoreDir: join(root, 'bundles'),
-    slotRootDir: join(root, 'slots'),
+    pairedRegistry: () => pairedRegistry?.(lobbyId),
+    ...storage,
+    forbiddenCheckoutDirs: [process.cwd()],
     maxActiveSlots,
     nowMs,
   });
@@ -149,9 +141,8 @@ export async function handleHostedHibernationRoutes(
     return true;
   }
 
-  const mux = getOrCreateLobbyMultiplexer(ctx.multiplexersByLobby, lobbyId, ctx.nowMs);
-
   try {
+    const mux = getOrCreateLobbyMultiplexer(ctx.multiplexersByLobby, lobbyId, ctx.pairedRegistry, ctx.nowMs);
     // GET .../hibernation/status
     if (subPath === '/status' && method === 'GET') {
       const snap = mux.getPublicSnapshot();
@@ -310,26 +301,8 @@ export async function handleHostedHibernationRoutes(
     const suspendMatch = subPath.match(/^\/actors\/([^/]+)\/suspend$/);
     if (suspendMatch) {
       const actorId = decodeURIComponent(suspendMatch[1]!);
-      const active = mux.getActiveLease(actorId);
-      if (active && Array.isArray(body.writeArtifacts)) {
-        const wsRoot = resolve(active.workspaceDir);
-        for (const item of body.writeArtifacts as Array<Record<string, unknown>>) {
-          const relPath = typeof item?.relPath === 'string' ? item.relPath.trim() : '';
-          const content = typeof item?.content === 'string' ? item.content : '';
-          if (!isSafeRelativeSlotPath(relPath)) {
-            ctx.json({ ok: false, code: 'HIBERNATION_UNSAFE_PATH', error: `Unsafe artifact path "${relPath}".` }, 400);
-            return true;
-          }
-          const target = resolve(wsRoot, normalize(relPath));
-          if (!target.startsWith(wsRoot + '/') && !target.startsWith(wsRoot + '\\')) {
-            ctx.json({ ok: false, code: 'HIBERNATION_UNSAFE_PATH', error: 'Path escapes slot workspace.' }, 400);
-            return true;
-          }
-          mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-          writeFileSync(target, content, 'utf8');
-        }
-      }
       const out = mux.suspendActorOnSlot({
+        writeArtifacts: body.writeArtifacts as { relPath: string; content: string }[] | undefined,
         actorId,
         leaseEpoch: Number(body.leaseEpoch ?? 0),
         leaseToken: String(body.leaseToken ?? ''),

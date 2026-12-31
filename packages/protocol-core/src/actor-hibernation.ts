@@ -49,6 +49,7 @@ import {
   renameSync,
   rmSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -190,6 +191,8 @@ export interface CreateActorHibernationBundleInput {
   pinnedContextDigest: string;
   /** Source workspace directory to snapshot cleanly. */
   workspaceDir: string;
+  /** Lease-authorized HTTP artifacts are overlaid in memory, never written to the active checkout. */
+  writeArtifacts?: readonly { relPath: string; content: string }[];
   /** Explicit deleted relative paths relative to `baseRevision`. */
   deletions?: readonly string[];
   pendingGate?: HibernationPendingGate | null;
@@ -300,6 +303,7 @@ const EXTRA_SECRET_PATTERNS: readonly RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/i,
+  /\bsltl_[0-9a-f]{32,}\b/i,
   /\baosop_[0-9a-f]{32,}\b/i,
   /\baos_agt_[A-Za-z0-9_-]{16,}\b/i,
   /\b(?:PRIVATE_KEY|API_KEY|ACCESS_TOKEN|WALLET_SEED|SESSION_SECRET)\s*[:=]\s*['"]?[A-Za-z0-9+/=_-]{12,}/i,
@@ -387,7 +391,7 @@ export function normalizeAndValidateRelativePath(rawPath: string): string {
     if (!seg || seg === '.' || seg === '..') {
       throw new ActorHibernationError('HIBERNATION_UNSAFE_ENTRY', `Unsafe path segment in "${rawPath}".`, 403);
     }
-    if (seg === '.git') {
+    if (seg.toLowerCase() === '.git') {
       throw new ActorHibernationError('HIBERNATION_UNSAFE_ENTRY', `Git metadata path ".git" is forbidden in hibernation bundles: "${rawPath}".`, 403);
     }
     if (seg.endsWith(' ') || seg.endsWith('.')) {
@@ -629,6 +633,7 @@ export function validateHibernationBundleEnvelope(raw: unknown): ActorHibernatio
 
 function collectWorkspaceFiles(
   workspaceDir: string,
+  artifacts: CreateActorHibernationBundleInput['writeArtifacts'],
   limits: { maxBundleBytes: number; maxSingleFileBytes: number; maxFileCount: number },
 ): { manifest: HibernationManifestEntry[]; filesBase64: Record<string, string>; totalBytes: number } {
   if (!existsSync(workspaceDir)) {
@@ -643,6 +648,85 @@ function collectWorkspaceFiles(
   const collected: Array<{ entry: HibernationManifestEntry; base64: string }> = [];
   let totalBytes = 0;
 
+  const overlay = new Map<string, Buffer>();
+  if (artifacts !== undefined && !Array.isArray(artifacts)) {
+    throw new ActorHibernationError('HIBERNATION_INVALID_INPUT', 'Expected a list of artifacts.', 400);
+  }
+  let overlaySize = 0;
+  for (const item of artifacts ?? []) {
+    const path = normalizeAndValidateRelativePath(item?.relPath);
+    if (typeof item.content !== 'string' || overlay.has(path)) {
+      throw new ActorHibernationError('HIBERNATION_INVALID_INPUT', 'Artifacts require unique paths and text content.', 400);
+    }
+    const size = Buffer.byteLength(item.content, 'utf8');
+    overlaySize += size;
+    if (size > limits.maxSingleFileBytes || overlaySize > limits.maxBundleBytes || overlay.size >= limits.maxFileCount) {
+      throw new ActorHibernationError('HIBERNATION_BUNDLE_TOO_LARGE', 'Artifact limit exceeded.', 413);
+    }
+    overlay.set(path, Buffer.from(item.content, 'utf8'));
+  }
+  const add = (relRaw: string, buf: Buffer, executable: boolean): void => {
+    const relPath = normalizeAndValidateRelativePath(relRaw);
+    const lowerKey = relPath.toLowerCase();
+    const prior = seenLowerPaths.get(lowerKey);
+    if (prior && prior !== relPath) {
+      throw new ActorHibernationError(
+        'HIBERNATION_PATH_COLLISION',
+        `Case-insensitive path collision detected between "${prior}" and "${relPath}".`,
+        403,
+      );
+    }
+    seenLowerPaths.set(lowerKey, relPath);
+
+    if (isSensitiveSecretPath(relPath)) {
+      throw new ActorHibernationError(
+        'HIBERNATION_SECRET_FORBIDDEN',
+        `Secret/credential file "${relPath}" is forbidden in Actor Hibernation Bundles.`,
+        403,
+      );
+    }
+
+    if (collected.length + 1 > limits.maxFileCount) {
+      throw new ActorHibernationError(
+        'HIBERNATION_BUNDLE_TOO_LARGE',
+        `Workspace file count exceeds limit (${limits.maxFileCount}).`,
+        413,
+      );
+    }
+    if (buf.length > limits.maxSingleFileBytes) {
+      throw new ActorHibernationError(
+        'HIBERNATION_BUNDLE_TOO_LARGE',
+        `File "${relPath}" (${buf.length} bytes) exceeds single-file cap (${limits.maxSingleFileBytes} bytes).`,
+        413,
+      );
+    }
+    totalBytes += buf.length;
+    if (totalBytes > limits.maxBundleBytes) {
+      throw new ActorHibernationError(
+        'HIBERNATION_BUNDLE_TOO_LARGE',
+        `Total workspace bytes (${totalBytes}) exceed bundle cap (${limits.maxBundleBytes}).`,
+        413,
+      );
+    }
+
+    const binary = isBinaryBuffer(buf);
+    assertNoSecretContent(buf.toString('utf8'), `file "${relPath}"`);
+    const { rowCount, rowDigestsSha256 } = computeRowDigestsSha256(buf, binary);
+
+    collected.push({
+      entry: {
+        path: relPath,
+        type: 'file',
+        size: buf.length,
+        sha256: sha256Hex(buf),
+        executable,
+        binary,
+        rowCount,
+        rowDigestsSha256,
+      },
+      base64: buf.toString('base64'),
+    });
+  };
   const walk = (absDir: string, relPrefix: string): void => {
     const dirents = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => cmpCodePoint(a.name, b.name));
     for (const d of dirents) {
@@ -669,77 +753,30 @@ function collectWorkspaceFiles(
         throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', `Hardlinked file (nlink=${st.nlink}) forbidden in hibernation workspace: "${relRaw}".`, 403);
       }
 
-      const relPath = normalizeAndValidateRelativePath(relRaw);
-      const lowerKey = relPath.toLowerCase();
-      const prior = seenLowerPaths.get(lowerKey);
-      if (prior && prior !== relPath) {
-        throw new ActorHibernationError(
-          'HIBERNATION_PATH_COLLISION',
-          `Case-insensitive path collision detected between "${prior}" and "${relPath}".`,
-          403,
-        );
-      }
-      seenLowerPaths.set(lowerKey, relPath);
-
-      if (isSensitiveSecretPath(relPath)) {
-        throw new ActorHibernationError(
-          'HIBERNATION_SECRET_FORBIDDEN',
-          `Secret/credential file "${relPath}" is forbidden in Actor Hibernation Bundles.`,
-          403,
-        );
-      }
-
-      if (collected.length + 1 > limits.maxFileCount) {
-        throw new ActorHibernationError(
-          'HIBERNATION_BUNDLE_TOO_LARGE',
-          `Workspace file count exceeds limit (${limits.maxFileCount}).`,
-          413,
-        );
-      }
       if (st.size > limits.maxSingleFileBytes) {
-        throw new ActorHibernationError(
-          'HIBERNATION_BUNDLE_TOO_LARGE',
-          `File "${relPath}" (${st.size} bytes) exceeds single-file cap (${limits.maxSingleFileBytes} bytes).`,
-          413,
-        );
+        throw new ActorHibernationError('HIBERNATION_BUNDLE_TOO_LARGE', 'Workspace file exceeds single-file limit.', 413);
       }
-      totalBytes += st.size;
-      if (totalBytes > limits.maxBundleBytes) {
-        throw new ActorHibernationError(
-          'HIBERNATION_BUNDLE_TOO_LARGE',
-          `Total workspace bytes (${totalBytes}) exceed bundle cap (${limits.maxBundleBytes}).`,
-          413,
-        );
+      const replacement = overlay.get(relRaw);
+      const buf = replacement ?? readFileSync(absPath);
+      if (!replacement && buf.length !== st.size) {
+        throw new ActorHibernationError('HIBERNATION_STALE_INPUT', `Concurrent mutation while reading "${relRaw}".`, 409);
       }
-
-      const buf = readFileSync(absPath);
-      if (buf.length !== st.size) {
-        throw new ActorHibernationError('HIBERNATION_STALE_INPUT', `Concurrent mutation detected while reading "${relPath}".`, 409);
-      }
-      const binary = isBinaryBuffer(buf);
-      if (!binary) {
-        assertNoSecretContent(buf.toString('utf8'), `file "${relPath}"`);
-      }
-      const { rowCount, rowDigestsSha256 } = computeRowDigestsSha256(buf, binary);
-      const executable = process.platform !== 'win32' && (st.mode & 0o111) !== 0;
-
-      collected.push({
-        entry: {
-          path: relPath,
-          type: 'file',
-          size: buf.length,
-          sha256: sha256Hex(buf),
-          executable,
-          binary,
-          rowCount,
-          rowDigestsSha256,
-        },
-        base64: buf.toString('base64'),
-      });
+      overlay.delete(relRaw);
+      add(relRaw, buf, process.platform !== 'win32' && (st.mode & 0o111) !== 0);
     }
   };
 
   walk(workspaceDir, '');
+  for (const [path, buf] of overlay) add(path, buf, false);
+  for (const path of seenLowerPaths.keys()) {
+    const parts = path.split('/');
+    while (parts.length > 1) {
+      parts.pop();
+      if (seenLowerPaths.has(parts.join('/'))) {
+        throw new ActorHibernationError('HIBERNATION_PATH_COLLISION', 'Artifact path has a file as its parent.', 403);
+      }
+    }
+  }
   collected.sort((a, b) => cmpCodePoint(a.entry.path, b.entry.path));
 
   const manifest: HibernationManifestEntry[] = [];
@@ -800,9 +837,20 @@ export function createActorHibernationBundle(input: CreateActorHibernationBundle
 
   // Validate pendingGate, unresolvedExternalAttempts, and metadata for secrets & handles
   if (input.pendingGate) {
+    const gate = input.pendingGate;
+    if (typeof gate.gateId !== 'string' || !gate.gateId.trim() || typeof gate.requestId !== 'string' ||
+        !gate.requestId.trim() || !SHA256_HEX_RE.test(gate.revisionDigest) ||
+        !['clarification', 'human_approval', 'reconciliation'].includes(gate.kind) ||
+        !Number.isFinite(Date.parse(gate.blockedSince)) || typeof gate.summary !== 'string') {
+      throw new ActorHibernationError('HIBERNATION_INVALID_INPUT', 'Incomplete gate or invalid gate revision.', 400);
+    }
     assertNoForbiddenAuthorityValue(input.pendingGate, 'pendingGate');
   }
   const unresolvedAttempts = (input.unresolvedExternalAttempts ?? []).map((u) => {
+    if (!u || typeof u.attemptId !== 'string' || !u.attemptId.trim() || typeof u.operationId !== 'string' ||
+        !u.operationId.trim() || !['in_flight', 'ambiguous_timeout', 'reconciliation_required'].includes(u.status)) {
+      throw new ActorHibernationError('HIBERNATION_INVALID_INPUT', 'Incomplete unresolved attempt.', 400);
+    }
     assertNoForbiddenAuthorityValue(u, `unresolvedExternalAttempts[${u.attemptId}]`);
     return {
       attemptId: String(u.attemptId),
@@ -832,7 +880,7 @@ export function createActorHibernationBundle(input: CreateActorHibernationBundle
     maxFileCount: input.limits?.maxFileCount ?? DEFAULT_MAX_HIBERNATION_FILE_COUNT,
   };
 
-  const { manifest, filesBase64 } = collectWorkspaceFiles(input.workspaceDir, limits);
+  const { manifest, filesBase64 } = collectWorkspaceFiles(input.workspaceDir, input.writeArtifacts, limits);
 
   // Normalize & validate explicit deletions (must not collide with manifest paths)
   const manifestPathsLower = new Set(manifest.map((m) => m.path.toLowerCase()));
@@ -1027,6 +1075,9 @@ export function verifyRestoredWorkspaceIntegrity(
       );
     }
     const buf = readFileSync(absPath);
+    if (process.platform !== 'win32' && Boolean(lstatSync(absPath).mode & 0o111) !== expected.executable) {
+      throw new ActorHibernationError('SNAPSHOT_ARTIFACT_MISMATCH', 'Executable flag differs from checkpoint.', 409);
+    }
     if (buf.length !== expected.size) {
       throw new ActorHibernationError(
         'SNAPSHOT_ARTIFACT_MISMATCH',
@@ -1063,7 +1114,7 @@ export function verifyRestoredWorkspaceIntegrity(
  * materializes files + deletions cleanly into `targetWorkspaceDir`, and verifies exact byte &
  * per-row digests on disk.
  */
-export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBundleInput): RestoredActorHibernationResult {
+function verifyCheckpoint(input: Omit<VerifyAndRestoreBundleInput, 'targetWorkspaceDir'>) {
   assertValidAesKey(input.encryptionKey);
   const env = validateHibernationBundleEnvelope(input.bundle);
 
@@ -1225,6 +1276,7 @@ export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBu
   assertNoSecretContent(payload.threadCursor, 'restored threadCursor');
   if (payload.pendingGate) assertNoForbiddenAuthorityValue(payload.pendingGate, 'restored pendingGate');
   assertNoForbiddenAuthorityValue(payload.metadata, 'restored metadata');
+  assertNoForbiddenAuthorityValue(payload.unresolvedExternalAttempts, 'restored attempts');
 
   const seenLower = new Set<string>();
   let prevPath = '';
@@ -1258,9 +1310,7 @@ export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBu
     if (rowCheck.rowCount !== entry.rowCount || rowCheck.rowDigestsSha256 !== entry.rowDigestsSha256) {
       throw new ActorHibernationError('SNAPSHOT_ARTIFACT_MISMATCH', `Payload rows for "${norm}" disagree with signed manifest row digest.`, 409);
     }
-    if (!entry.binary) {
-      assertNoSecretContent(buf.toString('utf8'), `restored file "${norm}"`);
-    }
+    assertNoSecretContent(buf.toString('utf8'), `restored file "${norm}"`);
     decodedFiles.set(norm, buf);
   }
   if (Object.keys(payload.filesBase64).length !== payload.manifest.length) {
@@ -1273,6 +1323,23 @@ export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBu
     }
   }
 
+  return { env, payload, decodedFiles };
+}
+
+/** Verify a stored checkpoint without granting a lease or materializing workspace bytes. */
+export function inspectActorCheckpoint(input: Omit<VerifyAndRestoreBundleInput,
+    'destinationTransport' | 'destinationNodeId' | 'targetWorkspaceDir'>) {
+  const { payload } = verifyCheckpoint({
+    ...input,
+    destinationTransport: input.bundle.destinationEligibility.allowedTransports[0]!,
+    destinationNodeId: input.bundle.destinationEligibility.allowedNodeIds[0] ?? '',
+  });
+  return { pendingGate: payload.pendingGate, unresolvedExternalAttempts: payload.unresolvedExternalAttempts,
+    metadata: payload.metadata };
+}
+
+export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBundleInput): RestoredActorHibernationResult {
+  const { env, payload, decodedFiles } = verifyCheckpoint(input);
   // 5. Materialize deletions + files cleanly into targetWorkspaceDir, refusing symlinks/hardlinks
   mkdirSync(input.targetWorkspaceDir, { recursive: true, mode: 0o700 });
   const targetStat = lstatSync(input.targetWorkspaceDir);
@@ -1283,6 +1350,15 @@ export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBu
 
   for (const delPath of payload.deletions) {
     const absDel = join(canonicalTargetRoot, ...delPath.split('/'));
+    let parent = canonicalTargetRoot;
+    for (const part of delPath.split('/').slice(0, -1)) {
+      parent = join(parent, part);
+      const stat = lstatSync(parent, { throwIfNoEntry: false });
+      if (!stat) break;
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', 'Unsafe parent of deletion target.', 403);
+      }
+    }
     if (existsSync(absDel)) {
       if (lstatSync(absDel).isSymbolicLink()) {
         throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', `Symlink encountered at deletion target "${delPath}".`, 403);
@@ -1316,7 +1392,7 @@ export function verifyAndRestoreActorHibernationBundle(input: VerifyAndRestoreBu
     const tmpPath = `${finalPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     const fd = openSync(tmpPath, 'wx', entry.executable ? 0o700 : 0o600);
     try {
-      writeSync(fd, buf);
+      writeFileSync(fd, buf);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -1360,12 +1436,12 @@ function isPathInsideOrEqual(candidatePath: string, parentDir: string): boolean 
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function assertSafeOutOfCheckoutStoreDir(storeDir: string, forbiddenCheckoutDirs: readonly string[]): string {
+export function assertSafeOutOfCheckoutStoreDir(storeDir: string, forbiddenCheckoutDirs: readonly string[]): string {
   if (!storeDir || !isAbsolute(storeDir)) {
     throw new ActorHibernationError('HIBERNATION_STORAGE_UNSAFE_PATH', 'Hibernation storeDir must be an absolute path.', 403);
   }
   const resolvedStore = resolve(storeDir);
-  if (resolvedStore.split(sep).includes('.git')) {
+  if (resolvedStore.split(sep).some(part => part.toLowerCase() === '.git')) {
     throw new ActorHibernationError('HIBERNATION_STORAGE_UNSAFE_PATH', 'Hibernation storeDir cannot be inside .git.', 403);
   }
   for (const rawCheckout of forbiddenCheckoutDirs) {
@@ -1390,18 +1466,20 @@ function assertSafeOutOfCheckoutStoreDir(storeDir: string, forbiddenCheckoutDirs
     }
   }
 
-  // Refuse symlinks on existing storeDir or its existing ancestors
+  // Reject checkout metadata and linked components even when the final directory is absent.
   let check = resolvedStore;
   while (true) {
     if (existsSync(check)) {
       const st = lstatSync(check);
-      if (st.isSymbolicLink()) {
+      if (st.isSymbolicLink() && !(process.platform === 'darwin' && ['/tmp', '/var', '/etc'].includes(check))) {
         throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', `Symlink forbidden in hibernation store path: "${check}".`, 403);
       }
-      if (!st.isDirectory()) {
+      if (!st.isDirectory() && !st.isSymbolicLink()) {
         throw new ActorHibernationError('HIBERNATION_STORAGE_UNSAFE_PATH', `Non-directory component in store path: "${check}".`, 403);
       }
-      break;
+      if (existsSync(join(check, '.git'))) {
+        throw new ActorHibernationError('HIBERNATION_STORAGE_UNSAFE_PATH', 'Store must be outside repository checkouts.', 403);
+      }
     }
     const parent = dirname(check);
     if (parent === check) break;
@@ -1413,6 +1491,38 @@ function assertSafeOutOfCheckoutStoreDir(storeDir: string, forbiddenCheckoutDirs
     chmodSync(resolvedStore, 0o700);
   }
   return realpathSync(resolvedStore);
+}
+
+/** Runtime storage is ephemeral unless the operator supplies both durable storage and private keys. */
+export function hibernationRuntimeStorage(scope: string, ephemeralRoot: string, forbidden: string[]) {
+  const durable = process.env.AGENT_OS_HIBERNATION_STORE_DIR?.trim();
+  const keyFile = process.env.AGENT_OS_HIBERNATION_KEYS_FILE?.trim();
+  const runtimeId = randomUUID();
+  if (!durable && !keyFile) {
+    const root = join(process.env.AGENT_OS_PHASE58_STATE_DIR?.trim() || ephemeralRoot, scope, runtimeId);
+    return { hibernationStoreDir: join(root, 'bundles'), slotRootDir: join(root, 'slots') };
+  }
+  const refuse = () => new ActorHibernationError('HIBERNATION_STORAGE_UNSAFE_PATH',
+    'Provide a private operator key file outside all checkouts and a separate absolute hibernation directory.', 403);
+  if (!durable || !keyFile || !isAbsolute(durable) || !isAbsolute(keyFile)) throw refuse();
+  const keyStat = lstatSync(keyFile);
+  const path = realpathSync(keyFile);
+  if (!keyStat.isFile() || keyStat.nlink !== 1 || keyStat.size > 65536 ||
+      (process.platform !== 'win32' && (keyStat.mode & 0o077) !== 0) ||
+      [...forbidden, durable].some(dir => isPathInsideOrEqual(path, existsSync(dir) ? realpathSync(dir) : resolve(dir)))) throw refuse();
+  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+    if (existsSync(join(parent, '.git'))) throw refuse();
+  }
+  const keys = JSON.parse(readFileSync(keyFile, 'utf8'));
+  if (!keys || typeof keys.encryptionKeyBase64 !== 'string' || !keys.signerKeyId ||
+      typeof keys.signerPrivateKeyPem !== 'string' || typeof keys.trustedPublicKeysById?.[keys.signerKeyId] !== 'string') throw refuse();
+  const encryptionKey = Buffer.from(keys.encryptionKeyBase64, 'base64');
+  assertValidAesKey(encryptionKey);
+  return {
+    hibernationStoreDir: join(durable, scope, 'bundles'), slotRootDir: join(durable, scope, 'slots', runtimeId),
+    encryptionKey, signerKeyId: String(keys.signerKeyId), signerPrivateKeyPem: String(keys.signerPrivateKeyPem),
+    trustedPublicKeysById: keys.trustedPublicKeysById as Record<string, string>,
+  };
 }
 
 function atomicWritePrivateJson(filePath: string, data: unknown, faultInject?: 'mid_write_crash' | 'enospc'): void {
@@ -1435,7 +1545,7 @@ function atomicWritePrivateJson(filePath: string, data: unknown, faultInject?: '
       writeSync(fd, serialized.slice(0, Math.max(1, Math.floor(serialized.length / 3))));
       throw new Error('INJECTED_MID_WRITE_CRASH');
     }
-    writeSync(fd, serialized, 0, 'utf8');
+    writeFileSync(fd, serialized, 'utf8');
     fsyncSync(fd);
   } catch (err) {
     closeSync(fd);
@@ -1445,15 +1555,19 @@ function atomicWritePrivateJson(filePath: string, data: unknown, faultInject?: '
   closeSync(fd);
   renameSync(tmpPath, filePath);
   if (process.platform !== 'win32') {
+    const dirFd = openSync(dir, 'r');
+    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
     chmodSync(filePath, 0o600);
   }
 }
 
 interface ReplayJournalState {
   schemaVersion: 'agent-os/hibernation-replay-journal/v1';
-  /** `${tenantId}::${projectId}::${actorId}` -> highest consumed or committed checkpoint generation */
+  /** JSON-encoded [tenantId, projectId, actorId] -> committed generation. */
+  consumedGenerationByActor?: Record<string, number>;
+  bundleByActor?: Record<string, string>;
   highestGenerationByActor: Record<string, number>;
-  /** `${tenantId}::${projectId}::${actorId}` -> consumed bundleIds */
+  /** Most recent consumed IDs per scope. */
   consumedBundleIds: Record<string, string[]>;
 }
 
@@ -1471,16 +1585,39 @@ export class ActorHibernationStore {
   }
 
   private actorKey(tenantId: string, projectId: string, actorId: string): string {
-    return `${tenantId}::${projectId}::${actorId}`;
+    return JSON.stringify([tenantId, projectId, actorId]);
   }
 
   private actorDir(tenantId: string, projectId: string, actorId: string): string {
     const hash = sha256Hex(this.actorKey(tenantId, projectId, actorId)).slice(0, 24);
-    return join(this.storeDir, 'actors', hash);
+    const dir = join(this.storeDir, 'actors', hash);
+    for (const path of [this.storeDir, dirname(dir), dir]) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) {
+        throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', 'Unsafe actor store directory.', 403);
+      }
+    }
+    return dir;
+  }
+
+  private exclusive<T>(operation: () => T): T {
+    const path = this.journalPath + '.lock';
+    let fd: number;
+    try { fd = openSync(path, 'wx', 0o600); }
+    catch (error: any) {
+      if (error.code !== 'EEXIST') throw error;
+      throw new ActorHibernationError('HIBERNATION_REPLAY_DETECTED', 'Another process is committing a checkpoint or wake.', 409);
+    }
+    try { return operation(); }
+    finally { closeSync(fd); unlinkSync(path); }
   }
 
   private readJournal(): ReplayJournalState {
     if (!existsSync(this.journalPath)) {
+      const actors = join(this.storeDir, 'actors');
+      if (existsSync(actors) && readdirSync(actors).some(name => existsSync(join(actors, name, 'latest.json')))) {
+        throw new ActorHibernationError('HIBERNATION_REPLAY_DETECTED', 'Missing checkpoint generation journal.', 409);
+      }
       return {
         schemaVersion: 'agent-os/hibernation-replay-journal/v1',
         highestGenerationByActor: {},
@@ -1507,6 +1644,10 @@ export class ActorHibernationStore {
     bundle: ActorHibernationBundleEnvelope,
     opts?: { faultInject?: 'mid_write_crash' | 'enospc' },
   ): { generationPath: string; retainedGenerations: number[] } {
+    return this.exclusive(() => this.commitBundle(bundle, opts));
+  }
+
+  private commitBundle(bundle: ActorHibernationBundleEnvelope, opts?: { faultInject?: 'mid_write_crash' | 'enospc' }) {
     const valid = validateHibernationBundleEnvelope(bundle);
     const key = this.actorKey(valid.tenantId, valid.projectId, valid.actorId);
     const journal = this.readJournal();
@@ -1526,7 +1667,10 @@ export class ActorHibernationStore {
     // Step 1: write generation file (if crash/ENOSPC occurs here, latest.json still points to prior verified generation!)
     atomicWritePrivateJson(genPath, valid, opts?.faultInject);
 
-    // Step 2: advance latest pointer atomically
+    if (readFileSync(genPath, 'utf8') !== JSON.stringify(valid, null, 2)) {
+      throw new ActorHibernationError('HIBERNATION_TAMPERED', 'Durable checkpoint read-back failed.', 409);
+    }
+    // The journal is the commit point. A crash after this pointer write leaves the prior generation usable.
     atomicWritePrivateJson(latestPath, {
       bundleId: valid.bundleId,
       checkpointGeneration: valid.checkpointGeneration,
@@ -1536,6 +1680,7 @@ export class ActorHibernationStore {
 
     // Step 3: advance replay journal floor
     journal.highestGenerationByActor[key] = valid.checkpointGeneration;
+    (journal.bundleByActor ??= {})[key] = valid.bundleId;
     atomicWritePrivateJson(this.journalPath, journal);
 
     const retainedGenerations = this.listGenerations(valid.tenantId, valid.projectId, valid.actorId);
@@ -1556,7 +1701,12 @@ export class ActorHibernationStore {
   loadLatestBundle(tenantId: string, projectId: string, actorId: string): ActorHibernationBundleEnvelope | null {
     const dir = this.actorDir(tenantId, projectId, actorId);
     const latestPath = join(dir, 'latest.json');
-    if (!existsSync(latestPath)) return null;
+    if (!existsSync(latestPath)) {
+      if (this.getHighestGeneration(tenantId, projectId, actorId) > 0) {
+        throw new ActorHibernationError('HIBERNATION_TAMPERED', 'Missing latest checkpoint pointer.', 409);
+      }
+      return null;
+    }
     const st = lstatSync(latestPath);
     if (st.isSymbolicLink() || st.nlink > 1) {
       throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', 'latest.json is a symlink or hardlink.', 403);
@@ -1565,29 +1715,45 @@ export class ActorHibernationStore {
     if (!ptr.fileName || ptr.fileName.includes('/') || ptr.fileName.includes('\\') || ptr.fileName.includes('..')) {
       throw new ActorHibernationError('HIBERNATION_TAMPERED', 'Corrupt latest.json pointer.', 409);
     }
-    const bundlePath = join(dir, ptr.fileName);
-    if (!existsSync(bundlePath)) return null;
+    const journal = this.readJournal();
+    const key = this.actorKey(tenantId, projectId, actorId);
+    const generation = journal.highestGenerationByActor[key];
+    if (!generation) throw new ActorHibernationError('HIBERNATION_REPLAY_DETECTED', 'Uncommitted generation.', 409);
+    const bundlePath = join(dir, `gen-${generation}.bundle.json`);
+    if (!existsSync(bundlePath)) throw new ActorHibernationError('HIBERNATION_TAMPERED', 'Committed generation is missing.', 409);
     const bst = lstatSync(bundlePath);
     if (bst.isSymbolicLink() || bst.nlink > 1) {
       throw new ActorHibernationError('HIBERNATION_LINK_FORBIDDEN', 'Bundle file is a symlink or hardlink.', 403);
     }
-    return validateHibernationBundleEnvelope(JSON.parse(readFileSync(bundlePath, 'utf8')));
+    const saved = validateHibernationBundleEnvelope(JSON.parse(readFileSync(bundlePath, 'utf8')));
+    if (saved.bundleId !== journal.bundleByActor?.[key] || saved.checkpointGeneration !== generation ||
+        saved.tenantId !== tenantId || saved.projectId !== projectId || saved.actorId !== actorId) {
+      throw new ActorHibernationError('HIBERNATION_TAMPERED', 'Stored checkpoint disagrees with committed scope or generation.', 409);
+    }
+    return saved;
   }
 
   /**
    * Marks a restored bundleId consumed so identical bundle replay fails closed (`409 HIBERNATION_REPLAY_DETECTED`).
    */
   markBundleConsumed(tenantId: string, projectId: string, actorId: string, bundleId: string, generation: number): void {
+    this.exclusive(() => this.consume(tenantId, projectId, actorId, bundleId, generation));
+  }
+
+  private consume(tenantId: string, projectId: string, actorId: string, bundleId: string, generation: number): void {
     const key = this.actorKey(tenantId, projectId, actorId);
     const journal = this.readJournal();
     const list = journal.consumedBundleIds[key] ?? [];
-    if (list.includes(bundleId)) {
+    const high = journal.highestGenerationByActor[key] ?? 0;
+    if (!Number.isSafeInteger(generation) || generation <= (journal.consumedGenerationByActor?.[key] ?? 0) ||
+        generation < high || (generation === high && journal.bundleByActor?.[key] !== bundleId) || list.includes(bundleId)) {
       throw new ActorHibernationError(
         'HIBERNATION_REPLAY_DETECTED',
         `Hibernation bundle "${bundleId}" was already consumed.`,
         409,
       );
     }
+    (journal.consumedGenerationByActor ??= {})[key] = generation;
     list.push(bundleId);
     journal.consumedBundleIds[key] = list.slice(-64);
     journal.highestGenerationByActor[key] = Math.max(journal.highestGenerationByActor[key] ?? 0, generation);
@@ -1615,6 +1781,7 @@ export class ActorHibernationManager {
   hibernateActor(
     input: Omit<CreateActorHibernationBundleInput, 'checkpointGeneration'> & {
       checkpointGeneration?: number;
+      trustedPublicKeysById?: Readonly<Record<string, string>>;
       faultInject?: 'mid_write_crash' | 'enospc';
     },
   ): { bundle: ActorHibernationBundleEnvelope; generationPath: string; retainedGenerations: number[] } {
@@ -1624,6 +1791,11 @@ export class ActorHibernationManager {
       ...input,
       checkpointGeneration: nextGen,
     });
+    inspectActorCheckpoint({ bundle, expectedTenantId: input.tenantId, expectedProjectId: input.projectId,
+      expectedActorId: input.actorId, expectedBaseRevision: input.baseRevision, expectedPolicyDigest: input.policyDigest,
+      encryptionKey: input.encryptionKey, limits: input.limits,
+      trustedPublicKeysById: input.trustedPublicKeysById ?? { [input.signerKeyId]: createPublicKey(input.signerPrivateKeyPem)
+        .export({ type: 'spki', format: 'pem' }).toString() } });
     const saved = this.store.saveBundle(bundle, { faultInject: input.faultInject });
     return { bundle, ...saved };
   }

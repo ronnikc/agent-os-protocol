@@ -17,13 +17,16 @@
  *   actor's active slot workspace and reject `.git`, traversal, or secret-bearing material.
  */
 
+import { existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, normalize, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   ActorHibernationError,
   WorkerSlotMultiplexer,
   WorkerSlotMultiplexerError,
+  PairedExecutionNodeRegistry,
+  pairedNodeSha256Hex,
+  hibernationRuntimeStorage,
   getDefaultOsUserDataDir,
   type CoordinatorNodeTransport,
   type HibernationPendingGate,
@@ -48,17 +51,6 @@ const VALID_TRANSPORTS = new Set<CoordinatorNodeTransport>([
   'remote_gpu_node',
   'hosted_relay',
 ]);
-
-function isSafeRelativeSlotPath(relPath: string): boolean {
-  if (!relPath || relPath.length > 260) return false;
-  if (relPath.startsWith('/') || relPath.startsWith('\\') || /^[a-zA-Z]:/.test(relPath)) return false;
-  if (relPath.includes('\0') || relPath.includes('\\')) return false;
-  const parts = relPath.split('/');
-  for (const part of parts) {
-    if (!part || part === '.' || part === '..' || part.toLowerCase() === '.git') return false;
-  }
-  return true;
-}
 
 function sendMultiplexerError(
   ctx: PanelRouteContext,
@@ -87,28 +79,29 @@ export class DesktopPhase58HibernationRuntime {
   public readonly slotRootDir: string;
 
   constructor(opts: { userDataDir: string; repoRoot: string; activeWorkspaceDir: string; nowMs?: () => number }) {
+    const ws = resolve(opts.activeWorkspaceDir);
     const scopeHash = createHash('sha256')
-      .update(`${resolve(opts.userDataDir)}:${process.pid}`)
+      .update(JSON.stringify([resolve(opts.userDataDir), ws]))
       .digest('hex')
       .slice(0, 12);
-    const baseRoot = process.env.AGENT_OS_PHASE58_STATE_DIR?.trim()
-      ? resolve(process.env.AGENT_OS_PHASE58_STATE_DIR.trim(), `desktop-${scopeHash}`)
-      : join(getDefaultOsUserDataDir(), 'phase58-hibernation', `desktop-${scopeHash}`);
-
-    this.storeDir = join(baseRoot, 'bundles');
-    this.slotRootDir = join(baseRoot, 'slots');
-
-    const forbidden = [resolve(opts.repoRoot), resolve(opts.activeWorkspaceDir)].filter(
-      (dir) => !resolve(this.storeDir).startsWith(dir + '/') && !resolve(this.storeDir).startsWith(dir + '\\') && resolve(this.storeDir) !== dir,
-    );
+    const forbidden = [resolve(opts.repoRoot), ws];
+    const storage = hibernationRuntimeStorage(`desktop-${scopeHash}`,
+      join(getDefaultOsUserDataDir(), 'phase58-hibernation'), forbidden);
+    this.storeDir = storage.hibernationStoreDir;
+    this.slotRootDir = storage.slotRootDir;
 
     const maxActiveSlots = Math.min(
       16,
       Math.max(1, Number.parseInt(process.env.AGENT_OS_PHASE58_MAX_SLOTS ?? '4', 10) || 4),
     );
     this.multiplexer = new WorkerSlotMultiplexer({
-      hibernationStoreDir: this.storeDir,
-      slotRootDir: this.slotRootDir,
+      pairedRegistry: () => {
+        if (!existsSync(ws)) return undefined;
+        const id = pairedNodeSha256Hex(JSON.stringify([realpathSync(ws), 'desktop-operator']));
+        return new PairedExecutionNodeRegistry({ workspaceDir: ws,
+          stateFile: join(opts.userDataDir, 'workbench', 'paired-execution', id, 'nodes.json') });
+      },
+      ...storage,
       forbiddenCheckoutDirs: forbidden,
       maxActiveSlots,
       nowMs: opts.nowMs,
@@ -140,6 +133,10 @@ export async function handleDesktopPhase58HibernationRoutes(
   // - Sensitive GETs omit `Origin` per Fetch spec, so accept full `isOperatorBrowserRequest` OR
   //   same-origin loopback Host + `hasOperatorSession` + valid `Sec-Fetch-Site`.
   const isMutation = method !== 'GET' && method !== 'HEAD';
+  if (!deps.operator) {
+    sendJson(res, { ok: false, code: 'AUTH_REQUIRED', error: 'Paired operator required.' }, 401, req);
+    return true;
+  }
   if (deps.operator) {
     if (isMutation) {
       if (refuseWithoutOperator(ctx, deps.operator, 'Elastic actor hibernation & worker-slot control')) {
@@ -273,28 +270,9 @@ export async function handleDesktopPhase58HibernationRoutes(
     if (suspendMatch && method === 'POST') {
       const actorId = decodeURIComponent(suspendMatch[1]!);
       const body = await parseBody(req);
-      const active = mux.getActiveLease(actorId);
-      if (active && Array.isArray(body.writeArtifacts)) {
-        const wsRoot = resolve(active.workspaceDir);
-        for (const item of body.writeArtifacts as Array<Record<string, unknown>>) {
-          const relPath = typeof item?.relPath === 'string' ? item.relPath.trim() : '';
-          const content = typeof item?.content === 'string' ? item.content : '';
-          if (!isSafeRelativeSlotPath(relPath)) {
-            sendJson(res, { ok: false, code: 'HIBERNATION_UNSAFE_PATH', error: `Unsafe artifact path "${relPath}".` }, 400, req);
-            return true;
-          }
-          const target = resolve(wsRoot, normalize(relPath));
-          if (!target.startsWith(wsRoot + '/') && !target.startsWith(wsRoot + '\\')) {
-            sendJson(res, { ok: false, code: 'HIBERNATION_UNSAFE_PATH', error: 'Path escapes slot workspace.' }, 400, req);
-            return true;
-          }
-          mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-          writeFileSync(target, content, 'utf8');
-        }
-      }
-
       const reason = body.reason === 'waiting_gate' ? 'waiting_gate' : 'preempted';
       const out = mux.suspendActorOnSlot({
+        writeArtifacts: body.writeArtifacts as { relPath: string; content: string }[] | undefined,
         actorId,
         leaseEpoch: Number(body.leaseEpoch ?? 0),
         leaseToken: String(body.leaseToken ?? ''),

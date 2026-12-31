@@ -205,10 +205,12 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
     actor.pendingGate = null;
   };
 
+  const fencedEpoch = new Map<number, number>();
   const hibernate = (actorNum: number, gate: string | null) => {
     const actor = actors[actorNum - 1]!;
     const slot = slots.find((s) => s.actorId === actor.actorId);
     if (slot) {
+      fencedEpoch.set(actorNum, slot.leaseEpoch);
       slot.state = 'idle';
       slot.actorId = null;
       counters.fenced += 1;
@@ -221,14 +223,14 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
     actor.pendingGate = gate;
   };
 
-  const complete = (actorNum: number) => {
+  const complete = (actorNum: number, cleanupPassed = true) => {
     const actor = actors[actorNum - 1]!;
     const slot = slots.find((s) => s.actorId === actor.actorId);
     if (slot) {
       slot.state = 'idle';
       slot.actorId = null;
       counters.fenced += 1;
-      counters.canaries += 1;
+      if (cleanupPassed) counters.canaries += 1;
     }
     actor.state = 'completed';
     actor.slotId = null;
@@ -302,7 +304,7 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
       verifiedFiles: 3 + (i % 4),
       verifiedBytes: 18_420 + i * 1_140,
       verifiedRows: 50 + i * 5,
-      fencedOldLeaseEpoch: 1,
+      fencedOldLeaseEpoch: fencedEpoch.get(i)!,
       note: 'Gate cleared; byte + per-row SHA-256 manifest verified on target slot.',
     });
   }
@@ -322,7 +324,7 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
   );
 
   // Frame 4: Cleanup failure injected on worker-09 -> slot quarantined! Scheduler bypasses worker-09 (19/20 healthy slots)
-  complete(49); // actor-049 was on slot 9
+  complete(49, false); // actor-049 was on slot 9
   const slot9 = slots[8]!;
   slot9.state = 'quarantined';
   slot9.actorId = null;
@@ -342,7 +344,7 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
       verifiedFiles: 4,
       verifiedBytes: 24_800 + i * 512,
       verifiedRows: 80 + i * 2,
-      fencedOldLeaseEpoch: 2,
+      fencedOldLeaseEpoch: fencedEpoch.get(actorNum)!,
       note: 'Preempted actor migrated onto clean pool while worker-09 stayed quarantined.',
     });
   }
@@ -417,7 +419,7 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
       verifiedFiles: 6,
       verifiedBytes: 41_900 + i * 900,
       verifiedRows: 120 + i * 4,
-      fencedOldLeaseEpoch: 4,
+      fencedOldLeaseEpoch: fencedEpoch.get(actorNum)!,
       note: 'Clarification answered; migrated from Local Desktop to Direct LAN slot.',
     });
   }
@@ -488,7 +490,7 @@ export function buildFleetHandoffReplayTimeline(): FleetHandoffReplayTimeline {
       verifiedFiles: 5,
       verifiedBytes: 31_200 + i * 700,
       verifiedRows: 96 + i * 3,
-      fencedOldLeaseEpoch: 6,
+      fencedOldLeaseEpoch: fencedEpoch.get(actorNum)!,
       note: 'Final tail rebalance migrated off local desktop onto WireGuard Pool A.',
     });
   }
@@ -553,7 +555,21 @@ export function verifyFleetReplayInvariants(timeline: FleetHandoffReplayTimeline
     throw new Error(`Expected 100/20 replay geometry, got ${timeline.totalActors}/${timeline.maxActiveSlots}`);
   }
   let maxObservedLeases = 0;
+  const sources = new Map<string, FleetReplayFrame['slots'][number]>();
+  let migrations = 0;
   for (const frame of timeline.frames) {
+    if (frame.canaryScansPassed + frame.quarantinedSlotCount !== frame.fencedLeaseCount) {
+      throw new Error(`Frame ${frame.stepIndex} counts unsuccessful cleanup as verified`);
+    }
+    for (const hop of frame.migrations.slice(migrations)) {
+      const source = sources.get(hop.actorId);
+      const destination = frame.slots.find(slot => slot.actorId === hop.actorId);
+      if (!source || source.nodeId !== hop.fromNodeId || source.leaseEpoch !== hop.fencedOldLeaseEpoch ||
+          destination?.nodeId !== hop.toNodeId || hop.fromNodeId === hop.toNodeId) {
+        throw new Error(`Frame ${frame.stepIndex} migration differs from its source lease or destination`);
+      }
+    }
+    migrations = frame.migrations.length;
     if (frame.activeLeases > timeline.maxActiveSlots) {
       throw new Error(`Frame ${frame.stepIndex} exceeded slot ceiling: ${frame.activeLeases} > ${timeline.maxActiveSlots}`);
     }
@@ -571,6 +587,11 @@ export function verifyFleetReplayInvariants(timeline: FleetHandoffReplayTimeline
         if (seenActors.has(slot.actorId)) {
           throw new Error(`Frame ${frame.stepIndex} duplicate active owner for ${slot.actorId}`);
         }
+        const owner = frame.actors.find(actor => actor.actorId === slot.actorId);
+        if (!owner || owner.state !== 'running' || owner.slotId !== slot.slotId || owner.nodeId !== slot.nodeId) {
+          throw new Error(`Frame ${frame.stepIndex} actor and slot disagree`);
+        }
+        sources.set(slot.actorId, slot);
         seenActors.add(slot.actorId);
       }
     }

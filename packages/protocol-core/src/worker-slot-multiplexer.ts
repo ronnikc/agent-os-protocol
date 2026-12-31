@@ -24,7 +24,7 @@
  * 5. Public snapshots (`getPublicSnapshot`) strip all `leaseToken`s, encryption keys, and signing keys.
  */
 
-import { generateKeyPairSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -34,10 +34,12 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   ActorHibernationError,
   ActorHibernationManager,
+  inspectActorCheckpoint,
+  assertSafeOutOfCheckoutStoreDir,
   verifyRestoredWorkspaceIntegrity,
   type ActorHibernationBundleEnvelope,
   type DestinationEligibilityPolicy,
@@ -45,7 +47,8 @@ import {
   type HibernationUnresolvedExternalAttempt,
   type RestoredActorHibernationResult,
 } from './actor-hibernation.js';
-import type { CoordinatorNodeTransport } from './multi-machine-queue.js';
+import { MultiMachineCoordinatorQueue, type CoordinatorNodeTransport } from './multi-machine-queue.js';
+import type { PairedExecutionNodeRegistry } from './paired-execution-node.js';
 
 export const WORKER_SLOT_MULTIPLEXER_SCHEMA_VERSION = 'agent-os/worker-slot-multiplexer/v1' as const;
 
@@ -228,6 +231,8 @@ export interface WorkerSlotMultiplexerOptions {
   signerKeyId?: string;
   signerPrivateKeyPem?: string;
   trustedPublicKeysById?: Record<string, string>;
+  /** HTTP surfaces resolve pairings from the existing machine registry, never from request assertions. */
+  pairedRegistry?: () => PairedExecutionNodeRegistry | undefined;
   /** Live external authority hooks evaluated before any wake/resume releases work. */
   liveAccessCheck?: (ctx: { tenantId: string; projectId: string; actorId: string }) => boolean;
   liveBudgetCheck?: (ctx: { tenantId: string; projectId: string; actorId: string; requiredUsd: number }) => boolean;
@@ -280,14 +285,20 @@ export class WorkerSlotMultiplexer {
   private readonly liveBudgetCheck: (ctx: { tenantId: string; projectId: string; actorId: string; requiredUsd: number }) => boolean;
   private readonly nowMs: () => number;
 
+  private readonly coordinator = new MultiMachineCoordinatorQueue();
+  private readonly reservations = new Map<string, ReturnType<MultiMachineCoordinatorQueue['dispatchAvailable']>[number]
+    & { tenantId: string; projectId: string }>();
+  private readonly pairedRegistry: WorkerSlotMultiplexerOptions['pairedRegistry'];
   private readonly nodes = new Map<string, MultiplexerWorkerNode>();
   private readonly slots = new Map<string, WorkerSlotRecord>();
   private readonly actors = new Map<string, MultiplexedActorRecord>();
   private readonly activeLeasesByActor = new Map<string, ActiveSlotLease>();
   private readonly activeLeasesBySlot = new Map<string, ActiveSlotLease>();
   private readonly fencedLeases: FencedSlotLease[] = [];
+  private readonly previousSlots = new Map<string, { nodeId: string; slotId: string }>();
   private readonly registeredCanaries = new Set<string>();
   private readonly recentMigrations: MigrationHopEvent[] = [];
+  private readonly reservedWakeSlots = new Set<string>();
   private readonly inFlightResumeClaims = new Set<string>();
   private readonly slotChildPids = new Map<string, number>();
   private readonly actorClearedGateIds = new Map<string, Set<string>>();
@@ -301,8 +312,8 @@ export class WorkerSlotMultiplexer {
       throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'maxActiveSlots must be integer 1..256.', 400);
     }
     this.maxActiveSlots = opts.maxActiveSlots;
-    this.slotRootDir = resolve(opts.slotRootDir);
-    mkdirSync(this.slotRootDir, { recursive: true, mode: 0o700 });
+    this.pairedRegistry = opts.pairedRegistry;
+    this.slotRootDir = assertSafeOutOfCheckoutStoreDir(resolve(opts.slotRootDir), opts.forbiddenCheckoutDirs ?? []);
     this.hibernation = new ActorHibernationManager({
       storeDir: opts.hibernationStoreDir,
       forbiddenCheckoutDirs: opts.forbiddenCheckoutDirs,
@@ -322,7 +333,7 @@ export class WorkerSlotMultiplexer {
       this.trustedPublicKeysById = { [this.signerKeyId]: kp.publicKey };
     }
     this.liveAccessCheck = opts.liveAccessCheck ?? (() => true);
-    this.liveBudgetCheck = opts.liveBudgetCheck ?? (() => true);
+    this.liveBudgetCheck = opts.liveBudgetCheck ?? (({ requiredUsd }) => requiredUsd === 0);
     this.nowMs = opts.nowMs ?? Date.now;
   }
 
@@ -335,7 +346,30 @@ export class WorkerSlotMultiplexer {
   }
 
   recordSlotProcessPid(slotId: string, pid: number): void {
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !this.activeLeasesBySlot.has(slotId) ||
+        this.slotChildPids.has(slotId)) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'Expected a unique active worker process.', 400);
+    }
     this.slotChildPids.set(slotId, pid);
+  }
+
+  private requireQuiescent(slot: WorkerSlotRecord): void {
+    const pid = this.slotChildPids.get(slot.slotId);
+    if (!pid) return;
+    try { process.kill(pid, 0); }
+    catch (error: any) {
+      if (error.code === 'ESRCH') { this.slotChildPids.delete(slot.slotId); return; }
+    }
+    throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', 'Wait for the registered worker to stop.', 409);
+  }
+
+  private assertSlotDirectories(slot: WorkerSlotRecord): void {
+    for (const dir of [this.slotRootDir, dirname(slot.workspaceDir), slot.workspaceDir, slot.cacheDir, dirname(slot.logFile)]) {
+      const stat = lstatSync(dir, { throwIfNoEntry: false });
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) {
+        throw new WorkerSlotMultiplexerError('SLOT_CLEANUP_FAILED', 'Unsafe slot directory.', 500);
+      }
+    }
   }
 
   registerNode(input: {
@@ -349,6 +383,13 @@ export class WorkerSlotMultiplexer {
     const nodeId = input.nodeId.trim();
     if (!nodeId || !/^[a-zA-Z0-9._-]{1,64}$/.test(nodeId)) {
       throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'Invalid nodeId.', 400);
+    }
+    const existing = [...this.nodes.values()].find(node => node.nodeId.toLowerCase() === nodeId.toLowerCase());
+    if (existing?.status === 'revoked') {
+      throw new WorkerSlotMultiplexerError('NODE_REVOKED', 'Revoked nodes require a new pairing.', 403);
+    }
+    if (existing) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'Node already registered.', 409);
     }
     if (input.transport !== 'local_desktop') {
       if (!input.peerAuthenticated || !input.publicKeyFingerprintSha256 || !SHA256_HEX_RE.test(input.publicKeyFingerprintSha256)) {
@@ -372,6 +413,14 @@ export class WorkerSlotMultiplexer {
       status: 'paired',
       slotCount,
     };
+    for (let i = 1; i <= slotCount; i++) {
+      const base = join(this.slotRootDir, `${nodeId}_slot_${i}`);
+      if (lstatSync(base, { throwIfNoEntry: false })) {
+        throw new WorkerSlotMultiplexerError('SLOT_QUARANTINED', 'Refusing an existing slot directory from another runtime.', 409);
+      }
+    }
+    this.assertPairing(node);
+    this.coordinator.registerNode({ ...node, maxConcurrentUnits: slotCount, supportedTaskKinds: ['non_code'] });
     this.nodes.set(nodeId, node);
 
     const createdSlotIds: string[] = [];
@@ -379,6 +428,7 @@ export class WorkerSlotMultiplexer {
       const slotId = `${nodeId}:slot-${i}`;
       if (this.slots.has(slotId)) continue;
       const base = join(this.slotRootDir, `${nodeId}_slot_${i}`);
+      mkdirSync(base, { mode: 0o700 });
       const workspaceDir = join(base, 'workspace');
       const cacheDir = join(base, 'cache');
       const logsDir = join(base, 'logs');
@@ -455,6 +505,14 @@ export class WorkerSlotMultiplexer {
   }): MultiplexedActorRecord {
     const actorId = input.actorId.trim();
     if (!actorId) throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'actorId is required.', 400);
+    if (this.actors.has(actorId)) {
+      throw new WorkerSlotMultiplexerError('ACTOR_INVALID_STATE', 'An existing actor cannot be replaced by registration.', 409);
+    }
+    if (!input.tenantId.trim() || !input.projectId.trim() || !input.baseRevision.trim() || !input.threadCursor.trim() ||
+        !SHA256_HEX_RE.test(input.policyDigest) || !SHA256_HEX_RE.test(input.pinnedContextDigest) ||
+        !Number.isFinite(input.requiredBudgetUsd ?? 0) || (input.requiredBudgetUsd ?? 0) < 0) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'Invalid actor scope, revision, context or budget.', 400);
+    }
     const allowedTransports: CoordinatorNodeTransport[] = input.allowedTransports?.length
       ? [...new Set(input.allowedTransports)]
       : input.localOnly
@@ -495,8 +553,51 @@ export class WorkerSlotMultiplexer {
       completedAt: null,
       completionDigestSha256: null,
     };
+    // A restart must never turn an unfinished or already claimed checkpoint into a new job.
+    const checkpoint = this.hibernation.store.loadLatestBundle(rec.tenantId, rec.projectId, actorId);
+    if (checkpoint) {
+      if (this.hibernation.store.isBundleConsumed(rec.tenantId, rec.projectId, actorId, checkpoint.bundleId)) {
+        throw new ActorHibernationError('HIBERNATION_REPLAY_DETECTED', 'Checkpoint already claimed. Reconcile before new work.', 409);
+      }
+      const restored = inspectActorCheckpoint({ bundle: checkpoint, expectedActorId: actorId,
+        expectedTenantId: rec.tenantId, expectedProjectId: rec.projectId, expectedBaseRevision: rec.baseRevision,
+        expectedPolicyDigest: rec.policyDigest, trustedPublicKeysById: this.trustedPublicKeysById, encryptionKey: this.encryptionKey });
+      if (checkpoint.localOnly !== rec.localOnly || checkpoint.pinnedContextDigest !== rec.pinnedContextDigest ||
+          restored.metadata.requiredBudgetUsd !== rec.requiredBudgetUsd) {
+        throw new ActorHibernationError('HIBERNATION_STALE_INPUT', 'Checkpoint locality, context or budget changed.', 409);
+      }
+      rec.state = restored.pendingGate ? 'hibernated_waiting_gate' : 'hibernated_preempted';
+      rec.pendingGate = restored.pendingGate;
+      rec.unresolvedExternalAttempts = restored.unresolvedExternalAttempts;
+      rec.checkpointGeneration = checkpoint.checkpointGeneration;
+      rec.lastBundleId = checkpoint.bundleId;
+      rec.threadCursor = checkpoint.threadCursor;
+      rec.leaseEpoch = checkpoint.sourceLeaseEpoch;
+      rec.assignmentRevision = checkpoint.assignmentRevision;
+      this.previousSlots.set(actorId, { nodeId: String(restored.metadata.suspendedFromNode),
+        slotId: String(restored.metadata.suspendedFromSlot) });
+    }
     this.actors.set(actorId, rec);
     return structuredClone(rec);
+  }
+
+  private assertPairing(node: MultiplexerWorkerNode, projectId?: string): void {
+    if (node.transport === 'local_desktop' || !this.pairedRegistry) return;
+    const registry = this.pairedRegistry();
+    const peer = registry?.getNode(node.nodeId);
+    if (!peer || peer.status !== 'paired' || peer.transport !== node.transport ||
+        peer.keyFingerprintSha256 !== node.publicKeyFingerprintSha256) {
+      throw new WorkerSlotMultiplexerError(peer?.status === 'revoked' ? 'NODE_REVOKED' : 'UNAUTHENTICATED_PEER_REFUSED',
+        'A current, matching machine pairing is required.', 403);
+    }
+    if (projectId !== undefined) {
+      const policy = registry?.getProjectOffloadPolicy(projectId);
+      if (peer.heartbeatFreshness !== 'reported' || !policy?.remoteOffloadApproved || policy.localOnly ||
+          policy.approvedNodeId !== peer.nodeId || policy.approvedEpoch !== peer.nodeEpoch ||
+          policy.approvedKey !== peer.keyFingerprintSha256) {
+        throw new WorkerSlotMultiplexerError('ACCESS_REVOKED', 'Fresh heartbeat and current project approval required.', 403);
+      }
+    }
   }
 
   private assertNodeEligibleForActor(actor: MultiplexedActorRecord, node: MultiplexerWorkerNode): void {
@@ -516,6 +617,7 @@ export class WorkerSlotMultiplexer {
         403,
       );
     }
+    this.assertPairing(node, actor.projectId);
     if (!actor.allowedTransports.includes(node.transport)) {
       throw new WorkerSlotMultiplexerError(
         'LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED',
@@ -533,7 +635,7 @@ export class WorkerSlotMultiplexer {
   }
 
   private pickIdleSlotForActor(actor: MultiplexedActorRecord, preferredNodeId?: string, excludeNodeId?: string): WorkerSlotRecord {
-    if (this.activeLeasesBySlot.size >= this.maxActiveSlots) {
+    if (this.activeLeasesBySlot.size + this.reservedWakeSlots.size >= this.maxActiveSlots) {
       throw new WorkerSlotMultiplexerError(
         'MULTIPLEXER_SLOT_UNAVAILABLE',
         `Active slot ceiling (${this.maxActiveSlots}) reached; hibernate or complete an active actor first.`,
@@ -541,6 +643,9 @@ export class WorkerSlotMultiplexer {
       );
     }
 
+    if (preferredNodeId && preferredNodeId === excludeNodeId) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', 'Previous node was excluded.', 409);
+    }
     if (preferredNodeId) {
       const node = this.nodes.get(preferredNodeId);
       if (!node) throw new WorkerSlotMultiplexerError('NODE_NOT_FOUND', `Unknown node "${preferredNodeId}".`, 404);
@@ -597,13 +702,30 @@ export class WorkerSlotMultiplexer {
     }
   }
 
-  private allocateLease(actor: MultiplexedActorRecord, slot: WorkerSlotRecord): ActiveSlotLease {
+  private allocateLease(actor: MultiplexedActorRecord, slot: WorkerSlotRecord, commitWake?: () => void): ActiveSlotLease {
     if (this.activeLeasesByActor.has(actor.actorId)) {
       throw new WorkerSlotMultiplexerError('HIBERNATION_ALREADY_CLAIMED', `Actor "${actor.actorId}" already holds an active lease.`, 409);
     }
     if (this.activeLeasesBySlot.size >= this.maxActiveSlots) {
       throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', `Slot ceiling (${this.maxActiveSlots}) reached.`, 409);
     }
+    // One coordinator reservation per execution. Consume a checkpoint only after dispatch succeeds.
+    const scope = (value: string) => createHash('sha256').update(value).digest('hex');
+    const unitId = randomUUID();
+    const identity = { unitId, tenantId: scope(actor.tenantId), projectId: scope(actor.projectId) };
+    this.coordinator.enqueueItem({ ...identity, coordinatorThreadId: scope(actor.actorId), title: 'Actor execution',
+      taskKind: 'non_code', priority: 0, localOnly: actor.localOnly, approvedNodeIds: [slot.nodeId], now: this.nowIso() });
+    const reservation = this.coordinator.dispatchAvailable(this.nowIso()).find(record => record.unitId === unitId);
+    if (!reservation) {
+      this.coordinator.cancelReservation({ ...identity, assignmentEpoch: 0 });
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', 'Coordinator refused dispatch.', 409);
+    }
+    try { commitWake?.(); }
+    catch (error) {
+      this.coordinator.cancelReservation({ ...identity, assignmentEpoch: reservation.assignmentEpoch });
+      throw error;
+    }
+    this.reservations.set(actor.actorId, { ...identity, ...reservation });
     actor.leaseEpoch += 1;
     actor.assignmentRevision += 1;
     actor.state = 'running';
@@ -616,7 +738,7 @@ export class WorkerSlotMultiplexer {
       nodeId: slot.nodeId,
       actorId: actor.actorId,
       leaseEpoch: actor.leaseEpoch,
-      leaseToken: `sltl_${randomBytes(16).toString('hex')}`,
+      leaseToken: `sltl_${reservation.leaseToken}`,
       workspaceDir: slot.workspaceDir,
       cacheDir: slot.cacheDir,
       logFile: slot.logFile,
@@ -635,15 +757,23 @@ export class WorkerSlotMultiplexer {
     return structuredClone(lease);
   }
 
-  private fenceLease(lease: ActiveSlotLease, reason: string): void {
+  private fenceLease(lease: ActiveSlotLease, reason: string, digest?: string): void {
+    const reservation = this.reservations.get(lease.actorId)!;
+    if (digest !== undefined) {
+      this.coordinator.submitAttemptResult({ ...reservation, outcome: 'completed', resultDigestSha256: digest, now: this.nowIso() });
+    } else {
+      this.coordinator.cancelReservation(reservation);
+    }
+    this.reservations.delete(lease.actorId);
     this.activeLeasesByActor.delete(lease.actorId);
     this.activeLeasesBySlot.delete(lease.slotId);
+    this.previousSlots.set(lease.actorId, { nodeId: lease.nodeId, slotId: lease.slotId });
     this.fencedLeases.push({
       slotId: lease.slotId,
       nodeId: lease.nodeId,
       actorId: lease.actorId,
       leaseEpoch: lease.leaseEpoch,
-      leaseToken: lease.leaseToken,
+      leaseToken: '[revoked]',
       fencedAt: this.nowIso(),
       reason,
     });
@@ -666,16 +796,7 @@ export class WorkerSlotMultiplexer {
    * strict residual & canary check. On ANY failure or leftover artifact, QUARANTINES the slot!
    */
   private scrubAndVerifySlot(slot: WorkerSlotRecord, faultInject?: SuspendFaultInjection): void {
-    const pid = this.slotChildPids.get(slot.slotId);
-    if (pid) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // already exited
-      }
-      this.slotChildPids.delete(slot.slotId);
-    }
-
+    // The executor must confirm exit. A failed signal or pending exit is never proof of cleanup.
     if (faultInject === 'cleanup_failure') {
       slot.status = 'quarantined';
       slot.actorId = null;
@@ -687,7 +808,9 @@ export class WorkerSlotMultiplexer {
     }
 
     try {
-      for (const dir of [slot.workspaceDir, slot.cacheDir]) {
+      this.requireQuiescent(slot);
+      this.assertSlotDirectories(slot);
+      for (const dir of [slot.workspaceDir, slot.cacheDir, dirname(slot.logFile)]) {
         if (existsSync(dir)) {
           for (const entry of readdirSync(dir)) {
             rmSync(join(dir, entry), { recursive: true, force: true });
@@ -696,7 +819,7 @@ export class WorkerSlotMultiplexer {
           mkdirSync(dir, { recursive: true, mode: 0o700 });
         }
       }
-      writeFileSync(slot.logFile, '', 'utf8');
+      writeFileSync(slot.logFile, '', { flag: 'wx', mode: 0o600 });
 
       // Verify zero residual files or canary strings in workspace, cache, and log file!
       const wsResidual = scanDirForResidualOrCanaries(slot.workspaceDir, this.registeredCanaries);
@@ -758,6 +881,7 @@ export class WorkerSlotMultiplexer {
     threadCursor: string;
     pinnedContextDigest?: string;
     deletions?: readonly string[];
+    writeArtifacts?: readonly { relPath: string; content: string }[];
     pendingGate?: HibernationPendingGate | null;
     unresolvedExternalAttempts?: readonly HibernationUnresolvedExternalAttempt[];
     metadata?: Record<string, unknown>;
@@ -769,6 +893,11 @@ export class WorkerSlotMultiplexer {
     const slot = this.slots.get(lease.slotId)!;
 
     // 1. Quiesce slot writes
+    if (input.reason === 'waiting_gate' && !input.pendingGate) {
+      throw new WorkerSlotMultiplexerError('PENDING_GATE_REQUIRED', 'Suspending for approval requires the original gate.', 409);
+    }
+    this.requireQuiescent(slot);
+    this.assertSlotDirectories(slot);
     const prevSlotStatus = slot.status;
     slot.status = 'quiescing';
     const t0 = this.nowMs();
@@ -806,17 +935,20 @@ export class WorkerSlotMultiplexer {
         threadCursor: input.threadCursor,
         pinnedContextDigest: input.pinnedContextDigest ?? actor.pinnedContextDigest,
         workspaceDir: slot.workspaceDir,
+        writeArtifacts: input.writeArtifacts,
         deletions: input.deletions,
         pendingGate: input.pendingGate ?? actor.pendingGate,
         unresolvedExternalAttempts: input.unresolvedExternalAttempts ?? actor.unresolvedExternalAttempts,
         metadata: {
           ...(input.metadata ?? {}),
+          requiredBudgetUsd: actor.requiredBudgetUsd,
           suspendedFromNode: slot.nodeId,
           suspendedFromSlot: slot.slotId,
         },
         encryptionKey: this.encryptionKey,
         signerKeyId: this.signerKeyId,
         signerPrivateKeyPem: this.signerPrivateKeyPem,
+        trustedPublicKeysById: this.trustedPublicKeysById,
         nowMs: this.nowMs(),
         faultInject: storeFault,
       });
@@ -827,6 +959,7 @@ export class WorkerSlotMultiplexer {
         actor.checkpointGeneration = saved.bundle.checkpointGeneration;
         actor.lastBundleId = saved.bundle.bundleId;
         actor.threadCursor = input.threadCursor;
+        actor.pinnedContextDigest = saved.bundle.pinnedContextDigest;
         actor.pendingGate = input.pendingGate ?? actor.pendingGate;
         actor.unresolvedExternalAttempts = [...(input.unresolvedExternalAttempts ?? actor.unresolvedExternalAttempts)];
         actor.state = input.reason === 'waiting_gate' ? 'hibernated_waiting_gate' : 'hibernated_preempted';
@@ -929,6 +1062,9 @@ export class WorkerSlotMultiplexer {
   releaseQuarantinedSlot(slotId: string): WorkerSlotRecord {
     const slot = this.slots.get(slotId);
     if (!slot) throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', `Unknown slot "${slotId}".`, 404);
+    if (slot.status !== 'quarantined' || this.activeLeasesBySlot.has(slotId) || this.reservedWakeSlots.has(slotId)) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_SLOT_UNAVAILABLE', 'Only quarantined, unowned slots may be released.', 409);
+    }
     this.scrubAndVerifySlot(slot);
     slot.quarantineReason = null;
     return structuredClone(slot);
@@ -986,20 +1122,17 @@ export class WorkerSlotMultiplexer {
         throw new ActorHibernationError('HIBERNATION_NOT_FOUND', `No checkpoint on disk for "${actor.actorId}".`, 404);
       }
 
-      const prevNode =
-        input.excludePreviousNode && latest.actorId === actor.actorId
-          ? [...this.fencedLeases].reverse().find((f) => f.actorId === actor.actorId)?.nodeId
-          : undefined;
-      const prevSlotId =
-        [...this.fencedLeases].reverse().find((f) => f.actorId === actor.actorId)?.slotId ?? 'unknown-slot';
-      const prevNodeId =
-        [...this.fencedLeases].reverse().find((f) => f.actorId === actor.actorId)?.nodeId ?? 'unknown-node';
+      const source = this.previousSlots.get(actor.actorId);
+      const prevNode = input.excludePreviousNode ? source?.nodeId : undefined;
+      const prevSlotId = source?.slotId ?? 'unknown-slot';
+      const prevNodeId = source?.nodeId ?? 'unknown-node';
 
       const targetSlot = this.pickIdleSlotForActor(actor, input.preferredNodeId, prevNode);
       const targetNode = this.nodes.get(targetSlot.nodeId)!;
       this.assertNodeEligibleForActor(actor, targetNode);
 
       // Reserve slot immediately so concurrent resumes for OTHER actors cannot collide on targetSlot
+      this.reservedWakeSlots.add(targetSlot.slotId);
       targetSlot.status = 'quiescing';
 
       try {
@@ -1012,7 +1145,13 @@ export class WorkerSlotMultiplexer {
         this.assertNodeEligibleForActor(actor, targetNode);
 
         // Clean restore + strict byte & per-row verification on target slot workspace
+        if (latest.bundleId !== actor.lastBundleId || latest.checkpointGeneration !== actor.checkpointGeneration ||
+            latest.sourceLeaseEpoch !== actor.leaseEpoch || latest.assignmentRevision !== actor.assignmentRevision ||
+            latest.pinnedContextDigest !== actor.pinnedContextDigest || latest.threadCursor !== actor.threadCursor) {
+          throw new ActorHibernationError('HIBERNATION_STALE_INPUT', 'Checkpoint differs from the current suspended assignment.', 409);
+        }
         const restored = this.hibernation.resumeActor({
+          consumeReplayToken: false,
           bundle: latest,
           targetWorkspaceDir: targetSlot.workspaceDir,
           expectedTenantId: actor.tenantId,
@@ -1054,7 +1193,9 @@ export class WorkerSlotMultiplexer {
         // Double-check exact restored integrity right before granting lease
         verifyRestoredWorkspaceIntegrity(targetSlot.workspaceDir, restored.manifest, restored.deletions);
 
-        const lease = this.allocateLease(actor, targetSlot);
+        const lease = this.allocateLease(actor, targetSlot, () =>
+          this.hibernation.store.markBundleConsumed(actor.tenantId, actor.projectId, actor.actorId,
+            restored.bundleId, restored.checkpointGeneration));
         actor.migrationCount += 1;
 
         const hop: MigrationHopEvent = {
@@ -1085,6 +1226,8 @@ export class WorkerSlotMultiplexer {
           }
         }
         throw err;
+      } finally {
+        this.reservedWakeSlots.delete(targetSlot.slotId);
       }
     } finally {
       this.inFlightResumeClaims.delete(input.actorId);
@@ -1107,7 +1250,13 @@ export class WorkerSlotMultiplexer {
     const lease = this.assertActiveLeaseValid(input.actorId, input.leaseEpoch, input.leaseToken);
     const slot = this.slots.get(lease.slotId)!;
 
-    this.fenceLease(lease, 'completed');
+    this.assertLiveExecutionEligibility(actor);
+    this.assertNodeEligibleForActor(actor, this.nodes.get(lease.nodeId)!);
+    if (!SHA256_HEX_RE.test(input.resultDigestSha256)) {
+      throw new WorkerSlotMultiplexerError('MULTIPLEXER_INVALID_INPUT', 'A valid result digest is required.', 400);
+    }
+    this.requireQuiescent(slot);
+    this.fenceLease(lease, 'completed', input.resultDigestSha256);
     actor.state = 'completed';
     actor.currentSlotId = null;
     actor.currentNodeId = null;

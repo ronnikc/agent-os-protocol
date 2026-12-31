@@ -6626,6 +6626,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           isLobbyManager,
           readBody,
           json,
+          pairedRegistry: id => hostedMachinesRegistriesByLobby.get(id),
           multiplexersByLobby: hostedHibernationByLobby,
           nowMs: options.processFlowNowMs,
         })

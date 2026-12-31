@@ -25,7 +25,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,8 @@ import {
   WorkerSlotMultiplexerError,
   upgradeHostedSqliteToV8,
   type LobbySession,
+  type PairedExecutionNodeRegistry,
+  hibernationRuntimeStorage,
 } from '@agent-os-protocol/protocol-core';
 import { createOsTerminalSandbox, probeBwrapSandbox } from '@agent-os/local-sandbox';
 import { createLocalTerminalExecutor } from '@agent-os/browser-tools';
@@ -696,6 +698,19 @@ async function runSuite4_DesktopHttpRoutes(): Promise<void> {
     assert.equal(statusRes.json.storeIsolatedFromCheckout, true);
     assert.equal(statusRes.json.localOnlyDefault, true);
 
+    const unpaired = await reqJson(baseUrl, '/api/workbench/phase58/nodes', {
+      extraHeaders: originHeaders,
+      body: { nodeId: 'unpaired', transport: 'direct_lan', peerAuthenticated: true, publicKeyFingerprintSha256: sha256('unpaired') },
+    });
+    assert.equal(unpaired.status, 403, 'A caller declaration must not substitute for a real pairing');
+    const costly = await reqJson(baseUrl, '/api/workbench/phase58/actors', {
+      extraHeaders: originHeaders, body: { actorId: 'over-budget', requiredBudgetUsd: 1 },
+    });
+    assert.equal(costly.status, 201);
+    const refused = await reqJson(baseUrl, '/api/workbench/phase58/actors/over-budget/start', {
+      extraHeaders: originHeaders, body: {},
+    });
+    assert.equal(refused.status, 429);
     // Full Desktop HTTP lifecycle: register -> start -> suspend with artifact + gate -> 409 -> clear gate -> resume -> stale fence 409 -> complete
     const reg = await reqJson(baseUrl, '/api/workbench/phase58/actors', {
       extraHeaders: originHeaders,
@@ -709,6 +724,14 @@ async function runSuite4_DesktopHttpRoutes(): Promise<void> {
     });
     assert.equal(started.status, 200);
     const lease1 = started.json.lease;
+
+    const stale = await reqJson(baseUrl, '/api/workbench/phase58/actors/desk-actor-1/suspend', {
+      extraHeaders: originHeaders, body: { leaseEpoch: 0, leaseToken: 'obsolete',
+        writeArtifacts: [{ relPath: 'stale.txt', content: 'stale' }] },
+    });
+    assert.equal(stale.status, 409);
+    const active = runtime.multiplexer.getActiveLease('desk-actor-1')!;
+    assert.equal(existsSync(join(active.workspaceDir, 'stale.txt')), false, 'Rejected suspend must leave the active workspace untouched');
 
     const suspended = await reqJson(baseUrl, '/api/workbench/phase58/actors/desk-actor-1/suspend', {
       extraHeaders: originHeaders,
@@ -892,6 +915,12 @@ async function runSuite5_HostedHttpRoutes(mode: 'v3' | 'v4'): Promise<void> {
       const ownerStatus = await reqJson(base, `/api/v1/agent-lobby/lobbies/${lobbyId}/hibernation/status`, { token: ownerToken });
       assert.equal(ownerStatus.status, 200);
       assert.equal(ownerStatus.json.canManage, true);
+      const unpaired = await reqJson(base, `/api/v1/agent-lobby/lobbies/${lobbyId}/hibernation/nodes`, {
+        token: ownerToken, body: { nodeId: 'unpaired', transport: 'direct_lan',
+          peerAuthenticated: true, publicKeyFingerprintSha256: sha256('unpaired') },
+      });
+      assert.equal(unpaired.status, 403, 'Remote worker must have been independently paired');
+
 
       const created = await reqJson(base, `/api/v1/agent-lobby/lobbies/${lobbyId}/hibernation/actors`, {
         token: ownerToken,
@@ -905,6 +934,11 @@ async function runSuite5_HostedHttpRoutes(mode: 'v3' | 'v4'): Promise<void> {
       });
       assert.equal(started.status, 200);
 
+      const stale = await reqJson(base, `/api/v1/agent-lobby/lobbies/${lobbyId}/hibernation/actors/hosted-actor-1/suspend`, {
+        token: ownerToken, body: { leaseEpoch: 0, leaseToken: 'obsolete',
+          writeArtifacts: [{ relPath: 'stale.txt', content: 'stale' }] },
+      });
+      assert.equal(stale.status, 409);
       const suspended = await reqJson(base, `/api/v1/agent-lobby/lobbies/${lobbyId}/hibernation/actors/hosted-actor-1/suspend`, {
         token: ownerToken,
         body: {
@@ -1029,11 +1063,141 @@ async function runSuite6_LinuxBwrapConfinedSlotExecution(): Promise<void> {
   }
 }
 
+async function runReservationRegression(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'p58-reserve-'));
+  try {
+    const mux = new WorkerSlotMultiplexer({ hibernationStoreDir: join(root, 'store'),
+      slotRootDir: join(root, 'slots'), maxActiveSlots: 1 });
+    const node = { nodeId: 'local', transport: 'local_desktop' as const, peerAuthenticated: true, slotCount: 2 };
+    mux.registerNode(node);
+    const base = { tenantId: 'org', projectId: 'proj', localOnly: true, baseRevision: 'rev',
+      policyDigest: sha256('policy'), threadCursor: 'start', pinnedContextDigest: sha256('ctx') };
+    for (const actorId of ['A', 'B']) mux.registerActor({ ...base, actorId });
+    const lease = mux.startActor('A');
+    writeFileSync(join(lease.workspaceDir, 'report.txt'), 'verified');
+    assert.throws(() => mux.releaseQuarantinedSlot(lease.slotId), /MULTIPLEXER_SLOT_UNAVAILABLE/);
+    const saved = mux.suspendActorOnSlot({ ...lease, reason: 'preempted', threadCursor: 'next' });
+    const waking = mux.resumeHibernatedActor({ actorId: 'A', simulateRaceDelayMs: 20 });
+    let other;
+    try { other = mux.startActor('B'); } catch (err) {
+      assert.equal((err as WorkerSlotMultiplexerError).code, 'MULTIPLEXER_SLOT_UNAVAILABLE');
+    }
+    const result = await Promise.allSettled([waking]);
+    assert.equal(other, undefined, 'An in-flight wake reserves its capacity before consuming the checkpoint');
+    assert.equal(result[0]!.status, 'fulfilled');
+    const resumed = mux.getActiveLease('A')!;
+    assert.equal(readFileSync(join(resumed.workspaceDir, 'report.txt'), 'utf8'), 'verified');
+    assert.equal(saved.bundle.checkpointGeneration, 1);
+    assert.throws(() => mux.registerActor({ ...base, actorId: 'A' }), /ACTOR_INVALID_STATE/);
+    assert.throws(() => mux.suspendActorOnSlot({ ...resumed, reason: 'waiting_gate', threadCursor: 'blocked' }), /PENDING_GATE_REQUIRED/);
+    assert.equal(mux.getActiveLease('A')!.leaseToken, resumed.leaseToken);
+    mux.revokeNode('local');
+    assert.throws(() => mux.registerNode(node), /NODE_REVOKED/);
+    console.log('  [PASS] Wake capacity, duplicate identity, mandatory gate and revoked registration checks');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+async function runRestartRegression(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'p58-restart-'));
+  try {
+    const pair = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const config = { hibernationStoreDir: join(root, 'checkpoints'), maxActiveSlots: 1,
+      encryptionKey: randomBytes(32), signerKeyId: 'test', signerPrivateKeyPem: pair.privateKey,
+      trustedPublicKeysById: { test: pair.publicKey } };
+    const node = { nodeId: 'local', transport: 'local_desktop' as const, peerAuthenticated: true };
+    const actor = { actorId: 'restart', tenantId: 'org', projectId: 'project', baseRevision: 'base',
+      policyDigest: sha256('p'), localOnly: true, threadCursor: 'start', pinnedContextDigest: sha256('ctx') };
+    const keysPath = join(root, 'keys.json');
+    writeFileSync(keysPath, JSON.stringify({ encryptionKeyBase64: config.encryptionKey.toString('base64'),
+      signerKeyId: 'test', signerPrivateKeyPem: pair.privateKey, trustedPublicKeysById: config.trustedPublicKeysById }), { mode: 0o600 });
+    const keys = process.env.AGENT_OS_HIBERNATION_KEYS_FILE;
+    const dir = process.env.AGENT_OS_HIBERNATION_STORE_DIR;
+    try {
+      process.env.AGENT_OS_HIBERNATION_KEYS_FILE = keysPath;
+      process.env.AGENT_OS_HIBERNATION_STORE_DIR = join(root, 'durable');
+      const a = hibernationRuntimeStorage('test-scope', root, []);
+      const b = hibernationRuntimeStorage('test-scope', root, []);
+      assert.ok(a.encryptionKey?.equals(config.encryptionKey));
+      assert.equal(a.hibernationStoreDir, b.hibernationStoreDir);
+      assert.notEqual(a.slotRootDir, b.slotRootDir);
+      assert.throws(() => hibernationRuntimeStorage('test-scope', root, [root]), /HIBERNATION_STORAGE_UNSAFE_PATH/);
+    } finally {
+      if (keys === undefined) delete process.env.AGENT_OS_HIBERNATION_KEYS_FILE;
+      else process.env.AGENT_OS_HIBERNATION_KEYS_FILE = keys;
+      if (dir === undefined) delete process.env.AGENT_OS_HIBERNATION_STORE_DIR;
+      else process.env.AGENT_OS_HIBERNATION_STORE_DIR = dir;
+    }
+    const first = new WorkerSlotMultiplexer({ ...config, slotRootDir: join(root, 'pool1') });
+    first.registerNode(node);
+    first.registerActor(actor);
+    const lease = first.startActor(actor.actorId);
+    writeFileSync(join(lease.workspaceDir, 'result.txt'), 'preserve this');
+    first.suspendActorOnSlot({ ...lease, reason: 'waiting_gate', threadCursor: 'resume',
+      pendingGate: { gateId: 'review', kind: 'clarification', requestId: 'r1', revisionDigest: sha256('r1'),
+        summary: 'Confirm input', blockedSince: new Date().toISOString() } });
+    const second = new WorkerSlotMultiplexer({ ...config, slotRootDir: join(root, 'pool2') });
+    second.registerNode(node);
+    const recovered = second.registerActor(actor);
+    assert.equal(recovered.state, 'hibernated_waiting_gate', 'Restart must preserve the waiting gate');
+    assert.throws(() => second.startActor(actor.actorId), /ACTOR_INVALID_STATE/);
+    await assert.rejects(second.resumeHibernatedActor({ actorId: actor.actorId }), /PENDING_GATE_REQUIRED/);
+    second.clearActorGate(actor.actorId, 'review');
+    const resumed = await second.resumeHibernatedActor({ actorId: actor.actorId, expectedCheckpointGeneration: 1 });
+    assert.equal(resumed.hop.fromNodeId, 'local');
+    assert.equal(resumed.restored.threadCursor, 'resume');
+    assert.equal(readFileSync(join(resumed.lease.workspaceDir, 'result.txt'), 'utf8'), 'preserve this');
+    assert.ok(resumed.lease.leaseEpoch > lease.leaseEpoch);
+    first.clearActorGate(actor.actorId, 'review');
+    await assert.rejects(first.resumeHibernatedActor({ actorId: actor.actorId }), /HIBERNATION_REPLAY_DETECTED/);
+    assert.equal(first.getActiveLease(actor.actorId), null);
+    console.log('  [PASS] Fresh runtime recovers files, pending gate and lease epoch. Second owner refused.');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+async function runPairingRegression(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'p58-pair-'));
+  try {
+    const fingerprint = sha256('paired-node');
+    const peer = { nodeId: 'worker', status: 'paired', transport: 'direct_lan', nodeEpoch: 4,
+      keyFingerprintSha256: fingerprint, heartbeatFreshness: 'reported' };
+    const approval = { remoteOffloadApproved: true, approvedNodeId: peer.nodeId, approvedEpoch: 4,
+      approvedKey: fingerprint, localOnly: false };
+    const mux = new WorkerSlotMultiplexer({ hibernationStoreDir: join(root, 'state'), slotRootDir: join(root, 'pool'),
+      maxActiveSlots: 1, pairedRegistry: () => ({ getNode: () => peer,
+        getProjectOffloadPolicy: () => approval } as unknown as PairedExecutionNodeRegistry) });
+    mux.registerNode({ nodeId: 'worker', transport: 'direct_lan', peerAuthenticated: true,
+      publicKeyFingerprintSha256: fingerprint });
+    mux.registerNode({ nodeId: 'local', transport: 'local_desktop', peerAuthenticated: true });
+    const actorId = 'approval';
+    mux.registerActor({ actorId, tenantId: 'org', projectId: 'project', localOnly: false, baseRevision: 'rev',
+      policyDigest: sha256('p'), threadCursor: 'start', pinnedContextDigest: sha256('ctx') });
+    const lease = mux.startActor(actorId, { preferredNodeId: 'local' });
+    mux.suspendActorOnSlot({ ...lease, reason: 'preempted', threadCursor: 'next' });
+    const wake = { actorId, preferredNodeId: 'worker' };
+    const pending = mux.resumeHibernatedActor({ ...wake, simulateRaceDelayMs: 25 });
+    approval.remoteOffloadApproved = false;
+    await assert.rejects(pending, /ACCESS_REVOKED/);
+    approval.remoteOffloadApproved = true;
+    peer.heartbeatFreshness = 'stale';
+    await assert.rejects(mux.resumeHibernatedActor(wake), /ACCESS_REVOKED/);
+    peer.heartbeatFreshness = 'reported';
+    const resumed = await mux.resumeHibernatedActor(wake);
+    peer.status = 'revoked';
+    assert.throws(() => mux.completeActorOnSlot({ ...resumed.lease, resultDigestSha256: sha256('late') }), /NODE_REVOKED/);
+    assert.equal(mux.revokeNode('worker').fencedLeases, 1);
+    console.log('  [PASS] Registry approval withdrawal, stale heartbeat, retry and revocation fencing');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
 async function main(): Promise<void> {
   console.log('=== Phase 58 / Sprint 58.0.2 — Elastic Worker-Slot Multiplexer Verification ===');
   await runSuite1_TwentyActorsFourSlotsAndCrossWorkerMigration();
   await runSuite2_CanaryQuarantineAndAllCrashBoundaries();
   await runSuite3_ConcurrentWakeCasAndLivePolicyChecks();
+  await runReservationRegression();
+  await runRestartRegression();
+  await runPairingRegression();
   await runSuite4_DesktopHttpRoutes();
   await runSuite5_HostedHttpRoutes('v3');
   await runSuite5_HostedHttpRoutes('v4');
