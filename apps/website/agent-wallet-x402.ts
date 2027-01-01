@@ -12,6 +12,9 @@
 // Real USDC works the same way with ?network=base or solana, as soon as an account to pay to is set below.
 
 import { createHash, createPrivateKey, randomBytes, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export const X402_PATH = '/concordium-agent-wallet/x402';
@@ -32,14 +35,20 @@ const REAL_FACILITATOR = 'https://facilitator.payai.network/settle';
 // The facilitator of Coinbase takes over on Base as soon as the server has a key of the Coinbase Developer Platform.
 const COINBASE = { host: 'api.cdp.coinbase.com', path: '/platform/v2/x402/settle' };
 export interface CoinbaseKey { id: string; secret: string }
-const keyFromServer = (): CoinbaseKey | undefined => {
-  const { CDP_API_KEY_ID: id, CDP_API_KEY_SECRET: secret } = process.env;
-  return id && secret ? { id, secret } : undefined;
-};
+/** The key file as Coinbase offers it for download, in the home folder of the user that runs the website. */
+export const coinbaseKeyFile = join(homedir(), '.agent-os', 'cdp_api_key.json');
+export function readCoinbaseKey(file = coinbaseKeyFile): CoinbaseKey | undefined {
+  try {
+    const { id, name, privateKey } = JSON.parse(readFileSync(file, 'utf8'));
+    return (id ?? name) && privateKey ? { id: id ?? name, secret: privateKey } : undefined;
+  } catch {
+    return undefined;
+  }
+}
 /** A token for one request, valid for two minutes, in the form that @coinbase/x402 sends. */
 export function coinbaseToken({ id, secret }: CoinbaseKey, now: number) {
   const raw = Buffer.from(secret, 'base64');
-  if (raw.length !== 64) throw new Error('CDP_API_KEY_SECRET has to be an Ed25519 key');
+  if (raw.length !== 64) throw new Error('The Coinbase key has to be of the type Ed25519');
   const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), raw.subarray(0, 32)]), format: 'der', type: 'pkcs8' });
   const time = Math.floor(now / 1000);
   const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -150,9 +159,9 @@ export interface TesterList {
   network: NetworkName; payTo: string; payments: number; accounts: number; latest: Tester[]; checkedAt: string;
 }
 
-export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () => number; realPayTo?: { base?: string; solana?: string }; coinbase?: CoinbaseKey } = {}) {
+export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () => number; realPayTo?: { base?: string; solana?: string }; coinbase?: () => CoinbaseKey | undefined } = {}) {
   const shops = usdcShops(options.realPayTo);
-  const coinbase = options.coinbase ?? keyFromServer();
+  const coinbase = options.coinbase ?? readCoinbaseKey;
   const request = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const lists = new Map<NetworkName, { value: TesterList; at: number }>();
@@ -244,7 +253,7 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
   async function settle(network: UsdcNetwork, { offer, facilitator, explorer }: UsdcShop, paymentPayload: unknown) {
     let answer;
     try {
-      const own = network === 'base' && coinbase;
+      const own = network === 'base' ? coinbase() : undefined;
       const response = await request(own ? `https://${COINBASE.host}${COINBASE.path}` : facilitator, {
         method: 'POST', headers: { 'content-type': 'application/json', ...(own ? { authorization: `Bearer ${coinbaseToken(own, now())}` } : {}) }, signal: AbortSignal.timeout(30_000),
         body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: offer }),

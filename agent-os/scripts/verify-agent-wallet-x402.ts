@@ -3,9 +3,12 @@
 // Checks the x402 test service and tester list of /concordium-agent-wallet/ against a fake wallet proxy.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { NETWORKS, TESTERS_PATH, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId, usdcShops } from '../../apps/website/agent-wallet-x402.ts';
+import { NETWORKS, TESTERS_PATH, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId, readCoinbaseKey, usdcShops } from '../../apps/website/agent-wallet-x402.ts';
 
 let clock = Date.UTC(2027, 0, 5, 12);
 let offline = false;
@@ -228,9 +231,16 @@ try {
     const pair = generateKeyPairSync('ed25519');
     const { d, x } = pair.privateKey.export({ format: 'jwk' });
     const secret = Buffer.concat([Buffer.from(d!, 'base64url'), Buffer.from(x!, 'base64url')]).toString('base64');
-    for (const coinbase of [undefined, { id: 'key-1', secret }]) {
+    const folder = mkdtempSync(join(tmpdir(), 'cdp-'));
+    const file = join(folder, 'cdp_api_key.json');
+    assert.equal(readCoinbaseKey(file), undefined);
+    writeFileSync(file, JSON.stringify({ id: 'key-1', privateKey: secret }));
+    const fromFile = readCoinbaseKey(file);
+    rmSync(folder, { recursive: true });
+    assert.deepEqual(fromFile, { id: 'key-1', secret });
+    for (const coinbase of [undefined, fromFile]) {
       const calls: { url: string; token?: string; body: any }[] = [];
-      const shop = createAgentWalletX402({ realPayTo: { base: payTo }, coinbase, now: () => clock, fetch: (async (url: string, init: RequestInit) => {
+      const shop = createAgentWalletX402({ realPayTo: { base: payTo }, coinbase: () => coinbase, now: () => clock, fetch: (async (url: string, init: RequestInit) => {
         calls.push({ url, token: (init.headers as Record<string, string>).authorization, body: JSON.parse(String(init.body)) });
         return new Response(JSON.stringify({ success: true, transaction: `0x${'66'.repeat(32)}`, payer: from }));
       }) as unknown as typeof fetch });
