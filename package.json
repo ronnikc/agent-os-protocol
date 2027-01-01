@@ -225,6 +225,7 @@
     "verify-phase58-fleet-replay-ui": "tsx agent-os/scripts/verify-phase58-fleet-replay-ui.ts",
     "verify-phase58": "tsx agent-os/scripts/verify-phase58.ts",
     "verify-phase59-swarm-message-bus": "tsx agent-os/scripts/verify-phase59-swarm-message-bus.ts",
+    "verify-phase59-swarm-protocols": "tsx agent-os/scripts/verify-phase59-swarm-protocols.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
