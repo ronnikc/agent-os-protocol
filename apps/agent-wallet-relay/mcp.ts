@@ -11,7 +11,7 @@ const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const serverInfo = { name: 'concordium-agent-wallet', title: 'Concordium Agent Wallet', version: '0.1.0' };
 const instructions =
-  'Real payments from the Concordium wallet of the user. The user approves each one in the wallet. Never ask for a seed phrase, passcode or private key.';
+  'Real payments from the Concordium wallet of the user. The user approves each one in the wallet, unless the user turned on automatic payments; get_budget tells which. Never ask for a seed phrase, passcode or private key.';
 
 const id = { id: { type: 'string', maxLength: 40, description: 'The id that propose_payment returned' } };
 const schema = (properties: object = {}, required = Object.keys(properties)) =>
@@ -25,7 +25,7 @@ export const tools = [
   },
   {
     name: 'propose_payment', title: 'Ask for a payment', annotations: write(true),
-    description: 'Ask the wallet for a REAL payment. The user approves it in the wallet, so propose only what the user wants to buy. Amount in atomic units, so 1 CCD is "1000000". Reuse the same order ID when retrying the same purchase.',
+    description: 'Ask the wallet for a REAL payment. The user approves it in the wallet, or the wallet pays at once if the user turned on automatic payments. Propose only what the user wants to buy. Amount in atomic units, so 1 CCD is "1000000". Reuse the same order ID when retrying the same purchase.',
     inputSchema: schema({
       order: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,64}$', description: 'Your own ID for this purchase' },
       origin: { type: 'string', maxLength: 255, description: 'HTTPS origin of the merchant' },

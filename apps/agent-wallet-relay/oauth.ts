@@ -245,7 +245,7 @@ export class SignIn {
 <ol><li>Open the Agent Wallet in Chrome and select the robot icon.</li><li>Select “My agent is in a browser tab or on a phone”.</li><li>Type this code there within five minutes.</li></ol>
 <output>${entry.code.slice(0, 4)}-${entry.code.slice(4)}</output><p id="state" role="status">Waiting for your wallet…</p>
 <p class="warn">Never give this code to anyone, and never type a code that someone sent you.</p>
-<small>The agent can only ask for payments. You approve each one in your wallet.</small>`,
+<small>The agent can only ask for payments. You approve each one in your wallet, unless you turn on automatic payments there.</small>`,
       `data-id="${entry.id}"`, true, { 'set-cookie': `${COOKIE}=${browser}; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax` });
   }
 

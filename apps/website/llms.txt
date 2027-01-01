@@ -17,7 +17,7 @@
 - Concordium Mainnet Age-Range Proof Pilot (Read-Only, Zero PII, 0 CCD): https://agent-os-protocol.com/mainnet-proof/
 - Agent Wallet Isolation Architecture Guide (Owner / Payer / Sponsor / Buyer): https://agent-os-protocol.com/wallet/
 - Concordium Agent Wallet test build (install in Chrome, create a CIS-8004 Agent ID, connect an agent on the same computer with copied instructions, or an agent on the web through the relay, approve the connection, then approve each payment or turn on automatic payments within limits): https://agent-os-protocol.com/concordium-agent-wallet/
-- Concordium Agent Wallet relay for agents on the web (remote MCP with OAuth, the owner approves every payment, Testnet and Mainnet): https://relay.agent-os-protocol.com/mcp
+- Concordium Agent Wallet relay for agents on the web (remote MCP with OAuth, the owner approves each payment or turns on automatic payments within limits, Testnet and Mainnet): https://relay.agent-os-protocol.com/mcp
 - Concordium Agent Wallet x402 test service (Mainnet, add ?network=testnet for Testnet): https://agent-os-protocol.com/concordium-agent-wallet/x402
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
 - Isolated Browser Agent Wallet Signer (Strict-CSP Non-Custodial Dedicated Concordium Payer Vault, 24-Word Recovery, Encrypted `.aos-vault.json` Backup/Restore & Scoped Two-Way Pairing): https://wallet.agent-os-protocol.com/
