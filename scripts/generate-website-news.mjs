@@ -751,6 +751,7 @@ function renderSitemap(posts) {
     '/mainnet-proof/',
     '/wallet/',
     '/concordium-agent-wallet/',
+    '/agent-os-wallet/',
     '/launch/',
     '/services/',
     '/marketplace/',

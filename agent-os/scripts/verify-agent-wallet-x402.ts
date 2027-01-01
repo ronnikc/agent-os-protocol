@@ -2,9 +2,13 @@
 // Copyright (c) 2026 R Digital
 // Checks the x402 test service and tester list of /concordium-agent-wallet/ against a fake wallet proxy.
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { NETWORKS, TESTERS_PATH, USDC_OFFER, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId } from '../../apps/website/agent-wallet-x402.ts';
+import { NETWORKS, TESTERS_PATH, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId, readCoinbaseKey, usdcShops } from '../../apps/website/agent-wallet-x402.ts';
 
 let clock = Date.UTC(2027, 0, 5, 12);
 let offline = false;
@@ -13,9 +17,11 @@ const chain = new Map<string, any>();
 let transfers: any[] = [];
 const iso = (ms: number) => new Date(ms).toISOString();
 const settlements: any[] = [];
+const asked: string[] = [];
 let settleAnswer: any;
 const proxy = (async (input: any, init: any) => {
-  if (String(input) === 'https://x402.org/facilitator/settle') {
+  if (String(input).endsWith('/settle')) {
+    asked.push(String(input));
     settlements.push(JSON.parse(init.body));
     if (!settleAnswer) throw new Error('offline');
     return new Response(JSON.stringify(settleAnswer));
@@ -139,6 +145,7 @@ try {
     assert.equal((await get(X402_PATH, undefined, 'HEAD')).status, 402);
     assert.equal((await fetch(base + '/concordium-agent-wallet/')).status, 418);
   });
+  const USDC_OFFER = usdcShops()['base-sepolia']!.offer;
   const usdcPath = `${X402_PATH}?network=base-sepolia`;
   const from = `0x${'11'.repeat(20)}`;
   const signed = (change: (p: any) => void = () => {}) => {
@@ -181,13 +188,86 @@ try {
     assert.equal(settlements.length, before + 1);
     assert.deepEqual(settlements.at(-1).paymentRequirements, USDC_OFFER);
   });
+  await check('Solana Devnet has an offer of its own, and the facilitator judges the transaction', async () => {
+    const path = `${X402_PATH}?network=solana-devnet`;
+    const [offer] = (await get(path)).body.accepts;
+    assert.deepEqual([offer.network, offer.asset, offer.amount], ['solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', '10000']);
+    assert.ok(offer.extra.feePayer);
+    const payment = (change: (p: any) => void = () => {}) => {
+      const p: any = { x402Version: 2, accepted: structuredClone(offer), payload: { transaction: 'A'.repeat(400) } };
+      change(p);
+      return Buffer.from(JSON.stringify(p)).toString('base64');
+    };
+    const before = settlements.length;
+    for (const bad of [signed(), payment(p => { p.accepted.payTo = p.accepted.payTo.toLowerCase(); }), payment(p => { p.accepted.amount = '1'; }), payment(p => { p.payload.transaction = 'x y'; }), payment(p => { delete p.payload; })]) {
+      assert.equal((await get(path, bad)).status, 400);
+    }
+    assert.equal((await get(usdcPath, payment())).status, 400);
+    assert.equal(settlements.length, before);
+    const payer = 'ApeG5MxqtV4mnVUojSCB7Y3QakgkeP22ZZ2bovXvoTcm';
+    settleAnswer = { success: true, transaction: '5'.repeat(88), network: offer.network, payer };
+    const paid = await get(path, payment());
+    assert.deepEqual([paid.status, paid.body.payer, paid.body.explorer], [200, payer, `https://explorer.solana.com/tx/${'5'.repeat(88)}?cluster=devnet`]);
+    // The same signed payment in other packing is the same payment.
+    assert.equal((await get(path, payment(p => { p.note = 'x'; }))).status, 200);
+    assert.equal(settlements.length, before + 1);
+    // An answer that is no transaction gives no receipt.
+    settleAnswer = { success: true, transaction: '<b>', payer };
+    assert.equal((await get(path, payment(p => { p.payload.transaction = 'B'.repeat(400); }))).status, 402);
+  });
+  await check('real USDC is offered only where an account to pay to is set', async () => {
+    for (const name of ['base', 'solana', 'constructor']) assert.equal((await get(`${X402_PATH}?network=${name}`)).status, 400, name);
+    const shops = usdcShops({ base: USDC_OFFER.payTo, solana: 'FoaqgUeTSLicJyYDGjHgaJi2YgRFTw8PGCfE42zfDeNk' });
+    assert.deepEqual([shops.base!.offer.asset, shops.base!.offer.extra.name], ['0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 'USD Coin']);
+    assert.equal(shops.solana!.offer.asset, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+    for (const name of ['base', 'solana'] as const) assert.match(shops[name]!.title, /real money/);
+    for (const name of ['base-sepolia', 'solana-devnet'] as const) assert.match(shops[name]!.title, /test money/);
+    assert.deepEqual([...new Set(asked)], ['https://x402.org/facilitator/settle']);
+  });
+  await check('real USDC on Base settles without an account, or through Coinbase with a key of the server', async () => {
+    const payTo = `0x${'77'.repeat(20)}`;
+    const offer = usdcShops({ base: payTo }).base!.offer;
+    const payment = Buffer.from(JSON.stringify({ x402Version: 2, accepted: offer, payload: { signature: `0x${'22'.repeat(65)}`, authorization: { from, to: payTo, value: offer.amount, validAfter: '0', validBefore: '1', nonce: `0x${'55'.repeat(32)}` } } })).toString('base64');
+    const pair = generateKeyPairSync('ed25519');
+    const { d, x } = pair.privateKey.export({ format: 'jwk' });
+    const secret = Buffer.concat([Buffer.from(d!, 'base64url'), Buffer.from(x!, 'base64url')]).toString('base64');
+    const folder = mkdtempSync(join(tmpdir(), 'cdp-'));
+    const file = join(folder, 'cdp_api_key.json');
+    assert.equal(readCoinbaseKey(file), undefined);
+    writeFileSync(file, JSON.stringify({ id: 'key-1', privateKey: secret }));
+    const fromFile = readCoinbaseKey(file);
+    rmSync(folder, { recursive: true });
+    assert.deepEqual(fromFile, { id: 'key-1', secret });
+    for (const coinbase of [undefined, fromFile]) {
+      const calls: { url: string; token?: string; body: any }[] = [];
+      const shop = createAgentWalletX402({ realPayTo: { base: payTo }, coinbase: () => coinbase, now: () => clock, fetch: (async (url: string, init: RequestInit) => {
+        calls.push({ url, token: (init.headers as Record<string, string>).authorization, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ success: true, transaction: `0x${'66'.repeat(32)}`, payer: from }));
+      }) as unknown as typeof fetch });
+      const own = createServer((req, res) => void shop(req, res));
+      await new Promise<void>(done => own.listen(0, '127.0.0.1', done));
+      const r = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}${X402_PATH}?network=base`, { headers: { 'PAYMENT-SIGNATURE': payment } });
+      own.close();
+      assert.deepEqual([r.status, (await r.json() as any).explorer, calls.length], [200, `https://basescan.org/tx/0x${'66'.repeat(32)}`, 1]);
+      assert.equal(calls[0]!.body.paymentRequirements.payTo, payTo);
+      if (!coinbase) {
+        assert.deepEqual([calls[0]!.url, calls[0]!.token], ['https://facilitator.payai.network/settle', undefined]);
+        continue;
+      }
+      assert.equal(calls[0]!.url, 'https://api.cdp.coinbase.com/platform/v2/x402/settle');
+      const [head, claims, signature] = calls[0]!.token!.replace('Bearer ', '').split('.');
+      assert.ok(verify(null, Buffer.from(`${head}.${claims}`), pair.publicKey, Buffer.from(signature!, 'base64url')));
+      const c = JSON.parse(Buffer.from(claims!, 'base64url').toString());
+      assert.deepEqual([c.sub, c.iss, c.uris, c.exp - c.nbf], ['key-1', 'cdp', ['POST api.cdp.coinbase.com/platform/v2/x402/settle'], 120]);
+    }
+  });
   await check('chain lookups are limited per minute', async () => {
     clock += 60_000;
     let last = 0;
     for (let i = 0; i < 121; i++) last = (await get(X402_PATH, { orderId, txHash: hash })).status;
     assert.equal(last, 503);
   });
-  console.log(`Agent Wallet x402 service: ${passed}/15 checks passed`);
+  console.log(`Agent Wallet x402 service: ${passed}/18 checks passed`);
 } finally {
   server.close();
 }
