@@ -1,10 +1,10 @@
 {
   "schema": "agent-os/desktop-release-manifest/v1",
-  "version": "8.2.0",
-  "tag": "v8.2.0",
-  "publishedAt": "2026-12-31",
-  "releaseUrl": "https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.2.0",
-  "checksumsUrl": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/SHA256SUMS.txt",
+  "version": "8.3.0",
+  "tag": "v8.3.0",
+  "publishedAt": "2027-01-01",
+  "releaseUrl": "https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.3.0",
+  "checksumsUrl": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/SHA256SUMS.txt",
   "license": "Apache-2.0",
   "bundledLlm": false,
   "defaultSpendMode": "Browse only · $0",
@@ -18,20 +18,20 @@
       "label": "Windows (x64)",
       "signingStatus": "Optionally unsigned under the open-source signing policy. Inspect Authenticode status and verify SHA256SUMS.txt before installation.",
       "packageManagerCmd": "winget install RonniKC.AgentOSProtocol",
-      "verifyCmd": "certutil -hashfile AgentOS_8.2.0_x64-setup.exe SHA256",
+      "verifyCmd": "certutil -hashfile AgentOS_8.3.0_x64-setup.exe SHA256",
       "assets": [
         {
           "kind": "NSIS Installer (.exe)",
-          "filename": "AgentOS_8.2.0_x64-setup.exe",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_x64-setup.exe",
-          "sha256": "3383d4739ff1c51b1932e8913601be46f059f50315a7203e223f6d2ca733a44a",
+          "filename": "AgentOS_8.3.0_x64-setup.exe",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_x64-setup.exe",
+          "sha256": "2e89f987457f04e95dff48faa7927bf23bfe10779be8ed76ebe8c839afcdec91",
           "status": "published"
         },
         {
           "kind": "Windows Installer (.msi)",
-          "filename": "AgentOS_8.2.0_x64_en-US.msi",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_x64_en-US.msi",
-          "sha256": "3322f1d5b034240cd6bc49e2b28946467cd598a1f968a9fe836450c05dd96928",
+          "filename": "AgentOS_8.3.0_x64_en-US.msi",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_x64_en-US.msi",
+          "sha256": "c50f26e28c21cf96414192da0744480c9dbf1f9c640a93791fcd2ead3030023f",
           "status": "published"
         }
       ]
@@ -43,13 +43,13 @@
       "label": "macOS (Apple silicon)",
       "signingStatus": "Ad-hoc signed without an Apple Developer ID certificate or Apple notarization. macOS Gatekeeper may block first launch — verify SHA256SUMS.txt and build provenance before deciding whether to open. Never bypass OS warnings for unverified binaries.",
       "packageManagerCmd": "brew install --cask agent-os",
-      "verifyCmd": "shasum -a 256 AgentOS_8.2.0_aarch64.dmg",
+      "verifyCmd": "shasum -a 256 AgentOS_8.3.0_aarch64.dmg",
       "assets": [
         {
           "kind": "Apple silicon Disk Image (.dmg)",
-          "filename": "AgentOS_8.2.0_aarch64.dmg",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_aarch64.dmg",
-          "sha256": "7693d8e6e423269f692ec3f04ca481ac0a6bd1891b71fd7b23f048fc28f8e49f",
+          "filename": "AgentOS_8.3.0_aarch64.dmg",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_aarch64.dmg",
+          "sha256": "e5f35a9ed63d86a81cbc8663f7d29a1401388b5a3519cdbf0014ace3a2c514de",
           "status": "published"
         }
       ]
@@ -61,13 +61,13 @@
       "label": "macOS (Intel)",
       "signingStatus": "Ad-hoc signed without an Apple Developer ID certificate or Apple notarization. macOS Gatekeeper may block first launch — verify SHA256SUMS.txt and build provenance before deciding whether to open. Never bypass OS warnings for unverified binaries.",
       "packageManagerCmd": "brew install --cask agent-os",
-      "verifyCmd": "shasum -a 256 AgentOS_8.2.0_x64.dmg",
+      "verifyCmd": "shasum -a 256 AgentOS_8.3.0_x64.dmg",
       "assets": [
         {
           "kind": "Intel Disk Image (.dmg)",
-          "filename": "AgentOS_8.2.0_x64.dmg",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_x64.dmg",
-          "sha256": "03cc3611ae17b7a31baf8710aeabeacd39cb31f59c130e6e318e566c859e67e2",
+          "filename": "AgentOS_8.3.0_x64.dmg",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_x64.dmg",
+          "sha256": "ae42d050409e732ef35f356ace8b48c5f88ce828dee5872e8b99d18b0f71a7c3",
           "status": "published"
         }
       ]
@@ -78,21 +78,21 @@
       "arch": "x86-64 (amd64)",
       "label": "Linux (x86-64)",
       "signingStatus": "Open-source GitHub Actions build with published SHA-256 checksums. Verify SHA256SUMS.txt before granting execute permissions or installing the Debian package.",
-      "packageManagerCmd": "sudo dpkg -i AgentOS_8.2.0_amd64.deb",
-      "verifyCmd": "sha256sum AgentOS_8.2.0_amd64.AppImage AgentOS_8.2.0_amd64.deb",
+      "packageManagerCmd": "sudo dpkg -i AgentOS_8.3.0_amd64.deb",
+      "verifyCmd": "sha256sum AgentOS_8.3.0_amd64.AppImage AgentOS_8.3.0_amd64.deb",
       "assets": [
         {
           "kind": "AppImage (.AppImage)",
-          "filename": "AgentOS_8.2.0_amd64.AppImage",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_amd64.AppImage",
-          "sha256": "1c0a2f2645d1649aeaa1ed4628ee6319b828fcebc018b4daa29c433077cf6d8a",
+          "filename": "AgentOS_8.3.0_amd64.AppImage",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_amd64.AppImage",
+          "sha256": "e39fef38099da5944b5b51365701b8c99de9cf69396b81c75149099334a6b690",
           "status": "published"
         },
         {
           "kind": "Debian / Ubuntu Package (.deb)",
-          "filename": "AgentOS_8.2.0_amd64.deb",
-          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.2.0/AgentOS_8.2.0_amd64.deb",
-          "sha256": "c878a83d277c019458f285e7b72199976d30b9351d31be3d5966b02de9aeeef3",
+          "filename": "AgentOS_8.3.0_amd64.deb",
+          "url": "https://github.com/ronnikc/agent-os-protocol/releases/download/v8.3.0/AgentOS_8.3.0_amd64.deb",
+          "sha256": "4e903faefd0155b5739bf75235b94f198ce19b304f7e67e8546b07b32787c153",
           "status": "published"
         }
       ]
