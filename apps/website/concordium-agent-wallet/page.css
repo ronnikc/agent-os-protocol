@@ -31,6 +31,11 @@
 main section[id] { scroll-margin-top: 90px; }
 .caw-toc { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 28px 0 12px; }
 .caw-toc a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ice, #c8d9ed); }
+.caw-lanes { margin: 18px 0; }
+.caw-lane { display: grid; gap: 10px; align-content: start; padding: 24px; color: inherit; text-decoration: none; line-height: 1.5; }
+.caw-lane strong { color: var(--head, #f3f7ff); font-size: 20px; }
+.caw-lane em { color: var(--mint, #4ce4cd); font-style: normal; }
+.caw-lane:hover { border-color: var(--mint, #4ce4cd); }
 .caw-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 36px; margin: 18px 0 28px; padding: 0; list-style: none; }
 .caw-flow li { position: relative; display: grid; gap: 6px; align-content: start; padding-top: 14px; border-top: 2px solid var(--mint, #4ce4cd); line-height: 1.5; }
 .caw-flow li:not(:last-child)::after { content: "→"; position: absolute; right: -28px; top: -15px; color: var(--mint, #4ce4cd); font-size: 20px; }
