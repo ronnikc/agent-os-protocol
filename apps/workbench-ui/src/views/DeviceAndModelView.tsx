@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Cpu, RefreshCw, ShieldCheck } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
+import { LocalCompositorPanel } from './LocalCompositorPanel';
 
 interface HardwareProbeResponse {
   ok: boolean;
@@ -229,6 +230,8 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
           {loading ? 'Saving…' : 'Save model selection'}
         </button>
       </div>
+
+      <LocalCompositorPanel />
     </section>
   );
 }

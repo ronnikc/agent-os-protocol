@@ -25,7 +25,7 @@ import {
   testProviderConnection,
 } from '@agent-os-protocol/protocol-core';
 import { probeOsSandboxCapabilities } from '@agent-os/adapters';
-import { discoverLocalModels } from '@agent-os/providers';
+import { DEFAULT_LOCAL_ENGINE_ALLOWLIST, discoverLocalModels } from '@agent-os/providers';
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -181,7 +181,22 @@ async function runDoctor(args: string[]): Promise<void> {
     };
   }
 
-  // Preserve all legacy v1 JSON keys while adding full v2 + Phase 18 --full diagnostics
+  const compositorPort = Number(process.env.AGENT_OS_SERVE_LOCAL_PORT ?? 11435) || 11435;
+  const compositorHealth = skipLocalProbe
+    ? { reachable: false, skipped: true }
+    : await probeReadOnlyEndpoint(`http://127.0.0.1:${compositorPort}/health`, 600);
+  const localCompositor = {
+    cliCommand: 'agent-os serve-local',
+    defaultBind: `127.0.0.1:${compositorPort}`,
+    loopbackOnlyDefault: true,
+    localOnlyCloudFailover: false,
+    noUniversalChipClaim: true,
+    sharedMemoryCountedOnce: true,
+    supportedEngineFamilies: DEFAULT_LOCAL_ENGINE_ALLOWLIST.map((e) => e.family),
+    gatewayHealth: compositorHealth,
+  };
+
+  // Preserve all legacy v1 JSON keys while adding full v2 + Phase 18 --full + Phase 60 compositor diagnostics
   const report = {
     node: machine.nodeVersion,
     platform: machine.platform,
@@ -198,6 +213,7 @@ async function runDoctor(args: string[]): Promise<void> {
     runtimes: machine.runtimes,
     providersEnvPresent: machine.providersEnvPresent,
     localModels,
+    localCompositor,
     ...(fullStack ? { fullStack } : {}),
   };
 
@@ -226,6 +242,15 @@ async function runDoctor(args: string[]): Promise<void> {
   console.log(`  - Unsloth Desktop (:8888)  ${localModels.unsloth.reachable ? `ONLINE (${localModels.unsloth.models.join(', ') || 'ready'})` : 'offline'}`);
   console.log(`  - Ollama (:11434)          ${localModels.ollama.reachable ? `ONLINE (${localModels.ollama.models.join(', ') || 'ready'})` : 'offline'}`);
   console.log(`  - LM Studio (:1234)        ${localModels.lmstudio.reachable ? `ONLINE (${localModels.lmstudio.models.join(', ') || 'ready'})` : 'offline'}`);
+
+  console.log('\nLocal Inference Compositor (`agent-os serve-local`):');
+  console.log(
+    `  - Default bind:      ${localCompositor.defaultBind} (loopback-only; local_only -> 503 on outage; $0)`,
+  );
+  console.log(`  - Supported engines: ${localCompositor.supportedEngineFamilies.join(', ')}`);
+  console.log(
+    `  - Gateway status:    ${compositorHealth.reachable ? 'ONLINE' : 'not running (start with `agent-os serve-local`)'}`,
+  );
 
   console.log('\nCLI Runtimes (Optional when using Local/Cloud API mode):');
   for (const [k, v] of Object.entries(machine.runtimes)) {

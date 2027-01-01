@@ -1335,6 +1335,12 @@ export function ProcessFlowCanvas({
               {snapshot ? formatUsdMetric(snapshot.spend.reservedUsd) : 'unavailable'}
             </strong>
           </div>
+          <div className="pf-metric-chip" data-testid="pf-local-compositor-chip">
+            <span className="pf-metric-label">Local compositor</span>
+            <strong className="pf-metric-val">
+              127.0.0.1:11435 · 7 engines · $0
+            </strong>
+          </div>
         </div>
 
         <div className="pf-quotas-group" data-testid="pf-quotas-list">

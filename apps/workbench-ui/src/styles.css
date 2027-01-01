@@ -1880,3 +1880,205 @@ pre,
   .p59-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; }
   .p59-table td:nth-child(7)::before { content: var(--label-7) ": "; font-weight: 600; }
 }
+
+/* ── Phase 60 (`v8.5.0`): Unified Local Inference Compositor Panel ── */
+.p60-shell {
+  margin-top: 1rem;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  container-type: inline-size;
+}
+
+.p60-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.p60-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.p60-heading {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.p60-accent-icon {
+  color: var(--wb-accent);
+  flex-shrink: 0;
+}
+
+.p60-subtitle {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.p60-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.p60-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.p60-status-banner {
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.45rem;
+  background: rgba(8, 15, 29, 0.45);
+  font-size: 0.74rem;
+}
+
+.p60-error-banner {
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--wb-danger);
+  border-radius: 0.45rem;
+  background: var(--wb-danger-bg);
+  color: var(--wb-danger);
+  font-size: 0.74rem;
+}
+
+.p60-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.p60-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.5rem;
+  container-type: inline-size;
+}
+
+.p60-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.74rem;
+}
+
+.p60-table--engines {
+  --p60-col-2: "Endpoint";
+  --p60-col-3: "Authorization";
+  --p60-col-4: "Health";
+  --p60-col-5: "Prefix/KV Adapter";
+  --p60-col-6: "Latency";
+}
+
+.p60-table--tuples {
+  --p60-col-2: "Engine & Model";
+  --p60-col-3: "Draft Gen";
+  --p60-col-4: "First Verified Token";
+  --p60-col-5: "Throughput";
+  --p60-col-6: "RSS / GPU VRAM";
+  --p60-col-7: "Rollbacks";
+}
+
+.p60-table caption {
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  font-weight: 700;
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.p60-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.p60-table th,
+.p60-table td {
+  padding: 0.42rem 0.55rem;
+  border-bottom: 1px solid var(--wb-border);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+@container (width < 600px) {
+  .p60-table,
+  .p60-table thead,
+  .p60-table tbody,
+  .p60-table tr,
+  .p60-table th,
+  .p60-table td {
+    display: block;
+  }
+
+  .p60-table thead {
+    display: none;
+  }
+
+  .p60-table tr {
+    margin: 0.5rem;
+    border: 1px solid var(--wb-border);
+    border-radius: 0.4rem;
+  }
+
+  .p60-table tbody th {
+    background: rgba(45, 212, 191, 0.1);
+    color: #2dd4bf;
+  }
+
+  .p60-table td:nth-child(2)::before { content: var(--p60-col-2) ": "; font-weight: 600; }
+  .p60-table td:nth-child(3)::before { content: var(--p60-col-3) ": "; font-weight: 600; }
+  .p60-table td:nth-child(4)::before { content: var(--p60-col-4) ": "; font-weight: 600; }
+  .p60-table td:nth-child(5)::before { content: var(--p60-col-5) ": "; font-weight: 600; }
+  .p60-table td:nth-child(6)::before { content: var(--p60-col-6) ": "; font-weight: 600; }
+  .p60-table td:nth-child(7)::before { content: var(--p60-col-7) ": "; font-weight: 600; }
+}
+
+.p60-disclosure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.6rem;
+}
+
+.p60-card {
+  container-type: inline-size;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.5rem;
+  background: rgba(8, 15, 29, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-inline-size: 0;
+}
+
+.p60-card-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.p60-list {
+  margin: 0;
+  padding-inline-start: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  color: var(--wb-muted);
+  overflow-wrap: anywhere;
+}
