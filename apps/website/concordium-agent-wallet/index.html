@@ -169,10 +169,10 @@
       <div class="caw-table"><table>
         <thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead>
         <tbody>
-          <tr><td>Wallet code</td><td>414 of 414 automated tests passed.</td></tr>
+          <tr><td>Wallet code</td><td>418 of 418 automated tests passed.</td></tr>
           <tr><td>Simulated payments</td><td>24 of 24 browser checks passed in the offline simulation.</td></tr>
-          <tr><td>Live payment code</td><td>49 of 49 browser checks passed against a simulated Concordium node. They cover lost connections, rejected transactions, restarts, changed limits and Mainnet settings.</td></tr>
-          <tr><td>Agent ID code</td><td>37 of 37 browser checks passed against a simulated Mainnet. They cover a sponsor that is down or changes the request, a rejected mint, double clicks, a wallet closed halfway and an Agent ID that belongs to someone else.</td></tr>
+          <tr><td>Live payment code</td><td>52 of 52 browser checks passed against a simulated Concordium node. They cover lost connections, rejected transactions, restarts, changed limits and Mainnet settings.</td></tr>
+          <tr><td>Agent ID code</td><td>53 of 53 browser checks passed against a simulated Mainnet. They cover mixed-up accounts, changing to another Agent ID, an empty agent account, a sponsor that is down or changes the request, a rejected mint, double clicks, a wallet closed halfway and an Agent ID that belongs to someone else.</td></tr>
           <tr><td>Agent ID on Testnet</td><td>The wallet signed and published an <a href="https://lobby.agent-os-protocol.com/agent-cards/did%3Accd%3Atestnet%3Atestnet-shopping-agent-4bb7e734" target="_blank" rel="noopener noreferrer">Agent Card</a>, <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=3481cf1d645d87b2bc443b8754515aa8c4938c6b5de33b20d72098f470b1c204" target="_blank" rel="noopener noreferrer">minted</a> <a href="https://ccdexplorer.io/testnet/token/12802/0/5f09000000000000" target="_blank" rel="noopener noreferrer">Agent ID 2399</a> and <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=401aa2e39c9a368aca0c0f34eb4cec465d3f7aab3b66de73b729cfccfe1bd43f" target="_blank" rel="noopener noreferrer">linked a separate account that pays</a>. The registry service of Concordium shows the same owner, card hash and account. Claude Code then paid <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=69de4a5c3e357ce198b6ea323bf01ac4b910f6c581b495c6eade81f405a8969a" target="_blank" rel="noopener noreferrer">1 CCD</a> from that account.</td></tr>
           <tr><td>Upgraded Agent Registry</td><td>A half-finished Agent ID from 2.12.2.6 continued after the update to 2.12.2.7. On 1 January 2027 the wallet <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=701a11df14f941da94ba5fbfcf6191bb6f7035937525e3556a55b5d77623d249" target="_blank" rel="noopener noreferrer">minted</a> <a href="https://ccdexplorer.io/testnet/token/12802/0/6109000000000000" target="_blank" rel="noopener noreferrer">Agent ID 2401</a> on Testnet and <a href="https://testnet.ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=02344a581ecfa8d264c04c1e000b6b1aa98da15b0077ba81642664dab5407624" target="_blank" rel="noopener noreferrer">linked the account that pays</a>. The code of the wallet also read all 1,145 Mainnet registrations since the upgrade correctly.</td></tr>
           <tr><td>Agent ID on Mainnet</td><td>On 1 January 2027 the first user <a href="https://ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=94abe47d446ae6d603b71cec8a3c3c14ae3c2477259e7a25f62933fa9dff68e0" target="_blank" rel="noopener noreferrer">minted</a> Agent ID 6283 and <a href="https://ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=a78c64eddc8cfb25aafca45f65c88a9376b6c3f80a9bb00d4aa3c82e24d2cbd5" target="_blank" rel="noopener noreferrer">linked the account that pays</a>, for 0 CCD. Concordium’s Agent Registry shows its <a href="https://lobby.agent-os-protocol.com/agent-cards/did%3Accd%3Amainnet%3Aagent-os-wallet-testagent-13d27148" target="_blank" rel="noopener noreferrer">Agent Card</a>, and the card matches the checksum on the chain.</td></tr>
@@ -188,8 +188,8 @@
           <tr><td>Claude and ChatGPT on the web</td><td><strong>Open to testers.</strong> The relay accepts both and shows them the sign-in code. No payment has been made from a browser chat yet. See <a href="#relay">Agents on the web</a>.</td></tr>
           <tr><td>Direct node connection</td><td><strong>Not done yet.</strong> The test computer could not open the port of the Testnet node. The wallet reached the chain through a local adapter to Concordium’s public services. The adapter cannot do the trial run that the wallet makes before a Testnet mint.</td></tr>
           <tr><td>Real token payment</td><td><strong>Not done yet.</strong> Token payments passed only against the simulated node.</td></tr>
-          <tr><td>Real Mainnet payments</td><td>The first user made the two automatic payments above. We have not seen one approved by hand yet. <strong>Open to testers:</strong> see <a href="#mainnet">Test on Mainnet</a> and the <a href="#testers">live list</a>.</td></tr>
-          <tr><td>Other setups</td><td><strong>Not done yet.</strong> Windows, macOS, Claude Desktop, ChatGPT Desktop, Antigravity and Cursor.</td></tr>
+          <tr><td>Real Mainnet payments</td><td>The first user made the two automatic payments above. On 1 January 2027 the first outside tester made <a href="https://ccdscan.io/transactions?dcount=1&amp;dentity=transaction&amp;dhash=dd8e0b926b35e39a5627e11a26e99cf019f3ed0e7068efb69691f7deb0b15428" target="_blank" rel="noopener noreferrer">a payment of 1.401274 CCD</a> with Codex on a Mac. They found the setup hard, and version 2.12.2.11 fixes what got in their way. <strong>Open to testers:</strong> see <a href="#mainnet">Test on Mainnet</a> and the <a href="#testers">live list</a>.</td></tr>
+          <tr><td>Other setups</td><td><strong>Not done yet.</strong> Claude Desktop, ChatGPT Desktop, Antigravity and Cursor.</td></tr>
         </tbody>
       </table></div>
       <p>Run the Testnet round first. On Mainnet, fund the agent account with a small amount you can afford to lose.</p>
@@ -200,7 +200,7 @@
       <ol class="caw-flow">
         <li><strong>Install the wallet</strong><span>Download it and load it in Chrome.</span></li>
         <li><strong>Create the Agent ID</strong><span>Sign, mint and link the account that pays. Free on Mainnet.</span></li>
-        <li><strong>Connect the agent</strong><span>Paste one message, or type a code for an agent on the web. Then approve.</span></li>
+        <li><strong>Connect the agent</strong><span>Say whether it runs on the web or on this computer. Then approve.</span></li>
         <li><strong>Decide each payment</strong><span>Select Pay or Decline, or allow automatic payments within limits.</span></li>
       </ol>
       <div class="caw-shots">
@@ -216,9 +216,9 @@
         <img src="/concordium-agent-wallet/logo.svg" width="112" height="112" alt="Concordium Agent Wallet logo">
         <div>
           <h2 id="caw-download" class="p38-h2">Concordium Agent Wallet</h2>
-          <p>Test build 2.12.2.8 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
+          <p>Test build 2.12.2.11 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
           <div class="p41-cta-row">
-            <a class="p41-btn-primary" href="/concordium-agent-wallet/concordium-agent-wallet-2.12.2.8.zip" download>Download for Chrome</a>
+            <a class="p41-btn-primary" href="/concordium-agent-wallet/concordium-agent-wallet-2.12.2.11.zip" download>Download for Chrome</a>
             <a class="p41-btn-secondary" href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">View source</a>
           </div>
           <p class="p38-muted">The extension is not in the Chrome Web Store. You load it yourself with Developer mode, as shown below. Its name and icon differ from the released Concordium wallet, so you can tell them apart. It asks for permission to talk to programs on your computer, because your agent may run there.</p>
@@ -228,15 +228,15 @@
         <summary>Verify the download yourself (optional)</summary>
         <div class="caw-code">
             <div class="caw-code-bar"><span>macOS or Linux</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-1" aria-label="Copy: macOS or Linux">Copy</button></div>
-            <pre id="caw-cmd-1" class="p41-pre" tabindex="0"><code>shasum -a 256 concordium-agent-wallet-2.12.2.8.zip</code></pre>
+            <pre id="caw-cmd-1" class="p41-pre" tabindex="0"><code>shasum -a 256 concordium-agent-wallet-2.12.2.11.zip</code></pre>
           </div>
         <div class="caw-code">
             <div class="caw-code-bar"><span>Windows PowerShell</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-2" aria-label="Copy: Windows PowerShell">Copy</button></div>
-            <pre id="caw-cmd-2" class="p41-pre" tabindex="0"><code>Get-FileHash concordium-agent-wallet-2.12.2.8.zip</code></pre>
+            <pre id="caw-cmd-2" class="p41-pre" tabindex="0"><code>Get-FileHash concordium-agent-wallet-2.12.2.11.zip</code></pre>
           </div>
         <div class="caw-code">
             <div class="caw-code-bar"><span>Expected SHA-256</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-3" aria-label="Copy: Expected SHA-256">Copy</button></div>
-            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>3b63e80891084c06f2bfb054ded8aa3237db38522d6da4b0c67ba8a6e4440558</code></pre>
+            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>4616cabcaded50bbce331627921fa8f6a70f19b2a3fc902e3cea2864a601b0cd</code></pre>
           </div>
       </details>
     </section>
@@ -273,7 +273,7 @@
         </li>
         <li>
           <h3 class="p38-h3">Fund the agent account</h3>
-          <p>On Testnet, open <strong>Activity</strong> on the agent account and select <strong>Request CCD</strong> for free test CCD. On Mainnet, send it only what the agent may spend, plus about 7.5 CCD in network fees for each payment. That is about one euro cent. Concordium sets its fees in euro, and one CCD is worth little. For the Agent ID on Testnet, request test CCD on the owner account too.</p>
+          <p>The agent pays from an account of its own, never from yours. On Testnet, open <strong>Activity</strong> on the agent account and select <strong>Request CCD</strong> for free test CCD. On Mainnet, send it only what the agent may spend, plus about 7.5 CCD in network fees for each payment. That is about one euro cent. Concordium sets its fees in euro, and one CCD is worth little. For the Agent ID on Testnet, request test CCD on the owner account too.</p>
         </li>
       </ol>
     </section>
@@ -289,7 +289,7 @@
       </ol>
       <p>For the next agent, select <strong>Agent ID</strong> and <strong>Create another Agent ID</strong>. If one of your accounts already owns an Agent ID from Agent OS Protocol or another app, select <strong>I already have an Agent ID</strong> and enter its number.</p>
       <div class="caw-shots">
-        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID form with agent name, owner account, account the agent pays from and Agent Card"><figcaption>Name the agent.</figcaption></figure>
+        <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID form with agent name, your main account, the agent’s own account and Agent Card"><figcaption>Name the agent.</figcaption></figure>
         <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-sign.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Three open steps with a button to sign the Agent Card"><figcaption>Sign the card.</figcaption></figure>
         <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/id-link.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent ID 2399 minted, with a button to let the account pay"><figcaption>Link the account that pays.</figcaption></figure>
         <figure class="caw-shot"><img src="/concordium-agent-wallet/gallery/dashboard.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Agent Wallet dashboard with Claude Code, balance, Agent ID 2399 and daily limit"><figcaption>See the ID on the dashboard.</figcaption></figure>
@@ -309,87 +309,22 @@
 
     <section id="connect" class="caw-gap" aria-labelledby="caw-connect">
       <h2 id="caw-connect" class="p38-h2">Connect your agent</h2>
-      <p>There are two ways. It depends on where your agent runs.</p>
+      <p>First answer one question: where does your agent run? The wallet asks the same when you select the robot icon.</p>
+      <div class="caw-pair caw-lanes">
+        <a class="p41-card caw-lane" href="#relay"><strong>In a browser tab or on a phone</strong><span>Claude or ChatGPT on the web. You add one address and type a code. You install nothing else.</span><em>Connect a web agent →</em></a>
+        <a class="p41-card caw-lane" href="#local"><strong>On this computer</strong><span>An app that can run commands, such as Claude Code or Codex. You paste one message, and it installs a small helper program.</span><em>Connect a local agent →</em></a>
+      </div>
       <div class="caw-table"><table>
-        <thead><tr><th scope="col"></th><th scope="col">Agent on this computer</th><th scope="col">Agent on the web</th></tr></thead>
+        <thead><tr><th scope="col"></th><th scope="col">Agent on the web</th><th scope="col">Agent on this computer</th></tr></thead>
         <tbody>
-          <tr><td>Examples</td><td>Claude Code, Claude Desktop, ChatGPT Desktop, Codex, Cursor, Antigravity</td><td>Claude and ChatGPT in a browser tab or on a phone</td></tr>
-          <tr><td>Setup</td><td><a href="#local">Paste one message</a></td><td><a href="#relay">Add one address and type a code</a></td></tr>
-          <tr><td>Path</td><td>Stays on your computer</td><td>Through the Agent OS Protocol relay</td></tr>
+          <tr><td>Examples</td><td>Claude and ChatGPT in a browser tab or on a phone</td><td>Claude Code, Claude Desktop, ChatGPT Desktop, Codex, Cursor, Antigravity</td></tr>
+          <tr><td>Setup</td><td><a href="#relay">Add one address and type a code</a></td><td><a href="#local">Paste one message</a></td></tr>
+          <tr><td>Path</td><td>Through the Agent OS Protocol relay</td><td>Stays on your computer</td></tr>
           <tr><td>Approval</td><td>Each payment, or automatic within your limits</td><td>Each payment, or automatic within your limits</td></tr>
           <tr><td>Recipients</td><td>Any account, or only those you name</td><td>Any account, or only those you name</td></tr>
           <tr><td>Networks</td><td>Testnet and Mainnet</td><td>Testnet and Mainnet</td></tr>
         </tbody>
       </table></div>
-      <h3 id="local" class="p38-h3 caw-chapter">Agent on this computer</h3>
-      <p>Copy one message and paste it into your agent. The agent installs what it needs, connects to your wallet and asks you to approve.</p>
-      <div class="p41-card caw-connect">
-        <div class="p41-cta-row">
-          <button type="button" class="p41-btn-primary caw-main-copy" data-copy-target="caw-instructions">Copy instructions</button>
-        </div>
-        <ol class="caw-list">
-          <li>Open an AI agent on the same computer, start a new chat and paste.</li>
-          <li>Let it finish. It may ask before it runs a command or installs Node.js.</li>
-          <li>Open the wallet and select the robot icon. If you have no Agent ID yet, create it or select <strong>Skip for now</strong>. Then select <strong>Approve connection</strong>.</li>
-        </ol>
-        <details class="caw-details">
-          <summary>Read the instructions</summary>
-          <pre id="caw-instructions" class="p41-pre caw-wrap" tabindex="0"><code>Set up my Concordium Agent Wallet on this computer. Do the steps yourself. Stop only when I have to act.
-
-1. You need to run commands on this computer itself, not in a cloud sandbox. If you cannot, tell me and stop.
-2. Check for Node.js 22.16 or newer with "node --version". If it is missing, install the current LTS version from nodejs.org.
-3. Download the companion, a small program that runs only on this computer. The source is open.
-   https://agent-os-protocol.com/concordium-agent-wallet/agent-companion-a12d31ce6048.cjs
-   If that fails, use agent-companion.cjs from the "extension" folder of the wallet I downloaded.
-4. Check that its SHA-256 is a12d31ce604804dbdd35c4ca710c9148e4376a0728efd0b8aa4075eaac128f0e
-   Never run a file with another checksum.
-5. Run: node &lt;downloaded file&gt; setup --agent NAME --extension majjgkbdfobenmeiaagildpbhagofmgc
-   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
-6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
-7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node &lt;installed file&gt; call TOOL JSON
-
-Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.</code></pre>
-        </details>
-      </div>
-      <p>The wallet has the same button. Select the robot icon, then <strong>Connect your agent</strong> and <strong>Copy instructions</strong>.</p>
-      <h4 class="p38-h3 caw-chapter">Where to paste</h4>
-      <div class="caw-table"><table>
-        <thead><tr><th scope="col">Agent</th><th scope="col">What to use</th></tr></thead>
-        <tbody>
-          <tr><td>Claude Desktop</td><td>The <strong>Code</strong> tab with a local session. After setup the wallet also works in normal chats.</td></tr>
-          <tr><td>ChatGPT Desktop</td><td>A task that runs on your computer, not in the cloud.</td></tr>
-          <tr><td>Antigravity, Cursor</td><td>The agent panel.</td></tr>
-          <tr><td>Claude Code, Codex</td><td>The terminal, started on your computer.</td></tr>
-        </tbody>
-      </table></div>
-      <p>You may have to restart the agent once so it sees the new tools. So far only Claude Code has been tested. For a chat in a browser or on a phone, use <a href="#relay">the relay</a>.</p>
-      <details class="caw-details">
-        <summary>What the agent changes on your computer</summary>
-        <ul class="caw-list">
-          <li>It puts a small program, the companion, in <code>.concordium-agent-wallet</code> in your home folder. The instructions contain its checksum, so a changed file is refused.</li>
-          <li>It lets this one extension in your browser talk to the companion.</li>
-          <li>It adds <code>concordium-agent-wallet</code> to its own MCP settings and keeps a copy of the old settings file.</li>
-          <li>It installs Node.js if version 22.16 or newer is missing.</li>
-        </ul>
-        <p>The companion runs in the background, checks your limits and opens no network port. It has no key. You can <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg/packages/browser-wallet/agent-companion" target="_blank" rel="noopener noreferrer">read its source</a>.</p>
-      </details>
-      <details class="caw-details">
-        <summary>The starting limits</summary>
-        <p>100 CCD per payment, 500 CCD and 10 payments per day, 2,000 CCD in total, any recipient, for 30 days. Select <strong>Change limits</strong> before you approve, or <strong>Edit limits</strong> later. Network fees count towards the daily and total CCD limits. You approve every payment unless you turn on <a href="#automatic">automatic payments</a>.</p>
-      </details>
-      <details class="caw-details">
-        <summary>The four tools the agent gets</summary>
-        <div class="caw-table"><table>
-          <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
-          <tbody>
-            <tr><td><code>get_budget</code></td><td>Reads the network, Agent ID, assets, decimals and remaining limits.</td></tr>
-            <tr><td><code>propose_payment</code></td><td>Asks for one payment. It needs <code>order</code>, <code>origin</code>, <code>payTo</code>, <code>asset</code> and <code>amount</code>. Amounts are in the smallest unit, so 1 CCD is <code>"1000000"</code>.</td></tr>
-            <tr><td><code>payment_status</code></td><td>Reads the result by <code>id</code>. Only <code>finalized</code> means paid.</td></tr>
-            <tr><td><code>cancel_proposal</code></td><td>Withdraws a request that was not approved yet.</td></tr>
-          </tbody>
-        </table></div>
-        <p>There is no tool to approve a payment, change limits, sign or read keys.</p>
-      </details>
     </section>
 
     <section id="relay" class="caw-gap" aria-labelledby="caw-relay">
@@ -403,7 +338,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
         <li>Choose the network in the wallet and fund the account the agent pays from. Start on Testnet.</li>
         <li>In the settings of Claude or ChatGPT, add a custom connector with the address above. ChatGPT may ask you to turn on developer mode first, and your plan may not include it.</li>
         <li>Connect it. A page opens and shows a code.</li>
-        <li>In the wallet, select the robot icon and <strong>My agent is in a browser tab or on a phone</strong>. Type the code within five minutes.</li>
+        <li>In the wallet, select the robot icon and <strong>In a browser tab or on a phone</strong>. Type the code within five minutes.</li>
         <li>Set the limits. You can also name the only accounts the agent may pay. Select <strong>Continue</strong>, then <strong>Approve connection</strong>.</li>
         <li>Turn on the connector in a new chat and paste one of the messages below.</li>
       </ol>
@@ -435,6 +370,79 @@ Rules from now on: payments are real. Propose one only for something I asked you
       <p>The relay is a free test service with room for a limited number of wallets. Agent OS Protocol runs it, not Concordium. It has not been audited. On Mainnet you pay with real CCD, so use small amounts.</p>
       <h3 class="p38-h3 caw-chapter">Which agents work</h3>
       <p>Claude and ChatGPT on the web, and any app on your own computer that supports remote MCP servers with sign-in. Claude Code has been tested. For safety the relay gives access to no other website. If you want another agent on the web, <a href="https://github.com/ronnikc/agent-os-protocol/issues" target="_blank" rel="noopener noreferrer">ask for it on GitHub</a>. The relay is open source, so you can also run your own and enter it under <strong>Use another relay</strong>.</p>
+    </section>
+
+    <section id="local" class="caw-gap" aria-labelledby="caw-local">
+      <h2 id="caw-local" class="p38-h2">Agents on this computer</h2>
+      <p>Copy one message and paste it into your agent. The agent installs what it needs, connects to your wallet and asks you to approve.</p>
+      <div class="p41-card caw-connect">
+        <div class="p41-cta-row">
+          <button type="button" class="p41-btn-primary caw-main-copy" data-copy-target="caw-instructions">Copy instructions</button>
+        </div>
+        <ol class="caw-list">
+          <li>Open an AI agent on the same computer, start a new chat and paste.</li>
+          <li>Let it finish. It may ask before it runs a command or installs Node.js.</li>
+          <li>Open the wallet and select the robot icon. If you have no Agent ID yet, create it or select <strong>Skip for now</strong>. Then select <strong>Approve connection</strong>.</li>
+        </ol>
+        <details class="caw-details">
+          <summary>Read the instructions</summary>
+          <pre id="caw-instructions" class="p41-pre caw-wrap" tabindex="0"><code>Set up my Concordium Agent Wallet on this computer. Do the steps yourself. Stop only when I have to act.
+
+1. You need to run commands on this computer itself, not in the cloud. If you cannot, tell me and stop. If your app runs commands in a sandbox, run these outside it, and ask me when that needs my approval.
+2. Check for Node.js 22.16 or newer with "node --version". If it is missing, install the current LTS version from nodejs.org.
+3. Download the companion, a small program that runs only on this computer. The source is open.
+   https://agent-os-protocol.com/concordium-agent-wallet/agent-companion-09e984ea3c69.cjs
+   If that fails, use agent-companion.cjs from the "extension" folder of the wallet I downloaded.
+4. Check that its SHA-256 is 09e984ea3c692be43e9f8cf916ecd56cd0c4617b572d31d54bbd01487a7da16b
+   Never run a file with another checksum.
+5. Run: node &lt;downloaded file&gt; setup --agent NAME --extension majjgkbdfobenmeiaagildpbhagofmgc
+   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
+6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
+7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node &lt;installed file&gt; call TOOL JSON
+   After the restart, call the MCP tool get_budget instead of "wait". Do not run setup again.
+
+Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. I do every step in the wallet myself, so never click or type there. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.</code></pre>
+        </details>
+      </div>
+      <p>The wallet has the same button. Select the robot icon, then <strong>On this computer</strong> and <strong>Copy instructions</strong>.</p>
+      <h3 class="p38-h3 caw-chapter">Where to paste</h3>
+      <div class="caw-table"><table>
+        <thead><tr><th scope="col">Agent</th><th scope="col">What to use</th></tr></thead>
+        <tbody>
+          <tr><td>Claude Desktop</td><td>The <strong>Code</strong> tab with a local session. After setup the wallet also works in normal chats.</td></tr>
+          <tr><td>ChatGPT Desktop</td><td>A task that runs on your computer, not in the cloud.</td></tr>
+          <tr><td>Antigravity, Cursor</td><td>The agent panel.</td></tr>
+          <tr><td>Claude Code, Codex</td><td>The terminal, started on your computer.</td></tr>
+        </tbody>
+      </table></div>
+      <p>You may have to restart the agent once so it sees the new tools. Claude Code on Linux and Codex on a Mac have made real payments. The others have not been tested. For a chat in a browser or on a phone, use <a href="#relay">the relay</a>.</p>
+      <details class="caw-details">
+        <summary>What the agent changes on your computer</summary>
+        <ul class="caw-list">
+          <li>It puts a small program, the companion, in <code>.concordium-agent-wallet</code> in your home folder. The instructions contain its checksum, so a changed file is refused.</li>
+          <li>It lets this one extension in your browser talk to the companion.</li>
+          <li>It adds <code>concordium-agent-wallet</code> to its own MCP settings and keeps a copy of the old settings file.</li>
+          <li>It installs Node.js if version 22.16 or newer is missing.</li>
+        </ul>
+        <p>The companion runs in the background, checks your limits and opens no network port. It has no key. You can <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg/packages/browser-wallet/agent-companion" target="_blank" rel="noopener noreferrer">read its source</a>.</p>
+      </details>
+      <details class="caw-details">
+        <summary>The starting limits</summary>
+        <p>100 CCD per payment, 500 CCD and 10 payments per day, 2,000 CCD in total, any recipient, for 30 days. Select <strong>Change limits</strong> before you approve, or <strong>Edit limits</strong> later. Network fees count towards the daily and total CCD limits. You approve every payment unless you turn on <a href="#automatic">automatic payments</a>.</p>
+      </details>
+      <details class="caw-details">
+        <summary>The four tools the agent gets</summary>
+        <div class="caw-table"><table>
+          <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>get_budget</code></td><td>Reads the network, Agent ID, assets, decimals and remaining limits.</td></tr>
+            <tr><td><code>propose_payment</code></td><td>Asks for one payment. It needs <code>order</code>, <code>origin</code>, <code>payTo</code>, <code>asset</code> and <code>amount</code>. Amounts are in the smallest unit, so 1 CCD is <code>"1000000"</code>.</td></tr>
+            <tr><td><code>payment_status</code></td><td>Reads the result by <code>id</code>. Only <code>finalized</code> means paid.</td></tr>
+            <tr><td><code>cancel_proposal</code></td><td>Withdraws a request that was not approved yet.</td></tr>
+          </tbody>
+        </table></div>
+        <p>There is no tool to approve a payment, change limits, sign or read keys.</p>
+      </details>
     </section>
 
     <section id="automatic" class="caw-gap" aria-labelledby="caw-automatic">
@@ -496,7 +504,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
         </li>
         <li>
           <h3 class="p38-h3">Fund the paying account</h3>
-          <p>Send it 20 CCD from an exchange or another Concordium wallet. The owner account needs no CCD. That covers two tests. Do not send more than you can afford to lose.</p>
+          <p>Send it 20 CCD from an exchange or another Concordium wallet. If your CCD is on your main account in this wallet, connect the agent first and then select <strong>Add funds</strong>. The Agent ID itself costs your main account nothing. That covers two tests. Do not send more than you can afford to lose.</p>
         </li>
         <li>
           <h3 class="p38-h3">Create the Agent ID on Mainnet</h3>
@@ -504,7 +512,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
         </li>
         <li>
           <h3 class="p38-h3">Connect your agent on Mainnet</h3>
-          <p>Select <strong>Connect your agent</strong>. If the agent is already connected on Testnet, select <strong>Use it on Mainnet</strong>. If not, <a href="#connect">copy the instructions</a> into your agent.</p>
+          <p>If the agent is already connected on Testnet, select <strong>Use it on Mainnet</strong>. If not, select <strong>Connect your agent</strong> and <a href="#connect">choose where it runs</a>.</p>
         </li>
         <li>
           <h3 class="p38-h3">Set tight limits</h3>
@@ -604,7 +612,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
       </ul>
       <h3 class="p38-h3 caw-chapter">Give the agent an ID</h3>
       <ul class="caw-gallery">
-        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-form.webp" data-title="Name the agent" data-caption="Choose the owner account and the account the agent pays from."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Name the agent</strong><span>Choose the owner account and the account the agent pays from.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-form.webp" data-title="Name the agent" data-caption="Your main account owns the ID. The agent pays from an account of its own."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-form.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Name the agent</strong><span>Choose the owner account and the account the agent pays from.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-sign.webp" data-title="Three steps" data-caption="Each step is one click. The wallet shows what is done."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-sign.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Three steps</strong><span>Each step is one click. The wallet shows what is done.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-sent.webp" data-title="Mint the ID" data-caption="The wallet waits for the chain. You can close it and come back."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-sent.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Mint the ID</strong><span>The wallet waits for the chain. You can close it and come back.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/id-link.webp" data-title="Let the account pay" data-caption="The ID exists. The last step links the paying account."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/id-link.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Let the account pay</strong><span>The ID exists. The last step links the paying account.</span></a></li>
@@ -622,7 +630,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
       <h3 class="p38-h3 caw-chapter">Connect an agent on the web</h3>
       <ul class="caw-gallery">
         <li><a class="caw-thumb caw-wide" href="/concordium-agent-wallet/gallery/web-code.webp" data-title="Get a code" data-caption="The app opens this page after you add the relay address."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-code.webp" width="1400" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Get a code</strong><span>The app opens this page after you add the relay address.</span></a></li>
-        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/web-start.webp" data-title="Choose the web agent" data-caption="Select My agent is in a browser tab or on a phone."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-start.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Choose the web agent</strong><span>Select My agent is in a browser tab or on a phone.</span></a></li>
+        <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/web-start.webp" data-title="Say where your agent runs" data-caption="Select In a browser tab or on a phone."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-start.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Say where your agent runs</strong><span>Select My agent is in a browser tab or on a phone.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/web-type.webp" data-title="Type the code" data-caption="It works once and for five minutes."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-type.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Type the code</strong><span>It works once and for five minutes.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/web-limits.webp" data-title="Set the limits" data-caption="Allow any account with your approval, or name the only ones."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-limits.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Set the limits</strong><span>Allow any account with your approval, or name the only ones.</span></a></li>
         <li><a class="caw-thumb" href="/concordium-agent-wallet/gallery/web-approve.webp" data-title="Check who asks" data-caption="The wallet shows the app, the relay and the limits."><span class="caw-frame"><img src="/concordium-agent-wallet/gallery/web-approve.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Check who asks</strong><span>The wallet shows the app, the relay and the limits.</span></a></li>
@@ -670,23 +678,47 @@ Rules from now on: payments are real. Propose one only for something I asked you
       <details class="caw-details"><summary>The wallet keeps waiting for the agent</summary><p>Look at the agent. It may be waiting for you to allow a command. If it finished with an error, copy the instructions and paste them again. Running the setup twice is safe.</p></details>
       <details class="caw-details"><summary>The wallet asks me to approve again</summary><p>This happens when the permissions on your computer no longer match the ones you approved, or when another browser profile connected. If you did not change anything, revoke access before you go on.</p></details>
       <details class="caw-details"><summary>A payment stays on “Sent, waiting for finality”</summary><p>Leave the wallet open. It reads the result from the chain. Do not ask the agent to pay again under a new order until the first one shows a final status.</p></details>
+      <details class="caw-details"><summary>The agent reports <code>blocked_by_sandbox</code> or <code>companion_unavailable</code></summary><p>Apps such as Codex run commands in a sandbox, which blocks the connection to the wallet. Let the agent run the same command outside the sandbox. If it already sees the wallet tools, it does not need the command and can call <code>get_budget</code> instead. Or connect an agent <a href="#relay">on the web</a>, which needs none of this.</p></details>
+      <details class="caw-details"><summary>The agent uses the wrong Agent ID or account</summary><p>Select <strong>Agent ID</strong>, choose the right one in the list and select <strong>Use this ID</strong>. Check the limits and save. You do not need a new Agent ID. This works from 2.12.2.11.</p></details>
       <details class="caw-details"><summary>The agent does not see the wallet tools</summary><p>Quit the agent completely and open it again. If the tools are still missing, paste the instructions again.</p></details>
       <details class="caw-details"><summary>What an error code means</summary><p><code>over_limit</code> is above a limit you set. <code>recipient_blocked</code> is an address you have not allowed. <code>not_paired</code> means you have not approved the connection yet. <code>inactive</code> means you paused the agent. <code>insufficient_funds</code> means the account cannot cover the amount and the fee. <code>unknown_recipient</code> is an account that does not exist on this network. <code>wallet_offline</code> means Chrome with the wallet is closed or has no connection.</p></details>
+      <details class="caw-details"><summary>“Incorrect passcode”, but the passcode is right</summary><p>This happens in 2.12.2.8 and earlier. Close the wallet, open it again, enter your passcode and go straight to the seed phrase. Write the phrase down before you update to the <a href="#download">current version</a>, and do not remove the extension.</p></details>
       <details class="caw-details"><summary>“The Agent Registry was changed”</summary><p>Your wallet is older than the registry, and nothing was sent. <a href="#download">Download the current version</a>, replace the files in the same folder and select the reload arrow in <code>chrome://extensions</code>. Then select step 2 again. Your accounts and the Agent Card stay.</p></details>
+      <details class="caw-details"><summary>The agent pays from my main account</summary><p>This can happen in 2.12.2.9 and earlier. You do not need a new Agent ID. Send the rest of your CCD from the account that pays to the account that owns the ID, and keep only what the agent may spend. From then on, the owner account is your main account.</p></details>
       <details class="caw-details"><summary>The Agent ID could not be created</summary><p>Read the message in the wallet. If the card could not be published or the sponsor service does not answer, nothing was sent. Wait a few minutes and select the same step again. If a transaction was sent, the wallet follows it and never sends a second one while the first is open.</p></details>
       <details class="caw-details"><summary>The code for my web agent does not work</summary><p>A code works once and for five minutes. Select Connect in your agent app again to get a new one. After ten wrong codes, wait ten minutes. If the wallet says the relay could not be reached, check <strong>Use another relay</strong>. The address must be <code>https://relay.agent-os-protocol.com</code>.</p></details>
-      <details class="caw-details"><summary>I cannot connect my web agent, another agent is connected</summary><p>The wallet works with one agent at a time. Select <strong>Revoke access</strong> first, then connect the new one.</p></details>
+      <details class="caw-details"><summary>I have two agents</summary><p>The wallet works with one agent at a time. To change to another one, select <strong>Revoke access</strong> first, then connect the new one. To use both at once, install the wallet in a second Chrome profile with its own recovery phrase. Only one of the two can be an agent on this computer. Connect the other one <a href="#relay">on the web</a>.</p></details>
       <details class="caw-details"><summary>Automatic payments are off</summary><p>They stop after a pause or a restart of Chrome. Open the Agent Wallet, select <strong>Turn on automatic payments</strong> and enter your passcode. Until then requests wait for your click.</p></details>
       <details class="caw-details"><summary>“Chrome still runs a part of the earlier version”</summary><p>You replaced the files but did not reload the extension. Open <code>chrome://extensions</code>, select the reload arrow on the extension card and open the wallet again.</p></details>
       <details class="caw-details"><summary>Update to a new version</summary><p>Chrome does not update an extension you loaded yourself. Replace the contents of the same folder with the new download, then select the reload arrow on the extension card. Restarting Chrome is not enough. Your accounts stay. If your agent runs on this computer, copy the instructions again and paste them into it.</p></details>
       <details class="caw-details"><summary>Remove everything</summary><p>Move your funds out first. Select <strong>Remove</strong> on the extension card, and ask your agent to remove the <code>concordium-agent-wallet</code> MCP server. Restart the computer, then delete <code>.concordium-agent-wallet</code> in your home folder and the unzipped folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.</p></details>
-      <details class="caw-details"><summary>Build it yourself</summary><p>Check out the <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">test branch</a> at commit <code>23a7e17</code> with Node.js 22 and follow the repository README. In <code>packages/browser-wallet</code> run <code>yarn build:prod</code>, then <code>node agent-companion/package.cjs OUTPUT_DIRECTORY</code>.</p></details>
+      <details class="caw-details"><summary>Build it yourself</summary><p>Check out the <a href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">test branch</a> at commit <code>58643c4</code> with Node.js 22 and follow the repository README. In <code>packages/browser-wallet</code> run <code>yarn build:prod</code>, then <code>node agent-companion/package.cjs OUTPUT_DIRECTORY</code>.</p></details>
       <p id="p41-qs-copy-status" class="p38-muted" role="status" aria-live="polite"></p>
     </section>
 
     <section id="changelog" class="caw-gap" aria-labelledby="caw-changelog">
       <h2 id="caw-changelog" class="p38-h2">Changelog</h2>
-      <p>Test build 2.12.2.8 starts from the current Concordium Browser Wallet and combines 25 pull requests that were open in <a href="https://github.com/Concordium/concordium-browser-wallet/pulls" target="_blank" rel="noopener noreferrer">Concordium’s repository</a>. They are merged in this build, not in Concordium’s own release.</p>
+      <p>Test build 2.12.2.11 starts from the current Concordium Browser Wallet and combines 25 pull requests that were open in <a href="https://github.com/Concordium/concordium-browser-wallet/pulls" target="_blank" rel="noopener noreferrer">Concordium’s repository</a>. They are merged in this build, not in Concordium’s own release.</p>
+      <h3 class="p38-h3 caw-chapter">New in 2.12.2.11</h3>
+      <ul class="caw-list">
+        <li>The wallet first asks where your agent runs: in a browser tab or on a phone, or on this computer. Before, the choice for web agents was easy to miss.</li>
+        <li>Fixed: choosing another Agent ID in the list had no effect on the agent. Now you can choose the ID when you approve a connection, and change it later.</li>
+        <li>If an app such as Codex blocks the setup in its sandbox, the agent now gets a message that says what to do.</li>
+        <li>The instructions tell the agent to leave every step in the wallet to you.</li>
+        <li>The wallet warns you if the agent would pay from your main account.</li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">New in 2.12.2.10</h3>
+      <ul class="caw-list">
+        <li>Fixed: if you opened the agent wallet from a new, empty account, the wallet proposed that account as owner and your funded one as the account that pays. Now your main account owns the Agent ID and the newest account pays.</li>
+        <li>Both accounts show their balance. If the agent’s account holds more than yours, the wallet asks whether the two are mixed up and can swap them.</li>
+        <li><strong>Add funds</strong> opens a prepared transfer from your account to the agent’s account. The agent wallet says when that account is empty.</li>
+      </ul>
+      <h3 class="p38-h3 caw-chapter">New in 2.12.2.9</h3>
+      <ul class="caw-list">
+        <li>Fixed: the seed phrase page said “Incorrect passcode” for the right passcode after the wallet had been idle for about 30 seconds.</li>
+        <li>After a pause, the wallet asks for your passcode again before it opens a page that needs it, such as sending or changing the passcode.</li>
+        <li>The globe opens your connected sites. It opened the account list.</li>
+      </ul>
       <h3 class="p38-h3 caw-chapter">New in 2.12.2.8</h3>
       <ul class="caw-list">
         <li>Automatic payments can go to any account if you allow it. They still start with named accounts and lower limits.</li>

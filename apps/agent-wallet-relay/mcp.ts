@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 //
-// The MCP endpoint for agent apps: four tools, no sessions. It answers clients of the 2026-07-28 revision, which send
+// The MCP endpoint for agent apps: five tools, no sessions. It answers clients of the 2026-07-28 revision, which send
 // everything with each request, and older ones, which call "initialize" first.
 
 import type { IncomingHttpHeaders } from 'node:http';
@@ -13,7 +13,7 @@ const serverInfo = { name: 'concordium-agent-wallet', title: 'Concordium Agent W
 const instructions =
   'Real payments from the Concordium wallet of the user. The user approves each one in the wallet, unless the user turned on automatic payments; get_budget tells which. Never ask for a seed phrase, passcode or private key.';
 
-const id = { id: { type: 'string', maxLength: 40, description: 'The id that propose_payment returned' } };
+const id = { id: { type: 'string', maxLength: 40, description: 'The id that propose_payment or pay_x402 returned' } };
 const schema = (properties: object = {}, required = Object.keys(properties)) =>
   ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
 const read = { readOnlyHint: true, openWorldHint: false };
@@ -35,6 +35,14 @@ export const tools = [
     }),
   },
   {
+    name: 'pay_x402', title: 'Pay an x402 service in USDC', annotations: write(true),
+    description: 'Ask the wallet to pay an x402 service in USDC, on a network that get_budget lists. First request the service. It answers 402 with the header PAYMENT-REQUIRED. Pass that header on unchanged, or the JSON body of the answer if there is no such header. The wallet checks the price and the limits like propose_payment. Then read payment_status until it has payment_signature, and send the same request again at once with the header PAYMENT-SIGNATURE set to it. Use the signature for this one request only. It expires after a few minutes.',
+    inputSchema: schema({
+      order: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,64}$', description: 'Your own ID for this purchase' },
+      payment_required: { type: 'string', maxLength: 8192, description: 'Value of the PAYMENT-REQUIRED header, or the JSON body' },
+    }),
+  },
+  {
     name: 'payment_status', title: 'Check a payment', annotations: read, inputSchema: schema(id),
     description: 'Read an order. Only "finalized" means paid. "submitted" is not final. Never pay again while an order is pending, approved or submitted.',
   },
@@ -46,6 +54,7 @@ export const tools = [
 const hints: Record<string, string> = {
   wallet_offline: 'The wallet is not connected. Ask the user to open Chrome on the computer with the Agent Wallet, then try again.',
   wallet_timeout: 'The wallet did not answer in time. If this was a payment request, send it again with the SAME order ID, so that it cannot be paid twice.',
+  unknown_method: 'This wallet cannot do that. Paying x402 services in USDC needs the Agent OS Wallet. Other wallets pay with propose_payment.',
   not_paired: 'Ask the user to connect the agent again in the Agent Wallet.',
   inactive: 'The user paused the agent. It can be resumed in the wallet.',
   expired: 'This request or your access has expired. Ask the user to look in the Agent Wallet.',

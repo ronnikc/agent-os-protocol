@@ -10,6 +10,9 @@ agent app ──HTTPS, MCP, OAuth──▶ relay ◀──WebSocket, opened by t
 The relay passes messages on. The keys, the limits and the payment history stay in the wallet, and the wallet checks each
 request itself. The owner approves each payment there, or allows automatic payments within limits.
 
+With the Agent OS Wallet, an agent can also pay x402 services in USDC (`pay_x402`), on test networks for now. The relay then
+passes on a signed payment that is good for one amount, one recipient and a few minutes. Other wallets refuse that tool.
+
 **Status:** a public test relay runs at `https://relay.agent-os-protocol.com` (MCP address: `https://relay.agent-os-protocol.com/mcp`).
 It serves Testnet and Mainnet. Real payments have been tested on Testnet only, with Claude Code and a scripted client. Claude and
 ChatGPT in a browser are not tested yet.
@@ -34,7 +37,7 @@ Apps in the cloud need a public HTTPS address.
 | | |
 | --- | --- |
 | On disk | The public relay key of each wallet, the app it belongs to, dates, registered apps, hashes of access tokens |
-| In memory, while a message passes | The request with its amount, account and merchant, and the answer of the wallet with its limits |
+| In memory, while a message passes | The request with its amount, account and merchant, and the answer of the wallet with its limits or a signed USDC payment |
 | Never | Keys, seed phrases, passcodes |
 
 Whoever runs a relay can read the messages that pass, and could change them or invent requests. The wallet shows what it
@@ -76,6 +79,8 @@ that is on purpose. `deploy/apache-agent-wallet-relay.conf` is an example for Ap
 ```bash
 AGENT_WALLET_RELAY_ORIGIN=https://relay.agent-os-protocol.com AGENT_WALLET_RELAY_PROXY=1 AGENT_WALLET_RELAY_MAX_WALLETS=60 pm2 start npm --name agent-wallet-relay -- run agent-wallet-relay
 ```
+
+After an update of the code, restart it with `pm2 restart agent-wallet-relay`. Wallets connect again on their own.
 
 Apache 2.4 keeps one worker busy for each connected wallet. All sites of the server share these workers, so keep the maximum
 well below `MaxRequestWorkers`, which is often 150. That is enough for a small test. For more wallets put a proxy in front that
