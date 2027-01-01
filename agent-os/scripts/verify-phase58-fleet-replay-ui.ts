@@ -232,6 +232,8 @@ async function launchHeadlessChrome(userDataDir: string): Promise<{ proc: ChildP
   if (!bin) throw new Error('Headless Chrome/Chromium/Edge binary not found');
   const debugPort = 9400 + Math.floor(Math.random() * 400);
   let stderrBuf = '';
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.DBUS_SESSION_BUS_ADDRESS;
   const proc = spawn(
     bin,
     [
@@ -240,6 +242,11 @@ async function launchHeadlessChrome(userDataDir: string): Promise<{ proc: ChildP
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--disable-sync',
+      '--metrics-recording-only',
+      '--mute-audio',
       '--no-first-run',
       '--no-default-browser-check',
       '--remote-debugging-address=127.0.0.1',
@@ -250,6 +257,7 @@ async function launchHeadlessChrome(userDataDir: string): Promise<{ proc: ChildP
     {
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: process.platform !== 'win32',
+      env: childEnv,
     },
   );
   proc.stderr?.on('data', (chunk) => {
@@ -258,8 +266,9 @@ async function launchHeadlessChrome(userDataDir: string): Promise<{ proc: ChildP
 
   const base = `http://127.0.0.1:${debugPort}`;
   let wsUrl = '';
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + 45_000;
   while (Date.now() < deadline && !wsUrl) {
+    if (proc.exitCode !== null) break;
     try {
       const listRes = await fetch(`${base}/json/list`);
       if (listRes.ok) {
@@ -285,7 +294,9 @@ async function launchHeadlessChrome(userDataDir: string): Promise<{ proc: ChildP
   }
   if (!wsUrl) {
     killProcTree(proc);
-    throw new Error(`Failed to connect to Chrome CDP on port ${debugPort}. stderr: ${stderrBuf.slice(0, 600)}`);
+    throw new Error(
+      `Failed to connect to Chrome CDP on port ${debugPort} (exitCode=${String(proc.exitCode)}). stderr: ${stderrBuf.slice(-800)}`,
+    );
   }
 
   const ws = new WebSocket(wsUrl);
